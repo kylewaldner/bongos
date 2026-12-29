@@ -1873,7 +1873,7 @@ fn checkout_project(info: &CheckoutInfo, env: &dyn Env) -> ProjectRef {
         folder: info.path.clone(),
         // The engine of a checkout keeps its state (and its `host.json`) in the cache's `state`
         // folder, as the cache's record of locations says.
-        state: crate::checkout_cache_dir(&env.state_dir(), &info.path).join(STATE_DIR),
+        state: bongos_core::paths::checkout_cache_dir(&env.state_dir(), &info.path).join(STATE_DIR),
         checkout: Some(info.path.clone()),
     }
 }
@@ -2643,6 +2643,8 @@ pub(crate) mod real {
     use bongos_hosted_model::generate::RUNNER_LABEL_ENV;
     use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROFILES_DIR};
 
+    use crate::host_record::{HostInfo, HostMode};
+
     use super::{
         ANSWER_TIMEOUT, CheckoutInfo, Env, GITHUB_LANES_DEFAULT, MOVING_REFUSAL, PersonProof,
         ProjectRef, ProofFailure, ReadOutput, RequestError, Session, StartFailure, WriterInfo,
@@ -2674,15 +2676,6 @@ pub(crate) mod real {
         id: String,
         folder: PathBuf,
         state: PathBuf,
-    }
-
-    #[derive(Deserialize)]
-    struct HostFile {
-        pid: u32,
-        start_time: Option<u64>,
-        socket: Option<PathBuf>,
-        mode: String,
-        moving: Option<serde::de::IgnoredAny>,
     }
 
     /// The record of project locations in the state directory.
@@ -2721,12 +2714,13 @@ pub(crate) mod real {
     /// skipped.
     pub(crate) fn machine_projects(state_dir: &Path) -> Result<Vec<ProjectRef>, String> {
         let mut projects = recorded_projects(&state_dir.join(LOCATIONS_FILE))?;
-        let mut caches = match std::fs::read_dir(state_dir.join(crate::CHECKOUT_CACHES_DIR)) {
-            Ok(entries) => entries
-                .filter_map(|entry| Some(entry.ok()?.path()))
-                .collect::<Vec<_>>(),
-            Err(_) => Vec::new(),
-        };
+        let mut caches =
+            match std::fs::read_dir(state_dir.join(bongos_core::paths::CHECKOUT_CACHES_DIR)) {
+                Ok(entries) => entries
+                    .filter_map(|entry| Some(entry.ok()?.path()))
+                    .collect::<Vec<_>>(),
+                Err(_) => Vec::new(),
+            };
         caches.sort();
         for cache in caches {
             let Ok(found) = recorded_projects(&cache.join(LOCATIONS_FILE)) else {
@@ -2760,38 +2754,17 @@ pub(crate) mod real {
             .map_or(DEFAULT_START_TIMEOUT, Duration::from_secs_f64)
     }
 
-    pub(crate) fn start_time(pid: u32) -> Option<u64> {
-        bongos_workflow::process::start_time(pid)
-    }
-
-    pub(crate) fn process_is(pid: u32, recorded: Option<u64>) -> bool {
-        if pid == 0 {
-            return false;
-        }
-        match start_time(pid) {
-            Some(now) => recorded == Some(now),
-            None if cfg!(target_os = "linux") => false,
-            None => {
-                let Ok(pid) = libc::pid_t::try_from(pid) else {
-                    return false;
-                };
-                // SAFETY: signal 0 only checks that the process exists.
-                recorded.is_none() && unsafe { libc::kill(pid, 0) == 0 }
-            }
-        }
-    }
-
-    fn host_file(project: &ProjectRef) -> Option<(HostFile, bool)> {
+    fn host_file(project: &ProjectRef) -> Option<(HostInfo, bool)> {
         let bytes = std::fs::read(project.state.join("host.json")).ok()?;
-        let file: HostFile = serde_json::from_slice(&bytes).ok()?;
-        let live = process_is(file.pid, file.start_time);
+        let file: HostInfo = serde_json::from_slice(&bytes).ok()?;
+        let live = file.is_live();
         Some((file, live))
     }
 
-    fn writer_of(file: &HostFile) -> WriterInfo {
+    fn writer_of(file: &HostInfo) -> WriterInfo {
         WriterInfo {
             pid: file.pid,
-            window: file.mode == "window",
+            window: file.mode == HostMode::Window,
             socket: file.socket.clone(),
         }
     }
@@ -2907,7 +2880,7 @@ pub(crate) mod real {
         ) -> Result<WriterInfo, StartFailure> {
             let log = paths::logs_dir().join(format!(
                 "engine-host-{}.log",
-                crate::project_hex(&project.id)
+                bongos_core::paths::project_hex(&project.id)
             ));
             start_host_process(
                 &self.program,
@@ -3167,7 +3140,7 @@ pub(crate) mod real {
         let deadline = Instant::now() + timeout;
         loop {
             if let Some((file, true)) = host_file(project) {
-                let done = file.moving.is_none() && (!hand_over || file.mode == "host");
+                let done = file.moving.is_none() && (!hand_over || file.mode == HostMode::Host);
                 if done {
                     return Ok(writer_of(&file));
                 }

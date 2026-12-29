@@ -1392,6 +1392,8 @@ pub struct Lifecycle<R: Runner> {
     runtime: Runtime<R>,
     worktrees: Box<dyn RunWorktrees>,
     settings: WorkflowsSettings,
+    /// The rule for a node's `needs` in the installed rules, read by a restart or a reload.
+    needs: Option<bongos_workflow_model::NodeKeyRule>,
     runs: Vec<RunEntry>,
     /// What the last event for a run said: its status and its open gates, so a second gate in a
     /// run that already waits is an update too.
@@ -1547,6 +1549,7 @@ impl<R: Runner> Lifecycle<R> {
             runtime,
             worktrees,
             settings,
+            needs: None,
             runs: Vec::new(),
             statuses: BTreeMap::new(),
             events: Vec::new(),
@@ -1887,6 +1890,12 @@ impl<R: Runner> Lifecycle<R> {
 
     pub fn runtime_mut(&mut self) -> &mut Runtime<R> {
         &mut self.runtime
+    }
+
+    /// Takes the rule for a node's `needs` that a later restart or reload validates with (`None`:
+    /// no contributor declares the key).
+    pub fn set_needs(&mut self, needs: Option<bongos_workflow_model::NodeKeyRule>) {
+        self.needs = needs;
     }
 
     /// Takes the settings a later start or restart reads (free space, worktree directory).
@@ -4643,7 +4652,10 @@ impl<R: Runner> Lifecycle<R> {
             }
         }
         let name = self.runs[index].record.workflow.clone();
-        let validation = self.settings.validation_context();
+        let validation = self
+            .settings
+            .validation_context()
+            .with_needs(self.needs.clone());
         let (resolved, definition) = load_definition(dirs, &name, validation, None)?;
         let attempt = self.runs[index].attempt() + 1;
         let checkout = self.runs[index].task.clone();
@@ -5047,7 +5059,10 @@ impl<R: Runner> Lifecycle<R> {
     ) -> Result<(), Refusal> {
         let index = self.index(run)?;
         let name = self.runs[index].record.workflow.clone();
-        let validation = self.settings.validation_context();
+        let validation = self
+            .settings
+            .validation_context()
+            .with_needs(self.needs.clone());
         let (resolved, _) = load_definition(dirs, &name, validation, None)?;
         let rev = self.runs[index].rev + 1;
         let copy = definition_copy_dir(&self.runs[index].attempt_dir(), rev);

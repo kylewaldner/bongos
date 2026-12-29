@@ -14,11 +14,12 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead as _, BufReader, Write as _};
+use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use bongos_core::jsonl;
 use bongos_supervision_model::alert::AlertLine;
 use bongos_supervision_model::host_exit::{self, Decision};
 use bongos_supervision_model::pass::{self, Inputs, Line, Thresholds, WatcherState};
@@ -295,12 +296,11 @@ impl WatcherHost {
         trim_torn_line(&paths.alerts())?;
         let mut seq = 0;
         let mut failures = WatcherState::default();
-        if let Ok(file) = File::open(paths.alerts()) {
-            for text in BufReader::new(file).lines().map_while(Result::ok) {
-                // A line cut short by a crash is not a line.
-                let Ok(line) = AlertLine::from_json(&text) else {
-                    continue;
-                };
+        // A line of another schema, or one cut short by a crash, is not a line.
+        if let Ok(read) =
+            jsonl::read_all_with(&paths.alerts(), SKIP_BAD_LINES, AlertLine::from_json)
+        {
+            for line in read.items {
                 seq = seq.max(line.seq);
                 if line.key == format!("watcher:{}", line.watcher) {
                     // The host's own "watcher <name> failed" line repeats from its own state.
@@ -726,38 +726,25 @@ fn mark_notified(lines: &mut [AlertLine], writer_alive: bool) {
 
 /// Appends `lines` to the alert log at `path` and makes them durable.
 pub(crate) fn append_lines(path: &Path, lines: &[AlertLine]) -> Result<(), PassError> {
-    if lines.is_empty() {
-        return Ok(());
-    }
-    let io = |error: io::Error| PassError::Io(format!("{}: {error}", path.display()));
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(io)?;
-    }
-    let mut text = String::new();
-    for line in lines {
-        text.push_str(&line.to_json());
-        text.push('\n');
-    }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(io)?;
-    file.write_all(text.as_bytes()).map_err(io)?;
-    file.sync_data().map_err(io)
+    jsonl::append_all(
+        path,
+        lines.iter().map(AlertLine::to_json),
+        jsonl::AppendOptions { sync: true },
+    )
+    .map_err(|error| PassError::Io(format!("{}: {error}", path.display())))
 }
+
+/// How the host reads its alert log: a line it cannot read (another schema, a torn write) is
+/// skipped.
+const SKIP_BAD_LINES: jsonl::ReadOptions = jsonl::ReadOptions {
+    invalid: jsonl::Invalid::Skip,
+    torn_last: jsonl::TornLast::Skip,
+};
 
 /// The last `seq` of the alert log at `path`, 0 when it has no line.
 pub(crate) fn last_seq(path: &Path) -> u64 {
-    let Ok(file) = File::open(path) else {
-        return 0;
-    };
-    BufReader::new(file)
-        .lines()
-        .map_while(Result::ok)
-        .filter_map(|text| AlertLine::from_json(&text).ok())
-        .map(|line| line.seq)
-        .max()
+    jsonl::read_all_with(path, SKIP_BAD_LINES, AlertLine::from_json)
+        .map(|read| read.items.iter().map(|line| line.seq).max().unwrap_or(0))
         .unwrap_or(0)
 }
 
@@ -767,13 +754,11 @@ pub(crate) fn trim_torn_line(path: &Path) -> Result<(), StartError> {
     let Ok(bytes) = fs::read(path) else {
         return Ok(());
     };
-    if bytes.is_empty() || bytes.ends_with(b"\n") {
+    let torn = jsonl::torn_tail_len(&bytes);
+    if torn == 0 {
         return Ok(());
     }
-    let keep = bytes
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |index| index + 1);
+    let keep = bytes.len() - torn;
     let file = OpenOptions::new()
         .write(true)
         .open(path)
@@ -809,14 +794,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), PassError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(io)?;
     }
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let temporary = path.with_file_name(format!(".{file_name}.tmp"));
-    let mut file = File::create(&temporary).map_err(io)?;
-    file.write_all(bytes).map_err(io)?;
-    file.sync_all().map_err(io)?;
-    drop(file);
-    fs::rename(&temporary, path).map_err(io)
+    bongos_core::fs::write_atomic_with_options(
+        path,
+        bytes,
+        bongos_core::fs::WriteOptions {
+            mode: bongos_core::fs::FileMode::KeepOrUmask,
+        },
+    )
+    .map_err(io)
 }

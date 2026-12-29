@@ -15,13 +15,11 @@ pub type UnixSeconds = u64;
 
 /// How long before `now` `then` was, as "5m ago".
 pub fn age_ago(now: UnixSeconds, then: UnixSeconds) -> String {
-    let seconds = now.saturating_sub(then);
-    match seconds {
-        0..=59 => format!("{seconds}s ago"),
-        60..=3599 => format!("{}m ago", seconds / 60),
-        3600..=86_399 => format!("{}h ago", seconds / 3600),
-        _ => format!("{}d ago", seconds / 86_400),
-    }
+    bongos_core::time::format_age(
+        bongos_core::time::Timestamp::from_unix_seconds(i64::try_from(then).unwrap_or(i64::MAX)),
+        bongos_core::time::Timestamp::from_unix_seconds(i64::try_from(now).unwrap_or(i64::MAX)),
+        bongos_core::time::AgeStyle::Short,
+    )
 }
 
 /// The authority system of a project that has no remote authority.

@@ -307,7 +307,7 @@ fn the_model_thresholds_default_to_the_settings_defaults(cx: &mut TestAppContext
 
 #[test]
 fn the_rule_set_judges_the_heal_tiers_of_a_tree_as_heal_tiers_does() {
-    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles};
+    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles, RuleContext};
 
     let files = OwnedTreeFiles::from_files(
         [
@@ -326,29 +326,74 @@ fn the_rule_set_judges_the_heal_tiers_of_a_tree_as_heal_tiers_does() {
     let landing = problems(&tree, &["workflows/build/workflow.toml"], true);
     assert_eq!(landing.len(), 1);
 
-    let mut on = DefinitionRuleSet::new();
+    let mut on = DefinitionRuleSet::default();
     crate::contribute(
         &mut on,
-        &CheckSettings::empty().with("supervision.enabled", true.into()),
+        &RuleContext::new(CheckSettings::empty().with("supervision.enabled", true.into())),
     );
-    let found = on.tree_problems(&files.view());
+    let found = on.tree_diagnostics(&files.view());
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].rule, crate::HEAL_TIERS_CHECK);
-    assert_eq!(found[0].problem.reason, landing[0]);
-    assert!(!found[0].machine_dependent);
+    assert_eq!(found[0].to_problem().reason, landing[0]);
+    assert!(found[0].machine.is_none());
 
     // Supervision off in the settings: the check judges nothing, whatever the tree holds.
-    let mut off = DefinitionRuleSet::new();
-    crate::contribute(&mut off, &CheckSettings::empty());
-    assert!(off.tree_problems(&files.view()).is_empty());
+    let mut off = DefinitionRuleSet::default();
+    crate::contribute(&mut off, &RuleContext::new(CheckSettings::empty()));
+    assert!(off.tree_diagnostics(&files.view()).is_empty());
 
     // The table's path is the setting's.
-    let mut moved = DefinitionRuleSet::new();
+    let mut moved = DefinitionRuleSet::default();
     crate::contribute(
         &mut moved,
-        &CheckSettings::empty()
-            .with("supervision.enabled", true.into())
-            .with("unattended_runs.routing.table", "other/table.toml".into()),
+        &RuleContext::new(
+            CheckSettings::empty()
+                .with("supervision.enabled", true.into())
+                .with("unattended_runs.routing.table", "other/table.toml".into()),
+        ),
     );
-    assert!(moved.tree_problems(&files.view()).is_empty());
+    assert!(moved.tree_diagnostics(&files.view()).is_empty());
+}
+
+/// What the `heal-tiers` tree check prints for tiers of the project file and of a definition.
+#[test]
+fn the_heal_tiers_tree_check_prints_the_text_it_always_did() {
+    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles, RuleContext};
+
+    let project = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n[heal]\ntriage_tier = \"zzz\"\nfix_tier = \"light\"\n[heal.workflow.build]\nfix_tier = \"qqq\"\n";
+    let files = OwnedTreeFiles::from_files(
+        [
+            ("project.toml", project),
+            (TABLE, ROUTING),
+            ("workflows/build/workflow.toml", &definition("heavy")),
+        ]
+        .map(|(path, text)| (path.to_string(), text.as_bytes().to_vec())),
+    );
+    let mut on = DefinitionRuleSet::default();
+    crate::contribute(
+        &mut on,
+        &RuleContext::new(CheckSettings::empty().with("supervision.enabled", true.into())),
+    );
+    let printed: Vec<String> = on
+        .tree_diagnostics(&files.view())
+        .iter()
+        .map(|found| {
+            let problem = found.to_problem();
+            format!(
+                "{}|{}|{}|{}",
+                found.rule,
+                problem.path,
+                problem.reason,
+                found.machine.is_some()
+            )
+        })
+        .collect();
+    assert_eq!(
+        printed,
+        [
+            "heal-tiers||heal tier zzz is not in routing/routing.toml|false",
+            "heal-tiers||heal tier qqq is not in routing/routing.toml|false",
+            "heal-tiers||heal tier heavy is not in routing/routing.toml|false",
+        ]
+    );
 }

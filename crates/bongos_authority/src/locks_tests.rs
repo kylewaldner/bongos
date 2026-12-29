@@ -1,7 +1,7 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use bongos_core::time::{FakeClock, Timestamp};
 use bongos_project_repo::{
     Location, SharedLocks, StateApplyHooks, StateError, StateStore, StateWriter,
 };
@@ -10,7 +10,7 @@ use bongos_project_repo_model::authority::{
 };
 use gpui::TestAppContext;
 
-use crate::locks::{LockClock, LockView, RemoteLocks};
+use crate::locks::{LockView, RemoteLocks};
 use crate::store::{RemoteConfig, RemoteStore};
 use crate::store_tests::{Fixture, NoWait};
 
@@ -20,24 +20,10 @@ const EXPIRY: u64 = 600;
 const START: UnixSeconds = 1_000_000;
 const LOCK: &str = "release";
 
-struct TestClock(AtomicU64);
-
-impl TestClock {
-    fn advance(&self, seconds: u64) {
-        self.0.fetch_add(seconds, Ordering::SeqCst);
-    }
-}
-
-impl LockClock for TestClock {
-    fn now(&self) -> UnixSeconds {
-        self.0.load(Ordering::SeqCst)
-    }
-}
-
 /// One bongos: its locks, its own clock and its own state store.
 struct Engine {
     locks: RemoteLocks,
-    clock: Arc<TestClock>,
+    clock: Arc<FakeClock>,
     state: Arc<StateWriter>,
 }
 
@@ -95,7 +81,9 @@ fn engine_at(
         Arc::new(NoWait),
         cx.executor(),
     );
-    let clock = Arc::new(TestClock(AtomicU64::new(START)));
+    let clock = Arc::new(FakeClock::starting_at(Timestamp::from_unix_seconds(
+        START as i64,
+    )));
     let state = state_writer(fixture, &format!("{folder}-project"));
     Engine {
         locks: RemoteLocks::new(&store, state.clone(), clock.clone(), EXPIRY),
@@ -190,7 +178,7 @@ async fn an_unreachable_remote_takes_nothing_and_an_unreleased_lock_expires(
 
     let b = engine(&fixture, cx, "engine-b");
     assert!(!b.view().await.expired);
-    b.clock.advance(EXPIRY);
+    b.clock.advance(Duration::from_secs(EXPIRY));
     assert!(b.view().await.expired);
 }
 
@@ -202,7 +190,7 @@ async fn a_dead_holders_lock_expires_from_first_sight_not_before(cx: &mut TestAp
     let a = engine(&fixture, cx, "engine-a");
     let b = engine(&fixture, cx, "engine-b");
     // The holder's clock is far behind the reader's; only the reader's clock counts.
-    b.clock.advance(100 * EXPIRY);
+    b.clock.advance(Duration::from_secs(100 * EXPIRY));
     let taken = a.locks.take(LOCK, "migration").await.unwrap();
     drop(a);
 
@@ -210,12 +198,12 @@ async fn a_dead_holders_lock_expires_from_first_sight_not_before(cx: &mut TestAp
     assert_eq!(first.record, taken);
     assert_eq!(first.first_seen, START + 100 * EXPIRY);
     assert!(!first.expired);
-    b.clock.advance(EXPIRY - 1);
+    b.clock.advance(Duration::from_secs(EXPIRY - 1));
     let view = b.view().await;
     assert!(!view.expired);
     assert_eq!(view.age_seconds, EXPIRY - 1);
     assert_eq!(view.first_seen, first.first_seen);
-    b.clock.advance(1);
+    b.clock.advance(Duration::from_secs(1));
     assert!(b.view().await.expired);
 
     // The first sighting is kept in the store, so a reopened bongos still sees it expired.
@@ -244,7 +232,7 @@ async fn a_dead_holders_lock_expires_from_first_sight_not_before(cx: &mut TestAp
 
     // Another reader counts from its own first sight.
     let c = engine(&fixture, cx, "engine-c");
-    c.clock.advance(200 * EXPIRY);
+    c.clock.advance(Duration::from_secs(200 * EXPIRY));
     assert!(!c.view().await.expired);
 
     // An expired lock of another engine is still reported held, and nothing is written.
@@ -280,7 +268,7 @@ async fn a_retained_lock_is_held_and_a_renewed_lock_survives_a_stale_break(
     assert_eq!(fixture.remote_value(&lock_key()), Some(renewed.clone()));
 
     // A renewed lock is a new commit, so its expiry counts from when it was first seen.
-    b.clock.advance(EXPIRY);
+    b.clock.advance(Duration::from_secs(EXPIRY));
     let fresh = b.view().await;
     assert_eq!(fresh.commit, renewed);
     assert!(!fresh.expired);
@@ -328,7 +316,7 @@ async fn a_lock_taken_again_does_not_inherit_the_old_first_sighting(cx: &mut Tes
     assert_eq!(old.first_seen, START);
 
     // The old lock would be expired for the reader by now.
-    c.clock.advance(EXPIRY);
+    c.clock.advance(Duration::from_secs(EXPIRY));
     a.locks.release(LOCK).await.unwrap();
     a.locks.take(LOCK, "deploy").await.unwrap();
 
@@ -445,9 +433,9 @@ async fn expired_lists_only_the_locks_expired_by_this_readers_first_sight(cx: &m
         Vec::new(),
         "first seen now"
     );
-    b.clock.advance(EXPIRY - 1);
+    b.clock.advance(Duration::from_secs(EXPIRY - 1));
     assert_eq!(b.locks.expired().await.unwrap(), Vec::new());
-    b.clock.advance(1);
+    b.clock.advance(Duration::from_secs(1));
     assert_eq!(
         b.locks.expired().await.unwrap(),
         vec![(LOCK.to_string(), taken.clone())]

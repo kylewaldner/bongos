@@ -215,15 +215,8 @@ pub fn socket_pid(name: &str) -> Option<i32> {
     digits.parse::<i32>().ok().filter(|pid| *pid > 0)
 }
 
-/// Whether a process `pid` exists (`kill(pid, 0)` does not answer `ESRCH`; a process of another
-/// user answers `EPERM` and counts as alive).
 #[doc(hidden)]
-pub fn pid_alive(pid: i32) -> bool {
-    !matches!(
-        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
-        Err(nix::errno::Errno::ESRCH)
-    )
-}
+pub use bongos_core::process::pid_alive;
 
 /// Removes every `chat-<pid>.sock` in `dir` whose process is gone, and the one named after
 /// `own_pid`. Live sockets and other names are kept. Returns the removed paths.

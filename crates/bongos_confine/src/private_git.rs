@@ -36,9 +36,10 @@
 //! preparing the tree). Different trees of one repository have different linked git directories,
 //! so they are independent.
 //!
-//! An owner counts as alive while a process with its pid runs and (on Linux) started at the
-//! recorded start time; elsewhere a running process with the pid counts as the owner, so a reused
-//! pid keeps the tree taken rather than freeing it. A marker whose owner is gone is recovered
+//! An owner counts as alive while a process with its pid runs and started at the recorded start
+//! time (clock ticks on Linux, seconds on macOS). A recorded start time of 0 means unknown, as
+//! in a marker written by an older build on macOS: a running process with the pid then counts as
+//! the owner, so a reused pid keeps the tree taken rather than freeing it. A marker whose owner is gone is recovered
 //! ([`recover`], also run by [`prepare`] before taking the tree): the tree's `.git` is restored to
 //! the original text, the private directory is removed without following symlinks, then the
 //! marker is removed, in that order, so a recovery cut short is finished by the next one. A
@@ -116,7 +117,6 @@ use std::{
     fs,
     io::{self, Write as _},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -693,52 +693,20 @@ fn read_regular_no_follow(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
-
-/// The counter value the next temporary name will use.
-#[cfg(test)]
-pub(crate) fn next_temporary_counter() -> u64 {
-    NEXT.load(Ordering::Relaxed)
-}
-
-/// A name for a temporary file next to `path`, unique in this process.
-fn temporary_name(path: &Path) -> Result<PathBuf> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| anyhow!("{} has no file name", path.display()))?;
-    let mut temporary = std::ffi::OsString::from(".");
-    temporary.push(name);
-    temporary.push(format!(
-        ".bongos-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    Ok(path.with_file_name(temporary))
-}
-
 /// Replaces `path` with a file holding `contents`: written to a new temporary file next to it,
-/// then renamed over it, so a symlink at `path` is replaced, never followed.
+/// then renamed over it, so a symlink at `path` is replaced, never followed. The temporary name
+/// is random and created exclusively, so nothing planted at a guessed name is followed.
 fn replace_file(path: &Path, contents: &[u8]) -> Result<()> {
-    let temporary = temporary_name(path)?;
-    // The name is predictable: whatever is at it (a symlink too) is removed, never followed.
-    remove_no_follow(&temporary)?;
-    write_new(&temporary, contents)?;
-    if let Err(error) = fs::rename(&temporary, path) {
-        remove_temporary(&temporary);
-        return Err(error).with_context(|| format!("replacing {}", path.display()));
-    }
-    Ok(())
-}
+    use bongos_core::fs::{FileMode, WriteOptions, write_atomic_with_options};
 
-fn remove_temporary(path: &Path) {
-    if let Err(error) = fs::remove_file(path)
-        && error.kind() != io::ErrorKind::NotFound
-    {
-        log::error!(
-            "private git: cannot remove the temporary file {}: {error}",
-            path.display()
-        );
-    }
+    write_atomic_with_options(
+        path,
+        contents,
+        WriteOptions {
+            mode: FileMode::KeepOrUmask,
+        },
+    )
+    .with_context(|| format!("replacing {}", path.display()))
 }
 
 /// Removes `path` without following a symlink: a symlink or file is unlinked, a directory is
@@ -952,21 +920,15 @@ impl Marker {
             .map_err(|error| refuse(format!("{error:#}")))
     }
 
-    /// Creates the marker whole: writes a temporary file, then hard-links it to the marker's
-    /// name, which fails with [`BUSY`] when a marker is there.
+    /// Creates the marker whole, or fails with [`BUSY`] when a marker is there.
     pub(crate) fn create(&self, linked_git_dir: &Path) -> Result<()> {
         let path = linked_git_dir.join(MARKER);
-        let temporary = temporary_name(&path)?;
-        write_new(&temporary, &self.encode())?;
-        let linked = fs::hard_link(&temporary, &path);
-        remove_temporary(&temporary);
-        match linked {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                bail!("{BUSY}: {}", self.tree.display())
-            }
-            Err(error) => Err(error).with_context(|| format!("creating {}", path.display())),
+        let created = bongos_core::fs::create_atomic(&path, &self.encode())
+            .with_context(|| format!("creating {}", path.display()))?;
+        if !created {
+            bail!("{BUSY}: {}", self.tree.display());
         }
+        Ok(())
     }
 
     /// Replaces the marker with this one in one rename.
@@ -1018,7 +980,7 @@ impl TreeLock {
 /// This process as a marker's owner: its pid and start time (0 where start times are unknown).
 fn this_owner() -> Result<(u32, u64)> {
     let pid = std::process::id();
-    let start_time = util::job_roots::process_start_time(pid);
+    let start_time = bongos_core::process::start_time(pid);
     if cfg!(target_os = "linux") && start_time.is_none() {
         bail!("cannot read the start time of this process ({pid})");
     }
@@ -1026,27 +988,10 @@ fn this_owner() -> Result<(u32, u64)> {
 }
 
 /// Whether the owner `pid`, started at `start_time`, is alive (see the module documentation).
-/// When that cannot be told the owner counts as alive, so its tree stays taken.
+/// When its start time cannot be read but the pid still exists, the owner counts as alive, so
+/// its tree stays taken; a pid that is gone is dead.
 pub(crate) fn owner_alive(pid: u32, start_time: u64) -> bool {
-    if pid == 0 || i32::try_from(pid).is_err() {
-        return false;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        util::job_roots::process_alive(pid, start_time)
-    }
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        let _ = start_time;
-        // SAFETY: signal 0 sends nothing; it only checks that the process exists.
-        let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
-        result == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = start_time;
-        true
-    }
+    util::job_roots::owner_alive(pid, start_time)
 }
 
 fn canonical(path: &Path, what: &str) -> Result<PathBuf> {

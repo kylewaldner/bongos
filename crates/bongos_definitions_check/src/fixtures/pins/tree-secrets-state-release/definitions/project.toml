@@ -1,0 +1,10 @@
+schema = 1
+id = "project-1"
+title = "Invoicing"
+
+[release]
+version = "v1"
+
+[code_repository.x]
+merge_method = "bad"
+url = "https://example.com/x.git"

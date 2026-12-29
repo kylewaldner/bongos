@@ -1,11 +1,8 @@
-use std::sync::Mutex;
-use std::time::Duration;
-
 use bongos_approvals_model::ProofMethod;
+use bongos_core::time::FakeClock;
 use bongos_forge::{CallOptions, FakeForge, FileContent, ForgeError, RepoInfo, RepoRef};
 use bongos_hosted::github_words::AUTHORITY_REFUSAL;
 use bongos_hosted::requirements_api::ApiLimits;
-use bongos_hosted::retry::Clock;
 use bongos_hosted::scrub::SECRET;
 use bongos_hosted::set_up::{SetUpInput, propose};
 use bongos_hosted::setup_listing::listing;
@@ -19,21 +16,8 @@ use crate::plan::{
 const PROJECT: &str = "owner/project";
 const TOKEN: &str = "ghp_Zx9SECRETvalue0123456789";
 
-/// A clock that never moves and never waits.
-struct FakeClock(Mutex<Duration>);
-
-impl Clock for FakeClock {
-    fn now(&self) -> Duration {
-        *self.0.lock().unwrap()
-    }
-
-    fn sleep(&self, duration: Duration) {
-        *self.0.lock().unwrap() += duration;
-    }
-}
-
 fn clock() -> FakeClock {
-    FakeClock(Mutex::new(Duration::ZERO))
+    FakeClock::new()
 }
 
 fn input(local_authority: bool) -> SetUpInput {
@@ -227,4 +211,42 @@ fn a_scrubbed_document_still_parses_back_with_its_keys() {
     let keys_after: Vec<String> = parsed.as_object().unwrap().keys().cloned().collect();
     assert_eq!(keys_before, keys_after);
     assert_eq!(parsed["count"], 3);
+}
+
+/// A forge serving each generated file of `served` in the order the plan reads them.
+fn forge_serving(served: &[String]) -> std::sync::Arc<FakeForge> {
+    let forge = forge();
+    for text in served {
+        forge.push_file_view(Ok(FileContent {
+            text: text.clone(),
+            sha: "s".into(),
+        }));
+    }
+    forge
+}
+
+#[test]
+fn a_new_definitions_commit_with_the_same_bodies_lists_nothing_to_change() {
+    let old = propose(&input(false)).unwrap();
+    let served: Vec<String> = old.files.iter().map(|f| f.content.clone()).collect();
+    let mut newer = input(false);
+    newer.options.definitions_commit = "fedcba9876543210fedcba9876543210fedcba98".into();
+    let forge = forge_serving(&served);
+    let output = plan(&newer, &forge).expect("a plan");
+    assert!(output.listing.nothing_to_change(), "{:?}", output.listing);
+}
+
+#[test]
+fn a_new_definitions_commit_still_lists_a_changed_body() {
+    let old = propose(&input(false)).unwrap();
+    let mut served: Vec<String> = old.files.iter().map(|f| f.content.clone()).collect();
+    let changed = served[0].replacen("name:", "name: other", 1);
+    let hash = bongos_hosted_model::generate::content_hash("# an older generation\n");
+    let marker = bongos_hosted_model::generate::HASH_MARKER;
+    let end = changed.find(marker).unwrap();
+    served[0] = format!("{}{marker}{hash}\n# an older generation\n", &changed[..end]);
+    let mut newer = input(false);
+    newer.options.definitions_commit = "fedcba9876543210fedcba9876543210fedcba98".into();
+    let output = plan(&newer, &forge_serving(&served)).expect("a plan");
+    assert!(!output.listing.nothing_to_change(), "{:?}", output.listing);
 }

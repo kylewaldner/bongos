@@ -395,6 +395,19 @@ fn cache_keyed_defaults_to_true() {
 }
 
 #[test]
+fn hosted_an_unknown_key_and_a_wrong_type_come_back_together_in_line_order() {
+    let found = errors("schema = 1\nbogus = 1\n[cache]\nkeyed = 3\n");
+    let found: Vec<(usize, &str)> = found.iter().map(|d| (d.line, d.message.as_str())).collect();
+    assert_eq!(
+        found,
+        vec![
+            (2, "unknown key \"bogus\" in the hosted settings"),
+            (4, "wrong type: keyed must be true or false"),
+        ]
+    );
+}
+
+#[test]
 fn hosted_cache_unknown_keys_are_errors() {
     assert_error_at(
         "schema = 1\n[cache]\nbogus = 1\n",

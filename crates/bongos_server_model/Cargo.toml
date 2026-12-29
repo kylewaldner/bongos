@@ -13,6 +13,7 @@ path = "src/bongos_server_model.rs"
 doctest = false
 
 [dependencies]
+bongos_core.workspace = true
 release_channel.workspace = true
 serde.workspace = true
 

@@ -40,6 +40,7 @@ pub mod gates;
 pub mod graph_edits;
 pub mod landing;
 pub mod launch_extras;
+pub mod layer_dirs;
 pub mod lifecycle;
 pub mod mcp;
 pub mod memory_source;
@@ -89,10 +90,10 @@ use ::settings::Settings as _;
 use gpui::App;
 
 pub use admission::{
-    Admission, NEEDS_NOT_AVAILABLE, NeedsValidator, NodeAdmission, NodeNeeds, NodeWait,
+    Admission, NEEDS_NOT_AVAILABLE, NodeAdmission, NodeWait, check_needs, needs_not_available,
     register_admission,
 };
-pub use bongos_workflow_model::ValidationHook;
+pub use bongos_workflow_model::NamedHook;
 pub use bongos_workflow_model::record::RepoTree;
 pub use builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 pub use completion::{CompletionHook, CompletionHooks};

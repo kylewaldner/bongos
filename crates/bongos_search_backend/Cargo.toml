@@ -13,6 +13,7 @@ path = "src/bongos_search_backend.rs"
 doctest = false
 
 [dependencies]
+bongos_core.workspace = true
 bongos_isearch_model.workspace = true
 futures.workspace = true
 language.workspace = true

@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use bongos_core::jsonl;
 use bongos_project_repo::StateWriter;
 use bongos_workflow::runtime::EVENTS_FILE;
 use bongos_workflow_model::record::StartedBy;
@@ -133,13 +134,17 @@ impl VerificationLog for EngineVerificationLog {
 }
 
 /// Whether the run log `text` (one JSON event per line) has a `Verifying` event.
+/// A line that is not JSON is skipped; a last line without its newline still counts when it
+/// parses.
 pub fn log_has_verifying(text: &str) -> bool {
-    text.lines().any(|line| {
-        serde_json::from_str::<serde_json::Value>(line)
-            .ok()
-            .is_some_and(|event| {
-                event.get("event").and_then(|name| name.as_str()) == Some("Verifying")
-            })
+    let options = jsonl::ReadOptions {
+        invalid: jsonl::Invalid::Skip,
+        torn_last: jsonl::TornLast::Skip,
+    };
+    jsonl::read_from::<serde_json::Value>(text.as_bytes(), 0, options).is_ok_and(|read| {
+        read.items
+            .iter()
+            .any(|event| event.get("event").and_then(|name| name.as_str()) == Some("Verifying"))
     })
 }
 

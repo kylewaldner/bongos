@@ -64,7 +64,7 @@ pub mod workflow_node;
 pub use changed_files::{ChangedFiles, ChangedFilesError, ChangedSet, changed_files};
 pub use completion::ChecksCompletionHook;
 pub use decider::{CHECKING_TREE, CLOSING_CHECKS, NO_TREE, OPEN_CHILDREN, missing_reason};
-pub use definitions::{CHECKS_FOLDER, CHECKS_VALID, ChecksValid, contribute, validate_folder};
+pub use definitions::{CHECKS_FOLDER, CHECKS_VALID, ChecksValid, RULES, contribute};
 pub use engine::{
     CheckResult, ChecksEngine, ChecksEvent, ChecksStatus, PreparedRun, Refusal, RunChecksRequest,
     RunOutcome, RunReport,
@@ -100,7 +100,7 @@ pub use pools::{
     CheckClock, CheckPools, CheckPoolsRegistry, ExecutorClock, Holder, PoolLease, PoolLeaseHandle,
     PoolRequest, PoolWait, WaitStatus,
 };
-pub use process::{PartOutcome, PartScope, PartSpec, PartStart, ProcessRole, StopHandle, run_part};
+pub use process::{PartOutcome, PartScope, PartSpec, PartStart, ProcessRole, run_part};
 pub use project_run::{NO_CODE_TREE, TREE_NOT_MADE};
 pub use run::{CheckRun, LiveState, RunTree};
 pub use settings::TaskChecksSettings;

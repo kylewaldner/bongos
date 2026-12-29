@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use bongos_definition_reader::LineIndex;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -39,10 +40,18 @@ impl ProfileProblem {
 
     /// The form the definition folders use: the line goes in the reason.
     pub fn to_repo_problem(&self) -> bongos_project_repo_model::Problem {
-        bongos_project_repo_model::Problem {
-            path: self.file.clone(),
-            reason: format!("line {}: {}", self.line, self.reason),
+        self.to_diagnostic().to_problem()
+    }
+
+    /// The finding this problem is, with its line as the span.
+    pub fn to_diagnostic(&self) -> bongos_project_repo_model::Diagnostic {
+        let mut diagnostic =
+            bongos_project_repo_model::Diagnostic::new(self.file.clone(), self.reason.clone())
+                .at(u32::try_from(self.line).unwrap_or(u32::MAX));
+        if self.warning {
+            diagnostic.severity = bongos_project_repo_model::Severity::Warning;
         }
+        diagnostic
     }
 }
 
@@ -620,26 +629,6 @@ impl Profile {
     }
 }
 
-struct LineIndex {
-    newlines: Vec<usize>,
-}
-
-impl LineIndex {
-    fn new(text: &str) -> Self {
-        Self {
-            newlines: text
-                .bytes()
-                .enumerate()
-                .filter_map(|(offset, byte)| (byte == b'\n').then_some(offset))
-                .collect(),
-        }
-    }
-
-    fn line(&self, offset: usize) -> usize {
-        self.newlines.partition_point(|&newline| newline < offset) + 1
-    }
-}
-
 #[derive(Deserialize)]
 struct SchemaProbe {
     schema: toml::Spanned<u32>,
@@ -649,7 +638,7 @@ struct SchemaProbe {
 /// an unknown key, a wrong type and an unsupported schema each name their line.
 pub fn parse_profile(file: &str, text: &str) -> Result<Profile, ProfileProblem> {
     let index = LineIndex::new(text);
-    let at = |span: Option<std::ops::Range<usize>>| span.map_or(1, |span| index.line(span.start));
+    let at = |span: Option<std::ops::Range<usize>>| index.of(span);
 
     let document = toml_edit::ImDocument::parse(text)
         .map_err(|error| ProfileProblem::error(file, at(error.span()), error.message()))?;
@@ -659,7 +648,7 @@ pub fn parse_profile(file: &str, text: &str) -> Result<Profile, ProfileProblem> 
         Ok(probe) => {
             return Err(ProfileProblem::error(
                 file,
-                index.line(probe.schema.span().start),
+                index.line_of(&probe.schema),
                 format!(
                     "schema {} is not supported; this version reads schema {SCHEMA}",
                     probe.schema.get_ref()

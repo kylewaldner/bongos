@@ -19,6 +19,7 @@ path = "src/bin/eval.rs"
 [dependencies]
 anyhow.workspace = true
 bongos_chat.workspace = true
+bongos_core.workspace = true
 bongos_diagram.workspace = true
 bongos_diagram_model.workspace = true
 bongos_suggest_model.workspace = true

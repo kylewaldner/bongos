@@ -1,0 +1,1 @@
+policy/default.toml: line 1: unknown field `schema`, expected `mode` or `rules`

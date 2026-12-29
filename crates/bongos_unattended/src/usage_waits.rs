@@ -15,12 +15,14 @@
 //! by `wait.usage_retry_minutes`. Every other coordinator only reads the record.
 
 use std::cell::Cell;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write as _};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration as StdDuration;
 
+use bongos_core::fs::{FileMode, WriteOptions, write_atomic_with_options};
+use bongos_core::lock::{LockFile, LockGuard, LockOptions};
 use bongos_unattended_model::usage::{
     self, LimitRecord, PROBE_PROMPT, UsageSchedule, UsageStep, noted, probed, rfc3339, step,
     wait_text,
@@ -80,7 +82,7 @@ impl std::fmt::Debug for LimitFiles {
 /// the system when the process dies).
 #[derive(Debug)]
 pub struct ProberLock {
-    _file: File,
+    _lock: LockGuard,
 }
 
 impl LimitFiles {
@@ -136,104 +138,52 @@ impl LimitFiles {
         }
         fs::create_dir_all(&self.dir)?;
         let path = self.record_path(runner);
-        let temporary = self.dir.join(format!(
-            ".limited-until-{runner}.json.{}.tmp",
-            std::process::id()
-        ));
         let text = serde_json::to_string_pretty(record).map_err(io::Error::other)?;
-        {
-            let mut file = File::create(&temporary)?;
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-        }
-        fs::rename(&temporary, &path)
+        write_atomic_with_options(
+            &path,
+            text.as_bytes(),
+            WriteOptions {
+                mode: FileMode::KeepOrUmask,
+            },
+        )
     }
 
     /// The lock every read-modify-write of `runner`'s record holds, so that two writers (in this
     /// process or another) never lose each other's write; held while the value lives. It is
     /// apart from the prober lock, which a probe holds for its whole call.
     pub fn lock_writes(&self, runner: &str) -> io::Result<ProberLock> {
-        let file = self.write_lock_file(runner)?;
-        lock_exclusive(&file)?;
-        Ok(ProberLock { _file: file })
+        let lock = self.write_lock_file(runner)?.lock_blocking()?;
+        Ok(ProberLock { _lock: lock })
     }
 
     /// Takes the write lock of `runner`'s record without waiting: `None` when another holder (in
     /// this process or another) has it.
     pub fn try_lock_writes(&self, runner: &str) -> io::Result<Option<ProberLock>> {
-        let file = self.write_lock_file(runner)?;
-        if lock_exclusive_now(&file)? {
-            Ok(Some(ProberLock { _file: file }))
-        } else {
-            Ok(None)
-        }
+        Ok(self
+            .write_lock_file(runner)?
+            .try_lock()?
+            .map(|lock| ProberLock { _lock: lock }))
     }
 
-    fn write_lock_file(&self, runner: &str) -> io::Result<File> {
+    fn write_lock_file(&self, runner: &str) -> io::Result<LockFile> {
         fs::create_dir_all(&self.dir)?;
-        OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.dir.join(format!("limited-until-{runner}.write.lock")))
+        open_lock_file(&self.dir.join(format!("limited-until-{runner}.write.lock")))
     }
 
     /// Takes the prober lock of `runner` without waiting: `None` when another holder (in this
     /// process or another) has it.
     pub fn try_lock(&self, runner: &str) -> io::Result<Option<ProberLock>> {
         fs::create_dir_all(&self.dir)?;
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.lock_path(runner))?;
-        if lock_exclusive_now(&file)? {
-            Ok(Some(ProberLock { _file: file }))
-        } else {
-            Ok(None)
-        }
+        Ok(open_lock_file(&self.lock_path(runner))?
+            .try_lock()?
+            .map(|lock| ProberLock { _lock: lock }))
     }
 }
 
-#[cfg(unix)]
-fn lock_exclusive_now(file: &File) -> io::Result<bool> {
-    use std::os::fd::AsRawFd as _;
-    // SAFETY: `flock` on a descriptor this function borrows for the call.
-    let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if result == 0 {
-        return Ok(true);
-    }
-    let error = io::Error::last_os_error();
-    if error.kind() == io::ErrorKind::WouldBlock {
-        Ok(false)
-    } else {
-        Err(error)
-    }
-}
-
-#[cfg(not(unix))]
-fn lock_exclusive_now(_file: &File) -> io::Result<bool> {
-    Ok(true)
-}
-
-#[cfg(unix)]
-fn lock_exclusive(file: &File) -> io::Result<()> {
-    use std::os::fd::AsRawFd as _;
-    loop {
-        // SAFETY: `flock` on a descriptor this function borrows for the call.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn lock_exclusive(_file: &File) -> io::Result<()> {
-    Ok(())
+/// Opens (creating) a lock file with the mode `File::create` gave it: 0666 less the umask.
+fn open_lock_file(path: &Path) -> io::Result<LockFile> {
+    LockFile::open(path, LockOptions::default().mode(0o666))?
+        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
 }
 
 /// What one recheck of a usage wait found.

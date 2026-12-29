@@ -41,6 +41,7 @@ use bongos_checks_model::evidence::{
 };
 use bongos_checks_model::verdict::NoVerdictReason;
 use bongos_checks_model::{Applicability, EffectiveSet, NamedSets, Row, effective_set};
+use bongos_core::cancel::CancelToken;
 use bongos_project_repo::{ProjectRepo, StateEvent, StateHandle, StateRead, StateTx, StateWriter};
 use bongos_project_repo_model::{DefinitionNode, DefinitionTree};
 use futures::channel::{mpsc, oneshot};
@@ -140,7 +141,7 @@ pub(crate) struct Decider {
 /// The stop handle and second tree leases of a group's closing run, from before its trees are
 /// made ready until it ends: a drain stops the run and releases the leases.
 pub(crate) struct GroupRunHold {
-    pub(crate) stop: crate::process::StopHandle,
+    pub(crate) stop: CancelToken,
     pub(crate) leases: crate::engine::Leases,
 }
 

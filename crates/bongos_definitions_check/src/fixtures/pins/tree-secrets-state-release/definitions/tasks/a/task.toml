@@ -1,0 +1,11 @@
+schema = 1
+id = "a"
+goal = "a"
+kind = "other"
+created = 2026-01-01T10:00:00Z
+goal_note = "AKIAIOSFODNN7EXAMPLE"
+
+[[todos]]
+id = "t1"
+name = "go"
+workflow = "nowhere"

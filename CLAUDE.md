@@ -86,6 +86,21 @@ A new box is anything the user can see, switch to or kill: a view, a list, a log
 
 The test `claude_md_states_the_every_surface_is_a_buffer_rule` keeps this section in place.
 
+# Shared core helpers
+
+`crates/bongos_core` holds the helpers several bongos crates need. It names no UI, settings or bongos crate. Use it instead of writing a new copy:
+
+* `fs`: atomic file writes (`write_atomic` and its checked and option forms), `create_atomic` and `write_if_absent`.
+* `ids`: new ids (UUID v7) and slugs.
+* `paths`: data-directory paths (`project_hex`, `checkout_cache_dir`) and `expand_home`.
+* `cancel`: `CancelToken`, a flag that stops work early and a future that resolves when it is set.
+* `time`: the `Clock` and `AsyncClock` traits, `SystemClock`, `FakeClock` (with the `test-support` feature), `Timestamp`, duration parsing, the age and duration formatters and the `serde_as` forms.
+* `process`: `ProcessIdentity` (pid plus start time), `start_time`, `process_is`, `pid_exists` and `pid_alive`.
+* `lock`: lock files held by a process (`LockFile`, `LockGuard`).
+* `jsonl`: JSON lines files, append and read.
+
+The guard `script/bongos/core-helpers-check` fails on a new copy of one of these (see its ceilings in `script/bongos/core-helpers-ceilings`). Lowering a ceiling, after a copy is removed, is done in `core-helpers-ceilings`.
+
 # GPUI
 
 GPUI is a UI framework which also provides primitives for state and concurrency management.
@@ -200,3 +215,12 @@ Other entities can then register a callback to handle these events by doing `cx.
 - Redact JSON and TOML through `redact_json` and `redact_toml` (`redact_toml_document` for rendered records).
 - `script/bongos/redaction-check` counts the hand-written redaction functions and closures and compares the count with `script/bongos/redaction-budget.txt`.
 - The budget only goes down: a pull request that removes one lowers the number in the same pull request, and a new hand-written scrub or redact function needs the redactor instead.
+
+# Definition rules
+
+- A crate adds definition rules only through its `contribute(set, context)`, listed as its `RULES` in `CONTRIBUTORS` (`bongos_definitions_check`). Nothing else registers a validator, tree check or hook.
+- A rule that needs data takes it from the `RuleContext` or the `DefinitionRuleSet`, never from a `static`. A `static` in a definition-rule module (an interior-mutable one: `Mutex`, `RwLock`, `OnceLock`, `LazyLock`, an atomic) is allowed only when listed in `script/bongos/definition-rules-allow` with a reason, and no rule reads it.
+- Extra keys in another crate's file are declared with `extends`; workflow node keys with `node_key`.
+- Problems are `Diagnostic`s with structured fields, never text another crate parses (no `split_line`). Do not add `*Problem` or `*Diagnostic` types: `script/bongos/problem-types-ceiling` holds the count, which may only go down.
+- Hooks have names; compare them by name, never by `fn_addr_eq`.
+- `script/bongos/definition-rules-check` enforces this from `script/bongos/check`; its self-test is `script/bongos/fixtures/definition_rules_check_test.py`.

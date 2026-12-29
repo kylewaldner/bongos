@@ -68,13 +68,11 @@ pub struct SyncData {
 
 /// The age of `at` as of `now`, in words ("4 s ago", "3 min ago", "2 h ago", "5 d ago").
 pub fn ago(at: UnixSeconds, now: UnixSeconds) -> String {
-    let seconds = now.saturating_sub(at);
-    match seconds {
-        0..=59 => format!("{seconds} s ago"),
-        60..=3599 => format!("{} min ago", seconds / 60),
-        3600..=86399 => format!("{} h ago", seconds / 3600),
-        _ => format!("{} d ago", seconds / 86400),
-    }
+    bongos_core::time::format_age(
+        bongos_core::time::Timestamp::from_unix_seconds(i64::try_from(at).unwrap_or(i64::MAX)),
+        bongos_core::time::Timestamp::from_unix_seconds(i64::try_from(now).unwrap_or(i64::MAX)),
+        bongos_core::time::AgeStyle::SpacedUnits,
+    )
 }
 
 /// ` (<label>)` when the provenance has a label, else nothing.
