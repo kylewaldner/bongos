@@ -128,11 +128,7 @@ impl JobHost for CliJobHost<'_> {
     /// plan-specific names (private repository names and URLs) in the verbs that hold the plan;
     /// this process holds no plan.
     fn scrub(&self, text: &str) -> String {
-        let secrets: Vec<String> = super::hosted_setup_cli::SECRET_VARIABLES
-            .iter()
-            .filter_map(|name| self.env.var(name))
-            .filter(|value| !value.is_empty())
-            .collect();
+        let secrets = super::hosted_setup_cli::secret_values(&|name| self.env.var(name));
         bongos_hosted::scrub::Scrub::new(secrets, Vec::<String>::new(), None).text(text)
     }
 
