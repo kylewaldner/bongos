@@ -221,10 +221,20 @@ async fn the_hosts_lane_table_fills_the_pulls_and_pools_fields(cx: &mut gpui::Te
     let table = host.lane_table(&commit).unwrap();
 
     let kind = &table.kinds[0];
-    let pulls: Vec<_> = kind.pulls.values.iter().map(|entry| &entry.value.queue).collect();
+    let pulls: Vec<_> = kind
+        .pulls
+        .values
+        .iter()
+        .map(|entry| &entry.value.queue)
+        .collect();
     assert_eq!(pulls, ["fixes"]);
     let binding = kind.binding.as_ref().expect("the kind has a binding");
-    let pools: Vec<_> = binding.pools.values.iter().map(|need| &need.value.pool).collect();
+    let pools: Vec<_> = binding
+        .pools
+        .values
+        .iter()
+        .map(|need| &need.value.pool)
+        .collect();
     assert_eq!(pools, ["jobs"]);
     assert_eq!(binding.hooks.len(), 1);
     assert_eq!(binding.hooks[0].0, "before_job");
