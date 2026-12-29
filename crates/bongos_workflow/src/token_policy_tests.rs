@@ -210,30 +210,99 @@ fn node_token_unread_without_a_statement_keeps_only_the_default() {
     ));
 }
 
+/// The value of a profile's API key: fake.
+const API_VALUE: &str = "model-api-key-value-for-tests";
+
+/// [`token_edits`] with a profile-bound API key that is no repository's token.
+fn edits_with_an_api_key() -> Vec<EnvEdit> {
+    let mut edits = token_edits();
+    edits.push(EnvEdit::secret(
+        "MODEL_API_KEY".to_string(),
+        "MODEL_KEY".to_string(),
+        API_VALUE.to_string(),
+    ));
+    edits
+}
+
+/// Asserts the edits of a node whose grants were not read keep the default and the API key and
+/// drop the other token.
+fn assert_unread_keeps_the_default_and_the_api_key(edits: &[EnvEdit]) {
+    let env = applied(edits);
+    assert_eq!(env.get("GH_TOKEN").map(String::as_str), Some(WORK_VALUE));
+    assert_eq!(
+        env.get("MODEL_API_KEY").map(String::as_str),
+        Some(API_VALUE)
+    );
+    assert!(!env.contains_key("SHIP_PAT"), "{env:?}");
+    assert!(env.values().all(|seen| !seen.contains(SHIP_VALUE)));
+    assert_eq!(env["CARGO_TERM_COLOR"], "never");
+}
+
 #[test]
-fn node_token_unread_for_an_undeclared_repository_keeps_no_token() {
-    // The run's repository is not among the declared ones, so its tokens cannot be told apart:
-    // no secret but a declared default is kept.
-    let lib = RepoAccess {
-        name: "lib".to_string(),
-        url: "https://example.test/o/lib.git".to_string(),
-        token: "LIB_TOKEN".to_string(),
-        other_tokens: Vec::new(),
-    };
-    let facts = token_facts("plain", "project");
+fn node_token_unread_for_an_undeclared_repository_keeps_unrelated_secrets() {
+    // The run's repository (`lib`) is not among the declared ones: an API key is no token of any
+    // declared repository and is kept; `app`'s other token is dropped wherever the run is.
+    let mut facts = token_facts("plain", "project");
+    facts.repository = Some("lib".to_string());
     let tokens = node_edits(
-        token_edits(),
-        &[lib],
+        edits_with_an_api_key(),
+        &[app_access()],
         &TokenGrants::Unread("not readable".to_string()),
         Some(&facts),
         None,
         None,
     )
     .unwrap();
-    let env = applied(&tokens.edits);
-    assert!(env.values().all(|seen| !seen.contains(SHIP_VALUE)));
-    assert!(env.values().all(|seen| !seen.contains(WORK_VALUE)));
-    assert_eq!(env["CARGO_TERM_COLOR"], "never");
+    assert_unread_keeps_the_default_and_the_api_key(&tokens.edits);
+}
+
+#[test]
+fn node_token_unread_for_a_run_with_no_repository_drops_other_tokens() {
+    let root = TempDir::new().unwrap();
+    let definition = parse(SHIP_PR).unwrap();
+    let mut binding: RunBinding = crate::dispatch_tests::binding(root.path(), "ship PR");
+    binding.setup.env = edits_with_an_api_key();
+    binding.setup.repositories = Vec::new();
+    binding.setup.gate = None;
+    binding.setup.token_grants = TokenGrants::Unread("not readable".to_string());
+    let _declared = DeclaredOnThisThread::new(vec![app_access()]);
+
+    let tokens = node_edits_for(&binding, &definition, "publish").unwrap();
+    assert_unread_keeps_the_default_and_the_api_key(&tokens.edits);
+}
+
+#[test]
+fn node_token_unread_for_a_repository_known_only_from_settings_drops_other_tokens() {
+    // The settings were read while the project declaring `app` was open; it has closed since, so
+    // only the settings' snapshot knows `app`, and it still names its other token.
+    let repository = bongos_work::settings::Repository {
+        name: "app".to_string(),
+        path: String::new(),
+        setup_command: None,
+        merge_is_ship: false,
+        deployments: false,
+        branch_template: "{slug}".to_string(),
+        worktree_root: None,
+        url: Some("https://example.test/o/app.git".to_string()),
+        default_branch: None,
+        merge_method: Some("merge".to_string()),
+        token: Some("WORK_TOKEN".to_string()),
+    };
+    let snapshot = crate::builtin_run::settings_access(vec![repository], &[app_access()]);
+    assert_eq!(snapshot, vec![app_access()]);
+    let declared = crate::repo_access::merge_declared(Vec::new(), snapshot);
+
+    let facts = token_facts("plain", "project");
+    let tokens = node_edits(
+        edits_with_an_api_key(),
+        &declared,
+        &TokenGrants::Unread("not readable".to_string()),
+        Some(&facts),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_unread_keeps_the_default_and_the_api_key(&tokens.edits);
 }
 
 #[test]
