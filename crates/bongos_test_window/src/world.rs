@@ -2,8 +2,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use editor::Editor;
-use fs::FakeFs;
-use gpui::{App, AppContext as _, BorrowAppContext as _, Entity, Pixels, Size, TestAppContext, VisualTestContext};
+use fs::{FakeFs, Fs as _};
+use gpui::{
+    App, AppContext as _, BorrowAppContext as _, Entity, Pixels, Size, TestAppContext,
+    VisualTestContext,
+};
 use project::{Project, ProjectPath};
 use settings::SettingsStore;
 use theme::LoadThemes;
@@ -115,8 +118,13 @@ pub async fn app_with_window(cx: &mut TestAppContext, options: Options<'_>) -> W
 
     let fs = app_state.fs.as_fake();
     for (path, content) in files {
-        fs.insert_file(Path::new(root).join(path), content.as_bytes().to_vec())
-            .await;
+        let full = Path::new(root).join(path);
+        if let Some(parent) = full.parent() {
+            fs.create_dir(parent)
+                .await
+                .expect("the parent directory is created");
+        }
+        fs.insert_file(full, content.as_bytes().to_vec()).await;
     }
     let project = Project::test(fs.clone(), [Path::new(root)], cx).await;
 
