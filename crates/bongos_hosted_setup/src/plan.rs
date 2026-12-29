@@ -259,7 +259,7 @@ fn listing_json(listing: &SetupListing) -> Value {
 
 /// The files the plan writes, as `(target, path, content digest)`, and what the repositories hold
 /// now for each file the plan looks at, as `(key, current text)`.
-struct Digests {
+pub(crate) struct Digests {
     written: Vec<(String, String, String)>,
     before: Vec<(String, Option<String>)>,
 }
@@ -279,7 +279,7 @@ fn listed_target(target: FileTarget) -> Target {
 /// listing (with the comparison set up's apply makes: as generated, missing, edited by hand or
 /// changed) and the digests from that one read. A failed read refuses the plan: a statement
 /// cannot bind a state that is not known.
-fn set_up_reads(
+pub(crate) fn set_up_reads(
     proposal: &Proposal,
     input: &SetUpInput,
     forge: &dyn Forge,

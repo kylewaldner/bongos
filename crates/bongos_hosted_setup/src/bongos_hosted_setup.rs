@@ -6,6 +6,7 @@ pub mod apply;
 pub mod git_writes;
 pub mod person;
 pub mod plan;
+pub mod session;
 pub mod set_up;
 pub mod switch;
 pub mod switch_mode;
@@ -23,6 +24,8 @@ mod person_tests;
 mod plan_tests;
 #[cfg(test)]
 mod scenario_tests;
+#[cfg(test)]
+mod session_tests;
 #[cfg(test)]
 mod set_up_tests;
 #[cfg(test)]
