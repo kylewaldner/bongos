@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Keeps the code-hosting provider behind bongos_forge.
+
+Counts, over crates/ outside crates/bongos_forge and the excluded crates, the `impl Forge for` blocks
+(`forge_impls`) and the spawns of the `gh` command line tool (`gh_spawns`), and fails when a count rises
+above its ceiling in script/bongos/forge-ceilings.txt. A lower count prints a line to lower the ceiling.
+Also fails on three patterns that are never right:
+  1. `replacen(` with a "verify: argument (rewriting a message to fake a verified status).
+  2. A bongos_forge dependency with the test-support feature outside [dev-dependencies].
+  3. `mod fake` in the bongos_forge crate root without its cfg attribute right before it.
+Usage: forge-check [<repository root>]   (default: the root above script/bongos)
+Standard library only.
+"""
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CEILINGS = "script/bongos/forge-ceilings.txt"
+FORGE_ROOT = "crates/bongos_forge/src/bongos_forge.rs"
+
+FORGE_IMPL = re.compile(r"impl\s+(\w+::)*Forge\s+for")
+GH_SPAWN = re.compile(r'(?:Command::new|new_command)\(\s*"gh"')
+REPLACEN_VERIFY = re.compile(r'replacen\([^;]*?"verify: ')
+MOD_FAKE = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?\s+)?mod\s+fake\w*\s*;", re.M)
+CFG = '#[cfg(any(test, feature = "test-support"))]'
+
+
+def strip_comments(text):
+    """Blanks `//` comments (keeping line numbers) so prose does not match."""
+    return re.sub(r"//[^\n]*", lambda m: " " * len(m.group(0)), text)
+
+
+def line_of(text, at):
+    return text.count("\n", 0, at) + 1
+
+
+def read(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+
+def parse_ceilings(path):
+    ceilings = {}
+    excluded = []
+    for raw in read(path).splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if key == "excluded_crates":
+            excluded = value.split()
+        else:
+            ceilings[key] = int(value)
+    return ceilings, excluded
+
+
+def walk(base, suffix=None, name=None):
+    for here, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if d not in ("target", ".git"))
+        for file in sorted(files):
+            if (suffix and file.endswith(suffix)) or (name and file == name):
+                yield os.path.join(here, file)
+
+
+def counts(root, excluded):
+    """The (forge_impls, gh_spawns) counts outside bongos_forge and the excluded crates."""
+    crates = os.path.join(root, "crates")
+    skip = {"bongos_forge", *excluded}
+    impls = spawns = 0
+    for path in walk(crates, suffix=".rs"):
+        rel = os.path.relpath(path, crates).replace(os.sep, "/")
+        if rel.split("/", 1)[0] in skip:
+            continue
+        text = strip_comments(read(path))
+        impls += len(FORGE_IMPL.findall(text))
+        spawns += len(GH_SPAWN.findall(text))
+    return {"forge_impls": impls, "gh_spawns": spawns}
+
+
+def deny_verify_rewrites(root):
+    found = []
+    crates = os.path.join(root, "crates")
+    for path in walk(crates, suffix=".rs"):
+        text = strip_comments(read(path))
+        for m in REPLACEN_VERIFY.finditer(text):
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            found.append(f'{rel}:{line_of(text, m.start())}: replacen with a "verify: argument')
+    return found
+
+
+def deny_test_support(root):
+    found = []
+    crates = os.path.join(root, "crates")
+    for path in walk(crates, name="Cargo.toml"):
+        rel = os.path.relpath(path, root).replace(os.sep, "/")
+        section = ""
+        for number, raw in enumerate(read(path).splitlines(), 1):
+            line = raw.split("#", 1)[0].strip()
+            if line.startswith("["):
+                section = line.strip("[] ")
+                continue
+            if "test-support" not in line:
+                continue
+            table = section.endswith("dependencies.bongos_forge")
+            inline = re.match(r"bongos_forge\b", line) is not None
+            if (table and re.match(r"features\s*=", line)) or inline:
+                if not section.startswith("dev-dependencies") and not section.endswith(("dev-dependencies", "dev-dependencies.bongos_forge")):
+                    found.append(f"{rel}:{number}: bongos_forge test-support outside [dev-dependencies]")
+    return found
+
+
+def deny_ungated_fake(root):
+    path = os.path.join(root, FORGE_ROOT)
+    if not os.path.exists(path):
+        return []
+    text = read(path)
+    found = []
+    for m in MOD_FAKE.finditer(text):
+        before = text[: m.start()].rstrip().splitlines()
+        if not before or before[-1].strip() != CFG:
+            found.append(f"{FORGE_ROOT}:{line_of(text, m.start())}: mod fake without {CFG}")
+    return found
+
+
+def main(argv):
+    if len(argv) > 2:
+        print("usage: forge-check [<repository root>]", file=sys.stderr)
+        return 2
+    root = argv[1] if len(argv) == 2 else os.path.dirname(os.path.dirname(HERE))
+    ceilings, excluded = parse_ceilings(os.path.join(root, CEILINGS))
+    failed = False
+    actual = counts(root, excluded)
+    for key, count in actual.items():
+        ceiling = ceilings.get(key)
+        if ceiling is None:
+            print(f"{CEILINGS}: no ceiling for {key} (now {count})")
+            failed = True
+        elif count > ceiling:
+            print(f"{key} is {count}, above its ceiling {ceiling}: go through bongos_forge (Arc<dyn Forge>) instead of a new impl or gh spawn")
+            failed = True
+        elif count < ceiling:
+            print(f"{key} is {count}: lower the ceiling to {count} in {CEILINGS}")
+    for found in (deny_verify_rewrites(root), deny_test_support(root), deny_ungated_fake(root)):
+        for line in found:
+            print(line)
+        failed = failed or bool(found)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
