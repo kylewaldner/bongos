@@ -63,6 +63,10 @@ run_check strings-self-test "$here/check-strings" --self-test
 
 run_check strings "$here/check-strings"
 
+run_check "emacs macOS keymap self-test" python3 "$here/fixtures/emacs_macos_keymap_test.py"
+
+run_check "emacs macOS keymap" python3 "$here/emacs-macos-keymap" --check
+
 run_check licenses "$BONGOS_ROOT/script/check-licenses"
 
 run_check license-fields "$here/check-license-fields"

@@ -1,0 +1,71 @@
+{
+  "edits": [
+    {
+      "why": "On macOS the base keymap block that holds the prefix rows is skipped while the Git panel has focus.",
+      "anchor": "  {",
+      "occurrence": 1,
+      "insert_after": ["    \"context\": \"!GitPanel\","]
+    },
+    {
+      "why": "The M-g prefix note is Linux specific: on macOS the git rows come from the default keymap.",
+      "anchor": "      // M-g is a prefix: the default `alt-g b`, `alt-g m` and `alt-g r` git rows complete it too.",
+      "replace": ["      // M-g is a prefix."]
+    },
+    {
+      "why": "Command is Meta on macOS and cmd-space is Spotlight, so just-one-space stays on ctrl-c space.",
+      "anchor": "      \"ctrl-c space\": \"emacs::JustOneSpace\", // just-one-space, the stand-in for M-SPC on macOS",
+      "replace": ["      \"ctrl-c space\": \"emacs::JustOneSpace\", // just-one-space, where Command is Meta and cmd-space is Spotlight"]
+    },
+    {
+      "why": "Command is Meta on macOS and cmd-% is the screenshot key, so query-replace stays on ctrl-c %.",
+      "anchor": "      \"ctrl-c %\": \"query_replace::QueryReplace\", // query-replace, the stand-in for M-% on macOS",
+      "replace": ["      \"ctrl-c %\": \"query_replace::QueryReplace\", // query-replace, where Command is Meta and cmd-% is the screenshot key"]
+    },
+    {
+      "why": "cmd-h stays the macOS hide key, so mark-paragraph is on Option only.",
+      "anchor": "      \"alt-h\": \"emacs::MarkParagraph\", // mark-paragraph",
+      "replace": ["      \"alt-h\": \"emacs::MarkParagraph\", // mark-paragraph (Option only: cmd-h stays the macOS hide key)"]
+    },
+    {
+      "why": "Command is Meta on macOS and cmd-h hides the app, so mark-paragraph stays on ctrl-c h.",
+      "anchor": "      \"ctrl-c h\": \"emacs::MarkParagraph\", // mark-paragraph, the stand-in for M-h on macOS",
+      "replace": ["      \"ctrl-c h\": \"emacs::MarkParagraph\", // mark-paragraph, where Command is Meta and cmd-h hides the app"]
+    },
+    {
+      "why": "On macOS ctrl-g is not bound in the Workspace block; it moves to its own block that leaves the Git panel's ctrl-g chords alone.",
+      "anchor": "      \"ctrl-g\": \"emacs::KeyboardQuit\", // keyboard-quit",
+      "occurrence": 2,
+      "replace": []
+    },
+    {
+      "why": "keyboard-quit outside editors on macOS, where the Git panel keeps its ctrl-g chords.",
+      "anchor": "  {",
+      "occurrence": 24,
+      "insert_after": [
+        "    // keyboard-quit outside editors; the GitPanel keeps its ctrl-g chords.",
+        "    \"context\": \"Workspace && !GitPanel\",",
+        "    \"bindings\": {",
+        "      \"ctrl-g\": \"emacs::KeyboardQuit\", // keyboard-quit",
+        "    },",
+        "  },",
+        "  {"
+      ]
+    },
+    {
+      "why": "On macOS the terminal needs copy and paste keys, since ctrl-c and ctrl-y belong to the terminal program.",
+      "anchor": "      \"ctrl-g\": [\"terminal::SendKeystroke\", \"ctrl-g\"],",
+      "occurrence": 1,
+      "insert_after": [
+        "      // Copy and paste, since ctrl-c and ctrl-y belong to the terminal program.",
+        "      \"ctrl-shift-c\": \"terminal::Copy\",",
+        "      \"ctrl-shift-v\": \"terminal::Paste\","
+      ]
+    },
+    {
+      "why": "On macOS cmd-c is Copy in Markdown, the project panel, the variable list and the keymap editor, so their ctrl-c blocks are dropped.",
+      "anchor": "    },",
+      "occurrence": 26,
+      "delete_through": "      \"ctrl-c\": \"keymap_editor::CopyAction\","
+    }
+  ]
+}
