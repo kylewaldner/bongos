@@ -4,6 +4,7 @@
 //! it expects (`Expect`). `check` loads each distinct keymap once, checks every row against it, and
 //! fails with every failing row listed by table name and index.
 
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{KeyBinding, KeyContext, Keymap, Keystroke, TestAppContext};
@@ -314,6 +315,104 @@ pub fn normalize_keys(keys: &str) -> String {
         .join(" ")
 }
 
+/// The census: for each old keymap test file, how many distinct queries it made to the keymap, read
+/// from `census.toml`. A table of the same name must make at least as many.
+const CENSUS: &str = include_str!("../census.toml");
+
+/// The `name = integer` entries of a census file; blank lines and `#` comments are skipped.
+pub fn census_entries(text: &str) -> BTreeMap<String, usize> {
+    let mut entries = BTreeMap::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (name, value) = line
+            .split_once('=')
+            .unwrap_or_else(|| panic!("census line is not `name = count`: {line:?}"));
+        let value = value
+            .trim()
+            .parse::<usize>()
+            .unwrap_or_else(|error| panic!("census line {line:?}: {error}"));
+        if entries.insert(name.trim().to_string(), value).is_some() {
+            panic!("census names {} twice", name.trim());
+        }
+    }
+    entries
+}
+
+/// How many queries the table `name` must make, from the census text, if it has an entry.
+pub fn census_minimum_in(text: &str, name: &str) -> Option<usize> {
+    census_entries(text).get(name).copied()
+}
+
+/// How many tests of the old file `name` move to the window tests unchanged: 0 when none do.
+pub fn moved_tests_in(text: &str, name: &str) -> usize {
+    census_minimum_in(text, &format!("{name}_moved")).unwrap_or(0)
+}
+
+/// `moved_tests_in` for the checked-in census.
+pub fn moved_tests(name: &str) -> usize {
+    moved_tests_in(CENSUS, name)
+}
+
+/// The number of distinct queries a table makes to its keymaps: each row expands per platform, a
+/// forward row counts once per distinct `(binding count of its keymap, keys, contexts)`, a
+/// `KeyFor` row once per distinct `(binding count, action)`, and a `Registered` row makes none.
+pub fn census_count(cx: &TestAppContext, rows: &[Row]) -> usize {
+    let mut sizes: Vec<(Loaded, usize)> = Vec::new();
+    let mut forward: HashSet<(usize, &str, &[&str])> = HashSet::new();
+    let mut reverse: HashSet<(usize, &str)> = HashSet::new();
+    for row in rows {
+        for loaded in row.load.expand() {
+            let size = match sizes.iter().find(|(seen, _)| *seen == loaded) {
+                Some(&(_, size)) => size,
+                None => {
+                    let size = Keymap::new(loaded.bindings(cx)).bindings().len();
+                    sizes.push((loaded, size));
+                    size
+                }
+            };
+            match row.expect {
+                Expect::Registered(_) => {}
+                Expect::KeyFor { action, .. } => {
+                    reverse.insert((size, action));
+                }
+                _ => {
+                    forward.insert((size, row.keys, row.contexts));
+                }
+            }
+        }
+    }
+    forward.len() + reverse.len()
+}
+
+/// The table's census count, or a report naming the table when it is below `minimum`.
+pub fn try_census(
+    cx: &TestAppContext,
+    name: &str,
+    rows: &[Row],
+    minimum: usize,
+) -> Result<usize, String> {
+    let count = census_count(cx, rows);
+    if count >= minimum {
+        Ok(count)
+    } else {
+        Err(format!(
+            "{name}: the table makes {count} distinct keymap queries, fewer than the {minimum} the old file made"
+        ))
+    }
+}
+
+/// Checks the table `name` makes at least as many distinct queries as `census.toml` says the old
+/// file of that name made, and panics naming the table when it does not.
+pub fn check_census(cx: &TestAppContext, name: &str, rows: &[Row]) {
+    let minimum = census_minimum_in(CENSUS, name)
+        .unwrap_or_else(|| panic!("{name}: census.toml has no entry for this table"));
+    if let Err(report) = try_census(cx, name, rows, minimum) {
+        panic!("{report}");
+    }
+}
+
 mod tests {
     use super::*;
 
@@ -506,5 +605,158 @@ mod tests {
                 },
             }],
         );
+    }
+
+    fn pending_row(load: Load, keys: &'static str) -> Row {
+        Row {
+            load,
+            contexts: EDITOR,
+            keys,
+            expect: Expect::Pending,
+        }
+    }
+
+    /// The binding counts of a load, one per platform it is checked on.
+    fn sizes_of(load: Load, cx: &TestAppContext) -> Vec<usize> {
+        load.expand()
+            .into_iter()
+            .map(|loaded| Keymap::new(loaded.bindings(cx)).bindings().len())
+            .collect()
+    }
+
+    #[gpui::test]
+    fn a_table_at_its_census_minimum_passes_and_one_below_fails_naming_the_table(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let load = Load::Files(LINUX_EMACS_FILES);
+        let rows = [
+            pending_row(load, "ctrl-x r"),
+            pending_row(load, "ctrl-x"),
+            Row {
+                load,
+                contexts: EDITOR,
+                keys: "",
+                expect: Expect::KeyFor {
+                    action: "emacs::KillRectangle",
+                    keys: "ctrl-x r k",
+                },
+            },
+        ];
+        assert_eq!(census_count(cx, &rows), 3);
+        assert_eq!(try_census(cx, "enough", &rows, 3), Ok(3));
+        assert_eq!(try_census(cx, "enough", &rows, 1), Ok(3));
+        let report = try_census(cx, "short", &rows, 4).unwrap_err();
+        assert!(report.starts_with("short:"), "{report}");
+        assert!(report.contains("3 distinct"), "{report}");
+        assert!(report.contains("the 4 the old file"), "{report}");
+    }
+
+    #[gpui::test]
+    #[should_panic(expected = "no_such_table: census.toml has no entry")]
+    fn check_census_panics_for_a_table_with_no_entry(cx: &mut TestAppContext) {
+        init(cx);
+        check_census(cx, "no_such_table", &[]);
+    }
+
+    #[gpui::test]
+    fn the_same_row_twice_counts_once_and_registered_rows_count_none(cx: &mut TestAppContext) {
+        init(cx);
+        let load = Load::Files(LINUX_EMACS_FILES);
+        let row = pending_row(load, "ctrl-x r");
+        assert_eq!(census_count(cx, &[row]), 1);
+        assert_eq!(census_count(cx, &[row, row]), 1);
+        // The expectation does not matter, only what is asked of the keymap.
+        let other = Row {
+            expect: Expect::First("emacs::KillRectangle"),
+            ..row
+        };
+        assert_eq!(census_count(cx, &[row, other]), 1);
+        assert_eq!(census_count(cx, &[row, pending_row(load, "ctrl-x")]), 2);
+        let other_context = Row {
+            contexts: &["Workspace"],
+            ..row
+        };
+        assert_eq!(census_count(cx, &[row, other_context]), 2);
+        let registered = Row {
+            expect: Expect::Registered("emacs::KillRectangle"),
+            ..row
+        };
+        assert_eq!(census_count(cx, &[registered]), 0);
+        let key_for = |action| Row {
+            expect: Expect::KeyFor {
+                action,
+                keys: "ctrl-x r k",
+            },
+            ..row
+        };
+        let kill = key_for("emacs::KillRectangle");
+        assert_eq!(census_count(cx, &[kill, kill, registered]), 1);
+        assert_eq!(
+            census_count(cx, &[kill, key_for("emacs::YankRectangle")]),
+            2
+        );
+    }
+
+    #[gpui::test]
+    fn a_row_on_both_platforms_counts_per_platform_only_when_the_keymaps_differ(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let sizes = sizes_of(EMACS_ON_BOTH, cx);
+        assert_eq!(sizes.len(), 2);
+        let distinct = if sizes[0] == sizes[1] { 1 } else { 2 };
+        let row = pending_row(EMACS_ON_BOTH, "ctrl-x r");
+        assert_eq!(census_count(cx, &[row]), distinct);
+        assert_eq!(census_count(cx, &[row, row]), distinct);
+    }
+
+    const SAMPLE: &str = "# a comment\n\nfirst_keymap_tests = 12\n  second_keymap_tests=3  \nsecond_keymap_tests_moved = 2\n";
+
+    #[test]
+    fn census_text_is_read_with_comments_and_blank_lines_skipped() {
+        let entries = census_entries(SAMPLE);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(census_minimum_in(SAMPLE, "first_keymap_tests"), Some(12));
+        assert_eq!(census_minimum_in(SAMPLE, "second_keymap_tests"), Some(3));
+        assert_eq!(census_minimum_in(SAMPLE, "third_keymap_tests"), None);
+        assert_eq!(moved_tests_in(SAMPLE, "second_keymap_tests"), 2);
+        assert_eq!(moved_tests_in(SAMPLE, "first_keymap_tests"), 0);
+        assert_eq!(moved_tests_in(SAMPLE, "third_keymap_tests"), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "names first_keymap_tests twice")]
+    fn a_census_naming_a_table_twice_is_refused() {
+        census_entries("first_keymap_tests = 1\nfirst_keymap_tests = 2\n");
+    }
+
+    #[test]
+    fn the_checked_in_census_has_every_old_file_and_only_real_moved_entries() {
+        let entries = census_entries(CENSUS);
+        let counted: Vec<&String> = entries
+            .keys()
+            .filter(|key| !key.ends_with("_moved"))
+            .collect();
+        assert_eq!(counted.len(), 44, "{counted:?}");
+        // These three files read the keymap assets directly and never query a loaded keymap.
+        const NO_QUERIES: [&str; 3] = [
+            "mcp_keymap_tests",
+            "shell_env_keymap_tests",
+            "slack_keymap_tests",
+        ];
+        for key in &counted {
+            assert!(key.ends_with("_keymap_tests"), "{key}");
+            if !NO_QUERIES.contains(&key.as_str()) {
+                assert!(entries[*key] > 0, "{key} has no queries");
+            }
+        }
+        for (key, moved) in &entries {
+            if let Some(file) = key.strip_suffix("_moved") {
+                assert!(entries.contains_key(file), "{key} names no counted file");
+                assert!(*moved > 0, "{key} is zero");
+                assert_eq!(moved_tests(file), *moved);
+            }
+        }
     }
 }
