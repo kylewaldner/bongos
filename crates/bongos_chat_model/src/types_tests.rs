@@ -318,6 +318,29 @@ fn resolve_without_a_context_file_gives_an_empty_context() {
 }
 
 #[test]
+fn codex_files_are_reported_as_retired_and_claude_files_still_used() {
+    let root = seeded();
+    let dir = root.path().join("implement");
+    fs::write(dir.join("codex.toml"), "model = \"x\"\n").unwrap();
+    fs::write(dir.join("codex.md"), "For Codex.\n").unwrap();
+    fs::write(dir.join("claude.md"), "For Claude.\n").unwrap();
+    fs::write(dir.join("claude.toml"), "model = \"claude-opus-5-5\"\n").unwrap();
+
+    let resolved = resolve_in(&root, "implement", Agent::Claude).unwrap();
+    assert_eq!(resolved.retired_files, ["codex.toml", "codex.md"]);
+    assert_eq!(resolved.agent_context.as_deref(), Some("For Claude.\n"));
+    assert_eq!(resolved.overrides.model.as_deref(), Some("claude-opus-5-5"));
+    assert!(dir.join("codex.toml").is_file() && dir.join("codex.md").is_file());
+}
+
+#[test]
+fn a_type_without_codex_files_has_no_retired_files() {
+    let root = seeded();
+    let resolved = resolve_in(&root, "implement", Agent::Claude).unwrap();
+    assert!(resolved.retired_files.is_empty());
+}
+
+#[test]
 fn resolve_picks_the_agents_own_files() {
     let root = seeded();
     let dir = root.path().join("implement");
