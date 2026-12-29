@@ -12,6 +12,10 @@ workspace = true
 path = "src/bongos_checks.rs"
 doctest = false
 
+[features]
+# Compiles the test doubles of `test_support` for other crates' tests.
+test-support = []
+
 [dependencies]
 anyhow.workspace = true
 bongos_checks_model.workspace = true
