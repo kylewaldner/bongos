@@ -245,7 +245,7 @@ fn install(cx: &mut App) -> HealTiers {
 /// checks and hooks read.
 fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     SupervisionSettings::register(cx);
-    let mut rules = DefinitionRuleSet::new();
+    let mut rules = DefinitionRuleSet::default();
     contribute(&mut rules, &CheckSettings::empty());
     DefinitionFolders::register_all(&rules, cx);
     let check = HealTiers::new();

@@ -268,7 +268,7 @@ pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
 /// Registers the `routing/` folder and the seam the engine reads tables through; the seam routes
 /// only while `unattended_runs.enabled` is on.
 pub fn register(cx: &mut App) {
-    let mut rules = DefinitionRuleSet::new();
+    let mut rules = DefinitionRuleSet::default();
     contribute(&mut rules, &CheckSettings::empty());
     DefinitionFolders::register_all(&rules, cx);
     RoutingSeam::set(

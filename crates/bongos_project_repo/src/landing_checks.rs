@@ -8,11 +8,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use bongos_project_repo_model::Diagnostic;
 use bongos_project_repo_model::checks::{
     AmendOutcome, CheckOutcome, CheckPhase, LiveSource, Stamp,
 };
 use bongos_project_repo_model::{ChangeMeta, ChangeSummary, DefinitionTree, Problem, RelPath};
 use bongos_work_model::ProjectFile;
+use bongos_workflow_model::{Definition, DefinitionSource, NamedHook};
 use futures::future::BoxFuture;
 use gpui::{App, Global};
 
@@ -31,7 +33,7 @@ pub struct CheckInput<'a> {
     pub summary: &'a ChangeSummary,
     pub meta: &'a ChangeMeta,
     /// The workflow validation hooks registered in the app.
-    pub hooks: &'a [bongos_workflow_model::ValidationHook],
+    pub hooks: &'a [NamedHook],
     pub live: &'a bongos_project_repo_model::checks::LiveFacts,
     /// What a check that bounds its own run (a `script` check) waits on.
     pub(crate) timer: crate::landing_queue::Timer,
@@ -91,9 +93,50 @@ pub trait AmendingCheck: Send + Sync + 'static {
 /// Parses the value a `[[landing.checks]]` entry's `run` table holds under the kind's name.
 pub type CheckKindParser = fn(&toml::Value) -> Result<Arc<dyn LandingCheck>, String>;
 
-/// Validates one file of a registered definition folder: its path relative to `definitions/`
-/// and its text.
-pub type FolderValidator = fn(&Path, &str) -> Vec<Problem>;
+/// What a [`FolderValidator`] runs over one file of its folder: the file's path relative to
+/// `definitions/`, its text and the rule set it runs in. It leaves each finding's `rule` empty;
+/// the set stamps the folder's name.
+pub type FolderValidatorFn =
+    Arc<dyn Fn(&Path, &str, &crate::DefinitionRuleSet) -> Vec<Diagnostic> + Send + Sync>;
+
+/// Validates the files of a registered definition folder, known by its name.
+#[derive(Clone)]
+pub struct FolderValidator {
+    pub name: &'static str,
+    pub validate: FolderValidatorFn,
+}
+
+impl FolderValidator {
+    pub fn new(
+        name: &'static str,
+        validate: impl Fn(&Path, &str, &crate::DefinitionRuleSet) -> Vec<Diagnostic>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self {
+            name,
+            validate: Arc::new(validate),
+        }
+    }
+
+    /// A validator of a function that gives problems, named by the function's type: the path of
+    /// a function item (or of the closure), so one function always gives the same name.
+    pub fn from_problems<F>(validator: F) -> Self
+    where
+        F: Fn(&Path, &str) -> Vec<Problem> + Send + Sync + 'static,
+    {
+        Self::new(
+            std::any::type_name_of_val(&validator),
+            move |path, text, _| {
+                validator(path, text)
+                    .iter()
+                    .map(Diagnostic::from_problem)
+                    .collect()
+            },
+        )
+    }
+}
 
 /// Whether a todo's workflow resolves in the user's or the shipped workflows (the project's own
 /// `workflows/` folder is read from the tree).
@@ -121,7 +164,7 @@ pub struct CheckRegistry {
     pub(crate) live: Vec<Arc<dyn LiveSource>>,
     pub(crate) prefetch: Vec<Arc<dyn LivePrefetch>>,
     pub(crate) workflows: Option<WorkflowResolver>,
-    pub(crate) hooks: Vec<bongos_workflow_model::ValidationHook>,
+    pub(crate) hooks: Vec<NamedHook>,
     pub(crate) approval_hooks: Vec<Arc<dyn crate::approval::ApprovalHook>>,
 }
 
@@ -137,13 +180,7 @@ impl CheckRegistry {
         );
         self.folders.extend(more.folders.iter().cloned());
         for hook in &more.hooks {
-            if !self
-                .hooks
-                .iter()
-                .any(|known| std::ptr::fn_addr_eq(*known, *hook))
-            {
-                self.hooks.push(*hook);
-            }
+            add_named(&mut self.hooks, hook.clone());
         }
         self.live.extend(more.live.iter().cloned());
         self.prefetch.extend(more.prefetch.iter().cloned());
@@ -154,6 +191,15 @@ impl CheckRegistry {
         }
         self
     }
+}
+
+/// Adds `hook` to `hooks` unless a hook of its name is there already; whether it was added.
+pub(crate) fn add_named(hooks: &mut Vec<NamedHook>, hook: NamedHook) -> bool {
+    if hooks.iter().any(|known| known.name == hook.name) {
+        return false;
+    }
+    hooks.push(hook);
+    true
 }
 
 #[derive(Default)]
@@ -208,33 +254,56 @@ impl CheckKinds {
 pub struct DefinitionFolders;
 
 impl DefinitionFolders {
-    pub fn register(name: &str, validator: FolderValidator, cx: &mut App) {
+    pub fn register(
+        name: &str,
+        validator: impl Fn(&Path, &str) -> Vec<Problem> + Send + Sync + 'static,
+        cx: &mut App,
+    ) {
+        Self::register_validator(name, FolderValidator::from_problems(validator), cx);
+    }
+
+    /// Registers the folder `name` with `validator`.
+    pub fn register_validator(name: &str, validator: FolderValidator, cx: &mut App) {
         global_mut(cx).folders.push((name.to_string(), validator));
     }
 
     /// Registers every folder and every workflow validation hook of `rules`, in order.
     pub fn register_all(rules: &crate::DefinitionRuleSet, cx: &mut App) {
         for (name, validator) in rules.folders() {
-            Self::register(name, *validator, cx);
+            Self::register_validator(name, validator.clone(), cx);
         }
         for hook in rules.hooks() {
-            Self::register_hook(*hook, cx);
+            Self::register_named_hook(hook.clone(), cx);
         }
     }
 
-    /// Registers the workflow validation `hook`; registering it twice keeps one.
-    pub fn register_hook(hook: bongos_workflow_model::ValidationHook, cx: &mut App) {
-        let hooks = &mut global_mut(cx).hooks;
-        if !hooks.iter().any(|known| std::ptr::fn_addr_eq(*known, hook)) {
-            hooks.push(hook);
-        }
+    /// Registers the workflow validation `hook`; a second hook of its name is not added.
+    pub fn register_named_hook(hook: NamedHook, cx: &mut App) {
+        add_named(&mut global_mut(cx).hooks, hook);
     }
 
-    /// Takes the workflow validation `hook` out again, as when its feature is turned off.
-    pub fn unregister_hook(hook: bongos_workflow_model::ValidationHook, cx: &mut App) {
-        global_mut(cx)
-            .hooks
-            .retain(|known| !std::ptr::fn_addr_eq(*known, hook));
+    /// Registers the workflow validation function `hook`; registering it twice keeps one.
+    pub fn register_hook<F>(hook: F, cx: &mut App)
+    where
+        F: Fn(&Definition, &dyn DefinitionSource) -> Vec<bongos_workflow_model::Diagnostic>
+            + Send
+            + Sync
+            + 'static,
+    {
+        Self::register_named_hook(NamedHook::from_fn(hook), cx);
+    }
+
+    /// Takes the workflow validation function `hook` out again, as when its feature is turned
+    /// off.
+    pub fn unregister_hook<F>(hook: F, cx: &mut App)
+    where
+        F: Fn(&Definition, &dyn DefinitionSource) -> Vec<bongos_workflow_model::Diagnostic>
+            + Send
+            + Sync
+            + 'static,
+    {
+        let name = std::any::type_name_of_val(&hook);
+        global_mut(cx).hooks.retain(|known| known.name != name);
     }
 }
 
@@ -280,12 +349,16 @@ impl ProjectRepo {
     }
 
     /// Adds a definition folder to this project's landings only.
-    pub fn add_definition_folder(&self, name: &str, validator: FolderValidator) {
+    pub fn add_definition_folder(
+        &self,
+        name: &str,
+        validator: impl Fn(&Path, &str) -> Vec<Problem> + Send + Sync + 'static,
+    ) {
         self.engine
             .local
             .lock()
             .folders
-            .push((name.to_string(), validator));
+            .push((name.to_string(), FolderValidator::from_problems(validator)));
     }
 
     /// Adds an approval hook to this project's landings only.

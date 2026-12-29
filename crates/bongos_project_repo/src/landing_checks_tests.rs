@@ -708,7 +708,10 @@ fn a_landing_refuses_a_bad_file_of_a_registered_folder_and_a_file_of_an_unregist
 fn the_file_list_form_of_the_schema_check_equals_the_tree_form() {
     let tree = rule_tree();
     let mut registry = CheckRegistry::default();
-    registry.folders.push(("notes".to_string(), refuse_bad));
+    registry.folders.push((
+        "notes".to_string(),
+        crate::FolderValidator::from_problems(refuse_bad),
+    ));
     let from_tree = schema_check(&tree, &registry);
     let from_files = schema_check_files(
         tree.paths(),
@@ -732,7 +735,7 @@ fn a_folder_missing_from_the_rule_set_is_refused_by_the_file_list_form() {
         tree.paths(),
         tree.files.clone(),
         &tree.folder_files,
-        &DefinitionRuleSet::new(),
+        &DefinitionRuleSet::default(),
         &[],
     );
     let shown: Vec<String> = problems.iter().map(ToString::to_string).collect();
@@ -792,7 +795,7 @@ fn the_file_list_form_of_the_entry_check_equals_the_registry_form() {
 #[test]
 fn a_landing_check_entry_with_an_unknown_kind_is_refused_by_the_rule_set() {
     let files = definitions_with_project_extra(UNKNOWN_KIND_ENTRIES);
-    let mut rules = DefinitionRuleSet::new();
+    let mut rules = DefinitionRuleSet::default();
     rules.add_check_name("ghost");
     let problems = crate::entry_problems_in_files(&files, &rules);
     let shown: Vec<String> = problems.iter().map(ToString::to_string).collect();
@@ -806,7 +809,7 @@ fn a_landing_check_entry_with_an_unknown_kind_is_refused_by_the_rule_set() {
 fn the_stamp_paths_of_amending_checks_in_the_rule_set_are_admitted() {
     let tree = rule_tree();
     let stamp = bongos_project_repo_model::RelPath::new("notes/stamp.json").unwrap();
-    let mut rules = DefinitionRuleSet::new();
+    let mut rules = DefinitionRuleSet::default();
     rules.add_amending("stamper", &[stamp]);
     let paths = || tree.paths().chain(["definitions/notes/stamp.json"]);
     let without = schema_check_files(paths(), tree.files.clone(), &[], &rules, &[]);

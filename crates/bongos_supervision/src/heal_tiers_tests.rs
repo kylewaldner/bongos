@@ -326,7 +326,7 @@ fn the_rule_set_judges_the_heal_tiers_of_a_tree_as_heal_tiers_does() {
     let landing = problems(&tree, &["workflows/build/workflow.toml"], true);
     assert_eq!(landing.len(), 1);
 
-    let mut on = DefinitionRuleSet::new();
+    let mut on = DefinitionRuleSet::default();
     crate::contribute(
         &mut on,
         &CheckSettings::empty().with("supervision.enabled", true.into()),
@@ -338,12 +338,12 @@ fn the_rule_set_judges_the_heal_tiers_of_a_tree_as_heal_tiers_does() {
     assert!(!found[0].machine_dependent);
 
     // Supervision off in the settings: the check judges nothing, whatever the tree holds.
-    let mut off = DefinitionRuleSet::new();
+    let mut off = DefinitionRuleSet::default();
     crate::contribute(&mut off, &CheckSettings::empty());
     assert!(off.tree_problems(&files.view()).is_empty());
 
     // The table's path is the setting's.
-    let mut moved = DefinitionRuleSet::new();
+    let mut moved = DefinitionRuleSet::default();
     crate::contribute(
         &mut moved,
         &CheckSettings::empty()
