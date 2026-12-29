@@ -52,8 +52,8 @@ use std::sync::{Arc, RwLock};
 use ::settings::{Settings as _, SettingsStore};
 use bongos_project_profile_model::validate::Rules;
 use bongos_project_repo::{
-    ApprovalHooks, CheckSettings, DefinitionRuleSet, LandingChecks, OVERRIDABLE_PROJECT_KEYS,
-    ProjectRepositorySettings, RuleContext, install_contributor,
+    ApprovalHooks, CheckSettings, DefinitionRuleSet, FolderValidator, LandingChecks,
+    OVERRIDABLE_PROJECT_KEYS, ProjectRepositorySettings, RuleContext, install_contributor,
 };
 use gpui::{App, Global};
 
@@ -65,7 +65,7 @@ pub use verify::{RequirementResult, Status, VerifyReport, VerifyScope};
 
 use crate::approval::ProfileApprovalHook;
 use crate::exporter::ProfileExporter;
-use crate::folder::validate_profiles_folder;
+use crate::folder::{profiles_folder_diagnostics, validate_profiles_folder};
 use crate::landing::{ProfileLandingCheck, SharedRules};
 use crate::store::Store;
 
@@ -155,10 +155,16 @@ pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
     if settings.bool_at(ENABLED_KEY, false) {
         set.add_check_name(landing::CHECK_NAME);
         let rules = rules_from(settings);
-        set.add_tree_check(landing::CHECK_NAME, move |files, _| {
-            landing::tree_problems(files, &rules)
+        set.add_tree_rule(landing::CHECK_NAME, move |files, _| {
+            landing::tree_diagnostics(files, &rules)
         });
-        set.add_folder(definition_files::PROFILES_FOLDER, validate_profiles_folder);
+        set.add_folder_validator(
+            definition_files::PROFILES_FOLDER,
+            FolderValidator::new(
+                std::any::type_name_of_val(&validate_profiles_folder),
+                |path, text, _| profiles_folder_diagnostics(path, text),
+            ),
+        );
     }
 }
 

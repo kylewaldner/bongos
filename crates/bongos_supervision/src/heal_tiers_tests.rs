@@ -354,3 +354,42 @@ fn the_rule_set_judges_the_heal_tiers_of_a_tree_as_heal_tiers_does() {
     );
     assert!(moved.tree_problems(&files.view()).is_empty());
 }
+
+/// What the `heal-tiers` tree check prints for tiers of the project file and of a definition.
+#[test]
+fn the_heal_tiers_tree_check_prints_the_text_it_always_did() {
+    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles, RuleContext};
+
+    let project = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n[heal]\ntriage_tier = \"zzz\"\nfix_tier = \"light\"\n[heal.workflow.build]\nfix_tier = \"qqq\"\n";
+    let files = OwnedTreeFiles::from_files(
+        [
+            ("project.toml", project),
+            (TABLE, ROUTING),
+            ("workflows/build/workflow.toml", &definition("heavy")),
+        ]
+        .map(|(path, text)| (path.to_string(), text.as_bytes().to_vec())),
+    );
+    let mut on = DefinitionRuleSet::default();
+    crate::contribute(
+        &mut on,
+        &RuleContext::new(CheckSettings::empty().with("supervision.enabled", true.into())),
+    );
+    let printed: Vec<String> = on
+        .tree_problems(&files.view())
+        .iter()
+        .map(|found| {
+            format!(
+                "{}|{}|{}|{}",
+                found.rule, found.problem.path, found.problem.reason, found.machine_dependent
+            )
+        })
+        .collect();
+    assert_eq!(
+        printed,
+        [
+            "heal-tiers||heal tier zzz is not in routing/routing.toml|false",
+            "heal-tiers||heal tier qqq is not in routing/routing.toml|false",
+            "heal-tiers||heal tier heavy is not in routing/routing.toml|false",
+        ]
+    );
+}

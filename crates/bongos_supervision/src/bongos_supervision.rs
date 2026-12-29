@@ -146,7 +146,9 @@ mod writer_wiring_tests;
 
 use std::sync::Arc;
 
-use bongos_project_repo::{DefinitionRuleSet, LandingChecks, RuleContext, install_contributor};
+use bongos_project_repo::{
+    DefinitionRuleSet, FolderValidator, LandingChecks, RuleContext, install_contributor,
+};
 use gpui::App;
 use settings::{Settings as _, SettingsStore};
 
@@ -224,21 +226,30 @@ pub const RULES: bongos_project_repo::Contributor = bongos_project_repo::Contrib
 pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
     set.add_check_name(heal_tiers::HEAL_TIERS_CHECK);
     let (table, enabled) = heal_tiers::tree_check_values(context.settings());
-    set.add_tree_check(heal_tiers::HEAL_TIERS_CHECK, move |files, _| {
-        heal_tiers::heal_tree_problems(files, &table, enabled)
+    set.add_tree_rule(heal_tiers::HEAL_TIERS_CHECK, move |files, _| {
+        heal_tiers::heal_tree_diagnostics(files, &table, enabled)
     });
     set.add_check_name(compatibility_mark::COMPATIBILITY_MARK_CHECK);
-    set.add_folder(
+    set.add_folder_validator(
         watcher_folder::WATCHERS_FOLDER,
-        watcher_folder::validate_folder,
+        FolderValidator::new(
+            std::any::type_name_of_val(&watcher_folder::validate_folder),
+            |path, text, _| watcher_folder::folder_diagnostics(path, text),
+        ),
     );
-    set.add_folder(
+    set.add_folder_validator(
         supervision_folders::HEALING_FOLDER,
-        supervision_folders::validate_healing,
+        FolderValidator::new(
+            std::any::type_name_of_val(&supervision_folders::validate_healing),
+            |path, text, _| supervision_folders::healing_diagnostics(path, text),
+        ),
     );
-    set.add_folder(
+    set.add_folder_validator(
         supervision_folders::SUPERVISION_FOLDER,
-        supervision_folders::validate_supervision,
+        FolderValidator::new(
+            std::any::type_name_of_val(&supervision_folders::validate_supervision),
+            |path, text, _| supervision_folders::supervision_diagnostics(path, text),
+        ),
     );
 }
 

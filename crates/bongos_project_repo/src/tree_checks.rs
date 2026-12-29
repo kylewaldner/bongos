@@ -320,7 +320,7 @@ fn diagnostic_of(rule: &str, line: &str) -> Diagnostic {
 }
 
 /// One finding for each line of `refusals`.
-fn refusal_diagnostics(rule: &str, refusals: Vec<String>) -> Vec<Diagnostic> {
+pub fn refusal_diagnostics(rule: &str, refusals: Vec<String>) -> Vec<Diagnostic> {
     refusals
         .iter()
         .flat_map(|refusal| refusal.lines())
