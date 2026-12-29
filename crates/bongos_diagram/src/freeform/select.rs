@@ -6,7 +6,7 @@
 //! just that box. The set changes the view's selection through
 //! [`DiagramView::select_box`], so the two never disagree.
 
-use gpui::{AnyElement, App, Context, Div};
+use gpui::{AnyElement, Context, Div};
 
 use crate::actions::{DeleteSelection, SelectAll};
 use crate::store::edit::DiagramEdit;
@@ -24,9 +24,6 @@ pub struct State {
     /// The primary the set was made for; when the view's selection is another, the set is stale.
     anchor: Option<String>,
 }
-
-/// Registers this part at start-up.
-pub fn register(_cx: &mut App) {}
 
 /// Adds this part's actions and listeners to the root `div` of a freeform tab.
 pub fn bind(root: Div, cx: &Context<DiagramView>) -> Div {
