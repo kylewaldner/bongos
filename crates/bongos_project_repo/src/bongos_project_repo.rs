@@ -252,6 +252,8 @@ mod document_checks_tests;
 #[cfg(test)]
 mod evidence_tests;
 #[cfg(test)]
+mod fake_authority_tests;
+#[cfg(test)]
 mod git_tests;
 #[cfg(test)]
 mod grants_tests;

@@ -1,5 +1,9 @@
 use std::sync::Arc;
 
+mod authority;
+
+pub use authority::{FakeAuthority, FakeState};
+
 use bongos_project_repo_model::{TaskStateRecord, TodoStateRecord};
 use bongos_work_model::{Status, TodoState};
 use tempfile::TempDir;
