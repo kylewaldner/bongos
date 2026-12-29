@@ -183,7 +183,7 @@ fn a_legacy_tree_check_gives_its_problems_in_order() {
         vec![Diagnostic::new("notes/b.toml", "unstamped").at(2)]
     });
     let files = OwnedTreeFiles::default();
-    let mut all = expected.clone();
+    let mut all = expected;
     all.push(TreeProblem {
         rule: "new".to_string(),
         problem: problem("notes/b.toml", "line 2: unstamped"),
