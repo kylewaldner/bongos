@@ -45,7 +45,7 @@ pub use state::{
 };
 pub use table::{
     Binding, Diagnostic, DispatchRule, Exemption, LaneKind, LaneTable, Locations, ParseError,
-    Parsed, Pin, RawFields, TreeMode, TreeSpec, ValidationContext, is_runner_label,
+    POOLS_LANE_TABLE_KEYS, Parsed, Pin, RawFields, TreeMode, TreeSpec, ValidationContext, is_runner_label,
     lane_table_warnings, lane_table_warnings_in, names_lane_instance, parse, parse_accepting,
     prompt_lane_problems, validate_lane_table,
 };

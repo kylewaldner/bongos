@@ -33,7 +33,7 @@ pub const LANE_TABLE: &str = "lanes/lanes.toml";
 /// The hosted settings file, relative to `definitions/`.
 pub const HOSTED_FILE: &str = "github/github.toml";
 /// The lane table keys this feature reads.
-pub const LANE_TABLE_KEYS: [&str; 3] = ["kind.pulls", "kind.binding.pools", "kind.binding.hooks"];
+pub const LANE_TABLE_KEYS: [&str; 3] = bongos_lanes_model::POOLS_LANE_TABLE_KEYS;
 
 /// The text of one workflow definition and the name its problems are reported under
 /// (`workflows/<folder>` for the project's own).

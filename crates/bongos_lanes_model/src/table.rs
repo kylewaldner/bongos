@@ -61,6 +61,11 @@ const EXEMPT_KEYS: &[&str] = &["tags", "tasks"];
 /// Keys that a later feature will define; they are refused by name unless that feature
 /// registered them (see [`parse_accepting`]). Their values are kept raw in [`RawFields`].
 const NOT_AVAILABLE_KEYS: &[&str] = &["pools", "pulls", "hooks"];
+/// The key paths of [`NOT_AVAILABLE_KEYS`] that the pools feature registers. A loader whose
+/// table feeds that feature's readers parses with them (see [`parse_accepting`]); whether they are
+/// refused is judged by the definition rule set, not by the load.
+pub const POOLS_LANE_TABLE_KEYS: [&str; 3] =
+    ["kind.pulls", "kind.binding.pools", "kind.binding.hooks"];
 
 /// A runner label is 1 to 64 ASCII letters, digits, `-`, `_` or `.`.
 pub fn is_runner_label(label: &str) -> bool {
