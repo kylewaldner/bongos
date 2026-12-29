@@ -167,11 +167,7 @@ pub fn node_edits(
                     workflow: facts.map_or(UNKNOWN, |facts| &facts.workflow).to_string(),
                     reason: reason.clone(),
                 }),
-                None => Ok(unchanged(defaults_only(
-                    edits,
-                    declared,
-                    facts.and_then(|facts| facts.repository.as_deref()),
-                ))),
+                None => Ok(unchanged(defaults_only(edits, declared))),
             };
         }
         TokenGrants::Read {
@@ -268,26 +264,20 @@ pub fn node_edits(
 }
 
 /// `edits` keeping no repository token but the defaults, for a run whose grants were not read:
-/// every `SetSecret` edit of a declared repository's other token is removed. When the run names
-/// a repository (`primary`) that is not among `declared`, its other tokens cannot be told from
-/// other secrets, so every `SetSecret` edit but a declared default is removed.
-fn defaults_only(
-    edits: Vec<EnvEdit>,
-    declared: &[RepoAccess],
-    primary: Option<&str>,
-) -> Vec<EnvEdit> {
-    let known = primary.is_none_or(|name| declared.iter().any(|access| access.name == name));
-    let is_default = |secret: &String| declared.iter().any(|access| access.token == *secret);
-    let is_other = |secret: &String| {
-        declared
-            .iter()
-            .any(|access| access.other_tokens.contains(secret))
-    };
+/// every `SetSecret` edit of another token (not the default) of any repository in `declared` is
+/// removed, whatever the run's repository, and every other edit (the defaults, a profile's API
+/// keys) is kept as it is.
+///
+/// Limit: a token of a repository whose declaration this process cannot see (no open project
+/// declares it and the settings never had it) cannot be told from any other secret, so it is kept
+/// rather than dropping secrets that are no token at all.
+fn defaults_only(edits: Vec<EnvEdit>, declared: &[RepoAccess]) -> Vec<EnvEdit> {
     edits
         .into_iter()
         .filter(|edit| match edit {
-            EnvEdit::SetSecret { secret, .. } if known => !is_other(secret),
-            EnvEdit::SetSecret { secret, .. } => is_default(secret) && !is_other(secret),
+            EnvEdit::SetSecret { secret, .. } => !declared
+                .iter()
+                .any(|access| access.other_tokens.contains(secret)),
             _ => true,
         })
         .collect()
