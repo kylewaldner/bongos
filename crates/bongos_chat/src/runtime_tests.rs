@@ -12,9 +12,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bongos_chat_model::{
-    Agent, AgentAdapter as _, Capabilities, ChatRecord, ClaudeAdapter, CodexAdapter, LaunchKind,
-    RETIRED_CHAT_MESSAGE, TaskFacts, Timestamp, read_record, record_path, resolve, seed,
-    timestamp_utc, write_record,
+    Agent, Capabilities, ChatRecord, ClaudeAdapter, LaunchKind, RETIRED_CHAT_MESSAGE, TaskFacts,
+    Timestamp, read_record, record_path, resolve, seed, timestamp_utc, write_record,
 };
 use bongos_work::{LiveModesRegistry, WorkDirs, WorkSettings, WorkStore, WorkStoreEvent};
 use bongos_work_model::session_context;
@@ -91,7 +90,7 @@ pub(super) fn claude_caps() -> Capabilities {
 
 pub(super) fn codex_caps() -> Capabilities {
     let help = "-m, --model <model>\n-c, --config <key=value>\nresume\nfork\nlogin\n";
-    CodexAdapter::new("codex").capabilities_from_help("codex-cli 0.46.0", help)
+    Capabilities::from_help("codex-cli 0.46.0", help, &[])
 }
 
 pub(super) struct Harness {

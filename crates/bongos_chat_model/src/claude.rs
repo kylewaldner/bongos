@@ -25,8 +25,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::adapter::{
-    AgentAdapter, Capabilities, CaptureQuery, Fallback, HiddenFlag, LaunchKind, LaunchPlan,
-    LaunchSpec, Login, Shape, VersionRow, VersionTable, launch_env, note,
+    Capabilities, CaptureQuery, Fallback, HiddenFlag, LaunchKind, LaunchPlan, LaunchSpec, Login,
+    Shape, VersionRow, VersionTable, launch_env, note,
 };
 use crate::capture::{Candidate, created_at, is_uuid, pick_newest};
 use crate::record::Agent;
@@ -196,16 +196,18 @@ impl ClaudeAdapter {
     }
 }
 
-impl AgentAdapter for ClaudeAdapter {
-    fn agent(&self) -> Agent {
+impl ClaudeAdapter {
+    pub fn agent(&self) -> Agent {
         Agent::Claude
     }
 
-    fn capabilities_from_help(&self, version: &str, help: &str) -> Capabilities {
+    /// `version` is the output of `--version`, `help` that of `--help`.
+    pub fn capabilities_from_help(&self, version: &str, help: &str) -> Capabilities {
         Capabilities::from_help(version, help, HIDDEN_FLAGS)
     }
 
-    fn shape(&self, caps: &Capabilities) -> Shape {
+    /// How the caller renders the files for these capabilities.
+    pub fn shape(&self, caps: &Capabilities) -> Shape {
         Shape {
             skills_as_plugin: caps.has_flag("--plugin-dir"),
             context_in_system: !caps.has_flag("--settings"),
@@ -213,7 +215,7 @@ impl AgentAdapter for ClaudeAdapter {
         }
     }
 
-    fn launch(&self, plan: &LaunchPlan, caps: &Capabilities) -> LaunchSpec {
+    pub fn launch(&self, plan: &LaunchPlan, caps: &Capabilities) -> LaunchSpec {
         let mut args: Vec<String> = Vec::new();
         let mut fallbacks = plan.force.clone();
         let mut capture = false;
@@ -302,13 +304,15 @@ impl AgentAdapter for ClaudeAdapter {
         }
     }
 
-    fn login_probe(&self, caps: &Capabilities) -> Option<Vec<String>> {
+    /// The arguments (after the program) of an offline login check, or `None` when the CLI has
+    /// none, in which case the health is Ready with "login not checked".
+    pub fn login_probe(&self, caps: &Capabilities) -> Option<Vec<String>> {
         // Table-built capabilities answer `has`, help-derived ones `has_subcommand`.
         (caps.has_subcommand("auth") || caps.has("auth"))
             .then(|| vec!["auth".to_string(), "status".to_string()])
     }
 
-    fn parse_login(&self, output: &str, status: i32) -> Login {
+    pub fn parse_login(&self, output: &str, status: i32) -> Login {
         if status != 0 {
             return Login::LoggedOut;
         }
@@ -321,7 +325,8 @@ impl AgentAdapter for ClaudeAdapter {
         }
     }
 
-    fn capture_session_id(&self, query: &CaptureQuery) -> Option<String> {
+    /// The session id of a conversation the CLI did not report, from its own files.
+    pub fn capture_session_id(&self, query: &CaptureQuery) -> Option<String> {
         // The newest unclaimed transcript created since launch.
         pick_newest(transcripts(query))
     }

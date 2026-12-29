@@ -24,7 +24,7 @@
 use std::path::{Path, PathBuf};
 
 use bongos_chat_model::{
-    Capabilities, ChatRecord, Fork, HandoffParent, LaunchKind, adapter_for, read_record, resolve,
+    Capabilities, ChatRecord, ClaudeAdapter, Fork, HandoffParent, LaunchKind, read_record, resolve,
 };
 use bongos_work::{pick, with_task};
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
@@ -250,7 +250,7 @@ fn fork_chat_now(
             .background_spawn(async move {
                 let source = read_record(&source_path)
                     .map_err(|error| format!("Could not read the chat to fork: {error}"))?;
-                let adapter = adapter_for(agent, agent.as_str());
+                let adapter = ClaudeAdapter::new(agent.as_str());
                 // A Claude session whose conversation is not stored cannot be resumed to fork.
                 let stored = match (agent, source.session_id.as_deref()) {
                     (bongos_chat_model::Agent::Claude, Some(session)) => {
