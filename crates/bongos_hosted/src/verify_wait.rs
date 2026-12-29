@@ -6,7 +6,8 @@
 //! Both waits are bounded by [`VerifyTimes`], and a clock the caller gives, so a test never
 //! sleeps. A wait that runs out ends with `verify: PENDING, dispatched with nonce <nonce>`; so does
 //! a run with `no_wait`, which dispatches and does not wait. A dispatch that keeps failing, or a
-//! record that cannot be read, also ends pending: a later `github: status` shows the record.
+//! read of the host that keeps failing, ends `verify: FAILED, ...`. Every `verify: <label>, ...`
+//! line takes its label from [`VerifyKind::label`].
 
 use std::time::{Duration, Instant};
 
@@ -90,14 +91,18 @@ pub fn new_nonce() -> String {
 /// The line shown when the files did not land on the host within the limit.
 pub fn files_not_landed_line(host: &RepoRef) -> String {
     format!(
-        "verify: NOT STARTED, the workflow files are not on the default branch of {host} yet; \
-         run github: set up again once the pull request is merged (or the landing is done)"
+        "verify: {}, the workflow files are not on the default branch of {host} yet; \
+         run github: set up again once the pull request is merged (or the landing is done)",
+        VerifyKind::NotStarted.label()
     )
 }
 
 /// The line that ends a verify whose record has not come: it was dispatched with `nonce`.
 pub fn pending_line(nonce: &str) -> String {
-    format!("verify: PENDING, dispatched with nonce {nonce}")
+    format!(
+        "verify: {}, dispatched with nonce {nonce}",
+        VerifyKind::Pending.label()
+    )
 }
 
 /// What one wait does.
@@ -121,6 +126,21 @@ pub enum VerifyKind {
     DispatchFailed,
     /// A read of the host failed, and kept failing.
     Failed,
+    /// An offline rule refused, before any read of the host.
+    Refused,
+}
+
+impl VerifyKind {
+    /// The word every `verify: <label>, ...` line starts with.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Verified { passed: true } => "passed",
+            Self::Verified { passed: false } | Self::DispatchFailed | Self::Failed => "FAILED",
+            Self::Pending => "PENDING",
+            Self::NotStarted => "NOT STARTED",
+            Self::Refused => "REFUSED",
+        }
+    }
 }
 
 /// The ending of a wait after set up, with the lines it shows.
@@ -204,7 +224,8 @@ fn wait_outcome(
                 return ended(
                     VerifyKind::Failed,
                     vec![format!(
-                        "verify: FAILED, reading the default branch of {host}: {error}"
+                        "verify: {}, reading the default branch of {host}: {error}",
+                        VerifyKind::Failed.label()
                     )],
                 );
             }
@@ -232,7 +253,8 @@ fn wait_outcome(
                     return ended(
                         VerifyKind::Failed,
                         vec![format!(
-                            "verify: FAILED, reading the files on {host}: {error}"
+                            "verify: {}, reading the files on {host}: {error}",
+                            VerifyKind::Failed.label()
                         )],
                     );
                 }
@@ -251,7 +273,8 @@ fn wait_outcome(
                 return ended(
                     VerifyKind::DispatchFailed,
                     vec![format!(
-                        "verify: PENDING, bongos-verify.yml could not be dispatched on {host}: {error}"
+                        "verify: {}, bongos-verify.yml could not be dispatched on {host}: {error}",
+                        VerifyKind::DispatchFailed.label()
                     )],
                 );
             }

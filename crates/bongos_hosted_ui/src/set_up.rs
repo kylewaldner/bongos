@@ -15,11 +15,10 @@ use bongos_hosted::setup_listing::listing;
 use bongos_hosted::verify_wait::{RealClock, WaitOptions, after_set_up, new_nonce};
 pub use bongos_hosted::verify_wait::{VerifyTimes, files_not_landed_line};
 use bongos_hosted_model::generate::GenerateOptions;
+pub use bongos_hosted_setup::set_up::verify_times;
 use bongos_lanes::github_host::{PlanBuildError, PlanSettings, actions_call, in_transaction, load};
-use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
+use bongos_project_repo::ProjectRepo;
 use bongos_project_repo_model::authority::RecordKey;
-use gpui::App;
-use settings::Settings as _;
 
 /// The title of the verify buffer.
 pub const VERIFY_TITLE: &str = "GitHub verify";
@@ -126,18 +125,6 @@ pub fn apply_confirmed(proposal: &Proposal, forge: &dyn Forge) -> Report {
         forge,
         &GitWrites::for_proposal(proposal),
     )
-}
-
-/// The times of the waits after set up, from the `github_lanes.setup` settings.
-pub fn verify_times(cx: &App) -> VerifyTimes {
-    GithubLanesSettings::try_get(cx).map_or_else(VerifyTimes::default, |settings| {
-        let setup = &settings.setup;
-        VerifyTimes::from_seconds(
-            setup.files_wait_seconds,
-            setup.verify_wait_seconds,
-            setup.poll_seconds,
-        )
-    })
 }
 
 /// After set up: waits for every host file to be on the host's default branch as generated

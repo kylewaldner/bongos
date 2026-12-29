@@ -312,7 +312,7 @@ fn a_dispatch_that_keeps_failing_ends_pending() {
     assert_eq!(dispatches(&forge).len(), DISPATCH_ATTEMPTS as usize);
     assert_eq!(clock.now(), BACKOFF * 3);
     assert!(
-        text.starts_with("verify: PENDING, bongos-verify.yml could not be dispatched"),
+        text.starts_with("verify: FAILED, bongos-verify.yml could not be dispatched"),
         "{text}"
     );
 }
