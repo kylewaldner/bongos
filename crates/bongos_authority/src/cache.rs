@@ -125,6 +125,7 @@ impl RecordRoute for KindRoute {
             RecordKey::Meta
             | RecordKey::Task(_)
             | RecordKey::Group(_)
+            | RecordKey::WorkAhead(_)
             | RecordKey::Lane { .. }
             | RecordKey::Ledger(_)
             | RecordKey::Handoff(_)

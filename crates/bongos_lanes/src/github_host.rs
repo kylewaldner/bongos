@@ -1305,6 +1305,8 @@ struct HostGiveBack {
     remote: RemoteAuthority,
     lane: bongos_lanes_model::LaneId,
     held: Result<Option<Held>, String>,
+    /// The leaf the lane works ahead of its parent, as `held` is read.
+    ahead: Result<Option<Held>, String>,
     local: Vec<String>,
     targets: BTreeMap<String, PushTarget>,
     kept: BTreeMap<String, crate::remote_claims::KeptState>,
@@ -1430,6 +1432,22 @@ impl GiveBackSeams for HostGiveBack {
 
     fn held(&mut self) -> Result<Option<Held>, String> {
         self.held.clone()
+    }
+
+    fn held_ahead(&mut self) -> Result<Option<Held>, String> {
+        self.ahead.clone()
+    }
+
+    fn release_ahead(&mut self, leaf: &str) -> Result<bool, String> {
+        smol::block_on(crate::remote_claims::release_work_ahead(
+            self.remote.state.as_ref(),
+            &self.remote.engine,
+            &self.lane,
+            &bongos_lanes_model::TaskId::new(leaf.to_string()),
+            self.remote.retry,
+            &self.waiter,
+        ))
+        .map_err(|error| error.to_string())
     }
 
     fn push(&mut self, task: &str) -> Result<(), String> {
@@ -1715,6 +1733,7 @@ pub(crate) fn give_back_over(
         remote,
         lane,
         held,
+        ahead: Ok(None),
         local: Vec::new(),
         targets: BTreeMap::new(),
         kept,
@@ -1761,6 +1780,7 @@ pub(crate) fn record_changed_over(
         remote,
         lane: bongos_lanes_model::LaneId::parse("build-1").expect("a lane id"),
         held: Ok(None),
+        ahead: Ok(None),
         local: Vec::new(),
         targets: BTreeMap::from([(task.to_string(), push)]),
         kept: BTreeMap::new(),
@@ -1859,9 +1879,32 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             .get(&lane)
             .and_then(|record| record.job.as_ref())
             .map(|job| job.run_id.clone());
+        // The leaf the lane works ahead of its parent, if any: its branch is pushed and its
+        // record released as a task claim is.
+        let ahead =
+            crate::remote_claims::lane_holding_ahead(remote.state.as_ref(), &remote.engine, &lane)
+                .await
+                .map_err(|error| error.to_string())
+                .map(|ahead| {
+                    ahead.map(|(leaf, claim)| {
+                        let this_run =
+                            runner.is_none() || run.is_none() || claim.run.as_ref() == run.as_ref();
+                        Held {
+                            task: leaf.0,
+                            run: claim.run,
+                            this_run,
+                            succeeded: false,
+                        }
+                    })
+                });
         let mut tasks = local.clone();
         if let Ok(Some(held)) = &held {
             tasks.push(held.task.clone());
+        }
+        if let Ok(Some(ahead)) = &ahead
+            && !tasks.contains(&ahead.task)
+        {
+            tasks.push(ahead.task.clone());
         }
         let settings = hosted_settings_shown(&repo, job_budget_async(&cx))
             .await
@@ -1983,6 +2026,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             remote,
             lane,
             held,
+            ahead,
             local,
             targets,
             kept,
@@ -2173,14 +2217,20 @@ fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Valu
             .with_context(|| format!("{} is not a hosted engine; name --kind", remote.engine))?;
         let lane = bongos_lanes_model::LaneId::parse(&format!("{kind}-1"))
             .with_context(|| format!("{kind} is not a lane kind"))?;
-        let job_run = match local_state {
-            Some(Ok(read)) => read
-                .state
-                .lanes
-                .get(&lane)
-                .and_then(|record| record.job.as_ref())
-                .map(|job| job.run_id.clone()),
-            _ => None,
+        let (job_run, work_ahead) = match local_state {
+            Some(Ok(read)) => (
+                read.state
+                    .lanes
+                    .get(&lane)
+                    .and_then(|record| record.job.as_ref())
+                    .map(|job| job.run_id.clone()),
+                // The leaf the lane works ahead of its parent, for the Lanes view's marker.
+                read.work_ahead
+                    .values()
+                    .find(|record| record.lane.as_ref() == Some(&lane))
+                    .map(bongos_lanes_model::WorkAheadMark::of),
+            ),
+            _ => (None, None),
         };
         let observed = job_run
             .and_then(|run| cx.update(|cx| crate::hosted_progress::observe(&project, &run, cx)));
@@ -2201,6 +2251,7 @@ fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Valu
                 let mut progress = build_progress(&input);
                 // The fans the run placed in hosted jobs, as the placement last saw them.
                 progress.fans = cx.update(|cx| crate::fan_seam::fans_of(&run, cx));
+                progress.work_ahead = work_ahead;
                 Some(progress)
             }
             None => None,
@@ -4385,6 +4436,7 @@ pub(crate) fn hosted_explain(
     kinds: Vec<String>,
     switches: bongos_hosted_model::Switches,
     queues: HostedQueues,
+    pipelining: bool,
 ) -> impl Fn(&Records) -> BTreeMap<String, Vec<WorkItem>> + Send + 'static {
     use bongos_lanes_model::{HostedPick, OwnerState, PickOutcome, TaskId, WaitReason, explain};
     move |records| {
@@ -4397,7 +4449,19 @@ pub(crate) fn hosted_explain(
         let mut claimed = BTreeMap::new();
         let mut holders = BTreeMap::new();
         let mut parked = BTreeSet::new();
+        // The leaves a lane of some engine works ahead of their parent, by their records.
+        let mut ahead_held = BTreeMap::new();
         for (key, stored) in records {
+            if let RecordKey::WorkAhead(child) = key
+                && let Ok(ahead) =
+                    toml::from_str::<crate::remote_claims::WorkAheadClaim>(&stored.body)
+                && ahead.lane.is_some()
+                && let Some(engine) = ahead.engine.clone()
+            {
+                let child = TaskId::new(child.clone());
+                ahead_held.insert(child.clone(), ahead.held_elsewhere(&child, &engine));
+                continue;
+            }
             let RecordKey::Task(id) = key else {
                 continue;
             };
@@ -4478,6 +4542,8 @@ pub(crate) fn hosted_explain(
                 );
                 options.claimed_elsewhere = claimed.clone();
                 options.holds.extend(fixes.holds.clone());
+                options.pipelining = pipelining;
+                options.work_ahead_held = ahead_held.clone();
                 options.hosted = Some(HostedPick {
                     two_lanes: switches.two_lanes,
                     stacking: switches.stacking,
@@ -4717,6 +4783,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 found: merged_found.clone(),
             },
         };
+        let pipelining = cx.update(|cx| crate::dispatcher::pipelining_setting(cx));
         let view_settings = loaded.hosted.clone();
         let view_kinds = kinds.clone();
         // The queues whose fixes' links the plan follows: none while `queues.links` is off.
@@ -4749,6 +4816,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             kinds.clone(),
             loaded.hosted.switches,
             queues.clone(),
+            pipelining,
         );
         let options = PassOptions {
             engine: remote.engine.as_str().to_string(),

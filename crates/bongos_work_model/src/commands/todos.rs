@@ -131,6 +131,36 @@ pub fn todo_reopen(tree: &WorkTree, ctx: &Context, id: &str, index: usize) -> Ou
     })
 }
 
+/// The name of the review todo of the task kinds that have one.
+const REVIEW_TODO: &str = "review";
+
+/// Reopens the review todo of the task with `id` because the work ahead of its parent changed
+/// under it: a done (or skipped, or cancelled) review todo opens again, and a review that is
+/// open and started stays open; either way the history says `reopened` with `reason` as its
+/// detail. Refused when the task has no review todo or its review has not run yet (nothing to
+/// redo).
+pub fn todo_reopen_review(tree: &WorkTree, ctx: &Context, id: &str, reason: &str) -> Outcome {
+    edit_task(tree, ctx, id, |place, file| {
+        require_leaf(place, tree, "todos")?;
+        let slug = place.slug();
+        let todo = file
+            .todos
+            .iter_mut()
+            .find(|todo| todo.name.eq_ignore_ascii_case(REVIEW_TODO))
+            .ok_or_else(|| format!("{slug} has no review todo"))?;
+        match todo.state {
+            TodoState::Open if todo.started.is_none() => {
+                return Err(format!("the review of {slug} has not started"));
+            }
+            TodoState::Open => {}
+            TodoState::Done | TodoState::Skipped | TodoState::Cancelled => {
+                todo.state = TodoState::Open;
+            }
+        }
+        Ok(("reopened", Some(reason.to_string())))
+    })
+}
+
 /// `todo: add`: a new open todo at `position`, or at the end.
 pub fn todo_add(
     tree: &WorkTree,

@@ -538,6 +538,9 @@ pub struct TaskFile {
     pub base_sha: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebase_ack_sha: Option<String>,
+    /// The parent task this leaf is worked ahead of, while it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_ahead_parent: Option<TaskId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -592,6 +595,7 @@ impl TaskFile {
             base: None,
             base_sha: None,
             rebase_ack_sha: None,
+            work_ahead_parent: None,
             worktree: None,
             ship_overridden: None,
             after: Vec::new(),
