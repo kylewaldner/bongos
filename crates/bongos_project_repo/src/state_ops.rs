@@ -91,6 +91,29 @@ pub const SETTABLE_FIELDS: [&str; 14] = [
     "proposals",
 ];
 
+/// `value` of the field `field` with the datetimes it holds as TOML datetimes: a value that went
+/// through a text format arrives with them as strings, which the state record refuses.
+fn restored_datetimes(field: &str, value: Option<toml::Value>) -> Option<toml::Value> {
+    fn datetime(value: &mut toml::Value) {
+        if let toml::Value::String(text) = value
+            && let Ok(parsed) = text.parse::<toml::value::Datetime>()
+        {
+            *value = toml::Value::Datetime(parsed);
+        }
+    }
+    let mut value = value?;
+    match field {
+        "closed" => datetime(&mut value),
+        "ship_overridden" => {
+            if let Some(at) = value.get_mut("at") {
+                datetime(at);
+            }
+        }
+        _ => {}
+    }
+    Some(value)
+}
+
 /// Moves the work (branch, base, base SHA, rebase acknowledgement, worktree, result and ship
 /// override) of `from` to `to`, leaving `from` with none.
 pub(crate) fn move_work(from: &mut TaskStateRecord, to: &mut TaskStateRecord) {
@@ -183,6 +206,10 @@ fn apply_one(tx: &mut StateTx, op: &StateOp, notes: &mut Vec<String>) -> Result<
             else {
                 bail!("the state of {task} is not a table");
             };
+            let (expected, value) = (
+                restored_datetimes(field, expected.clone()),
+                restored_datetimes(field, value.clone()),
+            );
             if table.get(field) != expected.as_ref() {
                 notes.push(format!("kept newer {field} of {task}"));
                 return Ok(());
@@ -195,8 +222,10 @@ fn apply_one(tx: &mut StateTx, op: &StateOp, notes: &mut Vec<String>) -> Result<
                     table.remove(field);
                 }
             }
-            let record: TaskStateRecord = toml::Value::Table(table)
-                .try_into()
+            // Through text: a table value hands its datetimes to the record as strings.
+            let record: TaskStateRecord = toml::to_string(&toml::Value::Table(table))
+                .map_err(anyhow::Error::from)
+                .and_then(|text| toml::from_str(&text).map_err(anyhow::Error::from))
                 .with_context(|| format!("setting {field} of {task}"))?;
             tx.set_task(task, record)?;
         }

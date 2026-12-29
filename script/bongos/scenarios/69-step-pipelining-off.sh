@@ -342,6 +342,7 @@ rules = ["build"]
 [rules.build]
 work_kind = "code"
 state = ["ready", "in-progress"]
+todo = "implement"
 workflow = "pipeline job"
 '
 
