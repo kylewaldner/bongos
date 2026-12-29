@@ -132,8 +132,9 @@ fn is_temporary_of(file_name: &str, name: &str) -> bool {
 }
 
 /// Writes `bytes` to `dir/name` by writing a temporary file in `dir` and renaming it over the
-/// file, so a reader sees the old file or the new one. Temporary files left by an interrupted
-/// write are removed first.
+/// file, so a reader sees the old file or the new one. Only temporary files left by an older
+/// build (`.<name>.<pid>-<n>.tmp`) are removed first; the shared writer removes its own
+/// temporary file on failure.
 pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     for entry in fs::read_dir(dir)? {

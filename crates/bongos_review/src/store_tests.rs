@@ -621,7 +621,7 @@ async fn an_interrupted_cache_write_is_refetched(cx: &mut TestAppContext) {
     let leftovers = std::fs::read_dir(&dir)
         .unwrap()
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .filter(|name| name.ends_with(".tmp") && name != ".threads.json.tmp")
+        .filter(|name| name.contains(".tmp-"))
         .collect::<Vec<_>>();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 
