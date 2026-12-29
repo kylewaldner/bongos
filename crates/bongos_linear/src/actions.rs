@@ -10,11 +10,11 @@
 
 use std::any::TypeId;
 
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::{FeatureGate, register_gated_action};
 #[cfg(test)]
 use gpui::Global;
-use gpui::{Action, App, Context, Window};
-use settings::{Settings as _, SettingsStore};
+use gpui::{App, Context, Window};
+use settings::Settings as _;
 use workspace::Toast;
 use workspace::Workspace;
 use workspace::notifications::NotificationId;
@@ -91,23 +91,20 @@ pub fn action_types() -> Vec<TypeId> {
     ]
 }
 
-/// Hides the sync's actions from the command palette while `linear.enabled` is false and shows
-/// them while it is true. Call after `command_palette_hooks::init` and [`crate::init`].
-pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+/// The palette gate of the sync's actions: shown while `linear.enabled` is true and hidden while
+/// it is false.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("linear", action_types(), linear_enabled)
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = LinearSettings::get_global(cx).enabled;
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// Hides the sync's actions from the command palette while `linear.enabled` is false and shows
+/// them while it is true. [`crate::init`] calls it; calling it again does nothing.
+pub fn init_palette(cx: &mut App) {
+    palette_gate().install(cx);
+}
+
+fn linear_enabled(cx: &App) -> bool {
+    LinearSettings::get_global(cx).enabled
 }
 
 /// A toast of the sync's commands.
@@ -132,35 +129,34 @@ pub(crate) fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Co
     );
 }
 
-/// Registers the handler of `A` that runs `handler` while `linear.enabled` is true and shows the
-/// off toast while it is false.
-fn register_direct<A: Action>(
-    workspace: &mut Workspace,
-    handler: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
-) {
-    workspace.register_action(move |workspace, _: &A, window: &mut Window, cx| {
-        if !LinearSettings::get_global(cx).enabled {
-            show_toast(workspace, OFF_MESSAGE.to_string(), cx);
-            return;
-        }
-        handler(workspace, window, cx);
-    });
+fn show_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+}
+
+/// Registers the handler of `$action` that runs `$handler` while `linear.enabled` is true and
+/// shows the off toast while it is false.
+macro_rules! register_direct {
+    ($workspace:expr, $action:ty, $handler:path) => {
+        register_gated_action::<$action>(
+            $workspace,
+            linear_enabled,
+            show_off_toast,
+            |workspace, _, window, cx| $handler(workspace, window, cx),
+        )
+    };
 }
 
 /// Registers the handlers of the sync's actions on `workspace`.
 pub fn register(workspace: &mut Workspace) {
-    register_direct::<task::NewFromLinear>(workspace, import::new_from_linear);
-    register_direct::<task::LinkToLinear>(workspace, link::link_to_linear);
-    register_direct::<task::UnlinkFromLinear>(workspace, link::unlink_from_linear);
-    register_direct::<task::OpenInLinear>(workspace, link::open_in_linear);
-    register_direct::<task::CreateMissingSubtickets>(
-        workspace,
-        subtickets_actions::create_missing_subtickets,
-    );
-    register_direct::<task::RefreshFromLinear>(workspace, refresh::refresh_from_linear);
-    register_direct::<task::ShowLinearSuggestions>(workspace, suggestions::show_linear_suggestions);
-    register_direct::<task::CopyPrTitle>(workspace, conventions::copy_pr_title);
-    register_direct::<linear::SetToken>(workspace, token::set_token);
-    register_direct::<linear::ClearToken>(workspace, token::clear_token);
-    register_direct::<linear::DumpState>(workspace, dump::dump_state);
+    register_direct!(workspace, task::NewFromLinear, import::new_from_linear);
+    register_direct!(workspace, task::LinkToLinear, link::link_to_linear);
+    register_direct!(workspace, task::UnlinkFromLinear, link::unlink_from_linear);
+    register_direct!(workspace, task::OpenInLinear, link::open_in_linear);
+    register_direct!(workspace, task::CreateMissingSubtickets, subtickets_actions::create_missing_subtickets);
+    register_direct!(workspace, task::RefreshFromLinear, refresh::refresh_from_linear);
+    register_direct!(workspace, task::ShowLinearSuggestions, suggestions::show_linear_suggestions);
+    register_direct!(workspace, task::CopyPrTitle, conventions::copy_pr_title);
+    register_direct!(workspace, linear::SetToken, token::set_token);
+    register_direct!(workspace, linear::ClearToken, token::clear_token);
+    register_direct!(workspace, linear::DumpState, dump::dump_state);
 }
