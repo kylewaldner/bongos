@@ -20,6 +20,7 @@ mod remote;
 pub mod removal;
 mod split;
 mod summary;
+mod token_grants;
 
 pub use bongos_work_model::{Author, AuthorKind, PersonAtKeyboard};
 pub use change_record::{
@@ -42,6 +43,7 @@ pub use split::{
     reserved_keys_in, split,
 };
 pub use summary::{ChangeSummary, EdgeChange, EdgeKind, FileChange, Finding, summarize};
+pub use token_grants::{Choice, Held, Refusal, StaleGrant, TokenFacts, choose, held};
 
 #[cfg(test)]
 mod authority_tests;
@@ -75,3 +77,5 @@ mod split_tests;
 mod summary_tests;
 #[cfg(test)]
 mod test_trees;
+#[cfg(test)]
+mod token_grants_tests;
