@@ -12,8 +12,13 @@
 use bongos_forge::RepoRef;
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, GITHUB_TOKEN_ENV};
 use bongos_hosted_model::plan::{HostedPlan, SecretRole, WorkflowHost};
+use bongos_redact::escape::forms;
+use bongos_redact::walk::toml_document_strings;
+use bongos_redact::{Redactor, SecretValue};
 
 use crate::requirements::repo_ref_of_url;
+
+pub(crate) use bongos_redact::escape::toml_escape;
 
 /// What a secret value reads in the record.
 pub const SECRET: &str = "<secret>";
@@ -214,8 +219,8 @@ impl Repository {
 /// written, even when another repository's name is part of them, but never shield a secret.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scrub {
-    /// Every form of every secret.
-    secrets: Vec<String>,
+    /// Every form of every secret, reading `<secret>`.
+    secrets: Redactor,
     /// The repository forms and the workflow host's (kept as written), longest first.
     names: Vec<Pattern>,
 }
@@ -302,16 +307,12 @@ impl Scrub {
         host: Option<Repository>,
         private: Vec<Repository>,
     ) -> Self {
-        let mut secret_forms: Vec<String> = Vec::new();
-        for secret in secrets {
-            let secret = secret.as_ref();
-            if secret.is_empty() {
-                continue;
-            }
-            secret_forms.extend(forms(secret));
-        }
-        secret_forms.sort();
-        secret_forms.dedup();
+        let secrets = Redactor::new(
+            secrets
+                .into_iter()
+                .map(|secret| SecretValue::new(secret.as_ref())),
+        )
+        .with_marker(SECRET);
         // (pattern, kind, replacement); kind orders ties: the host wins over other names.
         let mut all: Vec<(String, u8, Option<String>)> = Vec::new();
         if let Some(host) = host {
@@ -355,37 +356,11 @@ impl Scrub {
                 });
             }
         }
-        Self {
-            secrets: secret_forms,
-            names,
-        }
+        Self { secrets, names }
     }
 
     fn is_empty(&self) -> bool {
         self.secrets.is_empty() && self.names.is_empty()
-    }
-
-    /// The spans of `value` that hold part of a secret: every occurrence of every secret form,
-    /// at every start, with overlapping or touching ones merged. In order, never overlapping.
-    fn secret_spans(&self, value: &str) -> Vec<(usize, usize)> {
-        let mut spans: Vec<(usize, usize)> = Vec::new();
-        for form in &self.secrets {
-            let mut from = 0;
-            while let Some(found) = value[from..].find(form.as_str()) {
-                let start = from + found;
-                spans.push((start, start + form.len()));
-                from = start + value[start..].chars().next().map_or(1, char::len_utf8);
-            }
-        }
-        spans.sort();
-        let mut merged: Vec<(usize, usize)> = Vec::new();
-        for (start, end) in spans {
-            match merged.last_mut() {
-                Some(last) if start <= last.1 => last.1 = last.1.max(end),
-                _ => merged.push((start, end)),
-            }
-        }
-        merged
     }
 
     /// Whether `pattern` stands at `at` in `value[..to]`: its text, ASCII case-insensitively,
@@ -436,10 +411,10 @@ impl Scrub {
     fn matches<'a>(&'a self, value: &str) -> Vec<(usize, usize, Option<&'a str>)> {
         let mut found = Vec::new();
         let mut copied = 0;
-        for (start, end) in self.secret_spans(value) {
-            self.name_matches(value, copied, start, &mut found);
-            found.push((start, end, Some(SECRET)));
-            copied = end;
+        for span in self.secrets.spans(value) {
+            self.name_matches(value, copied, span.start, &mut found);
+            found.push((span.start, span.end, Some(SECRET)));
+            copied = span.end;
         }
         self.name_matches(value, copied, value.len(), &mut found);
         found
@@ -462,15 +437,7 @@ impl Scrub {
     /// document a hosted job lands in the project repository, which may name its own
     /// repositories but never holds a secret.
     pub fn secrets(&self, value: &str) -> String {
-        let mut out = String::with_capacity(value.len());
-        let mut copied = 0;
-        for (start, end) in self.secret_spans(value) {
-            out.push_str(&value[copied..start]);
-            out.push_str(SECRET);
-            copied = end;
-        }
-        out.push_str(&value[copied..]);
-        out
+        self.secrets.redact_str(value).into_owned()
     }
 
     /// The largest place at or before `at` (a char boundary of `value`) that does not split a
@@ -490,84 +457,6 @@ impl Scrub {
         if self.is_empty() {
             return document.to_string();
         }
-        let mut out = String::with_capacity(document.len());
-        let mut chars = document.chars();
-        while let Some(c) = chars.next() {
-            out.push(c);
-            if c != '"' {
-                continue;
-            }
-            let mut value = String::new();
-            while let Some(c) = chars.next() {
-                match c {
-                    '"' => break,
-                    '\\' => decode_escape(&mut chars, &mut value),
-                    c => value.push(c),
-                }
-            }
-            out.push_str(&toml_escape(&self.text(&value)));
-            out.push('"');
-        }
-        out
-    }
-}
-
-/// The forms in which `value` may stand in a decoded string of the record: as itself, escaped
-/// inside a TOML basic string (in `run.toml`), and escaped inside a JSON string (in an event).
-fn forms(value: &str) -> Vec<String> {
-    let mut forms = vec![value.to_string(), toml_escape(value), json_escape(value)];
-    forms.sort();
-    forms.dedup();
-    forms
-}
-
-/// `value` escaped for a TOML basic string, without the quotes.
-pub(crate) fn toml_escape(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for c in value.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\u{8}' => out.push_str("\\b"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\u{c}' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// `value` escaped for a JSON string, without the quotes.
-fn json_escape(value: &str) -> String {
-    let quoted = serde_json::to_string(value).unwrap_or_default();
-    quoted
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-        .unwrap_or(&quoted)
-        .to_string()
-}
-
-/// Reads one escape of a TOML basic string (after its backslash) into `value`.
-fn decode_escape(chars: &mut std::str::Chars<'_>, value: &mut String) {
-    let hex = |chars: &mut std::str::Chars<'_>, digits: usize, value: &mut String| {
-        let code: String = chars.take(digits).collect();
-        match u32::from_str_radix(&code, 16).ok().and_then(char::from_u32) {
-            Some(c) => value.push(c),
-            None => value.push(char::REPLACEMENT_CHARACTER),
-        }
-    };
-    match chars.next() {
-        Some('b') => value.push('\u{8}'),
-        Some('t') => value.push('\t'),
-        Some('n') => value.push('\n'),
-        Some('f') => value.push('\u{c}'),
-        Some('r') => value.push('\r'),
-        Some('u') => hex(chars, 4, value),
-        Some('U') => hex(chars, 8, value),
-        Some(c) => value.push(c),
-        None => {}
+        toml_document_strings(document, &|value| self.text(value))
     }
 }
