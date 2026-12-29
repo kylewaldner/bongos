@@ -205,13 +205,7 @@ fn cache_facts_hide_the_token_rows_of_the_shared_table() {
         .filter(|case| case.name.starts_with("token-") && case.values.len() <= 2)
     {
         let text = unavailable_text(case.values, case.text);
-        for hidden in case.hidden {
-            assert!(
-                !text.contains(hidden),
-                "case {}: a hidden string",
-                case.name
-            );
-        }
+        bongos_redact::check::assert_hidden(case, &text);
         ran += 1;
     }
     assert!(ran > 0);
