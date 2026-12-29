@@ -53,6 +53,10 @@ mod kill_ring_keymap_tests;
 #[cfg(test)]
 mod lanes_keymap_tests;
 #[cfg(test)]
+mod ledger_keymap_tests;
+#[cfg(test)]
+mod mark_keymap_tests;
+#[cfg(test)]
 mod markdown_keymap_tests;
 #[cfg(test)]
 mod meanings_tests;
