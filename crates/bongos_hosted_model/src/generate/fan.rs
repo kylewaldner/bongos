@@ -79,7 +79,14 @@ pub(super) fn fan_body(plan: &HostedPlan) -> String {
             ..Step::default()
         });
     }
-    steps.push(install_step(plan));
+    steps.push(install_step(
+        plan,
+        RunnerShell(
+            plan.kinds
+                .first()
+                .map_or_else(Platform::default, |kind| kind.platform),
+        ),
+    ));
     steps.push(clone_step(plan));
     let keyed: Vec<(&PlanCache, Vec<&str>)> = restored
         .into_iter()

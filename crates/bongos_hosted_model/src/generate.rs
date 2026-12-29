@@ -30,6 +30,7 @@ use crate::note::{RUN_ATTEMPT_ENV, RUN_ID_ENV, RUN_URL_ENV};
 use crate::plan::{
     HostedPlan, PlanCache, PlanKind, PlanRepository, PlanWarm, SecretRole, WorkflowHost,
 };
+use crate::platform::Platform;
 use crate::requirements::TIMER_ENVIRONMENT;
 
 mod cache;
@@ -166,9 +167,6 @@ pub const BRANCH_ENGINE_PREFIX: &str = "hosted-branch";
 
 /// The header line that carries the body's hash.
 pub const HASH_MARKER: &str = "# bongos-generated: sha256=";
-
-/// The platform of the release archive (`bongos-headless-<version>-<platform>.tar.gz`).
-pub const ARCHIVE_PLATFORM: &str = "linux-x86_64";
 
 /// The runner of the dispatcher, timer and verify jobs when the plan has no hosted kind, and of
 /// the wake job.
