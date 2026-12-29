@@ -21,7 +21,7 @@ use bongos_workflow_model::layers::{self, DEFINITION_FILE};
 use bongos_workflow_model::schema::document_from;
 use bongos_workflow_model::{
     Definition, DefinitionSource, Diagnostic, FsSource, Layer, LayerDirs, Resolved, Severity,
-    ValidationContext, ValidationHook, WORKFLOWS_FOLDER, Warning, hook_folder, parse, source,
+    NamedHook, ValidationContext, WORKFLOWS_FOLDER, Warning, hook_folder, parse, source,
     validate,
 };
 
@@ -499,7 +499,7 @@ pub fn check_parsed_from(
     (report, Some(definition))
 }
 
-/// The source a validation hook reads (see [`bongos_workflow_model::ValidationHook`]): the project's
+/// The source a validation hook reads (see [`bongos_workflow_model::NamedHook`]): the project's
 /// definitions, with the definition's own files under `workflows/<name>` wherever they are.
 pub struct HookView<'a> {
     /// The definition's own directory.
@@ -563,7 +563,7 @@ impl DefinitionSource for HookView<'_> {
 /// The diagnostics `hooks` report on `definition`, whose directory is `dir`: they
 /// read the project's definitions, the two folders up, through the filesystem (a [`HookView`]).
 pub fn run_hooks_on_disk(
-    hooks: &[ValidationHook],
+    hooks: &[NamedHook],
     definition: &Definition,
     dir: &Path,
 ) -> Vec<Diagnostic> {
@@ -593,7 +593,7 @@ pub fn validate_definitions(
         dirs,
         name,
         &ValidationContext::default(),
-        &DefinitionRuleSet::new(),
+        &DefinitionRuleSet::default(),
     )
 }
 

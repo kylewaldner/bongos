@@ -7,7 +7,7 @@ use bongos_project_repo::{CheckSettings, DefinitionRuleSet, contribute_builtins}
 /// repository and everything the owning crates contribute. It reads only `settings`, never an
 /// `init` that ran in the process, so a process with no app holds the same rules as the app.
 pub fn rule_set(settings: &CheckSettings) -> DefinitionRuleSet {
-    let mut set = DefinitionRuleSet::new();
+    let mut set = DefinitionRuleSet::default();
     contribute_builtins(&mut set, settings);
     bongos_checks::contribute(&mut set, settings);
     bongos_checks::landing::contribute(&mut set, settings);
@@ -33,10 +33,11 @@ mod tests {
     /// installed. Tree checks are left out because the registry never holds them (the no-init
     /// test asserts them directly), and `bongos_checks::landing::register(engine)` is not part
     /// of the comparison. Each list is sorted, since the init functions register in their own order.
+    /// Folders are named with their validator's name, hooks by their names.
     #[derive(Debug, PartialEq)]
     struct Snapshot {
-        folders: Vec<(String, usize)>,
-        hooks: Vec<usize>,
+        folders: Vec<(String, String)>,
+        hooks: Vec<String>,
         kinds: Vec<String>,
         checks: Vec<String>,
         amending: Vec<String>,
@@ -50,19 +51,15 @@ mod tests {
     }
 
     fn snapshot(set: &DefinitionRuleSet) -> Snapshot {
+        let rules = set.snapshot();
         Snapshot {
-            folders: sorted(
-                set.folders()
-                    .iter()
-                    .map(|(name, validator)| (name.clone(), *validator as usize))
-                    .collect(),
-            ),
-            hooks: sorted(set.hooks().iter().map(|hook| *hook as usize).collect()),
-            kinds: sorted(set.kind_names().map(str::to_string).collect()),
-            checks: sorted(set.check_names().map(str::to_string).collect()),
-            amending: sorted(set.amending_names().map(str::to_string).collect()),
+            folders: sorted(rules.folders),
+            hooks: sorted(rules.hooks),
+            kinds: sorted(rules.kinds),
+            checks: sorted(rules.checks),
+            amending: sorted(rules.amending.into_iter().map(|(name, _)| name).collect()),
             stamp_paths: sorted(set.stamp_paths()),
-            has_workflow_resolver: set.has_workflow_resolver(),
+            has_workflow_resolver: rules.has_workflow_resolver,
         }
     }
 

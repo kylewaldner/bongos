@@ -1,20 +1,26 @@
 //! The rules check 1 applies to the folders of `definitions/` that other features own, held
 //! apart from the app: a [`DefinitionRuleSet`] is built from a registry or by the owning
-//! crates' `contribute` functions, and answers over any file list without an `App`.
+//! crates' `contribute` functions, and answers over any file list without an `App`. A set under
+//! construction is a `&mut DefinitionRuleSet`; every folder validator, tree check and hook in it
+//! is known by its name.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use bongos_project_repo_model::{Problem, RelPath};
-use bongos_workflow_model::{Definition, DefinitionSource, Diagnostic, ValidationHook};
+use bongos_project_repo_model::{Diagnostic, Problem, RelPath};
+use bongos_workflow_model::{Definition, DefinitionSource, NamedHook, NodeKeyRule};
 
-use crate::landing_checks::{CheckKindParser, CheckRegistry, FolderValidator, WorkflowResolver};
+use crate::landing_checks::{
+    CheckKindParser, CheckRegistry, FolderValidator, WorkflowResolver, add_named,
+};
+use crate::rules::RuleContext;
 use crate::tree_checks::{TreeCheck, TreeFiles, TreeProblem};
 
 /// The folders of `definitions/` that other features own, each with the validator check 1 runs
 /// over its files, in the order they were added.
 #[derive(Clone, Default)]
 pub struct DefinitionRuleSet {
+    context: RuleContext,
     folders: Vec<(String, FolderValidator)>,
     kinds: BTreeMap<String, CheckKindParser>,
     check_names: Vec<String>,
@@ -22,17 +28,54 @@ pub struct DefinitionRuleSet {
     amending: Vec<(String, Vec<String>)>,
     workflows: Option<WorkflowResolver>,
     tree_checks: Vec<TreeCheck>,
-    hooks: Vec<ValidationHook>,
+    hooks: Vec<NamedHook>,
+    /// Files with the keys they accept besides their own, in the order they were declared.
+    extends: Vec<(String, Vec<String>)>,
+    node_keys: Vec<(String, NodeKeyRule)>,
+}
+
+/// What a rule set holds, as plain values: every folder with its validator's name, the kind,
+/// check, amending, tree check and hook names, the extended keys and node keys, in the order
+/// they were added. Two sets built the same way give equal snapshots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleSetSnapshot {
+    pub folders: Vec<(String, String)>,
+    pub kinds: Vec<String>,
+    pub checks: Vec<String>,
+    pub amending: Vec<(String, Vec<String>)>,
+    pub tree_checks: Vec<String>,
+    pub hooks: Vec<String>,
+    pub extends: Vec<(String, Vec<String>)>,
+    pub node_keys: Vec<String>,
+    pub has_workflow_resolver: bool,
 }
 
 impl DefinitionRuleSet {
-    /// A set with no folders.
-    pub fn new() -> Self {
-        Self::default()
+    /// A set with no rules, built with `context`.
+    pub fn new(context: RuleContext) -> Self {
+        Self {
+            workflows: context.workflow_resolver().cloned(),
+            context,
+            ..Self::default()
+        }
+    }
+
+    /// The context the set was built with.
+    pub fn context(&self) -> &RuleContext {
+        &self.context
+    }
+
+    /// Adds the folder `name` with the `validator` of its files, which gives problems; the
+    /// validator is named by its function's type.
+    pub fn add_folder<F>(&mut self, name: &str, validator: F)
+    where
+        F: Fn(&Path, &str) -> Vec<Problem> + Send + Sync + 'static,
+    {
+        self.add_folder_validator(name, FolderValidator::from_problems(validator));
     }
 
     /// Adds the folder `name` with the `validator` of its files.
-    pub fn add_folder(&mut self, name: &str, validator: FolderValidator) {
+    pub fn add_folder_validator(&mut self, name: &str, validator: FolderValidator) {
         self.folders.push((name.to_string(), validator));
     }
 
@@ -125,11 +168,25 @@ impl DefinitionRuleSet {
             .is_none_or(|resolver| resolver(name))
     }
 
-    /// Adds the check `name`, a function over the files of one tree.
+    /// Adds the check `name`, a function over the files of one tree that gives problems.
     pub fn add_tree_check(
         &mut self,
         name: &str,
         run: impl Fn(&TreeFiles, &DefinitionRuleSet) -> Vec<TreeProblem> + Send + Sync + 'static,
+    ) {
+        self.add_tree_rule(name, move |files, rules| {
+            run(files, rules)
+                .iter()
+                .map(TreeProblem::to_diagnostic)
+                .collect()
+        });
+    }
+
+    /// Adds the check `name`, a function over the files of one tree.
+    pub fn add_tree_rule(
+        &mut self,
+        name: &str,
+        run: impl Fn(&TreeFiles, &DefinitionRuleSet) -> Vec<Diagnostic> + Send + Sync + 'static,
     ) {
         self.tree_checks.push(TreeCheck {
             name: name.to_string(),
@@ -142,35 +199,75 @@ impl DefinitionRuleSet {
         &self.tree_checks
     }
 
-    /// The problems every tree check finds in `files`, in the order the checks were added.
-    pub fn tree_problems(&self, files: &TreeFiles) -> Vec<TreeProblem> {
+    /// What every tree check finds in `files`, in the order the checks were added, each finding
+    /// under its check's name.
+    pub fn tree_diagnostics(&self, files: &TreeFiles) -> Vec<Diagnostic> {
         self.tree_checks
             .iter()
-            .flat_map(|check| (check.run)(files, self))
+            .flat_map(|check| check.diagnostics(files, self))
             .collect()
     }
 
-    /// Adds the workflow validation `hook`; adding the same hook twice keeps one.
-    pub fn add_hook(&mut self, hook: ValidationHook) {
-        if !self
-            .hooks
+    /// [`Self::tree_diagnostics`] as problems.
+    pub fn tree_problems(&self, files: &TreeFiles) -> Vec<TreeProblem> {
+        self.tree_checks
             .iter()
-            .any(|known| std::ptr::fn_addr_eq(*known, hook))
-        {
-            self.hooks.push(hook);
-        }
+            .flat_map(|check| check.problems(files, self))
+            .collect()
     }
 
-    /// Removes the workflow validation `hook`; whether it was in the set.
-    pub fn remove_hook(&mut self, hook: ValidationHook) -> bool {
+    /// Adds the workflow validation `hook`; a second hook of its name is not added. Whether it
+    /// was added.
+    pub fn add_hook(&mut self, hook: NamedHook) -> bool {
+        add_named(&mut self.hooks, hook)
+    }
+
+    /// Adds the workflow validation function `hook`, named by its function's type; adding the
+    /// same function twice keeps one.
+    pub fn add_fn_hook<F>(&mut self, hook: F) -> bool
+    where
+        F: Fn(&Definition, &dyn DefinitionSource) -> Vec<bongos_workflow_model::Diagnostic>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.add_hook(NamedHook::from_fn(hook))
+    }
+
+    /// Removes the workflow validation hook `name`; whether it was in the set.
+    pub fn remove_hook(&mut self, name: &str) -> bool {
         let before = self.hooks.len();
-        self.hooks
-            .retain(|known| !std::ptr::fn_addr_eq(*known, hook));
+        self.hooks.retain(|known| known.name != name);
         self.hooks.len() != before
     }
 
+    /// Removes the hook [`Self::add_fn_hook`] adds for `hook`; whether it was in the set.
+    pub fn remove_fn_hook<F>(&mut self, hook: F) -> bool
+    where
+        F: Fn(&Definition, &dyn DefinitionSource) -> Vec<bongos_workflow_model::Diagnostic>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.remove_hook(std::any::type_name_of_val(&hook))
+    }
+
+    /// The hook `name`.
+    pub fn hook(&self, name: &str) -> Option<&NamedHook> {
+        self.hooks.iter().find(|hook| hook.name == name)
+    }
+
+    /// The hooks whose names are not in `names`, in the order they were added.
+    pub fn hooks_except(&self, names: &[&str]) -> Vec<NamedHook> {
+        self.hooks
+            .iter()
+            .filter(|hook| !names.contains(&hook.name))
+            .cloned()
+            .collect()
+    }
+
     /// The workflow validation hooks, in the order they were added.
-    pub fn hooks(&self) -> &[ValidationHook] {
+    pub fn hooks(&self) -> &[NamedHook] {
         &self.hooks
     }
 
@@ -180,13 +277,45 @@ impl DefinitionRuleSet {
         &self,
         definition: &Definition,
         source: &dyn DefinitionSource,
-    ) -> Vec<Diagnostic> {
+    ) -> Vec<bongos_workflow_model::Diagnostic> {
         run_hooks(&self.hooks, definition, source)
     }
 
-    /// The problems every validator of the folder that holds `path` (relative to `definitions/`)
-    /// finds in its `bytes`; none for a file outside every folder.
-    pub fn folder_file_problems(&self, path: &str, bytes: &[u8]) -> Vec<Problem> {
+    /// Lets the file `file` (relative to `definitions/`) carry `keys` besides its own.
+    pub fn extends(&mut self, file: &str, keys: &[&str]) {
+        self.extends.push((
+            file.to_string(),
+            keys.iter().map(|key| key.to_string()).collect(),
+        ));
+    }
+
+    /// The keys `file` accepts besides its own, in the order they were declared, each once.
+    pub fn accepted_keys(&self, file: &str) -> Vec<String> {
+        let mut keys: Vec<String> = Vec::new();
+        for (_, declared) in self.extends.iter().filter(|(name, _)| name == file) {
+            for key in declared {
+                if !keys.contains(key) {
+                    keys.push(key.clone());
+                }
+            }
+        }
+        keys
+    }
+
+    /// Lets a workflow node carry the key `key`, judged by `rule`.
+    pub fn node_key(&mut self, key: &str, rule: NodeKeyRule) {
+        self.node_keys.push((key.to_string(), rule));
+    }
+
+    /// The node keys with their rules, in the order they were added.
+    pub fn node_keys(&self) -> &[(String, NodeKeyRule)] {
+        &self.node_keys
+    }
+
+    /// What every validator of the folder that holds `path` (relative to `definitions/`) finds
+    /// in its `bytes`, each finding under the folder's name; none for a file outside every
+    /// folder.
+    pub fn folder_file_diagnostics(&self, path: &str, bytes: &[u8]) -> Vec<Diagnostic> {
         let Some((folder, _)) = path.split_once('/') else {
             return Vec::new();
         };
@@ -194,14 +323,71 @@ impl DefinitionRuleSet {
         self.folders
             .iter()
             .filter(|(name, _)| name == folder)
-            .flat_map(|(_, validator)| validator(Path::new(path), &text))
+            .flat_map(|(name, validator)| {
+                let mut found = (validator.validate)(Path::new(path), &text, self);
+                for diagnostic in &mut found {
+                    if diagnostic.rule.is_empty() {
+                        diagnostic.rule = name.clone();
+                    }
+                }
+                found
+            })
             .collect()
+    }
+
+    /// [`Self::folder_file_diagnostics`] as problems.
+    pub fn folder_file_problems(&self, path: &str, bytes: &[u8]) -> Vec<Problem> {
+        self.folder_file_diagnostics(path, bytes)
+            .iter()
+            .map(Diagnostic::to_problem)
+            .collect()
+    }
+
+    /// What the set holds, as plain values.
+    pub fn snapshot(&self) -> RuleSetSnapshot {
+        RuleSetSnapshot {
+            folders: self
+                .folders
+                .iter()
+                .map(|(name, validator)| (name.clone(), validator.name.to_string()))
+                .collect(),
+            kinds: self.kind_names().map(str::to_string).collect(),
+            checks: self.check_names.clone(),
+            amending: self.amending.clone(),
+            tree_checks: self
+                .tree_checks
+                .iter()
+                .map(|check| check.name.clone())
+                .collect(),
+            hooks: self.hooks.iter().map(|hook| hook.name.to_string()).collect(),
+            extends: self.extends.clone(),
+            node_keys: self.node_keys.iter().map(|(key, _)| key.clone()).collect(),
+            has_workflow_resolver: self.has_workflow_resolver(),
+        }
+    }
+}
+
+/// Two sets are equal when they were built with equal contexts and hold the same rules by name
+/// ([`DefinitionRuleSet::snapshot`]).
+impl PartialEq for DefinitionRuleSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.context == other.context && self.snapshot() == other.snapshot()
+    }
+}
+
+impl std::fmt::Debug for DefinitionRuleSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DefinitionRuleSet")
+            .field("context", &self.context)
+            .field("rules", &self.snapshot())
+            .finish()
     }
 }
 
 impl From<&CheckRegistry> for DefinitionRuleSet {
     fn from(registry: &CheckRegistry) -> Self {
         Self {
+            context: RuleContext::default(),
             folders: registry.folders.clone(),
             kinds: registry.kinds.clone(),
             check_names: registry
@@ -224,6 +410,8 @@ impl From<&CheckRegistry> for DefinitionRuleSet {
             workflows: registry.workflows.clone(),
             tree_checks: Vec::new(),
             hooks: registry.hooks.clone(),
+            extends: Vec::new(),
+            node_keys: Vec::new(),
         }
     }
 }
@@ -237,12 +425,12 @@ impl CheckRegistry {
 
 /// The diagnostics every one of `hooks` reports on `definition`, read through `source`.
 pub fn run_hooks(
-    hooks: &[ValidationHook],
+    hooks: &[NamedHook],
     definition: &Definition,
     source: &dyn DefinitionSource,
-) -> Vec<Diagnostic> {
+) -> Vec<bongos_workflow_model::Diagnostic> {
     hooks
         .iter()
-        .flat_map(|hook| hook(definition, source))
+        .flat_map(|hook| hook.run(definition, source))
         .collect()
 }

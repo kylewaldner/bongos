@@ -58,6 +58,11 @@ impl Diagnostic {
         self
     }
 
+    /// `problem` as a finding with no line, so [`Self::to_problem`] gives it back byte for byte.
+    pub fn from_problem(problem: &Problem) -> Self {
+        Self::new(problem.path.clone(), problem.reason.clone())
+    }
+
     pub fn to_problem(&self) -> Problem {
         let reason = match self.span {
             Some(span) => format!("line {}: {}", span.line, self.message),

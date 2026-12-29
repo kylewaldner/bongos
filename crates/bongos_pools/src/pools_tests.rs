@@ -118,7 +118,7 @@ fn nothing_is_registered_or_judged_while_disabled(cx: &mut TestAppContext) {
 fn contributing_gives_the_pools_folders_only_while_pools_enabled_is_on_in_the_settings() {
     let contributed = |enabled: bool| {
         let settings = CheckSettings::shipped().with("pools.enabled", enabled.into());
-        let mut set = DefinitionRuleSet::new();
+        let mut set = DefinitionRuleSet::default();
         crate::contribute(&mut set, &settings);
         set
     };
@@ -277,7 +277,7 @@ fn the_validation_hook_reports_problems_in_the_workflows_own_file() {
     let definition = bongos_workflow_model::parse(text).unwrap();
 
     let hook = |definition: &bongos_workflow_model::Definition| {
-        bongos_workflow::run_hooks_on_disk(&[workflow_reference_diagnostics], definition, &dir)
+        bongos_workflow::run_hooks_on_disk(&[bongos_workflow::NamedHook::from_fn(workflow_reference_diagnostics)], definition, &dir)
     };
     let diagnostics = hook(&definition);
     let messages: Vec<(usize, &str)> = diagnostics

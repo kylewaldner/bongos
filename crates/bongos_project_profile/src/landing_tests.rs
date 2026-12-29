@@ -419,7 +419,7 @@ fn the_rule_set_judges_the_profiles_of_a_tree_as_project_profile_does() {
             .map(|(path, text)| (path.to_string(), text.as_bytes().to_vec())),
         )
     };
-    let mut on = DefinitionRuleSet::new();
+    let mut on = DefinitionRuleSet::default();
     crate::contribute(
         &mut on,
         &CheckSettings::empty().with("project_profile.enabled", true.into()),
@@ -438,7 +438,7 @@ fn the_rule_set_judges_the_profiles_of_a_tree_as_project_profile_does() {
     assert_eq!(landing(&text), [shown]);
 
     assert!(on.tree_problems(&tree(GOOD).view()).is_empty());
-    let mut off = DefinitionRuleSet::new();
+    let mut off = DefinitionRuleSet::default();
     crate::contribute(&mut off, &CheckSettings::empty());
     assert!(off.tree_checks().is_empty());
 }

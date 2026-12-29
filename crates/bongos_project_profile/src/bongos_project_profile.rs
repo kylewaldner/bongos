@@ -189,7 +189,7 @@ fn sync(cx: &mut App) {
         return;
     }
     cx.global_mut::<Registration>().registered = true;
-    let mut rules = DefinitionRuleSet::new();
+    let mut rules = DefinitionRuleSet::default();
     contribute(
         &mut rules,
         &CheckSettings::empty().with(ENABLED_KEY, settings.enabled.into()),
