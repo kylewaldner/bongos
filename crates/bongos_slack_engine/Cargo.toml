@@ -44,6 +44,7 @@ url.workspace = true
 zed_credentials_provider.workspace = true
 
 [dev-dependencies]
+bongos_test_support.workspace = true
 anyhow.workspace = true
 bongos_slack_model = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
