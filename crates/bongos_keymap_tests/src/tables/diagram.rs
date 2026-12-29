@@ -2,37 +2,42 @@
 //! under the Emacs base on Linux and macOS, the keys are the same on both, and the default base
 //! binds none of them.
 
-use gpui::{KeyBinding, KeyContext, Keymap, Keystroke, TestAppContext};
-use settings::KeymapFile;
+use gpui::{KeyBinding, TestAppContext};
+use settings::{KeybindSource, KeymapFile};
 
-use super::tests::init_keymap_test;
+use crate::harness::{self, Expect, Load, Row};
 
-const LINUX: [&str; 3] = [
-    "keymaps/default-linux.json",
-    "keymaps/linux/emacs.json",
-    "keymaps/specific-overrides.json",
+type Files = &'static [(&'static str, KeybindSource)];
+
+const LINUX: Files = &[
+    ("keymaps/default-linux.json", KeybindSource::Default),
+    ("keymaps/linux/emacs.json", KeybindSource::Base),
+    ("keymaps/specific-overrides.json", KeybindSource::Default),
 ];
-const MACOS: [&str; 3] = [
-    "keymaps/default-macos.json",
-    "keymaps/macos/emacs.json",
-    "keymaps/specific-overrides-macos.json",
+const MACOS: Files = &[
+    ("keymaps/default-macos.json", KeybindSource::Default),
+    ("keymaps/macos/emacs.json", KeybindSource::Base),
+    (
+        "keymaps/specific-overrides-macos.json",
+        KeybindSource::Default,
+    ),
 ];
 
-const WORKSPACE: [&str; 2] = ["Workspace", "Pane"];
-const CANVAS: [&str; 3] = ["Workspace", "Pane", "DiagramCanvas"];
+const WORKSPACE: &[&str] = &["Workspace", "Pane"];
+const CANVAS: &[&str] = &["Workspace", "Pane", "DiagramCanvas"];
 /// A review canvas with a suggestion shown.
-const SUGGESTION: [&str; 3] = ["Workspace", "Pane", "DiagramCanvas suggestion"];
-const FREEFORM: [&str; 3] = ["Workspace", "Pane", "DiagramCanvas freeform"];
+const SUGGESTION: &[&str] = &["Workspace", "Pane", "DiagramCanvas suggestion"];
+const FREEFORM: &[&str] = &["Workspace", "Pane", "DiagramCanvas freeform"];
 /// A title being typed on a freeform canvas: the canvas is not `DiagramCanvas` meanwhile.
-const TITLE_EDIT: [&str; 5] = [
+const TITLE_EDIT: &[&str] = &[
     "Workspace",
     "Pane",
     "DiagramEditing",
     "DiagramTitleEdit",
     "Editor mode=full",
 ];
-const FOCUS: [&str; 3] = ["Workspace", "Pane", "DiagramCanvas DiagramFocus"];
-const SEARCH: [&str; 5] = [
+const FOCUS: &[&str] = &["Workspace", "Pane", "DiagramCanvas DiagramFocus"];
+const SEARCH: &[&str] = &[
     "Workspace",
     "Modal",
     "Minibuffer",
@@ -41,8 +46,8 @@ const SEARCH: [&str; 5] = [
 ];
 /// The search prompt as a centered modal: the `diagram` prompt is not routed to the strip by
 /// default.
-const SEARCH_MODAL: [&str; 4] = ["Workspace", "Modal", "DiagramSearch", "Editor mode=full"];
-const EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full"];
+const SEARCH_MODAL: &[&str] = &["Workspace", "Modal", "DiagramSearch", "Editor mode=full"];
+const EDITOR: &[&str] = &["Workspace", "Pane", "Editor mode=full"];
 
 /// Chord, key context, action: the keys the Emacs base adds for diagrams.
 const KEYS: &[(&str, &[&str], &str)] = &[
@@ -174,7 +179,6 @@ const KEYS: &[(&str, &[&str], &str)] = &[
     ("ctrl-r", &SEARCH, "diagram::SearchPrevious"),
     ("alt-r", &SEARCH, "diagram::ToggleSearchRegexp"),
 ];
-
 /// The actions with no key: they are in the command palette.
 const UNBOUND: &[&str] = &[
     "diagram::DumpState",
@@ -196,22 +200,6 @@ fn load(paths: &[&str], cx: &TestAppContext) -> Vec<KeyBinding> {
     })
 }
 
-fn resolve(keymap: &Keymap, input: &str, contexts: &[&str]) -> Vec<&'static str> {
-    let keys: Vec<Keystroke> = input
-        .split(' ')
-        .map(|key| Keystroke::parse(key).unwrap())
-        .collect();
-    let stack: Vec<KeyContext> = contexts
-        .iter()
-        .map(|context| KeyContext::parse(context).unwrap())
-        .collect();
-    let (bindings, _) = keymap.bindings_for_input(&keys, &stack);
-    bindings
-        .iter()
-        .map(|binding| binding.action().name())
-        .collect()
-}
-
 fn all_actions() -> Vec<&'static str> {
     bongos_diagram::actions::IGNORED
         .iter()
@@ -225,77 +213,134 @@ fn all_actions() -> Vec<&'static str> {
         .collect()
 }
 
-#[gpui::test]
-async fn every_diagram_action_resolves_to_its_key_under_the_emacs_base(cx: &mut TestAppContext) {
-    init_keymap_test(cx);
-    for paths in [&LINUX[..], &MACOS[..]] {
-        let profile = paths[0];
-        let keymap = Keymap::new(load(paths, cx));
-        for (input, contexts, action) in KEYS {
-            assert_eq!(
-                resolve(&keymap, input, contexts).first().copied(),
-                Some(*action),
-                "{profile}: {input} in {contexts:?}"
-            );
+/// Every `diagram::` action registered, which no letter typed in an editor may run.
+fn diagram_actions(cx: &TestAppContext) -> &'static [&'static str] {
+    Box::leak(
+        cx.update(|cx| {
+            cx.all_action_names()
+                .iter()
+                .copied()
+                .filter(|name| name.starts_with("diagram::"))
+                .collect::<Vec<_>>()
+        })
+        .into_boxed_slice(),
+    )
+}
+
+fn rows(cx: &TestAppContext) -> Vec<Row> {
+    let diagram = diagram_actions(cx);
+    let mut rows = Vec::new();
+    for files in [LINUX, MACOS] {
+        let load = Load::Files(files);
+        let row = |contexts, keys, expect| Row {
+            load,
+            contexts,
+            keys,
+            expect,
+        };
+        for &(keys, contexts, action) in KEYS {
+            rows.push(row(contexts, keys, Expect::First(action)));
         }
         // The search keys hold in the prompt wherever it opens.
-        for (input, contexts, action) in KEYS.iter().filter(|(_, contexts, _)| **contexts == SEARCH)
-        {
-            assert_eq!(
-                resolve(&keymap, input, &SEARCH_MODAL).first().copied(),
-                Some(*action),
-                "{profile}: {input} in {SEARCH_MODAL:?}, not {contexts:?}"
-            );
-        }
-        // Every action has a key in the table or is listed as unbound.
-        for action in all_actions() {
-            assert!(
-                KEYS.iter().any(|(_, _, bound)| *bound == action) || UNBOUND.contains(&action),
-                "{profile}: {action} has no key in the table"
-            );
+        for &(keys, _, action) in KEYS.iter().filter(|(_, contexts, _)| *contexts == SEARCH) {
+            rows.push(row(SEARCH_MODAL, keys, Expect::First(action)));
         }
         // The canvas letters are not bound where text is typed.
-        for (input, _, _) in KEYS.iter().filter(|(_, contexts, _)| **contexts == CANVAS) {
-            if input.len() == 1 {
-                assert!(
-                    !resolve(&keymap, input, &EDITOR)
-                        .iter()
-                        .any(|name| name.starts_with("diagram::")),
-                    "{profile}: {input} typed in an editor"
-                );
+        for &(keys, _, _) in KEYS.iter().filter(|(_, contexts, _)| *contexts == CANVAS) {
+            if keys.len() == 1 {
+                rows.push(row(EDITOR, keys, Expect::NoneOf(diagram)));
             }
         }
         // The freeform keys are the canvas's: not in an editor and not in a title being typed,
         // where a letter is text.
-        for (input, _, _) in KEYS
-            .iter()
-            .filter(|(_, contexts, _)| **contexts == FREEFORM)
-        {
-            if input.len() == 1 {
-                for contexts in [&EDITOR[..], &TITLE_EDIT[..]] {
-                    assert!(
-                        !resolve(&keymap, input, contexts)
-                            .iter()
-                            .any(|name| name.starts_with("diagram::")),
-                        "{profile}: {input} typed in {contexts:?}"
-                    );
+        for &(keys, _, _) in KEYS.iter().filter(|(_, contexts, _)| *contexts == FREEFORM) {
+            if keys.len() == 1 {
+                for contexts in [EDITOR, TITLE_EDIT] {
+                    rows.push(row(contexts, keys, Expect::NoneOf(diagram)));
                 }
             }
         }
         // The search keys are the prompt's: in an editor C-s is still isearch.
-        assert_eq!(
-            resolve(&keymap, "ctrl-s", &EDITOR).first().copied(),
-            Some("isearch::Forward"),
-            "{profile}"
+        rows.push(row(EDITOR, "ctrl-s", Expect::First("isearch::Forward")));
+        // `b` is new box on a freeform canvas and rebind on a review canvas, and the workspace key
+        // rebinds on either.
+        rows.push(row(FREEFORM, "b", Expect::First("diagram::NewBox")));
+        rows.push(row(CANVAS, "b", Expect::First("diagram::Rebind")));
+        rows.push(row(
+            WORKSPACE,
+            "ctrl-c d b",
+            Expect::First("diagram::Rebind"),
+        ));
+        // Tab accepts a suggestion only where one is shown.
+        rows.push(row(
+            SUGGESTION,
+            "tab",
+            Expect::First("diagram::AcceptSuggestion"),
+        ));
+        rows.push(row(CANVAS, "tab", Expect::First("diagram::SelectNextBox")));
+        rows.push(row(
+            FREEFORM,
+            "tab",
+            Expect::First("diagram::NewConnectedBox"),
+        ));
+        // The next and previous suggestion keys beat the edit prediction in a title being typed;
+        // in a plain editor `alt-]` stays the edit prediction's.
+        rows.push(row(
+            TITLE_EDIT,
+            "alt-]",
+            Expect::First("diagram::NextSuggestion"),
+        ));
+        rows.push(row(
+            TITLE_EDIT,
+            "alt-[",
+            Expect::First("diagram::PreviousSuggestion"),
+        ));
+        rows.push(row(
+            EDITOR,
+            "alt-]",
+            Expect::NotFirst(&["diagram::NextSuggestion"]),
+        ));
+    }
+    // The review, chat and work prefixes keep their keys beside `ctrl-c d` on Linux.
+    for (keys, action) in [
+        ("ctrl-c r s", "review::Start"),
+        ("ctrl-c r w", "review::RunWorkflow"),
+        ("ctrl-c w r", "task::NewReview"),
+    ] {
+        rows.push(Row {
+            load: Load::Files(LINUX),
+            contexts: WORKSPACE,
+            keys,
+            expect: Expect::First(action),
+        });
+    }
+    rows
+}
+
+#[gpui::test]
+fn the_diagram_keys_hold(cx: &mut TestAppContext) {
+    harness::init(cx);
+    let rows = rows(cx);
+    harness::check(cx, "diagram_keymap_tests", &rows);
+    harness::check_census(cx, "diagram_keymap_tests", &rows);
+}
+
+#[gpui::test]
+fn every_diagram_action_has_a_key_in_the_table_or_is_unbound(cx: &mut TestAppContext) {
+    harness::init(cx);
+    for action in all_actions() {
+        assert!(
+            KEYS.iter().any(|(_, _, bound)| *bound == action) || UNBOUND.contains(&action),
+            "{action} has no key in the table"
         );
     }
 }
 
 #[gpui::test]
-async fn the_diagram_keys_are_the_same_on_both_platforms(cx: &mut TestAppContext) {
-    init_keymap_test(cx);
-    let bound = |paths: &[&str], cx: &TestAppContext| -> Vec<String> {
-        let mut keys: Vec<String> = load(&paths[1..2], cx)
+fn the_diagram_keys_are_the_same_on_both_platforms(cx: &mut TestAppContext) {
+    harness::init(cx);
+    let bound = |path: &str, cx: &TestAppContext| -> Vec<String> {
+        let mut keys: Vec<String> = load(&[path], cx)
             .iter()
             .filter(|binding| {
                 let name = binding.action().name();
@@ -320,14 +365,14 @@ async fn the_diagram_keys_are_the_same_on_both_platforms(cx: &mut TestAppContext
         keys.sort();
         keys
     };
-    let linux = bound(&LINUX, cx);
+    let linux = bound(LINUX[1].0, cx);
     assert!(linux.len() >= KEYS.len());
-    assert_eq!(linux, bound(&MACOS, cx));
+    assert_eq!(linux, bound(MACOS[1].0, cx));
 }
 
 #[gpui::test]
-async fn the_default_base_binds_no_diagram_action(cx: &mut TestAppContext) {
-    init_keymap_test(cx);
+fn the_default_base_binds_no_diagram_action(cx: &mut TestAppContext) {
+    harness::init(cx);
     let names = all_actions();
     for path in ["keymaps/default-linux.json", "keymaps/default-macos.json"] {
         let found: Vec<&'static str> = load(&[path], cx)
@@ -336,77 +381,5 @@ async fn the_default_base_binds_no_diagram_action(cx: &mut TestAppContext) {
             .filter(|name| names.contains(name))
             .collect();
         assert!(found.is_empty(), "{path} binds {found:?}");
-    }
-}
-
-#[gpui::test]
-async fn ctrl_c_d_keys_leave_the_keys_of_the_review_chat_and_work_prefixes_alone(
-    cx: &mut TestAppContext,
-) {
-    init_keymap_test(cx);
-    let keymap = Keymap::new(load(&LINUX, cx));
-    for (input, action) in [
-        ("ctrl-c r s", "review::Start"),
-        ("ctrl-c r w", "review::RunWorkflow"),
-        ("ctrl-c w r", "task::NewReview"),
-    ] {
-        assert_eq!(
-            resolve(&keymap, input, &WORKSPACE).first().copied(),
-            Some(action)
-        );
-    }
-}
-
-#[gpui::test]
-async fn b_is_new_box_on_a_freeform_canvas_and_rebind_on_a_review_canvas(cx: &mut TestAppContext) {
-    init_keymap_test(cx);
-    for paths in [&LINUX[..], &MACOS[..]] {
-        let keymap = Keymap::new(load(paths, cx));
-        assert_eq!(
-            resolve(&keymap, "b", &FREEFORM).first().copied(),
-            Some("diagram::NewBox")
-        );
-        assert_eq!(
-            resolve(&keymap, "b", &CANVAS).first().copied(),
-            Some("diagram::Rebind")
-        );
-        // The workspace key rebinds on either canvas.
-        assert_eq!(
-            resolve(&keymap, "ctrl-c d b", &WORKSPACE).first().copied(),
-            Some("diagram::Rebind")
-        );
-    }
-}
-
-#[gpui::test]
-async fn tab_accepts_a_suggestion_only_where_one_is_shown(cx: &mut TestAppContext) {
-    init_keymap_test(cx);
-    for paths in [&LINUX[..], &MACOS[..]] {
-        let keymap = Keymap::new(load(paths, cx));
-        let first = |contexts: &[&str]| resolve(&keymap, "tab", contexts).first().copied();
-        assert_eq!(first(&SUGGESTION), Some("diagram::AcceptSuggestion"));
-        assert_eq!(first(&CANVAS), Some("diagram::SelectNextBox"));
-        assert_eq!(first(&FREEFORM), Some("diagram::NewConnectedBox"));
-    }
-}
-
-#[gpui::test]
-async fn next_suggestion_beats_edit_prediction_in_a_title_being_typed(cx: &mut TestAppContext) {
-    init_keymap_test(cx);
-    for paths in [&LINUX[..], &MACOS[..]] {
-        let keymap = Keymap::new(load(paths, cx));
-        assert_eq!(
-            resolve(&keymap, "alt-]", &TITLE_EDIT).first().copied(),
-            Some("diagram::NextSuggestion")
-        );
-        assert_eq!(
-            resolve(&keymap, "alt-[", &TITLE_EDIT).first().copied(),
-            Some("diagram::PreviousSuggestion")
-        );
-        // In a plain editor the keys stay the edit prediction's.
-        assert_ne!(
-            resolve(&keymap, "alt-]", &EDITOR).first().copied(),
-            Some("diagram::NextSuggestion")
-        );
     }
 }
