@@ -95,6 +95,12 @@ pub struct LanesPayload {
     /// The person at the sending window's keyboard. The writer takes it as the author only from a
     /// window of its own executable; a command-line peer's is ignored.
     pub person: Option<String>,
+    /// What `resolve parent change` chose for `task`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<crate::ParentChoice>,
+    /// The leaf of a split parent `resolve parent change` continues on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_parent: Option<String>,
 }
 
 /// Reads an unattended override written as a bool or as `on`/`off`.
@@ -237,6 +243,22 @@ fn handle(
                     Ok(_) => Ok(message(adopted_message(&result))),
                 }
             }))
+        }
+        LanesVerb::ResolveParentChange => {
+            let request = crate::ResolveRequest {
+                child: TaskId::new(
+                    payload
+                        .task
+                        .ok_or_else(|| anyhow!("name the worked-ahead task to resolve"))?,
+                ),
+                choice: payload
+                    .choice
+                    .ok_or_else(|| anyhow!("choose continue, rebase or park"))?,
+                new_parent: payload.new_parent.map(TaskId::new),
+                by,
+            };
+            let resolving = lanes.resolve_parent_change(request, cx);
+            Ok(cx.spawn(async move |_| Ok(message(resolving.await?))))
         }
         LanesVerb::Stop => {
             let target = match payload.lane.as_deref() {

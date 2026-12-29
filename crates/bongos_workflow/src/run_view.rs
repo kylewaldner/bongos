@@ -250,8 +250,40 @@ pub struct Snapshot {
     pub consent_history: Vec<String>,
     /// The flaky tests the run's checks nodes cleared, as one line (D13); `None` when none did.
     pub cleared_flakes: Option<String>,
+    /// For a worked-ahead child: one line per forward merge of its parent and per work-ahead
+    /// notice given to the agent, in log order.
+    pub work_ahead: Vec<String>,
     /// The extra sections other crates add, shown after the cleared-flakes line.
     pub sections: Vec<RunSection>,
+}
+
+/// The lines for a worked-ahead child's run: each forward merge of its parent (what came in,
+/// what conflicted, why it waited) and each notice the agent was given.
+pub fn work_ahead_lines(state: &RunState) -> Vec<String> {
+    let mut lines = Vec::new();
+    for merge in &state.forward_merges {
+        let mut line = format!(
+            "forward merge of {} at {}: {} commit(s), {} file(s)",
+            merge.parent,
+            merge.merged_at,
+            merge.commits,
+            merge.files.len()
+        );
+        if !merge.conflicts.is_empty() {
+            line.push_str(&format!(", conflicts: {}", merge.conflicts.join(", ")));
+        }
+        if let Some(delayed) = &merge.delayed {
+            line.push_str(&format!(", delayed: {delayed}"));
+        }
+        if let Some(told) = &merge.told_at {
+            line.push_str(&format!(", agent told at {told}"));
+        }
+        lines.push(line);
+    }
+    for (n, at) in &state.work_ahead_notices {
+        lines.push(format!("work-ahead notice {n} given to the agent at {at}"));
+    }
+    lines
 }
 
 /// The "flaky tests cleared" line from the last finish of every checks key of the run, its
@@ -377,6 +409,7 @@ impl Snapshot {
                 })
                 .collect(),
             cleared_flakes: cleared_flakes(&data.definition, state),
+            work_ahead: work_ahead_lines(state),
             sections: data.sections.clone(),
         }
     }
@@ -474,6 +507,9 @@ impl Snapshot {
             let _ = writeln!(out, "sandbox answer: {row}");
         }
         if let Some(line) = &self.cleared_flakes {
+            let _ = writeln!(out, "{line}");
+        }
+        for line in &self.work_ahead {
             let _ = writeln!(out, "{line}");
         }
         for section in &self.sections {

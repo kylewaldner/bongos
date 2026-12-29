@@ -419,6 +419,19 @@ pub async fn push(target: &SyncTarget, branch: &str) -> Result<Pushed, SyncError
     ))
 }
 
+/// Fetches `branch` from `origin` now and answers its tip; `None` when `origin` has no such
+/// branch. The commits are in the checkout's object store afterwards, so a merge of the tip needs
+/// nothing more. This is how a runner reads the branch of a parent another job pushed.
+pub async fn fetch_tip(target: &SyncTarget, branch: &str) -> Result<Option<String>, SyncError> {
+    let git = target.git()?;
+    let on_remote = remote_heads(target, &git, &[branch]).await?;
+    if on_remote.is_empty() {
+        return Ok(None);
+    }
+    fetch(target, &git, &on_remote).await?;
+    resolve(&git, &tracking_ref(branch)).await
+}
+
 /// The ref on `origin` that holds the work-in-progress snapshot of the task `task_id`.
 pub fn wip_ref(task_id: &str) -> String {
     format!("refs/bongos/wip/{task_id}")

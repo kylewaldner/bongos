@@ -211,3 +211,43 @@ async fn a_cancelled_parent_shows_retarget_needed(cx: &mut TestAppContext) {
         .await;
     until(&setup, cx, "the state to clear", |s| s.is_none()).await;
 }
+
+#[gpui::test]
+async fn an_after_child_worked_ahead_is_flagged_when_the_parent_moves_and_clears_on_rebase(
+    cx: &mut TestAppContext,
+) {
+    let (setup, cx) = setup(cx, None).await;
+    let harness = &setup.harness;
+    let mut beta = harness.file(cx, &["phase", "beta"]);
+    beta.work_ahead_parent = Some("l2".to_string());
+    write(
+        &layout::task_file(&harness.task_dir(&["phase", "beta"])),
+        &serialize_task(&beta).unwrap(),
+    );
+    wait_until(cx, "the parent to load", |cx| {
+        harness
+            .file(cx, &["phase", "beta"])
+            .work_ahead_parent
+            .is_some()
+    })
+    .await;
+    assert!(harness.file(cx, &["phase", "beta"]).stacked_on.is_none());
+    harness
+        .run_and_wait(cx, "task::Start", &[Input::Pick("alpha")])
+        .await;
+    harness
+        .run_and_wait(cx, "task::Start", &[Input::Pick("beta")])
+        .await;
+    until(&setup, cx, "no flag at first", |s| s.is_none()).await;
+
+    let moved = commit_alpha(&setup, cx, "alpha moves");
+    until(&setup, cx, "the flag", |s| s.is_some()).await;
+    assert_eq!(
+        state(&setup, cx),
+        Some(RebaseState::RebaseNeeded { parent_head: moved })
+    );
+
+    let beta_worktree = worktree_of(&setup, cx, &["phase", "beta"]);
+    git(&beta_worktree, &["rebase", "-q", "alpha"]);
+    until(&setup, cx, "the flag to clear", |s| s.is_none()).await;
+}

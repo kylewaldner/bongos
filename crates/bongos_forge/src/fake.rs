@@ -66,6 +66,8 @@ struct Inner {
     pr_open: Script<PrInfo>,
     pr_find: Script<Option<PrInfo>>,
     pr_view: Script<PrInfo>,
+    /// The base each pull request was last retargeted to, by number.
+    pr_bases: BTreeMap<u64, String>,
     workflow_dispatch: Script<()>,
     workflow_enable: Script<()>,
     workflow_disable: Script<()>,
@@ -103,6 +105,13 @@ struct Inner {
 #[derive(Default)]
 pub struct FakeForge {
     inner: Mutex<Inner>,
+}
+
+impl FakeForge {
+    /// The base pull request `number` was last retargeted to with `pr_set_base`.
+    pub fn pr_base(&self, number: u64) -> Option<String> {
+        self.lock().pr_bases.get(&number).cloned()
+    }
 }
 
 macro_rules! scripting {
@@ -475,6 +484,24 @@ impl Forge for FakeForge {
         let mut args = v([repo.to_string(), workflow.into(), git_ref.into()]);
         args.extend(inputs.iter().map(|(key, value)| format!("{key}={value}")));
         answer!(self, opts, workflow_dispatch, "workflow_dispatch", args)
+    }
+
+    fn pr_set_base(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        number: u64,
+        new_base: &str,
+    ) -> Result<(), ForgeError> {
+        let mut inner = self.lock();
+        Self::record(
+            &mut inner,
+            "pr_set_base",
+            opts,
+            v([repo.to_string(), number.to_string(), new_base.into()]),
+        );
+        inner.pr_bases.insert(number, new_base.to_string());
+        Ok(())
     }
 
     fn workflow_enable(
