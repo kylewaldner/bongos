@@ -506,11 +506,11 @@ fn the_cache_directory_is_the_one_the_command_line_names() {
 
     assert_eq!(
         checkout_cache_dir(state, checkout),
-        bongos_engine_cli::checkout_cache_dir(state, checkout)
+        bongos_core::paths::checkout_cache_dir(state, checkout)
     );
     assert_eq!(
         crate::project_hex("/code/app"),
-        bongos_engine_cli::project_hex("/code/app")
+        bongos_core::paths::project_hex("/code/app")
     );
 }
 
