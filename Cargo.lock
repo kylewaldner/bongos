@@ -1788,6 +1788,7 @@ dependencies = [
 name = "bongos_app"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "gpui",
  "paths",
  "settings",
@@ -2267,6 +2268,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_core"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "bongos_definitions_check"
 version = "0.1.0"
 dependencies = [
@@ -2420,6 +2433,7 @@ version = "0.1.0"
 dependencies = [
  "bongos_approvals",
  "bongos_approvals_model",
+ "bongos_core",
  "bongos_forge",
  "bongos_hosted",
  "bongos_hosted_model",
@@ -2435,7 +2449,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_json_lenient",
- "sha2",
  "tempfile",
  "toml 0.8.23",
  "util",
@@ -4851,6 +4864,7 @@ name = "bongos_work_model"
 version = "0.1.0"
 dependencies = [
  "bongos_approvals_model",
+ "bongos_core",
  "bongos_work_model",
  "chrono",
  "gpui",
