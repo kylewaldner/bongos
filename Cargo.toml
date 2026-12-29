@@ -225,6 +225,7 @@ members = [
     "crates/bongos_isearch_model",
     "crates/bongos_keymap_tests",
     "crates/bongos_test_support",
+    "crates/bongos_test_window",
     "crates/bongos_query_replace",
     "crates/bongos_query_replace_model",
     "crates/bongos_review",
@@ -631,6 +632,7 @@ bongos_terminal_capture = { path = "crates/bongos_terminal_capture" }
 bongos_terraform = { path = "crates/bongos_terraform" }
 bongos_undo_tree = { path = "crates/bongos_undo_tree" }
 bongos_test_support = { path = "crates/bongos_test_support" }
+bongos_test_window = { path = "crates/bongos_test_window" }
 bongos_undo_tree_model = { path = "crates/bongos_undo_tree_model" }
 bongos_version = { path = "crates/bongos_version" }
 bongos_work = { path = "crates/bongos_work" }
