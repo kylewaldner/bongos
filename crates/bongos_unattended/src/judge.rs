@@ -9,9 +9,9 @@
 //! run waits on the environment and its checks run again from their start once the wait clears.
 
 use std::collections::VecDeque;
-use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 
+use bongos_core::jsonl::{self, Invalid, ReadOptions, TornLast};
 use bongos_unattended_model::secrets::{self, PatternList, SecretPatterns};
 use bongos_workflow::runner_claude::PASSED_ENV;
 use bongos_workflow::{
@@ -57,16 +57,15 @@ pub fn text_tail(sessions: &[PathBuf], lines: usize) -> Vec<String> {
         return Vec::new();
     }
     for session in sessions {
-        let Ok(file) = std::fs::File::open(session) else {
+        let options = ReadOptions {
+            invalid: Invalid::Skip,
+            torn_last: TornLast::Skip,
+        };
+        // A file that cannot be read is left out.
+        let Ok(read) = jsonl::read_all::<Value>(session, options) else {
             continue;
         };
-        for line in BufReader::new(file).lines() {
-            let Ok(line) = line else {
-                break;
-            };
-            let Ok(event) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
+        for event in read.items {
             if event.get("type").and_then(Value::as_str) != Some("assistant") {
                 continue;
             }
