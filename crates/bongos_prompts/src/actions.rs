@@ -6,9 +6,9 @@
 
 use std::any::TypeId;
 
-use command_palette_hooks::CommandPaletteFilter;
-use gpui::{Action, App, Context, Window};
-use settings::{Settings as _, SettingsStore};
+use command_palette_hooks::{FeatureGate, register_gated_action};
+use gpui::{App, Context, Window};
+use settings::Settings as _;
 use workspace::Toast;
 use workspace::Workspace;
 use workspace::notifications::NotificationId;
@@ -104,23 +104,19 @@ pub fn action_types() -> Vec<TypeId> {
     types
 }
 
-/// Hides the `prompts` actions from the command palette while `prompts.enabled` is false and
-/// shows them while it is true. Call after `command_palette_hooks::init` and [`crate::init`].
-pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+/// The palette gate of the `prompts` actions: shown while `prompts.enabled` is true.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("prompts", action_types(), prompts_enabled)
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = PromptsSettings::get_global(cx).enabled;
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// Hides the `prompts` actions from the command palette while `prompts.enabled` is false and
+/// shows them while it is true. [`crate::init`] calls it; calling it again does nothing.
+pub fn init_palette(cx: &mut App) {
+    palette_gate().install(cx);
+}
+
+fn prompts_enabled(cx: &App) -> bool {
+    PromptsSettings::get_global(cx).enabled
 }
 
 /// A toast of the prompts commands.
@@ -144,57 +140,59 @@ thread_local! {
     pub(crate) static TOASTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Registers `handler` for `A`, behind the off toast while `prompts.enabled` is false.
-fn register_gated<A: Action>(
-    workspace: &mut Workspace,
-    handler: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
-) {
-    workspace.register_action(move |workspace, _: &A, window: &mut Window, cx| {
-        if PromptsSettings::get_global(cx).enabled {
-            handler(workspace, window, cx);
-        } else {
-            show_toast(workspace, OFF_MESSAGE.to_string(), cx);
-        }
-    });
+fn show_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    show_toast(workspace, OFF_MESSAGE.to_string(), cx);
 }
 
-/// Registers `handler` for `A`, which reads the action, behind the off toast.
-fn register_gated_with<A: Action>(
-    workspace: &mut Workspace,
-    handler: fn(&mut Workspace, &A, &mut Window, &mut Context<Workspace>),
-) {
-    workspace.register_action(move |workspace, action: &A, window: &mut Window, cx| {
-        if PromptsSettings::get_global(cx).enabled {
-            handler(workspace, action, window, cx);
-        } else {
-            show_toast(workspace, OFF_MESSAGE.to_string(), cx);
-        }
-    });
+/// Registers the handler of `$action` that runs `$handler` while `prompts.enabled` is true and
+/// shows the off toast while it is false.
+macro_rules! register_gated {
+    ($workspace:expr, $action:ty, $handler:expr) => {
+        register_gated_action::<$action>(
+            $workspace,
+            prompts_enabled,
+            show_off_toast,
+            |workspace, _, window, cx| ($handler)(workspace, window, cx),
+        )
+    };
+}
+
+/// Registers the handler of `$action` that reads the action, behind the off toast.
+macro_rules! register_gated_with {
+    ($workspace:expr, $action:ty, $handler:path) => {
+        register_gated_action::<$action>($workspace, prompts_enabled, show_off_toast, $handler)
+    };
 }
 
 /// Registers the handlers of the `prompts` actions on `workspace`.
 pub fn register(workspace: &mut Workspace) {
-    register_gated::<prompts::Send>(workspace, |workspace, window, cx| {
+    register_gated!(workspace, prompts::Send, |workspace, window, cx| {
         send::send_command(SendKind::Mark, workspace, window, cx)
     });
-    register_gated::<prompts::SendWithoutMarking>(workspace, |workspace, window, cx| {
-        send::send_command(SendKind::WithoutMarking, workspace, window, cx)
-    });
-    register_gated::<prompts::SendRegion>(workspace, |workspace, window, cx| {
+    register_gated!(
+        workspace,
+        prompts::SendWithoutMarking,
+        |workspace, window, cx| send::send_command(SendKind::WithoutMarking, workspace, window, cx)
+    );
+    register_gated!(workspace, prompts::SendRegion, |workspace, window, cx| {
         send::send_command(SendKind::Region, workspace, window, cx)
     });
-    register_gated::<prompts::New>(workspace, commands::new);
-    register_gated_with::<prompts::Previous>(workspace, commands::previous);
-    register_gated_with::<prompts::Next>(workspace, commands::next);
-    register_gated::<prompts::NextPending>(workspace, commands::next_pending);
-    register_gated::<prompts::Copy>(workspace, commands::copy);
-    register_gated::<prompts::UseFile>(workspace, files::use_file);
-    register_gated::<prompts::UseDefault>(workspace, files::use_default);
-    register_gated::<prompts::ToggleAutoSubmit>(workspace, attach::toggle_auto_submit);
-    register_gated::<prompts::Open>(workspace, files::open);
-    register_gated::<prompts::Mode>(workspace, prompts_mode);
+    register_gated!(workspace, prompts::New, commands::new);
+    register_gated_with!(workspace, prompts::Previous, commands::previous);
+    register_gated_with!(workspace, prompts::Next, commands::next);
+    register_gated!(workspace, prompts::NextPending, commands::next_pending);
+    register_gated!(workspace, prompts::Copy, commands::copy);
+    register_gated!(workspace, prompts::UseFile, files::use_file);
+    register_gated!(workspace, prompts::UseDefault, files::use_default);
+    register_gated!(
+        workspace,
+        prompts::ToggleAutoSubmit,
+        attach::toggle_auto_submit
+    );
+    register_gated!(workspace, prompts::Open, files::open);
+    register_gated!(workspace, prompts::Mode, prompts_mode);
     #[cfg(debug_assertions)]
-    register_gated::<prompts::DumpView>(workspace, dump_view);
+    register_gated!(workspace, prompts::DumpView, dump_view);
 }
 
 /// `prompts: mode`: gives the active file the `Prompts` language, the call the language selector
