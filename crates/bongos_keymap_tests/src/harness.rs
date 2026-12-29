@@ -131,6 +131,8 @@ pub enum Expect {
     FirstAndPending(&'static str),
     /// The deepest binding, if any, runs none of these actions.
     NotFirst(&'static [&'static str]),
+    /// None of the bindings the keys resolve to, at any depth, runs one of these actions.
+    NoneOf(&'static [&'static str]),
     /// The keys resolve to nothing and do not wait for more.
     Unbound,
     /// One of the bindings the keys resolve to runs this action.
@@ -237,6 +239,7 @@ fn problem(keymap: &Keymap, row: &Row, cx: &TestAppContext) -> Option<String> {
                 Expect::Pending => pending,
                 Expect::FirstAndPending(action) => first == Some(action) && pending,
                 Expect::NotFirst(actions) => first.is_none_or(|first| !actions.contains(&first)),
+                Expect::NoneOf(actions) => names.iter().all(|name| !actions.contains(name)),
                 Expect::Unbound => names.is_empty() && !pending,
                 Expect::Contains(action) => names.contains(&action),
                 Expect::KeyFor { .. } | Expect::Registered(_) => unreachable!(),
@@ -590,6 +593,27 @@ mod tests {
         );
         assert!(report.contains("wrong[2] keymaps/default-linux.json + keymaps/linux/emacs.json + keymaps/specific-overrides.json: \"ctrl-x r\""), "{report}");
         assert!(!report.contains("wrong[0]"), "{report}");
+    }
+
+    #[gpui::test]
+    fn none_of_looks_at_every_binding_not_only_the_first(cx: &mut TestAppContext) {
+        init(cx);
+        let load = Load::Files(LINUX_EMACS_FILES);
+        let none_of = |actions| Row {
+            expect: Expect::NoneOf(actions),
+            ..pending_row(load, "ctrl-x r k")
+        };
+        let rows = [
+            none_of(&["editor::Cut", "emacs::YankRectangle"]),
+            none_of(&[]),
+            Row {
+                keys: "ctrl-x r",
+                ..none_of(&["emacs::KillRectangle"])
+            },
+        ];
+        assert_eq!(try_check(cx, "none_of", &rows), Ok(3));
+        let report = try_check(cx, "none_of", &[none_of(&["emacs::KillRectangle"])]).unwrap_err();
+        assert!(report.contains("none_of[0]"), "{report}");
     }
 
     #[gpui::test]
