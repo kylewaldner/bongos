@@ -578,7 +578,7 @@ impl GhForge {
     }
 
     /// Runs one call and returns its raw output, whatever the exit status, with the call's token
-    /// scrubbed from the text. Only a failure to run, or a timeout, is an error.
+    /// scrubbed from stderr (stdout stays raw; a caller that shows it scrubs it). Only a failure to run, or a timeout, is an error.
     #[allow(
         clippy::disallowed_methods,
         reason = "GhForge runs on background threads and needs a killable child with a hard timeout"
@@ -657,7 +657,7 @@ impl GhForge {
             success: status.success(),
             code: status.code(),
             status_text: format!("gh exited with {status}"),
-            stdout: scrub(&String::from_utf8_lossy(&stdout)),
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
             stderr: scrub(&String::from_utf8_lossy(&stderr)),
         })
     }
@@ -1407,8 +1407,13 @@ impl Forge for GhForge {
     ) -> Result<Option<Vec<String>>, ForgeError> {
         let output = self.run_output(opts, &list_dir_args(repo, path), None)?;
         if output.success {
-            let lines = output
-                .stdout
+            let stdout = match &opts.token {
+                Some(token) if !token.expose().is_empty() => {
+                    output.stdout.replace(token.expose(), "<redacted>")
+                }
+                _ => output.stdout,
+            };
+            let lines = stdout
                 .lines()
                 .map(str::trim)
                 .filter(|line| !line.is_empty())
