@@ -299,3 +299,80 @@ fn github_settings_are_validated_by_line_and_other_files_are_not_judged() {
     assert!(problems[0].reason.starts_with("line 2: "), "{problems:?}");
     assert!(validate_github_folder(Path::new("github/notes.md"), "not = [toml").is_empty());
 }
+
+const GITHUB_FIXTURES: [&str; 4] = [
+    "schema = 1\n",
+    "schema = 1\nnot_a_key = true\n",
+    "schema = 1\nnot_a_key = true\nother_key = 2\n",
+    "schema = = 1\n",
+];
+
+#[test]
+fn the_hosted_duplicate_gives_the_texts_of_the_hosted_validator() {
+    use crate::definitions::hosted_diagnostics;
+    let path = Path::new("github/github.toml");
+    for text in GITHUB_FIXTURES {
+        let wrapped: Vec<_> = hosted_diagnostics(path, text)
+            .iter()
+            .map(|diagnostic| diagnostic.to_problem())
+            .collect();
+        assert_eq!(wrapped, crate::github_host::validate_hosted_folder(path, text));
+    }
+    let other = Path::new("github/notes.md");
+    assert!(hosted_diagnostics(other, "x = [").is_empty());
+}
+
+#[test]
+fn the_github_diagnostics_give_the_texts_of_the_github_problems() {
+    use crate::definitions::{github_diagnostics, validate_github_folder};
+    let path = Path::new("github/github.toml");
+    for text in GITHUB_FIXTURES {
+        let found = github_diagnostics(path, text);
+        let parsed = bongos_hosted_model::HostedSettings::parse(text)
+            .err()
+            .unwrap_or_default();
+        assert_eq!(found.len(), parsed.len());
+        for (diagnostic, old) in found.iter().zip(&parsed) {
+            assert_eq!(diagnostic.file, "github/github.toml");
+            assert_eq!(diagnostic.span.map(|span| span.line as usize), Some(old.line));
+            assert_eq!(diagnostic.to_problem().reason, old.to_string());
+        }
+        let problems: Vec<_> = found.iter().map(|d| d.to_problem()).collect();
+        assert_eq!(problems, validate_github_folder(path, text));
+    }
+}
+
+#[test]
+fn the_lanes_shim_equals_the_structured_validator_through_to_problem() {
+    use crate::definitions::lanes_diagnostics;
+    let path = Path::new("lanes/lanes.toml");
+    let undeclared = TABLE.replace("rules = [\"implement\"]", "rules = [\"implement\", \"ship\"]");
+    let broken = TABLE.replace("count = 2", "count = = 2");
+    for text in [TABLE, undeclared.as_str(), broken.as_str()] {
+        let structured: Vec<_> = lanes_diagnostics(path, text, &[])
+            .iter()
+            .map(|d| d.to_problem())
+            .collect();
+        assert_eq!(structured, validate_folder(path, text));
+    }
+    let found = lanes_diagnostics(path, &broken, &[]);
+    assert_eq!(found[0].span.map(|span| span.line), Some(5));
+    assert!(!found[0].message.starts_with("line "));
+}
+
+#[test]
+fn the_github_folder_keeps_both_hosted_validators_in_check_one() {
+    let set = rules();
+    let path = Path::new("github/github.toml");
+    let shown: Vec<String> = set
+        .folders()
+        .iter()
+        .filter(|(name, _)| name == "github")
+        .flat_map(|(_, validator)| {
+            (validator.validate)(path, "schema = 1\nnot_a_key = true\n", &set)
+        })
+        .map(|diagnostic| diagnostic.to_problem().to_string())
+        .collect();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert!(shown.iter().all(|line| line.starts_with("github/github.toml: line 2: ")));
+}
