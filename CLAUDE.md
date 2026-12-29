@@ -169,3 +169,11 @@ When a view's state has changed in a way that may affect its rendering, it shoul
 While updating an entity (`cx: Context<T>`), it can emit an event using `cx.emit(event)`. Entities register which events they can emit by declaring `impl EventEmitter<EventType> for EntityType {}`.
 
 Other entities can then register a callback to handle these events by doing `cx.subscribe(other_entity, |this, other_entity, event, cx| ...)`. This will return a `Subscription` which deregisters the callback when dropped.  Typically `cx.subscribe` happens when creating a new entity and the subscriptions are stored in a `_subscriptions: Vec<Subscription>` field.
+
+# Redaction
+
+- Remove secrets from text only through `bongos_redact::Redactor` (values, patterns, heuristics; a per-caller marker through `with_marker`).
+- Never Debug-print a `SecretValue`.
+- Redact JSON and TOML through `redact_json` and `redact_toml` (`redact_toml_document` for rendered records).
+- `script/bongos/redaction-check` counts the hand-written redaction functions and closures and compares the count with `script/bongos/redaction-budget.txt`.
+- The budget only goes down: a pull request that removes one lowers the number in the same pull request, and a new hand-written scrub or redact function needs the redactor instead.
