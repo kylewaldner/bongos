@@ -19,6 +19,7 @@
 //! one pair in opposite directions never unlink both names.
 
 use crate::format::{self, Item, Unreadable};
+use bongos_core::lock::{LockFile, LockGuard, LockOptions};
 use crate::name::{self, Flags, ParsedName, SEEN};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -321,10 +322,11 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// Takes the advisory lock on the file `path` names, held until the returned
 /// handle drops. Best effort: `None` when the file cannot be opened (read
 /// only) or the file system has no locks.
-fn lock_file(path: &Path) -> Option<File> {
-    let file = File::open(path).ok()?;
-    file.lock().ok()?;
-    Some(file)
+fn lock_file(path: &Path) -> Option<LockGuard> {
+    LockFile::open(path, LockOptions::default().existing_only(true))
+        .ok()??
+        .lock_blocking()
+        .ok()
 }
 
 /// Finishes an interrupted move whose destination `kept` already names the

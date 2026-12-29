@@ -861,7 +861,7 @@ pub(crate) mod tests {
             .map(|thread| {
                 // Each thread stands in for a process, with its own registry.
                 let registry = Arc::new(
-                    LockRegistry::new(Arc::new(crate::locks::tests::ThreadClock))
+                    LockRegistry::with_clock(Arc::new(crate::locks::tests::ThreadClock))
                         .with_state_limit(Duration::from_secs(600)),
                 );
                 let cache = ManifestCache::new(root.path(), registry);
