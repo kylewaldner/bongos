@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bongos_review_model::{FileStatus, PrKey, parse_pr_ref};
-use tempfile::TempDir;
+use bongos_test_support::git::TempRepo;
 
 use crate::objects::{
     Blob, DiffBase, FetchRequest, ObjectStore, ObjectsError, ReviewRef, Store, review_ref,
@@ -14,19 +14,18 @@ use crate::objects::{
 pub(crate) const PR: u64 = 2;
 
 pub(crate) struct Fixture {
-    root: TempDir,
-    config: PathBuf,
+    repo: TempRepo,
 }
 
 impl Fixture {
     pub(crate) fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let config = root.path().join("gitconfig");
-        std::fs::write(&config, "").unwrap();
-        let fixture = Self { root, config };
+        // The repository's work tree is the seed; the bare remote and mirrors sit beside it.
+        let fixture = Self {
+            repo: TempRepo::new(),
+        };
         std::fs::create_dir_all(fixture.remote().parent().unwrap()).unwrap();
         fixture.git(
-            fixture.root.path(),
+            fixture.root(),
             &[
                 "init",
                 "--bare",
@@ -41,28 +40,27 @@ impl Fixture {
         ] {
             fixture.git(&fixture.remote(), &["config", key, value]);
         }
-        fixture.git(
-            fixture.root.path(),
-            &["init", "-b", "main", fixture.seed().to_str().unwrap()],
-        );
         fixture
     }
 
+    fn root(&self) -> &Path {
+        self.repo.path().parent().unwrap()
+    }
+
     pub(crate) fn envs(&self) -> Vec<(&'static str, String)> {
-        vec![
-            ("GIT_CONFIG_GLOBAL", self.config.display().to_string()),
-            ("GIT_CONFIG_NOSYSTEM", "1".into()),
-            ("GIT_AUTHOR_NAME", "Test".into()),
-            ("GIT_AUTHOR_EMAIL", "test@example.com".into()),
-            ("GIT_COMMITTER_NAME", "Test".into()),
-            ("GIT_COMMITTER_EMAIL", "test@example.com".into()),
-            ("GIT_TERMINAL_PROMPT", "0".into()),
-        ]
+        let mut envs: Vec<(&'static str, String)> = self
+            .repo
+            .env()
+            .into_iter()
+            .map(|(key, value)| (key, value.to_string_lossy().into_owned()))
+            .collect();
+        envs.push(("GIT_TERMINAL_PROMPT", "0".into()));
+        envs
     }
 
     /// The "GitHub": `<base>/acme/widgets.git`.
     pub(crate) fn base(&self) -> PathBuf {
-        self.root.path().join("github")
+        self.root().join("github")
     }
 
     pub(crate) fn remote(&self) -> PathBuf {
@@ -71,15 +69,15 @@ impl Fixture {
 
     /// A clone the commits are made in, pushed to the remote.
     pub(crate) fn seed(&self) -> PathBuf {
-        self.root.path().join("seed")
+        self.repo.path().to_path_buf()
     }
 
     pub(crate) fn mirrors(&self) -> PathBuf {
-        self.root.path().join("mirrors")
+        self.root().join("mirrors")
     }
 
     pub(crate) fn git(&self, dir: &Path, args: &[&str]) -> String {
-        run_git(&self.config, dir, args)
+        run_git(&self.envs(), dir, args)
     }
 
     pub(crate) fn commit(&self, files: &[(&str, &[u8])], message: &str) -> String {
@@ -134,18 +132,12 @@ impl Fixture {
     clippy::disallowed_methods,
     reason = "a test sets up its repositories with blocking git"
 )]
-fn run_git(config: &Path, dir: &Path, args: &[&str]) -> String {
+fn run_git(envs: &[(&'static str, String)], dir: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(args)
-        .env("GIT_CONFIG_GLOBAL", config)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "Test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.com")
-        .env("GIT_COMMITTER_NAME", "Test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.com")
-        .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(envs.iter().map(|(key, value)| (*key, value)))
         .output()
         .unwrap();
     assert!(
@@ -271,14 +263,14 @@ fn a_moved_head_is_fetched_again_once() {
     let remote = fixture.remote();
     let advance = {
         let attempts = attempts.clone();
-        let config = fixture.config.clone();
+        let envs = fixture.envs();
         let new = new.clone();
         move |attempt: usize| {
             attempts.fetch_add(1, Ordering::SeqCst);
             if attempt == 1 {
                 // The pull request's head moves between the first fetch and the second.
                 let head = format!("refs/pull/{PR}/head");
-                run_git(&config, &remote, &["update-ref", &head, &new]);
+                run_git(&envs, &remote, &["update-ref", &head, &new]);
             }
         }
     };
@@ -322,9 +314,9 @@ fn a_head_that_never_matches_is_an_error_after_one_repeat() {
 fn a_fetch_into_the_users_clone_touches_nothing_of_theirs() {
     let fixture = Fixture::new();
     let head = fixture.stack();
-    let clone = fixture.root.path().join("user");
+    let clone = fixture.root().join("user");
     fixture.git(
-        fixture.root.path(),
+        fixture.root(),
         &[
             "clone",
             fixture.remote().to_str().unwrap(),
@@ -382,10 +374,10 @@ fn a_fetch_into_the_users_clone_touches_nothing_of_theirs() {
 #[test]
 fn a_bad_ref_is_refused_before_git_runs() {
     let fixture = Fixture::new();
-    let nowhere = fixture.root.path().join("no-such-git");
+    let nowhere = fixture.root().join("no-such-git");
     let mut store = ObjectStore::new(&nowhere, fixture.mirrors());
     store = store.with_clone_base(fixture.base().display().to_string());
-    let clone = fixture.root.path().join("user");
+    let clone = fixture.root().join("user");
     let head = "a".repeat(40);
     smol::block_on(async {
         // Resolving to the user's clone runs nothing.

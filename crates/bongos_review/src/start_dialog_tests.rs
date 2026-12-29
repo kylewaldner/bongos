@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+use bongos_test_support::git::TempRepo;
 use bongos_work::REVIEW_HEAD_FILE;
 use bongos_work::WriteError;
 use bongos_work_model::commands::{Change, Context as WorkContext, Write};
@@ -59,37 +60,10 @@ routes = [{ to = "done" }]
 kind = "success"
 "#;
 
-fn git(config: &Path, dir: &Path, args: &[&str]) -> String {
-    let output = smol::block_on(
-        util::command::new_command("git")
-            .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
-            .args([
-                "-c",
-                "commit.gpgsign=false",
-                "-c",
-                "init.defaultBranch=main",
-            ])
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_GLOBAL", config)
-            .env("GIT_CONFIG_SYSTEM", config)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output(),
-    )
-    .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
-}
-
 /// A repository with two commits on `main` and a linked worktree `review-2` at the first, with
 /// the head recorded as a review start records it.
 pub(crate) struct Repo {
-    _temp: TempDir,
-    config: PathBuf,
+    main: TempRepo,
     pub(crate) worktree: PathBuf,
     pub(crate) first: String,
     pub(crate) second: String,
@@ -97,37 +71,24 @@ pub(crate) struct Repo {
 
 impl Repo {
     fn new() -> Self {
-        let temp = TempDir::new().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let config = root.join("gitconfig");
-        fs::write(&config, "").unwrap();
-        let main = root.join("main");
-        fs::create_dir_all(&main).unwrap();
-        git(&config, &main, &["init", "-q"]);
-        fs::write(main.join("a.txt"), "one\n").unwrap();
-        git(&config, &main, &["add", "a.txt"]);
-        git(&config, &main, &["commit", "-q", "-m", "first"]);
-        let first = git(&config, &main, &["rev-parse", "HEAD"]);
-        fs::write(main.join("a.txt"), "two\n").unwrap();
-        git(&config, &main, &["commit", "-q", "-a", "-m", "second"]);
-        let second = git(&config, &main, &["rev-parse", "HEAD"]);
+        let main = TempRepo::new();
+        main.write("a.txt", "one\n");
+        let first = main.commit_all("first");
+        main.write("a.txt", "two\n");
+        let second = main.commit_all("second");
+        let root = main.path().parent().unwrap().canonicalize().unwrap();
         let worktree = root.join("review-2");
-        git(
-            &config,
-            &main,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "review-2",
-                worktree.to_str().unwrap(),
-                &first,
-            ],
-        );
+        main.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "review-2",
+            worktree.to_str().unwrap(),
+            &first,
+        ]);
         let repo = Self {
-            _temp: temp,
-            config,
+            main,
             worktree,
             first,
             second,
@@ -137,7 +98,10 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        git(&self.config, &self.worktree, args)
+        let dir = self.worktree.to_str().unwrap();
+        let mut full = vec!["-C", dir];
+        full.extend_from_slice(args);
+        self.main.git(&full)
     }
 
     fn record_file(&self) -> PathBuf {
