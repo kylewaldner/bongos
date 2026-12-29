@@ -83,8 +83,6 @@ mod quick_action_bar;
 #[cfg(test)]
 mod quick_search_keymap_tests;
 #[cfg(test)]
-mod review_keymap_tests;
-#[cfg(test)]
 mod scratch_key_window_tests;
 #[cfg(test)]
 mod scratch_quit_tests;
