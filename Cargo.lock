@@ -3246,6 +3246,7 @@ dependencies = [
  "bongos_chat",
  "bongos_linear_model",
  "bongos_minibuffer",
+ "bongos_test_support",
  "bongos_work",
  "bongos_work_model",
  "command_palette_hooks",
@@ -3592,6 +3593,7 @@ dependencies = [
  "bongos_notes",
  "bongos_notes_model",
  "bongos_notion_model",
+ "bongos_test_support",
  "bongos_work",
  "bongos_work_model",
  "chrono",
@@ -4453,6 +4455,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_slack_model",
+ "bongos_test_support",
  "bongos_work_engine",
  "bongos_workflow",
  "bongos_workflow_model",
