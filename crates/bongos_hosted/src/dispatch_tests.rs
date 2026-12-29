@@ -1396,3 +1396,12 @@ fn a_pass_writes_the_waits_of_its_fix_pass_into_its_record() {
     run_pass(&store, &*forge, &mut seams, &ready(&[]), &opts).unwrap();
     assert!(store.pass_record().unwrap().fix_waits.is_empty());
 }
+
+#[test]
+fn an_old_pause_record_with_only_until_parses_with_no_reason() {
+    let record: PauseRecord = toml::from_str("until = 1800000000\n").unwrap();
+    assert_eq!(record.until, 1_800_000_000);
+    assert_eq!(record.reason, None);
+    assert_eq!(record.since, None);
+    assert_eq!(toml::to_string(&record).unwrap(), "until = 1800000000\n");
+}

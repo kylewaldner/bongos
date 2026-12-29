@@ -82,6 +82,16 @@ pub(crate) fn next_row(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+async fn selecting_a_row_sets_the_selected_task(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    open_panel(&harness, cx).await;
+    press(cx, menu::Confirm);
+    next_row(cx);
+    let selected = cx.update(|_, cx| bongos_work_model::SelectedTask::get(cx));
+    assert!(selected.is_some_and(|id| !id.is_empty()));
+}
+
+#[gpui::test]
 async fn ret_drills_in_and_up_returns(cx: &mut TestAppContext) {
     let (harness, cx) = harness(cx, true, true).await;
     let panel = open_panel(&harness, cx).await;

@@ -227,10 +227,15 @@ const GITHUB_KEYS: &[(&str, &str)] = &[
     ("ctrl-c f G w", "github::RegenerateWorkflows"),
     ("ctrl-c f G x", "github::Switch"),
     ("ctrl-c f G c", "github::CancelRun"),
+    ("ctrl-c f G l", "github::ReleaseTask"),
+    ("ctrl-c f G p", "github::ClearPause"),
 ];
 
-// The seven github actions have their keys under `C-c f G`, nothing is bound on the prefix, and no
-// other profile base binds them.
+/// The status buffer's own key, bound beside the prefix keys.
+const STATUS_KEY: (&str, &str) = ("enter", "github::ActOnStatusLine");
+
+// The github actions have their keys under `C-c f G` and in the status buffer, nothing is bound on
+// the prefix, and no other profile base binds them.
 #[gpui::test]
 async fn emacs_binds_every_github_key_without_a_clash(cx: &mut TestAppContext) {
     init_keymap_test(cx);
@@ -247,12 +252,29 @@ async fn emacs_binds_every_github_key_without_a_clash(cx: &mut TestAppContext) {
             .iter()
             .filter(|binding| binding.action().name().starts_with("github::"))
             .count();
-        assert_eq!(github_bindings, GITHUB_KEYS.len(), "{emacs}");
+        assert_eq!(github_bindings, GITHUB_KEYS.len() + 1, "{emacs}");
         let (_, base) = load(&[default], cx);
         assert!(
             base.iter()
                 .all(|binding| !binding.action().name().starts_with("github::")),
             "{default}: a github action is bound"
+        );
+    }
+}
+
+// `enter` acts on the line only in the status buffer's key context.
+#[gpui::test]
+async fn enter_acts_on_the_status_line_only_in_the_status_buffer(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for (default, emacs) in [LINUX, MACOS] {
+        let (keymap, _) = load(&[default, emacs], cx);
+        let (input, action) = STATUS_KEY;
+        let (names, _) = resolve(&keymap, input, &["Workspace", "Editor GithubStatus"]);
+        assert_eq!(names.first().copied(), Some(action), "{emacs}");
+        let (names, _) = resolve(&keymap, input, &["Workspace", "Editor"]);
+        assert!(
+            !names.contains(&action),
+            "{emacs}: bound outside the buffer"
         );
     }
 }

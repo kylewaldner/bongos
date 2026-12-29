@@ -286,6 +286,9 @@ pub struct SettingsContent {
     /// write is retried.
     pub project_authority: Option<ProjectAuthoritySettingsContent>,
 
+    /// Settings for the active runners chart: the runs of lanes and hosted jobs over time.
+    pub runners: Option<RunnersSettingsContent>,
+
     /// Settings for GitHub-hosted lanes: lanes that run as workflow jobs on GitHub.
     pub github_lanes: Option<GithubLanesSettingsContent>,
 
@@ -1601,6 +1604,31 @@ pub struct ProjectRepositoryLayoutContent {
     /// Default: "{folder}/files"
     #[schemars(extend("x-kind" = "template"))]
     pub files: Option<String>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct RunnersSettingsContent {
+    /// Whether the active runners chart is on.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// How many minutes of history the chart shows.
+    ///
+    /// Default: 120
+    pub window_minutes: Option<u32>,
+    /// How many minutes a finished run stays on the chart.
+    ///
+    /// Default: 30
+    pub keep_finished_minutes: Option<u32>,
+    /// How many seconds of clock difference between this machine and the remote are ignored.
+    ///
+    /// Default: 5
+    pub skew_tolerance_seconds: Option<u32>,
+    /// Whether a group whose runs have all finished is folded into one row.
+    ///
+    /// Default: false
+    pub fold_finished_groups: Option<bool>,
 }
 
 #[with_fallible_options]
@@ -3827,6 +3855,28 @@ mod setup_settings_tests {
                 .and_then(|setup| setup.enabled)
                 .unwrap_or(false)
         );
+    }
+}
+
+#[cfg(test)]
+mod runners_settings_tests {
+    use super::SettingsContent;
+
+    #[test]
+    fn runners_section_parses_with_omitted_keys_unset() {
+        let content: SettingsContent = serde_json::from_str(
+            r#"{ "runners": { "enabled": true, "window_minutes": 60, "fold_finished_groups": true } }"#,
+        )
+        .unwrap();
+        let runners = content.runners.unwrap();
+        assert_eq!(runners.enabled, Some(true));
+        assert_eq!(runners.window_minutes, Some(60));
+        assert_eq!(runners.keep_finished_minutes, None);
+        assert_eq!(runners.skew_tolerance_seconds, None);
+        assert_eq!(runners.fold_finished_groups, Some(true));
+
+        let content: SettingsContent = serde_json::from_str("{}").unwrap();
+        assert!(content.runners.is_none());
     }
 }
 

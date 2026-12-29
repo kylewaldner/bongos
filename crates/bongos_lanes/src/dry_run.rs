@@ -86,28 +86,20 @@ pub fn dry_run_buffer_in(inputs: &DryRunInputs, cx: &App) -> String {
         &PickExtensions::extensions(cx),
         &WaitTextFormatters::global(cx),
         &|task| bongos_work_engine::wait_arrival::task_arrival(inputs.project, &task.0, cx),
-        &HostedWaits::get(cx),
+        &HostedWaits::get(inputs.project, cx),
         PipelineCounters::get(cx).as_ref(),
     )
 }
 
-/// The reasons hosted lanes take no task now, set by whatever knows them; the dry run buffer
-/// shows each as a line.
-#[derive(Default, Clone)]
-pub struct HostedWaits(pub Vec<HostedWait>);
-
-impl gpui::Global for HostedWaits {}
+/// The reasons hosted lanes take no task now in a project; the dry run buffer shows each as a
+/// line.
+pub struct HostedWaits;
 
 impl HostedWaits {
-    /// Records `waits` as the current hosted waits.
-    pub fn set(waits: Vec<HostedWait>, cx: &mut App) {
-        cx.set_global(Self(waits));
-    }
-
-    /// The recorded waits; empty when none were set.
-    pub fn get(cx: &App) -> Vec<HostedWait> {
-        cx.try_global::<Self>()
-            .map(|waits| waits.0.clone())
+    /// The published waits of `project`; empty when none were published.
+    pub fn get(project: &str, cx: &App) -> Vec<HostedWait> {
+        crate::github_host::HostedViews::of(project, cx)
+            .map(|view| view.waits.clone())
             .unwrap_or_default()
     }
 }

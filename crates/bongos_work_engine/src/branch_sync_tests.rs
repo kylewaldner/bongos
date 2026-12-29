@@ -1121,7 +1121,10 @@ impl bongos_hosted::finish::GiveBackSeams for GuardedSeams {
     fn delete_cancel(&mut self) -> Result<bool, String> {
         Ok(false)
     }
-    fn write_pause(&mut self, _until: u64) -> Result<bool, String> {
+    fn write_pause(
+        &mut self,
+        _pause: bongos_hosted::dispatch::PauseRecord,
+    ) -> Result<bool, String> {
         Ok(false)
     }
     fn refresh(&mut self) -> Result<(), String> {
@@ -1166,6 +1169,7 @@ fn a_give_back_whose_snapshot_holds_a_written_document_fails_with_the_claim_held
         caller: Caller::End,
         outcome: JobOutcome::AtRest,
         pause_until: None,
+        now: 0,
     };
 
     let error = bongos_hosted::finish::give_back(&mut seams, &request).unwrap_err();

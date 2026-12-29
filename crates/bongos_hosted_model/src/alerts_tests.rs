@@ -219,6 +219,79 @@ fn the_body_has_status_reason_evidence_and_command() {
     assert_eq!(body, render_body(PROJECT, &need, 4, NOW, &keep).unwrap());
 }
 
+const ROUTES: [&str; 5] = [
+    "`github: release task` (C-c f G l)",
+    "`github: clear pause` (C-c f G p)",
+    "`queue: close`",
+    "`github: set up`",
+    "`github: cancel run`",
+];
+
+#[test]
+fn a_need_without_a_window_renders_the_plain_body() {
+    let need = need(NeedKind::NeedsYou, "t-12");
+    assert_eq!(need.window, None);
+    let body = render_body(PROJECT, &need, 4, NOW, &keep).unwrap();
+    let expected = format!(
+        "the task halted on a missing secret\n\nSeen on 4 passes, last at 2025-12-22 10:40 UTC.\n\nEvidence:\n\n```text\nline one\nline two\n```\n\nTo clear it, run:\n\n```text\nbongos github release t-12\n```\n\n{}",
+        marker(PROJECT, "needs-you/t-12")
+    );
+    assert_eq!(body, expected);
+}
+
+#[test]
+fn each_window_route_renders_before_the_command() {
+    for route in ROUTES {
+        let need = need(NeedKind::NeedsYou, "t-12").with_window(route);
+        let body = render_body(PROJECT, &need, 1, NOW, &keep).unwrap();
+        assert!(
+            body.contains(&format!(
+                "\nTo clear it, in the window run {route}, or run:\n\n```text\nbongos github release t-12\n```\n"
+            )),
+            "{body}"
+        );
+        assert!(!body.contains("\nTo clear it, run:"), "{body}");
+        assert!(body.ends_with(&marker(PROJECT, &need.key())));
+        assert_eq!(parse_marker(&body), Some(Marker::of(PROJECT, &need.key())));
+        let scrubbed = render_body(PROJECT, &need, 1, NOW, &|text: &str| {
+            text.replace("github:", "<x>")
+        })
+        .unwrap();
+        assert!(!scrubbed.contains("`github:"), "{scrubbed}");
+        assert_eq!(
+            parse_marker(&scrubbed),
+            Some(Marker::of(PROJECT, &need.key()))
+        );
+    }
+    // A route on several lines is told on one.
+    let need = need(NeedKind::NeedsYou, "t-12").with_window("`queue:\n   close`");
+    let body = render_body(PROJECT, &need, 1, NOW, &keep).unwrap();
+    assert!(body.contains("in the window run `queue: close`, or run:"));
+}
+
+#[test]
+fn a_window_changes_no_key_title_marker_or_hash() {
+    for plain in every_need() {
+        let routed = plain.clone().with_window(ROUTES[0]);
+        assert_eq!(routed.window.as_deref(), Some(ROUTES[0]));
+        assert_eq!(routed.key(), plain.key());
+        assert_eq!(routed.title(), plain.title());
+        assert_eq!(render_title(&routed, &keep), render_title(&plain, &keep));
+        let routed_body = render_body(PROJECT, &routed, 2, NOW, &keep).unwrap();
+        let plain_body = render_body(PROJECT, &plain, 2, NOW, &keep).unwrap();
+        assert_ne!(routed_body, plain_body);
+        assert_eq!(parse_marker(&routed_body), parse_marker(&plain_body));
+        assert_eq!(
+            evidence_hash(&routed.evidence),
+            evidence_hash(&plain.evidence)
+        );
+        assert_eq!(
+            render_comment(&routed, &keep),
+            render_comment(&plain, &keep)
+        );
+    }
+}
+
 #[test]
 fn utc_times_are_formatted_without_the_clock() {
     assert_eq!(format_utc(0), "1970-01-01 00:00 UTC");

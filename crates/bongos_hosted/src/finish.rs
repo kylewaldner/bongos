@@ -45,6 +45,8 @@
 use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
 use bongos_hosted_model::note::{EndClass, HostedRun, RunEnd};
 
+use crate::dispatch::PauseRecord;
+
 /// Who runs the give-back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Caller {
@@ -121,6 +123,8 @@ pub struct GiveBackRequest {
     pub outcome: JobOutcome,
     /// When a usage limit resets, in unix seconds.
     pub pause_until: Option<u64>,
+    /// The time of the give-back, in unix seconds: when a pause it writes was set.
+    pub now: u64,
 }
 
 /// The claim the engine's lane holds on the remote.
@@ -191,9 +195,9 @@ pub trait GiveBackSeams {
     /// version read; whether a record was deleted (none to delete, or a job with no run identity,
     /// is `false`).
     fn delete_cancel(&mut self) -> Result<bool, String>;
-    /// Writes `hosted/pause` until `until` unless one until then or later is there; whether it
-    /// wrote.
-    fn write_pause(&mut self, until: u64) -> Result<bool, String>;
+    /// Writes `pause` as `hosted/pause` unless one until then or later is there, keeping the
+    /// `since` of a pause it extends; whether it wrote.
+    fn write_pause(&mut self, pause: PauseRecord) -> Result<bool, String>;
     /// Refreshes the engine's shared state: its inbox items and ledger rows.
     fn refresh(&mut self) -> Result<(), String>;
     /// Dispatches the dispatcher workflow.
@@ -435,6 +439,8 @@ pub fn mark_end(seams: &mut dyn GiveBackSeams, class: EndClass) -> Result<Option
         caller: Caller::End,
         outcome: JobOutcome::Ended(class),
         pause_until: None,
+        // No pause is written here, so the time is never read.
+        now: 0,
     };
     let Some(held) = seams.held()? else {
         return Ok(None);
@@ -461,6 +467,19 @@ fn delete_cancel_retrying(seams: &mut dyn GiveBackSeams) -> Result<bool, String>
             other => return other,
         }
     }
+}
+
+/// Why a usage limit paused the lanes: the run and task of the claim the job held, as far as
+/// they are known.
+fn pause_reason(held: Option<&Held>) -> String {
+    let mut reason = "usage limit reached".to_string();
+    if let Some(held) = held {
+        if let Some(run) = &held.run {
+            reason.push_str(&format!(" by run {}", run.run_id));
+        }
+        reason.push_str(&format!(" of task {}", held.task));
+    }
+    reason
 }
 
 /// The give-back (see the module documentation).
@@ -537,6 +556,7 @@ pub fn give_back(
         done.released_ahead = Some(ahead.task);
     }
     let held = held.map_err(GiveBackError::Remote)?;
+    let reason = pause_reason(held.as_ref());
     if let Some(held) = held {
         let release = release_of(request, &held, seams, &mut done.notes);
         seams.set_class(&held.task, release.clone());
@@ -575,7 +595,12 @@ pub fn give_back(
     {
         match request.pause_until {
             Some(until) => {
-                if seams.write_pause(until).map_err(GiveBackError::Remote)? {
+                let pause = PauseRecord {
+                    until,
+                    reason: Some(reason),
+                    since: Some(request.now),
+                };
+                if seams.write_pause(pause).map_err(GiveBackError::Remote)? {
                     done.paused = Some(until);
                 }
             }

@@ -1,7 +1,8 @@
 //! The clones of a project's declared code repositories, under `<state dir>/repositories/<name>`.
 //!
-//! [`prepare`] clones each repository with `git clone --filter=blob:none`, or fetches it when a
-//! valid clone is already there. A clone that a killed git left behind (its `HEAD` does not
+//! [`prepare`] clones each repository in full (no partial clone filter: a private git on the clone
+//! shares its object directory with no promisor remote, so every blob must be there), or fetches
+//! it when a valid clone is already there. A clone that a killed git left behind (its `HEAD` does not
 //! resolve) is removed and cloned again. Each clone's own configuration names the declared URL
 //! as `origin` and, as `credential.helper`, the headless binary in its `--git-credential <NAME>`
 //! mode, which answers git with the value of the environment variable `NAME`. The token is set
@@ -289,9 +290,55 @@ async fn prepare_one(
             configure(&in_clone(), repository, &helper)
                 .await
                 .map_err(failed)?;
-            run(&in_clone(), &["fetch", "--quiet", "--prune", "origin"])
+            // A clone an earlier version made with a blob filter lacks blobs a private git
+            // cannot fetch: drop the promisor settings and fetch everything again.
+            // No match makes git exit 1, which means a full clone.
+            let settings = run(
+                &in_clone(),
+                &[
+                    "config",
+                    "--get-regexp",
+                    "^(remote\\.origin\\.(promisor|partialclonefilter)|extensions\\.partialclone)$",
+                ],
+            )
+            .await
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default();
+            let is_set = |key: &str| {
+                settings
+                    .lines()
+                    .any(|line| line.split_whitespace().next() == Some(key))
+            };
+            if !settings.trim().is_empty() {
+                // Only the filter goes first, so the refetch is unfiltered. The promisor
+                // settings stay until it succeeds: if it fails, the next run retries it, and
+                // git can still fetch the blobs it lacks.
+                if is_set("remote.origin.partialclonefilter") {
+                    run(
+                        &in_clone(),
+                        &["config", "--unset-all", "remote.origin.partialclonefilter"],
+                    )
+                    .await
+                    .map_err(failed)?;
+                }
+                run(
+                    &in_clone(),
+                    &["fetch", "--quiet", "--refetch", "--prune", "origin"],
+                )
                 .await
                 .map_err(failed)?;
+                for key in ["remote.origin.promisor", "extensions.partialclone"] {
+                    if is_set(key) {
+                        run(&in_clone(), &["config", "--unset-all", key])
+                            .await
+                            .map_err(failed)?;
+                    }
+                }
+            } else {
+                run(&in_clone(), &["fetch", "--quiet", "--prune", "origin"])
+                    .await
+                    .map_err(failed)?;
+            }
             if at_tip {
                 run(&in_clone(), &["remote", "set-head", "origin", "--auto"])
                     .await
@@ -329,7 +376,6 @@ async fn prepare_one(
         &[
             "clone",
             "--quiet",
-            "--filter=blob:none",
             "--origin",
             "origin",
             "--",

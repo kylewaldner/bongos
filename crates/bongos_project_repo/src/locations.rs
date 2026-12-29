@@ -117,20 +117,43 @@ impl RepositoryLocations {
                 Some(known) => *known = location,
                 None => locations.push(location),
             }
+            true
         })
     }
 
     /// Removes the entry equal to `location` from the record on disk (read again under the
     /// lock, as `record` does), leaving any other entry with its id alone.
     pub fn forget(&mut self, location: &Location) -> Result<(), LocationError> {
-        self.change_on_disk(|locations| locations.retain(|known| known != location))
+        self.change_on_disk(|locations| {
+            locations.retain(|known| known != location);
+            true
+        })
+    }
+
+    /// Removes the entry with `project_id` from the record on disk, whatever its other fields
+    /// are now (the record is read again under the lock, as `record` does), and returns it.
+    /// When no entry has the id, nothing is written (a missing record stays missing) and the
+    /// result is `None`. On a failed write the record on disk and in memory are as they were.
+    pub fn forget_id(&mut self, project_id: &str) -> Result<Option<Location>, LocationError> {
+        if !self.path.exists() {
+            self.locations.clear();
+            return Ok(None);
+        }
+        let mut removed = None;
+        self.change_on_disk(|locations| {
+            let index = locations.iter().position(|known| known.id == project_id);
+            removed = index.map(|index| locations.remove(index));
+            removed.is_some()
+        })?;
+        Ok(removed)
     }
 
     /// Under an exclusive lock on the record's lock file: reads the record from disk, applies
-    /// `change`, and writes it atomically; then keeps the result in memory.
+    /// `change`, and writes it atomically when `change` says it changed anything; then keeps
+    /// the result in memory.
     fn change_on_disk(
         &mut self,
-        change: impl FnOnce(&mut Vec<Location>),
+        change: impl FnOnce(&mut Vec<Location>) -> bool,
     ) -> Result<(), LocationError> {
         let write_error = |source| LocationError::Write {
             path: self.path.clone(),
@@ -141,8 +164,9 @@ impl RepositoryLocations {
         }
         let _lock = self.lock().map_err(write_error)?;
         let mut locations = Self::load(self.path.clone())?.locations;
-        change(&mut locations);
-        self.write(&locations)?;
+        if change(&mut locations) {
+            self.write(&locations)?;
+        }
         self.locations = locations;
         Ok(())
     }

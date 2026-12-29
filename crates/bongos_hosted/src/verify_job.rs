@@ -6,7 +6,9 @@
 //! declared repository with its token, the profile's install and deep verify, and three checks of
 //! the workflow files on the host (none edited by hand without its safety steps, every lane file
 //! with its `bongos-job` and `bongos-finish` steps, no file naming the project repository). A check
-//! that could not run fails with the reason it could not: nothing passes on a guess.
+//! that could not run fails with the reason it could not: nothing passes on a guess. The runner
+//! runs the profile's install and deep verify before it probes the sandbox and the agent CLI, as
+//! the install may install them; the record keeps the order above.
 //!
 //! The record (`hosted/verify`: the nonce, `passed`, each check, and the header hash and the
 //! SHA-256 of the whole content of each file by its path on the host) is written last, by one swap, after every check ran. A job that dies

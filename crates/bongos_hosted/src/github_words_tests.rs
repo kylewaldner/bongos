@@ -35,6 +35,7 @@ fn loaded() -> Loaded {
         budget: Default::default(),
         now: NOW,
         alerts: None,
+        held: None,
     }
 }
 
@@ -576,6 +577,7 @@ fn private_host_loaded() -> Loaded {
         budget: Default::default(),
         now: NOW,
         alerts: None,
+        held: None,
     }
 }
 
@@ -1188,4 +1190,214 @@ fn status_lists_a_waiting_side_index() {
     records.insert(request_record(&id), stored(&request.to_toml_string()));
     loaded.budget = BudgetStatus::read(false, NOW, &records, false);
     assert!(!status_text(&loaded, false).contains("waits: fan"));
+}
+
+mod held_and_pause {
+    use bongos_hosted_model::acted::{ActedBy, Actor};
+    use bongos_project_repo_model::authority::RecordKey;
+
+    use super::{Loaded, NOW, loaded, status_text};
+    use crate::alert_needs::{FixItem, FixState, HeldView};
+    use crate::dispatch::{PAUSE_CLEARED_RECORD, PAUSE_RECORD, Records, Stored};
+
+    fn put(records: &mut Records, key: RecordKey, body: &str) {
+        records.insert(
+            key,
+            Stored {
+                version: "v1".to_string(),
+                body: body.to_string(),
+            },
+        );
+    }
+
+    fn halted(records: &mut Records, task: &str, held_by: Option<&str>) {
+        let held = held_by
+            .map(|item| format!("held_by = \"{item}\"\n"))
+            .unwrap_or_default();
+        put(
+            records,
+            RecordKey::Task(task.to_string()),
+            &format!(
+                "state = \"halted\"\n\n[note]\nattempts = 3\nclass = \"runner-lost\"\ntree = \"abc\"\ncancels = 0\n{held}"
+            ),
+        );
+    }
+
+    fn person(at: u64, reason: &str) -> ActedBy {
+        ActedBy {
+            actor: Actor::Person {
+                name: "kyle".to_string(),
+            },
+            at,
+            reason: reason.to_string(),
+        }
+    }
+
+    fn fix_item() -> FixItem {
+        FixItem {
+            name: "fixes#1".to_string(),
+            state: FixState::Open,
+            depth: 1,
+            person: true,
+            before_tasks: vec!["b".to_string()],
+            reason: "attempts reached".to_string(),
+            stop_reason: String::new(),
+            stops: 1,
+            run: None,
+            run_name: None,
+        }
+    }
+
+    fn with_held(records: &Records) -> Loaded {
+        let mut loaded = loaded();
+        loaded.hosted.timing.max_pause_minutes = 30;
+        loaded.held = Some(HeldView::from_records(records, Some(&[fix_item()])));
+        loaded
+    }
+
+    fn pause_body(until: u64, since: Option<u64>, reason: Option<&str>) -> String {
+        let mut table = toml::Table::new();
+        table.insert("until".to_string(), toml::Value::Integer(until as i64));
+        if let Some(since) = since {
+            table.insert("since".to_string(), toml::Value::Integer(since as i64));
+        }
+        if let Some(reason) = reason {
+            table.insert("reason".to_string(), reason.to_string().into());
+        }
+        toml::to_string(&table).unwrap()
+    }
+
+    fn pause_records(until: u64, since: Option<u64>, reason: Option<&str>) -> Records {
+        let mut records = Records::new();
+        put(
+            &mut records,
+            RecordKey::Hosted(PAUSE_RECORD.to_string()),
+            &pause_body(until, since, reason),
+        );
+        records
+    }
+
+    fn json_of(loaded: &Loaded) -> serde_json::Value {
+        serde_json::from_str(&status_text(loaded, true)).unwrap()
+    }
+
+    #[test]
+    fn a_releasable_and_a_fix_held_task_each_get_a_held_line() {
+        let mut records = Records::new();
+        halted(&mut records, "a", None);
+        halted(&mut records, "b", Some("fixes#1"));
+        let text = status_text(&with_held(&records), false);
+        assert!(
+            text.contains(
+                "held\n    a: class runner-lost, attempts 3, reason: no reason recorded, may be released\n    b: class runner-lost, attempts 3, reason: attempts reached, held by fix fixes#1\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_released_task_shows_its_actor_in_the_released_list() {
+        let mut records = Records::new();
+        let mut table = toml::Table::new();
+        table.insert(
+            "released".to_string(),
+            toml::Value::try_from(person(NOW - 3600, "runner was lost")).unwrap(),
+        );
+        put(
+            &mut records,
+            RecordKey::Task("c".to_string()),
+            &toml::to_string(&table).unwrap(),
+        );
+        let text = status_text(&with_held(&records), false);
+        assert!(
+            text.contains("held\n    no task is kept halted\nreleased\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("    c released by kyle at 2027-01-15 07:00 UTC (runner was lost)\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_pause_shows_its_end_age_limit_and_reason() {
+        let records = pause_records(NOW + 12 * 60, Some(NOW - 10 * 60), Some("usage limit"));
+        let text = status_text(&with_held(&records), false);
+        assert!(
+            text.contains(
+                "pause\n    ends 2027-01-15 08:12 UTC, 12 minutes left\n    age 10 minutes since it was set, within the limit of 30 minutes\n    reason: usage limit\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_pause_without_a_reason_says_none_was_recorded() {
+        let records = pause_records(NOW + 12 * 60, Some(NOW - 10 * 60), None);
+        let text = status_text(&with_held(&records), false);
+        assert!(text.ends_with("    reason: no reason recorded\n"), "{text}");
+    }
+
+    #[test]
+    fn a_pause_older_than_the_limit_says_it_is_past_it() {
+        let records = pause_records(NOW + 12 * 60, Some(NOW - 45 * 60), Some("usage limit"));
+        let text = status_text(&with_held(&records), false);
+        assert!(
+            text.contains("    age 45 minutes since it was set, past the limit of 30 minutes\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn no_pause_shows_the_last_cleared_one() {
+        let mut records = Records::new();
+        let cleared = format!(
+            "until = {}\nreason = \"usage limit\"\n\n{}",
+            NOW - 60,
+            toml::to_string(&toml::Table::from_iter([(
+                "cleared_by".to_string(),
+                toml::Value::try_from(person(NOW - 120, "limit lifted")).unwrap()
+            )]))
+            .unwrap()
+        );
+        put(
+            &mut records,
+            RecordKey::Hosted(PAUSE_CLEARED_RECORD.to_string()),
+            &cleared,
+        );
+        let text = status_text(&with_held(&records), false);
+        assert!(
+            text.ends_with(
+                "pause\n    no pause recorded\n    last cleared: the pause until 2027-01-15 07:59 UTC (usage limit), cleared by kyle at 2027-01-15 07:58 UTC (limit lifted)\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn json_keeps_every_old_key_and_appends_the_four() {
+        let mut records = pause_records(NOW + 12 * 60, Some(NOW - 45 * 60), Some("usage limit"));
+        halted(&mut records, "a", None);
+        let mut plain = loaded();
+        plain.hosted.timing.max_pause_minutes = 30;
+        let old = json_of(&plain);
+        let new = json_of(&with_held(&records));
+        let old = old.as_object().unwrap();
+        let new = new.as_object().unwrap();
+        for (key, value) in old {
+            assert_eq!(new.get(key), Some(value), "{key}");
+        }
+        let added: Vec<&str> = new
+            .keys()
+            .filter(|key| !old.contains_key(*key))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(added, ["held", "released", "pause", "pause_cleared"]);
+        assert_eq!(new["held"][0]["task"], "a");
+        assert_eq!(new["held"][0]["may_release"], true);
+        assert_eq!(new["pause"]["minutes_left"], 12);
+        assert_eq!(new["pause"]["past_limit"], true);
+        assert!(new["pause_cleared"].is_null());
+        assert_eq!(new["released"], serde_json::json!([]));
+    }
 }

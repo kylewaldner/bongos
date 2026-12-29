@@ -28,9 +28,10 @@
 //! ([`RUNNER_STARTS_TASK`]) is not idle: its work is about to begin. The dispatcher's own
 //! "nothing left" (`lanes.exit_when_idle`) is not used.
 //!
-//! The job's log holds the driver's phases and the lane's state words only: no task id, goal,
-//! run or answer text of the host reaches it. What the host said when a step failed goes to the
-//! host's detail file through [`JobHost::record`].
+//! The job's log holds the driver's phases and the lane's state words, plus a scrubbed, bounded
+//! tail of the text of a step that failed. The driver itself never logs a task id or goal; the
+//! failed-step tail is the host's scrubbed text. The full text of a failed step goes to the host's
+//! detail file through [`JobHost::record`].
 //!
 //! Exit codes: [`EXIT_AT_REST`] when the lane came to rest, [`EXIT_FAILED`] when the lane halted
 //! or a step after the lanes started failed, [`EXIT_NOT_READY`] when the host, the give-back, the
@@ -164,7 +165,8 @@ pub struct Fired {
 }
 
 /// What the driver asks of the engine host. Every method returns the host's answer text, or the
-/// text of what went wrong; the driver never writes either to the job's log.
+/// text of what went wrong; the driver writes neither to the job's log, except a scrubbed bounded
+/// tail of the text of a failed step ([`JobHost::scrub`]).
 pub trait JobHost {
     /// Starts the engine host of the checkout and returns once it serves.
     fn start(&mut self) -> Result<(), String>;
@@ -205,6 +207,9 @@ pub trait JobHost {
     /// Whether `hosted/cancel-<run id>` exists for the hosted run this job belongs to (a fresh
     /// read, not the mirror of the last pruning fetch). `false` for a job with no run identity.
     fn cancel_requested(&mut self) -> Result<bool, String>;
+    /// The text with the host's masking of secrets and private names applied, as far as that
+    /// host knows them.
+    fn scrub(&self, text: &str) -> String;
     /// `github prepare`.
     fn prepare(&mut self) -> Result<String, String>;
     /// The runner preflight: the profile's install actions, then verify.
@@ -229,8 +234,8 @@ pub trait JobHost {
     fn stop_lanes(&mut self) -> Result<String, String>;
     /// Stops the engine host at its job boundary.
     fn stop_host(&mut self) -> Result<String, String>;
-    /// Keeps `text` (what the host said about `step`) in the host's detail file, out of the
-    /// job's log.
+    /// Keeps `text` (what the host said about `step`) in the host's detail file in full. The job's
+    /// log carries only a scrubbed, bounded tail of a failed step's text.
     fn record(&mut self, step: &str, text: &str);
 }
 
@@ -364,6 +369,32 @@ pub fn run_job(
     }
 }
 
+/// The most lines of a failed step's text the job log carries.
+const FAILURE_TAIL_LINES: usize = 20;
+/// The most bytes of a failed step's text the job log carries.
+const FAILURE_TAIL_BYTES: usize = 4096;
+
+/// Logs the tail of a failed step's text, scrubbed by the host before the cut so the cut cannot
+/// split a secret, one line per `log` call prefixed with the step.
+fn log_failure_tail(host: &dyn JobHost, step: &str, text: &str, log: &mut dyn FnMut(&str)) {
+    let scrubbed = host.scrub(text);
+    let lines: Vec<&str> = scrubbed.lines().collect();
+    let tail = lines[lines.len().saturating_sub(FAILURE_TAIL_LINES)..].join("\n");
+    let mut start = tail.len().saturating_sub(FAILURE_TAIL_BYTES);
+    while !tail.is_char_boundary(start) {
+        start += 1;
+    }
+    // A cut that lands mid-line drops the partial first line, unless it is the only line.
+    if start > 0 && tail.as_bytes()[start - 1] != b'\n' {
+        if let Some(next) = tail[start..].find('\n') {
+            start += next + 1;
+        }
+    }
+    for line in tail[start..].lines().filter(|line| !line.trim().is_empty()) {
+        log(&format!("github job: {step}: {line}"));
+    }
+}
+
 /// Everything between the host's start and its stop.
 fn run_started(
     host: &mut dyn JobHost,
@@ -406,6 +437,7 @@ fn run_started(
                 log(&format!(
                     "github job: {step} failed ({what}); see the detail file in the state directory"
                 ));
+                log_failure_tail(host, step, &text, log);
                 return EXIT_NOT_READY;
             }
         }
@@ -431,11 +463,12 @@ fn run_started(
                 log(
                     "github job: firing failed (the trigger); see the detail file in the state directory",
                 );
+                log_failure_tail(host, "firing", &text, log);
             }
         }
     }
     if let Some(pick) = host.planned_pick(&options.kind) {
-        // The unit's id stays out of the log, as every task id does.
+        // The driver never logs the unit's id (nor any task id or goal) itself.
         host.record("planned unit", &pick);
         log("github job: planned unit: set (the lane takes it first)");
     }
@@ -487,6 +520,7 @@ fn start_lanes(
         } else {
             "github job: lanes start failed (the lane); see the detail file in the state directory"
         });
+        log_failure_tail(host, "lanes start", &text, log);
         // The lanes may have started their dispatcher before the refusal.
         if let Err(text) = host.stop_lanes() {
             host.record("lanes stop", &text);

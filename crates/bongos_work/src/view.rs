@@ -56,6 +56,56 @@ pub enum Key {
     Activity(String),
     /// A section of the top level.
     Section(Section),
+    /// A project of the record that is not open here, by id.
+    NotOpened(String),
+}
+
+/// What a project of the record that is not open says: its recorded folder is gone.
+pub const FOLDER_MISSING: &str = "folder missing";
+/// What it says when a removal of it was begun and did not end (its tombstone is present).
+pub const REMOVAL_INTERRUPTED: &str = "removal interrupted";
+/// What it says when nothing else explains why it is not open.
+pub const COULD_NOT_OPEN: &str = "could not open";
+/// The heading of the group of projects that are not open.
+pub const NOT_OPENED_HEADING: &str = "Not opened";
+
+/// A project of the record that this window does not show, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotOpened {
+    pub id: String,
+    /// The recorded folder of the project.
+    pub folder: String,
+    /// One of [`FOLDER_MISSING`], [`REMOVAL_INTERRUPTED`] and [`COULD_NOT_OPEN`].
+    pub mark: &'static str,
+}
+
+/// Adds the group of projects that are not open to the top level `level`: a heading and a row
+/// each, marked with why. RET on a row removes the project.
+pub fn add_not_opened(level: &mut Level, entries: &[NotOpened]) {
+    if entries.is_empty() {
+        return;
+    }
+    let mut heading = Line::new(
+        None,
+        LineKind::Title,
+        format!("{NOT_OPENED_HEADING} ({})", entries.len()),
+    );
+    heading.disclosure = Some(true);
+    level.lines.push(heading);
+    for entry in entries {
+        let mut title = Line::new(
+            Some(Key::NotOpened(entry.id.clone())),
+            LineKind::Title,
+            entry.id.clone(),
+        );
+        title.trailing = entry.mark.to_string();
+        level.lines.push(title);
+        level.lines.push(Line::new(
+            Some(Key::NotOpened(entry.id.clone())),
+            LineKind::Detail,
+            format!("{}; RET removes it", entry.folder),
+        ));
+    }
 }
 
 /// What the row of an old-format project or one-off says while project repositories are on.

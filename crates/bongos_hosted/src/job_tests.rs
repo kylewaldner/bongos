@@ -92,6 +92,10 @@ struct FakeHost {
     refuse_end: bool,
     /// The unit the host says the pass planned for the job; asked about only when set.
     planned: Option<String>,
+    /// Secret values the host's scrub knows (with the task text and id).
+    secrets: Vec<String>,
+    /// Text appended to the failure of the step named by `fail`.
+    fail_detail: String,
 }
 
 /// The host side of the evidence while self-healing is on: the real writer over a store that
@@ -151,7 +155,10 @@ impl FakeHost {
     fn answer(&mut self, call: &str) -> Result<String, String> {
         self.calls.push(call.to_string());
         if self.fail.as_deref() == Some(call) {
-            Err(format!("{call} refused for task {TASK_ID} ({TASK_TEXT})"))
+            Err(format!(
+                "{call} refused for task {TASK_ID} ({TASK_TEXT}){}",
+                self.fail_detail
+            ))
         } else {
             Ok(format!("{call} done for task {TASK_ID} ({TASK_TEXT})"))
         }
@@ -205,6 +212,7 @@ impl JobHost for FakeHost {
                         caller,
                         outcome,
                         pause_until,
+                        now: 0,
                     };
                     give_back(seams, &request).map_err(|error| error.to_string())?;
                 }
@@ -354,6 +362,17 @@ impl JobHost for FakeHost {
 
     fn record(&mut self, step: &str, text: &str) {
         self.recorded.push(format!("{step}: {text}"));
+    }
+
+    fn scrub(&self, text: &str) -> String {
+        // The real host scrubs only secrets and private names. This fake additionally masks the
+        // task text and id so the older no-task-text assertions keep checking the tail path.
+        // In production the host guards task text by never putting it in a failure message of
+        // these steps. Tests of secrets assert on `secrets` alone.
+        let mut secrets = self.secrets.clone();
+        secrets.push(TASK_TEXT.to_string());
+        secrets.push(TASK_ID.to_string());
+        crate::scrub::Scrub::new(secrets, Vec::<String>::new(), None).text(text)
     }
 }
 
@@ -572,6 +591,117 @@ fn job_exits_not_ready_when_a_step_before_the_lanes_fails() {
             "{step}: the host's text was not kept: {:#?}",
             host.recorded
         );
+    }
+}
+
+const TOKEN: &str = "ghp_exampletoken123";
+
+fn failing_host(step: &str, detail: String) -> FakeHost {
+    FakeHost {
+        fail: Some(step.to_string()),
+        fail_detail: detail,
+        secrets: vec![TOKEN.to_string()],
+        ..FakeHost::default()
+    }
+}
+
+fn run_with_firing(host: &mut FakeHost) -> Vec<String> {
+    host.statuses.push_back(Ok(status("stopped", None)));
+    let mut log = Vec::new();
+    let options = JobOptions {
+        firing: Some("nightly-7".to_string()),
+        ..options()
+    };
+    run_job(host, &FakeClock::new(), &options, &mut |line| {
+        log.push(line.to_string())
+    });
+    log
+}
+
+fn assert_clean(log: &[String]) {
+    for line in log {
+        assert!(!line.contains(TOKEN), "a secret in the job log: {line}");
+    }
+}
+
+#[test]
+fn job_log_carries_the_scrubbed_cause_of_a_failed_step() {
+    for step in [
+        "give-back",
+        "prepare",
+        "preflight",
+        "lanes start",
+        "fire nightly-7",
+    ] {
+        let mut host = failing_host(
+            step,
+            format!("\ntoken {TOKEN} in use\ninstall step exited 1"),
+        );
+        let log = if step.starts_with("fire") {
+            run_with_firing(&mut host)
+        } else {
+            run(&mut host, &FakeClock::new()).1
+        };
+        assert!(
+            log.iter()
+                .any(|line| line.contains("install step exited 1")),
+            "{step}: the cause is missing: {log:#?}"
+        );
+        assert_clean(&log);
+    }
+}
+
+#[test]
+fn job_log_bounds_the_failure_tail() {
+    for step in ["give-back", "prepare", "preflight", "lanes start"] {
+        let detail: String = (0..100)
+            .map(|n| format!("\nline {n} of the failure"))
+            .collect();
+        let mut host = failing_host(step, detail);
+        let (_, log) = run(&mut host, &FakeClock::new());
+        let prefix = format!("github job: {step}: ");
+        let tail: Vec<&String> = log.iter().filter(|l| l.starts_with(&prefix)).collect();
+        assert!(!tail.is_empty(), "{step}: no tail: {log:#?}");
+        assert!(tail.len() <= 20, "{step}: {} tail lines", tail.len());
+        assert!(tail.iter().any(|l| l.contains("line 99 of the failure")));
+        assert!(!tail.iter().any(|l| l.contains("line 10 of the failure")));
+        let bytes: usize = tail.iter().map(|l| l.len() - prefix.len()).sum();
+        assert!(bytes <= 4096, "{step}: {bytes} tail bytes");
+    }
+}
+
+#[test]
+fn job_log_bounds_the_failure_tail_in_bytes() {
+    // Twenty lines of 300 bytes: more than the byte cap, so the cap cuts the tail.
+    let detail: String = (0..20)
+        .map(|n| format!("\nlong {n:02} {}", "x".repeat(300)))
+        .collect();
+    let mut host = failing_host("prepare", detail);
+    let (_, log) = run(&mut host, &FakeClock::new());
+    let prefix = "github job: prepare: ";
+    let tail: Vec<&String> = log.iter().filter(|l| l.starts_with(prefix)).collect();
+    assert!(!tail.is_empty(), "{log:#?}");
+    assert!(
+        tail.iter().all(|l| l[prefix.len()..].starts_with("long ")),
+        "a partial first line was kept: {log:#?}"
+    );
+    assert!(tail.iter().any(|l| l.contains("long 19 ")), "{log:#?}");
+    assert!(!tail.iter().any(|l| l.contains("long 00 ")), "{log:#?}");
+    let bytes: usize = tail.iter().map(|l| l.len() - prefix.len()).sum();
+    assert!(bytes <= 4096, "{bytes} tail bytes");
+}
+
+#[test]
+fn job_log_never_shows_part_of_a_secret_at_the_cut() {
+    let detail = format!("\n{}{TOKEN}{}", "a".repeat(1000), "b".repeat(4096 - 5));
+    let mut host = failing_host("prepare", detail);
+    let (_, log) = run(&mut host, &FakeClock::new());
+    assert!(log.iter().any(|l| l.contains("bbbb")), "{log:#?}");
+    for line in &log {
+        for from in 0..=TOKEN.len() - 3 {
+            let fragment = &TOKEN[from..];
+            assert!(!line.contains(fragment), "part of a secret: {line}");
+        }
     }
 }
 

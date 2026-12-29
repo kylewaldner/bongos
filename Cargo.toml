@@ -227,6 +227,8 @@ members = [
     "crates/bongos_query_replace_model",
     "crates/bongos_review",
     "crates/bongos_review_model",
+    "crates/bongos_runners",
+    "crates/bongos_runners_model",
     "crates/bongos_search_backend",
     "crates/bongos_search_face",
     "crates/bongos_scratch_model",
@@ -579,6 +581,8 @@ bongos_save_flow = { path = "crates/bongos_save_flow" }
 bongos_save_flow_model = { path = "crates/bongos_save_flow_model" }
 bongos_review = { path = "crates/bongos_review" }
 bongos_review_model = { path = "crates/bongos_review_model" }
+bongos_runners = { path = "crates/bongos_runners" }
+bongos_runners_model = { path = "crates/bongos_runners_model" }
 bongos_search_backend = { path = "crates/bongos_search_backend" }
 bongos_search_face = { path = "crates/bongos_search_face" }
 bongos_scratch_model = { path = "crates/bongos_scratch_model" }

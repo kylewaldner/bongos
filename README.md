@@ -421,6 +421,38 @@ of the project's repositories in a workspace of its own (a repository with a pro
 - **First run.** First-run setup still ends by focusing the Work panel; it does not open the projects
   list.
 
+### Removing a project
+
+Archiving and removing differ. `project: archive` keeps everything and only hides the project;
+`project: unarchive` brings it back. `project: remove` forgets the project on this machine and deletes
+its parts. It first shows what it deletes (the state folder, the working copies, the project's
+approval and inbox records), what it keeps and what a discard would lose, and asks before it acts. It
+has no key binding. By default it keeps the project's repository and its files folder. The same
+remove runs without a window as `bongos-headless project remove <project id or folder>`:
+
+- `--delete-repository` also deletes the repository, and `--delete-files` also deletes the files
+  folder. With both, the project's folder is removed too, but only when nothing is left in it;
+  otherwise it is kept.
+- `--discard` goes ahead over working copies that are not landed, branches with commits not pushed
+  (only checked with `--delete-repository`) and unsaved buffers, losing that work; the remove lists
+  what is lost.
+- `--yes` skips the `Remove? [y/N]` question; without a terminal and without `--yes` the command
+  changes nothing.
+
+A remove is refused, and nothing changes, while work is running in the project, while a bongos window
+or an engine host holds the project open, when a path to delete is not safe to delete, or when a check
+could not tell (for example a failed git command). Unlanded working copies, unpushed branches and
+unsaved buffers also refuse unless `--discard` is given. A project that is already partly gone (a
+working copy folder deleted by hand, say) is removed all the same: the missing parts are listed as
+already missing, and when the repository is kept, its stale `git worktree` entries are pruned.
+
+Exit codes: 0 removed, 1 refused or cancelled (also an unknown project, an unreadable record or
+missing git), 2 usage, 3 a partial failure (the registration is
+kept until everything else is deleted; run the remove again to finish).
+
+Removing a project never touches its repository on GitHub: only folders on this machine are deleted,
+and a project that has a GitHub remote can be added again from it.
+
 ## Chat sessions
 
 Chats run Claude Code and Codex in terminals bound to a task. They are on by default and need the
@@ -2216,6 +2248,22 @@ says so. Every verb also refuses under local authority: run `project: hand over 
   run `github dispatch --project <checkout> [--report]`, `github job --project <checkout> --kind
   <kind>`, `github finish`, `github verify-job --nonce <nonce>` and `github prepare` (clones the
   declared repositories with a credential helper that reads each token from the environment).
+- **Window commands.** `github: release task` (`C-c f G l`) lists the tasks kept halted and
+  releases the one you pick, after confirmation and with a reason. `github: clear pause`
+  (`C-c f G p`) clears the recorded pause, after confirmation. `github: show evidence` shows the
+  evidence record of a run, picked from the tasks kept halted. In the `github: status` buffer
+  `enter` on a held task's line releases it, and `enter` on the pause line clears the pause. The
+  alerts of held tasks and pauses name these commands before the command line. Each `bongos github`
+  word and where to find it:
+
+  | Word | In the window |
+  | --- | --- |
+  | `requirements`, `status`, `set-up`, `regenerate`, `switch` | in the window already |
+  | `sync`, `cancel run` | window only |
+  | `release`, `clear-pause`, `evidence <run>` | window commands `github: release task`, `github: clear pause`, `github: show evidence` |
+  | `dispatch`, `job`, `finish`, `prepare`, `verify-job`, `branch`, `warm`, `cache-key`, `cache-budget`, `cache-prune`, `cache-place`, `cache-fit` | command line only: they run inside hosted jobs or timer workflows |
+  | `generate-files` | command line only: it writes the workflow files of an example project in another repository |
+
 - **Tokens.** Create one fine-grained token per row, limited to the repositories named, and store it
   as a secret under the name `github.toml` gives it. The generated files never put a token in a
   URL. Minimum scopes:
@@ -2904,6 +2952,18 @@ An issue closed by a person while its need stands is opened again by the next pa
 - Every engine (the dispatcher's runner and every lane's) must be on this release before you turn
   alerts on: an older engine does not read the table, so the pass it runs opens no issue and closes
   none, and two engines on different releases would disagree about the alerts.
+
+## Active runners
+
+`runners: show` (`C-c f A`) opens a chart buffer of the runs of the project's lanes and hosted
+jobs, grouped under their tasks. It is on by default; set `runners.enabled` to false to turn it
+off. A second `C-c f A` goes to the project's open chart. `g` refreshes it, and the header says
+when the remote data is stale. `runners: dump` writes the chart's model as text.
+
+- `runners.window_minutes`: how much history the chart shows.
+- `runners.keep_finished_minutes`: how long a finished run stays on it.
+- `runners.skew_tolerance_seconds`: the clock difference to the remote that is ignored.
+- `runners.fold_finished_groups`: fold a group whose runs have all finished into one row.
 
 ## Headless binary
 

@@ -97,7 +97,9 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | Command | Emacs | Vim | VS Code |
 | --- | --- | --- | --- |
 | `github::CancelRun` (`f shift-g c`) | `ctrl-c f shift-g c` / `ctrl-c f shift-g c` | `ctrl-k b f shift-g c`, `space f shift-g c` / `cmd-k b f shift-g c`, `space f shift-g c` | `ctrl-k b f shift-g c` / `cmd-k b f shift-g c` |
+| `github::ClearPause` (`f shift-g p`) | `ctrl-c f shift-g p` / `ctrl-c f shift-g p` | `ctrl-k b f shift-g p`, `space f shift-g p` / `cmd-k b f shift-g p`, `space f shift-g p` | `ctrl-k b f shift-g p` / `cmd-k b f shift-g p` |
 | `github::RegenerateWorkflows` (`f shift-g w`) | `ctrl-c f shift-g w` / `ctrl-c f shift-g w` | `ctrl-k b f shift-g w`, `space f shift-g w` / `cmd-k b f shift-g w`, `space f shift-g w` | `ctrl-k b f shift-g w` / `cmd-k b f shift-g w` |
+| `github::ReleaseTask` (`f shift-g l`) | `ctrl-c f shift-g l` / `ctrl-c f shift-g l` | `ctrl-k b f shift-g l`, `space f shift-g l` / `cmd-k b f shift-g l`, `space f shift-g l` | `ctrl-k b f shift-g l` / `cmd-k b f shift-g l` |
 | `github::Requirements` (`f shift-g r`) | `ctrl-c f shift-g r` / `ctrl-c f shift-g r` | `ctrl-k b f shift-g r`, `space f shift-g r` / `cmd-k b f shift-g r`, `space f shift-g r` | `ctrl-k b f shift-g r` / `cmd-k b f shift-g r` |
 | `github::SetUp` (`f shift-g u`) | `ctrl-c f shift-g u` / `ctrl-c f shift-g u` | `ctrl-k b f shift-g u`, `space f shift-g u` / `cmd-k b f shift-g u`, `space f shift-g u` | `ctrl-k b f shift-g u` / `cmd-k b f shift-g u` |
 | `github::Status` (`f shift-g s`) | `ctrl-c f shift-g s` / `ctrl-c f shift-g s` | `ctrl-k b f shift-g s`, `space f shift-g s` / `cmd-k b f shift-g s`, `space f shift-g s` | `ctrl-k b f shift-g s` / `cmd-k b f shift-g s` |
@@ -328,6 +330,12 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `roll::Apply` (`f shift-s shift-u`) | `ctrl-c f shift-s shift-u` / `ctrl-c f shift-s shift-u` | `ctrl-k b f shift-s shift-u`, `space f shift-s shift-u` / `cmd-k b f shift-s shift-u`, `space f shift-s shift-u` | `ctrl-k b f shift-s shift-u` / `cmd-k b f shift-s shift-u` |
 | `roll::MarkSafe` (`f shift-s shift-m`) | `ctrl-c f shift-s shift-m` / `ctrl-c f shift-s shift-m` | `ctrl-k b f shift-s shift-m`, `space f shift-s shift-m` / `cmd-k b f shift-s shift-m`, `space f shift-s shift-m` | `ctrl-k b f shift-s shift-m` / `cmd-k b f shift-s shift-m` |
 
+## runners
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `runners::Show` (`f shift-a`) | `ctrl-c f shift-a` / `ctrl-c f shift-a` | `ctrl-k b f shift-a`, `space f shift-a` / `cmd-k b f shift-a`, `space f shift-a` | `ctrl-k b f shift-a` / `cmd-k b f shift-a` |
+
 ## scratch
 
 | Command | Emacs | Vim | VS Code |
@@ -532,6 +540,7 @@ These commands have their own keys in each profile's keymap, not derived from th
 | `FlakyTestsView` | `g` | `checks::FlakyRefresh` |
 | `FlakyTestsView` | `n` | `menu::SelectNext` |
 | `FlakyTestsView` | `p` | `menu::SelectPrevious` |
+| `GithubStatus` | `enter` | `github::ActOnStatusLine` |
 | `GraphEditsView` | `enter` | `menu::Confirm` |
 | `GraphEditsView` | `g` | `graph::RefreshEdits` |
 | `GraphEditsView` | `l` | `graph::ShowEditLanding` |

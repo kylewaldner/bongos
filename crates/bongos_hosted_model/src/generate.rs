@@ -1270,6 +1270,7 @@ fn verify_body(plan: &HostedPlan) -> String {
     out.push_str(DEFAULTS);
     let mut env = secret_env(plan.lane_env_names());
     env.push((ENGINE_ID_ENV.into(), VERIFY_ENGINE.into()));
+    env.push((RUNNER_LABEL_ENV.into(), scalar(&control_label(plan))));
     env.push((DATA_DIR_ENV.into(), DATA_DIR.into()));
     env.push((ROLE_ENV.into(), "verify".into()));
     env.extend(run_env());

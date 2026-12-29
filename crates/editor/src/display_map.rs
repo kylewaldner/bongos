@@ -191,6 +191,8 @@ pub enum HighlightKey {
     QueryReplace,
     QueryReplaceRegion,
     Rename,
+    /// Runners chart styling; the value is the style slot index.
+    Runners(u8),
     SearchWithinRange,
     SelectedTextHighlight,
     SymbolJumpFlash,

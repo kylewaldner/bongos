@@ -31,10 +31,11 @@ use tempfile::TempDir;
 
 use crate::github_host::{
     HostWatch, HostedQueues, PassHolds, PassWatchRules, PlanSettings, RunnerPreflight,
-    free_fix_item, graph_with_verdicts, health_step, hosted_explain, hosted_view, load_at,
-    pick_under_budget, plan_from_files, preflight, prepare, profiles_at, project_workflow_hashes,
-    publish_hosted_view, queue_fixes, set_runner_preflight, task_facts, watcher_files_at,
-    watchers_step, with_fix_lines, with_record_results,
+    RunnerVerify, VERIFY_SANDBOX_PROBE, free_fix_item, graph_with_verdicts, health_step,
+    hosted_explain, hosted_view, load_at, pick_under_budget, plan_from_files, preflight, prepare,
+    profiles_at, project_workflow_hashes, publish_hosted_view, queue_fixes, runner_checks,
+    set_runner_preflight, set_runner_verify, task_facts, watcher_files_at, watchers_step,
+    with_fix_lines, with_record_results,
 };
 use crate::remote_claims_tests::FakeRemote;
 
@@ -1213,6 +1214,127 @@ async fn preflight_runs_the_runner_preflight_that_was_set(cx: &mut TestAppContex
     assert_eq!(refused.unwrap_err().to_string(), "gh is not installed");
 }
 
+/// A fake agent CLI: a version and every flag the runner needs, as the hosted smoke's.
+const FAKE_CLAUDE: &str = "#!/bin/sh\ncase \"$1\" in\n  --version) echo \"2.1.400 (Claude Code)\" ;;\n  --help)\n    for flag in --print --output-format --verbose --model --permission-mode --allowedTools \\\n      --max-turns --json-schema --append-system-prompt-file --session-id; do\n      echo \"  $flag <value>  a flag\"\n    done ;;\n  *) exit 1 ;;\nesac\n";
+
+/// Writes the fake agent CLI into `bin`, as a profile's install step would.
+fn install_fake_claude(bin: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = bin.join("claude");
+    std::fs::write(&path, FAKE_CLAUDE).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Sets the agent health of this process, with chats on and `bin` (empty for now) its only
+/// `PATH`, and waits for its first round, which finds no agent CLI.
+async fn health_on_path(cx: &mut TestAppContext, bin: &std::path::Path) {
+    use gpui::{AppContext as _, UpdateGlobal as _};
+    use settings::Settings as _;
+    cx.update(|cx| {
+        let store = settings::SettingsStore::test(cx);
+        cx.set_global(store);
+        bongos_chat_engine::ChatsSettings::register(cx);
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                let chats = content.chats.get_or_insert_default();
+                chats.enabled = Some(true);
+                let agents = chats.agents.get_or_insert_default();
+                agents.claude = Some(settings::ChatAgentContent {
+                    command: Some("claude".to_string()),
+                    extra_args: None,
+                });
+            });
+        });
+    });
+    let env = BTreeMap::from([("PATH".to_string(), bin.to_string_lossy().into_owned())]);
+    let health = cx.new(|cx| bongos_chat_engine::ChatHealth::new(env, cx));
+    cx.update(|cx| bongos_chat_engine::ChatHealth::set_global(health.clone(), cx));
+    cx.update(|cx| bongos_chat_engine::health::wait_for_probe(&health, cx))
+        .await;
+    let before = cx.update(|cx| bongos_workflow::engine::claude_check_now(cx));
+    assert!(
+        matches!(before, Some(Err(_))),
+        "no agent CLI before the install: {before:?}"
+    );
+}
+
+#[gpui::test]
+async fn preflight_reads_the_agent_health_again_after_the_install(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let repo = project(&root, &[("project.toml", GITHUB_AUTHORITY)]);
+    let bin = root.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    health_on_path(cx, &bin).await;
+
+    // The preflight runs the profile's install steps, which install the agent CLI.
+    let installs: RunnerPreflight = {
+        let bin = bin.clone();
+        Rc::new(move |_, _| {
+            install_fake_claude(&bin);
+            Task::ready(Ok(()))
+        })
+    };
+    cx.update(|cx| set_runner_preflight(installs, cx));
+    let answer = cx.update(|cx| preflight(repo.clone(), cx)).await.unwrap();
+    assert_eq!(answer["message"], "the runner preflight passed");
+
+    let after = cx.update(|cx| bongos_workflow::engine::claude_check_now(cx));
+    assert!(
+        matches!(after, Some(Ok(_))),
+        "the lane job reads the installed agent CLI: {after:?}"
+    );
+}
+
+#[gpui::test]
+async fn the_verify_job_runs_the_profile_install_before_the_sandbox_and_agent_checks(
+    cx: &mut TestAppContext,
+) {
+    use bongos_hosted::verify_job::RunnerChecks as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    health_on_path(cx, &bin).await;
+
+    // The profile check installs the agent CLI and the sandbox.
+    let installed = Arc::new(AtomicBool::new(false));
+    let installs: RunnerVerify = {
+        let bin = bin.clone();
+        let installed = installed.clone();
+        Rc::new(move |_, _| {
+            install_fake_claude(&bin);
+            installed.store(true, Ordering::SeqCst);
+            Task::ready(Ok("installed".to_string()))
+        })
+    };
+    cx.update(|cx| set_runner_verify(installs, cx));
+    let probe = move || {
+        if installed.load(Ordering::SeqCst) {
+            bongos_confine::SandboxAvailability::Available
+        } else {
+            bongos_confine::SandboxAvailability::Unavailable
+        }
+    };
+    let mut checks = cx
+        .update(|cx| {
+            cx.spawn(async move |cx| runner_checks("project-1", Vec::new(), probe, cx).await)
+        })
+        .await
+        .unwrap();
+    assert_eq!(checks.profile(), Ok("installed".to_string()));
+    assert!(checks.sandbox().is_ok(), "{:?}", checks.sandbox());
+    assert!(checks.agent().is_ok(), "{:?}", checks.agent());
+
+    // The job probes the sandbox afresh, not the answer cached at the process's first ask.
+    assert!(std::ptr::fn_addr_eq(
+        VERIFY_SANDBOX_PROBE,
+        bongos_confine::sandbox_availability_now as fn() -> _
+    ));
+}
+
 /// A store of fixed records for a pass that writes nothing it reads back.
 struct Held(Records);
 
@@ -1285,7 +1407,9 @@ fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
     )
     .unwrap();
 
-    cx.update(|cx| publish_hosted_view(hosted_view(&report, &[], &settings, &kinds, false), cx));
+    cx.update(|cx| {
+        publish_hosted_view("p", hosted_view(&report, &[], &settings, &kinds, false), cx)
+    });
 
     cx.update(|cx| {
         use crate::dry_run::{HostedWait, HostedWaits};
@@ -1296,10 +1420,10 @@ fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
             cap,
         };
         assert_eq!(
-            HostedCapUsage::get(cx),
+            HostedCapUsage::get("p", cx),
             vec![usage("total", 1, 4), usage("build", 1, 1)]
         );
-        let waits = HostedWaits::get(cx);
+        let waits = HostedWaits::get("p", cx);
         assert!(waits.contains(&HostedWait::CapFull {
             name: "build".into()
         }));
@@ -1307,9 +1431,9 @@ fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
         assert!(waits.contains(&HostedWait::RemoteClaim {
             engine: "hosted-build-1".into()
         }));
-        let held = cx.global::<crate::remote_claims::HeldTasks>();
-        assert_eq!(held.0.len(), 1);
-        assert_eq!(held.0[0].0, "t1");
+        let held = crate::remote_claims::HeldTasks::get("p", cx);
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].0, "t1");
         let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
         assert_eq!(
             infos.0.get("77"),
@@ -1514,7 +1638,7 @@ fn a_desktop_read_sets_the_views_and_the_hosted_rows_carry_run_and_age(cx: &mut 
         Provenance::Remote { at: read_at },
     );
 
-    cx.update(|cx| publish_hosted_view(view, cx));
+    cx.update(|cx| publish_hosted_view("p", view, cx));
 
     cx.update(|cx| {
         use crate::lanes_rows::{CapUsage, HostedCapUsage, HostedReadProvenance};
@@ -1525,10 +1649,10 @@ fn a_desktop_read_sets_the_views_and_the_hosted_rows_carry_run_and_age(cx: &mut 
         };
         // The caps line, the worked-on marks and the Runs panel's link, as a pass sets them.
         assert_eq!(
-            HostedCapUsage::get(cx),
+            HostedCapUsage::get("p", cx),
             vec![usage("total", 1, 4), usage("build", 1, 2)]
         );
-        let held = cx.global::<crate::remote_claims::HeldTasks>().0.clone();
+        let held = crate::remote_claims::HeldTasks::get("p", cx);
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].0, "t1");
         let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
@@ -1540,7 +1664,7 @@ fn a_desktop_read_sets_the_views_and_the_hosted_rows_carry_run_and_age(cx: &mut 
             ))
         );
         assert_eq!(infos.0.get("70"), None, "a completed run has no live link");
-        let provenance = HostedReadProvenance::get(cx);
+        let provenance = HostedReadProvenance::get("p", cx);
         assert_eq!(provenance, Provenance::Remote { at: read_at });
 
         let lane = |index, task: &str| LaneStatus {
@@ -1944,10 +2068,10 @@ fn a_desktop_read_carries_the_lane_progress_and_the_branch_links(cx: &mut TestAp
         "the fan record is read: {:?}",
         view.caps
     );
-    cx.update(|cx| publish_hosted_view(view, cx));
+    cx.update(|cx| publish_hosted_view("p", view, cx));
 
     cx.update(|cx| {
-        let lanes = crate::remote_claims::HostedLaneProgress::get(cx);
+        let lanes = crate::remote_claims::HostedLaneProgress::get("p", cx);
         assert_eq!(lanes.len(), 1);
         assert_eq!(lanes[0].0, LaneId::new("build", 1));
         assert_eq!(lanes[0].1.fans[0].indexes.len(), 2);
@@ -2278,6 +2402,7 @@ mod held_by_fix {
                 caller: Caller::End,
                 outcome: JobOutcome::Halted,
                 pause_until: None,
+                now: 0,
             },
         )
         .unwrap()
@@ -3038,6 +3163,7 @@ mod evidence_writes {
                 caller: Caller::End,
                 outcome: JobOutcome::Halted,
                 pause_until: None,
+                now: 0,
             },
         )
         .unwrap()
@@ -4620,57 +4746,267 @@ mod warm_seam {
     }
 }
 
-// A person clearing the recorded pause, and releasing a task kept halted, from a PC.
+// A person clearing the recorded pause, and releasing a task kept halted, from a PC; and the
+// pause a usage limit writes.
 mod person_writes {
-    use bongos_hosted::dispatch::{PAUSE_RECORD, PauseRecord};
-    use bongos_project_repo_model::authority::RecordKey;
+    use bongos_hosted::dispatch::{PAUSE_CLEARED_RECORD, PAUSE_RECORD, PauseCleared, PauseRecord};
+    use bongos_hosted_model::acted::{ActedBy, Actor};
+    use bongos_project_repo_model::authority::{RecordKey, RetryPolicy};
+    use serde_json::json;
 
-    use crate::github_host::{clear_pause_on, release_halted_on};
+    use crate::github_host::{clear_pause_on, payload_acted, release_halted_on, write_pause_on};
     use crate::remote_claims_tests::{FakeRemote, held_halted, task_claim};
+    use crate::test_support::InstantWaiter;
+
+    /// The injected time of every clear and pause.
+    const NOW: u64 = 1_800_000_000;
 
     fn pause_key() -> RecordKey {
         RecordKey::Hosted(PAUSE_RECORD.to_string())
     }
 
+    fn cleared_key() -> RecordKey {
+        RecordKey::Hosted(PAUSE_CLEARED_RECORD.to_string())
+    }
+
+    fn retry() -> RetryPolicy {
+        RetryPolicy {
+            max: 0,
+            base_delay: std::time::Duration::ZERO,
+            max_delay: std::time::Duration::ZERO,
+        }
+    }
+
+    fn pause(until: u64, reason: &str, since: u64) -> PauseRecord {
+        PauseRecord {
+            until,
+            reason: Some(reason.to_string()),
+            since: Some(since),
+        }
+    }
+
+    fn put_pause(remote: &FakeRemote, pause: &PauseRecord) -> String {
+        let body = toml::to_string(pause).unwrap();
+        remote.put(pause_key(), body.clone());
+        body
+    }
+
+    fn stored_pause(remote: &FakeRemote) -> Option<PauseRecord> {
+        remote
+            .body(&pause_key())
+            .map(|body| toml::from_str(&body).unwrap())
+    }
+
+    fn stored_cleared(remote: &FakeRemote) -> Option<PauseCleared> {
+        remote
+            .body(&cleared_key())
+            .map(|body| toml::from_str(&body).unwrap())
+    }
+
+    fn agent(reason: &str) -> ActedBy {
+        ActedBy {
+            actor: Actor::Agent {
+                name: "helper".to_string(),
+            },
+            at: NOW,
+            reason: reason.to_string(),
+        }
+    }
+
+    fn write(remote: &FakeRemote, pause: PauseRecord) -> Result<bool, String> {
+        write_pause_on(remote, pause, retry(), &InstantWaiter::default())
+    }
+
     #[test]
-    fn clear_pause_deletes_the_pause_at_the_version_read() {
+    fn a_first_pause_is_written_with_its_reason_and_since() {
         let remote = FakeRemote::default();
-        remote.put(
-            pause_key(),
-            toml::to_string(&PauseRecord {
-                until: 1_700_000_000,
-            })
-            .unwrap(),
+        let first = pause(2_000, "usage limit reached by run 7 of task t1", NOW);
+        assert_eq!(write(&remote, first.clone()), Ok(true));
+        assert_eq!(stored_pause(&remote), Some(first));
+    }
+
+    #[test]
+    fn a_later_until_keeps_the_since_of_the_pause_it_extends() {
+        let remote = FakeRemote::default();
+        put_pause(
+            &remote,
+            &pause(2_000, "usage limit reached by run 7 of task t1", 100),
         );
-        let answer = smol::block_on(clear_pause_on(&remote));
-        assert_eq!(answer, Ok("the recorded pause is cleared\n".to_string()));
+        let later = pause(3_000, "usage limit reached by run 8 of task t2", NOW);
+        assert_eq!(write(&remote, later), Ok(true));
+        assert_eq!(
+            stored_pause(&remote),
+            Some(pause(3_000, "usage limit reached by run 8 of task t2", 100))
+        );
+    }
+
+    #[test]
+    fn an_earlier_or_equal_until_writes_nothing() {
+        let remote = FakeRemote::default();
+        let body = put_pause(&remote, &pause(2_000, "first", 100));
+        for until in [1_000, 2_000] {
+            assert_eq!(write(&remote, pause(until, "second", NOW)), Ok(false));
+        }
+        assert!(remote.swaps.lock().is_empty());
+        assert_eq!(remote.body(&pause_key()), Some(body));
+    }
+
+    #[test]
+    fn a_pause_whose_swap_fails_writes_nothing_and_says_why() {
+        let remote = FakeRemote::default();
+        *remote.unreachable.lock() = true;
+        assert!(write(&remote, pause(2_000, "first", NOW)).is_err());
         assert_eq!(remote.body(&pause_key()), None);
-        let swaps = remote.swaps.lock().clone();
-        assert_eq!(swaps.len(), 1);
-        assert_eq!(swaps[0].len(), 1);
-        assert_eq!(swaps[0][0].key, pause_key());
-        assert_eq!(swaps[0][0].body, None);
-        assert!(swaps[0][0].expected.is_some(), "at the version read");
     }
 
     #[test]
     fn clear_pause_with_no_pause_says_so_and_writes_nothing() {
         let remote = FakeRemote::default();
-        let answer = smol::block_on(clear_pause_on(&remote));
+        let answer = smol::block_on(clear_pause_on(&remote, agent("done")));
         assert_eq!(answer, Ok("no pause recorded\n".to_string()));
         assert!(remote.swaps.lock().is_empty());
+        assert_eq!(remote.body(&cleared_key()), None);
+    }
+
+    #[test]
+    fn a_first_clear_records_who_cleared_it_and_deletes_the_pause_in_one_swap() {
+        let remote = FakeRemote::default();
+        put_pause(&remote, &pause(2_000, "usage limit", 100));
+        let answer = smol::block_on(clear_pause_on(&remote, agent("limits reset early")));
+        assert_eq!(answer, Ok("the recorded pause is cleared\n".to_string()));
+        assert_eq!(remote.body(&pause_key()), None);
+        assert_eq!(
+            stored_cleared(&remote),
+            Some(PauseCleared {
+                until: 2_000,
+                reason: Some("usage limit".to_string()),
+                since: Some(100),
+                cleared_by: agent("limits reset early"),
+            })
+        );
+        let swaps = remote.swaps.lock().clone();
+        assert_eq!(swaps.len(), 1, "{swaps:?}");
+        let writes = &swaps[0];
+        assert_eq!(writes.len(), 2);
+        let cleared = writes
+            .iter()
+            .find(|write| write.key == cleared_key())
+            .unwrap();
+        assert_eq!(cleared.expected, None, "must be absent");
+        let deleted = writes
+            .iter()
+            .find(|write| write.key == pause_key())
+            .unwrap();
+        assert_eq!(deleted.body, None);
+        assert!(deleted.expected.is_some(), "at the version read");
+    }
+
+    #[test]
+    fn a_second_clear_replaces_the_cleared_record_at_its_version() {
+        let remote = FakeRemote::default();
+        put_pause(&remote, &pause(2_000, "first", 100));
+        smol::block_on(clear_pause_on(&remote, agent("one"))).unwrap();
+        put_pause(&remote, &pause(5_000, "second", 200));
+        let answer = smol::block_on(clear_pause_on(&remote, agent("two")));
+        assert_eq!(answer, Ok("the recorded pause is cleared\n".to_string()));
+        assert_eq!(remote.body(&pause_key()), None);
+        let cleared = stored_cleared(&remote).unwrap();
+        assert_eq!(cleared.until, 5_000);
+        assert_eq!(cleared.cleared_by, agent("two"));
+        let swaps = remote.swaps.lock().clone();
+        let write = swaps[1]
+            .iter()
+            .find(|write| write.key == cleared_key())
+            .unwrap();
+        assert!(write.expected.is_some(), "at the version read");
+    }
+
+    #[test]
+    fn a_clear_that_loses_to_another_writer_refuses_and_writes_nothing() {
+        let refusal = "the pause changed on the remote before it was cleared; nothing was written"
+            .to_string();
+        // The pause is extended between the read and the swap.
+        let remote = FakeRemote::default();
+        put_pause(&remote, &pause(2_000, "first", 100));
+        let extended = toml::to_string(&pause(9_000, "extended", 100)).unwrap();
+        let landed = extended.clone();
+        *remote.before_swap.lock() = Some(Box::new(move |remote: &FakeRemote| {
+            remote.put(pause_key(), landed);
+        }));
+        let answer = smol::block_on(clear_pause_on(&remote, agent("one")));
+        assert_eq!(answer, Err(refusal.clone()));
+        assert_eq!(remote.body(&pause_key()), Some(extended));
+        assert_eq!(remote.body(&cleared_key()), None);
+        assert_eq!(remote.swaps.lock().len(), 1, "not retried");
+
+        // Another clear records `pause-cleared` between the read and the swap.
+        let remote = FakeRemote::default();
+        let body = put_pause(&remote, &pause(2_000, "first", 100));
+        let other = toml::to_string(&PauseCleared {
+            until: 2_000,
+            reason: None,
+            since: None,
+            cleared_by: agent("other"),
+        })
+        .unwrap();
+        let landed = other.clone();
+        *remote.before_swap.lock() = Some(Box::new(move |remote: &FakeRemote| {
+            remote.put(cleared_key(), landed);
+        }));
+        let answer = smol::block_on(clear_pause_on(&remote, agent("one")));
+        assert_eq!(answer, Err(refusal));
+        assert_eq!(remote.body(&pause_key()), Some(body));
+        assert_eq!(remote.body(&cleared_key()), Some(other));
+        assert_eq!(remote.swaps.lock().len(), 1, "not retried");
     }
 
     #[test]
     fn clear_pause_the_remote_does_not_answer_writes_nothing_and_says_why() {
         let remote = FakeRemote::default();
-        let body = toml::to_string(&PauseRecord { until: 5 }).unwrap();
-        remote.put(pause_key(), body.clone());
+        let body = put_pause(&remote, &pause(5, "first", 1));
         *remote.unreachable.lock() = true;
-        let answer = smol::block_on(clear_pause_on(&remote));
+        let answer = smol::block_on(clear_pause_on(&remote, agent("one")));
         let why = answer.unwrap_err();
         assert!(why.starts_with("the pause was not cleared"), "{why}");
+        assert_eq!(remote.body(&pause_key()), Some(body.clone()));
+        assert_eq!(remote.body(&cleared_key()), None);
+        assert_eq!(remote.swaps.lock().len(), 1, "not retried");
+
+        *remote.unreachable.lock() = false;
+        *remote.unreadable.lock() = true;
+        let why = smol::block_on(clear_pause_on(&remote, agent("one"))).unwrap_err();
+        assert!(why.starts_with("the pause cannot be read"), "{why}");
         assert_eq!(remote.body(&pause_key()), Some(body));
+        assert_eq!(remote.swaps.lock().len(), 1, "nothing swapped");
+    }
+
+    #[test]
+    fn a_clear_pause_payload_names_its_actor_and_an_old_one_the_command_line() {
+        let old = payload_acted(&json!({ "verb": "clear-pause" }), NOW);
+        assert_eq!(
+            old,
+            ActedBy {
+                actor: Actor::CommandLine,
+                at: NOW,
+                reason: String::new(),
+            }
+        );
+        let remote = FakeRemote::default();
+        put_pause(&remote, &pause(2_000, "first", 100));
+        smol::block_on(clear_pause_on(&remote, old)).unwrap();
+        assert_eq!(
+            stored_cleared(&remote).unwrap().cleared_by.actor,
+            Actor::CommandLine
+        );
+        let new = payload_acted(
+            &json!({
+                "verb": "clear-pause",
+                "actor": { "by": "agent", "name": "helper" },
+                "reason": "limits reset early",
+            }),
+            NOW,
+        );
+        assert_eq!(new, agent("limits reset early"));
     }
 
     #[test]
@@ -4679,17 +5015,48 @@ mod person_writes {
         held_halted(&remote, "t1", None);
         held_halted(&remote, "t2", Some("fixes#3"));
         assert_eq!(
-            smol::block_on(release_halted_on(&remote, "t1")),
+            smol::block_on(release_halted_on(&remote, "t1", agent("done by hand"))),
             Ok("task t1 is released; a lane takes it as any released task\n".to_string())
         );
-        assert_eq!(task_claim(&remote, "t1").unwrap().note, None);
-        let why = smol::block_on(release_halted_on(&remote, "t2")).unwrap_err();
+        let released = task_claim(&remote, "t1").unwrap();
+        assert_eq!(released.note, None);
+        assert_eq!(released.released, Some(agent("done by hand")));
+        let why = smol::block_on(release_halted_on(&remote, "t2", agent("x"))).unwrap_err();
         assert!(why.contains("bongos queue close fixes#3 --reason"), "{why}");
+        assert_eq!(task_claim(&remote, "t2").unwrap().released, None);
         *remote.unreachable.lock() = true;
         held_halted(&remote, "t3", None);
-        let why = smol::block_on(release_halted_on(&remote, "t3")).unwrap_err();
-        assert!(why.starts_with("task t3 was not released"), "{why}");
-        assert!(task_claim(&remote, "t3").unwrap().note.is_some());
+        let why = smol::block_on(release_halted_on(&remote, "t3", agent("x"))).unwrap_err();
+        assert!(why.starts_with("task t3 was not released: "), "{why}");
+        let kept = task_claim(&remote, "t3").unwrap();
+        assert!(kept.note.is_some());
+        assert_eq!(kept.released, None, "nothing is written");
+    }
+
+    #[test]
+    fn an_old_release_payload_records_the_command_line_with_no_reason() {
+        let remote = FakeRemote::default();
+        held_halted(&remote, "t1", None);
+        let acted = payload_acted(&json!({ "verb": "release", "task": "t1" }), NOW);
+        smol::block_on(release_halted_on(&remote, "t1", acted)).unwrap();
+        assert_eq!(
+            task_claim(&remote, "t1").unwrap().released,
+            Some(ActedBy {
+                actor: Actor::CommandLine,
+                at: NOW,
+                reason: String::new(),
+            })
+        );
+        let new = payload_acted(
+            &json!({
+                "verb": "release",
+                "task": "t1",
+                "actor": { "by": "agent", "name": "helper" },
+                "reason": "done by hand",
+            }),
+            NOW,
+        );
+        assert_eq!(new, agent("done by hand"));
     }
 }
 
@@ -5997,4 +6364,106 @@ fn the_pass_counts_a_work_ahead_child_as_ready_for_its_kind() {
         1,
         "a released record leaves the child ready"
     );
+}
+
+fn view_of(
+    task: &str,
+    run: &str,
+    cap: u32,
+    lane: &str,
+    at: Option<u64>,
+) -> crate::github_host::HostedView {
+    crate::github_host::HostedView {
+        caps: vec![crate::lanes_rows::CapUsage {
+            name: "total".into(),
+            live: 1,
+            cap,
+        }],
+        held: vec![(task.into(), crate::remote_claims::TaskClaim::default())],
+        runs: [(
+            run.to_string(),
+            (
+                "github".to_string(),
+                Some(format!("https://example.invalid/runs/{run}")),
+            ),
+        )]
+        .into(),
+        progress: vec![(
+            bongos_lanes_model::LaneId::new(lane, 1),
+            bongos_lanes_model::Progress::default(),
+        )],
+        provenance: at.map(|at| bongos_project_repo_model::authority::Provenance::Remote { at }),
+        ..crate::github_host::HostedView::default()
+    }
+}
+
+#[gpui::test]
+fn two_projects_published_in_turn_each_read_their_own_view(cx: &mut TestAppContext) {
+    use crate::lanes_rows::{HostedCapUsage, HostedReadProvenance};
+    use crate::remote_claims::{HeldTasks, HostedLaneProgress};
+    cx.update(|cx| {
+        crate::github_host::publish_hosted_view(
+            "a",
+            view_of("a-task", "1", 4, "build", Some(5)),
+            cx,
+        );
+        crate::github_host::publish_hosted_view("b", view_of("b-task", "2", 8, "fix", None), cx);
+
+        assert_eq!(HostedCapUsage::get("a", cx)[0].cap, 4);
+        assert_eq!(HostedCapUsage::get("b", cx)[0].cap, 8);
+        assert_eq!(
+            HostedReadProvenance::get("a", cx),
+            bongos_project_repo_model::authority::Provenance::Remote { at: 5 }
+        );
+        assert_eq!(
+            HostedReadProvenance::get("b", cx),
+            bongos_project_repo_model::authority::Provenance::Live
+        );
+        assert_eq!(HeldTasks::get("a", cx)[0].0, "a-task");
+        assert_eq!(HeldTasks::get("b", cx)[0].0, "b-task");
+        assert_eq!(
+            HostedLaneProgress::get("a", cx)[0].0,
+            bongos_lanes_model::LaneId::new("build", 1)
+        );
+        assert_eq!(
+            HostedLaneProgress::get("b", cx)[0].0,
+            bongos_lanes_model::LaneId::new("fix", 1)
+        );
+        let all: Vec<String> = HeldTasks::held_all(cx)
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect();
+        assert_eq!(all, ["a-task", "b-task"]);
+
+        // The Runs panel lists both projects' runs.
+        let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
+        assert!(infos.0.contains_key("1") && infos.0.contains_key("2"));
+
+        // One publish replaces one project's entry only.
+        crate::github_host::publish_hosted_view("a", crate::github_host::HostedView::default(), cx);
+        assert!(HostedCapUsage::get("a", cx).is_empty());
+        assert_eq!(HostedCapUsage::get("b", cx)[0].cap, 8);
+        let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
+        assert!(!infos.0.contains_key("1") && infos.0.contains_key("2"));
+    });
+}
+
+#[gpui::test]
+fn a_project_never_published_reads_empty_and_live(cx: &mut TestAppContext) {
+    use crate::lanes_rows::{HostedCapUsage, HostedReadProvenance};
+    cx.update(|cx| {
+        assert!(HostedCapUsage::get("none", cx).is_empty());
+        assert_eq!(
+            HostedReadProvenance::get("none", cx),
+            bongos_project_repo_model::authority::Provenance::Live
+        );
+        crate::github_host::publish_hosted_view("a", view_of("t", "1", 4, "build", Some(5)), cx);
+        assert!(HostedCapUsage::get("none", cx).is_empty());
+        assert_eq!(
+            HostedReadProvenance::get("none", cx),
+            bongos_project_repo_model::authority::Provenance::Live
+        );
+        assert!(crate::remote_claims::HeldTasks::get("none", cx).is_empty());
+        assert!(crate::dry_run::HostedWaits::get("none", cx).is_empty());
+    });
 }

@@ -392,6 +392,17 @@ pub fn claude_check_now(cx: &App) -> Option<Result<String, String>> {
     )
 }
 
+/// Probes the agent's health again now and resolves once it is read, so a following
+/// [`claude_check_now`] sees a CLI installed since the last round (a hosted job's install steps).
+/// Resolves at once when there is no agent health in this process.
+pub fn refresh_claude_check(cx: &mut App) -> gpui::Task<()> {
+    let Some(health) = ChatHealth::global(cx) else {
+        return gpui::Task::ready(());
+    };
+    health.update(cx, |health, cx| health.refresh_now(cx));
+    bongos_chat::health::wait_for_probe(&health, cx)
+}
+
 /// The agent health part of an [`AppReading`].
 pub(crate) struct HealthReading {
     pub(crate) command: AgentCommand,

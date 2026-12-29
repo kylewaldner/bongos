@@ -190,6 +190,41 @@ fn remote_line(key: &str, value: &toml::Value) -> String {
     format!("{key} {value}")
 }
 
+/// The key and value of one line of a remote ledger ([`remote_line`]); `None` for a line that is
+/// not one.
+fn parse_remote_line(line: &str) -> Option<(&str, toml::Value)> {
+    let (key, value) = line.split_once(' ')?;
+    // A value alone is not a document; read it as the value of a one-key table.
+    let mut table: toml::Table = format!("value = {value}").parse().ok()?;
+    Some((key, table.remove("value")?))
+}
+
+/// The job rows of the remote ledger `lines` (oldest first, as [`remote_line`] wrote them),
+/// newest started first. The newest line of each row key wins; a line that is not a job row, or
+/// that cannot be read, is left out.
+pub fn remote_jobs(lines: &[String]) -> Vec<JobRow> {
+    let mut rows: BTreeMap<&str, JobRow> = BTreeMap::new();
+    for line in lines {
+        let Some((key, value)) = parse_remote_line(line) else {
+            log::warn!("ledger: a remote ledger line that is no row: {line}");
+            continue;
+        };
+        if !key.starts_with(JOB_PREFIX) {
+            continue;
+        }
+        match Row::from_value(key, value) {
+            Ok(Some(Row::Job(job))) => {
+                rows.insert(key, job);
+            }
+            Ok(_) => {}
+            Err(error) => log::warn!("ledger: {error:#}"),
+        }
+    }
+    let mut jobs: Vec<JobRow> = rows.into_values().collect();
+    jobs.sort_by(|a, b| (&b.started, &b.run).cmp(&(&a.started, &a.run)));
+    jobs
+}
+
 fn scan_rows(read: &StateRead, prefix: &str) -> Result<Vec<Row>> {
     read.kv(LEDGER_NAMESPACE)
         .scan(prefix)?

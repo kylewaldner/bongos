@@ -831,6 +831,34 @@ async fn the_view_rebuilds_when_the_wait_graph_publishes(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn the_point_and_halted_rows_set_the_selected_task(cx: &mut TestAppContext) {
+    use bongos_work_model::SelectedTask;
+    let (workspace, cx) = workspace_window(cx).await;
+    let source = Rc::new(LiveSource {
+        status: std::cell::RefCell::new(working_status("leaf")),
+        changes: Default::default(),
+    });
+    let view = open_view_with_clock(source, clock_at("2026-03-01T10:00:00Z"), &workspace, cx);
+    cx.run_until_parked();
+
+    view.update_in(cx, |view, window, cx| view.set_point(0, window, cx));
+    assert_eq!(
+        cx.update(|_, cx| SelectedTask::get(cx)),
+        Some("leaf".to_string())
+    );
+
+    // The idle lane has no task.
+    view.update_in(cx, |view, window, cx| view.set_point(1, window, cx));
+    assert_eq!(cx.update(|_, cx| SelectedTask::get(cx)), None);
+
+    view.update(cx, |view, cx| view.select_halted("task-9", cx));
+    assert_eq!(
+        cx.update(|_, cx| SelectedTask::get(cx)),
+        Some("task-9".to_string())
+    );
+}
+
+#[gpui::test]
 async fn the_keys_act_on_the_row_at_point(cx: &mut TestAppContext) {
     use crate::lanes_view::LanesViewCommand;
     let (workspace, cx) = workspace_window(cx).await;

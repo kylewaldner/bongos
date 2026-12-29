@@ -361,6 +361,53 @@ pub(crate) fn take_host_lock(path: &Path, _wait: LockWait) -> Result<File, OpenE
     Ok(file)
 }
 
+/// Whether another process holds the `host.lock` at `path`, without changing it: the file is
+/// opened read-only and never created, nothing is written, and a lock taken is let go before
+/// this returns. A missing file is not held. `HeldBy` names the holder's pid when it can be read.
+#[cfg(unix)]
+pub(crate) fn probe_host_lock(path: &Path) -> Result<(), OpenError> {
+    use std::os::fd::AsRawFd as _;
+
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(anyhow!(error)
+                .context(format!("opening {}", path.display()))
+                .into());
+        }
+    };
+    let result = loop {
+        // SAFETY: the descriptor is open for the duration of the call. On Linux `flock` locks a
+        // descriptor opened for reading only.
+        let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if result != 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+        {
+            continue;
+        }
+        break result;
+    };
+    if result != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::EWOULDBLOCK) {
+            return Err(OpenError::HeldBy {
+                pid: read_holder_pid(&mut file),
+            });
+        }
+        return Err(anyhow!(error)
+            .context(format!("locking {}", path.display()))
+            .into());
+    }
+    unlock(&file);
+    Ok(())
+}
+
+/// Off unix there is no `flock`, so the probe cannot detect a holder and answers not held.
+#[cfg(not(unix))]
+pub(crate) fn probe_host_lock(_path: &Path) -> Result<(), OpenError> {
+    Ok(())
+}
+
 /// The pid in a held `host.lock`. The holder empties the file and then writes its pid, so an
 /// empty or zero read is retried briefly; `None` if no pid appears.
 pub(crate) fn read_holder_pid(file: &mut File) -> Option<u32> {

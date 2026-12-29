@@ -78,6 +78,18 @@ pub fn open_text_buffer(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    open_text_buffer_with(title, text, |_, _| {}, workspace, window, cx);
+}
+
+/// [`open_text_buffer`], calling `setup` on the editor before it is added (to register an addon).
+pub fn open_text_buffer_with(
+    title: String,
+    text: String,
+    setup: impl FnOnce(&mut Editor, &mut Context<Editor>) + 'static,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let project = workspace.project().clone();
     let buffer = project.update(cx, |project, cx| project.create_buffer(None, false, cx));
     cx.spawn_in(window, async move |workspace, cx| {
@@ -101,6 +113,7 @@ pub fn open_text_buffer(
                     let mut editor =
                         Editor::for_multibuffer(multi_buffer, Some(project), window, cx);
                     editor.set_read_only(true);
+                    setup(&mut editor, cx);
                     editor
                 });
                 workspace.add_item_to_active_pane(Box::new(editor), None, true, window, cx);
