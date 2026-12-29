@@ -30,7 +30,11 @@ fn heuristics_run_after_values() {
 fn heuristics_pass_the_shared_table() {
     // The rows about invisible and control characters belong to the notification's character
     // stripping, which runs before the heuristics; the rest are the heuristics' own.
-    let own = |name: &str| !["invisible", "ignorables", "control"].iter().any(|k| name.contains(k));
+    let own = |name: &str| {
+        !["invisible", "ignorables", "control"]
+            .iter()
+            .any(|k| name.contains(k))
+    };
     let mut ran = 0;
     for case in CASES
         .iter()
@@ -54,5 +58,8 @@ fn heuristics_borrow_only_text_they_leave_alone() {
         redactor.redact_str("build\tfinished ok"),
         Cow::Owned(_)
     ));
-    assert_eq!(redactor.redact_str("build\tfinished ok"), "build finished ok");
+    assert_eq!(
+        redactor.redact_str("build\tfinished ok"),
+        "build finished ok"
+    );
 }
