@@ -104,13 +104,7 @@ pub(crate) fn register(workspace: &mut Workspace) {
                     let text = report.render();
                     // The buffer has no dump, so a script that drives the window reads the log.
                     log::debug!("workflows: validate\n{text}");
-                    open_report(
-                        VALIDATE_TITLE.to_string(),
-                        text,
-                        workspace,
-                        window,
-                        cx,
-                    )
+                    open_report(VALIDATE_TITLE.to_string(), text, workspace, window, cx)
                 },
             )
         })
