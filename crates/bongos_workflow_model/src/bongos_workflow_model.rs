@@ -91,6 +91,8 @@ mod prereq_tests;
 #[cfg(test)]
 mod questions_tests;
 #[cfg(test)]
+mod record_reference;
+#[cfg(test)]
 mod record_tests;
 #[cfg(test)]
 mod result_tests;
