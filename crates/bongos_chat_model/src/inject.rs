@@ -215,27 +215,6 @@ pub fn render_system(input: &RenderInput) -> String {
     out
 }
 
-/// The line that carries the bongos chat id in `codex-instructions.md`, so the session file Codex
-/// writes can be matched to its chat (see `capture.rs`). Whether Codex stores the instructions
-/// text in its session files is unverified.
-pub const CHAT_ID_LABEL: &str = "chat id: ";
-
-/// `codex-instructions.md`: a `chat id: <id>` line, the same as `system.md`, and `context.md` as
-/// well because Codex has no hook to print it. The file is also what the first-message fallback
-/// points Codex at, so the id line is in it on every path.
-pub fn render_codex_instructions(input: &RenderInput) -> String {
-    let mut parts = vec![format!("{CHAT_ID_LABEL}{}", input.record.id)];
-    parts.push(prompt_body(input));
-    parts.push(render_context(input).trim_end().to_string());
-    let mut out = parts
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    out.push('\n');
-    out
-}
-
 /// `path` in single quotes for a POSIX shell. A path that cannot be quoted without doubt (it has a
 /// single quote, a control character such as a newline or NUL, or is not UTF-8) is refused.
 pub fn shell_quote(path: &Path) -> Result<String> {

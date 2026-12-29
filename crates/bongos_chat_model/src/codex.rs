@@ -10,21 +10,12 @@
 //! - unverified: `codex login status` exits 0 when logged in and nonzero when not; its text is not
 //!   relied on beyond a "not logged in" marker, and it is never kept.
 //!
-//! Two Codex chats started in one directory within a second are told apart by the `chat id: <id>`
-//! line of `codex-instructions.md`, but only if Codex stores the instructions text in its session
-//! files, which is unverified. The runtime must therefore launch Codex chats one at a time per
-//! directory, claiming each id before the next launch (see [`crate::CaptureQuery`]).
-
-use std::fs;
-use std::path::Path;
-
-use chrono::{DateTime, NaiveDate, Utc};
+//! Codex session capture is retired: `capture_session_id` returns `None`.
 
 use crate::adapter::{
     AgentAdapter, Capabilities, CaptureQuery, Fallback, LaunchKind, LaunchPlan, LaunchSpec, Login,
     Shape, launch_env, note,
 };
-use crate::capture::{Candidate, created_at, is_uuid, pick_unambiguous, read_head};
 use crate::record::Agent;
 
 /// Every unverified Codex fact, as data.
@@ -199,90 +190,8 @@ impl AgentAdapter for CodexAdapter {
     }
 
     fn capture_session_id(&self, query: &CaptureQuery) -> Option<String> {
-        pick_unambiguous(query, self.rollouts(query))
+        // Codex session capture was retired; no id is ever captured.
+        let _ = query;
+        None
     }
-}
-
-impl CodexAdapter {
-    /// The unclaimed session files created since the launch for the query's cwd. Day directories
-    /// older than the launch day by more than one day are skipped (one day of slack for local time).
-    fn rollouts(&self, query: &CaptureQuery) -> Vec<Candidate> {
-        let mut root = query.home.to_path_buf();
-        root.extend(self.table.sessions_dir);
-        let earliest = DateTime::<Utc>::from(query.since).date_naive() - chrono::Days::new(1);
-        let mut found = Vec::new();
-        for year in numbered_dirs(&root) {
-            for month in numbered_dirs(&year.1) {
-                for day in numbered_dirs(&month.1) {
-                    let date = NaiveDate::from_ymd_opt(year.0 as i32, month.0, day.0);
-                    if date.is_none_or(|date| date < earliest) {
-                        continue;
-                    }
-                    self.collect(&day.1, query, &mut found);
-                }
-            }
-        }
-        found
-    }
-
-    fn collect(&self, dir: &Path, query: &CaptureQuery, found: &mut Vec<Candidate>) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for path in entries.flatten().map(|entry| entry.path()) {
-            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            if !name.starts_with(self.table.rollout_prefix) || !name.ends_with(".jsonl") {
-                continue;
-            }
-            let Some(created) = created_at(&path).filter(|created| *created >= query.since) else {
-                continue;
-            };
-            let Some((id, cwd)) = session_meta(&path) else {
-                continue;
-            };
-            if cwd.as_deref() != query.cwd.to_str() || query.claimed.contains(&id) {
-                continue;
-            }
-            found.push(Candidate { id, path, created });
-        }
-    }
-}
-
-/// Subdirectories of `dir` whose names are numbers, with their value.
-fn numbered_dirs(dir: &Path) -> Vec<(u32, std::path::PathBuf)> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let value = entry.file_name().to_str()?.parse().ok()?;
-            entry.path().is_dir().then(|| (value, entry.path()))
-        })
-        .collect()
-}
-
-/// The session id and working directory from the first line of a session file, which may hold them
-/// at the top or under `payload`. The id falls back to the UUID that ends the file name.
-fn session_meta(path: &Path) -> Option<(String, Option<String>)> {
-    let head = read_head(path);
-    let first = head.lines().next()?;
-    let value: serde_json::Value = serde_json::from_str(first).ok()?;
-    let field = |name: &str| {
-        [
-            value.get(name),
-            value.get("payload").and_then(|p| p.get(name)),
-        ]
-        .into_iter()
-        .flatten()
-        .find_map(|v| v.as_str().map(str::to_string))
-    };
-    let id = field("id").or_else(|| {
-        let stem = path.file_stem()?.to_str()?;
-        let tail = stem.get(stem.len().checked_sub(36)?..)?;
-        is_uuid(tail).then(|| tail.to_string())
-    })?;
-    Some((id, field("cwd")))
 }
