@@ -216,7 +216,7 @@ fn apply_one(tx: &mut StateTx, op: &StateOp, notes: &mut Vec<String>) -> Result<
             }
             match value {
                 Some(value) => {
-                    table.insert(field.clone(), value.clone());
+                    table.insert(field.clone(), value);
                 }
                 None => {
                     table.remove(field);
