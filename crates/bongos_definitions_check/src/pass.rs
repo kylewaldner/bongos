@@ -613,11 +613,7 @@ fn protected(
     for refusal in
         bongos_project_profile::landing::protected_refusals(&profiles, &changed, locations)
     {
-        found.problem(
-            Group::Machine,
-            PROTECTED_LOCATIONS,
-            &refusal.to_repo_problem(),
-        );
+        found.problem(Group::Machine, PROTECTED_LOCATIONS, &refusal.to_problem());
     }
 }
 

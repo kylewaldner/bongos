@@ -40,10 +40,18 @@ impl ProfileProblem {
 
     /// The form the definition folders use: the line goes in the reason.
     pub fn to_repo_problem(&self) -> bongos_project_repo_model::Problem {
-        bongos_project_repo_model::Problem {
-            path: self.file.clone(),
-            reason: format!("line {}: {}", self.line, self.reason),
+        self.to_diagnostic().to_problem()
+    }
+
+    /// The finding this problem is, with its line as the span.
+    pub fn to_diagnostic(&self) -> bongos_project_repo_model::Diagnostic {
+        let mut diagnostic =
+            bongos_project_repo_model::Diagnostic::new(self.file.clone(), self.reason.clone())
+                .at(u32::try_from(self.line).unwrap_or(u32::MAX));
+        if self.warning {
+            diagnostic.severity = bongos_project_repo_model::Severity::Warning;
         }
+        diagnostic
     }
 }
 

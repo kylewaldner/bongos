@@ -442,3 +442,109 @@ fn the_rule_set_judges_the_profiles_of_a_tree_as_project_profile_does() {
     crate::contribute(&mut off, &RuleContext::new(CheckSettings::empty()));
     assert!(off.tree_checks().is_empty());
 }
+
+/// What the `profiles` folder validator prints for each kind of finding.
+#[test]
+fn the_profiles_folder_validator_prints_the_text_it_always_did() {
+    let check = |path: &str, text: &str| -> Vec<String> {
+        validate_profiles_folder(std::path::Path::new(path), text)
+            .iter()
+            .map(|problem| format!("{}|{}", problem.path, problem.reason))
+            .collect()
+    };
+    assert_eq!(
+        check("profiles/profile.toml", GOOD),
+        ["profiles/profile.toml|line 1: a profile is a folder, profiles/<name>/profile.toml"]
+    );
+    assert_eq!(
+        check("profiles/Desk/profile.toml", GOOD),
+        ["profiles/Desk/profile.toml|line 1: `Desk` is not a profile name; use a-z, 0-9 and -"]
+    );
+    assert_eq!(
+        check(PROFILE, "schema = 1\nname = [\n"),
+        [format!("{PROFILE}|line 3: invalid array\nexpected `]`")]
+    );
+    assert_eq!(
+        check(PROFILE, "schema = 7\nname = \"x\"\n"),
+        [format!(
+            "{PROFILE}|line 1: schema 7 is not supported; this version reads schema 1"
+        )]
+    );
+    assert_eq!(
+        check(PROFILE, &GOOD.replace("name = \"Desk\"", "name = \"\"")),
+        [format!("{PROFILE}|line 2: name is empty")]
+    );
+    let unknown = check(
+        PROFILE,
+        &GOOD.replace("name = \"Desk\"", "name = \"Desk\"\nbogus = 1"),
+    );
+    assert_eq!(unknown.len(), 1, "{unknown:?}");
+    assert!(
+        unknown[0].starts_with(&format!(
+            "{PROFILE}|line 3: unknown field `bogus`, expected one of `schema`, `name`, "
+        )),
+        "{unknown:?}"
+    );
+    assert!(check(PROFILE, GOOD).is_empty());
+    // The findings carry their line as the span.
+    let found =
+        crate::folder::profiles_folder_diagnostics(std::path::Path::new(PROFILE), "schema = 7\n");
+    assert_eq!(
+        found
+            .iter()
+            .map(|found| found.span.map(|span| span.line))
+            .collect::<Vec<_>>(),
+        [Some(1)]
+    );
+}
+
+/// What the `project-profile` tree check prints for each finding.
+#[test]
+fn the_project_profile_tree_check_prints_the_text_it_always_did() {
+    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles, RuleContext};
+
+    let mut on = DefinitionRuleSet::default();
+    crate::contribute(
+        &mut on,
+        &RuleContext::new(CheckSettings::empty().with("project_profile.enabled", true.into())),
+    );
+    let printed = |profile: &str| -> Vec<String> {
+        let tree = OwnedTreeFiles::from_files(
+            [
+                ("lanes/lanes.toml", LANES),
+                ("pools/pools.toml", POOLS),
+                ("triggers/triggers.toml", TRIGGERS),
+                (PROFILE, profile),
+            ]
+            .map(|(path, text)| (path.to_string(), text.as_bytes().to_vec())),
+        );
+        on.tree_problems(&tree.view())
+            .iter()
+            .map(|found| {
+                format!(
+                    "{}|{}|{}|{}",
+                    found.rule, found.problem.path, found.problem.reason, found.machine_dependent
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        printed(&GOOD.replace("[lanes.build]", "[lanes.buidl]")),
+        [format!(
+            "project-profile|{PROFILE}|line 4: lane kind `buidl` is not in lanes/lanes.toml|false"
+        )]
+    );
+    assert_eq!(
+        printed(&GOOD.replace("[pools.compile]", "[pools.compil]")),
+        [format!(
+            "project-profile|{PROFILE}|line 11: pool `compil` is not declared in pools/pools.toml|false"
+        )]
+    );
+    assert_eq!(
+        printed("schema = 1\nname = [\n"),
+        [format!(
+            "project-profile|{PROFILE}|line 3: invalid array\nexpected `]`|false"
+        )]
+    );
+    assert!(printed(GOOD).is_empty());
+}
