@@ -244,3 +244,62 @@ fn from_project_resolves_siblings_and_dependencies() {
     assert_eq!(graph.display_path("id-b"), "Beta");
     assert_eq!(effective_areas(&top)["id-a"], ["editor"]);
 }
+
+// Result pins for `cycle_with`: the new edge, then the shortest way back (breadth first, the
+// first listed dependency on a tie).
+fn waits(ids: &[(&str, &[&str])]) -> Vec<DepNode> {
+    let mut nodes = vec![node("r", None, "P", &[])];
+    for (id, needed) in ids {
+        nodes[0].children.push(id.to_string());
+        nodes.push(needs(node(id, Some("r"), id, &[]), needed));
+    }
+    nodes
+}
+
+#[test]
+fn cycle_with_takes_the_shortest_way_back_and_the_first_listed_on_a_tie() {
+    // a needs m (which needs p, which needs b) and k (which needs b): b needs a closes through k.
+    let graph = DepGraph::from_nodes(waits(&[
+        ("a", &["m", "k"]),
+        ("m", &["p"]),
+        ("p", &["b"]),
+        ("k", &["b"]),
+        ("b", &[]),
+    ]));
+    let chain = graph.cycle_with("b", "a").unwrap();
+    assert_eq!(
+        chain.text(&graph),
+        "cycle: b needs a, which needs k, which needs b"
+    );
+    assert_eq!(
+        chain.steps,
+        [
+            ("b".to_string(), Link::DependsOn),
+            ("a".to_string(), Link::DependsOn),
+            ("k".to_string(), Link::DependsOn),
+        ]
+    );
+    // Two ways of the same length: the dependency listed first wins.
+    let graph = DepGraph::from_nodes(waits(&[
+        ("a", &["m", "k"]),
+        ("m", &["b"]),
+        ("k", &["b"]),
+        ("b", &[]),
+    ]));
+    let chain = graph.cycle_with("b", "a").unwrap();
+    assert_eq!(
+        chain.text(&graph),
+        "cycle: b needs a, which needs m, which needs b"
+    );
+    let graph = DepGraph::from_nodes(waits(&[
+        ("a", &["k", "m"]),
+        ("m", &["b"]),
+        ("k", &["b"]),
+        ("b", &[]),
+    ]));
+    let chain = graph.cycle_with("b", "a").unwrap();
+    assert_eq!(
+        chain.text(&graph),
+        "cycle: b needs a, which needs k, which needs b"
+    );
+}

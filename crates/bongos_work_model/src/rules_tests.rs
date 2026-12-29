@@ -641,3 +641,40 @@ fn a_branch_group_holds_a_pull_request_result() {
         ResultKind::Pr
     );
 }
+
+// Result pins for `rules::cycle`, through `add_edge`: the chain is the depth-first walk from the
+// target over each task's `after` edges, then its `stacked on` edge, in file order; a dead end is
+// left out. The chain starts and ends on the edge's own task.
+#[test]
+fn the_cycle_chain_follows_the_first_edge_that_reaches_the_closing_task() {
+    let t = tree(vec![
+        pr_ship("a"),
+        pr_ship("dead"),
+        after(pr_ship("mid"), "a", UnblockPoint::Merged),
+        after(pr_ship("q"), "a", UnblockPoint::Merged),
+        stacked_on(
+            after(
+                after(pr_ship("hub"), "dead", UnblockPoint::Merged),
+                "mid",
+                UnblockPoint::Merged,
+            ),
+            "q",
+            UnblockPoint::Review,
+        ),
+    ]);
+    let close = |from: &str, to: &str| {
+        refusal(add_edge(
+            &t,
+            &ctx(),
+            &id_of(&t, from),
+            &id_of(&t, to),
+            EdgeKind::After,
+            None,
+            EdgeScope::Siblings,
+        ))
+    };
+    // `after` edges come before the `stacked on` edge, and the dead end is not in the chain.
+    assert_eq!(close("a", "hub"), "cycle: a -> hub -> mid -> a");
+    // A target that reaches the task directly closes in two steps.
+    assert_eq!(close("a", "q"), "cycle: a -> q -> a");
+}
