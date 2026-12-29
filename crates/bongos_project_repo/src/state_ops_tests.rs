@@ -110,7 +110,9 @@ fn a_closed_datetime_is_set() {
             task: "a".into(),
             field: "closed".into(),
             expected: None,
-            value: Some(toml::Value::Datetime("2026-11-12T10:00:00Z".parse().unwrap())),
+            value: Some(toml::Value::Datetime(
+                "2026-11-12T10:00:00Z".parse().unwrap(),
+            )),
         }],
     );
     let closed = task(&writer, "a").unwrap().closed;
