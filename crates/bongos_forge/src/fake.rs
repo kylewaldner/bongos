@@ -12,13 +12,22 @@ use crate::{
     WorkflowInfo, truncated_tree_error,
 };
 
-/// One recorded call. Tokens and secret values are never recorded: only `had_token` and the
-/// text `<redacted>` in the value's place.
+/// One recorded call. Secret values are never recorded: the text `<redacted>` stands in their
+/// place in `args`, and only `had_token` says whether a token was given (the token itself is in
+/// [`RecordedCall::options`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForgeCall {
     pub method: &'static str,
     pub args: Vec<String>,
     pub had_token: bool,
+}
+
+/// A recorded call together with the options it was made with. The token is kept for tests to
+/// compare; its `Debug` output stays `<redacted>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedCall {
+    pub call: ForgeCall,
+    pub options: CallOptions,
 }
 
 struct Script<T> {
@@ -62,7 +71,9 @@ struct Inner {
     /// Failures for the next calls of one issue-host method, by method, oldest first.
     method_failures: BTreeMap<&'static str, VecDeque<ForgeError>>,
     token_scopes: BTreeMap<String, TokenScope>,
-    calls: Vec<ForgeCall>,
+    calls: Vec<RecordedCall>,
+    /// How many calls each method has had, counted once per call (not per page).
+    call_counts: BTreeMap<&'static str, u64>,
     pr_open: Script<PrInfo>,
     pr_find: Script<Option<PrInfo>>,
     pr_view: Script<PrInfo>,
@@ -94,8 +105,8 @@ struct Inner {
     tree_truncated: bool,
     /// Entries per page of `caches_list`; `None` means 100, like the provider.
     cache_page_size: Option<usize>,
-    /// Calls (by method name) that fail once with the given error, then succeed.
-    fail_once: BTreeMap<&'static str, ForgeError>,
+    /// Failures by method and absolute call number (see `call_counts`); each is used once.
+    nth_failures: BTreeMap<(&'static str, u64), ForgeError>,
 }
 
 /// Answers each method from its own queue, then from its default, then with
@@ -274,6 +285,15 @@ impl FakeForge {
     }
 
     pub fn calls(&self) -> Vec<ForgeCall> {
+        self.lock()
+            .calls
+            .iter()
+            .map(|recorded| recorded.call.clone())
+            .collect()
+    }
+
+    /// Every call with the options it was made with, in call order.
+    pub fn recorded(&self) -> Vec<RecordedCall> {
         self.lock().calls.clone()
     }
 
@@ -298,10 +318,19 @@ impl FakeForge {
         self.lock().tree_truncated = truncated;
     }
 
-    /// The next call of `method` (`caches_list`, `cache_delete`, `cache_usage` or `tree`) fails
-    /// with `error`; later calls succeed again.
+    /// Fails the `n`th call of `method` made after this one (1 is the next call) with `error`,
+    /// counted per method; every other call is answered as usual. A failed call does not consume
+    /// a scripted answer. Works for every [`Forge`] method; a paged call such as `caches_list`
+    /// counts once.
+    pub fn fail_nth(&self, method: &'static str, n: u64, error: ForgeError) {
+        let mut inner = self.lock();
+        let target = inner.call_counts.get(method).copied().unwrap_or(0) + n;
+        inner.nth_failures.insert((method, target), error);
+    }
+
+    /// The next call of `method` fails with `error`; later calls succeed again.
     pub fn fail_once(&self, method: &'static str, error: ForgeError) {
-        self.lock().fail_once.insert(method, error);
+        self.fail_nth(method, 1, error);
     }
 
     /// Makes the next issue-host call (any issue method, `label_ensure` or `token_probe`) fail
@@ -312,7 +341,8 @@ impl FakeForge {
 
     /// Makes the next call of the issue-host method `method` (for example `issue_open`) fail
     /// with `error`, after any failure queued by [`Self::inject_issue_failure`]. Failures queue
-    /// per method and are used one per call, oldest first.
+    /// per method and are used one per call, oldest first. For a failure at a chosen call number
+    /// of any method, use [`Self::fail_nth`].
     pub fn inject_method_failure(&self, method: &'static str, error: ForgeError) {
         self.lock()
             .method_failures
@@ -373,6 +403,9 @@ impl FakeForge {
     ) -> Result<std::sync::MutexGuard<'_, Inner>, ForgeError> {
         let mut inner = self.lock();
         Self::record(&mut inner, method, opts, args);
+        if let Some(error) = Self::count_call(&mut inner, method) {
+            return Err(error);
+        }
         if let Some(error) = inner.issue_failures.pop_front() {
             return Err(error);
         }
@@ -393,11 +426,22 @@ impl FakeForge {
     }
 
     fn record(inner: &mut Inner, method: &'static str, opts: &CallOptions, args: Vec<String>) {
-        inner.calls.push(ForgeCall {
-            method,
-            args,
-            had_token: opts.token.is_some(),
+        inner.calls.push(RecordedCall {
+            call: ForgeCall {
+                method,
+                args,
+                had_token: opts.token.is_some(),
+            },
+            options: opts.clone(),
         });
+    }
+
+    /// Counts one call of `method` and takes the failure scheduled for that call number, if any.
+    fn count_call(inner: &mut Inner, method: &'static str) -> Option<ForgeError> {
+        let count = inner.call_counts.entry(method).or_default();
+        *count += 1;
+        let number = *count;
+        inner.nth_failures.remove(&(method, number))
     }
 }
 
@@ -405,6 +449,9 @@ macro_rules! answer {
     ($self:ident, $opts:ident, $field:ident, $name:literal, $args:expr) => {{
         let mut inner = $self.lock();
         Self::record(&mut inner, $name, $opts, $args);
+        if let Some(error) = Self::count_call(&mut inner, $name) {
+            return Err(error);
+        }
         inner.$field.next($name)
     }};
 }
@@ -767,7 +814,7 @@ impl Forge for FakeForge {
         key_prefix: &str,
     ) -> Result<Vec<CacheEntry>, ForgeError> {
         let mut inner = self.lock();
-        if let Some(error) = inner.fail_once.remove("caches_list") {
+        if let Some(error) = Self::count_call(&mut inner, "caches_list") {
             Self::record(
                 &mut inner,
                 "caches_list",
@@ -814,7 +861,7 @@ impl Forge for FakeForge {
             opts,
             v([repo.to_string(), id.to_string()]),
         );
-        if let Some(error) = inner.fail_once.remove("cache_delete") {
+        if let Some(error) = Self::count_call(&mut inner, "cache_delete") {
             return Err(error);
         }
         let before = inner.caches.len();
@@ -970,7 +1017,7 @@ impl Forge for FakeForge {
     fn cache_usage(&self, opts: &CallOptions, repo: &RepoRef) -> Result<CacheUsage, ForgeError> {
         let mut inner = self.lock();
         Self::record(&mut inner, "cache_usage", opts, v([repo.to_string()]));
-        if let Some(error) = inner.fail_once.remove("cache_usage") {
+        if let Some(error) = Self::count_call(&mut inner, "cache_usage") {
             return Err(error);
         }
         Ok(CacheUsage {
@@ -992,7 +1039,7 @@ impl Forge for FakeForge {
             opts,
             v([repo.to_string(), git_ref.into()]),
         );
-        if let Some(error) = inner.fail_once.remove("tree") {
+        if let Some(error) = Self::count_call(&mut inner, "tree") {
             return Err(error);
         }
         if inner.tree_truncated {

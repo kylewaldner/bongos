@@ -12,6 +12,8 @@ pub mod switch_mode;
 pub mod verify;
 
 #[cfg(test)]
+mod apply_golden_tests;
+#[cfg(test)]
 mod apply_tests;
 #[cfg(test)]
 mod git_writes_tests;

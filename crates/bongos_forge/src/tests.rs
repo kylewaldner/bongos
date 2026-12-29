@@ -1886,3 +1886,86 @@ fn fake_tree_records_the_call_and_fails_once_or_as_truncated() {
     );
     assert!(!format!("{calls:?}").contains("t0ken-value"));
 }
+
+#[test]
+fn fake_records_the_options_of_every_call_and_keeps_the_token_out_of_debug() {
+    let fake = FakeForge::new();
+    fake.set_tree(Vec::new());
+    fake.push_pr_find(Ok(None));
+    let with_token = CallOptions::with_token(Token::new("t0ken-value".to_string()));
+    fake.tree(&with_token, &repo(), "trunk").unwrap();
+    fake.pr_find(&CallOptions::default(), &repo(), "topic")
+        .unwrap();
+
+    let recorded = fake.recorded();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].call.method, "tree");
+    assert_eq!(
+        recorded[0].options.token.as_ref().map(Token::expose),
+        Some("t0ken-value")
+    );
+    assert_eq!(recorded[1].call.method, "pr_find");
+    assert_eq!(recorded[1].options.token, None);
+    assert_eq!(
+        recorded.iter().map(|r| r.call.clone()).collect::<Vec<_>>(),
+        fake.calls()
+    );
+    assert!(!format!("{:?}", recorded[0].options).contains("t0ken-value"));
+    assert!(!format!("{recorded:?}").contains("t0ken-value"));
+}
+
+#[test]
+fn fake_fail_nth_fails_exactly_the_nth_call_of_a_method() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    fake.default_pr_find(Ok(None));
+    fake.default_repo_view(Err(ForgeError::NotFound));
+    fake.fail_nth("pr_find", 3, ForgeError::Offline);
+    fake.fail_nth("repo_view", 2, ForgeError::Unsupported);
+
+    let pr_finds: Vec<_> = (0..5)
+        .map(|_| fake.pr_find(&opts, &repo(), "topic"))
+        .collect();
+    assert_eq!(
+        pr_finds,
+        [
+            Ok(None),
+            Ok(None),
+            Err(ForgeError::Offline),
+            Ok(None),
+            Ok(None)
+        ]
+    );
+    // Another method's calls do not move the count of `repo_view`.
+    let repo_views: Vec<_> = (0..3).map(|_| fake.repo_view(&opts, &repo())).collect();
+    assert_eq!(
+        repo_views,
+        [
+            Err(ForgeError::NotFound),
+            Err(ForgeError::Unsupported),
+            Err(ForgeError::NotFound)
+        ]
+    );
+}
+
+#[test]
+fn fake_fail_nth_covers_issue_methods_and_leaves_scripted_answers_for_later() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    fake.fail_nth("pr_view", 2, ForgeError::Offline);
+    fake.push_pr_view(Ok(pr(7)));
+    assert_eq!(fake.pr_view(&opts, &repo(), 7), Ok(pr(7)));
+    assert_eq!(fake.pr_view(&opts, &repo(), 7), Err(ForgeError::Offline));
+    // The failed call did not use up an answer: the queue is empty only now.
+    fake.push_pr_view(Ok(pr(8)));
+    assert_eq!(fake.pr_view(&opts, &repo(), 8), Ok(pr(8)));
+
+    fake.fail_nth("label_ensure", 2, ForgeError::Offline);
+    assert_eq!(fake.label_ensure(&opts, &repo(), "a"), Ok(()));
+    assert_eq!(
+        fake.label_ensure(&opts, &repo(), "b"),
+        Err(ForgeError::Offline)
+    );
+    assert_eq!(fake.label_ensure(&opts, &repo(), "c"), Ok(()));
+    assert_eq!(fake.labels(&repo()), ["a", "c"]);
+}
