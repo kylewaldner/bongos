@@ -530,7 +530,7 @@ fn write_script(copy: &crate::WorkingCopy, relative: &str, text: &str) {
 fn a_script_check_passes_on_exit_0_fails_on_1_and_gives_no_verdict_otherwise() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
-    repo.add_definition_folder("checks", accept_any);
+    repo.add_definition_rules(|rules| rules.add_folder("checks", accept_any));
     let author = person();
     let setup = new_copy(&repo, "amber-otter-0001", &author);
     write_script(
@@ -590,7 +590,7 @@ fn a_script_check_passes_on_exit_0_fails_on_1_and_gives_no_verdict_otherwise() {
 fn a_hung_script_check_is_stopped_with_no_verdict_and_runs_again_on_the_next_try() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
-    repo.add_definition_folder("checks", accept_any);
+    repo.add_definition_rules(|rules| rules.add_folder("checks", accept_any));
     let author = person();
     let ready = root.path().join("ready");
     let setup = new_copy(&repo, "amber-otter-0001", &author);
@@ -687,7 +687,7 @@ const NOT_KNOWN: &str = "scratch/x.txt: not a known file or folder of definition
 fn a_landing_refuses_a_bad_file_of_a_registered_folder_and_a_file_of_an_unregistered_one() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
-    repo.add_definition_folder("notes", refuse_bad);
+    repo.add_definition_rules(|rules| rules.add_folder("notes", refuse_bad));
     let author = copy_author();
     let copy = new_copy(&repo, "amber-otter-0001", &author);
     write_definition(&copy, "notes/bad.txt", "bad");

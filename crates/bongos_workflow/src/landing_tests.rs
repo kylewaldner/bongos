@@ -195,7 +195,7 @@ async fn a_workflow_landing_check_starts_its_run_as_a_landing_run(cx: &mut TestA
     let world = World::new();
     let temp = TempDir::new().unwrap();
     let repo = project(&temp, JUDGING_PROJECT_TOML, &[]);
-    repo.add_check_kind(WORKFLOW_KIND, parse_workflow);
+    repo.add_definition_rules(|rules| rules.add_kind(WORKFLOW_KIND, parse_workflow));
     let linked = linked(&world, FakeRunner::new(), cx);
     cx.update(|cx| linked.engine.install_landing_runs(cx));
     let (first, started) = oneshot::channel();
@@ -267,7 +267,7 @@ fn a_workflow_check_turns_the_end_of_its_run_into_its_verdict() {
     let _turn = take_turn();
     let temp = TempDir::new().unwrap();
     let repo = project(&temp, JUDGING_PROJECT_TOML, &[]);
-    repo.add_check_kind(WORKFLOW_KIND, parse_workflow);
+    repo.add_definition_rules(|rules| rules.add_kind(WORKFLOW_KIND, parse_workflow));
     let cases = [
         (LandingRunEnd::Succeeded, CheckOutcome::Pass),
         (

@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use bongos_checks::CheckPoolsRegistry;
-use bongos_lanes::validate_folder_accepting;
+use bongos_lanes::lanes_diagnostics;
 use bongos_project_repo::{CheckSettings, DefinitionRuleSet};
 use gpui::{BorrowAppContext as _, TestAppContext};
 use settings::{Settings as _, SettingsStore};
@@ -12,6 +12,18 @@ use crate::{
     TriggersSettings, is_registered, pools_for_checks, validate_pools_folder,
     validate_queues_folder, validate_triggers_folder, workflow_reference_diagnostics_over,
 };
+
+/// The problems of one file of the `lanes` folder for the lane table keys `accepted`.
+fn validate_folder_accepting(
+    path: &Path,
+    text: &str,
+    accepted: &[&str],
+) -> Vec<bongos_project_repo_model::Problem> {
+    lanes_diagnostics(path, text, accepted)
+        .iter()
+        .map(bongos_project_repo_model::Diagnostic::to_problem)
+        .collect()
+}
 
 fn use_default_settings(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -106,7 +118,7 @@ fn nothing_is_registered_or_judged_while_disabled(cx: &mut TestAppContext) {
         );
         assert!(pools_for_checks(cx).is_none());
     });
-    let refused = bongos_lanes::validate_folder(Path::new("lanes/lanes.toml"), PULLS_TABLE);
+    let refused = validate_folder_accepting(Path::new("lanes/lanes.toml"), PULLS_TABLE, &[]);
     assert_eq!(refused.len(), 2, "{refused:?}");
 }
 

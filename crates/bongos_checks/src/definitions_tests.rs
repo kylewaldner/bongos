@@ -1,11 +1,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use bongos_project_repo::LandingResult;
+use bongos_project_repo::{FolderValidator, LandingResult};
 use gpui::TestAppContext;
 use tempfile::TempDir;
 
-use crate::definitions::{CHECKS_VALID, ChecksValid, validate_folder};
+use crate::definitions::{CHECKS_VALID, ChecksValid, folder_diagnostics};
 use crate::test_support::{
     definition_toml, fixture_project, land, main_commit, new_copy, person, refusals,
     write_definition,
@@ -14,6 +14,14 @@ use crate::test_support::{
 /// A named set with one good check and one with both `run` and `command`, the bad one on line 6.
 const BAD_SET: &str = "[[check]]\nname = \"good\"\ncommand = [\"make\", \"test\"]\n\n\
                        [[check]]\nname = \"both\"\nrun = \"checks/a\"\ncommand = [\"b\"]\n";
+
+/// The problems of one file of the `checks` folder, as the folder's diagnostics print them.
+fn validate_folder(path: &Path, text: &str) -> Vec<bongos_project_repo_model::Problem> {
+    folder_diagnostics(path, text)
+        .iter()
+        .map(bongos_project_repo_model::Diagnostic::to_problem)
+        .collect()
+}
 
 const GOOD_SET: &str = "[[check]]\nname = \"tests\"\ncommand = [\"make\", \"test\"]\n";
 
@@ -114,7 +122,15 @@ fn checks_a_set_with_only_a_warning_is_accepted() {
 fn registered_repo(root: &TempDir) -> bongos_project_repo::ProjectRepo {
     let repo = fixture_project(root);
     repo.add_landing_check(Arc::new(ChecksValid));
-    repo.add_definition_folder(crate::CHECKS_FOLDER, validate_folder);
+    repo.add_definition_rules(|rules| {
+        rules.add_folder_validator(
+            crate::CHECKS_FOLDER,
+            FolderValidator::new(
+                std::any::type_name_of_val(&folder_diagnostics),
+                |path, text, _| folder_diagnostics(path, text),
+            ),
+        );
+    });
     repo
 }
 
