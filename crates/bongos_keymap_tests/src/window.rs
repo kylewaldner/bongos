@@ -2,4 +2,5 @@
 
 pub mod markdown;
 pub mod mcp;
+pub mod navigation;
 pub mod quick_search;
