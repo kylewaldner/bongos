@@ -28,7 +28,10 @@ pub fn answer_if_invoked(
 /// Answers git on the process's standard streams and exits, when the arguments start with
 /// `--git-credential`; returns otherwise.
 pub fn run_if_invoked() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     let lookup = |name: &str| std::env::var(name).ok();
     let code = answer_if_invoked(
         &args,
