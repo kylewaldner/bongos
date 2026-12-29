@@ -2857,3 +2857,25 @@ fn a_task_that_names_no_repository_runs_in_its_projects_only_one() {
     assert_eq!(crate::lifecycle::run_repositories(&work, &named), ["app"]);
     assert!(crate::lifecycle::run_repositories(&work, "no-such-task").is_empty());
 }
+
+#[test]
+fn reading_runs_of_a_long_run_applies_no_events() {
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    let run = world.start(&mut lifecycle, with_workflow("two")).unwrap();
+    settle(&mut lifecycle);
+    for _ in 0..500 {
+        lifecycle
+            .runtime_mut()
+            .record_usage_probe(&run, true, 0.0)
+            .unwrap();
+    }
+    let before = bongos_workflow_model::record::applied_events();
+    for _ in 0..1_000 {
+        assert_eq!(lifecycle.active_runs(), std::slice::from_ref(&run));
+        assert_eq!(lifecycle.progressing_runs().len(), 1);
+        assert!(lifecycle.state_ref(&run).is_some());
+        assert!(lifecycle.status(&run).is_some());
+    }
+    assert_eq!(bongos_workflow_model::record::applied_events(), before);
+}
