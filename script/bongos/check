@@ -170,6 +170,14 @@ no_retired_code() {
 }
 run_check "no retired runtime or empty stubs" no_retired_code
 
+run_check "definition rules self-test" python3 "$here/fixtures/definition_rules_check_test.py"
+
+# Definition rules hold no shared state and no text parsing; see "# Definition rules" in CLAUDE.md.
+definition_rules() {
+  python3 "$here/definition-rules-check" "$BONGOS_ROOT"
+}
+run_check "definition rules guard" definition_rules
+
 run_check "install-headless self-test" python3 "$here/fixtures/install_headless_test.py"
 
 run_check "headless-verify self-test" python3 "$here/fixtures/headless_verify_test.py"

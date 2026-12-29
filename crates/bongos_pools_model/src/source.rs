@@ -3,17 +3,12 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+pub use bongos_definition_reader::Located;
+use bongos_definition_reader::{LineIndex, Reader, SpanMessage};
 use serde::Deserialize;
 use toml::Spanned;
 
 pub const SCHEMA_VERSION: u32 = 1;
-
-/// A value with the line it was written on.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Located<T> {
-    pub line: usize,
-    pub value: T,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
@@ -35,33 +30,23 @@ pub struct Diagnostic {
     pub message: String,
 }
 
-pub(crate) struct LineIndex {
-    newlines: Vec<usize>,
+impl From<SpanMessage> for Diagnostic {
+    fn from(message: SpanMessage) -> Self {
+        Self {
+            line: message.line,
+            message: message.message,
+        }
+    }
 }
 
-impl LineIndex {
-    pub(crate) fn new(text: &str) -> Self {
-        let newlines = text
-            .bytes()
-            .enumerate()
-            .filter_map(|(offset, byte)| (byte == b'\n').then_some(offset))
-            .collect();
-        Self { newlines }
-    }
-
-    pub(crate) fn line(&self, offset: usize) -> usize {
-        self.newlines.partition_point(|&newline| newline < offset) + 1
-    }
-
-    pub(crate) fn error(
-        &self,
-        span: Option<Range<usize>>,
-        message: impl Into<String>,
-    ) -> ParseError {
-        ParseError {
-            line: span.map_or(1, |span| self.line(span.start)),
-            message: message.into(),
-        }
+pub(crate) fn parse_error(
+    index: &LineIndex,
+    span: Option<Range<usize>>,
+    message: impl Into<String>,
+) -> ParseError {
+    ParseError {
+        line: index.of(span),
+        message: message.into(),
     }
 }
 
@@ -110,11 +95,12 @@ pub(crate) fn read_file(
             diagnostics: Vec::new(),
         });
     }
-    let lines = LineIndex::new(text);
-    let raw: RawTop =
-        toml::from_str(text).map_err(|error| lines.error(error.span(), error.message()))?;
+    let mut reader = Reader::new(text);
+    let raw: RawTop = toml::from_str(text)
+        .map_err(|error| parse_error(&reader.index, error.span(), error.message()))?;
     if raw.schema.get_ref() != &SCHEMA_VERSION {
-        return Err(lines.error(
+        return Err(parse_error(
+            &reader.index,
             Some(raw.schema.span()),
             format!(
                 "unsupported schema {}; this version reads schema {SCHEMA_VERSION}",
@@ -128,30 +114,23 @@ pub(crate) fn read_file(
         _ => raw.trigger,
     };
 
-    let mut diagnostics = Vec::new();
     let document = toml_edit::ImDocument::parse(text)
-        .map_err(|error| lines.error(error.span(), error.message()))?;
+        .map_err(|error| parse_error(&reader.index, error.span(), error.message()))?;
     let root = document.as_table();
-    check_keys(
-        root,
-        &["schema", array_key],
-        "the file",
-        &lines,
-        &mut diagnostics,
-    );
+    reader.check_keys(root, &["schema", array_key], "the file");
     let edits = children(root, array_key);
 
     let mut entries = Vec::new();
     for (index, entry) in spanned.into_iter().enumerate() {
-        let line = lines.line(entry.span().start);
+        let line = reader.index.line(entry.span().start);
         let mut key_lines = BTreeMap::new();
         if let Some(edit) = edits.get(index) {
-            check_keys(*edit, entry_keys, place, &lines, &mut diagnostics);
+            reader.check_keys(*edit, entry_keys, place);
             for (key, _) in edit.iter() {
                 let key_line = edit
                     .get_key_value(key)
                     .and_then(|(key, _)| key.span())
-                    .map_or(line, |span| lines.line(span.start));
+                    .map_or(line, |span| reader.index.line(span.start));
                 key_lines.insert(key.to_string(), key_line);
             }
         }
@@ -163,7 +142,7 @@ pub(crate) fn read_file(
     }
     Ok(RawFile {
         entries,
-        diagnostics,
+        diagnostics: reader.messages.into_iter().map(Diagnostic::from).collect(),
     })
 }
 
@@ -191,28 +170,6 @@ pub(crate) fn children<'a>(
     key: &str,
 ) -> Vec<&'a dyn toml_edit::TableLike> {
     table.get(key).map(tables_in).unwrap_or_default()
-}
-
-pub(crate) fn check_keys(
-    table: &dyn toml_edit::TableLike,
-    known: &[&str],
-    place: &str,
-    lines: &LineIndex,
-    out: &mut Vec<Diagnostic>,
-) {
-    for (key, item) in table.iter() {
-        if known.contains(&key) {
-            continue;
-        }
-        let span = table
-            .get_key_value(key)
-            .and_then(|(key, _)| key.span())
-            .or_else(|| item.span());
-        out.push(Diagnostic {
-            line: span.map_or(1, |span| lines.line(span.start)),
-            message: format!("unknown key \"{key}\" in {place}"),
-        });
-    }
 }
 
 /// Reports every key of `table` not in `known`, at `line`.

@@ -1,0 +1,58 @@
+{
+  "schema": "definitions-check 1",
+  "checkout": "",
+  "clean": false,
+  "problems": [
+    {
+      "file": "definitions/project.toml",
+      "line": null,
+      "rule": "schema",
+      "message": "approval: unknown key policy",
+      "group": "definitions"
+    },
+    {
+      "file": "definitions/project.toml",
+      "line": null,
+      "rule": "schema",
+      "message": "landing check mystery: names no check bongos knows and has no run",
+      "group": "definitions"
+    },
+    {
+      "file": "definitions/project.toml",
+      "line": null,
+      "rule": "schema",
+      "message": "landing check mystery: unknown key kind",
+      "group": "definitions"
+    }
+  ],
+  "counts": {
+    "definitions": 3,
+    "machine": 0,
+    "hosted_offline": 0
+  },
+  "machine_checks": {
+    "ran": [],
+    "not_run": [
+      "mcp-servers",
+      "spread-limit",
+      "profile-layer",
+      "installed-profiles",
+      "protected-locations",
+      "repositories-valid",
+      "agent-clis",
+      "mcp-exclude",
+      "program-interpreters",
+      "open-projects"
+    ]
+  },
+  "not_checked": [
+    "token reach",
+    "secrets",
+    "repository settings",
+    "workflow files on the host",
+    "project repository remote",
+    "change-relative landing checks",
+    "usage-dependent start rules",
+    "files outside definitions/"
+  ]
+}

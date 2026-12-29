@@ -133,6 +133,8 @@ struct Shared {
     /// The open projects whose writer this process holds.
     repos: BTreeMap<String, ProjectRepo>,
     engine: Option<WorkflowEngine>,
+    /// The installed rules' rule for a node's `needs`, as the main thread last read it.
+    needs: Option<bongos_workflow_model::NodeKeyRule>,
     supervision_on: bool,
     app_heal: AppHeal,
     watch_interval: Option<Duration>,
@@ -365,6 +367,7 @@ impl HealContext {
         let max_fix_rounds = bongos_workflow::WorkflowsSettings::try_get(cx)
             .map(|settings| settings.unattended_rules.max_fix_rounds);
         let engine = cx.try_global::<WorkflowEngine>().cloned();
+        let needs = bongos_project_repo::installed_rules(cx).node_key_rule("needs");
         let inbox_root = bongos_unattended::inbox_bridge::inbox_root(cx);
         let mut shared = self.shared();
         shared.roll = settings.as_ref().map(|settings| settings.roll.clone());
@@ -387,6 +390,7 @@ impl HealContext {
         shared.unattended = unattended;
         shared.max_fix_rounds = max_fix_rounds;
         shared.engine = engine;
+        shared.needs = needs;
         drop(shared);
         self.refresh_budgets(cx);
     }
@@ -1918,6 +1922,10 @@ impl RepoHealCheck {
 }
 
 impl HealCheckWork for RepoHealCheck {
+    fn needs(&self) -> Option<bongos_workflow_model::NodeKeyRule> {
+        self.0.shared().needs.clone()
+    }
+
     fn working_copy(&self, run: &str) -> Option<PathBuf> {
         let engine = self.0.engine()?;
         let lifecycle = engine.lifecycle();

@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::ops::Range;
 
 use toml_edit::{ImDocument, Item, TableLike};
 
@@ -553,52 +552,18 @@ impl Default for HostedSettings {
     }
 }
 
-struct LineIndex {
-    newlines: Vec<usize>,
-}
-
-impl LineIndex {
-    fn new(text: &str) -> Self {
-        let newlines = text
-            .bytes()
-            .enumerate()
-            .filter_map(|(offset, byte)| (byte == b'\n').then_some(offset))
-            .collect();
-        Self { newlines }
-    }
-
-    fn line(&self, offset: usize) -> usize {
-        self.newlines.partition_point(|&newline| newline < offset) + 1
-    }
-
-    fn of(&self, span: Option<Range<usize>>) -> usize {
-        span.map_or(1, |span| self.line(span.start))
-    }
-}
-
-struct Reader<'a> {
-    index: &'a LineIndex,
-    diagnostics: Vec<Diagnostic>,
+struct Reader {
+    inner: bongos_definition_reader::Reader,
     positions: BTreeMap<String, usize>,
 }
 
-impl Reader<'_> {
+impl Reader {
     fn report(&mut self, line: usize, message: String) {
-        self.diagnostics.push(Diagnostic { line, message });
+        self.inner.report(line, message);
     }
 
     fn check_keys(&mut self, table: &dyn TableLike, known: &[&str], place: &str) {
-        for (key, item) in table.iter() {
-            if known.contains(&key) {
-                continue;
-            }
-            let span = table
-                .get_key_value(key)
-                .and_then(|(key, _)| key.span())
-                .or_else(|| item.span());
-            let line = self.index.of(span);
-            self.report(line, format!("unknown key \"{key}\" in {place}"));
-        }
+        self.inner.check_keys(table, known, place);
     }
 
     /// The table `name` of `parent`, if written; wrong type is reported.
@@ -606,14 +571,14 @@ impl Reader<'_> {
         let item = parent.get(name)?;
         let table = item.as_table_like();
         if table.is_none() {
-            let line = self.index.of(item.span());
+            let line = self.inner.index.of(item.span());
             self.report(line, format!("wrong type: [{name}] must be a table"));
         }
         table
     }
 
     fn string(&mut self, path: &str, key: &str, item: &Item) -> Option<String> {
-        let line = self.index.of(item.span());
+        let line = self.inner.index.of(item.span());
         self.positions.insert(path.to_string(), line);
         match item.as_str() {
             Some("") => {
@@ -629,7 +594,7 @@ impl Reader<'_> {
     }
 
     fn number(&mut self, path: &str, key: &str, item: &Item) -> Option<u32> {
-        let line = self.index.of(item.span());
+        let line = self.inner.index.of(item.span());
         self.positions.insert(path.to_string(), line);
         let Some(value) = item.as_integer() else {
             self.report(line, format!("wrong type: {key} must be a whole number"));
@@ -650,7 +615,7 @@ impl Reader<'_> {
     /// A kind's share: a number, `{ min = N }` (N at least 1) or the string "rest".
     fn kind_share(&mut self, path: &str, key: &str, item: &Item) -> Option<KindShare> {
         if let Some(text) = item.as_str() {
-            let line = self.index.of(item.span());
+            let line = self.inner.index.of(item.span());
             self.positions.insert(path.to_string(), line);
             if text == "rest" {
                 return Some(KindShare::Rest);
@@ -662,7 +627,7 @@ impl Reader<'_> {
             return None;
         }
         if let Some(table) = item.as_table_like() {
-            let line = self.index.of(item.span());
+            let line = self.inner.index.of(item.span());
             self.positions.insert(path.to_string(), line);
             self.check_keys(table, &["min"], &format!("the share of {key}"));
             let Some(min) = table.get("min") else {
@@ -671,7 +636,7 @@ impl Reader<'_> {
             };
             let value = self.number(path, "min", min)?;
             if value == 0 {
-                let line = self.index.of(min.span());
+                let line = self.inner.index.of(min.span());
                 self.report(
                     line,
                     format!("min of {key} is out of range: it must be at least 1"),
@@ -684,7 +649,7 @@ impl Reader<'_> {
     }
 
     fn boolean(&mut self, path: &str, key: &str, item: &Item) -> Option<bool> {
-        let line = self.index.of(item.span());
+        let line = self.inner.index.of(item.span());
         self.positions.insert(path.to_string(), line);
         let value = item.as_bool();
         if value.is_none() {
@@ -697,7 +662,7 @@ impl Reader<'_> {
 impl HostedSettings {
     /// Parses and validates `github.toml`. Every problem found comes back, in line order.
     pub fn parse(text: &str) -> Result<HostedSettings, Vec<Diagnostic>> {
-        let index = LineIndex::new(text);
+        let index = bongos_definition_reader::LineIndex::new(text);
         let document = match ImDocument::parse(text) {
             Ok(document) => document,
             Err(error) => {
@@ -708,8 +673,7 @@ impl HostedSettings {
             }
         };
         let mut reader = Reader {
-            index: &index,
-            diagnostics: Vec::new(),
+            inner: bongos_definition_reader::Reader::new(text),
             positions: BTreeMap::new(),
         };
         let mut settings = HostedSettings::default();
@@ -1060,7 +1024,13 @@ impl HostedSettings {
         }
 
         settings.lines = KeyLines(std::mem::take(&mut reader.positions));
-        let mut diagnostics = std::mem::take(&mut reader.diagnostics);
+        let mut diagnostics: Vec<Diagnostic> = std::mem::take(&mut reader.inner.messages)
+            .into_iter()
+            .map(|found| Diagnostic {
+                line: found.line,
+                message: found.message,
+            })
+            .collect();
         // Problems of the values themselves come first; judging values that failed to read
         // against each other would only add noise.
         if diagnostics.is_empty() {

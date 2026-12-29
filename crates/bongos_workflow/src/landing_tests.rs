@@ -195,7 +195,7 @@ async fn a_workflow_landing_check_starts_its_run_as_a_landing_run(cx: &mut TestA
     let world = World::new();
     let temp = TempDir::new().unwrap();
     let repo = project(&temp, JUDGING_PROJECT_TOML, &[]);
-    repo.add_check_kind(WORKFLOW_KIND, parse_workflow);
+    repo.add_definition_rules(|rules| rules.add_kind(WORKFLOW_KIND, parse_workflow));
     let linked = linked(&world, FakeRunner::new(), cx);
     cx.update(|cx| linked.engine.install_landing_runs(cx));
     let (first, started) = oneshot::channel();
@@ -267,7 +267,7 @@ fn a_workflow_check_turns_the_end_of_its_run_into_its_verdict() {
     let _turn = take_turn();
     let temp = TempDir::new().unwrap();
     let repo = project(&temp, JUDGING_PROJECT_TOML, &[]);
-    repo.add_check_kind(WORKFLOW_KIND, parse_workflow);
+    repo.add_definition_rules(|rules| rules.add_kind(WORKFLOW_KIND, parse_workflow));
     let cases = [
         (LandingRunEnd::Succeeded, CheckOutcome::Pass),
         (
@@ -449,7 +449,7 @@ fn a_workflow_naming_the_retired_agent_is_one_problem_line() {
     );
     fs::write(workflows.join("retired/workflow.toml"), retired).unwrap();
     fs::write(workflows.join("retired/work.md"), "Do the work\n").unwrap();
-    let lines = landing::problems(&workflows, &["retired".to_string()], &[]);
+    let lines = landing::problems(&workflows, &["retired".to_string()], &[], None);
     assert_eq!(
         lines,
         [format!(
@@ -473,7 +473,8 @@ fn problems_skip_a_removed_workflow_and_a_folder_name_that_is_not_plain() {
         landing::problems(
             &workflows,
             &["leftover".to_string(), "gone".to_string()],
-            &[]
+            &[],
+            None
         )
         .is_empty()
     );
@@ -481,6 +482,7 @@ fn problems_skip_a_removed_workflow_and_a_folder_name_that_is_not_plain() {
         &workflows,
         &["../escape".to_string(), "a/b".to_string(), "..".to_string()],
         &[],
+        None,
     );
     assert_eq!(lines.len(), 3, "{lines:?}");
     // A definition that does not parse is a line of its own, with no node.
@@ -490,7 +492,7 @@ fn problems_skip_a_removed_workflow_and_a_folder_name_that_is_not_plain() {
         "schema = 1\nname = \n",
     )
     .unwrap();
-    let lines = landing::problems(&workflows, &["torn".to_string()], &[]);
+    let lines = landing::problems(&workflows, &["torn".to_string()], &[], None);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with("workflow torn: "), "{lines:?}");
 }

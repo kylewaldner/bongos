@@ -21,9 +21,11 @@ use bongos_supervision_model::heal_run::{
 };
 use bongos_supervision_model::protected::ProtectedSection;
 use bongos_workflow::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
-use bongos_workflow::definitions::check_definition;
+use bongos_workflow::definitions::check_definition_in;
 use bongos_workflow::runtime::Finish;
-use bongos_workflow_model::{Failure, FailureReason, Layer, NodeKey, Resolved};
+use bongos_workflow_model::{
+    Failure, FailureReason, Layer, NodeKey, NodeKeyRule, Resolved, ValidationContext,
+};
 use gpui::App;
 
 use crate::heal_starter::WORKFLOWS_DIR;
@@ -62,23 +64,34 @@ pub trait HealCheckWork: Send + Sync {
     /// Commits the working copy `copy`.
     fn commit(&self, run: &str, copy: &Path) -> Result<CheckTrees, String>;
     /// The problems `workflow: validate` finds in `workflows/<dir>` of the working copy, with
-    /// the working copy as the project layer. The default checks the definition on disk.
+    /// the working copy as the project layer. The default checks the definition on disk, with
+    /// [`Self::needs`].
     fn validate(&self, copy: &Path, dir: &str) -> Vec<String> {
-        validate_in_copy(copy, dir)
+        validate_in_copy(copy, dir, self.needs())
+    }
+    /// The installed rules' rule for a node's `needs`; `None` while no contributor declares it
+    /// (pools off), when `needs` is refused.
+    fn needs(&self) -> Option<NodeKeyRule> {
+        None
     }
     /// Runs the cases of `workflows/<dir>` in test mode on `commit`, skipping live ones.
     fn tests(&self, run: &str, copy: &Path, commit: &str, dir: &str) -> TestsReport;
 }
 
-/// The errors `workflow: validate` reports for `workflows/<dir>` of the working copy `copy`.
-pub fn validate_in_copy(copy: &Path, dir: &str) -> Vec<String> {
+/// The errors `workflow: validate` reports for `workflows/<dir>` of the working copy `copy`,
+/// with `needs` as the rule for a node's `needs`.
+pub fn validate_in_copy(copy: &Path, dir: &str, needs: Option<NodeKeyRule>) -> Vec<String> {
     let resolved = Resolved {
         name: dir.to_string(),
         layer: Layer::Project,
         dir: copy.join(DEFINITIONS_DIR).join(WORKFLOWS_DIR).join(dir),
         overrides: Vec::new(),
     };
-    let report = check_definition(&resolved);
+    let report = check_definition_in(
+        &resolved,
+        ValidationContext::default().with_needs(needs),
+        |_, _| {},
+    );
     let mut problems: Vec<String> = report
         .load_error
         .iter()

@@ -1,0 +1,11 @@
+schema = 1
+name = "implement"
+start = "work"
+
+[nodes.work]
+kind = "agent"
+prompt = "work.md"
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"

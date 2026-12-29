@@ -1,0 +1,2 @@
+checks/flaky.toml: line 1: version must be 1, found 2
+checks/sets/neither.toml: line 1, check neither: neither run nor command is given; give exactly one
