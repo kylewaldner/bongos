@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use bongos_workflow_model::record::{Route, RoutedTry};
 use bongos_workflow_model::{Definition, Failure, FailureReason, Limits, NodeKey, RunState, parse};
 use tempfile::TempDir;
 
@@ -341,6 +342,72 @@ fn a_plugged_in_kind_gets_the_start_with_its_binding_and_polls_and_stops_fan_out
             "agent stop 1",
             "program stop 1",
         ]
+    );
+}
+
+fn start_routed(
+    runner: &mut AppRunner,
+    definition: &Definition,
+    runner_name: &str,
+) -> Result<ProcessRecord, Failure> {
+    let key = NodeKey::new("claude", 1);
+    let state = RunState::default();
+    let routed = RoutedTry {
+        route: Route {
+            tier: "heavy".to_string(),
+            runner: runner_name.to_string(),
+            model: Some("m-heavy".to_string()),
+            effort: None,
+            rule: "rule-a".to_string(),
+            escalated_from: None,
+        },
+        commit: "c0ffee".to_string(),
+        effort_dropped: false,
+    };
+    runner.start_node(NodeStart {
+        run: "run",
+        definition,
+        key: &key,
+        try_number: 1,
+        state: &state,
+        budget_left_usd: None,
+        binding: None,
+        grant: None,
+        resume: None,
+        reply: None,
+        routed: Some(routed),
+        frozen: None,
+    })
+}
+
+#[test]
+fn a_route_to_a_retired_runner_fails_the_try_and_a_route_to_claude_is_unchanged() {
+    let temp = TempDir::new().unwrap();
+    let definition = definition(MIXED);
+    let log = KindLog::default();
+    let mut runner = AppRunner::new(RunnerInputs::default());
+    runner.kinds_mut().set_agent(Box::new(Plugged {
+        name: "agent",
+        log: log.clone(),
+    }));
+    runner.bind("run", binding(temp.path(), "mixed"));
+
+    let failure = start_routed(&mut runner, &definition, "codex").unwrap_err();
+    assert_eq!(failure.reason, FailureReason::AgentNotInstalledOrLoggedOut);
+    assert_eq!(failure.detail, bongos_workflow_model::RETIRED_AGENT_TEXT);
+    assert_eq!(failure.node, Some(NodeKey::new("claude", 1)));
+    assert!(log.log.lock().unwrap().is_empty());
+
+    assert_eq!(
+        start_routed(&mut runner, &definition, "claude")
+            .unwrap()
+            .pid,
+        7
+    );
+    // An unknown runner name still falls back to the node's own agent.
+    assert_eq!(
+        start_routed(&mut runner, &definition, "other").unwrap().pid,
+        7
     );
 }
 
