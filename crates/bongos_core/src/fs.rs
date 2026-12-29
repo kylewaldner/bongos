@@ -104,14 +104,55 @@ fn write_atomic_inner(
     write(temp.as_file_mut())?;
     temp.as_file().sync_all()?;
     if options.mode != FileMode::AlwaysPrivate
-        && let Ok(metadata) = std::fs::metadata(path)
+        && let Ok(metadata) = std::fs::symlink_metadata(path)
+        && metadata.file_type().is_file()
     {
-        // The temporary file has its own mode; keep the mode the target already had.
+        // The temporary file has its own mode; keep the mode a regular target already had. A
+        // symlink is replaced by the rename, so the mode of what it points at is not copied.
         temp.as_file().set_permissions(metadata.permissions())?;
     }
     check()?;
     temp.persist(path).map_err(|error| error.error)?;
     File::open(directory)?.sync_all()
+}
+
+/// Creates `path` holding `bytes` unless anything (a symlink too) is already there, so a reader
+/// never sees a partial file and exactly one of several concurrent callers creates it.
+///
+/// Writes and syncs a temporary file next to `path`, then hard-links it to `path`, which fails
+/// when `path` exists. Returns whether this call created `path`; when it did not, `path` is
+/// untouched. The file's mode is 0666 less the umask, as `File::create` gives. The parent
+/// directory must exist, and nothing is created when it does not. Needs a file system with hard
+/// links.
+pub fn create_atomic(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?
+        .to_string_lossy();
+    let directory = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let prefix = format!(".{name}.tmp-{}-", std::process::id());
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(&prefix).rand_bytes(8);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    // Dropping the temporary file removes its name; the link keeps the content.
+    let mut temp = builder.tempfile_in(directory)?;
+    temp.as_file_mut().write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    match std::fs::hard_link(temp.path(), path) {
+        Ok(()) => {
+            File::open(directory)?.sync_all()?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// Creates `path` with `content`, and its parent directory, unless `path` already exists.
