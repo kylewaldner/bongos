@@ -33,7 +33,7 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 /// The agents, in the order the panel lists them.
-const AGENTS: [Agent; 2] = [Agent::Claude, Agent::Codex];
+const AGENTS: [Agent; 1] = [Agent::Claude];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HealthState {
@@ -637,10 +637,7 @@ impl ChatHealth {
 
     fn commands(cx: &App) -> Vec<(Agent, String)> {
         let settings = ChatsSettings::get_global(cx);
-        vec![
-            (Agent::Claude, settings.claude.command.clone()),
-            (Agent::Codex, settings.codex.command.clone()),
-        ]
+        vec![(Agent::Claude, settings.claude.command.clone())]
     }
 
     fn apply(&mut self, results: Vec<Probed>, cx: &mut gpui::Context<Self>) {
