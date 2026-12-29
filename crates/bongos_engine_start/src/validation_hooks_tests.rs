@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-use bongos_project_repo::{CheckSettings, DefinitionRuleSet};
+use bongos_project_repo::{CheckSettings, DefinitionRuleSet, RuleContext};
 use bongos_workflow_model::{
     Definition, DefinitionSource, Diagnostic, FsSource, LayerDirs, ValidationContext,
 };
@@ -78,7 +78,7 @@ fn write(root: &Path, files: &BTreeMap<String, String>) {
 fn contributed(settings: &CheckSettings) -> DefinitionRuleSet {
     let mut set = DefinitionRuleSet::default();
     bongos_lanes::contribute(&mut set, settings);
-    bongos_unattended::policy::contribute(&mut set, settings);
+    bongos_unattended::policy::contribute(&mut set, &RuleContext::new(settings.clone()));
     bongos_pools::contribute(&mut set, settings);
     bongos_graph::contribute(&mut set, settings);
     set

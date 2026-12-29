@@ -1,21 +1,22 @@
 //! The rule set of the definitions check: what the app registers for check 1 and the landing
 //! checks, built with no app from the owning crates' `contribute` functions.
 
-use bongos_project_repo::{CheckSettings, DefinitionRuleSet, contribute_builtins};
+use bongos_project_repo::{BUILTIN_RULES, CheckSettings, DefinitionRuleSet, RuleContext};
 
 /// The rules the definitions check applies with `settings`: the built-in checks of the project
 /// repository and everything the owning crates contribute. It reads only `settings`, never an
 /// `init` that ran in the process, so a process with no app holds the same rules as the app.
 pub fn rule_set(settings: &CheckSettings) -> DefinitionRuleSet {
     let mut set = DefinitionRuleSet::default();
-    contribute_builtins(&mut set, settings);
-    bongos_checks::contribute(&mut set, settings);
-    bongos_checks::landing::contribute(&mut set, settings);
+    let context = RuleContext::new(settings.clone());
+    (BUILTIN_RULES.contribute)(&mut set, &context);
+    (bongos_checks::RULES.contribute)(&mut set, &context);
+    (bongos_checks::landing::RULES.contribute)(&mut set, &context);
     bongos_lanes::contribute(&mut set, settings);
     bongos_pools::contribute(&mut set, settings);
-    bongos_unattended::contribute(&mut set, settings);
-    bongos_project_profile::contribute(&mut set, settings);
-    bongos_supervision::contribute(&mut set, settings);
+    (bongos_unattended::RULES.contribute)(&mut set, &context);
+    (bongos_project_profile::RULES.contribute)(&mut set, &context);
+    (bongos_supervision::RULES.contribute)(&mut set, &context);
     bongos_graph::contribute(&mut set, settings);
     bongos_workflow::landing::contribute(&mut set, settings);
     set
@@ -25,7 +26,8 @@ pub fn rule_set(settings: &CheckSettings) -> DefinitionRuleSet {
 mod tests {
     use super::*;
     use bongos_project_repo::{
-        Contributor, DefinitionFolders, InstalledRules, RuleContext, registered_checks,
+        Contributor, DefinitionFolders, InstalledRules, RuleContext, installed_rules,
+        registered_checks,
     };
     use gpui::TestAppContext;
     use settings::SettingsStore;
@@ -65,8 +67,8 @@ mod tests {
         }
     }
 
-    /// Runs the `init` of every owning crate under the shipped settings and gives what they
-    /// registered.
+    /// Runs the `init` of every owning crate under the shipped settings and gives the rules
+    /// installed: the installed contributors and what the registration functions registered.
     fn registered(cx: &mut TestAppContext) -> DefinitionRuleSet {
         cx.update(|cx| {
             let store = SettingsStore::new(cx, &settings::default_settings());
@@ -80,8 +82,26 @@ mod tests {
             bongos_supervision::init(cx);
             bongos_graph::init(cx);
             bongos_workflow::init(cx);
-            registered_checks(cx).definition_rule_set()
+            (*installed_rules(cx)).clone()
         })
+    }
+
+    /// An app that ran the `init`s installed the contributor of each switched crate.
+    #[gpui::test]
+    fn the_inits_install_the_contributors_of_the_switched_crates(cx: &mut TestAppContext) {
+        registered(cx);
+        let names: Vec<&str> =
+            cx.update(|cx| cx.global::<InstalledRules>().contributor_names().collect());
+        for name in [
+            bongos_project_repo::BUILTIN_RULES.name,
+            bongos_checks::RULES.name,
+            bongos_checks::landing::RULES.name,
+            bongos_unattended::RULES.name,
+            bongos_project_profile::RULES.name,
+            bongos_supervision::RULES.name,
+        ] {
+            assert!(names.contains(&name), "{name} is installed: {names:?}");
+        }
     }
 
     #[gpui::test]
@@ -112,30 +132,18 @@ mod tests {
             Contributor { name, contribute }
         }
         vec![
-            contributor("project-repo", |set, context| {
-                contribute_builtins(set, context.settings())
-            }),
-            contributor("checks", |set, context| {
-                bongos_checks::contribute(set, context.settings())
-            }),
-            contributor("checks-landing", |set, context| {
-                bongos_checks::landing::contribute(set, context.settings())
-            }),
+            BUILTIN_RULES,
+            bongos_checks::RULES,
+            bongos_checks::landing::RULES,
             contributor("lanes", |set, context| {
                 bongos_lanes::contribute(set, context.settings())
             }),
             contributor("pools", |set, context| {
                 bongos_pools::contribute(set, context.settings())
             }),
-            contributor("unattended", |set, context| {
-                bongos_unattended::contribute(set, context.settings())
-            }),
-            contributor("project-profile", |set, context| {
-                bongos_project_profile::contribute(set, context.settings())
-            }),
-            contributor("supervision", |set, context| {
-                bongos_supervision::contribute(set, context.settings())
-            }),
+            bongos_unattended::RULES,
+            bongos_project_profile::RULES,
+            bongos_supervision::RULES,
             contributor("graph", |set, context| {
                 bongos_graph::contribute(set, context.settings())
             }),
