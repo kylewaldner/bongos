@@ -101,6 +101,7 @@ struct Inner {
     selected_actions: Script<SelectedActions>,
     caches: Vec<CacheEntry>,
     tree: Script<Vec<TreeBlob>>,
+    list_dir: Script<Option<Vec<String>>>,
     /// Whether `tree` answers as the provider does for a tree too large to list.
     tree_truncated: bool,
     /// Entries per page of `caches_list`; `None` means 100, like the provider.
@@ -228,6 +229,12 @@ scripting!(
         SelectedActions
     ),
     (tree, push_tree, default_tree, Vec<TreeBlob>),
+    (
+        list_dir,
+        push_list_dir,
+        default_list_dir,
+        Option<Vec<String>>
+    ),
 );
 
 /// `set_*` answers every later call of the method with the given value (the method's default
@@ -1024,6 +1031,25 @@ impl Forge for FakeForge {
             active_caches_count: inner.caches.len() as u64,
             active_caches_size_in_bytes: inner.caches.iter().map(|e| e.size_in_bytes).sum(),
         })
+    }
+
+    fn list_dir(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        path: &str,
+    ) -> Result<Option<Vec<String>>, ForgeError> {
+        let mut inner = self.lock();
+        Self::record(
+            &mut inner,
+            "list_dir",
+            opts,
+            v([repo.to_string(), path.into()]),
+        );
+        if let Some(error) = Self::count_call(&mut inner, "list_dir") {
+            return Err(error);
+        }
+        inner.list_dir.next("list_dir")
     }
 
     fn tree(

@@ -1969,3 +1969,119 @@ fn fake_fail_nth_covers_issue_methods_and_leaves_scripted_answers_for_later() {
     assert_eq!(fake.label_ensure(&opts, &repo(), "c"), Ok(()));
     assert_eq!(fake.labels(&repo()), ["a", "c"]);
 }
+
+const LIST_DIR_REPO_JSON: &str = r#"{"default_branch":"main","visibility":"public","private":false,"allow_merge_commit":true,"allow_squash_merge":true,"allow_rebase_merge":true}"#;
+
+/// A scripted `gh` that answers the folder listing with `listing` and the repository read with
+/// `repository` (each a shell snippet).
+fn list_dir_forge(dir: &tempfile::TempDir, listing: &str, repository: &str) -> GhForge {
+    script_forge(
+        dir,
+        &format!("case \"$2\" in\n  */contents/*) {listing};;\n  *) {repository};;\nesac\n"),
+        Duration::from_secs(20),
+    )
+}
+
+#[test]
+fn list_dir_args_exact() {
+    assert_eq!(
+        list_dir_args(&repo(), "a/b"),
+        strs(&["api", "repos/acme/widgets/contents/a/b", "--jq", ".[].path"])
+    );
+}
+
+#[test]
+fn list_dir_gives_the_paths_and_an_empty_folder_is_some() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = CallOptions::default();
+    let forge = list_dir_forge(&dir, "printf 'a/x\\n\\n a/y \\n'", "exit 9");
+    assert_eq!(
+        forge.list_dir(&opts, &repo(), "a"),
+        Ok(Some(strs(&["a/x", "a/y"])))
+    );
+    let empty = list_dir_forge(&dir, "exit 0", "exit 9");
+    assert_eq!(empty.list_dir(&opts, &repo(), "a"), Ok(Some(Vec::new())));
+}
+
+#[test]
+fn list_dir_404_is_none_only_when_the_repository_is_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = CallOptions::default();
+    let readable = list_dir_forge(
+        &dir,
+        "echo 'gh: Not Found (HTTP 404)' >&2; exit 1",
+        &format!("echo '{LIST_DIR_REPO_JSON}'"),
+    );
+    assert_eq!(readable.list_dir(&opts, &repo(), "a"), Ok(None));
+
+    let unreadable = list_dir_forge(
+        &dir,
+        "echo 'gh: Not Found (HTTP 404)' >&2; exit 1",
+        "echo 'gh: Not Found (HTTP 404)' >&2; exit 1",
+    );
+    assert_eq!(
+        unreadable.list_dir(&opts, &repo(), "a"),
+        Err(ForgeError::Other(
+            "gh: Not Found (HTTP 404); and the repository: not found".into()
+        ))
+    );
+}
+
+#[test]
+fn list_dir_other_failures_are_errors_never_classified() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = CallOptions::default();
+    for (stderr, expected) in [
+        ("gh: boom", "gh: boom"),
+        (
+            "gh: API rate limit exceeded (HTTP 403)",
+            "gh: API rate limit exceeded (HTTP 403)",
+        ),
+    ] {
+        let forge = list_dir_forge(&dir, &format!("echo '{stderr}' >&2; exit 1"), "exit 9");
+        assert_eq!(
+            forge.list_dir(&opts, &repo(), "a"),
+            Err(ForgeError::Other(expected.into()))
+        );
+    }
+    let silent = list_dir_forge(&dir, "exit 3", "exit 9");
+    assert!(matches!(
+        silent.list_dir(&opts, &repo(), "a"),
+        Err(ForgeError::Other(text)) if text.starts_with("gh exited with")
+    ));
+}
+
+#[test]
+fn list_dir_uses_only_the_call_token_and_redacts_it_everywhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let with = CallOptions::with_token(Token::new("tok-xyz"));
+    let env = list_dir_forge(
+        &dir,
+        "printf '[%s][%s]\\n' \"$GH_TOKEN\" \"$GITHUB_TOKEN\"",
+        "exit 9",
+    );
+    assert_eq!(
+        env.list_dir(&with, &repo(), "a"),
+        Ok(Some(strs(&["[<redacted>][]"])))
+    );
+    assert_eq!(
+        env.list_dir(&CallOptions::default(), &repo(), "a"),
+        Ok(Some(strs(&["[][]"])))
+    );
+
+    let plain = list_dir_forge(&dir, "echo \"boom $GH_TOKEN\" >&2; exit 1", "exit 9");
+    assert_eq!(
+        plain.list_dir(&with, &repo(), "a"),
+        Err(ForgeError::Other("boom <redacted>".into()))
+    );
+    let combined = list_dir_forge(
+        &dir,
+        "echo \"gh: Not Found (HTTP 404) $GH_TOKEN\" >&2; exit 1",
+        "echo \"bad $GH_TOKEN\" >&2; exit 1",
+    );
+    let Err(ForgeError::Other(text)) = combined.list_dir(&with, &repo(), "a") else {
+        panic!("expected an error");
+    };
+    assert!(!text.contains("tok-xyz"), "{text}");
+    assert!(text.contains("<redacted>"), "{text}");
+}
