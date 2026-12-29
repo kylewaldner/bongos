@@ -2432,15 +2432,31 @@ fn rerun_from_answer(state: &mut RunState, key: &NodeKey) {
     state.env_cleared.insert(key.clone());
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// How many events [`apply`] applied on this thread: what tells a test that reading the state
     /// folds nothing again.
     pub(crate) static APPLIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Runs `check` and leaves the count of [`applied_events`] as it was: for a test-build assertion
+/// that replays a log, so the replay does not count as an application of the engine's.
+#[cfg(any(test, feature = "test-support"))]
+pub fn without_counting<T>(check: impl FnOnce() -> T) -> T {
+    let before = applied_events();
+    let result = check();
+    APPLIED.with(|applied| applied.set(before));
+    result
+}
+
+/// How many events [`apply`] applied on this thread so far, for tests of other crates.
+#[cfg(any(test, feature = "test-support"))]
+pub fn applied_events() -> usize {
+    APPLIED.with(std::cell::Cell::get)
+}
+
 fn apply(state: &mut RunState, event: &Event) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     APPLIED.with(|applied| applied.set(applied.get() + 1));
     match event {
         Event::Created => state.created = true,
