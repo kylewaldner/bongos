@@ -14,7 +14,6 @@ use bongos_work_model::commands::Context as WorkContext;
 use chrono::{DateTime, Utc};
 use gpui::{App, AppContext as _, Task};
 
-use crate::accept_graph::lane_table_at;
 use crate::definitions::{LANES_FILE, LANES_FOLDER};
 
 /// What the switch did.
@@ -65,16 +64,8 @@ pub async fn toggle_pipeline_now(
     branch_prefix: &str,
     now: DateTime<Utc>,
 ) -> Result<PipelineSet> {
-    let master = repo.shown_commit().await?.0;
-    let text = lane_table_at(repo, &master)
-        .await?
-        .unwrap_or_else(|| "schema = 1\n".to_string());
-    let current = parse(&text)
-        .map_err(|error| anyhow!("lanes.toml line {}: {}", error.line, error.message))?
-        .pipeline
-        .enabled;
-    let enabled = !current;
-    let edited = set_pipeline_enabled(&text, enabled).map_err(|error| anyhow!("{error}"))?;
+    // Read the table from the working copy, which is cut from the repository's current head, not
+    // from the commit last shown: a landing that happened in between must not be overwritten.
     let author = ctx.author.clone();
     let copy = repo
         .create_working_copy(&clean_name(&fresh_name())?, branch_prefix, &author, now)
@@ -84,6 +75,17 @@ pub async fn toggle_pipeline_now(
         .join(DEFINITIONS_DIR)
         .join(LANES_FOLDER)
         .join(LANES_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "schema = 1\n".to_string(),
+        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+    };
+    let current = parse(&text)
+        .map_err(|error| anyhow!("lanes.toml line {}: {}", error.line, error.message))?
+        .pipeline
+        .enabled;
+    let enabled = !current;
+    let edited = set_pipeline_enabled(&text, enabled).map_err(|error| anyhow!("{error}"))?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;

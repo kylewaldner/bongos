@@ -30,6 +30,7 @@ const NAMES: &[&str] = &[
     "lanes::Pick",
     "lanes::Adopt",
     "lanes::AcceptGraph",
+    "lanes::TogglePipelining",
     "lanes::Dump",
     "lanes::ResolveParentChange",
     "task::Run",
@@ -78,7 +79,7 @@ fn lanes_settings_are_on_by_default(cx: &mut TestAppContext) {
                 dry_run_limit: 12,
                 staleness_timeout: Duration::from_secs(60),
                 save_max_file_bytes: 10_485_760,
-                pipelining: false,
+                pipelining: true,
                 host: LanesHostSettings {
                     idle_exit: Duration::from_secs(300),
                     start_timeout: Duration::from_secs(15),
@@ -208,7 +209,9 @@ async fn lanes_dispatch_by_name_shows_the_off_toast_while_off(cx: &mut TestAppCo
     let expected: Vec<&str> = NAMES
         .iter()
         .map(|name| match *name {
-            "lanes::AcceptGraph" | "lanes::Show" | "lanes::DryRun" => ONE_PROJECT_MESSAGE,
+            "lanes::AcceptGraph" | "lanes::TogglePipelining" | "lanes::Show" | "lanes::DryRun" => {
+                ONE_PROJECT_MESSAGE
+            }
             _ => ENGINE_HOST_MESSAGE,
         })
         .collect();
