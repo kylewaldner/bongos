@@ -14,10 +14,10 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::process::StopHandle;
 use crate::task_git::TaskGit;
 use crate::tree_key::private_index;
 use crate::work_tree::ensure_top_level;
+use bongos_core::cancel::CancelToken;
 
 /// The suffix of the file beside a temporary tree that names the process that made it.
 const OWNER_SUFFIX: &str = ".owner";
@@ -348,10 +348,10 @@ pub(crate) async fn check_out_lent_tree(
     path: &Path,
     commit: &str,
     protected: &[&Path],
-    stop: &StopHandle,
+    stop: &CancelToken,
 ) -> Result<(), LentTreeError> {
     let failed = LentTreeError::Failed;
-    if stop.is_stopped() {
+    if stop.is_cancelled() {
         return Err(LentTreeError::Stopped);
     }
     ensure_commit(commit).map_err(failed)?;
@@ -368,13 +368,13 @@ pub(crate) async fn check_out_lent_tree(
             path.display()
         ))
     })?;
-    if stop.is_stopped() {
+    if stop.is_cancelled() {
         return Err(LentTreeError::Stopped);
     }
     git.run(&canonical, &["checkout", "--detach", "--force", commit])
         .await
         .map_err(|error| failed(format!("checking out the base in the lent tree: {error}")))?;
-    if stop.is_stopped() {
+    if stop.is_cancelled() {
         return Err(LentTreeError::Stopped);
     }
     git.run(&canonical, &["clean", "-f", "-d"])
@@ -395,10 +395,10 @@ pub(crate) async fn check_out_tree_in_lent_tree(
     path: &Path,
     tree: &str,
     protected: &[&Path],
-    stop: &StopHandle,
+    stop: &CancelToken,
 ) -> Result<(), LentTreeError> {
     let failed = LentTreeError::Failed;
-    if stop.is_stopped() {
+    if stop.is_cancelled() {
         return Err(LentTreeError::Stopped);
     }
     ensure_commit(tree).map_err(|_| failed(format!("{tree:?} is not a tree id")))?;
@@ -428,19 +428,19 @@ pub(crate) async fn check_out_tree_in_lent_tree(
             "{tree} is not a tree in the lent tree's repository"
         )));
     }
-    if stop.is_stopped() {
+    if stop.is_cancelled() {
         return Err(LentTreeError::Stopped);
     }
     git.run(&canonical, &["read-tree", tree])
         .await
         .map_err(|error| failed(format!("reading the tree into the lent tree: {error}")))?;
-    if stop.is_stopped() {
+    if stop.is_cancelled() {
         return Err(LentTreeError::Stopped);
     }
     git.run(&canonical, &["checkout-index", "--force", "--all"])
         .await
         .map_err(|error| failed(format!("writing out the tree in the lent tree: {error}")))?;
-    if stop.is_stopped() {
+    if stop.is_cancelled() {
         return Err(LentTreeError::Stopped);
     }
     git.run(&canonical, &["clean", "-f", "-d"])
