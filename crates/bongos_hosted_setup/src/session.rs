@@ -13,7 +13,8 @@ use std::sync::Mutex;
 use bongos_forge::{Forge, PrState};
 use bongos_hosted::requirements_api::ApiLimits;
 use bongos_hosted::retry::Clock;
-use bongos_hosted::set_up::{Proposal, Refusal, Report, SetUpInput, Writes, apply, propose};
+use bongos_hosted::set_up::propose as propose_proposal;
+use bongos_hosted::set_up::{Proposal, Refusal, Report, SetUpInput, Writes, apply};
 use bongos_hosted_model::setup::{ExitClass, SetupListing};
 
 use crate::plan::{failing_requirements, set_up_reads};
@@ -30,8 +31,8 @@ pub struct Proposed {
 
 /// The proposal and the listing of a set up, the same reads the plan makes. Writes nothing. A
 /// failed read of a repository is reported as [`Refusal::UnknownRepository`] carrying the reason.
-pub fn propose_set_up(input: &SetUpInput, forge: &dyn Forge) -> Result<Proposed, Refusal> {
-    let proposal = propose(input)?;
+pub fn propose(input: &SetUpInput, forge: &dyn Forge) -> Result<Proposed, Refusal> {
+    let proposal = propose_proposal(input)?;
     let (listing, _digests) =
         set_up_reads(&proposal, input, forge).map_err(Refusal::UnknownRepository)?;
     Ok(Proposed { proposal, listing })
@@ -71,7 +72,9 @@ pub trait SetUpFrontEnd: Sync {
     fn report(&self, part: ReportPart<'_>);
 }
 
-/// What a session needs. `input.call` is the only part of the input used.
+/// What a session needs. `input` is read for the call options of the writes and the verify, for
+/// the requirements read after the writes (`failing_requirements`) and for the offline rules of the
+/// verify (`input.offline()`).
 pub struct SetUpSession<'a> {
     pub input: &'a SetUpInput,
     pub forge: &'a dyn Forge,

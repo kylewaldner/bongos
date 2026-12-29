@@ -8,14 +8,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bongos_forge::RepoRef;
 use bongos_hosted::offline::RULES;
-use bongos_hosted::set_up::{Proposal, Writes};
+use bongos_hosted::set_up::Writes;
 use bongos_hosted_model::generate::GeneratedFile;
 use bongos_hosted_model::setup::{ExitClass, SetupListing};
 
 use crate::apply_tests::{Hub, TestWrites, World, clock};
 use crate::session::{
     Finished, HeadlessFrontEnd, Proposed, ReportPart, SetUpEnding, SetUpFrontEnd, SetUpSession,
-    propose_set_up, pull_request_line,
+    propose, pull_request_line,
 };
 use crate::set_up::{SetUpVerify, VerifyStep, skipped_line};
 use crate::set_up_tests::{StepClock, dispatched, green, host_files, ready, record, times};
@@ -28,6 +28,8 @@ struct Recording<'a> {
     inner: HeadlessFrontEnd,
     /// What the world had seen when the applied part arrived: dispatches made so far.
     dispatched_at_applied: Mutex<Option<usize>>,
+    /// The forge calls made when the applied part arrived.
+    calls_at_applied: Mutex<Option<usize>>,
     hub: &'a Hub,
 }
 
@@ -38,6 +40,7 @@ impl<'a> Recording<'a> {
             log,
             inner: HeadlessFrontEnd::new(),
             dispatched_at_applied: Mutex::new(None),
+            calls_at_applied: Mutex::new(None),
             hub: &world.hub,
         }
     }
@@ -57,6 +60,7 @@ impl SetUpFrontEnd for Recording<'_> {
             ReportPart::Applied(_) => {
                 *self.dispatched_at_applied.lock().unwrap() =
                     Some(self.hub.count("workflow_dispatch"));
+                *self.calls_at_applied.lock().unwrap() = Some(self.hub.forge().calls().len());
                 "applied"
             }
             ReportPart::Finished(_) => "finished",
@@ -113,7 +117,7 @@ impl Writes for CountingWrites {
 }
 
 fn proposed(world: &World) -> Proposed {
-    match propose_set_up(&world.input, world.hub.forge()) {
+    match propose(&world.input, world.hub.forge()) {
         Ok(proposed) => proposed,
         Err(refusal) => panic!("a proposal: {refusal}"),
     }
@@ -178,22 +182,22 @@ fn a_declined_session_touches_nothing() {
     assert!(front.inner.lines().is_empty());
 }
 
-#[test]
-fn the_applied_part_comes_before_any_verify_call_and_the_finished_part_last() {
-    let world = green(true);
-    ready(&world);
-    let proposed = proposed(&world);
+/// Runs a verifying session over `world` and returns what ended it, the log of the front end and
+/// the record reads, and the count of forge calls when the applied part arrived.
+fn ordered_session(world: &World, nonce: &str) -> (Finished, Vec<String>, usize) {
+    ready(world);
+    let proposed = proposed(world);
     let log = Mutex::new(Vec::new());
-    let front = Recording::new(&world, &log, true);
-    let files = host_files(&world);
+    let front = Recording::new(world, &log, true);
+    let files = host_files(world);
     let mut read = || {
         log.lock().unwrap().push("read_record".into());
-        Ok(dispatched(&world)
+        Ok(dispatched(world)
             .last()
             .map(|nonce| record(nonce, true, &files)))
     };
     let step = StepClock::new();
-    let writes = real_writes(&world, false);
+    let writes = real_writes(world, false);
     let ending = smol::block_on(
         SetUpSession {
             input: &world.input,
@@ -203,7 +207,7 @@ fn the_applied_part_comes_before_any_verify_call_and_the_finished_part_last() {
             clock: &clock(),
             verify: Some(SetUpVerify {
                 times: times(),
-                nonce: "n-order".into(),
+                nonce: nonce.into(),
                 no_wait: false,
                 clock: &step,
                 read_record: &mut read,
@@ -212,24 +216,51 @@ fn the_applied_part_comes_before_any_verify_call_and_the_finished_part_last() {
         }
         .run(&proposed, &front),
     );
-    let finished = finished(ending);
-    // Nothing was dispatched when the applied part arrived; the verify dispatched afterwards.
+    let calls_at_applied = front.calls_at_applied.lock().unwrap().unwrap();
+    // Nothing was dispatched when the applied part arrived.
     assert_eq!(*front.dispatched_at_applied.lock().unwrap(), Some(0));
-    // The open pull request of a separate host keeps the verify from dispatching: still a Ran
-    // step, whose read of the record never happened before the applied part.
     let log = log.lock().unwrap().clone();
     assert_eq!(log.first().map(String::as_str), Some("confirm"));
     assert_eq!(log.get(1).map(String::as_str), Some("applied"));
     assert_eq!(log.last().map(String::as_str), Some("finished"));
     assert_eq!(log.iter().filter(|e| *e == "applied").count(), 1);
     assert_eq!(log.iter().filter(|e| *e == "finished").count(), 1);
+    (finished(ending), log, calls_at_applied)
+}
+
+#[test]
+fn the_applied_part_comes_before_the_requirements_read_when_the_verify_waits_for_a_pull_request() {
+    let world = green(true);
+    let (finished, _log, calls_at_applied) = ordered_session(&world, "n-order");
+    // The open pull request of a separate host keeps the verify from dispatching, but the
+    // requirements are still read, after the applied part.
+    assert!(world.hub.forge().calls().len() > calls_at_applied);
+    assert!(dispatched(&world).is_empty());
+    assert!(matches!(finished.verify, VerifyStep::Ran(_)));
+}
+
+#[test]
+fn the_applied_part_comes_before_every_verify_call_and_the_finished_part_last() {
+    // The host is the project: the files land at once and the verify really dispatches.
+    let world = green(false);
+    let (finished, log, calls_at_applied) = ordered_session(&world, "n-verify");
+    let calls = world.hub.forge().calls();
+    let first_dispatch = calls
+        .iter()
+        .position(|call| call.method == "workflow_dispatch")
+        .expect("the verify dispatched");
+    assert!(calls_at_applied <= first_dispatch, "{calls_at_applied}");
     let applied_at = log.iter().position(|e| e == "applied").unwrap();
     let finished_at = log.iter().position(|e| e == "finished").unwrap();
+    let reads: Vec<usize> = log
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| *e == "read_record")
+        .map(|(at, _)| at)
+        .collect();
+    assert!(!reads.is_empty(), "{log:?}");
     assert!(
-        log.iter()
-            .enumerate()
-            .filter(|(_, e)| *e == "read_record")
-            .all(|(at, _)| applied_at < at && at < finished_at),
+        reads.iter().all(|at| applied_at < *at && *at < finished_at),
         "{log:?}"
     );
     assert!(matches!(finished.verify, VerifyStep::Ran(_)));
@@ -342,6 +373,4 @@ fn a_session_without_a_verify_asks_for_none() {
         .run(&proposed, &front),
     );
     assert_eq!(finished(ending).verify, VerifyStep::NotAsked);
-    // Keeps the type of a proposal in the signature of what the tests read.
-    let _: &Proposal = &proposed.proposal;
 }
