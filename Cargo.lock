@@ -1943,6 +1943,7 @@ dependencies = [
  "bongos_emacs",
  "bongos_minibuffer",
  "bongos_navigation",
+ "bongos_test_window",
  "bongos_work_engine",
  "bongos_work_model",
  "command_palette_hooks",
@@ -2008,6 +2009,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_buffers_model",
+ "bongos_test_window",
  "db",
  "gpui",
  "log",
