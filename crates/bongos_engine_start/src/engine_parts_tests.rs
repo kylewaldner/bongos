@@ -103,7 +103,10 @@ fn each_role_starts_todays_parts_in_todays_order() {
 fn authority_starts_right_after_notify_in_both_orders() {
     for role in [EngineRole::Window, EngineRole::Host] {
         let parts = order(role);
-        let notify = parts.iter().position(|p| *p == Part::Notify).expect("notify");
+        let notify = parts
+            .iter()
+            .position(|p| *p == Part::Notify)
+            .expect("notify");
         assert_eq!(parts.get(notify + 1), Some(&Part::Authority), "{role:?}");
     }
 }
