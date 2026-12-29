@@ -17,6 +17,12 @@ pub trait ItemScrub: Send + Sync {
     fn text(&self, s: &str) -> String;
 }
 
+impl ItemScrub for bongos_redact::Redactor {
+    fn text(&self, s: &str) -> String {
+        self.redact_str(s).into_owned()
+    }
+}
+
 /// The texts of an item a push gives it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ItemParts {

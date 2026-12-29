@@ -11,6 +11,8 @@ mod event;
 mod fake;
 mod mac_plan;
 mod notification;
+#[cfg(test)]
+mod redact_table_tests;
 mod sink;
 
 pub use burst::{BURST_WINDOW, Burst};

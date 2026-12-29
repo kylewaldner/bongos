@@ -109,6 +109,8 @@ mod offline_tests;
 #[cfg(test)]
 mod progress_tests;
 #[cfg(test)]
+mod redact_table_tests;
+#[cfg(test)]
 mod requirements_api_tests;
 #[cfg(test)]
 mod requirements_tests;

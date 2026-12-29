@@ -58,11 +58,9 @@ pub fn cache_facts_with(
         .filter_map(|var| env(var.as_str()))
         .filter(|value| !value.is_empty())
         .collect();
-    let scrub = |text: String| {
-        secrets.iter().fold(text, |text, secret| {
-            text.replace(secret.as_str(), "<redacted>")
-        })
-    };
+    let redactor =
+        bongos_redact::Redactor::new(secrets.into_iter().map(bongos_redact::SecretValue::new))
+            .with_marker("<redacted>");
     let call = cache_words::actions_options(env);
     let tools =
         tools.and_then(|(runner, clock)| cache_words::toolchain_of(request, env, runner, clock));
@@ -72,12 +70,14 @@ pub fn cache_facts_with(
         .map(|outcome| {
             let result = match outcome.keys {
                 Err(KeyFailure::Missing(error)) => {
-                    FactResult::MissingFile(scrub(error.to_string()))
+                    FactResult::MissingFile(redactor.redact_str(&error.to_string()).into_owned())
                 }
                 Err(KeyFailure::Toolchain { cache, .. }) if !run_here => FactResult::Unavailable(
                     format!("cache `{cache}`: toolchain not run here; the key is not known"),
                 ),
-                Err(other) => FactResult::Unavailable(scrub(other.to_string())),
+                Err(other) => {
+                    FactResult::Unavailable(redactor.redact_str(&other.to_string()).into_owned())
+                }
                 Ok(keys) => {
                     let namespace = request
                         .caches
@@ -93,10 +93,14 @@ pub fn cache_facts_with(
                                 key: keys.key,
                                 entries: entries.len(),
                             },
-                            Err(error) => FactResult::Unavailable(scrub(format!(
-                                "the entries of cache `{}` could not be listed: {error}",
-                                outcome.cache
-                            ))),
+                            Err(error) => FactResult::Unavailable(
+                                redactor
+                                    .redact_str(&format!(
+                                        "the entries of cache `{}` could not be listed: {error}",
+                                        outcome.cache
+                                    ))
+                                    .into_owned(),
+                            ),
                         },
                     }
                 }

@@ -5,13 +5,14 @@
 //! registered [`StateExporter`] owns one file or folder named for its namespace. Run record
 //! files (`files/*/runs/`) are never part of it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow};
 use bongos_project_repo_model::checks::compile_secret_patterns;
-use regex::Regex;
+use bongos_redact::Redactor;
 use serde::{Deserialize, Serialize};
 use util::rel_path::RelPathBuf;
 
@@ -56,7 +57,8 @@ pub struct Withheld {
 
 /// The secret patterns and keys a snapshot withholds.
 pub struct Secrets {
-    patterns: Vec<Regex>,
+    /// The compiled secret patterns, read as [`WITHHELD_SECRET`] where they match.
+    patterns: Redactor,
     /// Dotted keys the schema marks secret (`linear.token`); a key without a dot matches that
     /// key name anywhere.
     keys: Vec<String>,
@@ -70,42 +72,22 @@ impl Secrets {
             anyhow!("{error}; no snapshot is taken until the secret patterns are fixed")
         })?;
         Ok(Self {
-            patterns,
+            patterns: Redactor::default()
+                .with_patterns(patterns)
+                .with_marker(WITHHELD_SECRET),
             keys: keys.to_vec(),
         })
     }
 
-    /// `text` with every match of every pattern replaced by [`WITHHELD_SECRET`], or `None` when
-    /// nothing matched. Overlapping matches of different patterns are merged first, so no part
-    /// of a secret one pattern found survives because another pattern found a shorter piece.
+    /// `text` with every non-empty match of every pattern replaced by [`WITHHELD_SECRET`], or
+    /// `None` when nothing matched. Overlapping matches of different patterns are merged first,
+    /// so no part of a secret one pattern found survives because another pattern found a
+    /// shorter piece.
     pub(crate) fn redact(&self, text: &str) -> Option<String> {
-        let mut spans: Vec<(usize, usize)> = self
-            .patterns
-            .iter()
-            .flat_map(|pattern| pattern.find_iter(text))
-            .filter(|found| found.end() > found.start())
-            .map(|found| (found.start(), found.end()))
-            .collect();
-        if spans.is_empty() {
-            return None;
+        match self.patterns.redact_str(text) {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(redacted) => Some(redacted),
         }
-        spans.sort_unstable();
-        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
-        for (start, end) in spans {
-            match merged.last_mut() {
-                Some(last) if start <= last.1 => last.1 = last.1.max(end),
-                _ => merged.push((start, end)),
-            }
-        }
-        let mut redacted = String::with_capacity(text.len());
-        let mut at = 0;
-        for (start, end) in merged {
-            redacted.push_str(&text[at..start]);
-            redacted.push_str(WITHHELD_SECRET);
-            at = end;
-        }
-        redacted.push_str(&text[at..]);
-        Some(redacted)
     }
 
     /// `text` redacted, for messages: never fails, never returns a secret.
