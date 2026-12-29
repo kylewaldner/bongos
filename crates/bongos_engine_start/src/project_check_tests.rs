@@ -281,7 +281,8 @@ fn machine_and_hosted_problems_never_refuse() {
     let machine = report
         .problems
         .iter()
-        .find(|problem| problem.group == Group::Machine)
+        .find(|(group, _)| *group == Group::Machine)
+        .map(|(_, problem)| problem)
         .expect("a machine problem");
     // The fixture also has definitions problems (of `pool-references`: it has no lane tree), so it
     // is refused, and only for those: the lane table accepts `pulls` while pools are on.
@@ -294,7 +295,7 @@ fn machine_and_hosted_problems_never_refuse() {
         report
             .problems
             .iter()
-            .all(|problem| problem.rule != "lanes"),
+            .all(|(_, problem)| problem.rule != "lanes"),
         "{:?}",
         report.problems
     );

@@ -12,7 +12,7 @@ use bongos_workflow_model::{Definition, DefinitionSource, NamedHook, NodeKeyRule
 
 use crate::landing_checks::{CheckKindParser, FolderValidator, WorkflowResolver, add_named};
 use crate::rules::RuleContext;
-use crate::tree_checks::{TreeCheck, TreeFiles, TreeProblem};
+use crate::tree_checks::{TreeCheck, TreeFiles};
 
 /// The folders of `definitions/` that other features own, each with the validator check 1 runs
 /// over its files, in the order they were added.
@@ -61,15 +61,6 @@ impl DefinitionRuleSet {
     /// The context the set was built with.
     pub fn context(&self) -> &RuleContext {
         &self.context
-    }
-
-    /// Adds the folder `name` with the `validator` of its files, which gives problems; the
-    /// validator is named by its function's type.
-    pub fn add_folder<F>(&mut self, name: &str, validator: F)
-    where
-        F: Fn(&Path, &str) -> Vec<Problem> + Send + Sync + 'static,
-    {
-        self.add_folder_validator(name, FolderValidator::from_problems(validator));
     }
 
     /// Adds the folder `name` with the `validator` of its files.
@@ -170,20 +161,6 @@ impl DefinitionRuleSet {
             .is_none_or(|resolver| resolver(name))
     }
 
-    /// Adds the check `name`, a function over the files of one tree that gives problems.
-    pub fn add_tree_check(
-        &mut self,
-        name: &str,
-        run: impl Fn(&TreeFiles, &DefinitionRuleSet) -> Vec<TreeProblem> + Send + Sync + 'static,
-    ) {
-        self.add_tree_rule(name, move |files, rules| {
-            run(files, rules)
-                .iter()
-                .map(TreeProblem::to_diagnostic)
-                .collect()
-        });
-    }
-
     /// Adds the check `name`, a function over the files of one tree.
     pub fn add_tree_rule(
         &mut self,
@@ -207,14 +184,6 @@ impl DefinitionRuleSet {
         self.tree_checks
             .iter()
             .flat_map(|check| check.diagnostics(files, self))
-            .collect()
-    }
-
-    /// [`Self::tree_diagnostics`] as problems.
-    pub fn tree_problems(&self, files: &TreeFiles) -> Vec<TreeProblem> {
-        self.tree_checks
-            .iter()
-            .flat_map(|check| check.problems(files, self))
             .collect()
     }
 

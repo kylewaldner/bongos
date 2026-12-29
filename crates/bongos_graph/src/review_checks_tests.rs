@@ -402,7 +402,9 @@ fn graph_settings_refuses_a_change_with_a_bad_graph_table_in_the_queue() {
 
 #[test]
 fn the_rule_set_judges_the_graph_tables_of_a_tree_as_graph_settings_does() {
-    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles, outcome_problems};
+    use bongos_project_repo::{
+        CheckSettings, DefinitionRuleSet, OwnedTreeFiles, outcome_diagnostics,
+    };
 
     use crate::review_checks::settings_outcome;
 
@@ -434,27 +436,27 @@ fn the_rule_set_judges_the_graph_tables_of_a_tree_as_graph_settings_does() {
     );
 
     let bad = files("\n[graph]\nrequire_review = \"yes\"\n");
-    let found = set.tree_problems(&bad.view());
+    let found = set.tree_diagnostics(&bad.view());
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].rule, GRAPH_SETTINGS_CHECK);
     assert_eq!(
-        found[0].problem.reason,
+        found[0].message,
         "[graph] require_review must be true or false"
     );
-    assert!(!found[0].machine_dependent);
+    assert!(found[0].machine.is_none());
     let project = bad
         .view()
         .definitions()
         .and_then(|tree| tree.project)
         .unwrap();
     assert_eq!(
-        outcome_problems(GRAPH_SETTINGS_CHECK, &settings_outcome(&project)),
+        outcome_diagnostics(GRAPH_SETTINGS_CHECK, &settings_outcome(&project)),
         found
     );
 
-    assert!(set.tree_problems(&files("").view()).is_empty());
+    assert!(set.tree_diagnostics(&files("").view()).is_empty());
     let broken = OwnedTreeFiles::from_files([("project.toml".to_string(), b"= not toml".to_vec())]);
-    assert!(set.tree_problems(&broken.view()).is_empty());
+    assert!(set.tree_diagnostics(&broken.view()).is_empty());
 }
 
 /// What the `graph-settings` tree check prints, byte for byte: each refusal line of the landing

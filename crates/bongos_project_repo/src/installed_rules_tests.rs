@@ -17,8 +17,8 @@ use crate::check_fakes::FakeCheck;
 use crate::landing::ProbePoint;
 use crate::test_support::{add_task, fixture_project, land_as, landed, new_copy, request, start};
 use crate::{
-    CheckPhase, CheckSettings, Contributor, DefinitionRuleSet, InstalledRules, LandMode,
-    LandRequest, LandingChecks, LandingEvent, LandingResult, OpenProject,
+    CheckPhase, CheckSettings, Contributor, DefinitionRuleSet, FolderValidator, InstalledRules,
+    LandMode, LandRequest, LandingChecks, LandingEvent, LandingResult, OpenProject,
     ProjectRepositorySettings, RuleContext, install_contributor, installed_rules,
 };
 
@@ -28,19 +28,24 @@ fn pools_hook(set: &mut DefinitionRuleSet, context: &RuleContext) {
     }
 }
 
+/// A validator that finds nothing.
+fn accept_all() -> FolderValidator {
+    FolderValidator::new("accept_all", |_, _, _| Vec::new())
+}
+
 fn notes_folder(set: &mut DefinitionRuleSet, _: &RuleContext) {
-    set.add_folder("notes", |_, _| Vec::new());
+    set.add_folder_validator("notes", accept_all());
 }
 
 fn other_notes_folder(set: &mut DefinitionRuleSet, _: &RuleContext) {
-    set.add_folder("other-notes", |_, _| Vec::new());
+    set.add_folder_validator("other-notes", accept_all());
 }
 
 /// Adds a folder per open project, and one per workflow layer set.
 fn from_facts(set: &mut DefinitionRuleSet, context: &RuleContext) {
     if let Some(open) = context.open_projects() {
         for project in open() {
-            set.add_folder(&format!("open-{}", project.id), |_, _| Vec::new());
+            set.add_folder_validator(&format!("open-{}", project.id), accept_all());
         }
     }
     if context.workflow_layers().is_some() {

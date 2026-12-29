@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use bongos_project_repo_model::{Author, ChangeMeta, Problem};
+use bongos_project_repo_model::{Author, ChangeMeta};
 use bongos_work_model::TodoState;
 use futures::channel::oneshot;
 use futures::executor::block_on;
@@ -513,8 +513,9 @@ fn a_landing_without_a_subject_takes_one_generated_from_the_change() {
     );
 }
 
-fn accept_any(_path: &std::path::Path, _text: &str) -> Vec<Problem> {
-    Vec::new()
+/// A folder validator that accepts every file.
+fn accept_any() -> crate::FolderValidator {
+    crate::FolderValidator::new("accept_any", |_, _, _| Vec::new())
 }
 
 #[cfg(unix)]
@@ -530,7 +531,7 @@ fn write_script(copy: &crate::WorkingCopy, relative: &str, text: &str) {
 fn a_script_check_passes_on_exit_0_fails_on_1_and_gives_no_verdict_otherwise() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
-    repo.add_definition_rules(|rules| rules.add_folder("checks", accept_any));
+    repo.add_definition_rules(|rules| rules.add_folder_validator("checks", accept_any()));
     let author = person();
     let setup = new_copy(&repo, "amber-otter-0001", &author);
     write_script(
@@ -590,7 +591,7 @@ fn a_script_check_passes_on_exit_0_fails_on_1_and_gives_no_verdict_otherwise() {
 fn a_hung_script_check_is_stopped_with_no_verdict_and_runs_again_on_the_next_try() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
-    repo.add_definition_rules(|rules| rules.add_folder("checks", accept_any));
+    repo.add_definition_rules(|rules| rules.add_folder_validator("checks", accept_any()));
     let author = person();
     let ready = root.path().join("ready");
     let setup = new_copy(&repo, "amber-otter-0001", &author);
@@ -628,15 +629,17 @@ fn a_hung_script_check_is_stopped_with_no_verdict_and_runs_again_on_the_next_try
 }
 
 /// A folder validator that refuses a file whose text is `bad`.
-fn refuse_bad(path: &std::path::Path, text: &str) -> Vec<Problem> {
-    if text == "bad" {
-        vec![Problem {
-            path: path.to_string_lossy().into_owned(),
-            reason: "rejected".to_string(),
-        }]
-    } else {
-        Vec::new()
-    }
+fn refuse_bad() -> crate::FolderValidator {
+    crate::FolderValidator::new("refuse_bad", |path, text, _| {
+        if text == "bad" {
+            vec![bongos_project_repo_model::Diagnostic::new(
+                path.to_string_lossy(),
+                "rejected",
+            )]
+        } else {
+            Vec::new()
+        }
+    })
 }
 
 /// The fixture project's definitions as a tree with the folder `notes` holding a bad and a good
@@ -687,7 +690,7 @@ const NOT_KNOWN: &str = "scratch/x.txt: not a known file or folder of definition
 fn a_landing_refuses_a_bad_file_of_a_registered_folder_and_a_file_of_an_unregistered_one() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
-    repo.add_definition_rules(|rules| rules.add_folder("notes", refuse_bad));
+    repo.add_definition_rules(|rules| rules.add_folder_validator("notes", refuse_bad()));
     let author = copy_author();
     let copy = new_copy(&repo, "amber-otter-0001", &author);
     write_definition(&copy, "notes/bad.txt", "bad");
@@ -705,7 +708,7 @@ fn a_landing_refuses_a_bad_file_of_a_registered_folder_and_a_file_of_an_unregist
 fn the_file_list_form_of_the_schema_check_equals_the_tree_form() {
     let tree = rule_tree();
     let mut rules = DefinitionRuleSet::default();
-    rules.add_folder("notes", refuse_bad);
+    rules.add_folder_validator("notes", refuse_bad());
     let from_tree = schema_check(&tree, &rules);
     let from_files = schema_check_files(
         tree.paths(),

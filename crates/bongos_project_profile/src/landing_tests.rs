@@ -424,20 +424,21 @@ fn the_rule_set_judges_the_profiles_of_a_tree_as_project_profile_does() {
         &mut on,
         &RuleContext::new(CheckSettings::empty().with("project_profile.enabled", true.into())),
     );
-    let found = on.tree_problems(&tree(&text).view());
+    let found = on.tree_diagnostics(&tree(&text).view());
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].rule, CHECK_NAME);
-    assert_eq!(found[0].problem.path, PROFILE);
+    let problem = found[0].to_problem();
+    assert_eq!(problem.path, PROFILE);
     assert_eq!(
-        found[0].problem.reason,
+        problem.reason,
         format!("line {line}: lane kind `buidl` is not in lanes/lanes.toml")
     );
-    assert!(!found[0].machine_dependent);
+    assert!(found[0].machine.is_none());
     // The landing of the same profile into a project that had none says the same.
-    let shown = format!("{} {}", found[0].problem.path, found[0].problem.reason);
+    let shown = format!("{} {}", problem.path, problem.reason);
     assert_eq!(landing(&text), [shown]);
 
-    assert!(on.tree_problems(&tree(GOOD).view()).is_empty());
+    assert!(on.tree_diagnostics(&tree(GOOD).view()).is_empty());
     let mut off = DefinitionRuleSet::default();
     crate::contribute(&mut off, &RuleContext::new(CheckSettings::empty()));
     assert!(off.tree_checks().is_empty());
@@ -518,12 +519,16 @@ fn the_project_profile_tree_check_prints_the_text_it_always_did() {
             ]
             .map(|(path, text)| (path.to_string(), text.as_bytes().to_vec())),
         );
-        on.tree_problems(&tree.view())
+        on.tree_diagnostics(&tree.view())
             .iter()
             .map(|found| {
+                let problem = found.to_problem();
                 format!(
                     "{}|{}|{}|{}",
-                    found.rule, found.problem.path, found.problem.reason, found.machine_dependent
+                    found.rule,
+                    problem.path,
+                    problem.reason,
+                    found.machine.is_some()
                 )
             })
             .collect()

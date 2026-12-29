@@ -7,7 +7,7 @@ mod machine;
 mod pass;
 mod rules;
 
-pub use load::{LOAD_RULE, LoadError, load_checkout};
+pub use load::{LOAD_RULE, LoadError, load_checkout, load_problem};
 pub use machine::MachineFacts;
 pub use pass::{WORKFLOW_RULE, check};
 pub use rules::{CONTRIBUTORS, rule_set};

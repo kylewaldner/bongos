@@ -9,7 +9,7 @@ use serde_json::json;
 use settings::SettingsStore;
 
 use crate::{
-    CheckSettings, DefinitionRuleSet, OpenProject, OwnedTreeFiles, RuleContext, TreeProblem,
+    CheckSettings, DefinitionRuleSet, FolderValidator, OpenProject, OwnedTreeFiles, RuleContext,
 };
 
 fn first_hook(_: &Definition, _: &dyn DefinitionSource) -> Vec<bongos_workflow_model::Diagnostic> {
@@ -131,24 +131,19 @@ fn a_problem_survives_the_diagnostic_byte_for_byte() {
         assert!(diagnostic.rule.is_empty());
         assert_eq!(diagnostic.to_problem(), problem);
     }
-    for machine_dependent in [false, true] {
-        let problem = TreeProblem {
-            rule: "references".to_string(),
-            problem: legacy_problems()[0].clone(),
-            machine_dependent,
-        };
-        assert_eq!(
-            TreeProblem::from_diagnostic(&problem.to_diagnostic()),
-            problem
-        );
-    }
+    let problem = legacy_problems()[0].clone();
+    let machine = Diagnostic::from_problem(&problem).machine_dependent_on("flow");
+    assert_eq!(machine.to_problem(), problem);
 }
 
 #[test]
 fn a_legacy_folder_validator_gives_its_problems_under_the_folder() {
     let mut set = DefinitionRuleSet::default();
-    set.add_folder("notes", legacy_validator);
-    set.add_folder("other", |_, _| vec![problem("other/x", "never")]);
+    set.add_folder_validator("notes", FolderValidator::from_problems(legacy_validator));
+    set.add_folder_validator(
+        "other",
+        FolderValidator::from_problems(|_, _| vec![problem("other/x", "never")]),
+    );
     assert_eq!(
         set.folder_file_problems("notes/a.toml", b"text"),
         legacy_problems()
@@ -166,30 +161,35 @@ fn a_legacy_folder_validator_gives_its_problems_under_the_folder() {
 }
 
 #[test]
-fn a_legacy_tree_check_gives_its_problems_in_order() {
-    let expected: Vec<TreeProblem> = legacy_problems()
-        .into_iter()
+fn tree_checks_give_their_findings_in_order_and_keep_a_rule_they_set() {
+    let expected: Vec<Diagnostic> = legacy_problems()
+        .iter()
         .zip([false, true])
-        .map(|(problem, machine_dependent)| TreeProblem {
-            rule: "other-rule".to_string(),
-            problem,
-            machine_dependent,
+        .map(|(problem, machine_dependent)| {
+            let mut diagnostic = Diagnostic::from_problem(problem);
+            diagnostic.rule = "other-rule".to_string();
+            if machine_dependent {
+                diagnostic = diagnostic.machine_dependent_on("flow");
+            }
+            diagnostic
         })
         .collect();
     let mut set = DefinitionRuleSet::default();
     let given = expected.clone();
-    set.add_tree_check("legacy", move |_, _| given.clone());
+    set.add_tree_rule("first", move |_, _| given.clone());
     set.add_tree_rule("new", |_, _| {
         vec![Diagnostic::new("notes/b.toml", "unstamped").at(2)]
     });
     let files = OwnedTreeFiles::default();
     let mut all = expected;
-    all.push(TreeProblem {
-        rule: "new".to_string(),
-        problem: problem("notes/b.toml", "line 2: unstamped"),
-        machine_dependent: false,
-    });
-    assert_eq!(set.tree_problems(&files.view()), all);
+    let mut stamped = Diagnostic::new("notes/b.toml", "unstamped").at(2);
+    stamped.rule = "new".to_string();
+    all.push(stamped);
+    assert_eq!(set.tree_diagnostics(&files.view()), all);
+    assert_eq!(
+        all[2].to_problem(),
+        problem("notes/b.toml", "line 2: unstamped")
+    );
     let rules: Vec<String> = set
         .tree_diagnostics(&files.view())
         .into_iter()
@@ -204,8 +204,8 @@ fn no_findings(_: &Node) -> Vec<bongos_workflow_model::Diagnostic> {
 
 fn build(context: RuleContext) -> DefinitionRuleSet {
     let mut set = DefinitionRuleSet::new(context);
-    set.add_folder("notes", legacy_validator);
-    set.add_tree_check("legacy", |_, _| Vec::new());
+    set.add_folder_validator("notes", FolderValidator::from_problems(legacy_validator));
+    set.add_tree_rule("legacy", |_, _| Vec::new());
     set.add_fn_hook(first_hook);
     set.add_hook(named("b"));
     set.extends("project.toml", &["pools"]);

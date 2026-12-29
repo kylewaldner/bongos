@@ -245,6 +245,8 @@ pub struct DefinitionReport {
     pub dir: PathBuf,
     /// Why the file could not be read or parsed; then there are no diagnostics.
     pub load_error: Option<String>,
+    /// The line of the parse error `load_error` names, when it is one.
+    pub load_line: Option<usize>,
     pub warnings: Vec<Warning>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -430,6 +432,7 @@ pub fn check_parsed_from(
         layer: resolved.layer,
         dir: resolved.dir.clone(),
         load_error: None,
+        load_line: None,
         warnings: Vec::new(),
         diagnostics: Vec::new(),
     };
@@ -444,6 +447,7 @@ pub fn check_parsed_from(
     let mut definition = match parse(&text) {
         Ok(definition) => definition,
         Err(error) => {
+            report.load_line = Some(error.line);
             report.load_error = Some(error.to_string());
             return (report, None);
         }
