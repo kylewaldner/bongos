@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use bongos_lanes_model::{EnvEdit, LaneId};
 use bongos_project_profile_model::Profile;
 use bongos_project_profile_model::format::{LaneBinding, Location, Variable};
+use bongos_project_profile_model::scope::{LanePattern, VariableScope};
 use bongos_project_profile_model::tokens::{TokenError, TokenScope, expand};
 
 use crate::engine_only::EngineOnlySecrets;
@@ -62,7 +63,7 @@ impl ProfileAt<'_> {
             .or_else(|| {
                 bindings
                     .iter()
-                    .find(|binding| pattern_matches(&binding.pattern, lane))
+                    .find(|binding| LanePattern::new(binding.pattern.as_str()).matches(lane))
             })
     }
 
@@ -139,14 +140,13 @@ impl ProfileAt<'_> {
             let name = lane.to_string();
             for variable in variables.iter().filter(|variable| {
                 lane_scope(variable)
-                    .is_some_and(|pattern| pattern != name && pattern_matches(pattern, lane))
+                    .is_some_and(|pattern| pattern.as_str() != name && pattern.matches(lane))
             }) {
                 merged.variable(variable, &in_lane);
             }
-            for variable in variables
-                .iter()
-                .filter(|variable| lane_scope(variable) == Some(name.as_str()))
-            {
+            for variable in variables.iter().filter(|variable| {
+                lane_scope(variable).is_some_and(|pattern| pattern.as_str() == name)
+            }) {
                 merged.variable(variable, &in_lane);
             }
         }
@@ -268,18 +268,15 @@ fn variable_edit(
 }
 
 /// The lane name or pattern of a `lane:` scope.
-fn lane_scope(variable: &Variable) -> Option<&str> {
-    variable.scope.strip_prefix("lane:")
+fn lane_scope(variable: &Variable) -> Option<LanePattern> {
+    match variable.scope.parse() {
+        Ok(VariableScope::Lane(pattern)) => Some(pattern),
+        _ => None,
+    }
 }
 
 fn skipped(name: &str, error: &TokenError) {
     log::warn!("project profile: variable {name} is ignored: {error}");
-}
-
-/// Whether the instance name or pattern `pattern` (with `{lane_index}`) names `lane`.
-pub fn pattern_matches(pattern: &str, lane: &LaneId) -> bool {
-    let name = lane.to_string();
-    pattern == name || pattern.replace("{lane_index}", &lane.index.to_string()) == name
 }
 
 /// The place of the binding a 48 location name stands for.

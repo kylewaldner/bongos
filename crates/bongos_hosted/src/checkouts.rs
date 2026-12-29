@@ -1,7 +1,8 @@
 //! The clones of a project's declared code repositories, under `<state dir>/repositories/<name>`.
 //!
-//! [`prepare`] clones each repository with `git clone --filter=blob:none`, or fetches it when a
-//! valid clone is already there. A clone that a killed git left behind (its `HEAD` does not
+//! [`prepare`] clones each repository in full (no partial clone filter: a private git on the clone
+//! shares its object directory with no promisor remote, so every blob must be there), or fetches
+//! it when a valid clone is already there. A clone that a killed git left behind (its `HEAD` does not
 //! resolve) is removed and cloned again. Each clone's own configuration names the declared URL
 //! as `origin` and, as `credential.helper`, the headless binary in its `--git-credential <NAME>`
 //! mode, which answers git with the value of the environment variable `NAME`. The token is set
@@ -27,7 +28,11 @@ use std::{
 };
 
 use bongos_confine::safe_git::SafeGit;
+use bongos_hosted_model::plan::PlanRepository;
+use bongos_hosted_model::tokens::TokenRef;
 use bongos_workflow_model::FailureReason;
+
+use crate::cache_words::WarmRepository;
 
 /// The folder of the state directory that holds the clones.
 pub const REPOSITORIES_DIR: &str = "repositories";
@@ -51,6 +56,48 @@ pub struct Repository {
     /// Paths relative to its clone that a restore may have put there before the clone exists
     /// (a restored keyed cache): kept across a fresh clone ([`prepare`]), see [`HOLD_DIR`].
     pub keep: Vec<String>,
+}
+
+impl Repository {
+    /// A repository cloned from `url` into the folder `name`, with the token `token` names.
+    pub fn new(
+        name: impl Into<String>,
+        url: impl Into<String>,
+        token: TokenRef,
+        keep: Vec<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            url: url.into(),
+            token_variable: token.secret_name().as_str().to_string(),
+            keep,
+        }
+    }
+
+    /// A declared repository of a hosted plan, keeping `keep` across a fresh clone.
+    pub fn for_plan(repository: &PlanRepository, keep: Vec<String>) -> Self {
+        Self::new(
+            repository.name.as_str(),
+            repository.url.as_str(),
+            repository.token_ref(),
+            keep,
+        )
+    }
+
+    /// The repository a warm checkout reads.
+    pub fn for_warm(repository: &WarmRepository) -> Self {
+        Self::new(
+            repository.name.as_str(),
+            repository.url.as_str(),
+            TokenRef::new(repository.token.as_str()),
+            Vec::new(),
+        )
+    }
+
+    /// The token the repository is cloned and fetched with, by name.
+    pub fn token(&self) -> TokenRef {
+        TokenRef::new(self.token_variable.as_str())
+    }
 }
 
 /// A repository that could not be cloned or fetched.
@@ -289,9 +336,55 @@ async fn prepare_one(
             configure(&in_clone(), repository, &helper)
                 .await
                 .map_err(failed)?;
-            run(&in_clone(), &["fetch", "--quiet", "--prune", "origin"])
+            // A clone an earlier version made with a blob filter lacks blobs a private git
+            // cannot fetch: drop the promisor settings and fetch everything again.
+            // No match makes git exit 1, which means a full clone.
+            let settings = run(
+                &in_clone(),
+                &[
+                    "config",
+                    "--get-regexp",
+                    "^(remote\\.origin\\.(promisor|partialclonefilter)|extensions\\.partialclone)$",
+                ],
+            )
+            .await
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default();
+            let is_set = |key: &str| {
+                settings
+                    .lines()
+                    .any(|line| line.split_whitespace().next() == Some(key))
+            };
+            if !settings.trim().is_empty() {
+                // Only the filter goes first, so the refetch is unfiltered. The promisor
+                // settings stay until it succeeds: if it fails, the next run retries it, and
+                // git can still fetch the blobs it lacks.
+                if is_set("remote.origin.partialclonefilter") {
+                    run(
+                        &in_clone(),
+                        &["config", "--unset-all", "remote.origin.partialclonefilter"],
+                    )
+                    .await
+                    .map_err(failed)?;
+                }
+                run(
+                    &in_clone(),
+                    &["fetch", "--quiet", "--refetch", "--prune", "origin"],
+                )
                 .await
                 .map_err(failed)?;
+                for key in ["remote.origin.promisor", "extensions.partialclone"] {
+                    if is_set(key) {
+                        run(&in_clone(), &["config", "--unset-all", key])
+                            .await
+                            .map_err(failed)?;
+                    }
+                }
+            } else {
+                run(&in_clone(), &["fetch", "--quiet", "--prune", "origin"])
+                    .await
+                    .map_err(failed)?;
+            }
             if at_tip {
                 run(&in_clone(), &["remote", "set-head", "origin", "--auto"])
                     .await
@@ -329,7 +422,6 @@ async fn prepare_one(
         &[
             "clone",
             "--quiet",
-            "--filter=blob:none",
             "--origin",
             "origin",
             "--",

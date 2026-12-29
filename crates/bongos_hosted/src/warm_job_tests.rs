@@ -16,7 +16,7 @@ use crate::cache_words::{
 use crate::checkouts::REPOSITORIES_DIR;
 use crate::warm_job::{
     BASE_VARIABLES, PROJECT_DIR_ENV, Phase, WARM_PROCESS, WarmRequest, WarmRun, answer_of,
-    build_env, parse_args, run_answer_with, warm_request,
+    build_env, build_env_in, parse_args, run_answer_with, warm_request,
 };
 
 const TOKEN: &str = "tok-5d1f0a-warm-secret-value";
@@ -454,6 +454,39 @@ fn the_build_environment_holds_the_base_and_warm_env_but_no_secret() {
     let env = build_env(&base, &BTreeMap::new(), &["HOME".to_string()]);
     assert!(env.iter().all(|(name, _)| name != "HOME"), "{env:?}");
     assert!(!BASE_VARIABLES.iter().any(|name| name.starts_with("GIT_")));
+}
+
+fn clone_env(warm: &[(&str, &str)]) -> BTreeMap<String, String> {
+    let warm_env: BTreeMap<String, String> = warm
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    build_env_in(&[], &warm_env, &[], Path::new("/state/repositories/app"))
+        .into_iter()
+        .collect()
+}
+
+#[test]
+fn sccache_use_makes_the_build_env_hash_paths_relative_to_the_clone() {
+    let env = clone_env(&[("RUSTC_WRAPPER", "sccache")]);
+    assert_eq!(env["SCCACHE_BASEDIRS"], "/state/repositories/app");
+    let env = clone_env(&[("SCCACHE_DIR", "/cache")]);
+    assert_eq!(env["SCCACHE_BASEDIRS"], "/state/repositories/app");
+}
+
+#[test]
+fn a_set_sccache_basedirs_wins_in_the_build_env() {
+    let env = clone_env(&[
+        ("RUSTC_WRAPPER", "/usr/bin/sccache"),
+        ("SCCACHE_BASEDIRS", "/mine"),
+    ]);
+    assert_eq!(env["SCCACHE_BASEDIRS"], "/mine");
+}
+
+#[test]
+fn no_sccache_means_no_sccache_basedirs_in_the_build_env() {
+    assert!(!clone_env(&[("RUSTC_WRAPPER", "other")]).contains_key("SCCACHE_BASEDIRS"));
+    assert!(!clone_env(&[]).contains_key("SCCACHE_BASEDIRS"));
 }
 
 #[test]

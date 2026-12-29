@@ -20,6 +20,15 @@ fn all_targets() -> Vec<Target> {
 }
 
 #[test]
+fn hosted_need_url_round_trips() {
+    let target = Target::HostedNeed("lane 1/need%2".to_string());
+    let url = target.url();
+    assert_eq!(url, "bongos://notification/hosted-need/lane%201%2Fneed%252");
+    assert_eq!(Target::from_url(&url), Some(target));
+    assert_eq!(Target::from_url("bongos://notification/hosted-need"), None);
+}
+
+#[test]
 fn url_round_trips_for_every_target() {
     for target in all_targets() {
         let url = target.url();

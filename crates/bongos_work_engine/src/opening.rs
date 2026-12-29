@@ -35,11 +35,16 @@ pub type ProjectOpener = Arc<dyn Fn(&Location) -> Result<OpenedProject> + Send +
 /// Runs once a project's repository is served in this process, with how it was opened.
 pub type ProjectServed = Rc<dyn Fn(&Arc<LoadedProject>, &mut App)>;
 
+/// Runs when this process closes a served project, with its id, before its writer is released:
+/// what [`ProjectServed`] set up for it is taken down here.
+pub type ProjectClosed = Rc<dyn Fn(&str, &mut App)>;
+
 /// The app's way of opening and then serving a project's state.
 #[derive(Clone)]
 pub struct ProjectOpening {
     pub opener: ProjectOpener,
     pub served: Option<ProjectServed>,
+    pub closed: Option<ProjectClosed>,
 }
 
 impl Global for ProjectOpening {}
@@ -47,7 +52,31 @@ impl Global for ProjectOpening {}
 impl ProjectOpening {
     /// Makes this the way every project opens from now on.
     pub fn install(opener: ProjectOpener, served: Option<ProjectServed>, cx: &mut App) {
-        cx.set_global(Self { opener, served });
+        cx.set_global(Self {
+            opener,
+            served,
+            closed: None,
+        });
+    }
+
+    /// Makes `closed` run whenever a project served here is closed. Call after [`Self::install`].
+    pub fn install_closed(closed: ProjectClosed, cx: &mut App) {
+        if let Some(opening) = cx.try_global::<Self>().cloned() {
+            cx.set_global(Self {
+                closed: Some(closed),
+                ..opening
+            });
+        }
+    }
+
+    /// Runs the installed closed hook for the project `id`, if there is one.
+    pub fn closed(id: &str, cx: &mut App) {
+        let closed = cx
+            .try_global::<Self>()
+            .and_then(|opening| opening.closed.clone());
+        if let Some(closed) = closed {
+            closed(id, cx);
+        }
     }
 
     pub fn opener(cx: &App) -> Option<ProjectOpener> {

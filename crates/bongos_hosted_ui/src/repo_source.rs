@@ -2,15 +2,17 @@
 //! uses it on a background thread. It is the thin, untested layer: every choice of what to show
 //! is in [`crate::source`] and [`crate::render`].
 
-use bongos_forge::{Forge as _, GhForge};
+use std::sync::Arc;
+
+use bongos_forge::Forge;
 use bongos_hosted::dispatch::{
     PASS_RECORD, PassRecord, TIMER_WORKFLOW, VERIFY_RECORD, VerifyRecord,
 };
 use bongos_hosted::github_words::{LiveCounts, requirements_list};
 use bongos_hosted_model::dispatch::workflow_file;
 use bongos_lanes::github_host::{
-    HostedView, PlanSettings, actions_call, fan_cap, in_transaction, load, planned_kinds,
-    read_hosted_view, read_status_records, workflow_repository,
+    HostedView, PlanSettings, actions_call, fan_cap, held_view_of, in_transaction, load,
+    planned_kinds, read_hosted_view, read_status_records, workflow_repository,
 };
 use bongos_project_repo::ProjectRepo;
 use bongos_project_repo_model::authority::{Provenance, RecordKey};
@@ -32,11 +34,16 @@ pub struct RepoSource {
     /// `github_lanes.job_budget`, `github_lanes.warm_setup` and `github_lanes.cache_limits`,
     /// read once by the caller.
     settings: PlanSettings,
+    forge: Arc<dyn Forge>,
 }
 
 impl RepoSource {
-    pub fn new(repo: ProjectRepo, settings: PlanSettings) -> Self {
-        Self { repo, settings }
+    pub fn new(repo: ProjectRepo, settings: PlanSettings, forge: Arc<dyn Forge>) -> Self {
+        Self {
+            repo,
+            settings,
+            forge,
+        }
     }
 
     fn provenance(&self) -> Provenance {
@@ -54,7 +61,7 @@ impl HostedSource for RepoSource {
     fn requirements(&self) -> Result<RequirementsData, String> {
         let loaded = smol::block_on(load(&self.repo, true, self.settings))
             .map_err(|error| format!("{error:#}"))?;
-        let list = requirements_list(&loaded, &GhForge::new());
+        let list = requirements_list(&loaded, &*self.forge);
         Ok(RequirementsData {
             list,
             provenance: self.provenance(),
@@ -73,11 +80,12 @@ impl HostedSource for RepoSource {
             &self.repo,
             &planned,
             fan_cap,
-            settings.self_healing.enabled,
             self.settings.budget,
+            settings.self_healing.queue.as_deref(),
         ))
         .map_err(|error| format!("reading the shared state: {error:#}"))?;
         let live = LiveCounts::from_records(&planned, fan_cap, &fresh);
+        let held = held_view_of(&fresh, settings.self_healing.queue.as_deref());
         let record = |name: &str| fresh.get(&RecordKey::Hosted(name.to_string()));
         Ok(StatusData {
             settings,
@@ -89,6 +97,7 @@ impl HostedSource for RepoSource {
                 .and_then(|stored| toml::from_str::<VerifyRecord>(&stored.body).ok()),
             provenance: self.provenance(),
             job_budget: self.settings.budget,
+            held: Some(held),
         })
     }
 
@@ -117,7 +126,7 @@ impl HostedSource for RepoSource {
             .collect();
         workflows.push(TIMER_WORKFLOW.to_string());
         drop(loaded);
-        let forge = GhForge::new();
+        let forge = &self.forge;
         let call = actions_call();
         let runs = workflows
             .into_iter()

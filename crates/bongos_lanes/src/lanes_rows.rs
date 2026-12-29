@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use bongos_hosted_model::note::HostedRun;
 use bongos_lanes_model::{
     AreaExemption, BranchState, DryRun, GROUP_JOB_KIND, GroupJob, LaneId, LaneState, PickOutcome,
-    Progress, TaskId,
+    Progress, TaskId, WorkAheadMark, WorkAheadState,
 };
 use bongos_project_repo_model::authority::{Provenance, UnixSeconds};
 use bongos_work_model::groups::{GroupRecord, Phase};
@@ -91,6 +91,8 @@ pub struct LaneRow {
     pub allowed: Vec<String>,
     /// Where the lane's jobs run, when not on this engine.
     pub runs_on: Option<String>,
+    /// Set when the lane's task is a leaf worked ahead of its parent ([`apply_work_ahead`]).
+    pub work_ahead: Option<WorkAheadNote>,
 }
 
 /// A lane waiting on a person.
@@ -118,6 +120,8 @@ pub struct LanesViewRows {
     pub source_note: Option<String>,
     /// The lanes whose jobs run on GitHub, one row each; filled by the view.
     pub hosted: Vec<HostedRow>,
+    /// The halted tasks, which hold no lane; filled by the view.
+    pub halted: Vec<HaltedRow>,
     /// The live-per-cap line of hosted jobs ([`caps_line`]); filled by the view.
     pub caps_line: Option<String>,
 }
@@ -220,6 +224,7 @@ pub fn lanes_view_rows_with(
                     .map(|exemptions| exemptions.iter().map(|e| (facts.exemption)(e)).collect())
                     .unwrap_or_default(),
                 runs_on: lane.runs_on.clone(),
+                work_ahead: None,
             }
         })
         .collect();
@@ -243,6 +248,7 @@ pub fn lanes_view_rows_with(
         needs_you,
         source_note: None,
         hosted: Vec::new(),
+        halted: Vec::new(),
         caps_line: None,
     }
 }
@@ -300,6 +306,73 @@ pub struct HostedRow {
     pub provenance: String,
     /// One row per branch of the run's fan-outs placed in hosted jobs.
     pub branches: Vec<BranchRow>,
+    /// Set while the lane works a leaf ahead of its parent, from the claim's published progress;
+    /// `None` when no leaf is worked ahead.
+    pub work_ahead: Option<WorkAheadNote>,
+    /// Who released the task's record, when, and why (`by <who> at <time> (<reason>)`), when the
+    /// record still says so.
+    pub released: Option<String>,
+}
+
+/// One halted task's row: a task that holds no lane, so it has no lane row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HaltedRow {
+    pub task: String,
+    /// The fix item that holds the task, when one does.
+    pub held_by: Option<String>,
+    /// Whether a person may release the task (no fix item holds it).
+    pub may_release: bool,
+    /// Who released the task (`by <who> at <time> (<reason>)`), when the record says so.
+    pub released: Option<String>,
+}
+
+impl HaltedRow {
+    /// The row as the Lanes view shows it: "task-7  halted", "task-7  held by fix fix-3" or
+    /// "task-7  may be released", then the released line when the record has one.
+    pub fn text(&self) -> String {
+        let state = match (&self.held_by, self.may_release) {
+            (Some(item), _) => format!("held by fix {item}"),
+            (None, true) => "may be released".to_string(),
+            (None, false) => "halted".to_string(),
+        };
+        let mut text = format!("{}  {state}", self.task);
+        if let Some(released) = &self.released {
+            text.push_str(&format!("  released {released}"));
+        }
+        text
+    }
+}
+
+/// The rows of the halted tasks `held` lists, one each, in its order.
+pub fn halted_rows(held: &bongos_hosted::alert_needs::HeldRead) -> Vec<HaltedRow> {
+    held.tasks
+        .iter()
+        .map(|task| HaltedRow {
+            task: task.task.clone(),
+            held_by: task.held_by.clone(),
+            may_release: task.may_release(),
+            released: task.released.as_ref().map(|acted| acted.line()),
+        })
+        .collect()
+}
+
+/// The halted tasks as last read, set with the hosted view
+/// ([`crate::github_host::publish_hosted_view`]); empty when nothing set it.
+#[derive(Default, Clone)]
+pub struct HostedHalted(pub bongos_hosted::alert_needs::HeldRead);
+
+impl gpui::Global for HostedHalted {}
+
+impl HostedHalted {
+    pub fn set(halted: bongos_hosted::alert_needs::HeldRead, cx: &mut gpui::App) {
+        cx.set_global(Self(halted));
+    }
+
+    pub fn get(cx: &gpui::App) -> bongos_hosted::alert_needs::HeldRead {
+        cx.try_global::<Self>()
+            .map(|halted| halted.0.clone())
+            .unwrap_or_default()
+    }
 }
 
 /// How many characters of a branch's item its row shows.
@@ -413,6 +486,122 @@ fn branch_rows(
         .collect()
 }
 
+/// A leaf worked ahead of its parent, as the Lanes view is told of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkAheadFact {
+    pub child: TaskId,
+    pub mark: WorkAheadMark,
+    /// How many parent commits the child's branch has not merged yet, when the source knows (the
+    /// watcher's last parent tip). `None`: one while a merge is pending, else none. Every source
+    /// passes `None` for now; step 14 wires the unmerged count from the watcher tip (it takes a
+    /// git count of the commits between the child's merged tip and the parent's tip).
+    pub unmerged: Option<u32>,
+}
+
+/// What a row shows of a leaf worked ahead of its parent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkAheadNote {
+    pub child: TaskId,
+    /// "working ahead: <child> on <parent>, up to date" or "..., 2 parent commits not merged yet";
+    /// for a record the parent changed under, "parent changed: <why>", and for a parked one,
+    /// "parked by <who>".
+    pub marker: String,
+    /// "waits for <parent> before it can ship".
+    pub waits: String,
+    /// Whether a person has to resolve it (`lanes: resolve parent change`): the row shows a
+    /// button for it.
+    pub needs_resolution: bool,
+}
+
+impl WorkAheadNote {
+    /// The note of `fact`; `name` gives a task's goal, its id when it has none.
+    pub fn of(fact: &WorkAheadFact, name: &dyn Fn(&TaskId) -> Option<String>) -> Self {
+        let label = |task: &TaskId| name(task).unwrap_or_else(|| task.0.clone());
+        let mark = &fact.mark;
+        let (marker, needs_resolution) = match &mark.state {
+            WorkAheadState::Active => {
+                let unmerged = fact.unmerged.unwrap_or(u32::from(mark.merge_pending));
+                let state = match unmerged {
+                    0 => "up to date".to_string(),
+                    1 => "1 parent commit not merged yet".to_string(),
+                    n => format!("{n} parent commits not merged yet"),
+                };
+                (
+                    format!(
+                        "working ahead: {} on {}, {state}",
+                        label(&fact.child),
+                        label(&mark.parent)
+                    ),
+                    false,
+                )
+            }
+            WorkAheadState::ParentChanged { why, .. } => (format!("parent changed: {why}"), true),
+            WorkAheadState::Parked { by, .. } => (format!("parked by {by}"), true),
+        };
+        Self {
+            child: fact.child.clone(),
+            marker,
+            waits: format!("waits for {} before it can ship", label(&mark.parent)),
+            needs_resolution,
+        }
+    }
+}
+
+/// Puts the work-ahead marker on the lane row of each leaf in `facts` and the counts in the
+/// header ("2 working ahead, 1 parent changed"). Nothing changes when `facts` is empty.
+pub fn apply_work_ahead(
+    rows: &mut LanesViewRows,
+    facts: &[WorkAheadFact],
+    name: &dyn Fn(&TaskId) -> Option<String>,
+) {
+    if facts.is_empty() {
+        return;
+    }
+    for row in &mut rows.rows {
+        if let Some(fact) = facts
+            .iter()
+            .find(|fact| row.task.as_ref() == Some(&fact.child))
+        {
+            row.work_ahead = Some(WorkAheadNote::of(fact, name));
+        }
+    }
+    let changed = facts
+        .iter()
+        .filter(|fact| !fact.mark.state.is_active())
+        .count();
+    rows.header.push_str(&format!(
+        ", {} working ahead, {changed} parent changed",
+        facts.len() - changed
+    ));
+}
+
+/// Adds the pipelining counters to the header: "pipelining: 3 possible, 2 not possible (opt_out
+/// 1, parent_not_in_review 1)". Nothing changes without counters or when nothing was judged.
+pub fn apply_pipeline_counters(
+    rows: &mut LanesViewRows,
+    counters: Option<&bongos_lanes_model::Counters>,
+) {
+    let Some(counters) = counters else {
+        return;
+    };
+    let not_possible: u64 = counters.not_possible.values().sum();
+    if counters.possible == 0 && not_possible == 0 {
+        return;
+    }
+    rows.header.push_str(&format!(
+        ", pipelining: {} possible, {not_possible} not possible",
+        counters.possible
+    ));
+    if not_possible > 0 {
+        let reasons: Vec<String> = counters
+            .not_possible
+            .iter()
+            .map(|(reason, count)| format!("{reason} {count}"))
+            .collect();
+        rows.header.push_str(&format!(" ({})", reasons.join(", ")));
+    }
+}
+
 impl LaneRow {
     /// The job of the row as the Lanes view shows it: the workflow, led by the group job's name
     /// ("design · group-design") when the lane runs one.
@@ -461,6 +650,12 @@ impl HostedRow {
         if let Some(url) = &self.run_url {
             parts.push(url.clone());
         }
+        if let Some(note) = &self.work_ahead {
+            parts.push(note.marker.clone());
+        }
+        if let Some(released) = &self.released {
+            parts.push(format!("released {released}"));
+        }
         let mut text = parts.join("  ");
         if !self.provenance.is_empty() {
             text.push_str(&format!("  ({})", self.provenance));
@@ -501,6 +696,22 @@ pub fn hosted_rows(
                 now,
                 &lane.provenance.label(now_secs),
             ),
+            work_ahead: lane
+                .claim
+                .progress
+                .as_ref()
+                .and_then(|progress| progress.work_ahead.clone())
+                .map(|mark| {
+                    WorkAheadNote::of(
+                        &WorkAheadFact {
+                            child: lane.claim.task.clone(),
+                            mark,
+                            unmerged: None,
+                        },
+                        &|_| None,
+                    )
+                }),
+            released: None,
         })
         .collect()
 }
@@ -530,6 +741,7 @@ pub fn hosted_rows_of_status(
                 lane,
                 LaneClaim {
                     task,
+                    work_ahead: false,
                     runs_on: lane.runs_on.clone(),
                     progress: progress
                         .iter()
@@ -557,44 +769,37 @@ pub fn hosted_rows_of_status(
             provenance,
         })
         .collect();
-    hosted_rows(&facts, now, now_secs)
+    let mut rows = hosted_rows(&facts, now, now_secs);
+    for (row, (lane, claim)) in rows.iter_mut().zip(&claims) {
+        row.released = held
+            .iter()
+            .find(|(id, record)| *id == claim.task.0 && record.lane.as_ref() == Some(&lane.id))
+            .and_then(|(_, record)| record.released.as_ref())
+            .map(|acted| acted.line());
+    }
+    rows
 }
 
-/// Where the hosted records the views show were last read, set with them
-/// ([`crate::github_host::publish_hosted_view`]); live when nothing set it.
-#[derive(Clone)]
-pub struct HostedReadProvenance(pub Provenance);
-
-impl gpui::Global for HostedReadProvenance {}
+/// Where the hosted records of a project were last read, published with them
+/// ([`crate::github_host::publish_hosted_view`]); live when nothing was published.
+pub struct HostedReadProvenance;
 
 impl HostedReadProvenance {
-    pub fn set(provenance: Provenance, cx: &mut gpui::App) {
-        cx.set_global(Self(provenance));
-    }
-
-    pub fn get(cx: &gpui::App) -> Provenance {
-        cx.try_global::<Self>()
-            .map_or(Provenance::Live, |read| read.0)
+    pub fn get(project: &str, cx: &gpui::App) -> Provenance {
+        crate::github_host::HostedViews::of(project, cx)
+            .and_then(|view| view.provenance)
+            .unwrap_or(Provenance::Live)
     }
 }
 
-/// The live hosted jobs per cap, set by whatever counts them; the Lanes view shows
-/// [`caps_line`] of it.
-#[derive(Default, Clone)]
-pub struct HostedCapUsage(pub Vec<CapUsage>);
-
-impl gpui::Global for HostedCapUsage {}
+/// The live hosted jobs per cap of a project; the Lanes view shows [`caps_line`] of it.
+pub struct HostedCapUsage;
 
 impl HostedCapUsage {
-    /// Records `usage` as the current live jobs per cap.
-    pub fn set(usage: Vec<CapUsage>, cx: &mut gpui::App) {
-        cx.set_global(Self(usage));
-    }
-
-    /// The recorded usage; empty when none was set.
-    pub fn get(cx: &gpui::App) -> Vec<CapUsage> {
-        cx.try_global::<Self>()
-            .map(|usage| usage.0.clone())
+    /// The published usage of `project`; empty when none was published.
+    pub fn get(project: &str, cx: &gpui::App) -> Vec<CapUsage> {
+        crate::github_host::HostedViews::of(project, cx)
+            .map(|view| view.caps.clone())
             .unwrap_or_default()
     }
 }
@@ -621,4 +826,8 @@ pub fn caps_line(caps: &[CapUsage]) -> Option<String> {
 }
 
 #[cfg(test)]
+mod halted_tests;
+#[cfg(test)]
 mod hosted_tests;
+#[cfg(test)]
+mod work_ahead_tests;

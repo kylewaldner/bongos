@@ -13,8 +13,8 @@ use bongos_work_model::{Extra, ResultKind, ResultState, TaskResult, UnblockPoint
 use gpui::TestAppContext;
 
 use crate::pr_watch::{
-    Authority, PollSettings, Skip, Trigger, Verdict, Watch, WatchedPr, parse_pr_url, poll, record,
-    run, watched, with_verdicts,
+    Authority, PollSettings, Provider, Skip, Trigger, Verdict, Watch, WatchedPr, parse_pr_url,
+    poll, record, run, watched, with_verdicts,
 };
 
 const PR_ONE: &str = "https://github.com/acme/widgets/pull/1";
@@ -582,4 +582,35 @@ fn the_merge_of_a_groups_pull_request_makes_the_group_done_and_its_edge_reached(
         !blocked(find(&tree, "b"), &tree),
         "b is ready once the group merged"
     );
+}
+
+#[test]
+fn the_gh_provider_reads_the_actions_token_through_its_lookup() {
+    let token = |pairs: &'static [(&'static str, &'static str)]| {
+        let lookup = move |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        };
+        Provider::gh_with(&lookup)
+            .call
+            .token
+            .map(|token| token.expose().to_string())
+    };
+    assert_eq!(
+        token(&[
+            ("ACTIONS_API_TOKEN", "v-actions"),
+            ("GITHUB_TOKEN", "v-job")
+        ]),
+        Some("v-actions".to_string())
+    );
+    // An empty actions token falls through to the job's own.
+    assert_eq!(
+        token(&[("ACTIONS_API_TOKEN", ""), ("GITHUB_TOKEN", "v-job")]),
+        Some("v-job".to_string())
+    );
+    // Without either, `gh`'s own sign-in; no other variable is read.
+    assert_eq!(token(&[("GH_TOKEN", "v-gh")]), None);
+    assert_eq!(Provider::gh_with(&|_| None).call, CallOptions::default());
 }

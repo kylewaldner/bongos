@@ -167,7 +167,7 @@ fn project_of_task(tree: &WorkTree, id: &str) -> Option<String> {
 /// The project `project: view` and `project: code` act on: the active project view's, else the one
 /// the workspace was opened from, else the one whose repository or task worktree holds the
 /// workspace's root, else the task at point's, else the focused task's. `None` asks.
-pub(crate) fn resolve_project(workspace: &Workspace, window: &Window, cx: &App) -> Option<String> {
+pub fn current_project(workspace: &Workspace, window: &Window, cx: &App) -> Option<String> {
     if let Some(view) = workspace.active_item_as::<ProjectView>(cx) {
         return Some(view.read(cx).model().read(cx).slug().to_string());
     }
@@ -239,7 +239,7 @@ fn code(
         focus_task_worktree(workspace, window, cx);
         return;
     }
-    match resolve_project(workspace, window, cx) {
+    match current_project(workspace, window, cx) {
         Some(slug) => code_project(slug, window, cx),
         None => crate::list::open_picker_then(
             "Code of project: ",
@@ -261,7 +261,7 @@ fn focus_task_worktree(
     cx: &mut Context<Workspace>,
 ) {
     let tree = WorkStore::global(cx).and_then(|store| store.read(cx).snapshot());
-    let project = resolve_project(workspace, window, cx);
+    let project = current_project(workspace, window, cx);
     let belongs = |id: &String| match (&project, &tree) {
         (Some(slug), Some(tree)) => project_of_task(tree, id).as_deref() == Some(slug.as_str()),
         _ => true,

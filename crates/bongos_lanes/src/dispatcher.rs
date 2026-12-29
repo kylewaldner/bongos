@@ -32,8 +32,9 @@ use anyhow::{Context as _, Result};
 use bongos_lanes_model::{
     AssignedWork, Assignment, Author, JobRecord, LaneId, LaneRecord, LaneState, LaneTable,
     LanesState, OwnerChange, OwnerRecord, OwnerState, PickBound, PickGraph, PickOptions,
-    PickOutcome, Problem, Refresh, RunSubject, StampFile, StopCause, TaskId, WaitReason,
-    claim_candidates, owner_after_stop, pick, pick_planned, reconcile_counts, stop_at_job_boundary,
+    PickOutcome, Problem, Refresh, RunSubject, StampFile, StopCause, TaskId, TaskState, WaitReason,
+    WorkAheadRecord, WorkAheadState, claim_candidates, owner_after_stop, pick, pick_planned,
+    reconcile_counts, stop_at_job_boundary,
 };
 use bongos_project_repo::{
     CommitId, RepoEvent, RetryWaiter, SharedState, SharedWrites, StateRead, StateTx, StateWriter,
@@ -67,7 +68,10 @@ use crate::profile::LaneProfiles;
 use crate::remote_claims::{ClaimOutcome, ClaimRequest, ExecutorWaiter, LanesAuthority, Skipped};
 use crate::runs::LaneRuns;
 use crate::staleness::{PinnedTree, Staleness, StalenessCheck};
-use crate::store::{LANES_NAMESPACE, delete_lane, put_lane, put_owner, read_state, read_state_in};
+use crate::store::{
+    LANES_NAMESPACE, delete_lane, put_lane, put_owner, put_work_ahead, read_state, read_state_in,
+    read_work_ahead, read_work_ahead_in,
+};
 use crate::task_trees::LaneTreeSetup;
 
 /// The key of the dispatcher record in the lanes namespace.
@@ -479,6 +483,32 @@ pub trait JobEngine {
     /// Stops the processes of the run and records the nodes in flight interrupted (recovery
     /// closes a dead host's dispatcher run with this before it cancels it).
     fn interrupt_run(&self, run: &str, cx: &mut App);
+    /// The record directories (absolute) of the run's node tries in flight now, in key order. By
+    /// default the engine knows of none.
+    fn running_tries(&self, _run: &str) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+    /// The record directory of the run's current attempt. By default the engine knows of none.
+    fn attempt_dir(&self, _run: &str) -> Option<std::path::PathBuf> {
+        None
+    }
+    /// Halts the run: its processes stop and it waits for a person. By default refused.
+    fn halt_run(&self, run: &str, _cx: &mut App) -> Result<(), String> {
+        Err(format!("this engine cannot halt run {run}"))
+    }
+    /// Pauses the run: no new node starts, the running ones finish, then it reads Paused (its
+    /// log records `Paused`). By default refused.
+    fn pause_run(&self, run: &str, _cx: &mut App) -> Result<(), String> {
+        Err(format!("this engine cannot pause run {run}"))
+    }
+    /// Gives the run its work-ahead hook when it has none (the hooks live in engine memory, so a
+    /// run resumed after a restart lost it). By default nothing.
+    fn restore_work_ahead_hook(
+        &self,
+        _run: &str,
+        _hook: bongos_workflow::runner_claude::WorkAheadHook,
+    ) {
+    }
 }
 
 impl JobEngine for WorkflowEngine {
@@ -636,6 +666,40 @@ impl JobEngine for WorkflowEngine {
 
     fn interrupt_run(&self, run: &str, cx: &mut App) {
         self.interrupt_runs(&[run.to_string()], cx);
+    }
+
+    fn running_tries(&self, run: &str) -> Vec<std::path::PathBuf> {
+        let lifecycle = self.lifecycle();
+        let (Some(attempt), Some(state)) =
+            (lifecycle.current_attempt_dir(run), lifecycle.state(run))
+        else {
+            return Vec::new();
+        };
+        state
+            .running
+            .iter()
+            .map(|(key, node)| bongos_workflow::run_view::try_dir(&attempt, key, node.try_number))
+            .collect()
+    }
+
+    fn attempt_dir(&self, run: &str) -> Option<std::path::PathBuf> {
+        self.lifecycle().current_attempt_dir(run)
+    }
+
+    fn halt_run(&self, run: &str, cx: &mut App) -> Result<(), String> {
+        WorkflowEngine::halt(self, &run.to_string(), cx).map_err(|refusal| refusal.to_string())
+    }
+
+    fn pause_run(&self, run: &str, cx: &mut App) -> Result<(), String> {
+        WorkflowEngine::pause(self, &run.to_string(), cx).map_err(|refusal| refusal.to_string())
+    }
+
+    fn restore_work_ahead_hook(
+        &self,
+        run: &str,
+        hook: bongos_workflow::runner_claude::WorkAheadHook,
+    ) {
+        WorkflowEngine::restore_work_ahead_hook(self, &run.to_string(), hook);
     }
 }
 
@@ -833,6 +897,19 @@ impl Lanes {
                 let loading = cx.update(|cx| host.load_commit(&commit, cx));
                 loading.await;
             }
+            // A landed change to the lane files is not adopted until the roll applies it, so the
+            // table the last dispatcher kept may be an older commit than the verified one: it is
+            // read too, or the start is refused for a table "not read yet".
+            let kept = parts
+                .writer
+                .read(read_dispatcher_record)
+                .ok()
+                .flatten()
+                .and_then(|record| record.table_commit);
+            if let Some(commit) = kept {
+                let loading = cx.update(|cx| host.load_commit(&commit, cx));
+                loading.await;
+            }
             let previous = started.borrow().upgrade().map(Dispatcher);
             let result =
                 cx.update(|cx| start_verified(parts, events, project, request, previous, cx));
@@ -953,6 +1030,9 @@ fn start_verified(
         parts.writer.transact(|tx| {
             put_dispatcher(tx, &record)?;
             clear_unstarted(tx, &*parts.engine, &extensions, &now, app)?;
+            crate::store::release_ended_work_ahead(tx, &|run| {
+                crate::recovery::run_over(&*parts.engine, run)
+            })?;
             reconcile(tx, &counts)
         })
     })
@@ -1061,6 +1141,8 @@ pub(crate) fn pick_options_with(
         claimed_elsewhere: BTreeMap::new(),
         hosted: None,
         holds: BTreeMap::new(),
+        pipelining: false,
+        work_ahead_held: BTreeMap::new(),
     }
 }
 
@@ -1257,6 +1339,8 @@ pub(crate) struct Inner {
     stamp: RefCell<Option<StampFile>>,
     /// Lanes held waiting because their locations overlap another lane's, with the reason.
     overlapping: RefCell<BTreeMap<LaneId, String>>,
+    /// The work-ahead counters the last pick transaction wrote, for the dry run to show.
+    pipeline_counters: RefCell<Option<bongos_lanes_model::Counters>>,
     /// A pass is running.
     passing: Cell<bool>,
     /// A pass was asked for while one ran: `Some(full)`.
@@ -1337,6 +1421,23 @@ pub(crate) struct Inner {
     /// The unit a hosted job was planned for ([`crate::pick_extension::PlannedPick`]): a lane's
     /// remote claim asks for its task first. Read at each pass.
     planned: RefCell<Option<String>>,
+    /// The user setting `lanes.pipelining`, read at each pass: with the table's
+    /// `[pipeline].enabled` the picker may work leaves ahead of their parent.
+    pipelining: Cell<bool>,
+    /// The remote work-ahead records this engine holds, by leaf and lane, as far as it knows:
+    /// added when a claim is won or found by a recovery, removed once a release answered. Each
+    /// pass releases those no local work-ahead record shows its lane working.
+    held_ahead: RefCell<BTreeSet<(TaskId, LaneId)>>,
+    /// The leaf each lane won a work-ahead record of, until its evaluation settled it.
+    claimed_ahead: RefCell<BTreeMap<LaneId, TaskId>>,
+    /// The remote work-ahead records whose release is in flight.
+    releasing_ahead: RefCell<BTreeSet<(TaskId, LaneId)>>,
+    /// The work-ahead records another engine holds on the remote, by leaf, which fill the
+    /// picker's [`PickOptions::work_ahead_held`]: read again at each full pass, and added to when
+    /// a claim finds one.
+    ahead_elsewhere: RefCell<BTreeMap<TaskId, WorkAheadRecord>>,
+    /// The project's work-ahead watcher, made at the first pass that finds a work-ahead record.
+    work_ahead_watch: RefCell<Option<Rc<crate::work_ahead_watch::WorkAheadWatch>>>,
 }
 
 /// The key of `extension` in [`Inner::refreshing`].
@@ -1353,6 +1454,13 @@ enum LaneStep {
     /// The pick takes the first of these tasks (its candidates, best first), which must first be
     /// claimed on the remote; nothing was written.
     Claim(Vec<TaskId>),
+    /// The pick works the leaf `child` ahead of its parent, whose work-ahead record must first be
+    /// claimed on the remote; nothing was written.
+    ClaimAhead {
+        child: TaskId,
+        parent: TaskId,
+        edge: String,
+    },
 }
 
 /// How many tasks one remote claim asks for at most, best first.
@@ -1452,6 +1560,7 @@ impl Dispatcher {
             counts: RefCell::new(config.counts.clone()),
             stamp: RefCell::new(config.stamp.clone()),
             overlapping: RefCell::new(BTreeMap::new()),
+            pipeline_counters: RefCell::new(None),
             config,
             passing: Cell::new(false),
             again: Cell::new(None),
@@ -1478,6 +1587,12 @@ impl Dispatcher {
             taken_finished: RefCell::new(BTreeMap::new()),
             refreshing: RefCell::new(BTreeSet::new()),
             planned: RefCell::new(None),
+            pipelining: Cell::new(false),
+            held_ahead: RefCell::new(BTreeSet::new()),
+            claimed_ahead: RefCell::new(BTreeMap::new()),
+            releasing_ahead: RefCell::new(BTreeSet::new()),
+            ahead_elsewhere: RefCell::new(BTreeMap::new()),
+            work_ahead_watch: RefCell::new(None),
         }))
     }
 
@@ -1809,12 +1924,43 @@ impl Dispatcher {
             }
         }
         inner.passing.set(false);
+        self.refresh_work_ahead(cx);
         if self.end_if_at_rest(cx) {
             inner.ended.set(true);
         } else if self.run_ended() {
             inner.ended.set(true);
             self.forget_pick_reasons(cx);
         }
+    }
+
+    /// Lets the work-ahead watcher look at the records again. No watcher is made until a record
+    /// exists, so a project that does not pipeline gets none.
+    fn refresh_work_ahead(&self, cx: &mut App) {
+        let existing = self.0.work_ahead_watch.borrow().clone();
+        let watch = match existing {
+            Some(watch) => watch,
+            None => {
+                let any = self
+                    .parts()
+                    .writer
+                    .read(crate::store::read_work_ahead)
+                    .is_ok_and(|records| records.values().any(|record| record.engine.is_none()));
+                if !any {
+                    return;
+                }
+                let remote_poll = std::time::Duration::from_secs(u64::from(
+                    self.0.table.borrow().pipeline.remote_poll_seconds,
+                ));
+                let watch = crate::work_ahead_watch::WorkAheadWatch::for_dispatcher(
+                    self.parts(),
+                    remote_poll,
+                    cx,
+                );
+                *self.0.work_ahead_watch.borrow_mut() = Some(watch.clone());
+                watch
+            }
+        };
+        watch.refresh(cx);
     }
 
     /// Drops this project's picker reasons, as its dispatcher's run ended.
@@ -1843,9 +1989,10 @@ impl Dispatcher {
         };
         let extensions = PickExtensions::extensions(cx);
         let project = &self.0.config.project;
-        let Ok((state, holds)) = parts.writer.read(|read| {
+        let Ok((state, work_ahead, holds)) = parts.writer.read(|read| {
             Ok((
                 read_state(read)?,
+                read_work_ahead(read)?,
                 extension_holds(&extensions, read, project, &graph),
             ))
         }) else {
@@ -1863,6 +2010,7 @@ impl Dispatcher {
         }
         let table = self.0.table.borrow();
         let mut options = self.pick_options(&state, &graph, &table);
+        options.work_ahead_held = self.with_ahead_elsewhere(live_work_ahead(work_ahead, &graph));
         merge_holds(&mut options, &holds);
         let left_nothing = |reasons: &[bongos_lanes_model::Waiting]| {
             reasons
@@ -1925,10 +2073,12 @@ impl Dispatcher {
         self.0.pick_reasons.borrow_mut().clear();
         // The unit a hosted job was planned for, as the host last set it.
         *self.0.planned.borrow_mut() = crate::pick_extension::PlannedPick::current(cx);
+        self.0.pipelining.set(pipelining_setting(cx));
         // A full pass asks the remote again who holds a task.
         if full {
             self.0.claimed_elsewhere.borrow_mut().clear();
             self.0.passed_over.borrow_mut().clear();
+            self.refresh_ahead_elsewhere(cx);
         }
         let writer = &self.parts().writer;
         if let Err(error) = writer.transact(|tx| self.forget_stopped_above_count(tx)) {
@@ -1997,6 +2147,8 @@ impl Dispatcher {
             let transact = || {
                 with_parts(&parts, || {
                     parts.writer.transact(|tx| {
+                        // A retried attempt starts from none, so it leaves no stale counters.
+                        *self.0.pipeline_counters.borrow_mut() = None;
                         self.lane_transaction(
                             tx,
                             lane,
@@ -2035,6 +2187,9 @@ impl Dispatcher {
                     Err(error) => return Err(error),
                 },
             };
+            if let Some(counters) = self.0.pipeline_counters.borrow_mut().take() {
+                crate::dry_run::PipelineCounters::set(&self.0.config.project, counters, cx);
+            }
             match step {
                 LaneStep::Restart => self.0.restarts.set(self.0.restarts.get() + 1),
                 LaneStep::Nothing => {
@@ -2045,6 +2200,17 @@ impl Dispatcher {
                     self.drop_unused_claim(lane, cx);
                     self.0.declined.borrow_mut().remove(lane);
                     self.start_job(job, cx);
+                    return Ok(());
+                }
+                LaneStep::ClaimAhead {
+                    child,
+                    parent,
+                    edge,
+                } => {
+                    self.drop_unused_claim(lane, cx);
+                    if let Some(remote) = remote {
+                        self.claim_ahead_on_remote(lane.clone(), child, parent, edge, remote, cx);
+                    }
                     return Ok(());
                 }
                 LaneStep::Claim(candidates) => {
@@ -2183,6 +2349,9 @@ impl Dispatcher {
         };
         let table = self.0.table.borrow();
         let mut options = self.pick_options(state, graph, &table);
+        // Read in this transaction, so two lanes freeing at once never take one leaf ahead.
+        options.work_ahead_held =
+            self.with_ahead_elsewhere(live_work_ahead(read_work_ahead_in(tx)?, graph));
         merge_holds(&mut options, &holds);
         if let Some(passed) = self.0.passed_over.borrow().get(lane) {
             for (task, reason) in passed {
@@ -2194,6 +2363,35 @@ impl Dispatcher {
         }
         let planned = self.0.planned.borrow().clone();
         let outcome = pick_planned(graph, state, &table, lane, &options, planned.as_deref());
+        if table.pipeline.enabled && options.pipelining {
+            // A child's judgement is counted only when it differs from the last recorded one, so
+            // a pass that finds everything as it was writes nothing.
+            let lines = bongos_lanes_model::judge(graph, state, &table, lane, &options).lines;
+            let every_other_lane_busy = state
+                .lanes
+                .iter()
+                .all(|(id, record)| id == lane || record.job.is_some());
+            // Only a leaf this lane is assigned ahead of its parent counts as possible.
+            let taking = match &outcome {
+                PickOutcome::Assign(assignment) if assignment.work_ahead.is_some() => {
+                    match &assignment.work {
+                        AssignedWork::Leaf { task, .. } => Some(task.clone()),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(counters) = crate::pipeline_counters::record_judgements(
+                tx,
+                &self.0.config.run_id,
+                lane,
+                &lines,
+                every_other_lane_busy,
+                taking.as_ref(),
+            )? {
+                *self.0.pipeline_counters.borrow_mut() = Some(counters);
+            }
+        }
         match &outcome {
             PickOutcome::Nothing { reasons, .. } => {
                 self.0
@@ -2208,7 +2406,32 @@ impl Dispatcher {
         match outcome {
             PickOutcome::Assign(assignment) => {
                 // `runs_on` is set only when claims go to a remote authority.
-                if let Some(runs_on) = runs_on {
+                if let Some(runs_on) = runs_on
+                    && let (Some((parent, edge)), AssignedWork::Leaf { task: child, .. }) =
+                        (&assignment.work_ahead, &assignment.work)
+                {
+                    // A leaf worked ahead of its parent is worked only while the lane holds its
+                    // work-ahead record on the remote, taken with no task ref: the top-level
+                    // task's claim and owner stay as they are.
+                    if !self.holds_work_ahead(child, lane) {
+                        if self.claim_waits(child, lane, full)
+                            || self
+                                .0
+                                .releasing_ahead
+                                .borrow()
+                                .iter()
+                                .any(|(releasing, _)| releasing == child)
+                        {
+                            return Ok(LaneStep::Nothing);
+                        }
+                        return Ok(LaneStep::ClaimAhead {
+                            child: child.clone(),
+                            parent: parent.clone(),
+                            edge: edge.clone(),
+                        });
+                    }
+                    updated.runs_on = Some(runs_on.to_string());
+                } else if let Some(runs_on) = runs_on {
                     // The lane works on a task only while it holds that task's claim on the
                     // remote: a task it takes, and one of its own it resumes (stopped or ahead)
                     // after its claim was released, are claimed first. A claim whose release is
@@ -2253,6 +2476,17 @@ impl Dispatcher {
                         return Ok(LaneStep::Claim(candidates));
                     }
                     updated.runs_on = Some(runs_on.to_string());
+                }
+                if let (Some(_), AssignedWork::Leaf { task, .. }) =
+                    (&assignment.work_ahead, &assignment.work)
+                {
+                    let counters = crate::pipeline_counters::record_taken(
+                        tx,
+                        &self.0.config.run_id,
+                        lane,
+                        task,
+                    )?;
+                    *self.0.pipeline_counters.borrow_mut() = Some(counters);
                 }
                 assign_job(tx, state, lane, updated, assignment, commit, now)
             }
@@ -2427,6 +2661,7 @@ impl Dispatcher {
             self.0.stamp.borrow().clone(),
         );
         options.claimed_elsewhere = self.0.claimed_elsewhere.borrow().clone();
+        options.pipelining = self.0.pipelining.get();
         options
     }
 
@@ -2486,9 +2721,32 @@ impl Dispatcher {
                 run.as_ref(),
             )
             .await;
+            // A lane whose ref names a leaf it works ahead holds no task record: its work-ahead
+            // record is recovered instead, so a pass releases it once no job of the lane works
+            // the leaf.
+            let ahead = match &found {
+                Ok(None) => crate::remote_claims::recover_work_ahead(
+                    remote.state.as_ref(),
+                    &remote.engine,
+                    &lane,
+                    runner.as_deref(),
+                    run.as_ref(),
+                )
+                .await
+                .unwrap_or_else(|error| {
+                    log::warn!(
+                        "lanes: looking for the work-ahead record of {lane}, kept on the remote: {error}"
+                    );
+                    None
+                }),
+                _ => None,
+            };
             let Some(inner) = weak.upgrade() else {
                 return;
             };
+            if let Some(child) = ahead {
+                inner.held_ahead.borrow_mut().insert((child, lane.clone()));
+            }
             cx.update(|cx| Dispatcher(inner).claim_recovered(&lane, of_store, found, cx));
         })
         .detach();
@@ -2886,6 +3144,13 @@ impl Dispatcher {
     /// lane did not take (the pick changed between the win and the evaluation, or the lane
     /// stopped meanwhile) is released, so no claim outlives its use.
     fn drop_unused_claim(&self, lane: &LaneId, cx: &mut App) {
+        // A won work-ahead record is settled the same way: kept from the passes' releases until
+        // now, and released at once when the lane did not take its leaf.
+        if self.0.claimed_ahead.borrow_mut().remove(lane).is_some()
+            && let Some(remote) = self.remote_claims()
+        {
+            self.release_unheld_ahead(&remote, cx);
+        }
         let Some(won) = self.0.claimed.borrow().get(lane).cloned() else {
             return;
         };
@@ -2934,6 +3199,7 @@ impl Dispatcher {
             return;
         };
         self.recover_unlisted_lanes(state, &remote, cx);
+        self.release_unheld_ahead(&remote, cx);
         let holds = self.lanes_hold(state, cx);
         let due: Vec<(TaskId, LaneId)> = self
             .0
@@ -3006,6 +3272,10 @@ impl Dispatcher {
             let kept = self.kept_at_release(&state, graph.as_ref(), &task);
             self.release_on_remote(lane, task, kept, remote.clone(), cx);
         }
+        let ahead: Vec<(TaskId, LaneId)> = self.0.held_ahead.borrow().iter().cloned().collect();
+        for (child, lane) in ahead {
+            self.release_ahead_on_remote(lane, child, remote.clone(), cx);
+        }
     }
 
     /// Releases `lane`'s claim on `task` on the remote, keeping `kept` on the task's record,
@@ -3057,6 +3327,252 @@ impl Dispatcher {
                     Err(error) => {
                         log::warn!(
                             "lanes: releasing the remote claim of {lane} on {task}, kept for the next pass: {error}"
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Whether this engine holds `lane`'s work-ahead record of `child` on the remote and no
+    /// release of it is in flight.
+    fn holds_work_ahead(&self, child: &TaskId, lane: &LaneId) -> bool {
+        let key = (child.clone(), lane.clone());
+        self.0.held_ahead.borrow().contains(&key) && !self.0.releasing_ahead.borrow().contains(&key)
+    }
+
+    /// `records` (this engine's own, [`live_work_ahead`]) with the records another engine holds
+    /// on the remote: a record of another engine wins over a local one no lane here holds.
+    fn with_ahead_elsewhere(
+        &self,
+        mut records: BTreeMap<TaskId, WorkAheadRecord>,
+    ) -> BTreeMap<TaskId, WorkAheadRecord> {
+        for (child, record) in self.0.ahead_elsewhere.borrow().iter() {
+            if records.get(child).is_none_or(|local| local.lane.is_none()) {
+                records.insert(child.clone(), record.clone());
+            }
+        }
+        records
+    }
+
+    /// Reads again which work-ahead records another engine holds on the remote, for the picks
+    /// after the read answers. They are read with pipelining off too: the switch only restricts
+    /// what lanes here work ahead, and a leaf another engine works ahead is still not started
+    /// here. A read that fails keeps what was known.
+    fn refresh_ahead_elsewhere(&self, cx: &mut App) {
+        let Some(remote) = self.remote_claims() else {
+            return;
+        };
+        let weak = self.downgrade();
+        cx.spawn(async move |cx| {
+            let read =
+                crate::remote_claims::work_ahead_elsewhere(remote.state.as_ref(), &remote.engine)
+                    .await;
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            cx.update(|cx| match read {
+                Ok(elsewhere) => {
+                    let changed = *inner.ahead_elsewhere.borrow() != elsewhere;
+                    *inner.ahead_elsewhere.borrow_mut() = elsewhere;
+                    if changed {
+                        Dispatcher(inner).schedule(false, cx);
+                    }
+                }
+                Err(error) => {
+                    log::warn!("lanes: reading the work-ahead records of other engines: {error}");
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Claims the work-ahead record of the leaf `child` for `lane` on the remote, with the
+    /// lane's own ref, in one swap; the lane is evaluated again once it won. A lost or failed
+    /// claim takes nothing, and the lane picks again at the next pass.
+    fn claim_ahead_on_remote(
+        &self,
+        lane: LaneId,
+        child: TaskId,
+        parent: TaskId,
+        edge: String,
+        remote: RemoteClaims,
+        cx: &mut App,
+    ) {
+        self.0.claims.borrow_mut().insert(lane.clone());
+        let waiter = self.parts().host.claim_waiter(cx);
+        let runs_on = crate::engine_scope::runs_on_label(
+            &self.0.table.borrow(),
+            &lane.kind,
+            &remote.engine.to_string(),
+        );
+        let request = crate::remote_claims::WorkAheadRequest {
+            engine: remote.engine.clone(),
+            lane,
+            child,
+            parent,
+            edge,
+            runs_on: Some(runs_on),
+            runner: crate::engine_scope::EngineScope::current(cx).runner,
+            run: bongos_hosted_model::note::HostedRun::from_env(),
+        };
+        let at = unix_now(self.parts().host.as_ref());
+        let weak = self.downgrade();
+        cx.spawn(async move |cx| {
+            let outcome = crate::remote_claims::claim_work_ahead(
+                remote.state.as_ref(),
+                &request,
+                remote.retry,
+                waiter.as_ref(),
+                at,
+            )
+            .await;
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            cx.update(|cx| Dispatcher(inner).claim_ahead_done(&request, outcome, cx));
+        })
+        .detach();
+    }
+
+    /// What a work-ahead claim came to: a won record is held and the lane evaluated again, which
+    /// starts the job; otherwise the lane rests with the reason, and a record another engine holds
+    /// is left to it by the picker from now on.
+    fn claim_ahead_done(
+        &self,
+        request: &crate::remote_claims::WorkAheadRequest,
+        outcome: ClaimOutcome,
+        cx: &mut App,
+    ) {
+        let lane = &request.lane;
+        self.0.claims.borrow_mut().remove(lane);
+        if self.has_ended() {
+            return;
+        }
+        if let ClaimOutcome::Claimed { task, .. } = &outcome {
+            self.0.declined.borrow_mut().remove(lane);
+            self.0
+                .held_ahead
+                .borrow_mut()
+                .insert((task.clone(), lane.clone()));
+            self.0
+                .claimed_ahead
+                .borrow_mut()
+                .insert(lane.clone(), task.clone());
+            self.reevaluate(lane, cx);
+            return;
+        }
+        self.0
+            .declined
+            .borrow_mut()
+            .insert(lane.clone(), request.child.clone());
+        if let ClaimOutcome::Idle { skipped, .. } = &outcome {
+            for skipped in skipped {
+                if let crate::remote_claims::Skip::Owned {
+                    engine: Some(holder),
+                    ..
+                } = &skipped.skip
+                    && holder != &request.engine
+                {
+                    let record = WorkAheadRecord {
+                        child: request.child.clone(),
+                        parent: request.parent.clone(),
+                        edge: request.edge.clone(),
+                        state: WorkAheadState::Active,
+                        lane: None,
+                        run_id: None,
+                        pending_merge: None,
+                        merged_tip: None,
+                        changed: Vec::new(),
+                        engine: Some(holder.to_string()),
+                        accepted: None,
+                    };
+                    self.0
+                        .ahead_elsewhere
+                        .borrow_mut()
+                        .insert(request.child.clone(), record);
+                }
+            }
+        }
+        if let Some((state, reason)) = outcome.lane_rest() {
+            self.rest_lane(lane, state, reason);
+        }
+    }
+
+    /// Releases each remote work-ahead record of this engine that no local work-ahead record
+    /// shows its lane working (the job ended, its start was refused, or the lane never took the
+    /// leaf), unless its lane is claiming, has just won it, or its release is in flight. A store
+    /// that cannot be read releases nothing.
+    fn release_unheld_ahead(&self, remote: &RemoteClaims, cx: &mut App) {
+        if self.0.held_ahead.borrow().is_empty() {
+            return;
+        }
+        let records = match self.parts().writer.read(read_work_ahead) {
+            Ok(records) => records,
+            Err(error) => {
+                log::warn!("lanes: reading the work-ahead records to release: {error:#}");
+                return;
+            }
+        };
+        let due: Vec<(TaskId, LaneId)> = self
+            .0
+            .held_ahead
+            .borrow()
+            .iter()
+            .filter(|(child, lane)| {
+                let working = records
+                    .get(child)
+                    .is_some_and(|record| record.lane.as_ref() == Some(lane));
+                !working
+                    && !self.0.claims.borrow().contains(lane)
+                    && self.0.claimed_ahead.borrow().get(lane) != Some(child)
+            })
+            .cloned()
+            .collect();
+        for (child, lane) in due {
+            self.release_ahead_on_remote(lane, child, remote.clone(), cx);
+        }
+    }
+
+    /// Releases `lane`'s work-ahead record of `child` on the remote (the record kept with no
+    /// lane or run, the lane's ref deleted, in one swap), unless that release is in flight.
+    fn release_ahead_on_remote(
+        &self,
+        lane: LaneId,
+        child: TaskId,
+        remote: RemoteClaims,
+        cx: &mut App,
+    ) {
+        let key = (child.clone(), lane.clone());
+        if !self.0.releasing_ahead.borrow_mut().insert(key.clone()) {
+            return;
+        }
+        let waiter = self.parts().host.claim_waiter(cx);
+        let weak = self.downgrade();
+        cx.spawn(async move |cx| {
+            let released = crate::remote_claims::release_work_ahead(
+                remote.state.as_ref(),
+                &remote.engine,
+                &lane,
+                &child,
+                remote.retry,
+                waiter.as_ref(),
+            )
+            .await;
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            cx.update(|cx| {
+                inner.releasing_ahead.borrow_mut().remove(&key);
+                match released {
+                    Ok(_) => {
+                        inner.held_ahead.borrow_mut().remove(&key);
+                        Dispatcher(inner).reevaluate(&lane, cx);
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "lanes: releasing the work-ahead record of {lane} on {child}, kept for the next pass: {error}"
                         );
                     }
                 }
@@ -3300,6 +3816,46 @@ fn assign_job(
     updated.reason = None;
     updated.job = Some(job.clone());
     put_lane(tx, &updated)?;
+    // A leaf worked ahead of its parent: its record is written with the lane's job and run id, in
+    // this transaction. No owner record changes: the lane works the leaf without taking its
+    // top-level task.
+    if let (Some((parent, edge)), AssignedWork::Leaf { task, .. }) =
+        (&assignment.work_ahead, &assignment.work)
+    {
+        let existing = read_work_ahead_in(tx)?.remove(task);
+        let record = WorkAheadRecord {
+            child: task.clone(),
+            parent: parent.clone(),
+            edge: edge.clone(),
+            state: existing
+                .as_ref()
+                .map_or(WorkAheadState::Active, |record| record.state.clone()),
+            lane: Some(lane.clone()),
+            run_id: Some(job.run_id.clone()),
+            merged_tip: existing
+                .as_ref()
+                .and_then(|record| record.merged_tip.clone()),
+            // The run takes the changed files as its `work_ahead.changed` input: they mean the
+            // files merged since the review last ran.
+            changed: existing
+                .as_ref()
+                .filter(|_| !hands_over_changed(&assignment.inputs))
+                .map(|record| record.changed.clone())
+                .unwrap_or_default(),
+            accepted: existing.as_ref().and_then(|record| record.accepted),
+            pending_merge: existing.and_then(|record| record.pending_merge),
+            engine: None,
+        };
+        put_work_ahead(tx, &record)?;
+    } else if let AssignedWork::Leaf { task, .. } = &assignment.work
+        && hands_over_changed(&assignment.inputs)
+    {
+        // A review run of a leaf that is no longer worked ahead takes the files all the same.
+        if let Some(mut record) = read_work_ahead_in(tx)?.remove(task) {
+            record.changed.clear();
+            put_work_ahead(tx, &record)?;
+        }
+    }
     Ok(LaneStep::Start(PendingJob {
         lane: lane.clone(),
         job,
@@ -3308,6 +3864,13 @@ fn assign_job(
         refresh,
         unattended: assignment.unattended,
     }))
+}
+
+/// Whether `inputs` give the run the files forward merges changed.
+fn hands_over_changed(inputs: &[(String, String)]) -> bool {
+    inputs
+        .iter()
+        .any(|(name, _)| name == bongos_lanes_model::WORK_AHEAD_CHANGED_INPUT)
 }
 
 fn job_subject(work: &AssignedWork) -> RunSubject {
@@ -3320,6 +3883,33 @@ fn job_subject(work: &AssignedWork) -> RunSubject {
             kind, task: None, ..
         } => RunSubject::Other(kind.clone()),
     }
+}
+
+/// The user setting `lanes.pipelining`; off where the settings are not registered.
+pub(crate) fn pipelining_setting(cx: &App) -> bool {
+    use ::settings::Settings as _;
+    crate::LanesSettings::try_get(cx).is_some_and(|settings| settings.pipelining)
+}
+
+/// The work-ahead records the picker reads ([`PickOptions::work_ahead_held`]): every record but a
+/// free one (no lane or engine holds it) whose leaf `graph` shows finished, or a free active one
+/// whose parent is done, which no longer marks anything as worked ahead. A held record always
+/// stays, and so does one of an unfinished leaf whose parent changed or that is parked, until a
+/// person resolves it. So does an active one whose parent was cancelled: the watcher turns it
+/// into a parent change at its next evaluation, and until then the leaf is not picked as if its
+/// parent were done.
+pub(crate) fn live_work_ahead(
+    mut records: BTreeMap<TaskId, WorkAheadRecord>,
+    graph: &PickGraph,
+) -> BTreeMap<TaskId, WorkAheadRecord> {
+    let state = |task: &TaskId| graph.task(task).map(|task| task.state);
+    let finished = |task: &TaskId| state(task).is_some_and(TaskState::is_finished);
+    records.retain(|_, record| {
+        record.is_held()
+            || !(finished(&record.child)
+                || (record.state.is_active() && state(&record.parent) == Some(TaskState::Done)))
+    });
+    records
 }
 
 /// Whether a start refusal is the machine's (the lane waits) rather than the job's (the lane

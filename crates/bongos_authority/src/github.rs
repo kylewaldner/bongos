@@ -19,9 +19,9 @@ use anyhow::{Result, anyhow};
 use bongos_project_repo::{
     AUTHORITY_NAMESPACE, ActivitySource, AuthorityFactory, AuthorityOpen, AuthoritySettings,
     AuthoritySystem, AuthoritySystems, BackupMode, EngineEnvironment, Fresh, HandoffBundle,
-    HandoffSide, LandingRoute, LedgerAppend, Missing, REMOTE_REFS_BACKUP_OFF, RecordWrite,
-    RefreshReport, RemoteRestore, RetryWaiter, SharedLocks, SharedState, SharedWrites, StateError,
-    StateExporter, StateWriter, Swapped,
+    HandoffSide, LandingRoute, LedgerAppend, LedgerRead, Missing, REMOTE_REFS_BACKUP_OFF,
+    RecordWrite, RefreshReport, RemoteRestore, RetryWaiter, SharedLocks, SharedState, SharedWrites,
+    StateError, StateExporter, StateWriter, Swapped,
 };
 use bongos_project_repo_model::authority::{
     AuthorityRecord, EngineId, LandingPath, LockRecord, Provenance, RecordKey, RecordKind,
@@ -174,7 +174,8 @@ impl GithubAuthority {
             },
             options.retry_waiter.clone(),
             options.executor.clone(),
-        );
+        )
+        .with_clock(options.clock.clone());
         let mut cache_config = CacheConfig::new(
             project_id.clone(),
             store.clone(),
@@ -631,6 +632,10 @@ impl SharedState for ConnectedState {
 
     fn ledger_writes(&self) -> Task<Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>> {
         self.store.ledger_writes()
+    }
+
+    fn read_ledgers(&self, since: UnixSeconds) -> Task<Result<LedgerRead, StateError>> {
+        self.store.read_ledgers(since)
     }
 
     fn list(&self, kind: RecordKind) -> Task<Result<Vec<RecordKey>>> {

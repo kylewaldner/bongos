@@ -41,6 +41,7 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "Editor mode=full multibuffer"],
     &["Workspace", "Pane", "Editor mode=full scratch_buffer"],
     &["Workspace", "Pane", "Editor mode=full wait_buffer"],
+    &["Workspace", "Pane", "Editor mode=full GithubStatus"],
     &["Workspace", "Pane", "Markdown"],
     &["Workspace", "Pane", "MarkdownPreview"],
     &["Workspace", "Pane", "ImageViewer"],
@@ -50,6 +51,7 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "Diagnostics"],
     &["Workspace", "Pane", "UndoTree"],
     &["Workspace", "Pane", "InboxView"],
+    &["Workspace", "Pane", "RunnersView", "Editor mode=full"],
     &["Workspace", "Pane", "GitGraph"],
     &[
         "Workspace",

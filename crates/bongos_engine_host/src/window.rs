@@ -183,12 +183,17 @@ pub fn install_window(hosting: WindowHosting, cx: &mut App) {
         },
     );
     let served_hosting = hosting.clone();
+    let closed_clients = clients.clone();
     let served = Rc::new(
         move |loaded: &Arc<bongos_project_repo::LoadedProject>, cx: &mut App| {
             serve(&served_hosting, &clients, loaded.repo(), cx);
         },
     );
     ProjectOpening::install(opener, Some(served), cx);
+    ProjectOpening::install_closed(
+        Rc::new(move |id: &str, cx: &mut App| unserve(&closed_clients, id, cx)),
+        cx,
+    );
     // The writer serves its socket only while lanes are on.
     cx.observe_global::<SettingsStore>(move |cx| {
         if cx.has_global::<WriterHosts>() {
@@ -265,7 +270,7 @@ pub(crate) fn state_changes(
 
 /// Runs once a project is served: the writer announces itself, a client points its writes at
 /// the writer.
-fn serve(
+pub(crate) fn serve(
     hosting: &WindowHosting,
     clients: &Mutex<HashMap<String, HostClient>>,
     repo: &bongos_project_repo::ProjectRepo,
@@ -290,4 +295,17 @@ fn serve(
         access.hook_up_checks(cx);
         EngineAccesses::set(id, access, cx);
     }
+}
+
+/// Runs as the project `id` is closed here, before its writer is released: undoes [`serve`].
+/// Its writer host is dropped (the socket closes and `host.json` no longer names this process),
+/// its access is forgotten, and a client opened for it but never served goes.
+pub(crate) fn unserve(clients: &Mutex<HashMap<String, HostClient>>, id: &str, cx: &mut App) {
+    if cx.has_global::<WriterHosts>() {
+        cx.global_mut::<WriterHosts>()
+            .0
+            .retain(|host| host.repo().location().id != id);
+    }
+    EngineAccesses::remove(id, cx);
+    clients.lock().remove(id);
 }

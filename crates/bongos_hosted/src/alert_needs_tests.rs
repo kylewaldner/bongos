@@ -5,7 +5,10 @@ use bongos_hosted_model::dispatch::{Hold, PauseInput};
 use bongos_hosted_model::{HostedSettings, SelfHealing};
 use bongos_project_repo_model::authority::RecordKey;
 
-use crate::alert_needs::{Collected, FixItem, FixState, NeedInputs, WatcherLine, collect};
+use crate::alert_needs::{
+    CANCEL_RUN_ROUTE, Collected, FixItem, FixState, NeedInputs, QUEUE_CLOSE_ROUTE, SET_UP_ROUTE,
+    WINDOW_ROUTES, WatcherLine, clear_pause_route, collect, held_tasks, release_route,
+};
 use crate::dispatch::{Records, Stored, VERIFY_RECORD, VerifyCheck, VerifyRecord};
 
 /// The pass's injected clock; nothing here reads the wall clock.
@@ -623,4 +626,271 @@ fn alert_needs_no_fix_queue_gives_no_time_limit_needs_and_the_kind_stays_complet
     let collected = collect(&input);
     assert!(collected.needs.is_empty());
     assert_eq!(collected.complete, all_kinds());
+}
+
+#[test]
+fn alert_needs_held_task_with_no_fix_may_be_released() {
+    let mut records = Records::new();
+    halt(&mut records, "t1", None);
+    let read = held_tasks(&records, None);
+    assert!(!read.unparsable);
+    assert_eq!(read.tasks.len(), 1);
+    let held = &read.tasks[0];
+    assert_eq!(held.task, "t1");
+    assert!(held.may_release());
+    assert_eq!(held.held_by, None);
+    assert_eq!(held.halted_at, None);
+}
+
+#[test]
+fn alert_needs_held_task_held_by_a_fix_may_not_be_released_and_names_the_item() {
+    let mut records = Records::new();
+    halt(&mut records, "t1", Some("fixes#1"));
+    let items = [item("fixes#1", FixState::Open, 1, true)];
+    let read = held_tasks(&records, Some(&items));
+    let held = &read.tasks[0];
+    assert!(!held.may_release());
+    assert_eq!(held.held_by.as_deref(), Some("fixes#1"));
+    assert!(held.person_fix);
+    assert!(!held.fix_unseen);
+    assert_eq!(held.reason.as_deref(), Some("attempts reached"));
+}
+
+#[test]
+fn alert_needs_held_tasks_leave_out_lane_held_and_not_halted_records() {
+    let mut records = Records::new();
+    put(
+        &mut records,
+        RecordKey::Task("t1".to_string()),
+        "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = \"halted\"\n",
+    );
+    put(
+        &mut records,
+        RecordKey::Task("t2".to_string()),
+        "state = \"running\"\n",
+    );
+    halt(&mut records, "t3", None);
+    let read = held_tasks(&records, None);
+    let names: Vec<&str> = read.tasks.iter().map(|held| held.task.as_str()).collect();
+    assert_eq!(names, ["t3"]);
+}
+
+#[test]
+fn alert_needs_held_tasks_flag_an_unparsable_task_record() {
+    let mut records = Records::new();
+    put(
+        &mut records,
+        RecordKey::Task("t1".to_string()),
+        "state = [unterminated",
+    );
+    let read = held_tasks(&records, None);
+    assert!(read.unparsable);
+    assert!(read.tasks.is_empty());
+}
+
+#[test]
+fn alert_needs_rendered_needs_of_a_fixture_set_are_unchanged() {
+    let mut records = Records::new();
+    halt(&mut records, "a", None);
+    halt(&mut records, "b", Some("fixes#1"));
+    halt(&mut records, "c", Some("fixes#2"));
+    halt(&mut records, "d", Some("fixes#9"));
+    put(
+        &mut records,
+        RecordKey::Hosted("evidence-5".to_string()),
+        "run = \"5\"\ntask = \"a\"\nreason = \"gone\"\nevents = [\"e1\", \"e2\"]\n",
+    );
+    let settings = settings(true);
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Ok(vec![
+        item("fixes#1", FixState::Open, 1, true),
+        item("fixes#2", FixState::Claimed, 1, false),
+    ]));
+    let collected = collect(&input);
+    let rendered: Vec<String> = collected
+        .needs
+        .iter()
+        .map(|need| {
+            format!(
+                "{}|{}|{}|{:?}|{}",
+                need.kind.word(),
+                need.subject,
+                need.reason,
+                need.evidence,
+                need.clear
+            )
+        })
+        .collect();
+    assert_eq!(
+        rendered,
+        [
+            "needs-you|a|Task a is halted on GitHub-hosted lanes and no fix holds it|[\"reason: gone\", \"class: runner-lost\", \"attempts: 3\", \"e1\", \"e2\"]|bongos github release a",
+            "needs-you|b|Task b is held by fix fixes#1, which only a person can answer|[\"class: runner-lost\", \"attempts: 3\"]|bongos queue close fixes#1 --reason \"<what you did>\"",
+        ]
+    );
+    assert!(!collected.complete.contains(&NeedKind::NeedsYou));
+}
+
+#[test]
+fn alert_needs_released_unowned_record_is_listed_and_an_owned_one_is_not() {
+    use bongos_hosted_model::acted::{ActedBy, Actor};
+    let by = |at: u64| ActedBy {
+        actor: Actor::Person {
+            name: "kyle".to_string(),
+        },
+        at,
+        reason: "try again".to_string(),
+    };
+    let body = |lane: Option<&str>, at: u64| {
+        let mut table = toml::Table::new();
+        if let Some(lane) = lane {
+            table.insert("lane".to_string(), toml::Value::String(lane.to_string()));
+        }
+        table.insert(
+            "released".to_string(),
+            toml::Value::try_from(by(at)).unwrap(),
+        );
+        toml::to_string(&table).unwrap()
+    };
+    let mut records = Records::new();
+    put(
+        &mut records,
+        RecordKey::Task("a".to_string()),
+        &body(None, 1_700_000_000),
+    );
+    put(
+        &mut records,
+        RecordKey::Task("b".to_string()),
+        &body(None, 1_700_000_500),
+    );
+    put(
+        &mut records,
+        RecordKey::Task("owned".to_string()),
+        &body(Some("build-1"), 1_700_000_900),
+    );
+    halt(&mut records, "h", None);
+    let read = held_tasks(&records, None);
+    assert_eq!(
+        read.released,
+        [
+            ("b".to_string(), by(1_700_000_500)),
+            ("a".to_string(), by(1_700_000_000))
+        ]
+    );
+    assert_eq!(read.tasks.len(), 1);
+    assert_eq!(read.tasks[0].released, None);
+}
+
+#[test]
+fn alert_needs_window_routes_are_on_in_collect_and_named_in_the_body() {
+    assert!(WINDOW_ROUTES);
+    assert_eq!(
+        release_route(WINDOW_ROUTES),
+        Some("`github: release task` (C-c f G l)")
+    );
+    assert_eq!(
+        clear_pause_route(WINDOW_ROUTES),
+        Some("`github: clear pause` (C-c f G p)")
+    );
+    assert_eq!(
+        release_route(true),
+        Some("`github: release task` (C-c f G l)")
+    );
+    assert_eq!(
+        clear_pause_route(true),
+        Some("`github: clear pause` (C-c f G p)")
+    );
+    assert_eq!(release_route(false), None);
+    assert_eq!(clear_pause_route(false), None);
+
+    let mut records = Records::new();
+    halt(&mut records, "t1", None);
+    let settings = settings(false);
+    let mut input = inputs(&records, &settings);
+    input.pause_seen = Some(PauseInput {
+        ends_in_minutes: 30,
+        first_seen_age_minutes: settings.timing.max_pause_minutes + 1,
+    });
+    let collected = collect(&input);
+    assert_eq!(
+        keys(&collected),
+        ["needs-you/t1", "dispatch-held/pause-over-limit"]
+    );
+    let windows: Vec<_> = collected
+        .needs
+        .iter()
+        .map(|need| need.window.as_deref())
+        .collect();
+    assert_eq!(windows, [release_route(true), clear_pause_route(true)]);
+    let scrub = |text: &str| text.to_string();
+    let bodies: Vec<String> = collected
+        .needs
+        .iter()
+        .map(|need| {
+            bongos_hosted_model::alerts::render_body("p", need, 1, NOW, &scrub).expect("renders")
+        })
+        .collect();
+    assert!(
+        bodies[0]
+            .contains("To clear it, in the window run `github: release task` (C-c f G l), or run:")
+    );
+    assert!(bodies[0].contains("bongos github release t1"));
+    assert!(
+        bodies[1]
+            .contains("To clear it, in the window run `github: clear pause` (C-c f G p), or run:")
+    );
+    assert!(bodies[1].contains("bongos github clear-pause"));
+}
+
+#[test]
+fn alert_needs_queue_close_set_up_and_cancel_run_window_routes_are_on() {
+    let mut records = Records::new();
+    halt(&mut records, "t1", Some("fixes#1"));
+    let mut settings = settings(true);
+    settings.switches.dispatch = true;
+    let depth = settings.self_healing.repair_depth;
+    let lines = [line("overrun", "12", "overrun:12:job", false)];
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Ok(vec![
+        item("fixes#1", FixState::Open, 1, true),
+        item("fixes#2", FixState::Exhausted, depth, false),
+        time_limit_item("fixes#3", FixState::Open, 1),
+    ]));
+    input.time_limits = true;
+    input.hold = Some(Hold::VerifyNotPassed);
+    input.watch = &lines;
+    let windows = |collected: &Collected| -> Vec<(String, Option<String>)> {
+        collected
+            .needs
+            .iter()
+            .map(|need| (need.key(), need.window.clone()))
+            .collect()
+    };
+    let route = |text: &str| Some(text.to_string());
+    assert_eq!(
+        windows(&collect(&input)),
+        [
+            ("needs-you/t1".to_string(), route(QUEUE_CLOSE_ROUTE)),
+            (
+                "repair-exhausted/fixes#2".to_string(),
+                route(QUEUE_CLOSE_ROUTE)
+            ),
+            ("dispatch-held/verify".to_string(), route(SET_UP_ROUTE)),
+            ("watcher/overrun:12".to_string(), route(CANCEL_RUN_ROUTE)),
+            ("time-limit/fixes#3".to_string(), route(QUEUE_CLOSE_ROUTE)),
+        ]
+    );
+    assert_eq!(QUEUE_CLOSE_ROUTE, "`queue: close`");
+    assert_eq!(SET_UP_ROUTE, "`github: set up`");
+    assert_eq!(CANCEL_RUN_ROUTE, "`github: cancel run`");
+
+    let failed = failed_verify();
+    input.verify_failed = Some(&failed);
+    let collected = collect(&input);
+    let verify = collected
+        .needs
+        .iter()
+        .find(|need| need.key() == "verify-failed/verify")
+        .unwrap();
+    assert_eq!(verify.window.as_deref(), Some(SET_UP_ROUTE));
 }

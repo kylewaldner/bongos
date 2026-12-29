@@ -421,6 +421,38 @@ of the project's repositories in a workspace of its own (a repository with a pro
 - **First run.** First-run setup still ends by focusing the Work panel; it does not open the projects
   list.
 
+### Removing a project
+
+Archiving and removing differ. `project: archive` keeps everything and only hides the project;
+`project: unarchive` brings it back. `project: remove` forgets the project on this machine and deletes
+its parts. It first shows what it deletes (the state folder, the working copies, the project's
+approval and inbox records), what it keeps and what a discard would lose, and asks before it acts. It
+has no key binding. By default it keeps the project's repository and its files folder. The same
+remove runs without a window as `bongos-headless project remove <project id or folder>`:
+
+- `--delete-repository` also deletes the repository, and `--delete-files` also deletes the files
+  folder. With both, the project's folder is removed too, but only when nothing is left in it;
+  otherwise it is kept.
+- `--discard` goes ahead over working copies that are not landed, branches with commits not pushed
+  (only checked with `--delete-repository`) and unsaved buffers, losing that work; the remove lists
+  what is lost.
+- `--yes` skips the `Remove? [y/N]` question; without a terminal and without `--yes` the command
+  changes nothing.
+
+A remove is refused, and nothing changes, while work is running in the project, while a bongos window
+or an engine host holds the project open, when a path to delete is not safe to delete, or when a check
+could not tell (for example a failed git command). Unlanded working copies, unpushed branches and
+unsaved buffers also refuse unless `--discard` is given. A project that is already partly gone (a
+working copy folder deleted by hand, say) is removed all the same: the missing parts are listed as
+already missing, and when the repository is kept, its stale `git worktree` entries are pruned.
+
+Exit codes: 0 removed, 1 refused or cancelled (also an unknown project, an unreadable record or
+missing git), 2 usage, 3 a partial failure (the registration is
+kept until everything else is deleted; run the remove again to finish).
+
+Removing a project never touches its repository on GitHub: only folders on this machine are deleted,
+and a project that has a GitHub remote can be added again from it.
+
 ## Chat sessions
 
 Chats run Claude Code and Codex in terminals bound to a task. They are on by default and need the
@@ -1406,7 +1438,7 @@ you start them, and they stop at a job boundary, never in the middle of a job.
 - **Settings.** All under `lanes`, user level: `enabled` (true), `reevaluate_interval` (60
   seconds between looks for work), `exit_when_idle` (false), `on_interruption` (`ask`),
   `on_last_window_close` (`ask`), `dry_run_limit` (12),
-  `staleness_timeout_seconds` (60), `save_max_file_bytes` (10485760) and `host` with
+  `staleness_timeout_seconds` (60), `save_max_file_bytes` (10485760), `pipelining` (true; while off a project's `[pipeline]` table is read and ignored) and `host` with
   `idle_exit_seconds` (300), `start_timeout_seconds` (15), `handover_timeout_seconds` (1800) and
   `log_max_bytes` (1048576). A lane run waiting on a person shows a desktop notification only
   while `notifications.enabled` (false) and `notifications.lane_gates` (true) are both on. The
@@ -1417,6 +1449,54 @@ you start them, and they stop at a job boundary, never in the middle of a job.
   and `g` refreshes. A lane job runs in the lane's own trees. `dry-run` and `pick` are served by
   whichever process holds the writer (a running host answers them), and `lanes start` carries
   `--until`, `--max-jobs` and `--unattended` to the host.
+
+## Step pipelining
+
+Step pipelining lets lanes work one step ahead along a chain of tasks that wait on each other. With
+`a -> b -> c`, a free lane starts `b` on top of `a`'s unmerged code once `a` is in review, merges
+`a`'s review fixes forward into `b` while it works, and starts `c` only once `a` is done and `b` is
+in review. It is the same on a developer's machine and on a hosted runner.
+
+- **The switches.** Two things must be on. `lanes.pipelining` is a user setting, on by default;
+  while it is off a project's `[pipeline]` table is read and ignored. The project's
+  `definitions/lanes/lanes.toml` has a `[pipeline]` table with `enabled` (false when the table is
+  absent), `safe_point_wait_seconds` (120: how long a merge waits for a running node before the
+  agent is asked to stop at a safe point) and `remote_poll_seconds` (60: how often a runner looks
+  at its parent's pushed branch). The Work settings page has a switch for the project that flips
+  `[pipeline] enabled` and lands the edit as you (`lanes: toggle pipelining`; no key is bound to
+  it). A task or a group opts out with `pipeline = false` in its `task.toml`.
+- **What works ahead.** Normal work always comes first: only a lane with nothing else to take
+  works a leaf ahead. The leaf waits on an `after` or `stacked_on` edge to one sibling that is in
+  review and has a branch; the sibling is not itself worked ahead and its own edges are done; the
+  area rule and the workflow limit apply as for any job of the leaf. The lane starts the leaf
+  itself, on a branch cut from the parent's branch, and records the parent in the leaf's
+  `work_ahead_parent`; it does not take the owner of the leaf's top-level task. A rule that lists
+  `ready` or `in-progress` still matches the leaf, though it is blocked. A task you started by
+  hand keeps the normal rules, and the ship todo of a worked-ahead leaf waits until its parent is
+  done.
+- **Forward merges.** Whenever the parent's branch moves (a review fix, say) its new commits are
+  merged into the leaf's branch: merges only, never a rebase or a forced update. With no run on
+  the leaf the merge goes into its branch; between two nodes, into the run's tree, with a notice
+  for the next node; while a node runs, the node is handed a notice and a marker and the agent's
+  hook merges at its next stop (a node with no hook gets the notice at the start of its prompt).
+  The agent is told the parent's new commits, the files they changed and any conflicts, without
+  being restarted. A conflict is left for the agent to resolve; a run whose node ended without
+  resolving it halts with "forward merge conflict unresolved: <files>". A merge that changed
+  files after the leaf's review ran reopens the review, with the files in the task's history.
+- **The parent changes.** If the parent is halted, cancelled, split or rewritten, the leaf's
+  record becomes "parent changed": nothing is merged, the live run pauses at its next node
+  boundary and no new job of the leaf starts. `lanes: resolve parent change` asks for the leaf and
+  then to continue, rebase onto the default branch, or park it.
+- **Landing.** When the parent is done the lane makes the last merge from the branch the parent
+  landed on (the default branch, or the group's), the leaf is based on it, `work_ahead_parent`
+  clears, its pull request is retargeted to that branch (`gh pr edit --base`), its record is
+  deleted and its history says "its parent landed: now based on <branch>".
+- **In the Lanes view and the dry run.** A lane row working ahead says "working ahead: <task> on
+  <parent>, up to date" (or how many parent commits are not merged yet), or "parent changed: <why>"
+  with a button for `lanes: resolve parent change`; the header counts "N working ahead, M parent
+  changed". `lanes: dry run` says under each waiting task "work ahead: yes on build-1" or "work
+  ahead: no (the parent is not in review)", and `bongos lanes dry-run --json` has them as
+  `work_ahead`.
 
 ## Graph edits and the rebalancer
 
@@ -1984,7 +2064,8 @@ repository holds the profiles; nothing about a machine is in the app. A project 
   `{trigger}`, `{project_name}`, `{xdg_config_home}` and the slots of a timer.
 - **Install actions.** Six kinds: `make_directory`, `make_link`, `set_variable` (writes an
   environment file for a scope, never a secret value), `install_timer`, `run_command` (a script from
-  the profile's folder, with `skip_if` and `undo` scripts) and `write_file` (from a template). An
+  the profile's folder, with `skip_if` and `undo` scripts; on a runner a command is stopped after
+  10 minutes unless its `timeout_minutes` says 1 to 120) and `write_file` (from a template). An
   install shows every line, command, path and variable name first, runs only after you confirm, and
   records what it made. Uninstall reverses only what the record says bongos made, lists what it
   keeps and what it cannot reverse, and refuses while the project's lanes run. What you confirmed is
@@ -2168,6 +2249,22 @@ says so. Every verb also refuses under local authority: run `project: hand over 
   run `github dispatch --project <checkout> [--report]`, `github job --project <checkout> --kind
   <kind>`, `github finish`, `github verify-job --nonce <nonce>` and `github prepare` (clones the
   declared repositories with a credential helper that reads each token from the environment).
+- **Window commands.** `github: release task` (`C-c f G l`) lists the tasks kept halted and
+  releases the one you pick, after confirmation and with a reason. `github: clear pause`
+  (`C-c f G p`) clears the recorded pause, after confirmation. `github: show evidence` shows the
+  evidence record of a run, picked from the tasks kept halted. In the `github: status` buffer
+  `enter` on a held task's line releases it, and `enter` on the pause line clears the pause. The
+  alerts of held tasks and pauses name these commands before the command line. Each `bongos github`
+  word and where to find it:
+
+  | Word | In the window |
+  | --- | --- |
+  | `requirements`, `status`, `set-up`, `regenerate`, `switch` | in the window already |
+  | `sync`, `cancel run` | window only |
+  | `release`, `clear-pause`, `evidence <run>` | window commands `github: release task`, `github: clear pause`, `github: show evidence` |
+  | `dispatch`, `job`, `finish`, `prepare`, `verify-job`, `branch`, `warm`, `cache-key`, `cache-budget`, `cache-prune`, `cache-place`, `cache-fit` | command line only: they run inside hosted jobs or timer workflows |
+  | `generate-files` | command line only: it writes the workflow files of an example project in another repository |
+
 - **Tokens.** Create one fine-grained token per row, limited to the repositories named, and store it
   as a secret under the name `github.toml` gives it. The generated files never put a token in a
   URL. Minimum scopes:
@@ -2857,6 +2954,18 @@ An issue closed by a person while its need stands is opened again by the next pa
   alerts on: an older engine does not read the table, so the pass it runs opens no issue and closes
   none, and two engines on different releases would disagree about the alerts.
 
+## Active runners
+
+`runners: show` (`C-c f A`) opens a chart buffer of the runs of the project's lanes and hosted
+jobs, grouped under their tasks. It is on by default; set `runners.enabled` to false to turn it
+off. A second `C-c f A` goes to the project's open chart. `g` refreshes it, and the header says
+when the remote data is stale. `runners: dump` writes the chart's model as text.
+
+- `runners.window_minutes`: how much history the chart shows.
+- `runners.keep_finished_minutes`: how long a finished run stays on it.
+- `runners.skew_tolerance_seconds`: the clock difference to the remote that is ignored.
+- `runners.fold_finished_groups`: fold a group whose runs have all finished into one row.
+
 ## Headless binary
 
 `bongos-headless` runs a project's lanes with no display and no display libraries: the same engine as
@@ -3244,6 +3353,27 @@ keybindings` from the command palette and pick a profile.
 - **Your keymap.** `keymap.json` loads last, so a binding of yours wins under every profile.
 
 The keys of every command under each profile are in [docs/keybindings.md](docs/keybindings.md).
+
+## Menus
+
+The menu bar has ten menus: the application menu (named bongos, and on macOS the first menu of the
+system bar), File, Edit, View, Go, Work, Chat, Notes, Window and Help. On Linux and Windows they
+show in the title bar when `title_bar.show_menus` is on; with it off, the title bar has one
+application menu button, and F10 opens it.
+
+- **Find and Replace.** The Edit menu's Find and Replace entries run the Emacs commands: Search
+  Forward and Backward (also as regexp searches) are incremental search, and Query Replace, Query
+  Replace Regexp, Replace String and Replace Regexp are query replace. They open the echo-area
+  prompt of those commands, not a search bar.
+- **Keymap profiles.** The key shown next to an entry is the key of the active profile
+  (`base_keymap`), and it changes when you switch profile.
+- **Settings.** An entry whose command the palette hides is left out of the bar. With `chats.enabled`
+  off the Chat menu has no chat commands, and with `lanes.enabled` or `inbox.enabled` off the Work
+  menu has no Lanes or Inbox entries; a menu left empty disappears. On Linux the bar shows such a
+  change when the window next redraws, not at the instant the setting changes.
+- **macOS.** The menus are the same as on Linux, and the application menu also holds Services and
+  Hide. About is in both the application menu and Help, and Quit is in both the application menu
+  and File.
 
 ## Incremental search
 

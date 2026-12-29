@@ -40,8 +40,8 @@ retries = 2
 # Pushes the branch and adopts its open pull request, or opens one when it has none; every later
 # node reads the pull request as `nodes.publish.pr`. A task in a branch-owning group is told apart
 # by `target`: a `direct` group lands by a merge (nothing is pushed or opened), and a
-# `pull-request` group's pull request is against the group branch, which no parent pull request
-# stacks it on, so it is never rebased. A task outside a group has no `target`.
+# `pull-request` group's pull request is against the group branch (a worked-ahead child's is
+# against its parent's branch until the parent lands), and is never rebased by this workflow. A task outside a group has no `target`.
 [nodes.publish]
 kind = "program"
 purpose = "Push the branch and make sure it has an open pull request"

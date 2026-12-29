@@ -1,6 +1,7 @@
 use crate::plan::fixtures::{host_is_project, private_with_host};
 use crate::plan::{HostedPlan, PlanSecret, SecretHome, SecretReceiver, SecretRole};
 use crate::requirements::*;
+use bongos_project_profile_model::scope::VariableScope;
 
 fn summary(list: &[Requirement]) -> Vec<(Kind, String)> {
     list.iter().map(|r| (r.kind, r.name.clone())).collect()
@@ -273,7 +274,7 @@ fn secret(name: &str, role: SecretRole, repository: Option<&str>, kind: &str) ->
         receivers: vec![SecretReceiver {
             kind: kind.into(),
             profile: "ci".into(),
-            scope: "all".into(),
+            scope: VariableScope::All,
             variable: "GH_TOKEN".into(),
         }],
     }

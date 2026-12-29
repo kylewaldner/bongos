@@ -138,6 +138,19 @@ fn join_of_split_is_the_file_for_every_fixture() {
 }
 
 #[test]
+fn work_ahead_parent_is_state_and_round_trips_through_split_and_join() {
+    let mut file = parse_task(FULL).unwrap();
+    file.work_ahead_parent = Some("parent-task".to_string());
+    let (definition, state) = split(&file);
+    let text = toml::to_string(&definition).unwrap();
+    assert!(!text.contains("work_ahead_parent"), "{text}");
+    assert!(reserved_keys_in(&definition).is_empty(), "{text}");
+    assert_eq!(state.work_ahead_parent.as_deref(), Some("parent-task"));
+    let state = toml::from_str(&toml::to_string(&state).unwrap()).unwrap();
+    assert_eq!(join(definition, state), file);
+}
+
+#[test]
 fn join_of_split_survives_a_file_round_trip_of_each_half() {
     for file in fixture_files() {
         let (definition, state) = split(&file);
@@ -166,6 +179,7 @@ fn state_fields_stay_out_of_the_definition_and_the_reverse() {
         "ship_overridden",
         "default_visibility",
         "rebase_ack_sha",
+        "work_ahead_parent",
         "started",
     ] {
         assert!(
@@ -249,6 +263,7 @@ fn each_reserved_state_key_in_a_definition_is_reported_by_name() {
         "branch" => "branch = \"b\"\n",
         "base" => "base = \"main\"\n",
         "base_sha" => "base_sha = \"abc\"\n",
+        "work_ahead_parent" => "work_ahead_parent = \"p\"\n",
         "worktree" => "worktree = \"/w\"\n",
         "claims" => "claims = []\n",
         "history" => "history = []\n",

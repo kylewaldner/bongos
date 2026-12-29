@@ -51,7 +51,7 @@ use {
 pub use bongos_inbox_engine::{
     Inbox, InboxDirs, InboxEvent, InboxSettings, InboxState, MOVED_MESSAGE, OFF_MESSAGE, OpOutcome,
     Operation, RESCAN_INTERVAL, Reporter, RescanTimer, Snapshot, Stats, WATCH_LATENCY, exporter,
-    init_engine, periodic_rescan, remote, set_work_tree, targets,
+    init_engine, periodic_rescan, project_sources, remote, set_work_tree, targets,
 };
 
 pub use actions::{ActionHandler, ActionOutcome, InboxActions, ItemRef};

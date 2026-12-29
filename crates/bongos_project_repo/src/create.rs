@@ -3,6 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
+use bongos_project_repo_model::removal::{
+    RemovalInProgress, UNFINISHED_REMOVAL, refuse_unfinished_removal,
+};
 use bongos_project_repo_model::{layout, split};
 use bongos_work_model::ProjectFile;
 use bongos_work_model::{Kind, TaskFile, new_id, serialize_project};
@@ -67,6 +70,9 @@ pub enum CreateError {
     NoTitle,
     #[error("{0} already exists")]
     Exists(PathBuf),
+    /// A removal of a project with the same state folder stopped before it ended.
+    #[error("{}", UNFINISHED_REMOVAL)]
+    RemovalInProgress { tombstone: PathBuf },
     #[error("{context}: {source}")]
     Io {
         context: String,
@@ -202,6 +208,10 @@ impl ProjectRepo {
             return Err(CreateError::NoTitle);
         }
         let folder = request.folder.clone();
+        let state = request.layout.resolve(&request.layout.state, &folder);
+        if let Err(RemovalInProgress { tombstone }) = refuse_unfinished_removal(&state) {
+            return Err(CreateError::RemovalInProgress { tombstone });
+        }
         if folder.exists() {
             return Err(CreateError::Exists(folder));
         }

@@ -337,13 +337,22 @@ enum GithubWord {
         run: String,
     },
     /// Release a task kept halted, so a lane takes it again: its record loses its kept state and
-    /// its note, in one write. A task a fix item or a lane holds is refused.
+    /// its note, in one write that records who released it (a job, an agent or the command line)
+    /// and why. A task a fix item or a lane holds is refused.
     Release {
         /// The task, by id.
         task: String,
+        /// Why the task is released.
+        #[arg(long)]
+        reason: Option<String>,
     },
-    /// Clear the recorded pause of the hosted lanes, so the next pass dispatches again.
-    ClearPause,
+    /// Clear the recorded pause of the hosted lanes, so the next pass dispatches again; the clear
+    /// is recorded with who cleared it (a job, an agent or the command line) and why.
+    ClearPause {
+        /// Why the pause is cleared.
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// Set up the hosted workflows without a window (also written `set up`), after a proof of a
     /// person.
     SetUp {
@@ -429,8 +438,8 @@ impl GithubWord {
                 GithubWord::CachePlace { args } => ("cache-place", args.clone()),
                 GithubWord::CacheFit { args } => ("cache-fit", args.clone()),
                 GithubWord::Evidence { run } => ("evidence", vec![run.clone()]),
-                GithubWord::Release { task } => ("release", vec![task.clone()]),
-                GithubWord::ClearPause => ("clear-pause", Vec::new()),
+                GithubWord::Release { task, .. } => ("release", vec![task.clone()]),
+                GithubWord::ClearPause { .. } => ("clear-pause", Vec::new()),
                 // Taken by `hosted_setup_cli` before any read mode is named from this.
                 GithubWord::SetUp { .. }
                 | GithubWord::Regenerate { .. }
@@ -895,6 +904,17 @@ pub trait Env {
     }
 }
 
+/// The payload of `github clear-pause` and `github release`: the actor this process is, by the
+/// variables `var` looks up, and the reason when one is given.
+fn acted_payload(reason: Option<&str>, var: &dyn Fn(&str) -> Option<String>) -> Value {
+    let actor = bongos_hosted_model::acted::Actor::from_vars(var);
+    let mut payload = json!({ "actor": actor });
+    if let Some(reason) = reason {
+        payload["reason"] = json!(reason);
+    }
+    payload
+}
+
 /// What a command printed and how it ended.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
@@ -1054,7 +1074,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             | GithubWord::Branch { .. }
             | GithubWord::Evidence { .. }
             | GithubWord::Release { .. }
-            | GithubWord::ClearPause
+            | GithubWord::ClearPause { .. }
             | GithubWord::SetUp { .. }
             | GithubWord::Regenerate { .. }
             | GithubWord::Switch { .. },
@@ -1109,19 +1129,21 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
         return github_evidence(&project, run, env);
     }
     if let Word::Github {
-        verb: GithubWord::Release { task },
+        verb: GithubWord::Release { task, reason },
     } = &parsed.word
     {
+        let mut payload = acted_payload(reason.as_deref(), &|name| env.var(name));
+        payload["task"] = json!(task);
         return github_dispatch::in_host(
             &project,
             env,
             "bongos github release",
             "release",
-            json!({ "task": task }),
+            payload,
         );
     }
     if let Word::Github {
-        verb: GithubWord::ClearPause,
+        verb: GithubWord::ClearPause { reason },
     } = &parsed.word
     {
         return github_dispatch::in_host(
@@ -1129,7 +1151,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             env,
             "bongos github clear-pause",
             "clear-pause",
-            json!({}),
+            acted_payload(reason.as_deref(), &|name| env.var(name)),
         );
     }
     if let Word::Github {
@@ -1973,7 +1995,7 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
             };
             let writer = match attach {
                 Ok(writer) => writer,
-                Err(failure) => return start_failed(&failure),
+                Err(failure) => return start_failed(&failure, env),
             };
             send(
                 env,
@@ -1987,7 +2009,7 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
                 Some(writer) => writer,
                 None => match env.start_host(project, "bongos run", false) {
                     Ok(writer) => writer,
-                    Err(failure) => return start_failed(&failure),
+                    Err(failure) => return start_failed(&failure, env),
                 },
             };
             send(
@@ -2012,7 +2034,7 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
                 (None, NoWriter::StartHost) => {
                     match env.start_host(project, &format!("bongos {namespace} {verb}"), false) {
                         Ok(writer) => writer,
-                        Err(failure) => return start_failed(&failure),
+                        Err(failure) => return start_failed(&failure, env),
                     }
                 }
                 (None, NoWriter::Read(args)) => {
@@ -2174,14 +2196,42 @@ fn newer_schema_refusal(log: &Path) -> Option<String> {
     .then(|| message.to_string())
 }
 
-fn start_failed(failure: &StartFailure) -> Outcome {
+/// How many of the last lines of a host's log a failed start shows.
+const LOG_TAIL_LINES: usize = 20;
+
+/// The most bytes of a host's log a failed start shows.
+const LOG_TAIL_BYTES: usize = 4096;
+
+/// The last lines of `log`, at most [`LOG_TAIL_LINES`] and [`LOG_TAIL_BYTES`], cut on a char
+/// boundary, with the secrets of `env` scrubbed; empty when the log cannot be read or is blank.
+fn log_tail(log: &Path, env: &dyn Env) -> String {
+    let Ok(bytes) = std::fs::read(log) else {
+        return String::new();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let secrets = hosted_setup_cli::secret_values(&|name| env.var(name));
+    let scrub = bongos_hosted::scrub::Scrub::new(secrets, Vec::<String>::new(), None);
+    // Scrub before cutting, so a secret the byte cut would split is masked whole.
+    let tail = scrub.text(&lines[lines.len().saturating_sub(LOG_TAIL_LINES)..].join("\n"));
+    let mut start = tail.len().saturating_sub(LOG_TAIL_BYTES);
+    while !tail.is_char_boundary(start) {
+        start += 1;
+    }
+    tail[start..].trim().to_string()
+}
+
+fn start_failed(failure: &StartFailure, env: &dyn Env) -> Outcome {
     if let Some(message) = newer_schema_refusal(&failure.log) {
         return Outcome::fail(EXIT_REFUSED, message);
     }
-    Outcome::fail(
-        EXIT_HOST_START,
-        format!("{}; see {}", failure.message, failure.log.display()),
-    )
+    let mut text = format!("{}; see {}", failure.message, failure.log.display());
+    let tail = log_tail(&failure.log, env);
+    if !tail.is_empty() {
+        text.push('\n');
+        text.push_str(&tail);
+    }
+    Outcome::fail(EXIT_HOST_START, text)
 }
 
 /// `{ "<kind>": { "verb": ..., "payload": ... } }` as the wire's `HostCommand`.
@@ -2710,19 +2760,11 @@ pub(crate) mod real {
             .map_or(DEFAULT_START_TIMEOUT, Duration::from_secs_f64)
     }
 
-    #[cfg(target_os = "linux")]
-    fn start_time(pid: u32) -> Option<u64> {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        let after = stat.rsplit_once(')')?.1;
-        after.split_whitespace().nth(19)?.parse().ok()
+    pub(crate) fn start_time(pid: u32) -> Option<u64> {
+        bongos_workflow::process::start_time(pid)
     }
 
-    #[cfg(not(target_os = "linux"))]
-    fn start_time(_pid: u32) -> Option<u64> {
-        None
-    }
-
-    fn process_is(pid: u32, recorded: Option<u64>) -> bool {
+    pub(crate) fn process_is(pid: u32, recorded: Option<u64>) -> bool {
         if pid == 0 {
             return false;
         }

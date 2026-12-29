@@ -62,6 +62,7 @@ mod markdown_keymap_tests;
 mod mcp_keymap_tests;
 #[cfg(test)]
 mod meanings_tests;
+pub(crate) mod menus;
 #[cfg(test)]
 mod meta_key_docs_tests;
 #[cfg(test)]
@@ -105,6 +106,8 @@ mod quick_search_keymap_tests;
 mod rectangle_keymap_tests;
 #[cfg(test)]
 mod review_keymap_tests;
+#[cfg(test)]
+mod runners_keymap_tests;
 #[cfg(test)]
 mod scratch_keymap_tests;
 #[cfg(test)]
@@ -2531,8 +2534,7 @@ fn reload_keymaps(cx: &mut App, mut user_key_bindings: Vec<KeyBinding>) {
     }
     cx.bind_keys(user_key_bindings);
 
-    let menus = app_menus(cx);
-    cx.set_menus(menus);
+    menus::set_menus(cx);
     // On Windows, this is set in the `update_jump_list` method of the `HistoryManager`.
     #[cfg(not(target_os = "windows"))]
     cx.set_dock_menu(dock_menu(cx));
@@ -5940,6 +5942,7 @@ pub(crate) mod tests {
                 "review",
                 "roll",
                 "routing",
+                "runners",
                 "scratch",
                 "scratch_list",
                 "search",

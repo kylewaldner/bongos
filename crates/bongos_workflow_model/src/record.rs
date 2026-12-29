@@ -640,6 +640,29 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         lost: bool,
     },
+    /// A forward merge of the parent task `parent` into a worked-ahead child's tree, at
+    /// `merged_at` (RFC 3339): `commits` of the parent's commits came in, changing `files`;
+    /// `conflicts` are the paths left conflicted, `delayed` the reason the merge waits, and
+    /// `told_at` when the agent was told of it. A checkpoint only.
+    ForwardMerged {
+        parent: String,
+        #[serde(default)]
+        commits: usize,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        conflicts: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delayed: Option<String>,
+        merged_at: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        told_at: Option<String>,
+    },
+    /// The work-ahead notice `n` was given to the agent at `at` (RFC 3339). A checkpoint only.
+    WorkAheadNotice {
+        n: u32,
+        at: String,
+    },
 }
 
 /// The trees a start held for its start preflight leaves to make (`StartDeferred`): the run
@@ -1617,6 +1640,18 @@ pub struct ConsentAnswer {
     pub at: String,
 }
 
+/// One forward merge of a parent task into a worked-ahead child's tree (`ForwardMerged`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForwardMerge {
+    pub parent: String,
+    pub commits: usize,
+    pub files: Vec<String>,
+    pub conflicts: Vec<String>,
+    pub delayed: Option<String>,
+    pub merged_at: String,
+    pub told_at: Option<String>,
+}
+
 /// The state of one attempt, rebuilt from its events by [`replay`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RunState {
@@ -1731,6 +1766,11 @@ pub struct RunState {
     /// The `ask_once` rules a person allowed for this run (`PolicyConsented`): the consent rows
     /// every later try's `policy.json` carries.
     pub policy_consents: BTreeSet<String>,
+    /// The forward merges of a parent's commits into this worked-ahead child's tree, in log
+    /// order (`ForwardMerged`).
+    pub forward_merges: Vec<ForwardMerge>,
+    /// The work-ahead notices given to the agent, as `(n, at)` in log order (`WorkAheadNotice`).
+    pub work_ahead_notices: Vec<(u32, String)>,
     /// The questions held for a person, by key (`QuestionHeld`, removed by `QuestionAnswered`).
     pub questions: BTreeMap<NodeKey, Question>,
     /// The blocked steps, with the stop-list item each stopped on (`Blocked`, removed by
@@ -2725,6 +2765,24 @@ fn apply(state: &mut RunState, event: &Event) {
         }
         // Informational: the probe is no try; its cost is the ledger's to show.
         Event::UsageProbe { .. } => {}
+        Event::ForwardMerged {
+            parent,
+            commits,
+            files,
+            conflicts,
+            delayed,
+            merged_at,
+            told_at,
+        } => state.forward_merges.push(ForwardMerge {
+            parent: parent.clone(),
+            commits: *commits,
+            files: files.clone(),
+            conflicts: conflicts.clone(),
+            delayed: delayed.clone(),
+            merged_at: merged_at.clone(),
+            told_at: told_at.clone(),
+        }),
+        Event::WorkAheadNotice { n, at } => state.work_ahead_notices.push((*n, at.clone())),
         Event::SessionResumed { key, n, .. } => {
             let resumes = state.resumes.entry(key.clone()).or_insert(0);
             *resumes = (*resumes).max(*n);

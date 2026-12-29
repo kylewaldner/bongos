@@ -25,7 +25,10 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
 };
 use settings::Settings as _;
-use ui::{Color, Icon, IconName, Label, LabelCommon as _, LabelSize, prelude::*, v_flex};
+use ui::{
+    Color, ContextMenu, Icon, IconName, Label, LabelCommon as _, LabelSize, prelude::*,
+    right_click_menu, v_flex,
+};
 use util::ResultExt as _;
 use workspace::Workspace;
 use workspace::item::{Item, ItemEvent};
@@ -230,6 +233,10 @@ pub trait LanesSource {
     fn hosted_caps(&self, _cx: &App) -> Vec<bongos_lanes::CapUsage> {
         Vec::new()
     }
+    /// The halted tasks as last read, for the halted rows.
+    fn hosted_halted(&self, _cx: &App) -> Vec<bongos_lanes::HaltedRow> {
+        Vec::new()
+    }
     /// The tasks' remote records as last read and where they were read, for the hosted rows' run
     /// links and age.
     fn hosted_held(
@@ -243,6 +250,21 @@ pub trait LanesSource {
             Vec::new(),
             bongos_project_repo_model::authority::Provenance::Live,
         )
+    }
+    /// The leaves worked ahead of their parents, for the lane rows' marker and the header counts.
+    fn work_ahead(&self, _cx: &App) -> Vec<bongos_lanes::WorkAheadFact> {
+        Vec::new()
+    }
+    /// The pipelining counters of the project's newest dispatcher run, for the header.
+    fn pipeline_counters(&self, _cx: &App) -> Option<bongos_lanes_model::Counters> {
+        None
+    }
+    /// The progress the hosted lanes last published, for the hosted rows' phase and branches.
+    fn hosted_progress(
+        &self,
+        _cx: &App,
+    ) -> Vec<(bongos_lanes_model::LaneId, bongos_lanes_model::Progress)> {
+        Vec::new()
     }
     /// The lanes' status, from the run state and records.
     fn status(&self, cx: &App) -> Result<LanesStatus>;
@@ -304,7 +326,11 @@ impl LanesSource for StoreLanes {
     }
 
     fn hosted_caps(&self, cx: &App) -> Vec<bongos_lanes::CapUsage> {
-        bongos_lanes::HostedCapUsage::get(cx)
+        bongos_lanes::HostedCapUsage::get(&self.repo.location().id, cx)
+    }
+
+    fn hosted_halted(&self, cx: &App) -> Vec<bongos_lanes::HaltedRow> {
+        bongos_lanes::halted_rows(&bongos_lanes::HostedHalted::get(cx))
     }
 
     fn hosted_held(
@@ -314,15 +340,44 @@ impl LanesSource for StoreLanes {
         Vec<(String, bongos_lanes::remote_claims::TaskClaim)>,
         bongos_project_repo_model::authority::Provenance,
     ) {
-        let held = cx
-            .try_global::<bongos_lanes::remote_claims::HeldTasks>()
-            .map(|held| held.0.clone())
-            .unwrap_or_default();
-        (held, bongos_lanes::HostedReadProvenance::get(cx))
+        let project = &self.repo.location().id;
+        (
+            bongos_lanes::remote_claims::HeldTasks::get(project, cx),
+            bongos_lanes::HostedReadProvenance::get(project, cx),
+        )
+    }
+
+    fn hosted_progress(
+        &self,
+        cx: &App,
+    ) -> Vec<(bongos_lanes_model::LaneId, bongos_lanes_model::Progress)> {
+        bongos_lanes::remote_claims::HostedLaneProgress::get(&self.repo.location().id, cx)
     }
 
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<StateEvent>> {
         Some(self.repo.state()?.opened_writer()?.subscribe())
+    }
+
+    fn pipeline_counters(&self, cx: &App) -> Option<bongos_lanes_model::Counters> {
+        bongos_lanes::PipelineCounters::get(&self.repo.location().id, cx)
+    }
+
+    fn work_ahead(&self, _cx: &App) -> Vec<bongos_lanes::WorkAheadFact> {
+        let Some(state) = self.repo.state() else {
+            return Vec::new();
+        };
+        let records = state
+            .read(bongos_lanes::read_work_ahead)
+            .unwrap_or_default();
+        records
+            .into_values()
+            .filter(|record| record.is_held() || !record.state.is_active())
+            .map(|record| bongos_lanes::WorkAheadFact {
+                mark: bongos_lanes_model::WorkAheadMark::of(&record),
+                child: record.child,
+                unmerged: None,
+            })
+            .collect()
     }
 
     fn status(&self, _cx: &App) -> Result<LanesStatus> {
@@ -427,7 +482,7 @@ impl LanesView {
             .detach();
         // A remote read of the hosted lanes (a pass, `github: status` or `github: sync`) sets the
         // caps and the held tasks together; the rows are built again from them.
-        cx.observe_global::<bongos_lanes::remote_claims::HeldTasks>(|this, cx| this.rebuild(cx))
+        cx.observe_global::<bongos_lanes::github_host::HostedViews>(|this, cx| this.rebuild(cx))
             .detach();
         view._changes_task = view.source.changes().map(|mut changes| {
             cx.spawn(async move |this: WeakEntity<Self>, cx| {
@@ -508,6 +563,10 @@ impl LanesView {
                 &WaitTextFormatters::global(cx),
                 &|task| source.arrival(task, cx),
             );
+            bongos_lanes::apply_work_ahead(&mut rows, &source.work_ahead(cx), &|task| {
+                source.goal(task, cx)
+            });
+            bongos_lanes::apply_pipeline_counters(&mut rows, source.pipeline_counters(cx).as_ref());
             let now = (self.clock)();
             rows.source_note = source.source_note(now.timestamp().max(0) as u64, cx);
             for row in &mut rows.rows {
@@ -520,11 +579,12 @@ impl LanesView {
             rows.hosted = bongos_lanes::hosted_rows_of_status(
                 status,
                 &held,
-                &bongos_lanes::remote_claims::HostedLaneProgress::get(cx),
+                &source.hosted_progress(cx),
                 &provenance,
                 now,
                 now.timestamp().max(0) as u64,
             );
+            rows.halted = source.hosted_halted(cx);
             rows.caps_line = bongos_lanes::caps_line(&source.hosted_caps(cx));
             self.rows = Some(rows);
         }
@@ -612,6 +672,8 @@ impl LanesView {
             return;
         }
         self.point = index.min(rows.len() - 1);
+        let task = self.lane_at_point().and_then(|(_, task, _)| task);
+        bongos_work_model::SelectedTask::set(task.map(|task| task.0), cx);
         let handle = match rows[self.point] {
             PointRow::Section(section, _) => self.sections[section].handle.clone(),
             _ => self.focus_handle.clone(),
@@ -619,6 +681,11 @@ impl LanesView {
         self.tell_sections_the_point();
         window.focus(&handle, cx);
         cx.notify();
+    }
+
+    /// Selects a halted row: its task becomes the selected task.
+    pub fn select_halted(&mut self, task: &str, cx: &mut Context<Self>) {
+        bongos_work_model::SelectedTask::set(Some(task.to_string()), cx);
     }
 
     /// The lane row at point, with its task and run; `None` on any other row. A row of what
@@ -702,6 +769,25 @@ impl Focusable for LanesView {
     }
 }
 
+/// The action that releases the halted task of `row`, built by name (this crate does not depend
+/// on the crate that defines it). `None` when the row is held by a fix item, when the action is
+/// not registered, or while the command palette hides it (until the hosted commands are turned
+/// on, and while lanes are off), so the row's menu then has no Release entry.
+pub fn release_action(row: &bongos_lanes::HaltedRow, cx: &App) -> Option<Box<dyn gpui::Action>> {
+    if !row.may_release {
+        return None;
+    }
+    let action = cx
+        .build_action(
+            "github::ReleaseTaskFor",
+            Some(serde_json::json!({ "task": row.task })),
+        )
+        .ok()?;
+    let hidden = command_palette_hooks::CommandPaletteFilter::try_global(cx)
+        .is_some_and(|filter| filter.is_hidden(action.as_ref()));
+    (!hidden).then_some(action)
+}
+
 impl Render for LanesView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
@@ -772,6 +858,39 @@ impl Render for LanesView {
                             cx.listener(move |this, _, window, cx| this.set_point(at, window, cx)),
                         )
                         .child(Label::new(text))
+                        .children(lane.work_ahead.iter().flat_map(|note| {
+                            let marker_color = if note.needs_resolution {
+                                Color::Warning
+                            } else {
+                                Color::Muted
+                            };
+                            let mut parts = vec![
+                                Label::new(note.marker.clone())
+                                    .color(marker_color)
+                                    .into_any_element(),
+                                Label::new(note.waits.clone())
+                                    .color(Color::Muted)
+                                    .into_any_element(),
+                            ];
+                            if note.needs_resolution {
+                                parts.push(
+                                    Button::new(
+                                        ("lanes-view-resolve", lane_index),
+                                        "Resolve parent change",
+                                    )
+                                    .on_click(|_, window, cx| {
+                                        use gpui::Action as _;
+                                        window.dispatch_action(
+                                            crate::actions::lanes::ResolveParentChange
+                                                .boxed_clone(),
+                                            cx,
+                                        );
+                                    })
+                                    .into_any_element(),
+                                );
+                            }
+                            parts
+                        }))
                         .children(
                             lane.allowed
                                 .iter()
@@ -796,6 +915,37 @@ impl Render for LanesView {
                             .into_any_element()
                     }),
             );
+            if !rows.halted.is_empty() {
+                lines.push(
+                    div()
+                        .px_2()
+                        .pt_2()
+                        .child(Label::new("halted").color(Color::Muted))
+                        .into_any_element(),
+                );
+            }
+            for (halted_index, halted) in rows.halted.iter().enumerate() {
+                let halted_task = halted.task.clone();
+                let row = div()
+                    .id(("lanes-view-halted", halted_index))
+                    .px_2()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_halted(&halted_task, cx);
+                    }))
+                    .child(Label::new(halted.text()).color(Color::Muted));
+                lines.push(match release_action(halted, cx) {
+                    Some(action) => right_click_menu(("lanes-view-halted-menu", halted_index))
+                        .trigger(move |_, _, _| row)
+                        .menu(move |window, cx| {
+                            let action = action.boxed_clone();
+                            ContextMenu::build(window, cx, move |menu, _, _| {
+                                menu.action("Release", action.boxed_clone())
+                            })
+                        })
+                        .into_any_element(),
+                    None => row.into_any_element(),
+                });
+            }
             if !rows.needs_you.is_empty() {
                 lines.push(
                     div()

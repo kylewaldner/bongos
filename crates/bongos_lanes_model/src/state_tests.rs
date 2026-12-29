@@ -627,3 +627,45 @@ fn an_old_progress_record_without_fans_reads_with_none() {
     assert!(progress.fans.is_empty());
     assert!(!toml::to_string(&progress).unwrap().contains("fans"));
 }
+
+#[test]
+fn progress_of_a_lane_working_a_leaf_ahead_carries_its_marker() {
+    use crate::work_ahead::{PendingMerge, WorkAheadRecord, WorkAheadState};
+
+    let record = WorkAheadRecord {
+        child: task("c"),
+        parent: task("a"),
+        edge: "after".to_string(),
+        state: WorkAheadState::Active,
+        lane: Some(lane("build", 1)),
+        run_id: Some("run-1".to_string()),
+        pending_merge: Some(PendingMerge {
+            parent_sha: "abc".to_string(),
+            started_at: "t1".to_string(),
+            conflicts: Vec::new(),
+            in_tree: false,
+            try_dir: None,
+        }),
+        merged_tip: Some("def".to_string()),
+        changed: Vec::new(),
+        engine: None,
+        accepted: None,
+    };
+    let progress = Progress {
+        work_ahead: Some(WorkAheadMark::of(&record)),
+        ..Progress::default()
+    };
+    let mark = progress.work_ahead.clone().unwrap();
+    assert_eq!(mark.parent, task("a"));
+    assert_eq!(mark.merged_tip.as_deref(), Some("def"));
+    assert!(mark.merge_pending);
+    let text = toml::to_string(&progress).unwrap();
+    assert_eq!(toml::from_str::<Progress>(&text).unwrap(), progress);
+    // A lane that works no leaf ahead writes no marker, and an old record reads with none.
+    assert!(
+        !toml::to_string(&Progress::default())
+            .unwrap()
+            .contains("work_ahead")
+    );
+    assert_eq!(toml::from_str::<Progress>("").unwrap().work_ahead, None);
+}

@@ -63,9 +63,17 @@ pub const PASS_RECORD: &str = "pass";
 pub const VERIFY_RECORD: &str = "verify";
 /// The `hosted/` record of a recorded pause.
 pub const PAUSE_RECORD: &str = "pause";
+/// The `hosted/` record of the last pause a person or job cleared before it ended.
+pub const PAUSE_CLEARED_RECORD: &str = "pause-cleared";
 /// The `hosted/` records every pass reads by name: the pass, verify and pause records and the
 /// alert record ([`ALERTS_RECORD`]), which the alert sync after the pass swaps at the version read.
-const KNOWN_RECORDS: [&str; 4] = [PASS_RECORD, VERIFY_RECORD, PAUSE_RECORD, ALERTS_RECORD];
+const KNOWN_RECORDS: [&str; 5] = [
+    PASS_RECORD,
+    VERIFY_RECORD,
+    PAUSE_RECORD,
+    PAUSE_CLEARED_RECORD,
+    ALERTS_RECORD,
+];
 /// The prefix of a firing record's name.
 pub const FIRING_PREFIX: &str = "firing-";
 /// The timer workflow file the chain starts.
@@ -473,6 +481,27 @@ pub struct VerifyCheck {
 pub struct PauseRecord {
     /// When the pause ends, in unix seconds.
     pub until: u64,
+    /// Why the pause was set, when the writer said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// When the pause was set, in unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+}
+
+/// The body of `hosted/pause-cleared`: the pause that was cleared and who cleared it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PauseCleared {
+    /// When the cleared pause would have ended, in unix seconds.
+    pub until: u64,
+    /// Why the cleared pause was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// When the cleared pause was set, in unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+    /// Who cleared it, when, and why.
+    pub cleared_by: bongos_hosted_model::acted::ActedBy,
 }
 
 /// What a pass did.
@@ -655,7 +684,7 @@ pub fn high_water(records: &Records, runs: &[RunInfo], kinds: &[String]) -> BTre
         }
     }
     for (key, stored) in records {
-        let RecordKey::Task(_) = key else {
+        let (RecordKey::Task(_) | RecordKey::WorkAhead(_)) = key else {
             continue;
         };
         let Ok(table) = stored.body.parse::<toml::Table>() else {
@@ -696,6 +725,14 @@ fn key_set(
         .iter()
         .map(|id| RecordKey::Task(id.clone()))
         .collect();
+    // The work-ahead records of the leaves, which the health step gives back as it does a task
+    // claim of a dead job.
+    keys.extend(
+        options
+            .task_ids
+            .iter()
+            .map(|id| RecordKey::WorkAhead(id.clone())),
+    );
     for kind in &options.kinds {
         let last = slots.get(kind).copied().unwrap_or(0);
         keys.extend((1..=last).filter_map(|slot| lane_key(kind, slot)));
@@ -857,7 +894,7 @@ fn unclaimed_firings(records: &Records) -> Vec<Firing> {
             };
             let id = name.strip_prefix(FIRING_PREFIX)?;
             let table: toml::Table = stored.body.parse().ok()?;
-            (!table.contains_key("claimed")).then(|| Firing { id: id.to_string() })
+            (!table.contains_key("claimed")).then(|| Firing::new(id))
         })
         .collect();
     firings.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1311,7 +1348,7 @@ pub fn run_pass(
             let mut firings = unclaimed_firings(&records);
             for id in &report.seams.firings {
                 if !firings.iter().any(|firing| firing.id == *id) {
-                    firings.push(Firing { id: id.clone() });
+                    firings.push(Firing::new(id.clone()));
                 }
             }
             // A firing a still-pending start carries is already dispatched; its job will claim it.
@@ -1356,7 +1393,7 @@ pub fn run_pass(
     // The starts, each with the firing the plan consumed for it (the first start of the trigger
     // kind when the plan fired one).
     // Under the fair plan a firing goes with the start its pick names.
-    let mut fired = planned.fired.iter();
+    let mut fired = planned.fired.iter().peekable();
     let starts: Vec<StartEntry> = planned
         .starts
         .iter()
@@ -1374,8 +1411,10 @@ pub fn run_pass(
                         .find(|firing| &firing.id == id)
                         .map(|firing| firing.id.clone())
                 })
-            } else if Some(&start.kind) == settings.trigger_kind.as_ref() {
-                fired.next().map(|firing| firing.id.clone())
+            } else if let Some(trigger) = settings.trigger_kind.as_deref() {
+                fired
+                    .next_if(|firing| firing.kind_or(trigger) == start.kind)
+                    .map(|firing| firing.id.clone())
             } else {
                 None
             };

@@ -2652,6 +2652,18 @@
     "refresh_interval_seconds": 60,
     "max_writes_per_minute": 6,
   },
+  // The active runners chart: the runs of lanes and hosted jobs over time. While `enabled` is
+  // false, nothing here is used. `window_minutes` is how much history the chart shows,
+  // `keep_finished_minutes` how long a finished run stays on it, `skew_tolerance_seconds` the
+  // clock difference to the remote that is ignored, and `fold_finished_groups` whether a group
+  // whose runs have all finished is folded into one row. A project may override the numbers.
+  "runners": {
+    "enabled": true,
+    "window_minutes": 120,
+    "keep_finished_minutes": 30,
+    "skew_tolerance_seconds": 5,
+    "fold_finished_groups": false,
+  },
   // GitHub-hosted lanes: lanes that run as workflow jobs on GitHub. While `enabled` is false,
   // no hosted lane starts and the `github:` commands are hidden. A project's `definitions/github/github.toml` holds the rest.
   // `pr_poll_seconds` is how often the pull requests of hosted lanes are polled and
@@ -2952,6 +2964,9 @@
     // The largest file, in bytes, kept when a lane tree is saved before a reset; larger files
     // are skipped and listed.
     "save_max_file_bytes": 10485760,
+    // Whether a project's [pipeline] table in lanes.toml takes effect. On by default. While it
+    // is off the table is read and ignored.
+    "pipelining": true,
     // How the engine host that runs lanes behaves.
     "host": {
       // Seconds an engine host with no lane running and no client waits before it exits.
