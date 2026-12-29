@@ -83,7 +83,8 @@ const RIGHT: &str = "gamma";
 async fn two_editors(
     cx: &mut TestAppContext,
 ) -> (Entity<Editor>, Entity<Editor>, &mut VisualTestContext) {
-    let (workspace, cx) = setup(cx).await;
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
     let (left, right) = cx.update(|window, cx| {
         let center = split_center(&workspace, 2, window, cx);
         let left = add_text_editor(&workspace, &center[0], LEFT, window, cx);
@@ -212,7 +213,8 @@ async fn clear_removes_every_label_and_fade_and_leaves_the_text(cx: &mut TestApp
 
 #[gpui::test]
 async fn clearing_with_a_closed_editor_clears_the_rest(cx: &mut TestAppContext) {
-    let (workspace, cx) = setup(cx).await;
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
     let (center, left, right) = cx.update(|window, cx| {
         let center = split_center(&workspace, 2, window, cx);
         let left = add_text_editor(&workspace, &center[0], LEFT, window, cx);

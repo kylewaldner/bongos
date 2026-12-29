@@ -30,7 +30,8 @@ struct Fixture<'a> {
 
 /// Two editors side by side, focus and cursor at the start of the left one.
 async fn fixture(cx: &mut TestAppContext) -> Fixture<'_> {
-    let (workspace, cx) = setup(cx).await;
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
     let (left, right) = cx.update(|window, cx| {
         let center = split_center(&workspace, 2, window, cx);
         let left = add_text_editor(&workspace, &center[0], &left_text(), window, cx);
@@ -385,7 +386,8 @@ async fn a_new_start_clears_the_labels_of_the_first(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn no_visible_editor_starts_nothing(cx: &mut TestAppContext) {
-    let (workspace, cx) = setup(cx).await;
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
     let called = Rc::new(RefCell::new(false));
     let flag = called.clone();
     cx.update(|window, cx| {
@@ -428,7 +430,8 @@ async fn line_mode_jumps_by_label_and_reports_no_lines_after_start_returns(
 
     // One line, and the cursor is on it: no candidate. The outcome is reported once `start`
     // has returned, never inside the workspace update.
-    let (workspace, cx) = setup(cx).await;
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
     let editor = cx.update(|window, cx| {
         let center = split_center(&workspace, 1, window, cx);
         let editor = add_text_editor(&workspace, &center[0], "only", window, cx);
@@ -489,7 +492,8 @@ async fn the_query_is_echoed(cx: &mut TestAppContext) {
 async fn a_jump_in_another_window_is_independent(cx: &mut TestAppContext) {
     let mut other_app = cx.clone();
     let mut f = fixture(cx).await;
-    let (other, other_cx) = setup(&mut other_app).await;
+    let (other, mut other_cx) = setup(&mut other_app).await;
+    let other_cx = &mut other_cx;
     let other_editor = other_cx.update(|window, cx| {
         let center = split_center(&other, 1, window, cx);
         let editor = add_text_editor(&other, &center[0], "alpha beta", window, cx);
