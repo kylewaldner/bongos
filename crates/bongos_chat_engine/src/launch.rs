@@ -32,8 +32,6 @@ use crate::{AgentCommand, ChatWriteError};
 pub const CONTEXT_FILE: &str = "context.md";
 /// Claude's appended system prompt.
 pub const SYSTEM_FILE: &str = "system.md";
-/// Codex's instructions file.
-pub const CODEX_INSTRUCTIONS_FILE: &str = "codex-instructions.md";
 /// Claude's `--settings` file: the `SessionStart` hook and the bell.
 pub const CLAUDE_SETTINGS_FILE: &str = "claude-settings.json";
 /// Claude's plugin directory, holding the type's skills.

@@ -322,8 +322,8 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     fn capture_session_id(&self, query: &CaptureQuery) -> Option<String> {
-        // The newest transcript created after launch, unless one of them names this chat.
-        pick_newest(query, transcripts(query))
+        // The newest unclaimed transcript created since launch.
+        pick_newest(transcripts(query))
     }
 }
 
@@ -397,7 +397,7 @@ fn transcripts(query: &CaptureQuery) -> Vec<Candidate> {
             let id = path.file_stem()?.to_str()?.to_string();
             let created = created_at(&path)?;
             (is_uuid(&id) && created >= query.since && !query.claimed.contains(&id))
-                .then_some(Candidate { id, path, created })
+                .then_some(Candidate { id, created })
         })
         .collect()
 }
