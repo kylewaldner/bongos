@@ -315,6 +315,8 @@ pub struct Prepared {
     pub digest: String,
     /// The skills the session type lists that were not found; the row says so.
     pub missing_skills: Vec<String>,
+    /// The retired Codex files the session type directory holds; never read, the row says so.
+    pub retired_files: Vec<String>,
 }
 
 /// Whether `id` is one plain path component.
@@ -450,6 +452,14 @@ pub fn prepare_with_channel(
     }
     let given = request.context.artifacts.clone();
     let digest = context_digest(&given);
+    if !request.resolved.retired_files.is_empty() {
+        log::warn!(
+            "chats: {} type {} holds retired files that are ignored: {}",
+            record.id,
+            record.chat_type,
+            request.resolved.retired_files.join(", ")
+        );
+    }
     Ok(Prepared {
         agent,
         record,
@@ -459,6 +469,7 @@ pub fn prepare_with_channel(
         given,
         digest,
         missing_skills: request.resolved.missing_skills.clone(),
+        retired_files: request.resolved.retired_files.clone(),
     })
 }
 

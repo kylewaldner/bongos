@@ -158,6 +158,7 @@ pub struct LiveChat {
     given: Vec<SharedArtifact>,
     fallbacks: Vec<Fallback>,
     missing_skills: Vec<String>,
+    retired_files: Vec<String>,
     record_path: PathBuf,
     cwd: PathBuf,
     command: String,
@@ -310,6 +311,11 @@ impl LiveChat {
     /// The skills of the session type that were not found at launch, for the row.
     pub fn missing_skills(&self) -> &[String] {
         &self.missing_skills
+    }
+
+    /// The retired Codex files in the session type directory, never read, for the row.
+    pub fn retired_files(&self) -> &[String] {
+        &self.retired_files
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -787,6 +793,7 @@ impl ChatRuntime {
             given: Vec::new(),
             fallbacks: Vec::new(),
             missing_skills: Vec::new(),
+            retired_files: Vec::new(),
             record_path,
             cwd: record.cwd.clone(),
             command: agent.as_str().to_string(),
@@ -1328,6 +1335,7 @@ impl ChatRuntime {
             given: prepared.given,
             fallbacks: prepared.spec.fallbacks,
             missing_skills: prepared.missing_skills,
+            retired_files: prepared.retired_files,
             record_path,
             cwd: prepared.spec.cwd,
             command,
