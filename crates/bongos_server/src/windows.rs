@@ -37,13 +37,13 @@ use anyhow::Result;
 use bongos_emacs::prefix_arg::{self, Meaning};
 use bongos_minibuffer::{Candidate, Outcome, Source as RowSource, Value};
 use bongos_work::{Focus, WorkStore, breadcrumb};
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::FeatureGate;
 use gpui::{
     Action as _, AnyWindowHandle, App, Context, Entity, SharedString, Task, Window, WindowHandle,
     actions,
 };
 use project::Project;
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use workspace::{
     AppState, CloseWindow, MinibufferMessageKind, MultiWorkspace, OpenResult, Workspace,
     item::ItemHandle,
@@ -101,27 +101,22 @@ pub(crate) fn init(cx: &mut App) {
     })
     .detach();
     prefix_arg::declare(cx, Other::name_for_type(), Meaning::Reads);
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+    palette_gate().install(cx);
 }
 
 /// Shows the window commands in the command palette only while the server is on.
-fn sync_palette(cx: &mut App) {
-    let enabled = ServerSettings::get_global(cx).enabled;
-    let types = [
-        std::any::TypeId::of::<New>(),
-        std::any::TypeId::of::<Close>(),
-        std::any::TypeId::of::<CloseOthers>(),
-        std::any::TypeId::of::<Other>(),
-        std::any::TypeId::of::<List>(),
-    ];
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+pub(crate) fn palette_gate() -> FeatureGate {
+    FeatureGate::new(
+        "server.enabled:windows",
+        vec![
+            std::any::TypeId::of::<New>(),
+            std::any::TypeId::of::<Close>(),
+            std::any::TypeId::of::<CloseOthers>(),
+            std::any::TypeId::of::<Other>(),
+            std::any::TypeId::of::<List>(),
+        ],
+        |cx| ServerSettings::get_global(cx).enabled,
+    )
 }
 
 /// Whether the session is on, so the window commands act.

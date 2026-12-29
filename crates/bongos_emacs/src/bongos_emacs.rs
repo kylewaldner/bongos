@@ -90,6 +90,8 @@ mod meta_key_tests;
 #[cfg(test)]
 mod motion_tests;
 #[cfg(test)]
+mod palette_gate_tests;
+#[cfg(test)]
 mod prefix_arg_tests;
 #[cfg(test)]
 mod quit_tests;
@@ -133,7 +135,7 @@ use crate::prefix_arg::CountArg;
 
 pub use kill_sink::{Kill, KillDirection, KillKind, set_kill_sink};
 pub use last_command::last_command;
-pub use meta_key::{init_palette, sync_palette};
+pub use meta_key::{init_palette, palette_gate};
 
 /// Registers the implemented `emacs` commands on every editor and starts the last-command
 /// tracker. Actions without a handler stay undispatchable, so only working commands reach M-x.
