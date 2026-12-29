@@ -74,7 +74,7 @@ pub enum StateOp {
 }
 
 /// The fields of a task's state record that [`StateOp::Set`] may set.
-pub const SETTABLE_FIELDS: [&str; 13] = [
+pub const SETTABLE_FIELDS: [&str; 14] = [
     "status",
     "closed",
     "linear",
@@ -83,6 +83,7 @@ pub const SETTABLE_FIELDS: [&str; 13] = [
     "base",
     "base_sha",
     "rebase_ack_sha",
+    "work_ahead_parent",
     "worktree",
     "ship_overridden",
     "result",
