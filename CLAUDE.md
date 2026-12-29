@@ -169,3 +169,12 @@ When a view's state has changed in a way that may affect its rendering, it shoul
 While updating an entity (`cx: Context<T>`), it can emit an event using `cx.emit(event)`. Entities register which events they can emit by declaring `impl EventEmitter<EventType> for EntityType {}`.
 
 Other entities can then register a callback to handle these events by doing `cx.subscribe(other_entity, |this, other_entity, event, cx| ...)`. This will return a `Subscription` which deregisters the callback when dropped.  Typically `cx.subscribe` happens when creating a new entity and the subscriptions are stored in a `_subscriptions: Vec<Subscription>` field.
+
+# Definition rules
+
+- A crate adds definition rules only through its `contribute(set, context)`, listed as its `RULES` in `CONTRIBUTORS` (`bongos_definitions_check`). Nothing else registers a validator, tree check or hook.
+- A rule that needs data takes it from the `RuleContext` or the `DefinitionRuleSet`, never from a `static`. A `static` in a definition-rule module (an interior-mutable one: `Mutex`, `RwLock`, `OnceLock`, `LazyLock`, an atomic) is allowed only when listed in `script/bongos/definition-rules-allow` with a reason, and no rule reads it.
+- Extra keys in another crate's file are declared with `extends`; workflow node keys with `node_key`.
+- Problems are `Diagnostic`s with structured fields, never text another crate parses (no `split_line`). Do not add `*Problem` or `*Diagnostic` types: `script/bongos/problem-types-ceiling` holds the count, which may only go down.
+- Hooks have names; compare them by name, never by `fn_addr_eq`.
+- `script/bongos/definition-rules-check` enforces this from `script/bongos/check`; its self-test is `script/bongos/fixtures/definition_rules_check_test.py`.

@@ -24,6 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use gpui::BorrowAppContext as _;
 use std::path::{Path, PathBuf};
 
 use bongos_definitions_check_model::{DefinitionFiles, render_json, render_text};
@@ -267,4 +268,132 @@ fn the_check_prints_what_the_pins_record() {
         }
     }
     assert!(failures.is_empty(), "pins differ:\n{failures}");
+}
+
+/// The rules an app holds after every crate's `init` ran and the pools switch went through
+/// `switches` in order (the live-settings path the app takes when the setting changes).
+fn app_rules(
+    cx: &mut gpui::TestAppContext,
+    switches: &[bool],
+) -> std::sync::Arc<bongos_project_repo::DefinitionRuleSet> {
+    cx.update(|cx| {
+        let store = settings::SettingsStore::new(cx, &settings::default_settings());
+        cx.set_global(store);
+        bongos_project_repo::init(cx);
+        bongos_checks::init(cx);
+        bongos_lanes::init(cx);
+        bongos_pools::init(cx);
+        bongos_unattended::init(cx);
+        bongos_project_profile::init(cx);
+        bongos_supervision::init(cx);
+        bongos_graph::init(cx);
+        bongos_workflow::init(cx);
+        for pools in switches {
+            cx.update_global::<bongos_project_repo::InstalledRules, _>(|rules, _| {
+                rules.rebuild_with(Ok(settings(*pools)));
+            });
+        }
+        bongos_project_repo::installed_rules(cx)
+    })
+}
+
+/// A workflow source over the files of `definitions/`.
+struct MapSource(BTreeMap<String, Vec<u8>>);
+
+impl bongos_workflow_model::DefinitionSource for MapSource {
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.0
+            .get(path)
+            .cloned()
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+    }
+
+    fn list(&self, dir: &str) -> std::io::Result<Vec<String>> {
+        let prefix = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", dir.trim_end_matches('/'))
+        };
+        Ok(self
+            .0
+            .keys()
+            .filter_map(|path| path.strip_prefix(prefix.as_str()))
+            .map(str::to_string)
+            .collect())
+    }
+}
+
+/// What `rules` find in the case's tree: folder-file diagnostics, tree-check diagnostics and
+/// every hook's diagnostics on each workflow, rendered, plus the hook names.
+fn rule_findings(case: &Path, rules: &bongos_project_repo::DefinitionRuleSet) -> String {
+    let (files, _) = load_checkout(case, &SizeLimits::default()).expect("definitions/");
+    let tree: BTreeMap<String, Vec<u8>> = files
+        .paths()
+        .into_iter()
+        .filter_map(|path| {
+            let relative = path.strip_prefix("definitions/")?;
+            Some((relative.to_string(), files.read(path)?.to_vec()))
+        })
+        .collect();
+    let owned = OwnedTreeFiles::from_files(tree.iter().map(|(p, b)| (p.clone(), b.clone())));
+    let view = owned.view();
+    let mut out = String::new();
+    for (path, bytes) in view.folder_files {
+        for diagnostic in rules.folder_file_diagnostics(path, bytes) {
+            out.push_str(&format!("folder {path}: {diagnostic:?}\n"));
+        }
+    }
+    for diagnostic in rules.tree_diagnostics(&view) {
+        out.push_str(&format!("tree: {diagnostic:?}\n"));
+    }
+    let hooks: Vec<&str> = rules.hooks().iter().map(|hook| hook.name).collect();
+    out.push_str(&format!("hooks: {hooks:?}\n"));
+    let source = MapSource(tree.clone());
+    let suffix = format!("/{}", bongos_workflow_model::layers::DEFINITION_FILE);
+    for (path, bytes) in &tree {
+        if !path.starts_with("workflows/") || !path.ends_with(&suffix) {
+            continue;
+        }
+        let Ok(definition) = bongos_workflow_model::parse(&String::from_utf8_lossy(bytes)) else {
+            continue;
+        };
+        for diagnostic in rules.hook_diagnostics(&definition, &source) {
+            out.push_str(&format!("hook {path}: {diagnostic:?}\n"));
+        }
+    }
+    out
+}
+
+/// An app that ran every `init` and then switched pools through `switches` finds, over every
+/// case of the corpus, what the rule set built from `CONTRIBUTORS` finds with the same context.
+fn assert_inits_match_rule_set(cx: &mut gpui::TestAppContext, switches: &[bool]) {
+    let pools = *switches.last().expect("at least one switch");
+    let app = app_rules(cx, switches);
+    let built = rule_set(&RuleContext::new(settings(pools)));
+    assert_eq!(app.snapshot(), built.snapshot());
+    for case in cases() {
+        assert_eq!(
+            rule_findings(&case, &app),
+            rule_findings(&case, &built),
+            "{}",
+            case.display()
+        );
+    }
+}
+
+#[gpui::test]
+fn the_inits_find_what_the_rule_set_finds_with_pools_on(cx: &mut gpui::TestAppContext) {
+    assert_inits_match_rule_set(cx, &[true]);
+}
+
+#[gpui::test]
+fn the_inits_find_what_the_rule_set_finds_with_pools_off(cx: &mut gpui::TestAppContext) {
+    assert_inits_match_rule_set(cx, &[false]);
+}
+
+#[gpui::test]
+fn the_inits_find_what_the_rule_set_finds_with_pools_switched_on_then_off(
+    cx: &mut gpui::TestAppContext,
+) {
+    assert_inits_match_rule_set(cx, &[true, false]);
 }
