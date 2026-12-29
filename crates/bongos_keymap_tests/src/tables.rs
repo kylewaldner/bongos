@@ -42,4 +42,5 @@ pub mod supervision_view;
 pub mod symbol;
 pub mod undo_tree;
 pub mod window;
+pub mod work;
 pub mod workflow;

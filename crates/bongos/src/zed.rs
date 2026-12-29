@@ -102,7 +102,7 @@ pub mod visual_tests;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_only_instance;
 #[cfg(test)]
-mod work_keymap_tests;
+mod work_key_window_tests;
 #[cfg(test)]
 mod workflow_tests;
 
