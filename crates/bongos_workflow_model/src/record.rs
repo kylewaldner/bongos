@@ -1827,6 +1827,111 @@ pub struct RunState {
     pub fan_widths: BTreeMap<NodeKey, u32>,
     /// Every `FilesLanded`, in log order: what [`crate::branch_files::latest`] reads.
     pub files_landed: Vec<LandedFiles>,
+    /// The tries of each key over the whole log, events after the close included: what
+    /// [`RunState::next_try`] answers from.
+    pub tries: Tries,
+    /// The start gate of each key over the whole log, events after the close included: what
+    /// [`RunState::start_gate_approved`] answers from.
+    pub start_gates: BTreeMap<NodeKey, StartGateFold>,
+    /// Whether the log has a start, a gate or a merge anywhere, events after the close included.
+    pub begun: bool,
+}
+
+/// The tries of every key, folded from the whole log by the rules of [`next_try`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tries {
+    by_key: BTreeMap<NodeKey, TryCount>,
+}
+
+/// The tries of one key: its `NodeStarted` events and its placements that did not come back
+/// unfinished, and whether it is placed now (only a placed key comes back).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TryCount {
+    pub tries: u32,
+    pub placed: bool,
+}
+
+impl Tries {
+    /// The number of the next try of `key`, as [`next_try`] gives it.
+    pub fn next_try(&self, key: &NodeKey) -> u32 {
+        self.by_key.get(key).map_or(0, |count| count.tries) + 1
+    }
+
+    fn fold(&mut self, event: &Event) {
+        match event {
+            Event::NodeStarted { key, .. } => {
+                let count = self.by_key.entry(key.clone()).or_default();
+                count.tries += 1;
+                count.placed = false;
+            }
+            Event::FanPlaced { keys, .. } => {
+                // A key named twice in one placement is one try, as `contains` counts it.
+                for key in keys.iter().collect::<BTreeSet<_>>() {
+                    let count = self.by_key.entry(key.clone()).or_default();
+                    count.tries += 1;
+                    count.placed = true;
+                }
+            }
+            Event::FanReturned { key, .. } => {
+                if let Some(count) = self.by_key.get_mut(key)
+                    && count.placed
+                {
+                    count.tries = count.tries.saturating_sub(1);
+                    count.placed = false;
+                }
+            }
+            Event::NodeFinished { key, .. } => {
+                if let Some(count) = self.by_key.get_mut(key) {
+                    count.placed = false;
+                }
+            }
+            Event::Interrupted { keys } => {
+                for key in keys {
+                    if let Some(count) = self.by_key.get_mut(key) {
+                        count.placed = false;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The start gate of one key, folded by the rules of [`start_gate_approved`]: the question of
+/// the last `person_only` `GateOpened` not closed yet, and the last close since the last open or
+/// start, as who closed it and the `person_only` question it closed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartGateFold {
+    pub asked: Option<String>,
+    pub closed: Option<(String, Option<String>)>,
+}
+
+impl StartGateFold {
+    fn fold(gates: &mut BTreeMap<NodeKey, StartGateFold>, event: &Event) {
+        match event {
+            Event::GateOpened {
+                key,
+                question,
+                person_only,
+            } => {
+                gates.insert(
+                    key.clone(),
+                    StartGateFold {
+                        asked: person_only.then(|| question.clone()),
+                        closed: None,
+                    },
+                );
+            }
+            Event::GateClosed { key, by, .. } => {
+                let gate = gates.entry(key.clone()).or_default();
+                gate.closed = Some((by.clone(), gate.asked.take()));
+            }
+            Event::NodeStarted { key, .. } => {
+                gates.remove(key);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The files one try landed (`FilesLanded`).
@@ -2061,6 +2166,27 @@ impl RunState {
             .or_else(|| last.session_id.clone())?;
         Some((session, ResumeWhy::UsageLimit))
     }
+
+    /// The number of the next try of `key`, exactly as [`next_try`] gives it over the log this
+    /// state was folded from.
+    pub fn next_try(&self, key: &NodeKey) -> u32 {
+        self.tries.next_try(key)
+    }
+
+    /// Whether the start gate of `key` asking exactly `question` is approved by `person` and not
+    /// yet spent, exactly as [`start_gate_approved`] gives it over the log this state was folded
+    /// from.
+    pub fn start_gate_approved(&self, key: &NodeKey, question: &str, person: &str) -> bool {
+        self.start_gates
+            .get(key)
+            .and_then(|gate| gate.closed.as_ref())
+            .is_some_and(|(by, asked)| by == person && asked.as_deref() == Some(question))
+    }
+
+    /// Whether the log has started anything, a try or a gate, or merged a branch.
+    pub fn has_begun(&self) -> bool {
+        self.begun
+    }
 }
 
 /// Seconds from `since` to `at`, both RFC 3339; 0 when either cannot be read or `at` is earlier.
@@ -2089,20 +2215,70 @@ fn with_key(failure: &Option<Failure>) -> Option<Failure> {
 /// apply, so a try's cost and a merge that happened are never lost; the lifecycle stays as it
 /// closed, and every other event is counted in `ignored_after_end`.
 pub fn replay(events: &[Event]) -> RunState {
-    let mut state = RunState::default();
-    // Set when a failed end is reopened; the next start is the key the retry step reruns.
-    let mut retry_pending = false;
-    for event in events {
+    Replayer::from_events(events).into_state()
+}
+
+/// The fold of [`replay`] one event at a time: what a live run keeps instead of replaying its
+/// whole log for every look at its state. Pushing a log's events gives exactly the state
+/// [`replay`] gives for that log.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Replayer {
+    state: RunState,
+    /// Set when a failed end is reopened; the next start is the key the retry step reruns.
+    retry_pending: bool,
+}
+
+impl Replayer {
+    /// A fold of no events: the state is [`RunState::default`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The fold of `events`, in order.
+    pub fn from_events(events: &[Event]) -> Self {
+        let mut replayer = Self::new();
+        replayer.extend(events);
+        replayer
+    }
+
+    /// Folds each of `events` in order, as [`Replayer::push`] does.
+    pub fn extend<'a>(&mut self, events: impl IntoIterator<Item = &'a Event>) {
+        for event in events {
+            self.push(event);
+        }
+    }
+
+    /// The state folded so far. Applies nothing.
+    pub fn state(&self) -> &RunState {
+        &self.state
+    }
+
+    pub fn into_state(self) -> RunState {
+        self.state
+    }
+
+    /// Folds one more event.
+    pub fn push(&mut self, event: &Event) {
+        let state = &mut self.state;
+        // The log queries scan the raw log, so they see every event, after the close too.
+        state.tries.fold(event);
+        StartGateFold::fold(&mut state.start_gates, event);
+        if matches!(
+            event,
+            Event::NodeStarted { .. } | Event::GateOpened { .. } | Event::BranchMerged { .. }
+        ) {
+            state.begun = true;
+        }
         if state.is_over() {
             // A finish touches only the running, finished and cost fields, never the lifecycle.
             // A repository merged by a try stopped by the cancel is merged all the same.
             match event {
                 Event::NodeFinished { .. }
                 | Event::RepoMerged { .. }
-                | Event::FilesLanded { .. } => apply(&mut state, event),
+                | Event::FilesLanded { .. } => apply(state, event),
                 _ => state.ignored_after_end += 1,
             }
-            continue;
+            return;
         }
         // A built-in's start gate opened by a retry step stands for the start it holds back.
         // A start gate's wait on a retry step's key reopens a failed end as the start would have.
@@ -2121,7 +2297,7 @@ pub fn replay(events: &[Event]) -> RunState {
             )
         {
             state.ended = None;
-            retry_pending = true;
+            self.retry_pending = true;
         }
         // The rerun key's floor is set at its start, or at the start gate or environment wait
         // that stands for it: the gate's approval must find the key with its retries given back,
@@ -2134,7 +2310,7 @@ pub fn replay(events: &[Event]) -> RunState {
                 ..
             }
             | Event::EnvWaitStarted { key: Some(key), .. }
-                if retry_pending =>
+                if self.retry_pending =>
             {
                 Some(key)
             }
@@ -2149,11 +2325,10 @@ pub fn replay(events: &[Event]) -> RunState {
                 .filter(|finished| &finished.key == key && !finished.succeeded())
                 .count();
             state.retry_floors.insert(key.clone(), failed);
-            retry_pending = false;
+            self.retry_pending = false;
         }
-        apply(&mut state, event);
+        apply(state, event);
     }
-    state
 }
 
 /// The number of the next try of `key`: one more than its tries so far, which are its
@@ -2257,7 +2432,16 @@ fn rerun_from_answer(state: &mut RunState, key: &NodeKey) {
     state.env_cleared.insert(key.clone());
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many events [`apply`] applied on this thread: what tells a test that reading the state
+    /// folds nothing again.
+    pub(crate) static APPLIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn apply(state: &mut RunState, event: &Event) {
+    #[cfg(test)]
+    APPLIED.with(|applied| applied.set(applied.get() + 1));
     match event {
         Event::Created => state.created = true,
         Event::Queued => state.queued = true,
