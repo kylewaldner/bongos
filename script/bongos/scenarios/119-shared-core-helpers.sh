@@ -194,7 +194,7 @@ say "smoke: the scratch note was saved; no temporary file in $SCRATCH_DIR or $ST
 # ---------------------------------------------------------------------------------------------
 step "core helpers: bongos host status reads host.json and finds the host"
 CODE=0
-env -u DISPLAY -u WAYLAND_DISPLAY HOME="$HOME" "$BONGOS_CLI" host status >"$CLI_OUT" 2>"$CLI_ERR" || CODE=$?
+env -u DISPLAY -u WAYLAND_DISPLAY HOME="$HOME" "$BONGOS_CLI" host status --project "$PROJECT_ID" >"$CLI_OUT" 2>"$CLI_ERR" || CODE=$?
 [ "$CODE" = 0 ] || fail "bongos host status exited $CODE: $(cat "$CLI_ERR") $(cat "$CLI_OUT")"
 grep -q "^mode: window" "$CLI_OUT" || fail "host status does not find the window host: $(cat "$CLI_OUT")"
 say "smoke: host status found the host: $(tr '\n' ' ' <"$CLI_OUT")"
