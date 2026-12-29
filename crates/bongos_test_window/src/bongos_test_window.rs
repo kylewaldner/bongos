@@ -2,6 +2,8 @@
 //! the given files, a project and a painted workspace window. [`FakeItem`] is a workspace item
 //! with knobs and counters for tests of pane and close behavior.
 
+#![cfg(any(test, feature = "test-support"))]
+
 mod fake_item;
 mod world;
 
