@@ -22,6 +22,9 @@ pub struct Options<'a> {
     pub minibuffer_hosts: &'a [&'a str],
     /// Wrap the workspace in a `MultiWorkspace`, as the app does.
     pub multi_workspace: bool,
+    /// Redraw the window and run pending tasks before returning; `false` leaves the window as
+    /// created, for tests of what happens before the first frame.
+    pub paint: bool,
     /// Runs after the editor is initialized and before the window exists.
     pub before: Option<Box<dyn FnOnce(&mut App)>>,
 }
@@ -34,6 +37,7 @@ impl Default for Options<'_> {
             root: "/root",
             minibuffer_hosts: &[],
             multi_workspace: true,
+            paint: true,
             before: None,
         }
     }
@@ -65,6 +69,11 @@ impl<'a> Options<'a> {
         self
     }
 
+    pub fn paint(mut self, paint: bool) -> Self {
+        self.paint = paint;
+        self
+    }
+
     pub fn before(mut self, before: impl FnOnce(&mut App) + 'static) -> Self {
         self.before = Some(Box::new(before));
         self
@@ -89,6 +98,7 @@ pub async fn app_with_window(cx: &mut TestAppContext, options: Options<'_>) -> W
         root,
         minibuffer_hosts,
         multi_workspace,
+        paint: paint_window,
         before,
     } = options;
 
@@ -140,7 +150,9 @@ pub async fn app_with_window(cx: &mut TestAppContext, options: Options<'_>) -> W
     if let Some(size) = size {
         visual.simulate_resize(size);
     }
-    paint(&mut visual);
+    if paint_window {
+        paint(&mut visual);
+    }
 
     let paths = project.read_with(&visual, |project, cx| {
         let worktree_id = project
