@@ -6,9 +6,9 @@
 //! keys added by later features load today.
 
 use std::collections::{BTreeMap, HashMap};
-use std::ops::Range;
 use std::sync::Arc;
 
+use bongos_definition_reader::LineIndex;
 use serde::{Deserialize, Serialize};
 use toml::Spanned;
 
@@ -1263,33 +1263,14 @@ struct RawEnd {
     reason: Option<String>,
 }
 
-struct LineIndex {
-    newlines: Vec<usize>,
-}
-
-impl LineIndex {
-    fn new(text: &str) -> Self {
-        let newlines = text
-            .bytes()
-            .enumerate()
-            .filter_map(|(offset, byte)| (byte == b'\n').then_some(offset))
-            .collect();
-        Self { newlines }
-    }
-
-    fn line(&self, offset: usize) -> usize {
-        self.newlines.partition_point(|&newline| newline < offset) + 1
-    }
-
-    fn line_of<T>(&self, spanned: &Spanned<T>) -> usize {
-        self.line(spanned.span().start)
-    }
-
-    fn error(&self, span: Option<Range<usize>>, message: impl Into<String>) -> ParseError {
-        ParseError {
-            line: span.map_or(1, |span| self.line(span.start)),
-            message: message.into(),
-        }
+fn parse_error(
+    lines: &LineIndex,
+    span: Option<std::ops::Range<usize>>,
+    message: impl Into<String>,
+) -> ParseError {
+    ParseError {
+        line: lines.of(span),
+        message: message.into(),
     }
 }
 
@@ -1297,10 +1278,11 @@ impl LineIndex {
 pub fn parse(text: &str) -> Result<Definition, ParseError> {
     let lines = LineIndex::new(text);
     let raw: RawDefinition =
-        toml::from_str(text).map_err(|error| lines.error(error.span(), error.message()))?;
+        toml::from_str(text).map_err(|error| parse_error(&lines, error.span(), error.message()))?;
 
     if raw.schema.get_ref() != &SCHEMA_VERSION {
-        return Err(lines.error(
+        return Err(parse_error(
+            &lines,
             Some(raw.schema.span()),
             format!(
                 "unsupported schema {}; this version reads schema {SCHEMA_VERSION}",
@@ -1310,7 +1292,7 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
     }
 
     let table: toml::Table =
-        toml::from_str(text).map_err(|error| lines.error(error.span(), error.message()))?;
+        toml::from_str(text).map_err(|error| parse_error(&lines, error.span(), error.message()))?;
     let unknown_keys = unknown_keys(text, &table, &lines)?;
 
     let mut inputs = raw
@@ -1361,7 +1343,7 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
     ends.sort_by_key(|(start, _)| *start);
 
     if raw.start.is_none() && !raw.dispatcher {
-        return Err(lines.error(None, "missing field `start`"));
+        return Err(parse_error(&lines, None, "missing field `start`"));
     }
     let instances_line = raw.instances.as_ref().map(|value| lines.line_of(value));
     let mut instances = raw.instances.map(Spanned::into_inner);
@@ -1777,7 +1759,7 @@ fn unknown_keys(
     lines: &LineIndex,
 ) -> Result<Vec<UnknownKey>, ParseError> {
     let document = toml_edit::ImDocument::parse(text)
-        .map_err(|error| lines.error(error.span(), error.message()))?;
+        .map_err(|error| parse_error(&lines, error.span(), error.message()))?;
     let root = document.as_table();
 
     let mut unknown = Vec::new();
