@@ -3016,6 +3016,7 @@ dependencies = [
  "input_latency_ui",
  "install_cli",
  "keymap_editor",
+ "language",
  "language_models",
  "language_selector",
  "language_tools",
