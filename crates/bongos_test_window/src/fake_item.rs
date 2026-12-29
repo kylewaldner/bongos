@@ -10,13 +10,28 @@ use project::{Project, ProjectPath};
 use workspace::item::{Item, ItemBufferKind, ItemEvent, SaveOptions};
 
 /// What saving a [`FakeItem`] does.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub enum SaveOutcome {
     /// The save succeeds and the item is clean afterwards.
     #[default]
     Saved,
     /// The save fails with this message and the item stays dirty.
     Fails(String),
+    /// The save succeeds without writing the changes: the item stays dirty.
+    LeavesDirty,
+    /// The outcome is decided at each save, by a function that may also act on the app.
+    Decided(Rc<dyn Fn(&mut App) -> SaveOutcome>),
+}
+
+impl std::fmt::Debug for SaveOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Saved => f.write_str("Saved"),
+            Self::Fails(message) => f.debug_tuple("Fails").field(message).finish(),
+            Self::LeavesDirty => f.write_str("LeavesDirty"),
+            Self::Decided(_) => f.write_str("Decided(..)"),
+        }
+    }
 }
 
 type SaveWith = Rc<dyn Fn(&mut Context<FakeItem>) -> Task<anyhow::Result<()>>>;
@@ -25,7 +40,7 @@ type SaveWith = Rc<dyn Fn(&mut Context<FakeItem>) -> Task<anyhow::Result<()>>>;
 pub struct FakeItem {
     title: SharedString,
     project_path: Option<ProjectPath>,
-    dirty: bool,
+    dirty: Rc<Cell<bool>>,
     can_split: bool,
     buffer_kind: ItemBufferKind,
     on_save: SaveOutcome,
@@ -43,7 +58,7 @@ impl FakeItem {
         Self {
             title: title.into(),
             project_path: None,
-            dirty: false,
+            dirty: Rc::default(),
             can_split: false,
             buffer_kind: ItemBufferKind::None,
             on_save: SaveOutcome::Saved,
@@ -69,8 +84,15 @@ impl FakeItem {
         self
     }
 
-    pub fn dirty(mut self, dirty: bool) -> Self {
-        self.dirty = dirty;
+    pub fn dirty(self, dirty: bool) -> Self {
+        self.dirty.set(dirty);
+        self
+    }
+
+    /// Keeps the item's dirty state in `cell`, which the test (or what the item stands for) can
+    /// read and write; a successful save clears it.
+    pub fn dirty_cell(mut self, cell: Rc<Cell<bool>>) -> Self {
+        self.dirty = cell;
         self
     }
 
@@ -122,6 +144,12 @@ impl FakeItem {
 
     pub fn on_save(mut self, outcome: SaveOutcome) -> Self {
         self.on_save = outcome;
+        self
+    }
+
+    /// Decides the outcome of each save when it runs, and lets the function act on the app first.
+    pub fn on_save_with(mut self, decide: impl Fn(&mut App) -> SaveOutcome + 'static) -> Self {
+        self.on_save = SaveOutcome::Decided(Rc::new(decide));
         self
     }
 
@@ -189,10 +217,14 @@ impl Item for FakeItem {
     }
 
     fn is_dirty(&self, _: &App) -> bool {
+<<<<<<< HEAD
         match &self.dirty_with {
             Some(is_dirty) => is_dirty(),
             None => self.dirty,
         }
+=======
+        self.dirty.get()
+>>>>>>> origin/topic/120-shared-test-support
     }
 
     fn can_save(&self, _: &App) -> bool {
@@ -207,15 +239,25 @@ impl Item for FakeItem {
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<()>> {
         self.saved.set(self.saved.get() + 1);
+<<<<<<< HEAD
         if let Some(save) = self.save_with.clone() {
             return save(cx);
         }
         match &self.on_save {
+=======
+        let mut outcome = self.on_save.clone();
+        while let SaveOutcome::Decided(decide) = outcome {
+            outcome = decide(cx);
+        }
+        match outcome {
+>>>>>>> origin/topic/120-shared-test-support
             SaveOutcome::Saved => {
-                self.dirty = false;
+                self.dirty.set(false);
                 Task::ready(Ok(()))
             }
-            SaveOutcome::Fails(message) => Task::ready(Err(anyhow!(message.clone()))),
+            SaveOutcome::LeavesDirty => Task::ready(Ok(())),
+            SaveOutcome::Fails(message) => Task::ready(Err(anyhow!(message))),
+            SaveOutcome::Decided(_) => unreachable!("decided outcomes are resolved above"),
         }
     }
 }
