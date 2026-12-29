@@ -16,8 +16,6 @@ mod buffers_keymap_tests;
 #[cfg(test)]
 mod buffers_model_key_window_tests;
 #[cfg(test)]
-mod builder_keymap_tests;
-#[cfg(test)]
 mod chat_keymap_tests;
 #[cfg(test)]
 mod diagram_keymap_tests;
@@ -88,8 +86,6 @@ mod query_replace_keymap_tests;
 mod quick_action_bar;
 #[cfg(test)]
 mod quick_search_keymap_tests;
-#[cfg(test)]
-mod review_keymap_tests;
 #[cfg(test)]
 mod scratch_keymap_tests;
 #[cfg(test)]
