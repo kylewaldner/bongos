@@ -1,13 +1,12 @@
 use std::fs;
-use std::io::{self, Write};
 use std::path::Path;
 
 use chrono::NaiveDate;
 use tempfile::TempDir;
 
-use crate::files::{write_atomic, write_atomic_with};
+use crate::files::write_atomic_checked;
 use crate::layout::*;
-use crate::slug::{oneoff_dir_name, slugify, unique_slug};
+use crate::slug::oneoff_dir_name;
 use crate::*;
 
 const LEAF: &str = r#"
@@ -413,48 +412,6 @@ fn read_functions_read_each_file_kind() {
 }
 
 #[test]
-fn slugify_rules() {
-    assert_eq!(slugify("Backfill Usage Events"), "backfill-usage-events");
-    assert_eq!(slugify("  --Hello,   World!!  "), "hello-world");
-    assert_eq!(slugify("a__b..c//d"), "a-b-c-d");
-    assert_eq!(slugify("Fix #412: the (big) bug"), "fix-412-the-big-bug");
-    assert_eq!(slugify("v2.0"), "v2-0");
-    assert_eq!(slugify(""), "task");
-    assert_eq!(slugify("!!! ???"), "task");
-    assert_eq!(slugify("日本語"), "task");
-    assert_eq!(slugify("café au lait"), "caf-au-lait");
-    assert_eq!(slugify("naïve résumé"), "na-ve-r-sum");
-
-    let long = "a".repeat(60);
-    assert_eq!(slugify(&long), "a".repeat(40));
-    let cut = format!("{}-{}", "b".repeat(39), "c".repeat(10));
-    assert_eq!(slugify(&cut), "b".repeat(39));
-    let cut = format!("{} {}", "d".repeat(38), "e".repeat(10));
-    assert_eq!(slugify(&cut), format!("{}-e", "d".repeat(38)));
-}
-
-#[test]
-fn unique_slug_adds_numeric_suffixes() {
-    let none: [&str; 0] = [];
-    assert_eq!(unique_slug("fix", &none), "fix");
-    assert_eq!(unique_slug("fix", &["other"]), "fix");
-    assert_eq!(unique_slug("fix", &["fix"]), "fix-2");
-    assert_eq!(unique_slug("fix", &["fix", "fix-2"]), "fix-3");
-    assert_eq!(
-        unique_slug("fix", &[String::from("fix"), String::from("fix-3")]),
-        "fix-2"
-    );
-
-    let full = "f".repeat(40);
-    let second = unique_slug(&full, std::slice::from_ref(&full));
-    assert_eq!(second, format!("{}-2", "f".repeat(38)));
-    assert_eq!(
-        unique_slug(&full, &[full.clone(), second]),
-        format!("{}-3", "f".repeat(38))
-    );
-}
-
-#[test]
 fn oneoff_dir_name_prefixes_the_date() {
     let date = NaiveDate::from_ymd_opt(2026, 11, 8).unwrap();
     assert_eq!(oneoff_dir_name(date, "fix-login"), "2026-11-08-fix-login");
@@ -560,20 +517,7 @@ fn names_in(directory: &Path) -> Vec<String> {
 }
 
 #[test]
-fn write_atomic_creates_and_replaces_without_leaving_temp_files() {
-    let directory = TempDir::new().unwrap();
-    let path = directory.path().join("task.toml");
-    write_atomic(&path, b"first").unwrap();
-    assert_eq!(fs::read(&path).unwrap(), b"first");
-    write_atomic(&path, b"second, longer").unwrap();
-    assert_eq!(fs::read(&path).unwrap(), b"second, longer");
-    write_atomic(&path, b"").unwrap();
-    assert_eq!(fs::read(&path).unwrap(), b"");
-    assert_eq!(names_in(directory.path()), ["task.toml"]);
-}
-
-#[test]
-fn write_atomic_names_its_temp_file_and_keeps_the_mode() {
+fn the_temp_files_of_write_atomic_are_reserved() {
     use std::os::unix::fs::PermissionsExt;
 
     let directory = TempDir::new().unwrap();
@@ -581,9 +525,9 @@ fn write_atomic_names_its_temp_file_and_keeps_the_mode() {
     fs::write(&path, "old").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     let mut seen = None;
-    write_atomic_with(&path, |file| {
+    write_atomic_checked(&path, b"new", || {
         seen = Some(names_in(directory.path()));
-        file.write_all(b"new")
+        Ok(())
     })
     .unwrap();
     let seen = seen.unwrap();
@@ -596,33 +540,13 @@ fn write_atomic_names_its_temp_file_and_keeps_the_mode() {
         "{temp}"
     );
     assert!(is_reserved(temp));
+    assert!(is_temp_file(temp));
+    assert_eq!(fs::read(&path).unwrap(), b"new");
     assert_eq!(
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o644
     );
-}
-
-#[test]
-fn failed_temp_write_leaves_the_old_file_and_no_temp_file() {
-    let directory = TempDir::new().unwrap();
-    let path = directory.path().join("task.toml");
-    fs::write(&path, "old").unwrap();
-    let error = write_atomic_with(&path, |file| {
-        file.write_all(b"partial")?;
-        Err(io::Error::other("disk full"))
-    })
-    .unwrap_err();
-    assert_eq!(error.to_string(), "disk full");
-    assert_eq!(fs::read(&path).unwrap(), b"old");
     assert_eq!(names_in(directory.path()), ["task.toml"]);
-}
-
-#[test]
-fn write_atomic_into_a_missing_directory_fails_cleanly() {
-    let directory = TempDir::new().unwrap();
-    let path = directory.path().join("absent").join("task.toml");
-    assert!(write_atomic(&path, b"x").is_err());
-    assert!(names_in(directory.path()).is_empty());
 }
 
 #[test]

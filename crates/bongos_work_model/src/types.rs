@@ -20,10 +20,7 @@ fn schema_one() -> u32 {
     SCHEMA
 }
 
-/// A new task id: a UUID v7, which sorts by creation time.
-pub fn new_id() -> String {
-    uuid::Uuid::now_v7().to_string()
-}
+pub use bongos_core::ids::new_id;
 
 /// The current time as a [`Timestamp`], in UTC with second precision.
 pub fn now() -> Timestamp {
