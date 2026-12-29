@@ -7,7 +7,6 @@ use bongos_buffers_core::{
 use bongos_buffers_model::ModeName;
 use bongos_test_window::{FakeItem, Options, World, app_with_window};
 use gpui::{AppContext as _, Entity, KeyBinding, KeyContext, Keymap, TestAppContext, actions};
-use workspace::item::Item as _;
 
 use crate::{
     Described, HELP_BUFFER_NAME, HELP_MODE, ModeIndicator, describe_mode, describe_text,
