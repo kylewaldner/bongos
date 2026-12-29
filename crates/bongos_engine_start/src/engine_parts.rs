@@ -148,6 +148,7 @@ const HOST_ORDER: &[Part] = &[
     Part::Checks,
     Part::Lanes,
     Part::Notify,
+    Part::Authority,
     Part::NotifyHost,
     Part::HostedSetup,
     Part::Graph,
@@ -160,7 +161,6 @@ const HOST_ORDER: &[Part] = &[
     Part::Supervision,
     Part::SupervisionWriter,
     Part::EngineHost,
-    Part::Authority,
 ];
 
 /// The parts `role` starts, in order.
