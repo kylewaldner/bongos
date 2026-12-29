@@ -579,6 +579,9 @@ pub struct ClaimClass {
     pub tree: TreeOf,
     /// `timing.max_attempts`: a note that reaches it keeps the task halted.
     pub max_attempts: u32,
+    /// `timing.max_limit_ends`: a note with as many progressed time-limit ends keeps the task
+    /// halted.
+    pub max_limit_ends: u32,
 }
 
 impl std::fmt::Debug for ClaimClass {
@@ -586,6 +589,7 @@ impl std::fmt::Debug for ClaimClass {
         f.debug_struct("ClaimClass")
             .field("end", &self.end)
             .field("max_attempts", &self.max_attempts)
+            .field("max_limit_ends", &self.max_limit_ends)
             .finish_non_exhaustive()
     }
 }
@@ -1855,15 +1859,18 @@ pub async fn release(
                         cancels: 0,
                         held_by: None,
                         ending: None,
+                        limit_ends: 0,
                     })
                 }
             }),
         };
         // A note that reached `max_attempts` keeps the task halted, for a person.
         let reached = match (&written, &class) {
-            (Some(written), Some(class)) => {
-                bongos_hosted_model::note::reached(written, class.max_attempts)
-            }
+            (Some(written), Some(class)) => bongos_hosted_model::note::reached(
+                written,
+                class.max_attempts,
+                class.max_limit_ends,
+            ),
             _ => false,
         };
         // Done work stays marked done: it is left to merge, not to a person.
@@ -1989,6 +1996,7 @@ pub async fn release_held(
             }
             let note = HostedNote {
                 attempts: 0,
+                limit_ends: 0,
                 held_by: None,
                 ..note.clone()
             };
@@ -2081,6 +2089,7 @@ pub async fn hold_halted(
                     cancels: 0,
                     held_by: None,
                     ending: None,
+                    limit_ends: 0,
                 })
             };
             let next = TaskClaim {

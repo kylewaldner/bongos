@@ -281,6 +281,7 @@ impl GiveBackSeams for Fake {
                     cancels: 0,
                     held_by: None,
                     ending: None,
+                    limit_ends: 0,
                 });
                 note.held_by = Some(item.clone());
                 note.ending = Some(Ending::FixQueued { item });
@@ -367,6 +368,7 @@ impl GiveBackSeams for Fake {
             cancels: 0,
             held_by: None,
             ending: None,
+            limit_ends: 0,
         });
         note.held_by = Some(item.to_string());
         note.ending = Some(Ending::FixQueued {

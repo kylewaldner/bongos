@@ -2594,6 +2594,7 @@ fn hosted_note(attempts: u32, tree: &str) -> HostedNote {
         cancels: 0,
         held_by: None,
         ending: None,
+        limit_ends: 0,
     }
 }
 
@@ -2970,11 +2971,13 @@ async fn three_give_backs_with_an_unchanged_tree_reach_three_attempts(_cx: &mut 
         if index == 2 {
             let note = last.as_ref().unwrap();
             assert_eq!(note.attempts, 3);
-            assert!(reached(note, 3));
+            assert!(reached(note, 3, 6));
         }
     }
-    // The tree changed on the fourth run: the count restarts.
-    assert_eq!(last.unwrap().attempts, 1);
+    // The tree changed on the fourth run, and a time-limit end that made progress is no try: the
+    // count restarts at 0 and one limit end is recorded.
+    let last = last.unwrap();
+    assert_eq!((last.attempts, last.limit_ends), (0, 1));
 }
 
 #[gpui::test]
@@ -3270,6 +3273,7 @@ fn class_at(end: RunEnd, tree: Option<&str>, max_attempts: u32) -> ClaimClass {
         end,
         tree,
         max_attempts,
+        max_limit_ends: 6,
     }
 }
 
@@ -3877,7 +3881,7 @@ async fn a_class_release_that_reaches_max_attempts_keeps_the_task_halted(_cx: &m
     let record = task_claim(&remote, "t1").unwrap();
     let note = record.note.clone().unwrap();
     assert_eq!(note.attempts, 3);
-    assert!(reached(&note, 3));
+    assert!(reached(&note, 3, 6));
     assert_eq!(
         record.kept().map(|kept| kept.state),
         Some(OwnerState::Halted)
@@ -3904,7 +3908,7 @@ async fn a_class_release_that_reaches_max_attempts_keeps_done_work_done(_cx: &mu
     let record = task_claim(&remote, "t1").unwrap();
     let note = record.note.clone().unwrap();
     assert_eq!(note.attempts, 3);
-    assert!(reached(&note, 3));
+    assert!(reached(&note, 3, 6));
     assert_eq!(record.kept().map(|kept| kept.state), Some(OwnerState::Done));
 }
 
@@ -3943,7 +3947,10 @@ async fn a_class_release_for_a_usage_limit_does_not_count_and_a_new_tree_restart
         .await
         .unwrap();
     let note = task_claim(&remote, "t1").unwrap().note.unwrap();
-    assert_eq!((note.attempts, note.tree.as_str()), (1, "tree-b"));
+    assert_eq!(
+        (note.attempts, note.limit_ends, note.tree.as_str()),
+        (0, 1, "tree-b")
+    );
 }
 
 #[gpui::test]

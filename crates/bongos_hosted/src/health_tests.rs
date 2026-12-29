@@ -114,6 +114,7 @@ fn prev_note(attempts: u32) -> HostedNote {
         cancels: 0,
         held_by: None,
         ending: None,
+        limit_ends: 0,
     }
 }
 
