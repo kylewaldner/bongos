@@ -1,12 +1,179 @@
 //! Tests of the token grant source: it reads what the project's verified `project.toml` declares,
-//! afresh at every call, and answers off while `workflows.scoped_tokens` is off.
+//! afresh at every call, and answers off while `workflows.scoped_tokens` is off. And of the
+//! node's edits: each node of a run gets exactly the token its statement chooses among those the
+//! run holds.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
+use bongos_project_repo_model::RepositoryToken;
+use bongos_workflow_model::{EnvEdit, parse};
 use tempfile::TempDir;
 
+use crate::gate_policy::GateFacts;
 use crate::gate_policy_tests::{RUN, set_verified, verified_project};
-use crate::token_policy::{GrantSource, TokenGrantSource, TokenGrants, VerifiedTokenGrants};
+use crate::runtime::RunBinding;
+use crate::token_policy::{
+    DeclaredRepository, GrantSource, TokenGrant, TokenGrantSource, TokenGrants,
+    VerifiedTokenGrants, node_edits_for,
+};
+
+/// The value of the `work` token: fake, shaped as a real one.
+pub(crate) const WORK_VALUE: &str = "ghp_wrk7Qd2LxN4pV9sB1mZ6cT3yH8fK5jR0aE2u";
+/// The value of the `ship` token: fake, shaped as a real one.
+pub(crate) const SHIP_VALUE: &str = "ghp_shp3Mv8KcR1nX6tB9qL4wZ2dJ7hF0sY5pA1g";
+
+/// Repository `app` with the default token `work` (secret `WORK_TOKEN`) and the merging token
+/// `ship` (secret `SHIP_TOKEN`).
+pub(crate) fn app_repository() -> DeclaredRepository {
+    let token = |name: &str, secret: &str, merges: bool, default: bool| RepositoryToken {
+        name: name.to_string(),
+        secret: secret.to_string(),
+        purpose: name.to_string(),
+        merges,
+        default,
+    };
+    DeclaredRepository {
+        name: "app".to_string(),
+        url: "https://example.test/o/app.git".to_string(),
+        default_branch: None,
+        setup_command: None,
+        merge_method: "merge".to_string(),
+        merge_is_ship: false,
+        deployments: false,
+        branch_template: None,
+        token: Some("WORK_TOKEN".to_string()),
+        read_token: None,
+        named_tokens: vec![
+            token("ship", "SHIP_TOKEN", true, false),
+            token("work", "WORK_TOKEN", false, true),
+        ],
+    }
+}
+
+/// The profile's edits: `GH_TOKEN` bound to `work`, `SHIP_PAT` to `ship`, and one more variable.
+pub(crate) fn token_edits() -> Vec<EnvEdit> {
+    vec![
+        EnvEdit::Set {
+            name: "CARGO_TERM_COLOR".to_string(),
+            value: "never".to_string(),
+        },
+        EnvEdit::secret(
+            "GH_TOKEN".to_string(),
+            "WORK_TOKEN".to_string(),
+            WORK_VALUE.to_string(),
+        ),
+        EnvEdit::secret(
+            "SHIP_PAT".to_string(),
+            "SHIP_TOKEN".to_string(),
+            SHIP_VALUE.to_string(),
+        ),
+    ]
+}
+
+/// The facts of a run of `workflow` from the `layer` layer at hash `h1`, in `app`.
+pub(crate) fn token_facts(workflow: &str, layer: &str) -> GateFacts {
+    GateFacts {
+        workflow: workflow.to_string(),
+        layer: layer.to_string(),
+        definition_hash: "h1".to_string(),
+        repository: Some("app".to_string()),
+    }
+}
+
+/// A grant of `ship` of `app` to `workflow` of `layer` at `hash`.
+pub(crate) fn ship_grant(workflow: &str, layer: &str, hash: &str) -> TokenGrant {
+    TokenGrant {
+        repository: "app".to_string(),
+        token: "ship".to_string(),
+        workflow: workflow.to_string(),
+        layer: layer.to_string(),
+        hash: hash.to_string(),
+    }
+}
+
+/// The grants as read from a project declaring [`app_repository`] and `grants`.
+pub(crate) fn read_grants(grants: Vec<TokenGrant>) -> TokenGrants {
+    TokenGrants::Read {
+        repositories: vec![app_repository()],
+        grants,
+        source: GrantSource::VerifiedProjectFile,
+    }
+}
+
+/// The environment `edits` give over an empty one.
+pub(crate) fn applied(edits: &[EnvEdit]) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    crate::runner_claude::apply_env_edits(&mut env, edits);
+    env
+}
+
+const SHIP_PR: &str = r#"
+schema = 1
+name = "ship PR"
+start = "publish"
+
+[nodes.publish]
+kind = "program"
+script = "publish.py"
+routes = [{ to = "wait" }]
+
+[nodes.wait]
+kind = "program"
+script = "wait.py"
+routes = [{ to = "merge" }]
+
+[nodes.merge]
+kind = "program"
+script = "merge.py"
+token = "ship"
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+#[test]
+fn node_token_of_ship_pr_with_a_grant_is_ship_at_the_merge_and_work_elsewhere() {
+    let root = TempDir::new().unwrap();
+    let definition = parse(SHIP_PR).unwrap();
+    let mut binding: RunBinding = crate::dispatch_tests::binding(root.path(), "ship PR");
+    binding.setup.env = token_edits();
+    binding.setup.repositories = vec!["app".to_string()];
+    binding.setup.gate = Some(token_facts("ship PR", "shipped"));
+    binding.setup.token_grants = read_grants(vec![ship_grant("ship PR", "shipped", "h1")]);
+
+    for (node, secret, value, other) in [
+        ("publish", "WORK_TOKEN", WORK_VALUE, SHIP_VALUE),
+        ("wait", "WORK_TOKEN", WORK_VALUE, SHIP_VALUE),
+        ("merge", "SHIP_TOKEN", SHIP_VALUE, WORK_VALUE),
+    ] {
+        let tokens = node_edits_for(&binding, &definition, node).unwrap();
+        assert_eq!(
+            tokens.chosen,
+            BTreeMap::from([("app".to_string(), secret.to_string())]),
+            "{node}"
+        );
+        let env = applied(&tokens.edits);
+        assert_eq!(
+            env.get("GH_TOKEN").map(String::as_str),
+            Some(value),
+            "{node}"
+        );
+        assert!(!env.contains_key("SHIP_PAT"), "{node}: {env:?}");
+        assert!(
+            env.values().all(|seen| !seen.contains(other)),
+            "{node} sees the token it did not choose"
+        );
+        assert_eq!(env["CARGO_TERM_COLOR"], "never", "{node}");
+        let token_edits = tokens
+            .edits
+            .iter()
+            .filter(|edit| matches!(edit, EnvEdit::SetSecret { .. }))
+            .count();
+        assert_eq!(token_edits, 1, "{node}: exactly one token");
+    }
+}
 
 const PROJECT: &str = r#"schema = 1
 title = "P"
