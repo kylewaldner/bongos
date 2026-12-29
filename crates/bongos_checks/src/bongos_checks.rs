@@ -211,8 +211,8 @@ mod run_section_tests;
 mod run_tests;
 #[cfg(test)]
 mod task_git_tests;
-#[cfg(test)]
-mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 #[cfg(test)]
 mod tree_key_tests;
 #[cfg(test)]

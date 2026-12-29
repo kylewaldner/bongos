@@ -30,8 +30,9 @@ use crate::pin::master_definitions;
 use crate::pools::CheckPoolsRegistry;
 use crate::pools_tests::{FakeClock, FakePool};
 use crate::settings::TaskChecksSettings;
-use crate::task_source::{TaskChecks, TaskSource, effective_set_in};
-use crate::task_tree::{ProjectRunTree, RunWorktrees, TaskTree};
+use crate::task_source::{TaskChecks, effective_set_in};
+use crate::task_tree::TaskTree;
+use crate::test_support::fakes::{FakeRuns, FakeTaskSource};
 use crate::test_support::{
     commit_everything, definition_toml, fixture_project, init_git_repo, write_file,
 };
@@ -64,96 +65,6 @@ run = \"checks/check-log\"
 needs = [\"gpu\"]
 ";
 
-#[derive(Default)]
-pub(crate) struct FakeSource {
-    tasks: RefCell<std::collections::BTreeMap<String, TaskChecks>>,
-    /// Whether the tasks' project is open by its id ([`World::open_project`]); off, none is.
-    open: Cell<bool>,
-    /// The open project repository of each project task ([`World::open_project_task`]).
-    project_tasks: RefCell<std::collections::BTreeMap<String, ProjectRepo>>,
-}
-
-impl TaskSource for FakeSource {
-    fn task(&self, task_id: &str, _: &gpui::App) -> Option<TaskChecks> {
-        self.tasks.borrow().get(task_id).cloned()
-    }
-
-    fn project(&self, project_id: &str, cx: &gpui::App) -> Option<ProjectRepo> {
-        if !self.open.get() {
-            return None;
-        }
-        self.projects(cx)
-            .into_iter()
-            .find(|repo| repo.location().id == project_id)
-    }
-
-    fn projects(&self, _: &gpui::App) -> Vec<ProjectRepo> {
-        self.tasks
-            .borrow()
-            .values()
-            .map(|task| task.project.clone())
-            .take(1)
-            .collect()
-    }
-
-    fn project_of_task(&self, task_id: &str, _: &gpui::App) -> Option<ProjectRepo> {
-        self.project_tasks.borrow().get(task_id).cloned()
-    }
-}
-
-/// The workflow engine's answers, set by the test; it is only ever asked.
-#[derive(Default)]
-pub(crate) struct FakeRuns {
-    active: RefCell<Option<(String, PathBuf)>>,
-    ended: RefCell<Option<(String, PathBuf)>>,
-    asked: Cell<u32>,
-    /// The worktree of every fan-out branch.
-    pub(crate) branch: RefCell<Option<PathBuf>>,
-    /// What every project run works on.
-    pub(crate) project_run: RefCell<Option<ProjectRunTree>>,
-    /// The project repository the engine placed every run in.
-    pub(crate) placed: RefCell<Option<ProjectRepo>>,
-    /// The task every run works on when set, in place of `l1`: `Some(None)` is no task.
-    pub(crate) task: RefCell<Option<Option<String>>>,
-    /// The workflow every run runs, when set.
-    pub(crate) workflow: RefCell<Option<String>>,
-}
-
-impl RunWorktrees for FakeRuns {
-    fn active(&self, _: &str, _: &gpui::App) -> Option<(String, PathBuf)> {
-        self.asked.set(self.asked.get() + 1);
-        self.active.borrow().clone()
-    }
-
-    fn last_ended(&self, _: &str, _: &gpui::App) -> Option<(String, PathBuf)> {
-        self.ended.borrow().clone()
-    }
-
-    /// Every workflow run works on the task `l1`, unless the test set another answer.
-    fn task_of(&self, _: &str, _: &gpui::App) -> Option<String> {
-        self.task
-            .borrow()
-            .clone()
-            .unwrap_or_else(|| Some(TASK.to_string()))
-    }
-
-    fn branch_worktree(&self, _: &str, _: &str, _: u32, _: &gpui::App) -> Option<PathBuf> {
-        self.branch.borrow().clone()
-    }
-
-    fn project_run(&self, _: &str, _: &gpui::App) -> Option<ProjectRunTree> {
-        self.project_run.borrow().clone()
-    }
-
-    fn project_of_run(&self, _: &str, _: &gpui::App) -> Option<ProjectRepo> {
-        self.placed.borrow().clone()
-    }
-
-    fn workflow_of(&self, _: &str, _: &gpui::App) -> Option<String> {
-        self.workflow.borrow().clone()
-    }
-}
-
 struct FakeTips(PathBuf);
 
 impl TaskTrees for FakeTips {
@@ -172,7 +83,7 @@ impl TaskTrees for FakeTips {
 
 /// Fields drop in order: the engine and the project go before the folder holding them.
 pub(crate) struct World {
-    source: Rc<FakeSource>,
+    source: Rc<FakeTaskSource>,
     pub(crate) runs: Rc<FakeRuns>,
     pub(crate) events: Rc<RefCell<Vec<ChecksEvent>>>,
     pub(crate) engine: Entity<ChecksEngine>,
@@ -239,8 +150,10 @@ impl World {
         let tree = work_tree(&root);
         let output = root.path().join("output");
         let index = root.path().join("index");
-        let source = Rc::new(FakeSource::default());
+        let source = Rc::new(FakeTaskSource::default());
         let runs = Rc::new(FakeRuns::default());
+        // Every workflow run works on the task `l1`, unless the test sets another answer.
+        *runs.task.borrow_mut() = Some(Some(TASK.to_string()));
         let events = Rc::new(RefCell::new(Vec::new()));
         let counter = Arc::new(AtomicU64::new(0));
         let engine = cx.update(|cx| {

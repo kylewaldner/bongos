@@ -32,8 +32,7 @@ use crate::landing::{
 };
 use crate::pools_tests::FakeClock;
 use crate::settings::TaskChecksSettings;
-use crate::task_source::{TaskChecks, TaskSource};
-use crate::task_tree::RunWorktrees;
+use crate::test_support::fakes::{FakeTaskSource, NoRuns};
 use crate::test_support::{
     PROJECT_TOML, definition_toml, fixture_project, keyboard, land, main_commit, new_copy, person,
     start, write_definition,
@@ -61,31 +60,6 @@ echo \"this copy passes\"
 printf '{\"summary\":\"all good\"}' > \"$BONGOS_CHECK_RESULT\"
 exit 0
 ";
-
-/// Finds the project of the job, and no task.
-struct Projects(ProjectRepo);
-
-impl TaskSource for Projects {
-    fn task(&self, _: &str, _: &gpui::App) -> Option<TaskChecks> {
-        None
-    }
-
-    fn project(&self, project_id: &str, _: &gpui::App) -> Option<ProjectRepo> {
-        (self.0.location().id == project_id).then(|| self.0.clone())
-    }
-}
-
-struct NoRuns;
-
-impl RunWorktrees for NoRuns {
-    fn active(&self, _: &str, _: &gpui::App) -> Option<(String, PathBuf)> {
-        None
-    }
-
-    fn last_ended(&self, _: &str, _: &gpui::App) -> Option<(String, PathBuf)> {
-        None
-    }
-}
 
 /// Fields drop in order: the engine and the project go before the folder holding them.
 struct World {
@@ -150,7 +124,7 @@ fn world_with(
         });
         let engine = ChecksEngine::install(
             ChecksEngine::new(
-                Rc::new(Projects(repo.clone())),
+                Rc::new(FakeTaskSource::default().with_project(repo.clone())),
                 Rc::new(NoRuns),
                 FakeClock::automatic(),
                 // A counter, never the wall clock.
