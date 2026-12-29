@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use editor::Editor;
 use fs::FakeFs;
-use gpui::{App, AppContext as _, Entity, Pixels, Size, TestAppContext, VisualTestContext};
+use gpui::{App, AppContext as _, BorrowAppContext as _, Entity, Pixels, Size, TestAppContext, VisualTestContext};
 use project::{Project, ProjectPath};
 use settings::SettingsStore;
 use theme::LoadThemes;

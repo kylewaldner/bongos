@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use anyhow::anyhow;
 use gpui::{
+    InteractiveElement as _,
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement as _,
     Render, SharedString, Task, Window, div,
 };
