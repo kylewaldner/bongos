@@ -5736,8 +5736,8 @@ impl RunnerChecks for RanChecks {
 
 /// The sandbox probe the verify job runs: a fresh one, as the profile's install steps may have
 /// installed the sandbox since this process first asked.
-pub(crate) const VERIFY_SANDBOX_PROBE: fn() -> bongos_confine::SandboxAvailability =
-    bongos_confine::sandbox_availability_now;
+pub(crate) const VERIFY_SANDBOX_PROBE: fn() -> Option<String> =
+    bongos_confine::sandbox_unavailable_reason_now;
 
 /// The runner checks of the verify job on this runner, for `project`. The profile check runs
 /// first, as its install steps may install what the others look for; then the node sandbox (by
@@ -5745,7 +5745,7 @@ pub(crate) const VERIFY_SANDBOX_PROBE: fn() -> bongos_confine::SandboxAvailabili
 pub(crate) async fn runner_checks(
     project: &str,
     repositories: Vec<Repository>,
-    sandbox_probe: impl FnOnce() -> bongos_confine::SandboxAvailability + Send + 'static,
+    sandbox_probe: impl FnOnce() -> Option<String> + Send + 'static,
     cx: &mut gpui::AsyncApp,
 ) -> Result<RanChecks> {
     let profile = match cx.update(|cx| {
@@ -5759,10 +5759,10 @@ pub(crate) async fn runner_checks(
     let sandbox = cx
         .background_spawn(async move {
             match sandbox_probe() {
-                bongos_confine::SandboxAvailability::Available => {
-                    Ok("a node sandbox starts on this runner".to_string())
-                }
-                _ => Err("the node sandbox does not start on this runner".to_string()),
+                None => Ok("a node sandbox starts on this runner".to_string()),
+                Some(why) => Err(format!(
+                    "the node sandbox does not start on this runner: {why}"
+                )),
             }
         })
         .await;

@@ -1313,9 +1313,9 @@ async fn the_verify_job_runs_the_profile_install_before_the_sandbox_and_agent_ch
     cx.update(|cx| set_runner_verify(installs, cx));
     let probe = move || {
         if installed.load(Ordering::SeqCst) {
-            bongos_confine::SandboxAvailability::Available
+            None
         } else {
-            bongos_confine::SandboxAvailability::Unavailable
+            Some("bwrap was not found on PATH".to_string())
         }
     };
     let mut checks = cx
@@ -1331,8 +1331,32 @@ async fn the_verify_job_runs_the_profile_install_before_the_sandbox_and_agent_ch
     // The job probes the sandbox afresh, not the answer cached at the process's first ask.
     assert!(std::ptr::fn_addr_eq(
         VERIFY_SANDBOX_PROBE,
-        bongos_confine::sandbox_availability_now as fn() -> _
+        bongos_confine::sandbox_unavailable_reason_now as fn() -> _
     ));
+}
+
+/// A sandbox that does not start says why in the check's error.
+#[gpui::test]
+async fn test_verify_sandbox_check_names_the_cause(cx: &mut TestAppContext) {
+    use bongos_hosted::verify_job::RunnerChecks as _;
+
+    cx.executor().allow_parking();
+    let mut checks = cx
+        .update(|cx| {
+            cx.spawn(async move |cx| {
+                runner_checks(
+                    "project-1",
+                    Vec::new(),
+                    || Some("bwrap was not found on PATH".to_string()),
+                    cx,
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap();
+    let error = checks.sandbox().unwrap_err();
+    assert!(error.contains("bwrap was not found on PATH"), "{error}");
 }
 
 /// A store of fixed records for a pass that writes nothing it reads back.
