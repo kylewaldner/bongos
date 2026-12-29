@@ -31,6 +31,7 @@ pub mod plan;
 pub mod prune;
 pub mod requirements;
 pub mod setup;
+pub mod tokens;
 pub mod warm;
 
 #[cfg(test)]
@@ -55,6 +56,8 @@ mod prune_tests;
 mod requirements_tests;
 #[cfg(test)]
 mod setup_tests;
+#[cfg(test)]
+mod tokens_tests;
 #[cfg(test)]
 mod warm_tests;
 
