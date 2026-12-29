@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use bongos_lanes_model::{LaneId, LaneRecord, LaneState, LanesState};
+use bongos_project_repo::test_support::FakeAuthority;
 use bongos_project_repo::{
     LedgerAppend, Location, SharedState, SharedWrites, StateApplyHooks, StateError,
     StateExporter as _, StateStore, StateWriter,
@@ -682,61 +683,6 @@ async fn under_the_transaction_nothing_is_appended(cx: &mut TestAppContext) {
     );
 }
 
-/// An authority system that writes shared state on `state`, and is otherwise the local one.
-struct RemoteSystem {
-    local: bongos_project_repo::LocalAuthority,
-    state: Arc<FakeRemote>,
-}
-
-impl bongos_project_repo::AuthoritySystem for RemoteSystem {
-    fn engine_id(&self) -> &EngineId {
-        self.local.engine_id()
-    }
-
-    fn record(&self) -> &bongos_project_repo_model::authority::AuthorityRecord {
-        self.local.record()
-    }
-
-    fn sentence(&self) -> String {
-        "a remote in a test".to_string()
-    }
-
-    fn shared(&self) -> SharedWrites {
-        SharedWrites::Remote(self.state.clone())
-    }
-
-    fn landing(&self) -> bongos_project_repo::LandingRoute {
-        self.local.landing()
-    }
-
-    fn locks(&self) -> Option<Arc<dyn bongos_project_repo::SharedLocks>> {
-        None
-    }
-
-    fn provenance(&self, namespace: &str) -> bongos_project_repo_model::authority::Provenance {
-        self.local.provenance(namespace)
-    }
-
-    fn approvals_here(&self) -> bool {
-        true
-    }
-
-    fn readiness(
-        &self,
-        env: &bongos_project_repo::EngineEnvironment,
-    ) -> Task<Vec<bongos_project_repo::Missing>> {
-        self.local.readiness(env)
-    }
-
-    fn refresh(&self) -> Task<anyhow::Result<bongos_project_repo::RefreshReport>> {
-        self.local.refresh()
-    }
-
-    fn handoff(&self) -> Arc<dyn bongos_project_repo::HandoffSide> {
-        self.local.handoff()
-    }
-}
-
 /// A project repository of its own id over a fresh writer, with `system` opened as its authority.
 fn repo_with(
     temp: &TempDir,
@@ -767,10 +713,15 @@ async fn under_a_remote_authority_the_repos_ledger_appends_to_the_engines_ref(
 ) {
     let temp = TempDir::new().unwrap();
     let remote = Arc::new(FakeRemote::default());
-    let system = Arc::new(RemoteSystem {
-        local: bongos_project_repo::LocalAuthority::new(laptop(), Default::default()),
-        state: remote.clone(),
-    });
+    let system = Arc::new(
+        FakeAuthority::new(bongos_project_repo::LocalAuthority::new(
+            laptop(),
+            Default::default(),
+        ))
+        .sentence("a remote in a test")
+        .shared(remote.clone())
+        .approvals_here(true),
+    );
     let (repo, writer) = repo_with(&temp, "ledger-remote-repo", Some(system));
     let ledger = crate::ledger::ledger_for_repo(&repo, writer, &cx.executor());
     assert!(ledger.appends_remotely());

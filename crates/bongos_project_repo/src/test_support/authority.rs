@@ -93,7 +93,7 @@ impl SharedState for FakeState {
 pub struct FakeAuthority {
     local: LocalAuthority,
     remote: Option<Arc<dyn RemoteLanding>>,
-    shared: Option<Arc<FakeState>>,
+    shared: Option<Arc<dyn SharedState>>,
     approvals_here: Option<bool>,
     provenance: Option<Provenance>,
     down: Option<Option<u64>>,
@@ -130,9 +130,9 @@ impl FakeAuthority {
         self
     }
 
-    /// Shared state is written on `state` (as under a remote authority) instead of in the
-    /// local transaction.
-    pub fn shared(mut self, state: Arc<FakeState>) -> Self {
+    /// Shared state is written on `state` (a [`FakeState`] or any other [`SharedState`], as
+    /// under a remote authority) instead of in the local transaction.
+    pub fn shared(mut self, state: Arc<dyn SharedState>) -> Self {
         self.shared = Some(state);
         self
     }
