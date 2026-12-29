@@ -206,9 +206,13 @@ fn log_path(policy_path: &Path, file: Option<&PolicyFile>) -> PathBuf {
 }
 
 /// Appends `line` to `log` in one write, so lines of hooks running at once never mix.
-/// A failure is logged; a call with no line is caught at node end (the policy was not enforced).
+/// A failure is written to standard error (the hook runs before any logger is installed, so
+/// `log` would be silent); a call with no line is caught at node end (the policy was not enforced).
 fn append(log: &Path, line: &LogLine) {
-    append_reporting(log, line, |message| log::error!("{message}"));
+    append_reporting(log, line, |message| {
+        eprintln!("{message}");
+        log::error!("{message}");
+    });
 }
 
 /// [`append`] with the failure message handed to `report`.
