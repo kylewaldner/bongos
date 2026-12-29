@@ -9364,7 +9364,9 @@ mod tests {
         pane.update_in(cx, |pane, window, cx| {
             window.focus(&pane.focus_handle(cx), cx)
         });
-        cx.dispatch_action(SplitRight::default());
+        cx.dispatch_action(SplitRight {
+            mode: SplitMode::EmptyPane,
+        });
         cx.run_until_parked();
         assert_eq!(
             workspace.read_with(cx, |workspace, _| workspace.panes().len()),
