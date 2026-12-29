@@ -7,11 +7,8 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
-use gpui::App;
 
 pub const CANNOT_FIND: &str = "cannot find the bongos command next to this app";
-
-pub fn init(_cx: &mut App) {}
 
 /// The command beside the running app.
 pub fn resolve() -> Result<PathBuf> {

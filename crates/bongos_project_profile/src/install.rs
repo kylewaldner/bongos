@@ -48,7 +48,6 @@ use bongos_project_profile_model::validate::is_action_id;
 use bongos_project_repo::StateWriter;
 use bongos_work_model::files::write_atomic;
 use chrono::{DateTime, SecondsFormat, Utc};
-use gpui::App;
 
 use crate::confirmation::{ConfirmedCopy, Ran, RunOptions, run_confirmed_with, untrusted_text};
 use crate::exporter::{ACTIONS_KEY, ACTIVE_KEY, INSTALLED_KEY, KV_NAMESPACE};
@@ -57,8 +56,6 @@ use crate::store::{
     ENV_DIR, InstallLock, ORIGINALS_DIR, OUTPUT_DIR, Store, UNDO_DIR, create_private_dir,
 };
 use crate::timers::{self, TimerSetup};
-
-pub fn init(_cx: &mut App) {}
 
 /// The person's choices on the lines of a plan, by action id.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
