@@ -25,7 +25,7 @@ const WORKFLOW_FILE: &str = "workflow.toml";
 /// Registers the `policy` definition folder and the check of `[policy]` tables in workflow
 /// validation. It is called once `unattended_runs.enabled` is on.
 pub fn register(cx: &mut App) {
-    let mut rules = DefinitionRuleSet::new();
+    let mut rules = DefinitionRuleSet::default();
     let live = CheckSettings::empty().with(ENABLED_KEY, true.into());
     contribute(&mut rules, &live);
     DefinitionFolders::register_all(&rules, cx);
@@ -38,7 +38,7 @@ const ENABLED_KEY: &str = "unattended_runs.enabled";
 pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
     if settings.bool_at(ENABLED_KEY, false) {
         set.add_folder(POLICY_FOLDER, validate_folder);
-        set.add_hook(workflow_diagnostics);
+        set.add_fn_hook(workflow_diagnostics);
     }
 }
 

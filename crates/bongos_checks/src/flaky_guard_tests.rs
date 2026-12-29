@@ -694,7 +694,7 @@ fn the_folder_validator_parses_the_registry_with_its_lines_only_when_on() {
 
 #[test]
 fn the_flaky_registry_is_validated_through_the_contributed_rules_with_no_app() {
-    let mut rules = bongos_project_repo::DefinitionRuleSet::new();
+    let mut rules = bongos_project_repo::DefinitionRuleSet::default();
     crate::contribute(&mut rules, &bongos_project_repo::CheckSettings::empty());
     let folder_problems = |text: &str| {
         bongos_project_repo::schema_check_files(

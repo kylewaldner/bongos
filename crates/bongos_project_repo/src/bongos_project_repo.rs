@@ -49,6 +49,7 @@ mod remove_exec;
 mod remove_paths;
 mod restore;
 pub mod router;
+mod rules;
 mod script_check;
 mod settings;
 mod sink;
@@ -121,7 +122,7 @@ pub use create::MAIN_BRANCH;
 pub use create::{CreateError, CreateRequest, LayoutTemplates, ProjectRepo};
 pub use declared_checks::{DeclaredCheck, entry_problems_in_files, entry_problems_in_tree};
 pub use definition_files::definition_files_at;
-pub use definition_rules::{DefinitionRuleSet, run_hooks};
+pub use definition_rules::{DefinitionRuleSet, RuleSetSnapshot, run_hooks};
 pub use diffs::{TaskAwareDiff, TaskMove};
 pub use document_checks::{
     DOCUMENT_CHANGED, DOCUMENT_CONFINED_CHECK, DOCUMENT_UNCHANGED_CHECK, DOCUMENT_WRITES_NAMESPACE,
@@ -149,8 +150,8 @@ pub use landing::{
 };
 pub use landing_checks::{
     AmendingCheck, CheckInput, CheckKindParser, CheckKinds, CheckRegistry, DefinitionFolders,
-    FolderValidator, LandingCheck, LandingChecks, LivePrefetch, LiveSources, WorkflowResolver,
-    registered_checks,
+    FolderValidator, FolderValidatorFn, LandingCheck, LandingChecks, LivePrefetch, LiveSources,
+    WorkflowResolver, registered_checks,
 };
 pub use listing::{AmendedBy, ChangeListing, ListedChange};
 pub use loader::{LoadedProject, StateHandle, load_definition_tree};
@@ -195,6 +196,7 @@ pub use restore::{
     REMOTE_STATE_REF, REPLACED_DIR, RUN_RECORD_MISSING, RestoreCandidate, RestoreCandidates,
     RestoreOutcome, RestorePreview, RestoreSource, SourceKind, WORKTREE_MISSING, WithheldNote,
 };
+pub use rules::{Contributor, OpenProject, OpenProjects, RuleContext};
 pub use script_check::ScriptCheck;
 pub use settings::ProjectRepositorySettings;
 pub use sink::{LocalSink, PersonClaim, RefusingSink, RepoCommand, RepoReply, StateSink};
@@ -301,6 +303,8 @@ mod remove_tests;
 mod restore_tests;
 #[cfg(test)]
 mod router_tests;
+#[cfg(test)]
+mod rules_tests;
 #[cfg(test)]
 mod signed_socket_tests;
 #[cfg(test)]

@@ -129,7 +129,7 @@ impl LandingCheck for WorkflowValid {
 pub fn problems(
     workflows: &Path,
     touched: &[String],
-    hooks: &[bongos_workflow_model::ValidationHook],
+    hooks: &[bongos_workflow_model::NamedHook],
 ) -> Vec<String> {
     let mut folders: Vec<&str> = touched.iter().map(String::as_str).collect();
     folders.sort_unstable();
@@ -434,7 +434,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(DEFINITION_FILE), format!("name = \"{name}\"\n")).unwrap();
         }
-        let mut set = DefinitionRuleSet::new();
+        let mut set = DefinitionRuleSet::default();
         contribute_over(&mut set, Some(shipped.path().to_path_buf()));
         assert!(set.workflow_resolves("ship-it"));
         assert!(!set.workflow_resolves("mine"));

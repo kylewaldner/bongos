@@ -107,12 +107,16 @@ fn hook_on_disk(
     definition: &bongos_workflow_model::Definition,
     dir: &Path,
 ) -> Vec<bongos_workflow_model::Diagnostic> {
-    bongos_workflow::run_hooks_on_disk(&[prompt_lane_diagnostics], definition, dir)
+    bongos_workflow::run_hooks_on_disk(
+        &[bongos_workflow::NamedHook::from_fn(prompt_lane_diagnostics)],
+        definition,
+        dir,
+    )
 }
 
 /// A rule set holding what lanes contribute.
 fn rules() -> bongos_project_repo::DefinitionRuleSet {
-    let mut set = bongos_project_repo::DefinitionRuleSet::new();
+    let mut set = bongos_project_repo::DefinitionRuleSet::default();
     crate::definitions::contribute(&mut set, &bongos_project_repo::CheckSettings::empty());
     set
 }

@@ -420,7 +420,7 @@ fn the_rule_set_judges_the_graph_tables_of_a_tree_as_graph_settings_does() {
             .map(|(path, text)| (path.to_string(), text.into_bytes())),
         )
     };
-    let mut set = DefinitionRuleSet::new();
+    let mut set = DefinitionRuleSet::default();
     crate::contribute(&mut set, &CheckSettings::empty());
     assert_eq!(
         set.tree_checks()

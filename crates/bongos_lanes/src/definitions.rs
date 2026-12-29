@@ -30,7 +30,7 @@ pub const GITHUB_FILE: &str = "github.toml";
 /// validation ([`contribute`] adds both). The `github` folder is registered whatever `github_lanes.enabled` says, so a
 /// project's hosted settings are validated (and protected) on every machine.
 pub fn register(cx: &mut App) {
-    let mut rules = DefinitionRuleSet::new();
+    let mut rules = DefinitionRuleSet::default();
     contribute(&mut rules, &CheckSettings::empty());
     DefinitionFolders::register_all(&rules, cx);
 }
@@ -39,7 +39,7 @@ pub fn register(cx: &mut App) {
 /// lanes' settings, which two validators read) and the hosted settings' own validator of the
 /// `github` folder, and the prompt check of workflow validation.
 pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
-    set.add_hook(prompt_lane_diagnostics);
+    set.add_fn_hook(prompt_lane_diagnostics);
     set.add_folder(LANES_FOLDER, validate_folder);
     set.add_folder(GITHUB_FOLDER, validate_github_folder);
     set.add_folder(

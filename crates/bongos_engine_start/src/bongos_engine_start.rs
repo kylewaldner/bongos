@@ -73,7 +73,7 @@ mod tests {
             .with("pools.enabled", true.into())
             .with("project_profile.enabled", true.into())
             .with("supervision.enabled", true.into());
-        let mut set = DefinitionRuleSet::new();
+        let mut set = DefinitionRuleSet::default();
         bongos_checks::contribute(&mut set, &settings);
         bongos_graph::contribute(&mut set, &settings);
         bongos_pools::contribute(&mut set, &settings);

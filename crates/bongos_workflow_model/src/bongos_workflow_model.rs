@@ -58,11 +58,11 @@ pub use schema::{
     OutputSchema, TypedField, TypedResult, TypedValue, check, document, document_from, json_schema,
     json_schema_strict,
 };
-pub use source::{DefinitionSource, FsSource, ValidationHook, WORKFLOWS_FOLDER, hook_folder};
+pub use source::{DefinitionSource, FsSource, HookFn, NamedHook, WORKFLOWS_FOLDER, hook_folder};
 pub use state_doc::StateDoc;
 pub use template::{Scope, TemplateError};
 pub use validate::{
-    Ceilings, DefinitionsContext, Diagnostic, MachineContext, Severity, SpreadLimit,
+    Ceilings, DefinitionsContext, Diagnostic, MachineContext, NodeKeyRule, Severity, SpreadLimit,
     ValidationContext, has_errors, project_subject_problems, validate,
 };
 
