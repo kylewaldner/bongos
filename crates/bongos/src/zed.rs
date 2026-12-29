@@ -12,7 +12,7 @@ mod bongos_tests;
 #[cfg(test)]
 mod buffer_spike_tests;
 #[cfg(test)]
-mod buffers_keymap_tests;
+mod buffers_key_window_tests;
 #[cfg(test)]
 mod buffers_model_key_window_tests;
 #[cfg(test)]
@@ -46,9 +46,7 @@ pub(crate) mod menus;
 #[cfg(test)]
 mod meta_key_docs_tests;
 #[cfg(test)]
-mod meta_key_gaps_keymap_tests;
-#[cfg(test)]
-mod meta_key_keymap_tests;
+mod meta_key_key_window_tests;
 #[cfg(test)]
 mod meta_key_notice_tests;
 #[cfg(test)]

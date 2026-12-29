@@ -2,6 +2,7 @@
 
 pub mod avy;
 pub mod buffer_list;
+pub mod buffers;
 pub mod buffers_model;
 pub mod builder;
 pub mod chat;
@@ -16,6 +17,8 @@ pub mod linear;
 pub mod mark;
 pub mod markdown;
 pub mod mcp;
+pub mod meta_key;
+pub mod meta_key_gaps;
 pub mod minibuffer;
 pub mod minibuffer_style;
 pub mod navigation;

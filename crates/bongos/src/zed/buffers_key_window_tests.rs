@@ -1,21 +1,14 @@
-//! The scratch buffer keys of the Emacs base keymap: `C-x k` is `buffer::KillBuffer` in a scratch
-//! editor too, no keymap binds a `KillScratch` action, the binding page is current, and scratch
-//! buffers are on by default.
+//! The binding page is current with the scratch row, and scratch buffers are on by default.
 
 use bongos_buffers::{ScratchBuffers, ScratchBuffersSettings};
 use command_palette_hooks::CommandPaletteFilter;
 use editor::Editor;
 use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext, WindowHandle};
 use project::Project;
-use settings::{BaseKeymap, Settings as _};
+use settings::Settings as _;
 use workspace::{MultiWorkspace, Workspace};
 
-use super::keybinding_profile_tests::{keys_of, load_profile, resolve};
 use super::tests::{init_keymap_test, init_test};
-
-const KILL_BUFFER: &str = "buffer::KillBuffer";
-const KILL_KEY: &str = "ctrl-x k";
-const SCRATCH_EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full scratch_buffer"];
 
 /// The four scratch commands.
 const SCRATCH_COMMANDS: [&str; 4] = [
@@ -26,39 +19,6 @@ const SCRATCH_COMMANDS: [&str; 4] = [
 ];
 
 #[gpui::test]
-async fn ctrl_x_k_in_a_scratch_editor_is_the_kill_buffer_action(cx: &mut TestAppContext) {
-    init_keymap_test(cx);
-    for macos in [false, true] {
-        let keymap = gpui::Keymap::new(load_profile(BaseKeymap::Emacs, false, macos, cx));
-        let (names, pending) = resolve(&keymap, KILL_KEY, &SCRATCH_EDITOR);
-        assert_eq!(names.first(), Some(&KILL_BUFFER), "macos={macos}");
-        assert!(!pending, "macos={macos}");
-        // The key context the scratch editor adds is still there for other bindings.
-        assert_eq!(bongos_buffers::registry::KEY_CONTEXT, "scratch_buffer");
-    }
-}
-
-#[gpui::test]
-async fn no_keymap_binds_kill_scratch(cx: &mut TestAppContext) {
-    init_keymap_test(cx);
-    for macos in [false, true] {
-        for (base, vim_enabled) in [
-            (BaseKeymap::Emacs, false),
-            (BaseKeymap::VSCode, false),
-            (BaseKeymap::Vim, false),
-            (BaseKeymap::Vim, true),
-        ] {
-            let rows = load_profile(base, vim_enabled, macos, cx);
-            assert!(
-                rows.iter()
-                    .all(|binding| binding.action().name() != "buffer::KillScratch"),
-                "{base:?} vim={vim_enabled} macos={macos}"
-            );
-        }
-    }
-}
-
-#[gpui::test]
 async fn the_binding_page_is_current_with_the_scratch_row(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     let (rendered, checked_in) = super::keybinding_page_tests::rendered_and_checked_in(cx);
@@ -67,24 +27,6 @@ async fn the_binding_page_is_current_with_the_scratch_row(cx: &mut TestAppContex
         "docs/keybindings.md is out of date with the keymaps: rerun the keybindings page test \
          with BONGOS_UPDATE_KEYBINDINGS_PAGE=1 to rewrite it, then commit the file"
     );
-}
-
-#[gpui::test]
-async fn emacs_has_no_ctrl_c_s_buffer_row(cx: &mut TestAppContext) {
-    init_keymap_test(cx);
-    for macos in [false, true] {
-        let rows = load_profile(BaseKeymap::Emacs, false, macos, cx);
-        assert!(
-            rows.iter().all(|binding| {
-                let keys = keys_of(binding);
-                !(binding.action().name().starts_with("buffer::")
-                    && keys.len() >= 2
-                    && keys[0] == "ctrl-c"
-                    && keys[1] == "s")
-            }),
-            "macos={macos}: a buffer action is bound under ctrl-c s"
-        );
-    }
 }
 
 /// A window on an empty project with its pane focused.
