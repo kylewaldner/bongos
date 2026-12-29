@@ -44,6 +44,7 @@ const HOST: &[Part] = &[
     Part::Checks,
     Part::Lanes,
     Part::Notify,
+    Part::Authority,
     Part::NotifyHost,
     Part::HostedSetup,
     Part::Graph,
@@ -56,7 +57,6 @@ const HOST: &[Part] = &[
     Part::Supervision,
     Part::SupervisionWriter,
     Part::EngineHost,
-    Part::Authority,
 ];
 
 /// Every part, once.
@@ -95,6 +95,20 @@ const ALL: &[Part] = &[
 fn each_role_starts_todays_parts_in_todays_order() {
     assert_eq!(order(EngineRole::Window), WINDOW);
     assert_eq!(order(EngineRole::Host), HOST);
+}
+
+// The GitHub authority system is registered before any project opens, so both kinds of process
+// start it right after notify (a host test app cannot run the real parts; see the note above).
+#[test]
+fn authority_starts_right_after_notify_in_both_orders() {
+    for role in [EngineRole::Window, EngineRole::Host] {
+        let parts = order(role);
+        let notify = parts
+            .iter()
+            .position(|p| *p == Part::Notify)
+            .expect("notify");
+        assert_eq!(parts.get(notify + 1), Some(&Part::Authority), "{role:?}");
+    }
 }
 
 #[test]
