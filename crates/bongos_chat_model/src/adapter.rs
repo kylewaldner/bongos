@@ -362,8 +362,6 @@ pub enum Fallback {
     ForkUnsupported,
     /// A resume was asked for with no known session id and no way to resume the latest.
     RestartNoSession,
-    /// Codex: no instructions key, so the instructions path is the first message.
-    ContextAsFirstMessage,
     /// The launch has no chat channel, for the reason given.
     ChannelOff(ChannelOff),
 }
@@ -380,7 +378,6 @@ impl Fallback {
             Fallback::CaptureSessionId => "session id read from the CLI's files",
             Fallback::ForkUnsupported => "started as a handoff (no fork command)",
             Fallback::RestartNoSession => "started a new session (no session to resume)",
-            Fallback::ContextAsFirstMessage => "context sent as first message",
             Fallback::ChannelOff(off) => off.reason(),
         }
     }
@@ -401,7 +398,7 @@ pub enum LaunchKind {
 /// line; text is only used by fallbacks that cannot take a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GeneratedFiles {
-    /// `system.md` or `codex-instructions.md`.
+    /// `system.md`.
     pub system_path: PathBuf,
     /// Its text. When [`Shape::context_in_system`] was true it already holds `context.md`.
     pub system_text: String,
@@ -428,7 +425,7 @@ pub struct Shape {
 pub struct LaunchPlan {
     pub kind: LaunchKind,
     /// For Claude, `session_id` is the id to resume, or the id a new or forked chat will have
-    /// (a fresh UUID v4 chosen by the caller). For Codex it is the id to resume, or `None`.
+    /// (a fresh UUID v4 chosen by the caller).
     pub chat: ChatRecord,
     pub files: GeneratedFiles,
     pub model: Option<String>,

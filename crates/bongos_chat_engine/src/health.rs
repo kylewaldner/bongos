@@ -65,7 +65,7 @@ pub struct Health {
     pub caps: Option<Capabilities>,
     /// What a chat launch may rely on. For Claude it is built from the `--version` alone by the
     /// adapter's version table (empty when the version cannot be read, so every fallback applies),
-    /// never from `--help`; for Codex it is the help-derived set. `None` until the CLI answered
+    /// never from `--help`. `None` until the CLI answered
     /// (and for a program that was not found). Chat launch decisions read this, not `caps`.
     pub chat_caps: Option<Capabilities>,
 }
@@ -116,7 +116,6 @@ pub struct HealthStats {
 pub fn agent_title(agent: Agent) -> &'static str {
     match agent {
         Agent::Claude => "Claude Code",
-        Agent::Codex => "Codex",
     }
 }
 
@@ -160,7 +159,6 @@ fn fix_not_found_plain(agent: Agent, command: &str) -> String {
 pub fn fix_logged_out(agent: Agent, command: &str) -> String {
     match agent {
         Agent::Claude => format!("Run `{command}` in a terminal and log in"),
-        Agent::Codex => format!("Run `{command} login` in a terminal and log in"),
     }
 }
 
@@ -358,10 +356,9 @@ async fn probe_agent(
             caps
         }
     };
-    // Claude's chat capabilities come from the version alone; Codex keeps its help-derived set.
+    // Claude's chat capabilities come from the version alone.
     let chat_caps = match agent {
         Agent::Claude => Some(ClaudeAdapter::new(&command).capabilities(Some(&version))),
-        Agent::Codex => Some(caps.clone()),
     };
     let shown_version = if caps.version().is_empty() {
         version

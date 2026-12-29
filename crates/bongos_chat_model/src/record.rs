@@ -18,21 +18,18 @@ pub use bongos_work_model::{Extra, SCHEMA, Timestamp};
 #[serde(rename_all = "lowercase")]
 pub enum Agent {
     Claude,
-    Codex,
 }
 
 impl Agent {
     pub fn as_str(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
-            Agent::Codex => "codex",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "claude" => Some(Agent::Claude),
-            "codex" => Some(Agent::Codex),
             _ => None,
         }
     }

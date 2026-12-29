@@ -345,14 +345,14 @@ fn the_environment_holds_the_ids_and_paths_and_nothing_else() {
     let fixture = Fixture::new(
         &root,
         "implement",
-        Agent::Codex,
+        Agent::Claude,
         vec![artifact("/t/a.md", "A")],
     );
     let env = render_env(&fixture.input());
     let expected = [
         ("BONGOS_CHAT_ID", "0190aaaa-bbbb-7ccc-8ddd-eeeeffff0000"),
         ("BONGOS_CHAT_TYPE", "implement"),
-        ("BONGOS_CHAT_AGENT", "codex"),
+        ("BONGOS_CHAT_AGENT", "claude"),
         (
             "BONGOS_CHAT_RECORD",
             "/work/projects/invoicing/tasks/backfill/chats/c.toml",
@@ -453,11 +453,10 @@ fn every_output_with_extra(
     let mut all = Vec::new();
     for (chat_type, agent) in [
         ("plan", Agent::Claude),
-        ("free", Agent::Codex),
+        ("free", Agent::Claude),
         ("implement", Agent::Claude),
-        ("implement", Agent::Codex),
         ("review", Agent::Claude),
-        ("thinking", Agent::Codex),
+        ("thinking", Agent::Claude),
     ] {
         let mut fixture = Fixture::new(root, chat_type, agent, vec![]);
         fixture.context = context.clone();

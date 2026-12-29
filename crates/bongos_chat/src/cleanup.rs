@@ -5,7 +5,7 @@
 //! - the record says `prompted = false` (read fresh, after every write queued before), and
 //! - the runtime saw no keyboard input and no send while it ran, and
 //! - the CLI stored no conversation for it: for Claude Code, no transcript file for its session id
-//!   under `~/.claude/projects/`. Codex is retired: its records are always kept.
+//!   under `~/.claude/projects/`. A retired agent's records are always kept.
 //!
 //! When any of these is unknown (an unknown agent, a Claude chat without a session id, a CLI
 //! storage directory that is not there or cannot be read, a CLI whose storage the environment
@@ -101,8 +101,6 @@ pub fn cleanup_verdict_with_reports(
                 None => Cleanup::Keep(KeepReason::CannotCheck),
             }
         }
-        // Codex is retired: its chats are never deleted, and nothing under the home is read.
-        Some(Agent::Codex) => Cleanup::Keep(KeepReason::UnknownAgent),
     }
 }
 

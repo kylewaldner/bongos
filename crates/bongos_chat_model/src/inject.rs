@@ -1,5 +1,5 @@
-//! The renderer of everything a chat launch injects (design D10): `context.md`, `system.md` (Claude),
-//! `codex-instructions.md` (Codex), `claude-settings.json`, the environment and the handoff note.
+//! The renderer of everything a chat launch injects (design D10): `context.md`, `system.md`,
+//! `claude-settings.json`, the environment and the handoff note.
 //!
 //! It is pure: it takes values and returns text, never reads a directory and never lists a task's
 //! files. The promise that nothing human-only reaches the agent rests on one rule: the only artifact

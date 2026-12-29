@@ -15,11 +15,10 @@ use crate::commands_tests::{
     ready_shell_state, records_in, show_chat, shown, toast_shown,
 };
 use crate::fork::{ForkRequest, ForkTarget, Forked, fork_chat};
-use crate::runtime_tests::{Harness, STARTUP, claude_caps, codex_caps, harness, wait_for, write};
+use crate::runtime_tests::{Harness, STARTUP, claude_caps, harness, wait_for, write};
 use crate::{ChatRuntime, ChatState, HealthState};
 
 const SESSION: &str = "8c1e4f8a-0000-4000-8000-0000000000aa";
-const CODEX_SESSION: &str = "019a1b2c-0000-7000-8000-0000000000bb";
 
 /// What the test task keeps from the agent; none of it may reach a handoff.
 const PRIVATE: [&str; 4] = [
@@ -64,13 +63,7 @@ async fn source_in(
     let mut record = ChatRecord::new(agent, "plan", h.cwd.clone());
     record.name = "Usage audit".to_string();
     record.prompted = true;
-    record.session_id = Some(
-        match agent {
-            Agent::Claude => SESSION,
-            Agent::Codex => CODEX_SESSION,
-        }
-        .to_string(),
-    );
+    record.session_id = Some(SESSION.to_string());
     change(&mut record);
     let path = record_path(scope, &record.id);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -173,10 +166,7 @@ fn request(source: &ChatRecord, target: ForkTarget) -> ForkRequest {
         source_id: source.id.clone(),
         target,
         force_handoff: false,
-        caps: Some(match source.known_agent().unwrap() {
-            Agent::Claude => claude_caps(),
-            Agent::Codex => codex_caps(),
-        }),
+        caps: Some(claude_caps()),
     }
 }
 
@@ -452,7 +442,10 @@ async fn test_a_fork_into_a_task_is_given_the_tasks_list_not_the_sources(cx: &mu
 #[gpui::test]
 async fn test_forking_a_codex_chat_is_refused_and_touches_nothing(cx: &mut TestAppContext) {
     let h = ready(cx).await;
-    let source = source(&h, Agent::Codex, cx, |_| {}).await;
+    let source = source(&h, Agent::Claude, cx, |record| {
+        record.agent = "codex".to_string();
+    })
+    .await;
     let path = record_path(&h.scope, &source.id);
     let before = std::fs::read(&path).unwrap();
     let siblings = records_in(&h.scope).len();
@@ -462,7 +455,7 @@ async fn test_forking_a_codex_chat_is_refused_and_touches_nothing(cx: &mut TestA
         .unwrap_err();
     assert_eq!(error, bongos_chat_model::RETIRED_CHAT_MESSAGE);
     cx.run_until_parked();
-    assert_eq!(starts(&h, "codex"), 0);
+    assert_eq!(starts(&h, "claude"), 0);
     assert_eq!(records_in(&h.scope).len(), siblings);
     assert!(
         !h.runtime_root.exists() || std::fs::read_dir(&h.runtime_root).unwrap().next().is_none()

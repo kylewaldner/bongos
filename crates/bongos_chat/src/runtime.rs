@@ -1006,7 +1006,6 @@ impl ChatRuntime {
             .ok_or(LaunchError::NoLocalProject)?;
         let command = match agent {
             Agent::Claude => settings.claude,
-            Agent::Codex => settings.codex,
         };
         let health = ChatHealth::global(cx);
         let base_env = health
@@ -1315,7 +1314,6 @@ impl ChatRuntime {
         let seen_inputs = terminal.read(cx).keyboard_input_count();
         let coverage = match prepared.agent {
             Agent::Claude => ChannelCoverage::claude(),
-            Agent::Codex => ChannelCoverage::none(),
         };
         let live = ChatLive::start(channel.status, coverage, self.clock.now_ms());
         let initial_state = live.state;

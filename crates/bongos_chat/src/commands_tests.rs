@@ -434,7 +434,8 @@ fn test_cleanup_deletes_only_when_sure() {
     );
 
     // Codex is retired: kept as an unknown agent, with or without a session id.
-    let mut codex = ended(Agent::Codex, &cwd);
+    let mut codex = ended(Agent::Claude, &cwd);
+    codex.agent = "codex".to_string();
     assert_eq!(
         cleanup_verdict(&codex, false, None, &home, &env),
         Cleanup::Keep(KeepReason::UnknownAgent)
@@ -475,7 +476,8 @@ fn test_cleanup_keeps_a_codex_record_and_reads_nothing_under_the_home() {
         &home.join(".codex/sessions/2026/01/02/rollout-2026-01-02T00-00-00-019a.jsonl"),
         "{}\n",
     );
-    let codex = ended(Agent::Codex, &cwd);
+    let mut codex = ended(Agent::Claude, &cwd);
+    codex.agent = "codex".to_string();
     assert_eq!(
         cleanup_verdict(&codex, false, None, &home, &BTreeMap::new()),
         Cleanup::Keep(KeepReason::UnknownAgent)
@@ -510,8 +512,6 @@ async fn test_only_claude_is_offered(cx: &mut TestAppContext) {
     };
     assert_eq!(offered(None, cx), [Agent::Claude]);
     assert_eq!(offered(Some(Agent::Claude), cx), [Agent::Claude]);
-    // A last agent kept from the retired Codex offers Claude first.
-    assert_eq!(offered(Some(Agent::Codex), cx), [Agent::Claude]);
     let labels: Vec<String> = health.read_with(cx, |health, _| {
         agent_choices(health.all(), None)
             .into_iter()
@@ -1027,7 +1027,7 @@ async fn test_resume_is_refused_when_the_directory_is_gone(cx: &mut TestAppConte
 #[gpui::test]
 async fn test_resuming_a_codex_chat_is_refused_and_touches_nothing(cx: &mut TestAppContext) {
     let h = harness(cx, true, 60, &[]).await;
-    let request = h.request(Agent::Codex, "plan");
+    let request = h.retired_request("plan");
     let id = request.record.id.clone();
     let mut record = request.record.clone();
     record.prompted = true;
@@ -1046,7 +1046,7 @@ async fn test_resuming_a_codex_chat_is_refused_and_touches_nothing(cx: &mut Test
         .unwrap_err();
     assert_eq!(error, bongos_chat_model::RETIRED_CHAT_MESSAGE);
     cx.run_until_parked();
-    assert!(h.log_lines("codex").iter().all(|line| line != "start"));
+    assert!(h.log_lines("claude").iter().all(|line| line != "start"));
     assert_eq!(h.state(&id, cx), ChatState::Closed);
     assert!(!h.runtime_root.join(&id).exists());
     assert_eq!(std::fs::read(&request.record_path).unwrap(), before);
