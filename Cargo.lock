@@ -3325,6 +3325,7 @@ dependencies = [
 name = "bongos_minibuffer_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "nucleo",
  "serde",
  "serde_json",
@@ -4123,6 +4124,7 @@ dependencies = [
 name = "bongos_search_backend"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "bongos_isearch_model",
  "buffer_diff",
  "futures 0.3.32",
