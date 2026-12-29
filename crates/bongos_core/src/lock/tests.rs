@@ -94,6 +94,34 @@ fn existing_only_opens_an_existing_file() {
     assert!(lock.try_lock().unwrap().is_some());
 }
 
+#[cfg(unix)]
+#[test]
+fn read_only_locks_a_file_that_is_not_writable() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = TempDir::new().unwrap();
+    let path = lock_path(&dir);
+    fs::write(&path, "").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    let options = LockOptions::default().read_only(true);
+    let lock = LockFile::open(&path, options).unwrap().expect("exists");
+    let first = lock.try_lock().unwrap().expect("first lock");
+    assert!(lock.try_lock().unwrap().is_none());
+    drop(first);
+    assert!(lock.try_lock().unwrap().is_some());
+}
+
+#[test]
+fn read_only_does_not_create_a_missing_file() {
+    let dir = TempDir::new().unwrap();
+    let path = lock_path(&dir);
+    let options = LockOptions::default().read_only(true);
+    assert_eq!(
+        LockFile::open(&path, options).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert!(!path.exists());
+}
+
 #[test]
 fn open_does_not_create_the_parent_directory() {
     let dir = TempDir::new().unwrap();
