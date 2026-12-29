@@ -6,6 +6,7 @@ use regex::Regex;
 
 use crate::SecretValue;
 use crate::escape;
+use crate::heuristics::redact_heuristics;
 use crate::walk;
 
 /// What a redacted place reads by default.
@@ -36,7 +37,7 @@ pub struct Redactor {
     patterns: Vec<Regex>,
     /// `None` reads [`DEFAULT_MARKER`].
     marker: Option<String>,
-    /// Whether token-shaped text is found without being named. Always false for now.
+    /// Whether token-shaped text is found without being named.
     heuristics: bool,
 }
 
@@ -68,6 +69,20 @@ impl Redactor {
     /// This redactor, also redacting every non-empty match of `patterns`.
     pub fn with_patterns(mut self, patterns: impl IntoIterator<Item = Regex>) -> Self {
         self.patterns.extend(patterns);
+        self
+    }
+
+    /// This redactor, also hiding token-shaped text without its being named: a known token prefix
+    /// (`ghp_`, `sk-`, ...), `Bearer` and the word after it, the value of a secret-named
+    /// assignment (`api_key=...`), and any run of 32 or more base64 or hex characters.
+    ///
+    /// The pass runs on the text after the values and patterns are replaced, and it splits the
+    /// text on whitespace and joins the words with one space (U+0020), so a text with a tab, a
+    /// newline or a run of spaces comes back changed even when nothing is secret. A marker
+    /// already in the text (`TOKEN=<secret>`) may be rewritten by it, so no caller should
+    /// combine values and heuristics yet.
+    pub fn with_heuristics(mut self) -> Self {
+        self.heuristics = true;
         self
     }
 
@@ -112,22 +127,34 @@ impl Redactor {
         merged
     }
 
-    /// `text` with every span replaced by the marker; `Cow::Borrowed` exactly when there is none.
+    /// `text` with every span replaced by the marker, then the heuristics (if on) run over the
+    /// result; `Cow::Borrowed` exactly when there is no span and the heuristics leave the text
+    /// as it is (they join words with one space, so other whitespace makes it `Owned`).
     pub fn redact_str<'a>(&self, text: &'a str) -> Cow<'a, str> {
         let spans = self.spans(text);
-        if spans.is_empty() {
-            return Cow::Borrowed(text);
-        }
         let marker = self.marker();
-        let mut out = String::with_capacity(text.len());
-        let mut copied = 0;
-        for span in spans {
-            out.push_str(&text[copied..span.start]);
-            out.push_str(marker);
-            copied = span.end;
+        let replaced = if spans.is_empty() {
+            Cow::Borrowed(text)
+        } else {
+            let mut out = String::with_capacity(text.len());
+            let mut copied = 0;
+            for span in spans {
+                out.push_str(&text[copied..span.start]);
+                out.push_str(marker);
+                copied = span.end;
+            }
+            out.push_str(&text[copied..]);
+            Cow::Owned(out)
+        };
+        if !self.heuristics {
+            return replaced;
         }
-        out.push_str(&text[copied..]);
-        Cow::Owned(out)
+        let hidden = redact_heuristics(&replaced, marker);
+        if *replaced == *hidden {
+            replaced
+        } else {
+            Cow::Owned(hidden)
+        }
     }
 
     /// Redacts every string of `value`, and with [`Keys::Redact`] every object key.
