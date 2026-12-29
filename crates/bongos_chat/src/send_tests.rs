@@ -510,7 +510,7 @@ async fn test_a_send_to_a_closed_chat_is_refused(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_a_send_to_a_codex_chat_is_refused_as_retired(cx: &mut TestAppContext) {
     let (h, _input_dir, input) = send_harness(cx, &[]).await;
-    let request = h.request(Agent::Codex, "plan");
+    let request = h.retired_request("plan");
     let id = request.record.id.clone();
     let before = std::fs::read(&request.record_path).unwrap();
     wait_indexed(&h, &id, cx).await;
@@ -519,7 +519,7 @@ async fn test_a_send_to_a_codex_chat_is_refused_as_retired(cx: &mut TestAppConte
     assert_eq!(error, SendError::Retired);
     assert_eq!(error.to_string(), bongos_chat_model::RETIRED_CHAT_MESSAGE);
     cx.run_until_parked();
-    assert!(h.log_lines("codex").iter().all(|line| line != "start"));
+    assert!(h.log_lines("claude").iter().all(|line| line != "start"));
     assert_eq!(std::fs::read_to_string(&input).unwrap_or_default(), "");
     assert!(
         h.runtime

@@ -268,7 +268,7 @@ fn new_files_are_private_and_rewrites_keep_the_mode() {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = TempDir::new().unwrap();
-    let record = ChatRecord::new(Agent::Codex, "free", PathBuf::from("/tmp/work"));
+    let record = ChatRecord::new(Agent::Claude, "free", PathBuf::from("/tmp/work"));
     let path = create_record(dir.path(), &record).unwrap();
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&path), 0o600);
@@ -327,4 +327,27 @@ fn auto_submit_round_trips_when_set_and_is_omitted_when_none() {
     assert!(text.contains("auto_submit = false"), "{text}");
     assert_eq!(parse_record(&text).unwrap().auto_submit, Some(false));
     assert!(record.extra.is_empty());
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct AgentHolder {
+    agent: Agent,
+}
+
+#[test]
+fn agent_serializes_as_claude_and_rejects_codex() {
+    assert_eq!(serde_json::to_string(&Agent::Claude).unwrap(), "\"claude\"");
+    assert_eq!(
+        serde_json::from_str::<Agent>("\"claude\"").unwrap(),
+        Agent::Claude
+    );
+    assert!(serde_json::from_str::<Agent>("\"codex\"").is_err());
+
+    let holder = AgentHolder {
+        agent: Agent::Claude,
+    };
+    assert_eq!(toml::to_string(&holder).unwrap(), "agent = \"claude\"\n");
+    assert!(toml::from_str::<AgentHolder>("agent = \"claude\"\n").is_ok());
+    assert!(toml::from_str::<AgentHolder>("agent = \"codex\"\n").is_err());
+    assert_eq!(Agent::from_name("codex"), None);
 }

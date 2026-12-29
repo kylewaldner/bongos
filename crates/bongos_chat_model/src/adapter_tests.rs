@@ -329,14 +329,9 @@ fn every_fallback_has_a_label() {
         Fallback::CaptureSessionId,
         Fallback::ForkUnsupported,
         Fallback::RestartNoSession,
-        Fallback::ContextAsFirstMessage,
     ];
     let labels: std::collections::BTreeSet<_> = all.iter().map(|f| f.label()).collect();
     assert_eq!(labels.len(), all.len());
-    assert_eq!(
-        Fallback::ContextAsFirstMessage.label(),
-        "context sent as first message"
-    );
 }
 
 #[test]

@@ -348,7 +348,6 @@ fn parent_transcript(home: &Path, source: &ChatRecord) -> Option<PathBuf> {
     let session = source.session_id.as_deref()?;
     match source.known_agent()? {
         bongos_chat_model::Agent::Claude => claude_transcript(home, &source.cwd, session)??.into(),
-        bongos_chat_model::Agent::Codex => None,
     }
 }
 

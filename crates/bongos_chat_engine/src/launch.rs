@@ -412,8 +412,6 @@ pub fn prepare_with_channel(
             }
             (SYSTEM_FILE, text)
         }
-        // `launch_agent` refuses a Codex record above, so this arm is never reached.
-        Agent::Codex => return Err(LaunchError::Retired),
     };
     files.push((PathBuf::from(system_name), system_text.clone()));
     if let Some(extras) = extras {

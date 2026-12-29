@@ -88,11 +88,6 @@ pub(super) fn claude_caps() -> Capabilities {
     ClaudeAdapter::new("claude").capabilities_from_help("2.1.319 (Claude Code)", flags)
 }
 
-pub(super) fn codex_caps() -> Capabilities {
-    let help = "-m, --model <model>\n-c, --config <key=value>\nresume\nfork\nlogin\n";
-    Capabilities::from_help("codex-cli 0.46.0", help, &[])
-}
-
 pub(super) struct Harness {
     _temp: TempDir,
     /// The work root.
@@ -100,7 +95,7 @@ pub(super) struct Harness {
     pub(super) base: PathBuf,
     /// The fake CLIs' log.
     pub(super) log: PathBuf,
-    /// The home directory the runtime and fake Codex use.
+    /// The home directory the runtime and fake Claude use.
     pub(super) home: PathBuf,
     pub(super) runtime_root: PathBuf,
     pub(super) work: Entity<WorkStore>,
@@ -127,10 +122,6 @@ pub(super) fn set_chat_settings(cx: &mut TestAppContext, enabled: bool, idle_aft
                 let agents = chats.agents.get_or_insert_default();
                 agents.claude = Some(ChatAgentContent {
                     command: Some(fixture("fake-claude").to_string_lossy().into_owned()),
-                    extra_args: None,
-                });
-                agents.codex = Some(ChatAgentContent {
-                    command: Some(fixture("fake-codex").to_string_lossy().into_owned()),
                     extra_args: None,
                 });
             });
@@ -282,7 +273,6 @@ impl Harness {
             handoff: None,
             caps: Some(match agent {
                 Agent::Claude => claude_caps(),
-                Agent::Codex => codex_caps(),
             }),
             force: vec![],
             extra_context: None,
@@ -302,6 +292,15 @@ impl Harness {
         task.await
     }
 
+    /// A request for a chat whose stored record names the retired agent `codex`, its record
+    /// written. The launch must refuse it.
+    pub(super) fn retired_request(&self, chat_type: &str) -> LaunchRequest {
+        let mut request = self.request(Agent::Claude, chat_type);
+        request.record.agent = "codex".to_string();
+        write_record(&request.record_path, &request.record).unwrap();
+        request
+    }
+
     /// Launches `agent` and waits for the fake to be ready for input. Returns the chat id.
     pub(super) async fn start(&self, agent: Agent, cx: &mut TestAppContext) -> String {
         let request = self.request(agent, "implement");
@@ -316,7 +315,7 @@ impl Harness {
         id
     }
 
-    /// The fake's log lines of `name` (`claude` or `codex`), without the prefix.
+    /// The fake's log lines of `name` (`claude`), without the prefix.
     pub(super) fn log_lines(&self, name: &str) -> Vec<String> {
         let prefix = format!("{name} ");
         std::fs::read_to_string(&self.log)
@@ -601,7 +600,7 @@ async fn test_generated_files_hold_no_human_only_path(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_launching_a_codex_record_is_refused_and_starts_nothing(cx: &mut TestAppContext) {
     let h = harness(cx, true, 60, &[]).await;
-    let request = h.request(Agent::Codex, "implement");
+    let request = h.retired_request("implement");
     let id = request.record.id.clone();
     let before = std::fs::read(&request.record_path).unwrap();
 
@@ -614,10 +613,10 @@ async fn test_launching_a_codex_record_is_refused_and_starts_nothing(cx: &mut Te
         extra_args: Vec::new(),
     };
     let prepared =
-        crate::launch::prepare(&request, &h.runtime_root, &h.home, &command, &codex_caps());
+        crate::launch::prepare(&request, &h.runtime_root, &h.home, &command, &claude_caps());
     assert_eq!(prepared.err(), Some(LaunchError::Retired));
     cx.run_until_parked();
-    assert!(h.log_lines("codex").iter().all(|line| line != "start"));
+    assert!(h.log_lines("claude").iter().all(|line| line != "start"));
     assert!(
         h.runtime
             .read_with(cx, |runtime, _| runtime.live(&id).is_none())

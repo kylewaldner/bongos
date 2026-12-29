@@ -314,7 +314,10 @@ fn resolve_reads_an_edited_context_from_disk_every_time() {
 fn resolve_without_a_context_file_gives_an_empty_context() {
     let root = seeded();
     fs::remove_file(root.path().join("plan").join("context.md")).unwrap();
-    assert_eq!(resolve_in(&root, "plan", Agent::Codex).unwrap().context, "");
+    assert_eq!(
+        resolve_in(&root, "plan", Agent::Claude).unwrap().context,
+        ""
+    );
 }
 
 #[test]
@@ -345,7 +348,6 @@ fn resolve_picks_the_agents_own_files() {
     let root = seeded();
     let dir = root.path().join("implement");
     fs::write(dir.join("claude.md"), "For Claude.\n").unwrap();
-    fs::write(dir.join("codex.md"), "For Codex.\n").unwrap();
     fs::write(
         dir.join("claude.toml"),
         "extra_args = [\"--verbose\"]\nmodel = \"claude-opus-5-5\"\n",
@@ -356,10 +358,6 @@ fn resolve_picks_the_agents_own_files() {
     assert_eq!(claude.agent_context.as_deref(), Some("For Claude.\n"));
     assert_eq!(claude.overrides.extra_args, ["--verbose"]);
     assert_eq!(claude.overrides.model.as_deref(), Some("claude-opus-5-5"));
-
-    let codex = resolve_in(&root, "implement", Agent::Codex).unwrap();
-    assert_eq!(codex.agent_context.as_deref(), Some("For Codex.\n"));
-    assert_eq!(codex.overrides, AgentOverrides::default());
 }
 
 #[test]
@@ -454,7 +452,7 @@ fn a_type_the_owner_added_resolves() {
         "schema = 1\nlayout = \"chat-only\"\n",
     )
     .unwrap();
-    let resolved = resolve_in(&root, "spike", Agent::Codex).unwrap();
+    let resolved = resolve_in(&root, "spike", Agent::Claude).unwrap();
     assert_eq!(resolved.name, "spike");
     assert_eq!(resolved.config.layout, Layout::ChatOnly);
 }
@@ -482,13 +480,14 @@ fn resolve_errors() {
 }
 
 #[test]
-fn an_invalid_agent_file_fails_only_that_agent() {
+fn an_invalid_retired_agent_file_is_ignored_and_an_invalid_claude_file_fails() {
     let root = seeded();
     let dir = root.path().join("plan");
     fs::write(dir.join("codex.toml"), "extra_args = 4\n").unwrap();
     assert!(resolve_in(&root, "plan", Agent::Claude).is_ok());
-    let error = resolve_in(&root, "plan", Agent::Codex).unwrap_err();
-    assert_eq!(error.path, Some(dir.join("codex.toml")));
+    fs::write(dir.join("claude.toml"), "extra_args = 4\n").unwrap();
+    let error = resolve_in(&root, "plan", Agent::Claude).unwrap_err();
+    assert_eq!(error.path, Some(dir.join("claude.toml")));
 }
 
 #[test]
