@@ -65,6 +65,34 @@ fn lane_body(task: &str) -> String {
     format!("task = \"{task}\"\nruns_on = \"bongos-smoke\"\n")
 }
 
+fn work_ahead(child: &str) -> RecordKey {
+    RecordKey::WorkAhead(child.to_string())
+}
+
+/// The work-ahead record of `child` (ahead of `t1`) held by the lane of `engine` in run `run`.
+fn ahead_claim(engine: &str, run: &str) -> String {
+    let mut table = toml::Table::new();
+    table.insert("parent".into(), "t1".into());
+    table.insert("edge".into(), "after".into());
+    table.insert("engine".into(), engine.into());
+    table.insert("lane".into(), LANE.into());
+    table.insert("runs_on".into(), "bongos-smoke".into());
+    let mut value = toml::Table::new();
+    value.insert("run_id".into(), run.into());
+    value.insert("attempt".into(), 1.into());
+    value.insert(
+        "url".into(),
+        format!("https://example.invalid/runs/{run}").into(),
+    );
+    table.insert("run".into(), toml::Value::Table(value));
+    toml::to_string(&table).unwrap()
+}
+
+/// The lane ref of a lane working `child` ahead of its parent.
+fn ahead_lane_body(child: &str) -> String {
+    format!("task = \"{child}\"\nwork_ahead = true\nruns_on = \"bongos-smoke\"\n")
+}
+
 fn run(id: u64, status: &str, conclusion: Option<&str>) -> RunInfo {
     RunInfo {
         id,
@@ -224,24 +252,43 @@ impl HealthSeams for Fake {
         if let Some(error) = &self.cede_error {
             return Err(error.clone());
         }
-        // The store's rule: a hosted lane ref deleted with a rewrite of its task, in one change.
-        let lanes = writes
-            .iter()
-            .filter(|write| {
-                matches!(&write.key, RecordKey::Lane { engine, .. } if engine.is_hosted())
-                    && write.body.is_none()
-            })
-            .count();
-        let tasks = writes
-            .iter()
-            .filter(|write| matches!(write.key, RecordKey::Task(_)) && write.body.is_some())
-            .count();
-        assert_eq!((lanes, tasks, writes.len()), (1, 1, 2), "{writes:?}");
         for write in &writes {
             let current = self.records.get(&write.key).map(|stored| &stored.version);
             if current != Some(&write.expected) {
                 return Err(WriteError::Lost("contention".into()));
             }
+        }
+        // The store's rule: a hosted lane ref deleted with a rewrite of the record it holds (its
+        // task's, or for a lane working a leaf ahead, the leaf's work-ahead record), in one
+        // change.
+        let ceded: Vec<&CedeWrite> = writes
+            .iter()
+            .filter(|write| {
+                matches!(&write.key, RecordKey::Lane { engine, .. } if engine.is_hosted())
+                    && write.body.is_none()
+            })
+            .collect();
+        assert_eq!((ceded.len(), writes.len()), (1, 2), "{writes:?}");
+        let lane = self.body(&ceded[0].key);
+        let named = lane
+            .as_ref()
+            .and_then(|lane| lane.get("task")?.as_str().map(str::to_string))
+            .unwrap_or_default();
+        let ahead = lane
+            .as_ref()
+            .and_then(|lane| lane.get("work_ahead")?.as_bool())
+            .unwrap_or(false);
+        let held = if ahead {
+            RecordKey::WorkAhead(named)
+        } else {
+            task(&named)
+        };
+        let rewritten = writes
+            .iter()
+            .filter(|write| write.key == held && write.body.is_some())
+            .count();
+        if rewritten != 1 {
+            return Err(WriteError::Remote(format!("denied: {writes:?}")));
         }
         for write in &writes {
             match &write.body {
@@ -2560,4 +2607,107 @@ fn with_run_reporting_off_a_trigger_run_at_the_time_limit_is_filed_as_today() {
         fake.filed[0].0,
         health_facts("t1", Some("6502"), HealthStop::LaneRefGone, HEALTH_CLASS)
     );
+}
+
+#[test]
+fn giving_back_a_dead_work_ahead_lane_leaves_the_top_level_tasks_record_untouched() {
+    // The top-level task is owned by a PC's lane; a hosted job works its leaf c1 ahead.
+    let top = claim("desk", None, None);
+    let read = Read::default()
+        .put(task("t1"), &top)
+        .put(work_ahead("c1"), &ahead_claim(ENGINE, "6502"))
+        .put(lane_of(ENGINE), &ahead_lane_body("c1"))
+        .0;
+    let mut fake = Fake::new(&read);
+    let pass = Pass::new(true);
+    pass.forge
+        .push_run_view(Ok(run(6502, "completed", Some("failure"))));
+
+    let report = pass.run(&mut fake, &read);
+
+    assert_eq!(fake.cedes.len(), 1, "one atomic change: {report:?}");
+    let writes = &fake.cedes[0];
+    assert_eq!(writes[0].key, work_ahead("c1"));
+    assert_eq!(writes[0].expected, read[&work_ahead("c1")].version);
+    assert_eq!(writes[1].key, lane_of(ENGINE));
+    assert_eq!(writes[1].expected, read[&lane_of(ENGINE)].version);
+    assert_eq!(writes[1].body, None, "the lane ref is deleted");
+    let released = fake.body(&work_ahead("c1")).unwrap();
+    for gone in ["engine", "lane", "runs_on", "run"] {
+        assert!(!released.contains_key(gone), "{gone} kept: {released:?}");
+    }
+    assert_eq!(released["parent"].as_str(), Some("t1"));
+    assert_eq!(released["edge"].as_str(), Some("after"));
+    assert!(!fake.records.contains_key(&lane_of(ENGINE)));
+    assert_eq!(fake.records[&task("t1")], read[&task("t1")], "untouched");
+    assert_eq!(report.gave_back.len(), 1, "{report:?}");
+    assert!(fake.created.is_empty(), "no item for a work-ahead record");
+}
+
+#[test]
+fn a_dead_jobs_work_ahead_record_with_its_lane_ref_gone_is_released_by_one_rewrite() {
+    let top = claim("desk", None, None);
+    let read = Read::default()
+        .put(task("t1"), &top)
+        .put(work_ahead("c1"), &ahead_claim(ENGINE, "6502"))
+        .0;
+    let mut fake = Fake::new(&read);
+    let pass = Pass::new(true);
+    pass.forge
+        .push_run_view(Ok(run(6502, "completed", Some("failure"))));
+
+    let report = pass.run(&mut fake, &read);
+
+    assert!(fake.cedes.is_empty(), "no lane ref to delete: {report:?}");
+    let rewrites: Vec<&String> = fake
+        .log
+        .iter()
+        .filter(|line| line.starts_with("rewrite"))
+        .collect();
+    assert_eq!(
+        rewrites,
+        [&format!("rewrite {}", work_ahead("c1").ref_name())]
+    );
+    let released = fake.body(&work_ahead("c1")).unwrap();
+    for gone in ["engine", "lane", "runs_on", "run"] {
+        assert!(!released.contains_key(gone), "{gone} kept: {released:?}");
+    }
+    assert_eq!(released["parent"].as_str(), Some("t1"));
+    assert_eq!(fake.records[&task("t1")], read[&task("t1")], "untouched");
+    assert_eq!(report.gave_back.len(), 1, "{report:?}");
+}
+
+#[test]
+fn a_give_back_of_the_top_level_tasks_claim_touches_no_work_ahead_record() {
+    let other = "hosted-build-2";
+    let other_lane = lane_of(other);
+    let read = Read::default()
+        .claimed("t1", "6502", None)
+        // A free record, and one another hosted job holds in a live run.
+        .put(work_ahead("c1"), "parent = \"t1\"\nedge = \"after\"\n")
+        .put(work_ahead("c2"), &ahead_claim(other, "7000"))
+        .put(other_lane.clone(), &ahead_lane_body("c2"))
+        .0;
+    let mut fake = Fake::new(&read);
+    let pass = Pass::new(true);
+    pass.forge
+        .push_run_view(Ok(run(6502, "completed", Some("failure"))));
+    pass.forge.push_run_view(Ok(run(7000, "in_progress", None)));
+
+    let report = pass.run(&mut fake, &read);
+
+    assert_eq!(fake.cedes.len(), 1, "{report:?}");
+    let keys: Vec<&RecordKey> = fake.cedes[0].iter().map(|write| &write.key).collect();
+    assert_eq!(keys, [&task("t1"), &lane_of(ENGINE)]);
+    for key in [work_ahead("c1"), work_ahead("c2"), other_lane] {
+        assert_eq!(fake.records.get(&key), read.get(&key), "{key:?} touched");
+    }
+    assert!(
+        fake.writes()
+            .iter()
+            .all(|line| !line.contains("workahead/")),
+        "{:?}",
+        fake.log
+    );
+    assert_eq!(report.gave_back.len(), 1, "{report:?}");
 }

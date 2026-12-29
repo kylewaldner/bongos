@@ -169,6 +169,7 @@ fn queue_job(run_id: Option<&str>) -> Assignment {
         run_id: run_id.map(str::to_string),
         unattended: None,
         exemptions: Vec::new(),
+        work_ahead: None,
     }
 }
 

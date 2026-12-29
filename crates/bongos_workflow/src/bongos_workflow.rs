@@ -82,6 +82,7 @@ pub mod test_world;
 pub mod tool_policy;
 mod view_hooks;
 pub mod wait_arrival;
+pub mod work_ahead_hook;
 pub mod workflow_tests;
 pub mod worktrees;
 

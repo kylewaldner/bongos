@@ -400,3 +400,29 @@ fn a_fix_hold_runs_first_and_an_exhausted_one_needs_a_person() {
     });
     assert_eq!(exhausted.to, person("close or requeue fix fixes#3"));
 }
+
+#[test]
+fn the_work_ahead_waits_map_to_their_edges() {
+    use bongos_lanes_model::{ParentChange, WorkAheadReason};
+
+    let waits = only(WaitReason::WaitsForParent { parent: id("T2") });
+    assert_eq!(waits.kind, EdgeKind::Dependency);
+    assert_eq!(waits.to, Target::Item(ItemRef::Task("T2".to_string())));
+
+    let changed = only(WaitReason::ParentChanged {
+        parent: id("T2"),
+        why: Some(ParentChange::Halted),
+    });
+    assert_eq!(changed.kind, EdgeKind::Gate);
+    assert!(matches!(changed.to, Target::Person { .. }));
+
+    let parked = only(WaitReason::Parked {
+        parent: id("T2"),
+        by: "Ada".to_string(),
+    });
+    assert_eq!(parked.kind, EdgeKind::Gate);
+    assert!(matches!(parked.to, Target::Person { .. }));
+
+    let refused = only(WaitReason::WorkAhead(WorkAheadReason::NoFreeLane));
+    assert_eq!(refused.kind, EdgeKind::Capacity);
+}

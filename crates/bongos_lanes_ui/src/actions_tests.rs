@@ -30,7 +30,9 @@ const NAMES: &[&str] = &[
     "lanes::Pick",
     "lanes::Adopt",
     "lanes::AcceptGraph",
+    "lanes::TogglePipelining",
     "lanes::Dump",
+    "lanes::ResolveParentChange",
     "task::Run",
 ];
 
@@ -77,6 +79,7 @@ fn lanes_settings_are_on_by_default(cx: &mut TestAppContext) {
                 dry_run_limit: 12,
                 staleness_timeout: Duration::from_secs(60),
                 save_max_file_bytes: 10_485_760,
+                pipelining: true,
                 host: LanesHostSettings {
                     idle_exit: Duration::from_secs(300),
                     start_timeout: Duration::from_secs(15),
@@ -206,7 +209,9 @@ async fn lanes_dispatch_by_name_shows_the_off_toast_while_off(cx: &mut TestAppCo
     let expected: Vec<&str> = NAMES
         .iter()
         .map(|name| match *name {
-            "lanes::AcceptGraph" | "lanes::Show" | "lanes::DryRun" => ONE_PROJECT_MESSAGE,
+            "lanes::AcceptGraph" | "lanes::TogglePipelining" | "lanes::Show" | "lanes::DryRun" => {
+                ONE_PROJECT_MESSAGE
+            }
             _ => ENGINE_HOST_MESSAGE,
         })
         .collect();
@@ -414,4 +419,88 @@ fn a_prefix_start_turns_the_chosen_bound_and_override_into_the_start_command() {
     assert_eq!(payload.unattended, Some(false));
     assert_eq!(payload.until, None);
     assert_eq!(payload.within, None);
+}
+
+// `lanes: resolve parent change` is a palette command only: no keymap binds it.
+#[test]
+fn resolve_parent_change_has_no_key_binding() {
+    let keymaps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/keymaps");
+    let mut files = vec![keymaps];
+    let mut read = 0;
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(&path).unwrap() {
+                files.push(entry.unwrap().path());
+            }
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                !text.contains("ResolveParentChange"),
+                "{} binds lanes::ResolveParentChange",
+                path.display()
+            );
+            read += 1;
+        }
+    }
+    assert!(read > 0, "the keymaps were found");
+}
+
+// The command asks for a task whose parent changed, then for continue, rebase or park, and parks
+// it as the person at the keyboard.
+#[gpui::test]
+async fn resolve_parent_change_asks_task_then_choice_and_parks(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let harness = TreeHarness::new();
+    let record = bongos_lanes_model::WorkAheadRecord {
+        child: TaskId::new("a"),
+        parent: TaskId::new("p"),
+        edge: "after".to_string(),
+        state: bongos_lanes_model::WorkAheadState::ParentChanged {
+            why: bongos_lanes_model::ParentChange::Halted,
+            since: "2026-03-01T09:00:00Z".to_string(),
+        },
+        lane: None,
+        run_id: None,
+        pending_merge: None,
+        merged_tip: None,
+        changed: Vec::new(),
+        engine: None,
+        accepted: None,
+    };
+    harness
+        .lanes
+        .parts
+        .writer
+        .transact(|tx| bongos_lanes::put_work_ahead(tx, &record))
+        .unwrap();
+    let (_workspace, cx) = adopt_window(&harness, cx).await;
+
+    dispatch("lanes::ResolveParentChange", cx);
+    assert_eq!(choices(cx), ["a: parent changed: p halted"]);
+    answer("", cx);
+    assert_eq!(choices(cx), crate::actions::parent_choice_labels());
+    answer("Park", cx);
+    cx.run_until_parked();
+
+    let stored = harness
+        .lanes
+        .parts
+        .writer
+        .read(bongos_lanes::read_work_ahead)
+        .unwrap()
+        .remove(&TaskId::new("a"))
+        .unwrap();
+    assert!(
+        matches!(
+            stored.state,
+            bongos_lanes_model::WorkAheadState::Parked { .. }
+        ),
+        "{:?}",
+        stored.state
+    );
+    let toast = last_toast(cx).unwrap();
+    assert!(toast.ends_with("parked a after p changed"), "{toast}");
 }

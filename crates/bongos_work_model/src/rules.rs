@@ -693,11 +693,12 @@ pub fn cycle(place: &Place, file: &TaskFile, target: &str) -> Option<Vec<String>
     walk(target, from, &targets, &mut path, &mut seen).then_some(path)
 }
 
-/// When the todo at `index` is the ships todo of a task stacked on a sibling that is not Done:
-/// that sibling and its state. A stacked-on edge naming no sibling holds nothing back.
+/// When the todo at `index` is the ships todo of a task stacked on a sibling, or worked ahead of
+/// its parent (`work_ahead_parent`), that is not Done: that task and its state. An edge naming
+/// no task holds nothing back.
 pub fn ship_waits_on<'a>(
     place: &Place<'a>,
-    tree: &WorkTree,
+    tree: &'a WorkTree,
     file: &TaskFile,
     index: usize,
 ) -> Option<(&'a Task, State)> {
@@ -705,7 +706,14 @@ pub fn ship_waits_on<'a>(
     if todo.role != Some(TodoRole::Ships) {
         return None;
     }
-    let parent = place.sibling(&file.stacked_on.as_ref()?.task)?;
+    let stacked = file
+        .stacked_on
+        .as_ref()
+        .and_then(|edge| place.sibling(&edge.task));
+    let parent = match stacked {
+        Some(parent) => parent,
+        None => tree.task_by_id(file.work_ahead_parent.as_ref()?)?,
+    };
     let state = derive::state(parent, tree);
     (state != State::Done).then_some((parent, state))
 }

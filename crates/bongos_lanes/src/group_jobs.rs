@@ -666,6 +666,7 @@ impl GroupJobs {
                 run_id: Some(run),
                 unattended: None,
                 exemptions: Vec::new(),
+                work_ahead: None,
             });
             break;
         }
