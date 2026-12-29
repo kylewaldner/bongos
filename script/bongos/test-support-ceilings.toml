@@ -36,9 +36,9 @@ excluded_crates = [
 #   FlakyQueue and RegistryRepo. A crate's own test_support* files are not counted.
 [ceilings]
 keymap_test_files = 44
-app_state_test = 173
-multi_workspace_test_new = 208
-load_themes_just_base = 115
+app_state_test = 167
+multi_workspace_test_new = 202
+load_themes_just_base = 109
 fake_authority_system = 4
 fake_task_source = 0
 fake_flaky_queue = 0

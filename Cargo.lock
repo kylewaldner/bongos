@@ -1980,6 +1980,7 @@ dependencies = [
  "bongos_emacs",
  "bongos_minibuffer",
  "bongos_navigation",
+ "bongos_test_window",
  "bongos_window",
  "command_palette_hooks",
  "db",

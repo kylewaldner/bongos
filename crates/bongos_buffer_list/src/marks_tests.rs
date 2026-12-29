@@ -25,7 +25,8 @@ use crate::*;
 /// The shared state of a test buffer: what it would lose and what was done to it.
 pub(crate) struct State {
     name: &'static str,
-    modified: Cell<bool>,
+    /// Shared with the test view as its dirty state.
+    modified: Rc<Cell<bool>>,
     live: Option<&'static str>,
     saves: Cell<usize>,
     kills: Cell<usize>,
@@ -38,7 +39,7 @@ pub(crate) struct State {
 pub(crate) fn state(name: &'static str) -> Rc<State> {
     Rc::new(State {
         name,
-        modified: Cell::new(false),
+        modified: Rc::default(),
         live: None,
         saves: Cell::new(0),
         kills: Cell::new(0),
@@ -94,10 +95,7 @@ impl BufferKind for TestKind {
     ) -> Option<Box<dyn ItemHandle>> {
         let state = self.0.clone();
         let item = FakeItem::new(state.name, cx)
-            .dirty_with({
-                let state = state.clone();
-                move || state.modified.get()
-            })
+            .dirty_cell(state.modified.clone())
             .save_with(move |cx| {
                 if state.fail_save.get() {
                     return Task::ready(Err(anyhow!("the disk is full")));
