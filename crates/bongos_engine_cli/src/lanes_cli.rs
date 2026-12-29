@@ -2718,12 +2718,13 @@ pub(crate) mod real {
     /// skipped.
     pub(crate) fn machine_projects(state_dir: &Path) -> Result<Vec<ProjectRef>, String> {
         let mut projects = recorded_projects(&state_dir.join(LOCATIONS_FILE))?;
-        let mut caches = match std::fs::read_dir(state_dir.join(bongos_core::paths::CHECKOUT_CACHES_DIR)) {
-            Ok(entries) => entries
-                .filter_map(|entry| Some(entry.ok()?.path()))
-                .collect::<Vec<_>>(),
-            Err(_) => Vec::new(),
-        };
+        let mut caches =
+            match std::fs::read_dir(state_dir.join(bongos_core::paths::CHECKOUT_CACHES_DIR)) {
+                Ok(entries) => entries
+                    .filter_map(|entry| Some(entry.ok()?.path()))
+                    .collect::<Vec<_>>(),
+                Err(_) => Vec::new(),
+            };
         caches.sort();
         for cache in caches {
             let Ok(found) = recorded_projects(&cache.join(LOCATIONS_FILE)) else {

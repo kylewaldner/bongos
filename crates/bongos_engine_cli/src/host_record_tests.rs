@@ -80,7 +80,10 @@ fn host_record_reads_the_host_json_the_engine_host_writes() {
             to_start_time: None,
         })
     );
-    assert_eq!(serde_json::to_string_pretty(&moving).unwrap(), MOVING_NO_START);
+    assert_eq!(
+        serde_json::to_string_pretty(&moving).unwrap(),
+        MOVING_NO_START
+    );
 }
 
 #[test]

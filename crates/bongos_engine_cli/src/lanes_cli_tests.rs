@@ -2327,7 +2327,8 @@ fn a_checkout_project_keeps_its_state_in_the_checkout_cache() {
 
     assert_eq!(
         project.state,
-        bongos_core::paths::checkout_cache_dir(Path::new("/state"), Path::new("/code/app")).join("state")
+        bongos_core::paths::checkout_cache_dir(Path::new("/state"), Path::new("/code/app"))
+            .join("state")
     );
     assert_eq!(
         project.state,
@@ -3405,7 +3406,10 @@ fn cli_process_is_matches_the_recorded_start_time() {
     let pid = std::process::id();
     let started = bongos_workflow::process::start_time(pid).expect("own start time");
     assert!(bongos_core::process::process_is(pid, Some(started)));
-    assert!(!bongos_core::process::process_is(pid, Some(started.wrapping_add(1))));
+    assert!(!bongos_core::process::process_is(
+        pid,
+        Some(started.wrapping_add(1))
+    ));
     assert!(!bongos_core::process::process_is(pid, None));
     assert!(!bongos_core::process::process_is(0, Some(started)));
 }
