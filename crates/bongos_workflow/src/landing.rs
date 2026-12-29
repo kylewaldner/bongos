@@ -38,7 +38,6 @@ const MAX_WORKFLOW_NAME: usize = 80;
 pub fn register(cx: &mut App) {
     LandingChecks::register(Arc::new(WorkflowValid), cx);
     install_contributor(RULES, cx);
-    LandingChecks::register_workflow_resolver(workflow_resolver(), cx);
 }
 
 /// Check 5 and the `workflow` check kind as an installable contributor.
@@ -48,9 +47,19 @@ pub const RULES: Contributor = Contributor {
 };
 
 /// Adds check 5's name, the `workflow` check kind and a resolver over the shipped workflows to
-/// `set`, whatever the settings say. The user and profile layers are on this machine's disk and are
-/// not in the set; with no shipped folder set ([`set_resolver_dirs`]) no resolver is added.
-pub fn contribute(set: &mut DefinitionRuleSet, _context: &RuleContext) {
+/// `set`, whatever the settings say. When the context holds the workflow layers (the engine sets
+/// them when it starts), the resolver reads every one of them but the project's own; otherwise
+/// the user and profile layers, which are on this machine's disk, are not in the set, and with no
+/// shipped folder set ([`set_resolver_dirs`]) no resolver is added.
+pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
+    if let Some(layers) = context.workflow_layers() {
+        set.add_check_name(WORKFLOW_VALID_CHECK);
+        set.add_kind(WORKFLOW_KIND, parse_workflow);
+        let mut dirs = layers.clone();
+        dirs.project = None;
+        set.set_workflow_resolver(Arc::new(move |name: &str| resolve(&dirs).get(name).is_some()));
+        return;
+    }
     contribute_over(set, resolver_dirs().and_then(|dirs| dirs.shipped));
 }
 

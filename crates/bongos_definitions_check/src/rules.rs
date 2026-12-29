@@ -32,9 +32,7 @@ pub fn rule_set(context: &RuleContext) -> DefinitionRuleSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bongos_project_repo::{
-        CheckSettings, DefinitionFolders, InstalledRules, installed_rules, registered_checks,
-    };
+    use bongos_project_repo::{CheckSettings, InstalledRules, installed_rules, registered_checks};
 
     fn rule_set(settings: &CheckSettings) -> DefinitionRuleSet {
         super::rule_set(&RuleContext::new(settings.clone()))
@@ -42,43 +40,8 @@ mod tests {
     use gpui::TestAppContext;
     use settings::SettingsStore;
 
-    /// What a rule set holds, as plain values: folder names with their validators, hooks, kind and
-    /// check names, amending checks with their stamp paths and whether a workflow resolver is
-    /// installed. Tree checks are left out because the registry never holds them (the no-init
-    /// test asserts them directly), and `bongos_checks::landing::register(engine)` is not part
-    /// of the comparison. Each list is sorted, since the init functions register in their own order.
-    /// Folders are named with their validator's name, hooks by their names.
-    #[derive(Debug, PartialEq)]
-    struct Snapshot {
-        folders: Vec<(String, String)>,
-        hooks: Vec<String>,
-        kinds: Vec<String>,
-        checks: Vec<String>,
-        amending: Vec<String>,
-        stamp_paths: Vec<String>,
-        has_workflow_resolver: bool,
-    }
-
-    fn sorted<T: Ord>(mut values: Vec<T>) -> Vec<T> {
-        values.sort();
-        values
-    }
-
-    fn snapshot(set: &DefinitionRuleSet) -> Snapshot {
-        let rules = set.snapshot();
-        Snapshot {
-            folders: sorted(rules.folders),
-            hooks: sorted(rules.hooks),
-            kinds: sorted(rules.kinds),
-            checks: sorted(rules.checks),
-            amending: sorted(rules.amending.into_iter().map(|(name, _)| name).collect()),
-            stamp_paths: sorted(set.stamp_paths()),
-            has_workflow_resolver: rules.has_workflow_resolver,
-        }
-    }
-
     /// Runs the `init` of every owning crate under the shipped settings and gives the rules
-    /// installed: the installed contributors and what the registration functions registered.
+    /// installed.
     fn registered(cx: &mut TestAppContext) -> DefinitionRuleSet {
         cx.update(|cx| {
             let store = SettingsStore::new(cx, &settings::default_settings());
@@ -103,30 +66,32 @@ mod tests {
         registered(cx);
         let mut installed: Vec<&str> =
             cx.update(|cx| cx.global::<InstalledRules>().contributor_names().collect());
-        installed.retain(|name| *name != bongos_project_repo::LEGACY_CONTRIBUTOR);
         installed.sort_unstable();
         let mut listed: Vec<&str> = CONTRIBUTORS.iter().map(|c| c.name).collect();
         listed.sort_unstable();
         assert_eq!(installed, listed);
     }
 
+    /// Every check name the rule set declares is a landing check or an amending check an app that
+    /// ran every `init` registered.
     #[gpui::test]
-    fn the_registered_rules_equal_the_rule_set(cx: &mut TestAppContext) {
-        let from_init = registered(cx);
+    fn every_declared_check_name_is_a_registered_check(cx: &mut TestAppContext) {
+        registered(cx);
+        let registered = cx.update(registered_checks);
+        let mut known: Vec<String> = registered.check_names().map(str::to_string).collect();
+        known.extend(registered.amending_names().map(str::to_string));
         let built = rule_set(&CheckSettings::shipped());
-        assert_eq!(snapshot(&from_init), snapshot(&built));
-    }
-
-    #[gpui::test]
-    fn a_folder_only_an_init_registers_is_a_difference(cx: &mut TestAppContext) {
-        let extra = cx.update(|cx| {
-            DefinitionFolders::register("only-in-init", |_, _| Vec::new(), cx);
-            registered_checks(cx).definition_rule_set()
-        });
-        let built = rule_set(&CheckSettings::shipped());
-        assert_ne!(snapshot(&extra), snapshot(&built));
-        assert!(extra.has_folder("only-in-init"));
-        assert!(!built.has_folder("only-in-init"));
+        let declared: Vec<&str> = built
+            .check_names()
+            .chain(built.amending_names())
+            .collect();
+        assert!(!declared.is_empty());
+        for name in declared {
+            assert!(
+                known.iter().any(|known| known == name),
+                "{name} is declared but no check object is registered under it"
+            );
+        }
     }
 
     fn installed(settings: CheckSettings) -> InstalledRules {

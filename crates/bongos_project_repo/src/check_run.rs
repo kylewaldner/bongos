@@ -178,7 +178,7 @@ impl CheckRun {
     fn builtin_input<'a>(&'a self, options: &'a crate::LandOptions) -> BuiltinInput<'a> {
         BuiltinInput {
             facts: &self.facts,
-            registry: &self.registry,
+            rules: &self.rules,
             live: &self.live,
             change_id: &self.change_id,
             meta: &self.meta,
@@ -220,11 +220,7 @@ impl ProjectRepo {
         extra: Option<std::sync::Arc<dyn bongos_project_repo_model::checks::LiveSource>>,
     ) -> Result<CheckRun> {
         let LandingRules { registry, rules } = checks.clone();
-        let folders: Vec<String> = registry
-            .folders
-            .iter()
-            .map(|(name, _)| name.clone())
-            .collect();
+        let folders: Vec<String> = rules.folder_names().map(str::to_string).collect();
         let facts = ChangeFacts::read(
             &self.git,
             &self.location.repository,
@@ -240,7 +236,7 @@ impl ProjectRepo {
             .as_ref()
             .ok()
             .and_then(|tree| tree.project.clone());
-        let mut plan = plan(master_project.as_ref(), &registry);
+        let mut plan = plan(master_project.as_ref(), &registry, &rules);
         // A change with a document write runs the document checks, which no project's
         // declarations can disable; any other change never sees them.
         let document = self.read_state(|read| read_write(read, change_id))?;
