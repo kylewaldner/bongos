@@ -42,6 +42,14 @@ pub enum Load {
         platform: Platform,
         meta: MetaModifier,
     },
+    /// The bindings of a profile without those whose action name starts with `without`.
+    ProfileWithout {
+        base: BaseKeymap,
+        vim: bool,
+        platform: Platform,
+        meta: MetaModifier,
+        without: &'static str,
+    },
     /// Each asset loaded with `KeymapFile::load_asset` in order, with its source.
     Files(&'static [(&'static str, KeybindSource)]),
 }
@@ -65,6 +73,23 @@ impl Load {
                     meta,
                 })
                 .collect(),
+            Load::ProfileWithout {
+                base,
+                vim,
+                platform,
+                meta,
+                without,
+            } => platform
+                .macos()
+                .iter()
+                .map(|&macos| Loaded::ProfileWithout {
+                    base,
+                    vim,
+                    macos,
+                    meta,
+                    without,
+                })
+                .collect(),
             Load::Files(files) => vec![Loaded::Files(files)],
         }
     }
@@ -79,6 +104,13 @@ enum Loaded {
         macos: bool,
         meta: MetaModifier,
     },
+    ProfileWithout {
+        base: BaseKeymap,
+        vim: bool,
+        macos: bool,
+        meta: MetaModifier,
+        without: &'static str,
+    },
     Files(&'static [(&'static str, KeybindSource)]),
 }
 
@@ -91,6 +123,18 @@ impl Loaded {
                 macos,
                 meta,
             } => cx.update(|cx| settings::profile_key_bindings(base, vim, macos, meta, cx)),
+            Loaded::ProfileWithout {
+                base,
+                vim,
+                macos,
+                meta,
+                without,
+            } => {
+                let mut all =
+                    cx.update(|cx| settings::profile_key_bindings(base, vim, macos, meta, cx));
+                all.retain(|binding| !binding.action().name().starts_with(without));
+                all
+            }
             Loaded::Files(files) => cx.update(|cx| {
                 let mut all = Vec::new();
                 for &(path, source) in files {
@@ -112,6 +156,13 @@ impl Loaded {
                 macos,
                 meta,
             } => format!("{base:?} vim={vim} macos={macos} meta={meta:?}"),
+            Loaded::ProfileWithout {
+                base,
+                vim,
+                macos,
+                meta,
+                without,
+            } => format!("{base:?} vim={vim} macos={macos} meta={meta:?} without {without}"),
             Loaded::Files(files) => {
                 let paths: Vec<&str> = files.iter().map(|(path, _)| *path).collect();
                 paths.join(" + ")
@@ -512,6 +563,43 @@ mod tests {
         assert_eq!(
             with_sources(&mac_emacs(MetaModifier::Command, cx)),
             with_sources(&old)
+        );
+    }
+
+    #[gpui::test]
+    fn a_profile_without_a_prefix_drops_those_actions(cx: &mut TestAppContext) {
+        init(cx);
+        let profile = |base, vim| {
+            Load::Profile {
+                base,
+                vim,
+                platform: Platform::Linux,
+                meta: MetaModifier::Alt,
+            }
+            .expand()[0]
+                .bindings(cx)
+        };
+        let without = Load::ProfileWithout {
+            base: BaseKeymap::Emacs,
+            vim: false,
+            platform: Platform::Linux,
+            meta: MetaModifier::Alt,
+            without: "emacs::",
+        }
+        .expand();
+        assert_eq!(without.len(), 1);
+        let kept = without[0].bindings(cx);
+        let all = profile(BaseKeymap::Emacs, false);
+        assert!(all.iter().any(|b| b.action().name().starts_with("emacs::")));
+        assert!(
+            kept.iter()
+                .all(|b| !b.action().name().starts_with("emacs::"))
+        );
+        assert_eq!(
+            kept.len(),
+            all.iter()
+                .filter(|b| !b.action().name().starts_with("emacs::"))
+                .count()
         );
     }
 

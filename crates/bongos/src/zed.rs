@@ -43,8 +43,6 @@ mod keybindings_tests;
 #[cfg(test)]
 mod keymap_test_helpers;
 #[cfg(test)]
-mod lanes_keymap_tests;
-#[cfg(test)]
 mod markdown_keymap_tests;
 #[cfg(test)]
 mod meanings_tests;
@@ -71,12 +69,12 @@ pub(crate) mod move_to_applications;
 #[cfg(test)]
 mod navigation_keymap_tests;
 #[cfg(test)]
-mod notes_keymap_tests;
+mod notes_key_window_tests;
 #[cfg(test)]
 mod old_profile_tests;
 mod open_listener;
 #[cfg(test)]
-mod prompts_keymap_tests;
+mod prompts_key_window_tests;
 #[cfg(test)]
 mod query_replace_keymap_tests;
 mod quick_action_bar;
