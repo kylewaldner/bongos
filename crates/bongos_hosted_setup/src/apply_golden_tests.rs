@@ -60,7 +60,7 @@ fn run_line(
             project_id: PROJECT_ID,
             line: Some(line),
             input: &world.input,
-            forge: &**hub,
+            forge: hub.forge(),
             writes_for: writes,
             clock: &clock(),
             limits: Default::default(),
