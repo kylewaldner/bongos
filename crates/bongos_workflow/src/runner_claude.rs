@@ -262,6 +262,16 @@ pub struct ClaudeNode {
     /// `policy.json` and the settings file with the `PreToolUse` hook are written into the try
     /// directory and the CLI gets `--settings`. `None` runs no hook.
     pub policy: Option<StepPolicy>,
+    /// Set for a leaf a lane works ahead of its parent: the settings file also runs the
+    /// work-ahead hook ([`WorkAheadHook`]), with or without a policy. `None` adds nothing.
+    pub work_ahead: Option<WorkAheadHook>,
+}
+
+/// The work-ahead hook of a try: the program the CLI settings file runs as
+/// `<program> --work-ahead-hook <try dir>` before each tool call and when the agent stops.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkAheadHook {
+    pub program: PathBuf,
 }
 
 /// The session one try runs in.
@@ -436,10 +446,11 @@ impl ClaudeCli {
         args
     }
 
-    /// Whether a try of `node` runs the policy hook: it has a policy and the CLI takes a
-    /// settings file. A policy in `enforce` mode never starts without one ([`Self::policy_refusal`]).
+    /// Whether a try of `node` runs hooks: it has a policy or a work-ahead hook and the CLI takes
+    /// a settings file. A policy in `enforce` mode never starts without one
+    /// ([`Self::policy_refusal`]); a CLI without the flag runs a work-ahead try with no hook.
     pub fn runs_hook(&self, node: &ClaudeNode) -> bool {
-        node.policy.is_some() && self.has_flag(SETTINGS_FLAG)
+        (node.policy.is_some() || node.work_ahead.is_some()) && self.has_flag(SETTINGS_FLAG)
     }
 
     /// Why a try of `node` may not start under its policy (fail closed, `enforce` mode only): an
@@ -525,7 +536,7 @@ pub(crate) fn confined_env(mut env: BTreeMap<String, String>) -> BTreeMap<String
     env
 }
 
-/// The per-node values behind [`ENV_NAMES`]; shared with the Codex runner.
+/// The per-node values behind [`ENV_NAMES`]; shared with the other runners.
 pub(crate) struct NodeEnv<'a> {
     pub task_id: &'a str,
     pub task_dir: &'a Path,
@@ -564,6 +575,17 @@ pub(crate) fn node_env(
     }
     for (repo, tree) in node.trees {
         env.insert(crate::repo_trees::worktree_variable(repo), path(tree));
+    }
+    // With sccache in use, hash paths relative to this node's tree, so trees at different
+    // paths share cache entries. A value already set wins. Needs a recent sccache (0.12+,
+    // unverified on runners).
+    let uses_sccache = env
+        .get("RUSTC_WRAPPER")
+        .is_some_and(|wrapper| wrapper.contains("sccache"))
+        || env.keys().any(|name| name.starts_with("SCCACHE_"));
+    if uses_sccache {
+        env.entry("SCCACHE_BASEDIRS".to_string())
+            .or_insert_with(|| path(node.worktree));
     }
     env
 }
@@ -1165,6 +1187,7 @@ impl ClaudeRunner {
             )
         };
         fs::create_dir_all(&node.try_dir).map_err(io)?;
+        let work_ahead = node.work_ahead.as_ref().map(|hook| hook.program.as_path());
         let policy_start = match &node.policy {
             Some(policy) if self.cli.runs_hook(&node) => {
                 let Some(program) = &policy.hook_program else {
@@ -1174,10 +1197,11 @@ impl ClaudeRunner {
                     ));
                 };
                 Some(
-                    enforcement::write_try_files(
+                    enforcement::write_policy_files(
                         &node.try_dir,
                         &policy.file,
                         program,
+                        work_ahead,
                         &settings_file(&node.try_dir),
                     )
                     .map_err(io)?,
@@ -1190,7 +1214,17 @@ impl ClaudeRunner {
                 );
                 None
             }
-            None => None,
+            None => {
+                if let Some(program) = work_ahead.filter(|_| self.cli.runs_hook(&node)) {
+                    enforcement::write_work_ahead_settings(
+                        &node.try_dir,
+                        program,
+                        &settings_file(&node.try_dir),
+                    )
+                    .map_err(io)?;
+                }
+                None
+            }
         };
         let prompt_file = node.try_dir.join(PROMPT_FILE);
         let system_file = node.try_dir.join(SYSTEM_FILE);

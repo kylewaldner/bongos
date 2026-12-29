@@ -24,8 +24,8 @@ use bongos_checks_model::evidence::{
 use bongos_checks_model::verdict::{NoVerdictReason, Verdict};
 use bongos_checks_model::{CheckDecl, Severity, decl, effective_set, loosening, validate};
 use bongos_project_repo::{
-    ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalOpinion, CheckInput, CheckKinds,
-    CheckOutcome, CheckPhase, LandingCheck, ProjectRepo,
+    ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalOpinion, CheckInput, CheckOutcome,
+    CheckPhase, LandingCheck, ProjectRepo,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use futures::FutureExt as _;
@@ -77,10 +77,16 @@ static LANDING_JOBS: OnceLock<smol::channel::Sender<LandingJob>> = OnceLock::new
 /// `task_checks.enabled` of this process, kept by [`register`] for the landing's threads.
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// Adds the `check` kind to `set`, whatever `settings` say.
+/// The `check` kind as an installable contributor.
+pub const RULES: bongos_project_repo::Contributor = bongos_project_repo::Contributor {
+    name: "checks-landing",
+    contribute,
+};
+
+/// Adds the `check` kind to `set`, whatever the context's settings say.
 pub fn contribute(
     set: &mut bongos_project_repo::DefinitionRuleSet,
-    _settings: &bongos_project_repo::CheckSettings,
+    _context: &bongos_project_repo::RuleContext,
 ) {
     set.add_kind(LANDING_KIND, parse_landing_check);
 }
@@ -88,7 +94,7 @@ pub fn contribute(
 /// Registers the `check` kind and the loosening hook, and makes `engine` receive the kind's
 /// jobs. Runs before any project repository opens, like every landing registration.
 pub fn register(engine: &Entity<ChecksEngine>, cx: &mut App) {
-    CheckKinds::register(LANDING_KIND, parse_landing_check, cx);
+    bongos_project_repo::install_contributor(RULES, cx);
     ApprovalHooks::register(Arc::new(ChecksLoosening::new(&ENABLED)), cx);
     ENABLED.store(TaskChecksSettings::get_global(cx).enabled, Ordering::SeqCst);
     cx.observe_global::<SettingsStore>(|cx| {

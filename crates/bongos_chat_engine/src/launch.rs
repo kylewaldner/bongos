@@ -17,9 +17,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use bongos_chat_model::{
-    Agent, Capabilities, ChannelPlan, ChatRecord, Fallback, GeneratedFiles, HandoffParent,
-    LaunchKind, LaunchPlan, LaunchSpec, RenderInput, ResolvedType, TaskFacts, adapter_for,
-    context_digest, render_codex_instructions, render_context, render_env,
+    Agent, AgentRefusal, Capabilities, ChannelPlan, ChatRecord, ClaudeAdapter, Fallback,
+    GeneratedFiles, HandoffParent, LaunchKind, LaunchPlan, LaunchSpec, RETIRED_CHAT_MESSAGE,
+    RenderInput, ResolvedType, TaskFacts, context_digest, render_context, render_env,
     render_settings_allowing, render_system,
 };
 use bongos_work_model::{SessionContext, SharedArtifact};
@@ -32,8 +32,6 @@ use crate::{AgentCommand, ChatWriteError};
 pub const CONTEXT_FILE: &str = "context.md";
 /// Claude's appended system prompt.
 pub const SYSTEM_FILE: &str = "system.md";
-/// Codex's instructions file.
-pub const CODEX_INSTRUCTIONS_FILE: &str = "codex-instructions.md";
 /// Claude's `--settings` file: the `SessionStart` hook and the bell.
 pub const CLAUDE_SETTINGS_FILE: &str = "claude-settings.json";
 /// Claude's plugin directory, holding the type's skills.
@@ -250,6 +248,8 @@ pub enum LaunchError {
     ProjectBeingRemoved,
     /// The record names an agent this version does not know.
     UnknownAgent(String),
+    /// The record's agent is one bongos no longer supports; its transcript stays readable.
+    Retired,
     /// The chat id cannot name a directory.
     InvalidId(String),
     /// The CLI was not found; the text says what to do.
@@ -276,6 +276,7 @@ impl fmt::Display for LaunchError {
                 write!(f, "This project is being removed; try again in a moment")
             }
             LaunchError::UnknownAgent(agent) => write!(f, "Unknown agent `{agent}`"),
+            LaunchError::Retired => f.write_str(RETIRED_CHAT_MESSAGE),
             LaunchError::InvalidId(id) => write!(f, "`{id}` is not a usable chat id"),
             LaunchError::NotFound(fix) | LaunchError::NotProbed(fix) => write!(f, "{fix}"),
             LaunchError::Files(reason) => {
@@ -288,6 +289,15 @@ impl fmt::Display for LaunchError {
 }
 
 impl std::error::Error for LaunchError {}
+
+impl From<AgentRefusal> for LaunchError {
+    fn from(refusal: AgentRefusal) -> Self {
+        match refusal {
+            AgentRefusal::Retired => LaunchError::Retired,
+            AgentRefusal::Unknown(name) => LaunchError::UnknownAgent(name),
+        }
+    }
+}
 
 /// A launch rendered in memory: the files to write and the command line to run.
 #[doc(hidden)]
@@ -305,6 +315,8 @@ pub struct Prepared {
     pub digest: String,
     /// The skills the session type lists that were not found; the row says so.
     pub missing_skills: Vec<String>,
+    /// The retired Codex files the session type directory holds; never read, the row says so.
+    pub retired_files: Vec<String>,
 }
 
 /// Whether `id` is one plain path component.
@@ -339,16 +351,13 @@ pub fn prepare_with_channel(
     channel: Option<ChannelPlan>,
     extras: Option<&LaunchExtras>,
 ) -> Result<Prepared, LaunchError> {
-    let agent = request
-        .record
-        .known_agent()
-        .ok_or_else(|| LaunchError::UnknownAgent(request.record.agent.clone()))?;
+    let agent = request.record.launch_agent()?;
     if !valid_id(&request.record.id) {
         return Err(LaunchError::InvalidId(request.record.id.clone()));
     }
     // Only a Claude launch takes the seam's extras.
     let extras = extras.filter(|_| agent == Agent::Claude);
-    let adapter = adapter_for(agent, &command.command);
+    let adapter = ClaudeAdapter::new(&command.command);
     let shape = adapter.shape(caps);
 
     let mut record = request.record.clone();
@@ -405,7 +414,6 @@ pub fn prepare_with_channel(
             }
             (SYSTEM_FILE, text)
         }
-        Agent::Codex => (CODEX_INSTRUCTIONS_FILE, render_codex_instructions(&input)),
     };
     files.push((PathBuf::from(system_name), system_text.clone()));
     if let Some(extras) = extras {
@@ -444,6 +452,14 @@ pub fn prepare_with_channel(
     }
     let given = request.context.artifacts.clone();
     let digest = context_digest(&given);
+    if !request.resolved.retired_files.is_empty() {
+        log::warn!(
+            "chats: {} type {} holds retired files that are ignored: {}",
+            record.id,
+            record.chat_type,
+            request.resolved.retired_files.join(", ")
+        );
+    }
     Ok(Prepared {
         agent,
         record,
@@ -453,6 +469,7 @@ pub fn prepare_with_channel(
         given,
         digest,
         missing_skills: request.resolved.missing_skills.clone(),
+        retired_files: request.resolved.retired_files.clone(),
     })
 }
 

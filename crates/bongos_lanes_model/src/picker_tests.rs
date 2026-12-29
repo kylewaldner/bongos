@@ -1306,6 +1306,134 @@ fn results_do_not_depend_on_input_order() {
     assert!(assigned > 0);
 }
 
+/// `case` with random step-pipelining facts: tasks in review, `stacked_on` edges unblocked at
+/// review, branches and opt-outs, and work-ahead records. The states and edges are graph facts the
+/// picker reads anyway; the branches, opt-outs and this engine's records are read only with
+/// pipelining on.
+fn work_ahead_case(
+    rng: &mut Rng,
+    case: &Case,
+) -> (
+    Vec<PickTask>,
+    Vec<PickTask>,
+    BTreeMap<TaskId, crate::WorkAheadRecord>,
+) {
+    let lanes = [Some(lane("build", 1)), Some(lane("build", 2)), None];
+    let mut facts = case.tasks.clone();
+    for task in &mut facts {
+        if task.shape == Shape::Leaf && rng.chance(40) {
+            task.state = TaskState::Review;
+            task.open_todo = None;
+            task.active_run = None;
+        }
+        for edge in &mut task.edges {
+            if rng.chance(40) {
+                edge.unblock = "review".to_string();
+            }
+        }
+    }
+    let mut with = facts.clone();
+    let mut records = BTreeMap::new();
+    for task in &mut with {
+        task.branch = rng.chance(50);
+        task.opted_out = rng.chance(15);
+        if task.shape == Shape::Leaf && rng.chance(20) {
+            let parent = task
+                .edges
+                .first()
+                .map_or_else(|| TaskId::new("t0"), |edge| edge.target.clone());
+            records.insert(
+                task.id.clone(),
+                crate::WorkAheadRecord {
+                    child: task.id.clone(),
+                    parent,
+                    edge: "after".to_string(),
+                    state: crate::WorkAheadState::Active,
+                    lane: rng.pick(&lanes).clone(),
+                    run_id: None,
+                    pending_merge: None,
+                    merged_tip: None,
+                    changed: Vec::new(),
+                    engine: rng.chance(20).then(|| "hosted-2".to_string()),
+                    accepted: None,
+                },
+            );
+        }
+    }
+    (facts, with, records)
+}
+
+// With pipelining off (the table's switch, the machine's or both), pick and explain are exactly
+// what they are without any work-ahead input.
+#[test]
+fn pipelining_off_reads_no_work_ahead_input() {
+    let mut rng = Rng(0x0ff5_717c_4e55_2026);
+    for _ in 0..300 {
+        let case = random_case(&mut rng);
+        let (facts, with, mut records) = work_ahead_case(&mut rng, &case);
+        // A record another engine holds is read whatever the switch: it only restricts what
+        // lanes here work ahead (`a_leaf_another_engine_works_ahead_is_refused_with_pipelining_off`).
+        records.retain(|_, record| record.engine.is_none());
+        let reference = results(&case, facts, &case.table);
+        let (enabled, machine) = *rng.pick(&[(true, false), (false, true), (false, false)]);
+        let mut table = case.table.clone();
+        table.pipeline.enabled = enabled;
+        table.pipeline.line = Some(1);
+        let switched = Case {
+            top: case.top.clone(),
+            tasks: with.clone(),
+            table: table.clone(),
+            state: case.state.clone(),
+            opts: PickOptions {
+                pipelining: machine,
+                work_ahead_held: records,
+                ..case.opts.clone()
+            },
+        };
+        assert_eq!(results(&switched, with, &table), reference);
+        assert!(reference.1.work_ahead.is_empty());
+    }
+}
+
+// With pipelining on, the results still do not depend on input order, and some leaves are
+// worked ahead.
+#[test]
+fn pipelining_on_does_not_depend_on_input_order() {
+    let mut rng = Rng(0x0a5e_717c_4e55_2026);
+    let mut ahead = 0;
+    for _ in 0..300 {
+        let case = random_case(&mut rng);
+        let (_, with, records) = work_ahead_case(&mut rng, &case);
+        let mut table = case.table.clone();
+        table.pipeline.enabled = true;
+        let switched = Case {
+            top: case.top.clone(),
+            tasks: with.clone(),
+            table: table.clone(),
+            state: case.state.clone(),
+            opts: PickOptions {
+                pipelining: true,
+                work_ahead_held: records,
+                ..case.opts.clone()
+            },
+        };
+        let expected = results(&switched, with.clone(), &table);
+        let mut tasks = with;
+        rng.shuffle(&mut tasks);
+        assert_eq!(results(&switched, tasks, &table), expected);
+        ahead += expected
+            .0
+            .iter()
+            .filter(|(_, outcome)| {
+                matches!(outcome, PickOutcome::Assign(assignment) if assignment.work_ahead.is_some())
+            })
+            .count()
+            + expected.1.work_ahead.len();
+    }
+    // The generator reaches work-ahead picks and lines.
+    assert!(ahead > 0);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Areas, pins, ahead kinds, staleness and the stamp
 // ---------------------------------------------------------------------------------------------
@@ -1867,6 +1995,11 @@ fn reason_kind(reason: &WaitReason) -> &'static str {
         WaitReason::Environment(_) => "environment",
         WaitReason::Hook { .. } => "hook",
         WaitReason::Pool { .. } => "pool",
+        WaitReason::WorkAhead(_) => "work ahead",
+        WaitReason::WorkedAheadBy { .. } => "worked ahead by",
+        WaitReason::WaitsForParent { .. } => "waits for parent",
+        WaitReason::ParentChanged { .. } => "parent changed",
+        WaitReason::Parked { .. } => "parked",
         WaitReason::Failed(_) => "failed",
         WaitReason::Other(_) => "other",
     }

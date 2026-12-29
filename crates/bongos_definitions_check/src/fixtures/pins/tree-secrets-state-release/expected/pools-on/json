@@ -1,0 +1,72 @@
+{
+  "schema": "definitions-check 1",
+  "checkout": "",
+  "clean": false,
+  "problems": [
+    {
+      "file": "definitions/project.toml",
+      "line": null,
+      "rule": "declarations-valid",
+      "message": "code_repository.x is not in the project's repositories",
+      "group": "definitions"
+    },
+    {
+      "file": "definitions/project.toml",
+      "line": null,
+      "rule": "declarations-valid",
+      "message": "code_repository.x: merge_method must be squash, merge or rebase",
+      "group": "definitions"
+    },
+    {
+      "file": "definitions/project.toml",
+      "line": 6,
+      "rule": "release-pin",
+      "message": "release version \"v1\" must be three dot-separated numbers like \"0.4.7\", without a leading v or leading zeros",
+      "group": "definitions"
+    },
+    {
+      "file": "definitions/tasks/a/task.toml:6",
+      "line": null,
+      "rule": "secrets",
+      "message": "matches the secret pattern AKIA[0-9A-Z]{16}",
+      "group": "definitions"
+    },
+    {
+      "file": "definitions",
+      "line": null,
+      "rule": "references",
+      "message": "a: todo go names workflow nowhere, which does not exist (the profile and user workflow layers were not read)",
+      "group": "machine"
+    }
+  ],
+  "counts": {
+    "definitions": 4,
+    "machine": 1,
+    "hosted_offline": 0
+  },
+  "machine_checks": {
+    "ran": [],
+    "not_run": [
+      "mcp-servers",
+      "spread-limit",
+      "profile-layer",
+      "installed-profiles",
+      "protected-locations",
+      "repositories-valid",
+      "agent-clis",
+      "mcp-exclude",
+      "program-interpreters",
+      "open-projects"
+    ]
+  },
+  "not_checked": [
+    "token reach",
+    "secrets",
+    "repository settings",
+    "workflow files on the host",
+    "project repository remote",
+    "change-relative landing checks",
+    "usage-dependent start rules",
+    "files outside definitions/"
+  ]
+}

@@ -102,18 +102,8 @@ impl Git {
             args: args.join(" "),
             message,
         };
-        let mut safe = SafeGit::new(at.git_dir, at.directory).binary(&self.binary);
-        for (key, value) in &self.envs {
-            safe = safe.env(key, value);
-        }
-        if at.job {
-            safe = safe.untrusted_tree();
-            // Only a merge can start git inside a gitlink; a command that cannot skips the walk.
-            if args.first() != Some(&"merge") {
-                safe = safe.allow_nested_repositories();
-            }
-        }
-        let mut command = safe
+        let mut command = self
+            .safe_at(at, args.first() == Some(&"merge"))
             .command(args)
             .await
             .map_err(|refusal| error(format!("{refusal:#}")))?;
@@ -121,6 +111,23 @@ impl Git {
             .output()
             .await
             .map_err(|failure| error(failure.to_string()))
+    }
+
+    /// The [`SafeGit`] [`Git::output_at`] builds its commands with, for commands that may start
+    /// git inside a gitlink (`merge`) when `may_enter_gitlinks` is set.
+    pub(crate) fn safe_at(&self, at: At<'_>, may_enter_gitlinks: bool) -> SafeGit {
+        let mut safe = SafeGit::new(at.git_dir, at.directory).binary(&self.binary);
+        for (key, value) in &self.envs {
+            safe = safe.env(key, value);
+        }
+        if at.job {
+            safe = safe.untrusted_tree();
+            // Only a merge can start git inside a gitlink; a command that cannot skips the walk.
+            if !may_enter_gitlinks {
+                safe = safe.allow_nested_repositories();
+            }
+        }
+        safe
     }
 
     /// [`Git::run`] in a tree with an explicit git directory; see [`Git::output_at`].

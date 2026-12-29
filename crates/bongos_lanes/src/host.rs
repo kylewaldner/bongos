@@ -17,8 +17,9 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow, bail};
 use bongos_engine_host::{EngineHostProcess, HostCommands, HostEvent, LanesVerb, WriterHosts};
 use bongos_lanes_model::{
-    Author, JobRecord, LaneId, LaneState, LaneTable, LiveFacts, PickBound, PickGraph, Problem,
-    RunSubject, StampFile, TaskId, TokenValues, WaitReason, from_work_tree, parse, short_run,
+    Author, JobRecord, LaneId, LaneState, LaneTable, LiveFacts, POOLS_LANE_TABLE_KEYS, PickBound,
+    PickGraph, Problem, RunSubject, StampFile, TaskId, TokenValues, WaitReason, from_work_tree,
+    parse_accepting, short_run,
 };
 use bongos_project_repo::{
     AuthoritySettings, AuthoritySystems, ChangeFilter, ChangeState, LandingEvent, LandingResult,
@@ -95,6 +96,12 @@ pub struct LanesPayload {
     /// The person at the sending window's keyboard. The writer takes it as the author only from a
     /// window of its own executable; a command-line peer's is ignored.
     pub person: Option<String>,
+    /// What `resolve parent change` chose for `task`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<crate::ParentChoice>,
+    /// The leaf of a split parent `resolve parent change` continues on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_parent: Option<String>,
 }
 
 /// Reads an unattended override written as a bool or as `on`/`off`.
@@ -237,6 +244,22 @@ fn handle(
                     Ok(_) => Ok(message(adopted_message(&result))),
                 }
             }))
+        }
+        LanesVerb::ResolveParentChange => {
+            let request = crate::ResolveRequest {
+                child: TaskId::new(
+                    payload
+                        .task
+                        .ok_or_else(|| anyhow!("name the worked-ahead task to resolve"))?,
+                ),
+                choice: payload
+                    .choice
+                    .ok_or_else(|| anyhow!("choose continue, rebase or park"))?,
+                new_parent: payload.new_parent.map(TaskId::new),
+                by,
+            };
+            let resolving = lanes.resolve_parent_change(request, cx);
+            Ok(cx.spawn(async move |_| Ok(message(resolving.await?))))
         }
         LanesVerb::Stop => {
             let target = match payload.lane.as_deref() {
@@ -939,7 +962,11 @@ impl LanesHost for ProjectLanesHost {
             .table
             .clone()?
             .unwrap_or_else(|| "schema = 1\n".to_string());
-        parse(&text).map_err(|error| format!("line {}: {}", error.line, error.message))
+        // The pools keys are taken so the typed `pulls` and `pools` fields the pool readers use are
+        // filled. Whether a table may carry them is the definition rule set's judgment; this
+        // table's own diagnostics are not reported from here.
+        parse_accepting(&text, &POOLS_LANE_TABLE_KEYS)
+            .map_err(|error| format!("line {}: {}", error.line, error.message))
     }
 
     fn check_locations(

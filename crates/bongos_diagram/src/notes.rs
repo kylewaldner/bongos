@@ -559,9 +559,6 @@ pub fn resolve_link(diagram: &Diagram, target: &str) -> Option<String> {
     by_title.next().is_none().then(|| first.id.clone())
 }
 
-/// Registers this part of diagrams; nothing to register: the note commands are the tab's.
-pub fn register(_cx: &mut gpui::App) {}
-
 #[cfg(test)]
 #[path = "notes_tests.rs"]
 mod tests;

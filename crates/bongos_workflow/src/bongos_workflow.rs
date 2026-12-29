@@ -40,6 +40,7 @@ pub mod gates;
 pub mod graph_edits;
 pub mod landing;
 pub mod launch_extras;
+pub mod layer_dirs;
 pub mod lifecycle;
 pub mod mcp;
 pub mod memory_source;
@@ -61,7 +62,6 @@ pub mod run_end_checks;
 pub mod run_sections;
 pub mod run_view;
 pub mod runner_claude;
-pub mod runner_codex;
 pub mod runner_program;
 pub mod runs_panel;
 pub mod runtime;
@@ -82,6 +82,7 @@ pub mod test_world;
 pub mod tool_policy;
 mod view_hooks;
 pub mod wait_arrival;
+pub mod work_ahead_hook;
 pub mod workflow_tests;
 pub mod worktrees;
 
@@ -89,10 +90,10 @@ use ::settings::Settings as _;
 use gpui::App;
 
 pub use admission::{
-    Admission, NEEDS_NOT_AVAILABLE, NeedsValidator, NodeAdmission, NodeNeeds, NodeWait,
+    Admission, NEEDS_NOT_AVAILABLE, NodeAdmission, NodeWait, check_needs, needs_not_available,
     register_admission,
 };
-pub use bongos_workflow_model::ValidationHook;
+pub use bongos_workflow_model::NamedHook;
 pub use bongos_workflow_model::record::RepoTree;
 pub use builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 pub use completion::{CompletionHook, CompletionHooks};
@@ -250,8 +251,6 @@ mod run_sections_tests;
 mod runner_claude_tests;
 #[cfg(test)]
 mod runner_claude_usage_tests;
-#[cfg(test)]
-mod runner_codex_tests;
 #[cfg(test)]
 mod runs_panel_tests;
 #[cfg(test)]

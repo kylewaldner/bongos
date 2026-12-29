@@ -10,13 +10,13 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use bongos_project_repo::{
     CheckInput, CheckOutcome, CheckPhase, CheckSettings, LandingCheck, OwnedTreeFiles, TreeFiles,
-    TreeProblem, outcome_problems,
+    refusal_diagnostics,
 };
 use bongos_project_repo_model::checks::Stamp;
 use bongos_project_repo_model::layout::{
     DEFINITIONS_DIR, PROJECT_FILE, WORKFLOW_FILE, WORKFLOWS_DIR,
 };
-use bongos_project_repo_model::{ChangeSummary, FileChange};
+use bongos_project_repo_model::{ChangeSummary, Diagnostic, FileChange};
 use bongos_unattended_model::routing::RoutingTable;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
@@ -73,8 +73,8 @@ impl HealTree for FilesTree<'_> {
 
 /// The refusals of `heal-tiers` over the files of a tree alone: every heal tier of the project
 /// file and of every workflow definition that the routing table at `table` does not declare, as
-/// problems. None while `enabled` is false.
-pub fn heal_tree_problems(files: &TreeFiles, table: &str, enabled: bool) -> Vec<TreeProblem> {
+/// findings. None while `enabled` is false.
+pub fn heal_tree_diagnostics(files: &TreeFiles, table: &str, enabled: bool) -> Vec<Diagnostic> {
     let prefix = format!("{DEFINITIONS_DIR}/");
     let changed: Vec<(String, FileChange)> = files
         .paths
@@ -85,7 +85,7 @@ pub fn heal_tree_problems(files: &TreeFiles, table: &str, enabled: bool) -> Vec<
         })
         .collect();
     let refusals = heal_tier_problems(&FilesTree(files), &changed, table, enabled);
-    outcome_problems(HEAL_TIERS_CHECK, &CheckOutcome::from_refusals(refusals))
+    refusal_diagnostics(HEAL_TIERS_CHECK, refusals)
 }
 
 /// The routing table's path and whether supervision is on, as `settings` give them.

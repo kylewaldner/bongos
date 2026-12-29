@@ -95,9 +95,11 @@ const CHECKS_WITH_KEYS: &[&str] = &[
 /// The trees a checks node may run on.
 const CHECKS_TREES: &[&str] = &["tip", "base"];
 
+/// The message for a definition that names the retired `codex` agent kind.
+pub const RETIRED_AGENT_TEXT: &str = "the codex agent kind was retired; use claude";
+
 /// The permission modes an agent node may declare: the modes Claude Code accepts (checked on
-/// 2.1.322, where `manual` replaced `default`) and `default`, which stays accepted and means
-/// workspace-write on Codex.
+/// 2.1.322, where `manual` replaced `default`) and `default`, which stays accepted.
 pub const PERMISSION_MODES: &[&str] = &[
     "acceptEdits",
     "auto",
@@ -194,8 +196,11 @@ impl Default for Ceilings {
     }
 }
 
+/// The check another crate adds for a node key it lets nodes carry: what it finds in one node.
+pub type NodeKeyRule = std::sync::Arc<dyn Fn(&Node) -> Vec<Diagnostic> + Send + Sync>;
+
 /// What validation needs from outside the definition.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct ValidationContext {
     pub ceilings: Ceilings,
     /// `workflows.fan_out_width`: the widest per-item fan-out a route may declare.
@@ -227,11 +232,14 @@ pub struct ValidationContext {
     /// prompt's text are checked; with `None`, or a prompt that cannot be read, only the
     /// definition's own text is checked.
     pub prompt_dir: Option<PathBuf>,
+    /// The rule for a node's `needs`, declared by whoever reads it (the pools feature, while
+    /// `pools.enabled`). With `None`, every node that has `needs` is refused.
+    pub needs: Option<NodeKeyRule>,
 }
 
 /// What validation needs that the definitions themselves decide: the ceilings, the program set and
 /// the files of the definition.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct DefinitionsContext {
     pub ceilings: Ceilings,
     pub fan_out_width: u32,
@@ -244,6 +252,68 @@ pub struct DefinitionsContext {
     pub fan_beside: bool,
     pub branch_files: bool,
     pub prompt_dir: Option<PathBuf>,
+    pub needs: Option<NodeKeyRule>,
+}
+
+/// Whether two optional node key rules are the same rule (the same allocation) or both absent.
+fn same_rule(left: &Option<NodeKeyRule>, right: &Option<NodeKeyRule>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+impl PartialEq for DefinitionsContext {
+    fn eq(&self, other: &Self) -> bool {
+        self.ceilings == other.ceilings
+            && self.fan_out_width == other.fan_out_width
+            && self.loop_bound == other.loop_bound
+            && self.allow_network == other.allow_network
+            && self.programs == other.programs
+            && self.dir_exists == other.dir_exists
+            && self.files == other.files
+            && self.spread_kinds == other.spread_kinds
+            && self.fan_beside == other.fan_beside
+            && self.branch_files == other.branch_files
+            && self.prompt_dir == other.prompt_dir
+            && same_rule(&self.needs, &other.needs)
+    }
+}
+
+impl std::fmt::Debug for DefinitionsContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DefinitionsContext")
+            .field("ceilings", &self.ceilings)
+            .field("fan_out_width", &self.fan_out_width)
+            .field("loop_bound", &self.loop_bound)
+            .field("allow_network", &self.allow_network)
+            .field("programs", &self.programs)
+            .field("dir_exists", &self.dir_exists)
+            .field("files", &self.files)
+            .field("spread_kinds", &self.spread_kinds)
+            .field("fan_beside", &self.fan_beside)
+            .field("branch_files", &self.branch_files)
+            .field("prompt_dir", &self.prompt_dir)
+            .field("needs", &self.needs.is_some())
+            .finish()
+    }
+}
+
+impl PartialEq for ValidationContext {
+    fn eq(&self, other: &Self) -> bool {
+        self.definitions_part() == other.definitions_part()
+            && self.machine_part() == other.machine_part()
+    }
+}
+
+impl std::fmt::Debug for ValidationContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ValidationContext")
+            .field("definitions", &self.definitions_part())
+            .field("machine", &self.machine_part())
+            .finish()
+    }
 }
 
 impl Default for DefinitionsContext {
@@ -277,6 +347,7 @@ impl ValidationContext {
             fan_beside: self.fan_beside,
             branch_files: self.branch_files,
             prompt_dir: self.prompt_dir.clone(),
+            needs: self.needs.clone(),
         }
     }
 
@@ -303,7 +374,13 @@ impl ValidationContext {
             fan_beside: definitions.fan_beside,
             branch_files: definitions.branch_files,
             prompt_dir: definitions.prompt_dir,
+            needs: definitions.needs,
         }
+    }
+
+    /// This context with `needs` as the rule for a node's `needs`.
+    pub fn with_needs(self, needs: Option<NodeKeyRule>) -> Self {
+        Self { needs, ..self }
     }
 
     /// This context with its machine half replaced by `machine`.
@@ -341,6 +418,7 @@ impl Default for ValidationContext {
             fan_beside: true,
             branch_files: true,
             prompt_dir: None,
+            needs: None,
         }
     }
 }
@@ -416,7 +494,6 @@ fn is_safe_node_name(name: &str) -> bool {
 fn agent_name(agent: AgentKind) -> &'static str {
     match agent {
         AgentKind::Claude => "claude",
-        AgentKind::Codex => "codex",
     }
 }
 
@@ -549,6 +626,22 @@ impl<'a> Validator<'a> {
                     );
                 }
             }
+        }
+
+        // A `[defaults]` naming the retired agent kind is reported once on its own when every
+        // agent node overrides it; a node that inherits it reports the problem itself.
+        if definition.defaults.retired_agent
+            && !definition.nodes.iter().any(|node| {
+                node.kind.value == NodeKind::Agent
+                    && node.settings.agent.is_none()
+                    && !node.settings.retired_agent
+            })
+        {
+            self.error(
+                None,
+                definition.defaults.lines.agent.unwrap_or(1),
+                format!("defaults: {RETIRED_AGENT_TEXT}"),
+            );
         }
 
         if definition.instances == Some(0) {
@@ -817,6 +910,20 @@ impl<'a> Validator<'a> {
         let own = &node.settings;
         let ceilings = &context.ceilings;
 
+        if own.retired_agent {
+            self.error(
+                Some(name),
+                own.lines.agent.unwrap_or(node.line),
+                RETIRED_AGENT_TEXT,
+            );
+        } else if own.agent.is_none() && defaults.retired_agent {
+            self.error(
+                Some(name),
+                defaults.lines.agent.unwrap_or(node.line),
+                RETIRED_AGENT_TEXT,
+            );
+        }
+
         if let Some((mode, line, inherited)) = pick(
             own.permission_mode.as_ref(),
             own.lines.permission_mode,
@@ -894,24 +1001,6 @@ impl<'a> Validator<'a> {
         }
 
         let agent = own.agent.or(defaults.agent).unwrap_or(AgentKind::Claude);
-        // Codex's strict output schema has no `oneOf` and wants every nested property required,
-        // which the schema of a graph_edits field cannot be made into without changing what it
-        // accepts; such a node uses the claude agent kind.
-        if agent == AgentKind::Codex {
-            for field in &node.output {
-                if field.field_type == FieldType::GraphEdits {
-                    self.error(
-                        Some(name),
-                        field.line,
-                        format!(
-                            "output {} is graph_edits, which the codex agent kind cannot return; \
-                             use agent = \"claude\" for this node",
-                            field.name
-                        ),
-                    );
-                }
-            }
-        }
         let (tools, lines) = match &own.allowed_tools {
             Some(tools) => (tools, &own.lines.allowed_tools),
             None => match &defaults.allowed_tools {
@@ -993,16 +1082,6 @@ impl<'a> Validator<'a> {
     ) {
         let source = from_defaults(inherited);
         let Some(rest) = tool.strip_prefix("mcp__") else {
-            if agent == AgentKind::Codex && tool.starts_with("Bash(") {
-                self.warning(
-                    Some(node),
-                    line,
-                    format!(
-                        "'{tool}'{source}: codex does not limit commands by pattern, so this \
-                         entry has no effect on a codex node"
-                    ),
-                );
-            }
             return;
         };
         let (server, tool_name) = rest.split_once("__").unwrap_or((rest, ""));
@@ -1042,13 +1121,6 @@ impl<'a> Validator<'a> {
                     "MCP server '{server}'{source} is not installed for {cli}; install it with \
                      `{cli} mcp add`, or remove it from allowed_tools"
                 ),
-            );
-        }
-        if agent == AgentKind::Codex && tool_name != "*" {
-            self.error(
-                Some(node),
-                line,
-                format!("'{tool}'{source}: codex limits MCP by server; use mcp__{server}__*"),
             );
         }
     }

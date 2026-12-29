@@ -6,12 +6,12 @@
 use std::any::TypeId;
 use std::sync::Arc;
 
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::{FeatureGate, register_gated_action};
 use fs::Fs;
 #[cfg(test)]
 use gpui::Global;
-use gpui::{App, Context, Entity};
-use settings::{Settings as _, SettingsStore};
+use gpui::{App, Context, Entity, Window};
+use settings::Settings as _;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
@@ -49,59 +49,65 @@ pub fn action_types() -> Vec<TypeId> {
 }
 
 pub(crate) fn init(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
     cx.observe_new(|workspace: &mut Workspace, _, _| register(workspace))
         .detach();
+    init_palette(cx);
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = SettingsEditorSettings::get_global(cx).enabled;
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// The palette gate of the settings editor actions: shown while `settings_editor.enabled` is true.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("settings_editor", action_types(), editor_enabled)
+}
+
+/// Hides the settings editor actions from the command palette while `settings_editor.enabled` is
+/// false and shows them while it is true.
+pub(crate) fn init_palette(cx: &mut App) {
+    palette_gate().install(cx);
+}
+
+fn editor_enabled(cx: &App) -> bool {
+    SettingsEditorSettings::get_global(cx).enabled
 }
 
 pub(crate) fn register(workspace: &mut Workspace) {
-    workspace.register_action(
-        |workspace, _: &zed_actions::settings::OpenEditor, window, cx| {
-            if say_off(workspace, cx) {
-                return;
+    register_gated_action::<zed_actions::settings::OpenEditor>(
+        workspace,
+        editor_enabled,
+        show_off_toast,
+        |workspace, _, window, cx| crate::view::open_or_focus(workspace, window, cx),
+    );
+    register_gated_action::<zed_actions::settings::Save>(
+        workspace,
+        editor_enabled,
+        show_off_toast,
+        |workspace, _, _, cx| {
+            if let Some((file, fs, restart)) = focused_editor(workspace, cx) {
+                crate::header::save(&file, fs, restart, cx);
             }
-            crate::view::open_or_focus(workspace, window, cx);
         },
     );
-    workspace.register_action(|workspace, _: &zed_actions::settings::Save, _, cx| {
-        if say_off(workspace, cx) {
-            return;
-        }
-        if let Some((file, fs, restart)) = focused_editor(workspace, cx) {
-            crate::header::save(&file, fs, restart, cx);
-        }
-    });
-    workspace.register_action(|workspace, _: &zed_actions::settings::Apply, _, cx| {
-        if say_off(workspace, cx) {
-            return;
-        }
-        let fs = workspace.project().read(cx).fs().clone();
-        match focused_editor(workspace, cx) {
-            Some((file, fs, restart)) => crate::header::apply(&file, fs, restart, cx),
-            None => crate::header::load_file(fs, cx),
-        }
-    });
-    workspace.register_action(|workspace, _: &zed_actions::settings::Revert, _, cx| {
-        if say_off(workspace, cx) {
-            return;
-        }
-        if let Some((file, _, _)) = focused_editor(workspace, cx) {
-            crate::header::revert(&file, cx);
-        }
-    });
+    register_gated_action::<zed_actions::settings::Apply>(
+        workspace,
+        editor_enabled,
+        show_off_toast,
+        |workspace, _, _, cx| {
+            let fs = workspace.project().read(cx).fs().clone();
+            match focused_editor(workspace, cx) {
+                Some((file, fs, restart)) => crate::header::apply(&file, fs, restart, cx),
+                None => crate::header::load_file(fs, cx),
+            }
+        },
+    );
+    register_gated_action::<zed_actions::settings::Revert>(
+        workspace,
+        editor_enabled,
+        show_off_toast,
+        |workspace, _, _, cx| {
+            if let Some((file, _, _)) = focused_editor(workspace, cx) {
+                crate::header::revert(&file, cx);
+            }
+        },
+    );
 }
 
 /// The file of the settings editor, with the workspace's file system: the active item when it is
@@ -123,16 +129,12 @@ fn focused_editor(
     Some((view.file().clone(), fs, view.restart_settings()))
 }
 
-/// Shows the off toast and returns true while `settings_editor.enabled` is false.
-fn say_off(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> bool {
-    if SettingsEditorSettings::get_global(cx).enabled {
-        return false;
-    }
+/// Shows the off toast while `settings_editor.enabled` is false.
+fn show_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     #[cfg(test)]
     cx.set_global(LastToast(OFF_MESSAGE.to_string()));
     workspace.show_toast(
         Toast::new(NotificationId::unique::<SettingsEditorToast>(), OFF_MESSAGE),
         cx,
     );
-    true
 }

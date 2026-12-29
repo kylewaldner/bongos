@@ -1592,6 +1592,7 @@ dependencies = [
  "bongos_confine",
  "bongos_diagram",
  "bongos_emacs",
+ "bongos_engine_cli",
  "bongos_engine_host",
  "bongos_engine_start",
  "bongos_extensions",
@@ -2272,6 +2273,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_definition_reader"
+version = "0.1.0"
+dependencies = [
+ "toml 0.8.23",
+ "toml_edit 0.22.27",
+]
+
+[[package]]
 name = "bongos_definitions_check"
 version = "0.1.0"
 dependencies = [
@@ -2302,6 +2311,7 @@ dependencies = [
 name = "bongos_definitions_check_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_project_repo_model",
  "serde",
  "serde_json",
 ]
@@ -2677,6 +2687,7 @@ dependencies = [
  "gpui",
  "menu",
  "paths",
+ "project",
  "serde_json",
  "settings",
  "tempfile",
@@ -2728,8 +2739,10 @@ dependencies = [
  "bongos_hosted_model",
  "bongos_inbox_model",
  "bongos_lanes_model",
+ "bongos_pools_model",
  "bongos_project_profile_model",
  "bongos_project_repo_model",
+ "bongos_redact",
  "bongos_supervision_model",
  "bongos_workflow_model",
  "chrono",
@@ -2747,6 +2760,7 @@ name = "bongos_hosted_model"
 version = "0.1.0"
 dependencies = [
  "bongos_approvals_model",
+ "bongos_definition_reader",
  "bongos_forge",
  "bongos_lanes_model",
  "bongos_project_profile_model",
@@ -2775,6 +2789,7 @@ dependencies = [
  "bongos_project_profile_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
+ "bongos_redact",
  "bongos_work_model",
  "chrono",
  "gpui",
@@ -3143,6 +3158,8 @@ dependencies = [
 name = "bongos_lanes_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_definition_reader",
+ "bongos_pools_model",
  "bongos_work_model",
  "bongos_workflow_model",
  "serde",
@@ -3578,6 +3595,7 @@ dependencies = [
 name = "bongos_notify_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_redact",
  "log",
  "serde",
  "serde_json",
@@ -3689,6 +3707,8 @@ dependencies = [
 name = "bongos_pools_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_definition_reader",
+ "bongos_redact",
  "chrono",
  "serde",
  "toml 0.8.23",
@@ -3736,7 +3756,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_confine",
- "bongos_definitions_check_model",
  "bongos_engine_host",
  "bongos_hosted_model",
  "bongos_lanes",
@@ -3777,6 +3796,7 @@ dependencies = [
 name = "bongos_project_profile_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_definition_reader",
  "bongos_lanes_model",
  "bongos_pools_model",
  "bongos_project_repo_model",
@@ -3833,6 +3853,7 @@ dependencies = [
  "bongos_confine",
  "bongos_definitions_check_model",
  "bongos_project_repo_model",
+ "bongos_redact",
  "bongos_work_model",
  "bongos_workflow_model",
  "chrono",
@@ -3996,6 +4017,16 @@ name = "bongos_query_replace_model"
 version = "0.1.0"
 dependencies = [
  "regex",
+]
+
+[[package]]
+name = "bongos_redact"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "regex",
+ "serde_json",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -5059,6 +5090,7 @@ dependencies = [
 name = "bongos_workflow_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_definition_reader",
  "bongos_work_model",
  "chrono",
  "jsonschema",
@@ -5979,6 +6011,8 @@ dependencies = [
  "collections",
  "derive_more",
  "gpui",
+ "project",
+ "settings",
  "workspace",
 ]
 

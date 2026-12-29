@@ -47,6 +47,7 @@ fn request(source: AddExistingSource, remote: Option<String>) -> AddExistingRequ
         state_branch: DEFAULT_STATE_BRANCH.to_string(),
         remote,
         checks: None,
+        rules: None,
         timeout: None,
         secret_patterns: crate::snapshot_tests::PATTERNS.map(str::to_string).to_vec(),
     }
@@ -593,4 +594,80 @@ fn the_same_repository_by_another_path_is_not_another_project() {
     )
     .unwrap();
     assert_eq!(known.locations().len(), 1);
+}
+
+/// Installed rules whose `lanes` validator refuses `pulls` unless `kind.pulls` is accepted, with
+/// the key extended when `extended` is set, as the pools contributor does.
+fn pulls_rules(extended: bool) -> Arc<crate::DefinitionRuleSet> {
+    let mut set = crate::DefinitionRuleSet::default();
+    if extended {
+        set.extends("lanes/lanes.toml", &["kind.pulls"]);
+    }
+    set.add_folder_validator(
+        "lanes",
+        crate::FolderValidator::new("pulls-folder", |path, text, rules| {
+            let accepted = rules.accepted_keys("lanes/lanes.toml");
+            if text.contains("pulls") && !accepted.iter().any(|key| key == "kind.pulls") {
+                let problem = bongos_project_repo_model::Problem {
+                    path: path.to_string_lossy().into_owned(),
+                    reason: "pulls are not available yet".to_string(),
+                };
+                return vec![bongos_project_repo_model::Diagnostic::from_problem(
+                    &problem,
+                )];
+            }
+            Vec::new()
+        }),
+    );
+    Arc::new(set)
+}
+
+/// Adds a remote project whose master has a `lanes/lanes.toml` that pulls, with `rules` installed.
+fn add_with_pulls(rules: Option<Arc<crate::DefinitionRuleSet>>) -> AddedProject {
+    let root = TempDir::new().unwrap();
+    let (original, remote) = pushed(&root);
+    let commit = block_on(outside_commit(
+        original.git().clone(),
+        original.location().repository.clone(),
+        vec![(
+            "definitions/lanes/lanes.toml".to_string(),
+            "pulls = []\n".to_string(),
+        )],
+        "lanes that pull".to_string(),
+    ));
+    run_git(
+        &original,
+        &[
+            "push",
+            "-q",
+            "-f",
+            remote.to_str().unwrap(),
+            &format!("{commit}:refs/heads/main"),
+        ],
+    );
+    let mut known = locations(&root);
+    let mut asked = request(
+        AddExistingSource::Remote {
+            address: remote.to_string_lossy().into_owned(),
+            folder: root.path().join("second"),
+        },
+        None,
+    );
+    asked.checks = Some(crate::landing_checks::CheckRegistry::default());
+    asked.rules = rules;
+    add(asked, &mut known).unwrap()
+}
+
+#[test]
+fn a_lane_key_the_installed_rules_extend_is_accepted_when_adding_a_project() {
+    let added = add_with_pulls(Some(pulls_rules(true)));
+    assert!(added.problems.is_empty(), "{:?}", added.problems);
+    assert!(added.verified.is_some());
+}
+
+#[test]
+fn a_lane_key_no_installed_rule_extends_is_refused_when_adding_a_project() {
+    let added = add_with_pulls(Some(pulls_rules(false)));
+    assert_eq!(added.verified, None);
+    assert!(!added.problems.is_empty());
 }

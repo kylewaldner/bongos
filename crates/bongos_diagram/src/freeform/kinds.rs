@@ -6,7 +6,7 @@
 //! title first and then asks for the kind of the box edited ([`from_title_edit`]).
 
 use bongos_diagram_model::{Kind, NodeType};
-use gpui::{AnyElement, App, Context, Div, Window};
+use gpui::{AnyElement, Context, Div, Window};
 
 use super::{select, title_edit};
 use crate::actions::SetKind;
@@ -27,9 +27,6 @@ pub const CHOICES: [(&str, Option<Kind>); 6] = [
 /// What every freeform tab keeps for this part.
 #[derive(Default)]
 pub struct State;
-
-/// Registers this part at start-up.
-pub fn register(_cx: &mut App) {}
 
 /// Adds this part's actions and listeners to the root `div` of a freeform tab.
 pub fn bind(root: Div, cx: &Context<DiagramView>) -> Div {

@@ -39,11 +39,13 @@ pub use settings::PromptsSettings;
 
 /// Registers the `prompts` settings, watches new editors for the prompts mode (which attaches only
 /// while `prompts.enabled` is true) and installs the prompts pane provider, whatever the setting
-/// says. Call before [`init_palette`].
+/// says. Installs the palette gate ([`init_palette`]), which waits for
+/// `command_palette_hooks::init` when it has not run yet.
 pub fn init(cx: &mut App) {
     PromptsSettings::register(cx);
     mode::init(cx);
     provider::install(cx);
+    init_palette(cx);
 }
 
 #[cfg(test)]
@@ -56,6 +58,8 @@ mod files_tests;
 mod guard_tests;
 #[cfg(test)]
 mod mode_tests;
+#[cfg(test)]
+mod palette_gate_tests;
 #[cfg(test)]
 mod prompts_tests;
 #[cfg(test)]

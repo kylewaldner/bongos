@@ -64,8 +64,6 @@ use crate::secrets::{Resolved, SecretReader};
 use crate::store::Store;
 use crate::timers::SchedulerRunner;
 
-pub fn init(_cx: &mut App) {}
-
 /// How long a file-system check, or a secret source, may take before it fails "no answer".
 pub const CHECK_DEADLINE: Duration = Duration::from_millis(500);
 

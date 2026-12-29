@@ -97,6 +97,19 @@ pub struct DeclaredCheck {
     inner: Arc<dyn LandingCheck>,
 }
 
+#[cfg(test)]
+impl DeclaredCheck {
+    /// `inner` declared with no overrides, as an entry that only names it.
+    pub(crate) fn wrapping(inner: Arc<dyn LandingCheck>) -> Self {
+        Self {
+            name: inner.name().to_string(),
+            phase: None,
+            applies: None,
+            inner,
+        }
+    }
+}
+
 impl LandingCheck for DeclaredCheck {
     fn name(&self) -> &str {
         &self.name
@@ -115,6 +128,10 @@ impl LandingCheck for DeclaredCheck {
 
     fn stamp(&self, input: &CheckInput) -> Stamp {
         self.inner.stamp(input)
+    }
+
+    fn survives_unrelated(&self) -> bool {
+        self.inner.survives_unrelated()
     }
 
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
@@ -238,9 +255,9 @@ fn declared(
 /// kind, a bad phase or applies.
 pub(crate) fn entry_problems(
     project: Option<&ProjectFile>,
-    registry: &CheckRegistry,
+    rules: &DefinitionRuleSet,
 ) -> Vec<Problem> {
-    entry_problems_in(project, &registry.definition_rule_set())
+    entry_problems_in(project, rules)
 }
 
 /// [`entry_problems`] over the `project.toml` among `files` (paths relative to `definitions/`),
@@ -288,7 +305,11 @@ fn entry_problems_in(project: Option<&ProjectFile>, rules: &DefinitionRuleSet) -
 /// The checks a landing runs under master's declarations `project`: every built-in and
 /// registered check unless an entry disables it (the always-on ones cannot be), every declared
 /// check that parses, and the registered amending checks not disabled.
-pub(crate) fn plan(project: Option<&ProjectFile>, registry: &CheckRegistry) -> CheckPlan {
+pub(crate) fn plan(
+    project: Option<&ProjectFile>,
+    registry: &CheckRegistry,
+    rules: &DefinitionRuleSet,
+) -> CheckPlan {
     let entries = entries(project);
     let disabled: BTreeSet<&str> = entries
         .iter()
@@ -307,7 +328,6 @@ pub(crate) fn plan(project: Option<&ProjectFile>, registry: &CheckRegistry) -> C
         .collect();
     let amending_names: BTreeSet<&str> =
         registry.amending.iter().map(|check| check.name()).collect();
-    let rules = registry.definition_rule_set();
     let named = |name: &str| {
         registry
             .checks
@@ -325,7 +345,7 @@ pub(crate) fn plan(project: Option<&ProjectFile>, registry: &CheckRegistry) -> C
         if !entry.enabled {
             continue;
         }
-        match declared(entry, &rules, &named) {
+        match declared(entry, rules, &named) {
             Ok(check) => checks.push(check),
             // Check 1 refuses a change that adds such an entry; one already in master is
             // reported and skipped.

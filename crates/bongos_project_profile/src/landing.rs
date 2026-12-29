@@ -18,11 +18,11 @@ use bongos_pools_model::{On, PoolKind};
 use bongos_project_profile_model::format::{LaneBinding, Profile, ProfileProblem};
 use bongos_project_profile_model::parse_profile;
 use bongos_project_profile_model::validate::{Rules, validate};
-use bongos_project_repo::{CheckInput, LandingCheck, TreeFiles, TreeProblem};
+use bongos_project_repo::{CheckInput, LandingCheck, TreeFiles};
 use bongos_project_repo_model::FileChange;
 use bongos_project_repo_model::checks::{CheckOutcome, CheckPhase};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
-use bongos_project_repo_model::{ChangeSummary, Problem};
+use bongos_project_repo_model::{ChangeSummary, Diagnostic};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 
@@ -315,19 +315,12 @@ pub fn definition_files_of(files: &TreeFiles) -> DefinitionFiles {
     }))
 }
 
-/// The problems of `project-profile` over the files of a tree alone: the errors of
-/// [`error_problems`], each as one problem of the file it names.
-pub fn tree_problems(files: &TreeFiles, rules: &Rules) -> Vec<TreeProblem> {
+/// The findings of `project-profile` over the files of a tree alone: the errors of
+/// [`error_problems`], each a finding of the file it names with its line as the span.
+pub fn tree_diagnostics(files: &TreeFiles, rules: &Rules) -> Vec<Diagnostic> {
     error_problems(&definition_files_of(files), rules)
-        .into_iter()
-        .map(|problem| TreeProblem {
-            rule: CHECK_NAME.to_string(),
-            problem: Problem {
-                path: problem.file,
-                reason: format!("line {}: {}", problem.line, problem.reason),
-            },
-            machine_dependent: false,
-        })
+        .iter()
+        .map(ProfileProblem::to_diagnostic)
         .collect()
 }
 
@@ -385,7 +378,7 @@ pub fn protected_refusals(
     after: &DefinitionFiles,
     changed: &[String],
     locations: &[ProtectedLocation],
-) -> Vec<ProfileProblem> {
+) -> Vec<Diagnostic> {
     if locations.is_empty() {
         return Vec::new();
     }
@@ -412,9 +405,27 @@ pub fn outcome(
     rules: &Rules,
     locations: &[ProtectedLocation],
 ) -> CheckOutcome {
-    let mut refused = refusals(before, after, changed, rules);
-    refused.extend(protected_refusals(after, changed, locations));
-    CheckOutcome::from_refusals(refused.iter().map(ToString::to_string).collect())
+    let mut refused: Vec<String> = refusals(before, after, changed, rules)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    refused.extend(
+        protected_refusals(after, changed, locations)
+            .iter()
+            .map(refusal_text),
+    );
+    CheckOutcome::from_refusals(refused)
+}
+
+/// What a landing prints for a finding of a profile: `file line N: message`.
+pub fn refusal_text(diagnostic: &Diagnostic) -> String {
+    match diagnostic.span {
+        Some(span) => format!(
+            "{} line {}: {}",
+            diagnostic.file, span.line, diagnostic.message
+        ),
+        None => format!("{}: {}", diagnostic.file, diagnostic.message),
+    }
 }
 
 /// The `project-profile` landing check, run in the queue on the change's tree.

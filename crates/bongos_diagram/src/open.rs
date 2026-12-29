@@ -339,9 +339,6 @@ pub fn dump_state(workspace: &mut Workspace, window: &Window, cx: &mut Context<W
     show_toast(workspace, text, cx);
 }
 
-/// Registers this part of diagrams.
-pub fn register(_cx: &mut App) {}
-
 #[cfg(test)]
 #[path = "open_tests.rs"]
 mod tests;

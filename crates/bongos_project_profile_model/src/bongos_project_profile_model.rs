@@ -15,6 +15,7 @@ pub mod manifest;
 pub mod plan;
 pub mod requirements;
 pub mod scheduler;
+pub mod scope;
 pub mod secret_paths;
 pub mod tokens;
 pub mod uninstall;
@@ -25,6 +26,7 @@ pub use catalog::{Machine, MatchScore, suggest};
 pub use classify::{ChangeClass, ProfileChange};
 pub use format::{Profile, ProfileProblem, parse_profile};
 pub use layers::{Layer, Sources, effective};
+pub use scope::{LanePattern, ScopeError, Target, VariableScope};
 pub use validate::validate;
 
 #[cfg(test)]
@@ -41,6 +43,8 @@ mod plan_tests;
 mod requirements_tests;
 #[cfg(test)]
 mod scheduler_tests;
+#[cfg(test)]
+mod scope_tests;
 #[cfg(test)]
 mod secret_paths_tests;
 #[cfg(test)]

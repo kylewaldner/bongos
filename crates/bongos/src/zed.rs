@@ -64,6 +64,8 @@ mod notes_key_window_tests;
 mod old_profile_tests;
 mod open_listener;
 #[cfg(test)]
+mod palette_gates_tests;
+#[cfg(test)]
 mod prompts_key_window_tests;
 mod quick_action_bar;
 #[cfg(test)]

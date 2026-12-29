@@ -1,0 +1,32 @@
+{
+  // Settings for the Work view: projects and tasks kept as files under ~/.bongos.
+  "work": {
+    // Whether the Work view is on. While it is off, bongos neither reads nor
+    // watches ~/.bongos, and the Work view and commands are hidden.
+    "enabled": true,
+    // Default width of the Work window, in pixels.
+    "default_width": 320,
+    // Days without activity after which an open project or one-off fades.
+    "fade_after_days": 1.5,
+    // Days without activity after which an open project or one-off is stale.
+    "stale_after_days": 3.0,
+    // The repositories tasks can name. Each entry looks like:
+    //   { "name": "invoicing", "path": "~/src/invoicing", "setup_command": null,
+    //     "merge_is_ship": true, "deployments": true, "branch_template": "{slug}",
+    //     "worktree_root": null }
+    // Only "name" and "path" are required. `work: add repository` appends an entry.
+    // An entry's "worktree_root" overrides "default_worktree_root" for its tasks.
+    "repositories": [],
+    // Where the worktrees of tasks go, as a path template: {repo} is the
+    // repository's name and {slug} the task's slug (appended when missing), and
+    // ~ is the home directory. A relative path is relative to the parent of the
+    // repository's checkout, so "{repo}-worktrees/{slug}" puts them beside it.
+    // null means the central directory, worktrees/{repo}/{slug} under the bongos
+    // data directory.
+    "default_worktree_root": null,
+    // Whether dependency edges between tasks that are not siblings are read and
+    // written (the "depends_on" key of a task file). On by default; set to false
+    // to allow edges between siblings only.
+    "cross_task_edges": true,
+  },
+}

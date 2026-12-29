@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use bongos_workflow_model::record::{Route, RoutedTry};
 use bongos_workflow_model::{Definition, Failure, FailureReason, Limits, NodeKey, RunState, parse};
 use tempfile::TempDir;
 
@@ -33,12 +34,6 @@ start = "claude"
 
 [nodes.claude]
 kind = "agent"
-output = { summary = { type = "text" } }
-routes = [{ to = "codex" }]
-
-[nodes.codex]
-kind = "agent"
-agent = "codex"
 output = { summary = { type = "text" } }
 routes = [{ to = "script" }]
 
@@ -306,18 +301,11 @@ fn kinds_not_plugged_in_fail_agent_and_program_nodes() {
 }
 
 #[test]
-fn builtin_and_codex_nodes_fail_with_their_own_text() {
+fn a_builtin_node_fails_with_its_own_text() {
     let definition = definition(MIXED);
     let mut runner = AppRunner::default();
     let builtin = start(&mut runner, &definition, "shipped").unwrap_err();
     assert_eq!(builtin.detail, "built-in `ghost` is not registered");
-    let codex = start(&mut runner, &definition, "codex").unwrap_err();
-    assert_eq!(codex.reason, FailureReason::AgentNotInstalledOrLoggedOut);
-    assert!(
-        codex.detail.contains("not supported yet"),
-        "{}",
-        codex.detail
-    );
 }
 
 #[test]
@@ -341,8 +329,6 @@ fn a_plugged_in_kind_gets_the_start_with_its_binding_and_polls_and_stops_fan_out
     runner.bind("run", binding(temp.path(), "mixed"));
     assert_eq!(start(&mut runner, &definition, "claude").unwrap().pid, 7);
     assert_eq!(start(&mut runner, &definition, "script").unwrap().pid, 7);
-    // The program node's sibling kinds are not touched by a codex node.
-    assert!(start(&mut runner, &definition, "codex").is_err());
 
     assert_eq!(runner.poll().len(), 2);
     runner.stop(&[("run".to_string(), NodeKey::new("claude", 1))]);
@@ -356,6 +342,72 @@ fn a_plugged_in_kind_gets_the_start_with_its_binding_and_polls_and_stops_fan_out
             "agent stop 1",
             "program stop 1",
         ]
+    );
+}
+
+fn start_routed(
+    runner: &mut AppRunner,
+    definition: &Definition,
+    runner_name: &str,
+) -> Result<ProcessRecord, Failure> {
+    let key = NodeKey::new("claude", 1);
+    let state = RunState::default();
+    let routed = RoutedTry {
+        route: Route {
+            tier: "heavy".to_string(),
+            runner: runner_name.to_string(),
+            model: Some("m-heavy".to_string()),
+            effort: None,
+            rule: "rule-a".to_string(),
+            escalated_from: None,
+        },
+        commit: "c0ffee".to_string(),
+        effort_dropped: false,
+    };
+    runner.start_node(NodeStart {
+        run: "run",
+        definition,
+        key: &key,
+        try_number: 1,
+        state: &state,
+        budget_left_usd: None,
+        binding: None,
+        grant: None,
+        resume: None,
+        reply: None,
+        routed: Some(routed),
+        frozen: None,
+    })
+}
+
+#[test]
+fn a_route_to_a_retired_runner_fails_the_try_and_a_route_to_claude_is_unchanged() {
+    let temp = TempDir::new().unwrap();
+    let definition = definition(MIXED);
+    let log = KindLog::default();
+    let mut runner = AppRunner::new(RunnerInputs::default());
+    runner.kinds_mut().set_agent(Box::new(Plugged {
+        name: "agent",
+        log: log.clone(),
+    }));
+    runner.bind("run", binding(temp.path(), "mixed"));
+
+    let failure = start_routed(&mut runner, &definition, "codex").unwrap_err();
+    assert_eq!(failure.reason, FailureReason::AgentNotInstalledOrLoggedOut);
+    assert_eq!(failure.detail, bongos_workflow_model::RETIRED_AGENT_TEXT);
+    assert_eq!(failure.node, Some(NodeKey::new("claude", 1)));
+    assert!(log.log.lock().unwrap().is_empty());
+
+    assert_eq!(
+        start_routed(&mut runner, &definition, "claude")
+            .unwrap()
+            .pid,
+        7
+    );
+    // An unknown runner name still falls back to the node's own agent.
+    assert_eq!(
+        start_routed(&mut runner, &definition, "other").unwrap().pid,
+        7
     );
 }
 

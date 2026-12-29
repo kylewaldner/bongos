@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Keys a definition file must not hold: they belong to the state store. A definition that
 /// holds one is refused. The `todo.` keys are the `state` and `started` keys of a todo.
-pub const RESERVED_STATE_KEYS: [&str; 14] = [
+pub const RESERVED_STATE_KEYS: [&str; 15] = [
     "status",
     "closed",
     "todo.state",
@@ -16,6 +16,7 @@ pub const RESERVED_STATE_KEYS: [&str; 14] = [
     "branch",
     "base",
     "base_sha",
+    "work_ahead_parent",
     "worktree",
     "claims",
     "history",
@@ -133,6 +134,9 @@ pub struct TaskStateRecord {
     pub base_sha: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebase_ack_sha: Option<String>,
+    /// The parent task this leaf is worked ahead of, while it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_ahead_parent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,6 +167,7 @@ impl Default for TaskStateRecord {
             base: None,
             base_sha: None,
             rebase_ack_sha: None,
+            work_ahead_parent: None,
             worktree: None,
             ship_overridden: None,
             result: None,
@@ -209,6 +214,7 @@ pub fn split(file: &TaskFile) -> (TaskDefinition, TaskStateRecord) {
         base,
         base_sha,
         rebase_ack_sha,
+        work_ahead_parent,
         worktree,
         ship_overridden,
         after,
@@ -278,6 +284,7 @@ pub fn split(file: &TaskFile) -> (TaskDefinition, TaskStateRecord) {
         base,
         base_sha,
         rebase_ack_sha,
+        work_ahead_parent,
         worktree,
         ship_overridden,
         result,
@@ -321,6 +328,7 @@ pub fn join(definition: TaskDefinition, state: TaskStateRecord) -> TaskFile {
         base,
         base_sha,
         rebase_ack_sha,
+        work_ahead_parent,
         worktree,
         ship_overridden,
         result,
@@ -373,6 +381,7 @@ pub fn join(definition: TaskDefinition, state: TaskStateRecord) -> TaskFile {
         base,
         base_sha,
         rebase_ack_sha,
+        work_ahead_parent,
         worktree,
         ship_overridden,
         after,

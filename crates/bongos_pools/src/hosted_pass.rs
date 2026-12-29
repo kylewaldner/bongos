@@ -50,6 +50,7 @@ use bongos_hosted::dispatch::{PassStore, PassWrite, SeamInput, SeamReport};
 use bongos_hosted::triggers::{
     DueTrigger, SweepInput, TipClaim, TriggerAction, TriggerEffects, TriggerSweep,
 };
+use bongos_hosted_model::tokens::TokenRef;
 use bongos_pools_model::{
     Action, Item, On, QueueDecl, RunResult, TaskFacts, TriggerDecl, check_fields, decide_slots,
     effective_schedule, evaluate, secret_field,
@@ -214,12 +215,12 @@ pub(crate) fn declared_repository_of(file: &ProjectFile, repository: &str) -> Op
     if declared.url.trim().is_empty() {
         return None;
     }
-    Some(Repository {
-        name: declared.name,
-        url: declared.url,
-        token_variable: declared.token.unwrap_or_default(),
-        keep: Vec::new(),
-    })
+    Some(Repository::new(
+        declared.name,
+        declared.url,
+        TokenRef::new(declared.token.unwrap_or_default()),
+        Vec::new(),
+    ))
 }
 
 /// The time `seconds` stands for in a mark: a queue item's `seq` and a run's id are kept as due

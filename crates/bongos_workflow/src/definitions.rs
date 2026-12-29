@@ -20,9 +20,8 @@ use bongos_work_model::store::Task;
 use bongos_workflow_model::layers::{self, DEFINITION_FILE};
 use bongos_workflow_model::schema::document_from;
 use bongos_workflow_model::{
-    Definition, DefinitionSource, Diagnostic, FsSource, Layer, LayerDirs, Resolved, Severity,
-    ValidationContext, ValidationHook, WORKFLOWS_FOLDER, Warning, hook_folder, parse, source,
-    validate,
+    Definition, DefinitionSource, Diagnostic, FsSource, Layer, LayerDirs, NamedHook, Resolved,
+    Severity, ValidationContext, WORKFLOWS_FOLDER, Warning, hook_folder, parse, source, validate,
 };
 
 /// The work directory under the home directory (`<home>/.bongos`, as `bongos_work::WorkDirs`).
@@ -246,6 +245,8 @@ pub struct DefinitionReport {
     pub dir: PathBuf,
     /// Why the file could not be read or parsed; then there are no diagnostics.
     pub load_error: Option<String>,
+    /// The line of the parse error `load_error` names, when it is one.
+    pub load_line: Option<usize>,
     pub warnings: Vec<Warning>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -431,6 +432,7 @@ pub fn check_parsed_from(
         layer: resolved.layer,
         dir: resolved.dir.clone(),
         load_error: None,
+        load_line: None,
         warnings: Vec::new(),
         diagnostics: Vec::new(),
     };
@@ -445,6 +447,7 @@ pub fn check_parsed_from(
     let mut definition = match parse(&text) {
         Ok(definition) => definition,
         Err(error) => {
+            report.load_line = Some(error.line);
             report.load_error = Some(error.to_string());
             return (report, None);
         }
@@ -476,8 +479,8 @@ pub fn check_parsed_from(
     adjust(&definition, &mut context);
     report.warnings = definition.warnings();
     report.diagnostics = validate(&definition, &context);
-    // A node's `needs` is judged by whoever reads it, or refused when nothing does.
-    let needs = crate::admission::NodeNeeds::check(&definition);
+    // A node's `needs` is judged by the rule its key's contributor declared, or refused when none did.
+    let needs = crate::admission::check_needs(&definition, context.needs.as_ref());
     if !needs.is_empty() {
         report.diagnostics.extend(needs);
         report.diagnostics.sort_by_key(|diagnostic| diagnostic.line);
@@ -499,7 +502,7 @@ pub fn check_parsed_from(
     (report, Some(definition))
 }
 
-/// The source a validation hook reads (see [`bongos_workflow_model::ValidationHook`]): the project's
+/// The source a validation hook reads (see [`bongos_workflow_model::NamedHook`]): the project's
 /// definitions, with the definition's own files under `workflows/<name>` wherever they are.
 pub struct HookView<'a> {
     /// The definition's own directory.
@@ -563,7 +566,7 @@ impl DefinitionSource for HookView<'_> {
 /// The diagnostics `hooks` report on `definition`, whose directory is `dir`: they
 /// read the project's definitions, the two folders up, through the filesystem (a [`HookView`]).
 pub fn run_hooks_on_disk(
-    hooks: &[ValidationHook],
+    hooks: &[NamedHook],
     definition: &Definition,
     dir: &Path,
 ) -> Vec<Diagnostic> {
@@ -593,7 +596,7 @@ pub fn validate_definitions(
         dirs,
         name,
         &ValidationContext::default(),
-        &DefinitionRuleSet::new(),
+        &DefinitionRuleSet::default(),
     )
 }
 
@@ -606,7 +609,8 @@ pub fn validate_definitions_in(
     rules: &DefinitionRuleSet,
 ) -> Result<Report, DefinitionError> {
     let check = |resolved: &Resolved| {
-        let (mut report, definition) = check_parsed_in(resolved, context.clone(), |_, _| {});
+        let context = context.clone().with_needs(rules.node_key_rule("needs"));
+        let (mut report, definition) = check_parsed_in(resolved, context, |_, _| {});
         if let Some(definition) = definition {
             report
                 .diagnostics
@@ -733,6 +737,7 @@ fn validate_from(
         }
         names.retain(|dir| *dir == name);
     }
+    let context = &context.clone().with_needs(rules.node_key_rule("needs"));
     let mut report = Report::default();
     for dir in names {
         let resolved = Resolved {

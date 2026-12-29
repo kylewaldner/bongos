@@ -6,9 +6,9 @@
 //! keys added by later features load today.
 
 use std::collections::{BTreeMap, HashMap};
-use std::ops::Range;
 use std::sync::Arc;
 
+use bongos_definition_reader::LineIndex;
 use serde::{Deserialize, Serialize};
 use toml::Spanned;
 
@@ -588,7 +588,6 @@ pub enum InputType {
 #[serde(rename_all = "lowercase")]
 pub enum AgentKind {
     Claude,
-    Codex,
 }
 
 /// What a step does, which model routing reads (`step_kind`).
@@ -639,6 +638,8 @@ impl Risk {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
     pub agent: Option<AgentKind>,
+    /// The definition names the retired `codex` agent kind; `agent` stays `None`.
+    pub retired_agent: bool,
     pub model: Option<String>,
     pub permission_mode: Option<String>,
     pub allowed_tools: Option<Vec<String>>,
@@ -1019,9 +1020,18 @@ fn default_true() -> bool {
     true
 }
 
+/// The `agent` key as written: `claude`, or the retired `codex` (parsed so validation can say so).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RawAgent {
+    Claude,
+    #[serde(rename = "codex")]
+    Retired,
+}
+
 #[derive(Default, Deserialize)]
 struct RawSettings {
-    agent: Option<Spanned<AgentKind>>,
+    agent: Option<Spanned<RawAgent>>,
     model: Option<Spanned<String>>,
     permission_mode: Option<Spanned<String>>,
     allowed_tools: Option<Vec<Spanned<String>>>,
@@ -1042,7 +1052,12 @@ impl RawSettings {
                 None => (None, None),
             }
         }
-        let (agent, agent_line) = split(self.agent, lines);
+        let (raw_agent, agent_line) = split(self.agent, lines);
+        let agent = match raw_agent {
+            Some(RawAgent::Claude) => Some(AgentKind::Claude),
+            Some(RawAgent::Retired) | None => None,
+        };
+        let retired_agent = raw_agent == Some(RawAgent::Retired);
         let (model, model_line) = split(self.model, lines);
         let (permission_mode, permission_mode_line) = split(self.permission_mode, lines);
         let (max_turns, max_turns_line) = split(self.max_turns, lines);
@@ -1060,6 +1075,7 @@ impl RawSettings {
             .map(|tools| tools.into_iter().map(Spanned::into_inner).collect());
         Settings {
             agent,
+            retired_agent,
             model,
             permission_mode,
             allowed_tools,
@@ -1107,7 +1123,7 @@ struct RawNode {
     step_kind: Option<Spanned<StepKind>>,
     risk: Option<Spanned<Risk>>,
     files: Option<Spanned<RawFiles>>,
-    agent: Option<Spanned<AgentKind>>,
+    agent: Option<Spanned<RawAgent>>,
     model: Option<Spanned<String>>,
     permission_mode: Option<Spanned<String>>,
     allowed_tools: Option<Vec<Spanned<String>>>,
@@ -1263,33 +1279,14 @@ struct RawEnd {
     reason: Option<String>,
 }
 
-struct LineIndex {
-    newlines: Vec<usize>,
-}
-
-impl LineIndex {
-    fn new(text: &str) -> Self {
-        let newlines = text
-            .bytes()
-            .enumerate()
-            .filter_map(|(offset, byte)| (byte == b'\n').then_some(offset))
-            .collect();
-        Self { newlines }
-    }
-
-    fn line(&self, offset: usize) -> usize {
-        self.newlines.partition_point(|&newline| newline < offset) + 1
-    }
-
-    fn line_of<T>(&self, spanned: &Spanned<T>) -> usize {
-        self.line(spanned.span().start)
-    }
-
-    fn error(&self, span: Option<Range<usize>>, message: impl Into<String>) -> ParseError {
-        ParseError {
-            line: span.map_or(1, |span| self.line(span.start)),
-            message: message.into(),
-        }
+fn parse_error(
+    lines: &LineIndex,
+    span: Option<std::ops::Range<usize>>,
+    message: impl Into<String>,
+) -> ParseError {
+    ParseError {
+        line: lines.of(span),
+        message: message.into(),
     }
 }
 
@@ -1297,10 +1294,11 @@ impl LineIndex {
 pub fn parse(text: &str) -> Result<Definition, ParseError> {
     let lines = LineIndex::new(text);
     let raw: RawDefinition =
-        toml::from_str(text).map_err(|error| lines.error(error.span(), error.message()))?;
+        toml::from_str(text).map_err(|error| parse_error(&lines, error.span(), error.message()))?;
 
     if raw.schema.get_ref() != &SCHEMA_VERSION {
-        return Err(lines.error(
+        return Err(parse_error(
+            &lines,
             Some(raw.schema.span()),
             format!(
                 "unsupported schema {}; this version reads schema {SCHEMA_VERSION}",
@@ -1310,7 +1308,7 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
     }
 
     let table: toml::Table =
-        toml::from_str(text).map_err(|error| lines.error(error.span(), error.message()))?;
+        toml::from_str(text).map_err(|error| parse_error(&lines, error.span(), error.message()))?;
     let unknown_keys = unknown_keys(text, &table, &lines)?;
 
     let mut inputs = raw
@@ -1361,7 +1359,7 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
     ends.sort_by_key(|(start, _)| *start);
 
     if raw.start.is_none() && !raw.dispatcher {
-        return Err(lines.error(None, "missing field `start`"));
+        return Err(parse_error(&lines, None, "missing field `start`"));
     }
     let instances_line = raw.instances.as_ref().map(|value| lines.line_of(value));
     let mut instances = raw.instances.map(Spanned::into_inner);
@@ -1777,7 +1775,7 @@ fn unknown_keys(
     lines: &LineIndex,
 ) -> Result<Vec<UnknownKey>, ParseError> {
     let document = toml_edit::ImDocument::parse(text)
-        .map_err(|error| lines.error(error.span(), error.message()))?;
+        .map_err(|error| parse_error(&lines, error.span(), error.message()))?;
     let root = document.as_table();
 
     let mut unknown = Vec::new();

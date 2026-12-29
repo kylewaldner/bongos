@@ -15,13 +15,11 @@ use std::time::Duration;
 use bongos_project_profile_model::requirements::SecretSource;
 use credentials_provider::CredentialsProvider;
 use futures::future::Either;
-use gpui::{App, AsyncApp, BackgroundExecutor};
+use gpui::{AsyncApp, BackgroundExecutor};
 use zeroize::Zeroizing;
 
 use crate::machine_facts::MachineFacts;
 use crate::verify::{Answer, within};
-
-pub fn init(_cx: &mut App) {}
 
 /// The keychain entry of secret `name` of `project`.
 pub fn keychain_url(project: &str, name: &str) -> String {

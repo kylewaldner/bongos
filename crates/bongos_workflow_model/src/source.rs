@@ -4,20 +4,64 @@
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use crate::{Definition, Diagnostic};
 
 /// The folder of a project's definitions that holds each workflow in a folder of its own name.
 pub const WORKFLOWS_FOLDER: &str = "workflows";
 
-/// A check another crate adds to workflow validation: given a parsed definition and a source
-/// rooted at the project's definitions, the problems it finds. The definition's own files are
-/// under [`hook_folder`] in the source; the project's other folders (`lanes`, `policy`) are beside
-/// `workflows`. A file the source lacks reads as [`io::ErrorKind::NotFound`], and the hook reports
-/// nothing about what it cannot read.
-pub type ValidationHook = fn(&Definition, &dyn DefinitionSource) -> Vec<Diagnostic>;
+/// What a [`NamedHook`] runs.
+pub type HookFn = Arc<dyn Fn(&Definition, &dyn DefinitionSource) -> Vec<Diagnostic> + Send + Sync>;
 
-/// Where `definition`'s own files are in the source a [`ValidationHook`] reads:
+/// A check another crate adds to workflow validation, known by its name: given a parsed
+/// definition and a source rooted at the project's definitions, the problems it finds. The
+/// definition's own files are under [`hook_folder`] in the source; the project's other folders
+/// (`lanes`, `policy`) are beside `workflows`. A file the source lacks reads as
+/// [`io::ErrorKind::NotFound`], and the hook reports nothing about what it cannot read.
+#[derive(Clone)]
+pub struct NamedHook {
+    pub name: &'static str,
+    pub run: HookFn,
+}
+
+impl NamedHook {
+    pub fn new(
+        name: &'static str,
+        run: impl Fn(&Definition, &dyn DefinitionSource) -> Vec<Diagnostic> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            name,
+            run: Arc::new(run),
+        }
+    }
+
+    /// A hook named by the type of `hook`: the path of a function item, so one function always
+    /// gives the same name and two functions never share one. Pass a function item only: two
+    /// closures of one function, or two bare `fn` pointers, share a name; use [`Self::new`]
+    /// with an explicit name for those.
+    pub fn from_fn<F>(hook: F) -> Self
+    where
+        F: Fn(&Definition, &dyn DefinitionSource) -> Vec<Diagnostic> + Send + Sync + 'static,
+    {
+        Self::new(std::any::type_name_of_val(&hook), hook)
+    }
+
+    /// What the hook finds in `definition`, read through `source`.
+    pub fn run(&self, definition: &Definition, source: &dyn DefinitionSource) -> Vec<Diagnostic> {
+        (self.run)(definition, source)
+    }
+}
+
+impl std::fmt::Debug for NamedHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NamedHook")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where `definition`'s own files are in the source a [`NamedHook`] reads:
 /// `workflows/<name>`, with `/` separators and no trailing slash.
 pub fn hook_folder(definition: &Definition) -> String {
     format!("{WORKFLOWS_FOLDER}/{}", definition.name)

@@ -1048,3 +1048,83 @@ fn a_cache_cap_or_toolchain_key_on_a_cache_that_is_not_keyed_is_refused() {
     let old = with("[[cache]]\nname = \"a\"\npaths = [\"{home}/a\"]\nkey_env = [\"X\"]");
     assert!(problems(&old).iter().all(|p| p.warning));
 }
+
+#[test]
+fn d5_scopes_get_the_variable_and_set_variable_messages_as_before() {
+    // (scope, valid for a variable, valid for set_variable, values read in the lane token scope)
+    let rows = [
+        ("lane:implement", true, true, true),
+        ("lane:implement-3", true, true, true),
+        ("lane:implement-0", true, true, true),
+        ("lane:implement-007", true, true, true),
+        ("kind:", false, true, false),
+        ("lane:", false, true, true),
+        ("timer:", false, true, false),
+        ("timer:nightly", true, true, false),
+        ("bogus", false, false, false),
+        ("All", false, false, false),
+        (" all", false, false, false),
+        ("lane:implement-{lane_index}", true, true, true),
+    ];
+    for (scope, variable_ok, set_variable_ok, lane_tokens) in rows {
+        let text = with(&format!(
+            "[[variable]]\nscope = {scope:?}\nname = \"D5\"\nvalue = \"{{lane}}\"\n\
+             [[install]]\nid = \"d5\"\nset_variable = {scope:?}"
+        ));
+        let reasons: Vec<String> = problems(&text)
+            .into_iter()
+            .filter(|problem| !problem.warning)
+            .map(|problem| problem.reason)
+            .collect();
+        let mut expected = Vec::new();
+        if !variable_ok {
+            expected.push(format!(
+                "scope `{scope}` is not all, kind:<kind>, lane:<lane> or timer:<name>"
+            ));
+        }
+        if !lane_tokens {
+            expected.push("token `{lane}` is not available here".to_string());
+        }
+        if !set_variable_ok {
+            expected.push(format!("set_variable scope `{scope}` is not a scope"));
+        }
+        assert_eq!(reasons, expected, "{scope:?}");
+    }
+}
+
+fn timeout_step(extra: &str) -> String {
+    with(&format!(
+        "[[install]]\nid = \"slow\"\nrun_command = {{ script = \"scripts/slow.sh\"{extra} }}"
+    ))
+}
+
+#[test]
+fn an_install_step_timeout_parses_and_defaults_to_ten_minutes() {
+    let profile = parsed(&timeout_step(", timeout_minutes = 30"));
+    let step = profile.install.last().unwrap().run_command.clone().unwrap();
+    assert_eq!(step.timeout_minutes, Some(30));
+    assert_eq!(step.timeout(), std::time::Duration::from_secs(30 * 60));
+    let profile = parsed(&timeout_step(""));
+    let step = profile.install.last().unwrap().run_command.clone().unwrap();
+    assert_eq!(step.timeout_minutes, None);
+    assert_eq!(step.timeout(), std::time::Duration::from_secs(10 * 60));
+    assert_eq!(crate::format::DEFAULT_INSTALL_STEP_TIMEOUT_MINUTES, 10);
+    assert_eq!(crate::format::MAX_INSTALL_STEP_TIMEOUT_MINUTES, 120);
+}
+
+#[test]
+fn an_install_step_timeout_outside_one_to_120_minutes_is_refused() {
+    for bad in [0, 121] {
+        let text = timeout_step(&format!(", timeout_minutes = {bad}"));
+        let found = problems(&text);
+        assert_one_error(
+            &found,
+            line_of(&text, "timeout_minutes"),
+            &format!("install slow timeout_minutes is {bad}; it must be 1 to 120"),
+        );
+    }
+    for good in [1, 120] {
+        let found = problems(&timeout_step(&format!(", timeout_minutes = {good}")));
+        assert!(found.iter().all(|p| p.warning), "{found:?}");
+    }
+}

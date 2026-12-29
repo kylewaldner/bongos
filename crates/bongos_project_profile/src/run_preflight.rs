@@ -20,8 +20,6 @@ use crate::profiles::{ProfileEvent, ProjectProfiles};
 /// The label of the button of the notification of a refused run.
 pub const VERIFY_BUTTON: &str = "verify";
 
-pub fn init(_cx: &mut App) {}
-
 /// Registers the check with the workflow engine. With `project_profile.enabled` off or no active
 /// profile the check passes at once.
 pub fn register(cx: &mut App) {

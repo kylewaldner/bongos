@@ -1658,6 +1658,9 @@ mod lane_waits_tests;
 #[path = "recovery_tests.rs"]
 mod recovery_tests;
 
+#[path = "work_ahead_dispatch_tests.rs"]
+mod work_ahead_dispatch_tests;
+
 // A fresh home has no project profile and a project has no lane table: the implicit table gives
 // exactly one lane.
 #[test]

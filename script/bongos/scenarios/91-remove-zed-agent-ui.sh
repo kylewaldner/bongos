@@ -24,7 +24,7 @@
 #   - M-x with the old command names ("agent: new thread", ...) lists no row (the bare words "agent" and
 #     "assistant" fuzzy-match unrelated rows, so they cannot be used): a filter with no match shows
 #     the counter "0/0" like a nonsense filter (the crop of the counter is compared with ImageMagick);
-#   - a plan chat starts on a task with C-c c n (a fake Codex records its start, the chat record is written);
+#   - a plan chat starts on a task with C-c c n (a fake Claude records its start, the chat record is written);
 #   - the settings editor opens on the old profile (captured for a reader);
 #   - the language model providers that stayed work, against a fake Ollama server on 127.0.0.1 (the
 #     app reaches it through `language_models.ollama.api_url` and `edit_predictions.ollama.api_url`
@@ -137,6 +137,8 @@ resize() {
 palette_frame() {
   act keys alt+x
   act type_text "$2"
+  # The palette filters 1309 rows on a software renderer: the frame can settle after the first letter, so let the typed text land.
+  sleep 3
   capture "$1"
   act keys ctrl+g
 }
@@ -286,19 +288,18 @@ say "smoke: crop control: $d pixels differ between the clean window and the clea
 step "Remove the agent UI: a chat starts"
 mkdir -p "$CHAT_BIN" /tmp/agent-src
 : >"$FAKE_CLI_LOG"
-cat >"$CHAT_BIN/codex" <<SH
+cat >"$CHAT_BIN/claude" <<SH
 #!/bin/sh
 FAKE_CLI_LOG='$FAKE_CLI_LOG'
-FAKE_CLI_HOME='$HOME'
-export FAKE_CLI_LOG FAKE_CLI_HOME
-exec '$FIXTURES/fake-codex' "\$@"
+export FAKE_CLI_LOG
+exec '$FIXTURES/fake-claude' "\$@"
 SH
-chmod +x "$CHAT_BIN/codex"
+chmod +x "$CHAT_BIN/claude"
 git init -q -b main "$REPO"
 printf '# billing\n' >"$REPO/README.md"
 git -C "$REPO" add README.md
 git -C "$REPO" "${GIT_ID[@]}" commit -qm "first commit"
-write_old_settings "\"project_repository\": { \"enabled\": false }, \"chats\": { \"enabled\": true, \"channels\": false, \"agents\": { \"codex\": { \"command\": \"$CHAT_BIN/codex\" } } }, \"work\": { \"repositories\": [ { \"name\": \"billing\", \"path\": \"$REPO\", \"deployments\": true, \"merge_is_ship\": true, \"branch_template\": \"{slug}\" } ] },"
+write_old_settings "\"project_repository\": { \"enabled\": false }, \"chats\": { \"enabled\": true, \"channels\": false, \"agents\": { \"claude\": { \"command\": \"$CHAT_BIN/claude\" } } }, \"work\": { \"repositories\": [ { \"name\": \"billing\", \"path\": \"$REPO\", \"deployments\": true, \"merge_is_ship\": true, \"branch_template\": \"{slug}\" } ] },"
 mkdir -p "$WORK_ROOT/oneoffs"
 launch_project
 xdo mousemove 600 300 click 1
@@ -328,19 +329,19 @@ act keys Return
 xdo mousemove 600 300 click 1
 wait_for_settled
 act keys ctrl+c c n
-act type_text codex
+act type_text claude
 act keys Return
 act type_text "plan:"
 act keys Return
-assert_file "$FAKE_CLI_LOG" '^codex start$'
+assert_file "$FAKE_CLI_LOG" '^claude start$'
 chat_record_written() {
   local f
   for f in "$PROJECT_DIR"/tasks/prorate-invoices/chats/*.toml; do
-    [ -f "$f" ] && grep -q '^agent = "codex"' "$f" && return 0
+    [ -f "$f" ] && grep -q '^agent = "claude"' "$f" && return 0
   done
   return 1
 }
-poll 30 "a chat record for codex" chat_record_written
+poll 30 "a chat record for claude" chat_record_written
 capture agent-chat-started
 errs=$(settings_errors)
 [ -z "$errs" ] || fail "the log reports a settings error with chats on: $errs"

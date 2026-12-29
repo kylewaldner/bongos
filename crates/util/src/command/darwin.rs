@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output};
 use std::ptr;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Default)]
 pub enum Stdio {
     /// A new pipe should be arranged to connect the parent and child processes.
     #[default]
@@ -23,7 +23,17 @@ pub enum Stdio {
     Inherit,
     /// This stream will be ignored (redirected to `/dev/null`).
     Null,
+    /// The child's stream is redirected to the given file.
+    File(std::fs::File),
 }
+
+impl From<std::fs::File> for Stdio {
+    fn from(file: std::fs::File) -> Self {
+        Self::File(file)
+    }
+}
+
+static DEFAULT_STDIO: Stdio = Stdio::Piped;
 
 impl Stdio {
     pub fn piped() -> Self {
@@ -148,18 +158,18 @@ impl Command {
         self
     }
 
-    pub fn stdin(&mut self, cfg: Stdio) -> &mut Self {
-        self.stdin_cfg = Some(cfg);
+    pub fn stdin(&mut self, cfg: impl Into<Stdio>) -> &mut Self {
+        self.stdin_cfg = Some(cfg.into());
         self
     }
 
-    pub fn stdout(&mut self, cfg: Stdio) -> &mut Self {
-        self.stdout_cfg = Some(cfg);
+    pub fn stdout(&mut self, cfg: impl Into<Stdio>) -> &mut Self {
+        self.stdout_cfg = Some(cfg.into());
         self
     }
 
-    pub fn stderr(&mut self, cfg: Stdio) -> &mut Self {
-        self.stderr_cfg = Some(cfg);
+    pub fn stderr(&mut self, cfg: impl Into<Stdio>) -> &mut Self {
+        self.stderr_cfg = Some(cfg.into());
         self
     }
 
@@ -201,9 +211,9 @@ impl Command {
             &self.args,
             current_dir,
             envs.as_deref(),
-            self.stdin_cfg.unwrap_or_default(),
-            self.stdout_cfg.unwrap_or_default(),
-            self.stderr_cfg.unwrap_or_default(),
+            self.stdin_cfg.as_ref().unwrap_or(&DEFAULT_STDIO),
+            self.stdout_cfg.as_ref().unwrap_or(&DEFAULT_STDIO),
+            self.stderr_cfg.as_ref().unwrap_or(&DEFAULT_STDIO),
             self.kill_on_drop,
         )
     }
@@ -295,9 +305,9 @@ fn spawn_posix_spawn(
     args: &[OsString],
     current_dir: &Path,
     envs: Option<&[(OsString, OsString)]>,
-    stdin_cfg: Stdio,
-    stdout_cfg: Stdio,
-    stderr_cfg: Stdio,
+    stdin_cfg: &Stdio,
+    stdout_cfg: &Stdio,
+    stderr_cfg: &Stdio,
     kill_on_drop: bool,
 ) -> io::Result<Child> {
     // posix_spawnp resolves programs against the parent's cwd/PATH, not the child's.
@@ -363,6 +373,7 @@ fn spawn_posix_spawn(
             (Some(fd), None)
         }
         Stdio::Inherit => (None, None),
+        Stdio::File(file) => (Some(file.try_clone()?), None),
     };
 
     let (stdout_read, stdout_write) = match stdout_cfg {
@@ -375,6 +386,7 @@ fn spawn_posix_spawn(
             (None, Some(fd))
         }
         Stdio::Inherit => (None, None),
+        Stdio::File(file) => (None, Some(file.try_clone()?)),
     };
 
     let (stderr_read, stderr_write) = match stderr_cfg {
@@ -387,6 +399,7 @@ fn spawn_posix_spawn(
             (None, Some(fd))
         }
         Stdio::Inherit => (None, None),
+        Stdio::File(file) => (None, Some(file.try_clone()?)),
     };
 
     let mut attr: libc::posix_spawnattr_t = ptr::null_mut();
@@ -439,7 +452,7 @@ fn spawn_posix_spawn(
                 libc::STDIN_FILENO,
             ))?;
         }
-        if stdin_read.is_some() || stdin_cfg == Stdio::Inherit {
+        if stdin_read.is_some() || matches!(stdin_cfg, Stdio::Inherit) {
             cvt_nz(posix_spawn_file_actions_addinherit_np(
                 &mut file_actions,
                 libc::STDIN_FILENO,
@@ -453,7 +466,7 @@ fn spawn_posix_spawn(
                 libc::STDOUT_FILENO,
             ))?;
         }
-        if stdout_write.is_some() || stdout_cfg == Stdio::Inherit {
+        if stdout_write.is_some() || matches!(stdout_cfg, Stdio::Inherit) {
             cvt_nz(posix_spawn_file_actions_addinherit_np(
                 &mut file_actions,
                 libc::STDOUT_FILENO,
@@ -467,7 +480,7 @@ fn spawn_posix_spawn(
                 libc::STDERR_FILENO,
             ))?;
         }
-        if stderr_write.is_some() || stderr_cfg == Stdio::Inherit {
+        if stderr_write.is_some() || matches!(stderr_cfg, Stdio::Inherit) {
             cvt_nz(posix_spawn_file_actions_addinherit_np(
                 &mut file_actions,
                 libc::STDERR_FILENO,
@@ -1114,6 +1127,47 @@ mod tests {
         assert!(
             after <= before + SLACK,
             "fd leak detected: {before} open fds before, {after} after {ATTEMPTS} failed spawns"
+        );
+    }
+
+    #[test]
+    fn test_stdin_from_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("in.txt");
+        std::fs::write(&path, "hello from file\n").expect("write input");
+        let file = std::fs::File::open(&path).expect("open input");
+
+        let output = smol::block_on(async {
+            Command::new("/bin/cat")
+                .stdin(file)
+                .output()
+                .await
+                .expect("failed to run command")
+        });
+
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"hello from file\n");
+    }
+
+    #[test]
+    fn test_spawn_same_command_twice_with_file_stdio() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("out.txt");
+        let file = std::fs::File::create(&path).expect("create file");
+
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "echo run"])
+            .stdin(Stdio::null())
+            .stdout(file);
+        for _ in 0..2 {
+            let status = smol::block_on(command.status()).expect("failed to run command");
+            assert!(status.success());
+        }
+
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read file back"),
+            "run\nrun\n"
         );
     }
 }

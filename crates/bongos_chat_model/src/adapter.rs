@@ -15,10 +15,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::channel::report::Token;
-use crate::claude::ClaudeAdapter;
-use crate::codex::CodexAdapter;
 use crate::inject::shell_quote;
-use crate::record::{Agent, ChatRecord};
+use crate::record::ChatRecord;
 
 pub use crate::capture::CaptureQuery;
 
@@ -364,10 +362,6 @@ pub enum Fallback {
     ForkUnsupported,
     /// A resume was asked for with no known session id and no way to resume the latest.
     RestartNoSession,
-    /// Codex: no id is known, so the latest session of the directory is resumed.
-    ResumedLatest,
-    /// Codex: no instructions key, so the instructions path is the first message.
-    ContextAsFirstMessage,
     /// The launch has no chat channel, for the reason given.
     ChannelOff(ChannelOff),
 }
@@ -384,8 +378,6 @@ impl Fallback {
             Fallback::CaptureSessionId => "session id read from the CLI's files",
             Fallback::ForkUnsupported => "started as a handoff (no fork command)",
             Fallback::RestartNoSession => "started a new session (no session to resume)",
-            Fallback::ResumedLatest => "resumed the latest Codex session in this directory",
-            Fallback::ContextAsFirstMessage => "context sent as first message",
             Fallback::ChannelOff(off) => off.reason(),
         }
     }
@@ -406,7 +398,7 @@ pub enum LaunchKind {
 /// line; text is only used by fallbacks that cannot take a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GeneratedFiles {
-    /// `system.md` or `codex-instructions.md`.
+    /// `system.md`.
     pub system_path: PathBuf,
     /// Its text. When [`Shape::context_in_system`] was true it already holds `context.md`.
     pub system_text: String,
@@ -433,7 +425,7 @@ pub struct Shape {
 pub struct LaunchPlan {
     pub kind: LaunchKind,
     /// For Claude, `session_id` is the id to resume, or the id a new or forked chat will have
-    /// (a fresh UUID v4 chosen by the caller). For Codex it is the id to resume, or `None`.
+    /// (a fresh UUID v4 chosen by the caller).
     pub chat: ChatRecord,
     pub files: GeneratedFiles,
     pub model: Option<String>,
@@ -457,7 +449,7 @@ pub struct LaunchSpec {
     pub cwd: PathBuf,
     /// Shown on the row.
     pub fallbacks: Vec<Fallback>,
-    /// The session id is unknown after launch: poll [`AgentAdapter::capture_session_id`].
+    /// The session id is unknown after launch: poll [`crate::ClaudeAdapter::capture_session_id`].
     pub capture_session_id: bool,
     /// The launch configured the chat channel: its hooks are in the settings passed on the command
     /// line and its socket, chat id and token are in `env`.
@@ -487,29 +479,6 @@ impl fmt::Debug for LaunchSpec {
             .field("capture_session_id", &self.capture_session_id)
             .field("channel", &self.channel)
             .finish()
-    }
-}
-
-pub trait AgentAdapter {
-    fn agent(&self) -> Agent;
-    /// `version` is the output of `--version`, `help` that of `--help`.
-    fn capabilities_from_help(&self, version: &str, help: &str) -> Capabilities;
-    /// How the caller renders the files for these capabilities.
-    fn shape(&self, caps: &Capabilities) -> Shape;
-    fn launch(&self, plan: &LaunchPlan, caps: &Capabilities) -> LaunchSpec;
-    /// The arguments (after the program) of an offline login check, or `None` when the CLI has
-    /// none, in which case the health is Ready with "login not checked".
-    fn login_probe(&self, caps: &Capabilities) -> Option<Vec<String>>;
-    fn parse_login(&self, output: &str, status: i32) -> Login;
-    /// The session id of a conversation the CLI did not report, from its own files.
-    fn capture_session_id(&self, query: &CaptureQuery) -> Option<String>;
-}
-
-/// The adapter for `agent`, running the program `command`.
-pub fn adapter_for(agent: Agent, command: &str) -> Box<dyn AgentAdapter> {
-    match agent {
-        Agent::Claude => Box::new(ClaudeAdapter::new(command)),
-        Agent::Codex => Box::new(CodexAdapter::new(command)),
     }
 }
 

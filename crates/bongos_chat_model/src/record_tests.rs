@@ -141,6 +141,34 @@ fn an_unknown_agent_still_parses() {
 }
 
 #[test]
+fn a_codex_record_is_retired_but_round_trips() {
+    let stored = FULL.replace("agent = \"claude\"", "agent = \"codex\"");
+    let record = parse_record(&stored).unwrap();
+    assert_eq!(serialize_record(&record).unwrap(), stored.trim_start());
+    assert!(record.is_retired_agent());
+    let refusal = record.launch_agent().unwrap_err();
+    assert_eq!(refusal, AgentRefusal::Retired);
+    assert_eq!(refusal.to_string(), RETIRED_CHAT_MESSAGE);
+}
+
+#[test]
+fn a_claude_record_launches() {
+    let record = parse_record(FULL).unwrap();
+    assert_eq!(serialize_record(&record).unwrap(), FULL.trim_start());
+    assert!(!record.is_retired_agent());
+    assert_eq!(record.launch_agent(), Ok(Agent::Claude));
+}
+
+#[test]
+fn an_unknown_agent_is_refused_by_name() {
+    let record = parse_record(&MINIMAL.replace("codex", "gemini")).unwrap();
+    assert!(!record.is_retired_agent());
+    let refusal = record.launch_agent().unwrap_err();
+    assert_eq!(refusal, AgentRefusal::Unknown("gemini".to_string()));
+    assert_eq!(refusal.to_string(), "Unknown agent `gemini`");
+}
+
+#[test]
 fn syntax_error_reports_file_line_and_column() {
     let dir = TempDir::new().unwrap();
     let path = record_file(
@@ -240,7 +268,7 @@ fn new_files_are_private_and_rewrites_keep_the_mode() {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = TempDir::new().unwrap();
-    let record = ChatRecord::new(Agent::Codex, "free", PathBuf::from("/tmp/work"));
+    let record = ChatRecord::new(Agent::Claude, "free", PathBuf::from("/tmp/work"));
     let path = create_record(dir.path(), &record).unwrap();
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&path), 0o600);
@@ -299,4 +327,27 @@ fn auto_submit_round_trips_when_set_and_is_omitted_when_none() {
     assert!(text.contains("auto_submit = false"), "{text}");
     assert_eq!(parse_record(&text).unwrap().auto_submit, Some(false));
     assert!(record.extra.is_empty());
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct AgentHolder {
+    agent: Agent,
+}
+
+#[test]
+fn agent_serializes_as_claude_and_rejects_codex() {
+    assert_eq!(serde_json::to_string(&Agent::Claude).unwrap(), "\"claude\"");
+    assert_eq!(
+        serde_json::from_str::<Agent>("\"claude\"").unwrap(),
+        Agent::Claude
+    );
+    assert!(serde_json::from_str::<Agent>("\"codex\"").is_err());
+
+    let holder = AgentHolder {
+        agent: Agent::Claude,
+    };
+    assert_eq!(toml::to_string(&holder).unwrap(), "agent = \"claude\"\n");
+    assert!(toml::from_str::<AgentHolder>("agent = \"claude\"\n").is_ok());
+    assert!(toml::from_str::<AgentHolder>("agent = \"codex\"\n").is_err());
+    assert_eq!(Agent::from_name("codex"), None);
 }

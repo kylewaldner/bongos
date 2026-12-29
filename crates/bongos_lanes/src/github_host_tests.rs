@@ -614,6 +614,7 @@ fn a_merged_pull_request_unblocks_the_waiting_task_in_the_pass_that_sees_it() {
         vec!["build".to_string()],
         Default::default(),
         HostedQueues::default(),
+        false,
     );
     let records = Records::new();
 
@@ -713,6 +714,7 @@ fn a_result_on_the_remote_record_is_watched_and_its_merge_unblocks_the_waiting_t
         vec!["build".to_string()],
         Default::default(),
         HostedQueues::default(),
+        false,
     );
     let mut records = Records::new();
     records.insert(
@@ -980,6 +982,7 @@ fn links_explain(
         kinds,
         Default::default(),
         queues,
+        false,
     );
     (explain, lines)
 }
@@ -1310,9 +1313,9 @@ async fn the_verify_job_runs_the_profile_install_before_the_sandbox_and_agent_ch
     cx.update(|cx| set_runner_verify(installs, cx));
     let probe = move || {
         if installed.load(Ordering::SeqCst) {
-            bongos_confine::SandboxAvailability::Available
+            None
         } else {
-            bongos_confine::SandboxAvailability::Unavailable
+            Some("bwrap was not found on PATH".to_string())
         }
     };
     let mut checks = cx
@@ -1328,8 +1331,32 @@ async fn the_verify_job_runs_the_profile_install_before_the_sandbox_and_agent_ch
     // The job probes the sandbox afresh, not the answer cached at the process's first ask.
     assert!(std::ptr::fn_addr_eq(
         VERIFY_SANDBOX_PROBE,
-        bongos_confine::sandbox_availability_now as fn() -> _
+        bongos_confine::sandbox_unavailable_reason_now as fn() -> _
     ));
+}
+
+/// A sandbox that does not start says why in the check's error.
+#[gpui::test]
+async fn test_verify_sandbox_check_names_the_cause(cx: &mut TestAppContext) {
+    use bongos_hosted::verify_job::RunnerChecks as _;
+
+    cx.executor().allow_parking();
+    let mut checks = cx
+        .update(|cx| {
+            cx.spawn(async move |cx| {
+                runner_checks(
+                    "project-1",
+                    Vec::new(),
+                    || Some("bwrap was not found on PATH".to_string()),
+                    cx,
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap();
+    let error = checks.sandbox().unwrap_err();
+    assert!(error.contains("bwrap was not found on PATH"), "{error}");
 }
 
 /// A store of fixed records for a pass that writes nothing it reads back.
@@ -1512,10 +1539,8 @@ fn a_spread_branch_is_held_to_the_hosted_fan_job_minutes() {
         let mut context = settings.validation_context();
         assert!(context.spread_kinds);
         context.files = FILES.iter().map(|file| file.to_string()).collect();
-        context.mcp_servers = BTreeMap::from([
-            (AgentKind::Claude, BTreeSet::from(["github".to_string()])),
-            (AgentKind::Codex, BTreeSet::from(["linear".to_string()])),
-        ]);
+        context.mcp_servers =
+            BTreeMap::from([(AgentKind::Claude, BTreeSet::from(["github".to_string()]))]);
         validate(&parse(&text).unwrap(), &context)
             .iter()
             .filter(|diagnostic| diagnostic.message.contains("max_minutes"))
@@ -2294,6 +2319,7 @@ mod held_by_fix {
         remote.put(task_key(&task).unwrap(), toml::to_string(&claim).unwrap());
         let lane_claim = LaneClaim {
             task,
+            work_ahead: false,
             runs_on: None,
             progress: None,
         };
@@ -3109,6 +3135,7 @@ mod evidence_writes {
         );
         let lane_claim = LaneClaim {
             task,
+            work_ahead: false,
             runs_on: None,
             progress: None,
         };
@@ -3801,6 +3828,7 @@ fn an_assignment_whose_leaves_are_all_finished_is_a_finish_item() {
         run_id: None,
         unattended: None,
         exemptions: Vec::new(),
+        work_ahead: None,
     };
     let (open, open_tree) = links_project(true);
     let finished_tree = tree(vec![bongos_work_model::fixtures::leaf(
@@ -6265,6 +6293,100 @@ mod warm_setup_reaches_the_plan {
         assert!(!warm.contains(WARM_INSTALL_STEP), "{warm}");
         assert!(!warm.contains("Warm install"), "{warm}");
     }
+}
+
+/// The project of a leaf `c` that waits on its sibling `a`, which is in review with a branch, and
+/// a table that turns pipelining on; with its graph and lane table loaded as the pass loads them.
+fn work_ahead_project() -> crate::read_modes::Loaded {
+    use bongos_lanes_model::{EdgeKind, PickEdge, PickGraph, PickTask};
+    let mut parent = PickTask::leaf("a");
+    parent.state = TaskState::Review;
+    parent.branch = true;
+    let mut child = crate::dispatcher_tests::leaf("c");
+    child.edges.push(PickEdge {
+        kind: EdgeKind::After,
+        target: TaskId::new("a"),
+        unblock: "merged".to_string(),
+        reached: false,
+        progress: "in-progress; needs merged".to_string(),
+    });
+    let graph = PickGraph::new(
+        vec![TaskId::new("T")],
+        vec![PickTask::group("T", &["a", "c"]), parent, child],
+    );
+    let table = bongos_lanes_model::parse(
+        "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n[pipeline]\nenabled = true\n",
+    )
+    .unwrap();
+    crate::read_modes::Loaded {
+        graph,
+        table,
+        options: Default::default(),
+    }
+}
+
+fn work_ahead_explain(
+    pipelining: bool,
+) -> impl Fn(&Records) -> BTreeMap<String, Vec<bongos_hosted_model::dispatch::WorkItem>> {
+    hosted_explain(
+        work_ahead_project(),
+        tree(Vec::new()),
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        LanesState::default(),
+        vec!["build".to_string()],
+        Default::default(),
+        HostedQueues::default(),
+        pipelining,
+    )
+}
+
+// A leaf that waits on a sibling in review is ready for its kind once pipelining is on, as a job
+// of the kind would take it; a record another engine holds for it takes it out of the plan.
+#[test]
+fn the_pass_counts_a_work_ahead_child_as_ready_for_its_kind() {
+    let records = Records::new();
+    assert!(
+        work_ahead_explain(false)(&records)["build"].is_empty(),
+        "with pipelining off the child waits"
+    );
+
+    let items = work_ahead_explain(true)(&records);
+    assert_eq!(items["build"].len(), 1, "the child is ready: {items:?}");
+
+    let held = crate::remote_claims::WorkAheadClaim {
+        parent: TaskId::new("a"),
+        edge: "after".to_string(),
+        engine: Some(EngineId::new("hosted-build-2").unwrap()),
+        lane: Some(bongos_lanes_model::LaneId::new("build", 1)),
+        runs_on: None,
+        run: None,
+    };
+    let mut records = Records::new();
+    records.insert(
+        RecordKey::WorkAhead("c".to_string()),
+        Stored {
+            version: "v1".into(),
+            body: toml::to_string(&held).unwrap(),
+        },
+    );
+    assert!(
+        work_ahead_explain(true)(&records)["build"].is_empty(),
+        "another engine's lane works the child ahead"
+    );
+
+    let free = held.released();
+    records.insert(
+        RecordKey::WorkAhead("c".to_string()),
+        Stored {
+            version: "v2".into(),
+            body: toml::to_string(&free).unwrap(),
+        },
+    );
+    assert_eq!(
+        work_ahead_explain(true)(&records)["build"].len(),
+        1,
+        "a released record leaves the child ready"
+    );
 }
 
 fn view_of(

@@ -49,6 +49,7 @@ mod remove_exec;
 mod remove_paths;
 mod restore;
 pub mod router;
+mod rules;
 mod script_check;
 mod settings;
 mod sink;
@@ -121,7 +122,7 @@ pub use create::MAIN_BRANCH;
 pub use create::{CreateError, CreateRequest, LayoutTemplates, ProjectRepo};
 pub use declared_checks::{DeclaredCheck, entry_problems_in_files, entry_problems_in_tree};
 pub use definition_files::definition_files_at;
-pub use definition_rules::{DefinitionRuleSet, run_hooks};
+pub use definition_rules::{DefinitionRuleSet, RuleSetSnapshot, run_hooks};
 pub use diffs::{TaskAwareDiff, TaskMove};
 pub use document_checks::{
     DOCUMENT_CHANGED, DOCUMENT_CONFINED_CHECK, DOCUMENT_UNCHANGED_CHECK, DOCUMENT_WRITES_NAMESPACE,
@@ -148,9 +149,8 @@ pub use landing::{
     take_compatibility_line,
 };
 pub use landing_checks::{
-    AmendingCheck, CheckInput, CheckKindParser, CheckKinds, CheckRegistry, DefinitionFolders,
-    FolderValidator, LandingCheck, LandingChecks, LivePrefetch, LiveSources, WorkflowResolver,
-    registered_checks,
+    AmendingCheck, CheckInput, CheckKindParser, CheckRegistry, FolderValidator, FolderValidatorFn,
+    LandingCheck, LandingChecks, LivePrefetch, LiveSources, WorkflowResolver, registered_checks,
 };
 pub use listing::{AmendedBy, ChangeListing, ListedChange};
 pub use loader::{LoadedProject, StateHandle, load_definition_tree};
@@ -195,6 +195,10 @@ pub use restore::{
     REMOTE_STATE_REF, REPLACED_DIR, RUN_RECORD_MISSING, RestoreCandidate, RestoreCandidates,
     RestoreOutcome, RestorePreview, RestoreSource, SourceKind, WORKTREE_MISSING, WithheldNote,
 };
+pub use rules::{
+    Contributor, InstalledRules, OpenProject, OpenProjects, RuleContext, install_contributor,
+    installed_rules, set_open_projects, set_workflow_layers,
+};
 pub use script_check::ScriptCheck;
 pub use settings::ProjectRepositorySettings;
 pub use sink::{LocalSink, PersonClaim, RefusingSink, RepoCommand, RepoReply, StateSink};
@@ -210,19 +214,24 @@ pub use state_branch::{SNAPSHOT_INDEX_FILE, state_ref};
 pub use state_hooks::{StateApplyChange, StateApplyHook, StateApplyHooks, TaskTouch};
 pub use state_ops::{SETTABLE_FIELDS, StateOp};
 pub use tree_checks::{
-    OwnedTreeFiles, TreeCheck, TreeCheckFn, TreeFiles, TreeProblem, contribute_builtins,
-    outcome_problems, problems_of,
+    OwnedTreeFiles, RULES as BUILTIN_RULES, TreeCheck, TreeCheckFn, TreeFiles, contribute_builtins,
+    outcome_diagnostics, refusal_diagnostics,
 };
 pub use working_copies::{
     AbandonRefused, WorkingCopy, clean_name, fresh_name, generated_name, protect_files,
 };
 
-/// Registers the settings of project repositories.
+/// Registers the settings of project repositories, and rebuilds the installed definition rules
+/// whenever the settings they read change.
 pub fn init(cx: &mut gpui::App) {
     use ::settings::Settings as _;
     ProjectRepositorySettings::register(cx);
     AuthoritySettings::register(cx);
     GithubLanesSettings::register(cx);
+    rules::refresh_settings(cx);
+    install_contributor(BUILTIN_RULES, cx);
+    cx.observe_global::<::settings::SettingsStore>(rules::refresh_settings)
+        .detach();
 }
 
 #[cfg(test)]
@@ -260,6 +269,8 @@ mod grants_tests;
 #[cfg(test)]
 mod history_tests;
 #[cfg(test)]
+mod installed_rules_tests;
+#[cfg(test)]
 mod integrity_tests;
 #[cfg(test)]
 mod landing_checks_tests;
@@ -290,6 +301,8 @@ mod quick_edit_tests;
 #[cfg(test)]
 mod record_checks_tests;
 #[cfg(test)]
+mod redact_table_tests;
+#[cfg(test)]
 mod release_tests;
 #[cfg(test)]
 mod remove_checks_tests;
@@ -303,6 +316,8 @@ mod remove_tests;
 mod restore_tests;
 #[cfg(test)]
 mod router_tests;
+#[cfg(test)]
+mod rules_tests;
 #[cfg(test)]
 mod signed_socket_tests;
 #[cfg(test)]

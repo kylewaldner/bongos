@@ -182,6 +182,7 @@ async fn after_killing_the_host_mid_job_lanes_start_readopts_and_the_interrupted
             cleared: Vec::new(),
             resumed: Vec::new(),
             waiting: vec![JOB_RUN.to_string()],
+            work_ahead_released: Vec::new(),
         }
     );
     closed_with_host_stopped(&harness);

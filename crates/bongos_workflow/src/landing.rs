@@ -8,8 +8,11 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use bongos_project_repo::{CheckInput, CheckKinds, CheckOutcome, CheckPhase, LandingCheck};
-use bongos_project_repo::{CheckSettings, DefinitionRuleSet, LandingChecks, WorkflowResolver};
+use bongos_project_repo::{CheckInput, CheckOutcome, CheckPhase, LandingCheck};
+use bongos_project_repo::{
+    Contributor, DefinitionRuleSet, LandingChecks, RuleContext, WorkflowResolver,
+    install_contributor,
+};
 use bongos_project_repo_model::ChangeSummary;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, WORKFLOWS_DIR};
 use bongos_workflow_model::layers::DEFINITION_FILE;
@@ -22,6 +25,7 @@ use futures::future::BoxFuture;
 use gpui::App;
 
 use crate::definitions::{check_parsed_in, run_hooks_on_disk};
+pub use crate::layer_dirs::{resolver_dirs, set_resolver_dirs};
 
 /// The name of check 5.
 pub const WORKFLOW_VALID_CHECK: &str = "workflow-valid";
@@ -34,15 +38,32 @@ const MAX_WORKFLOW_NAME: usize = 80;
 /// ([`bongos_project_repo::ProjectRepo::use_registered_checks`] copies what is registered then).
 pub fn register(cx: &mut App) {
     LandingChecks::register(Arc::new(WorkflowValid), cx);
-    CheckKinds::register(WORKFLOW_KIND, parse_workflow, cx);
-    LandingChecks::register_workflow_resolver(workflow_resolver(), cx);
+    install_contributor(RULES, cx);
 }
 
+/// Check 5 and the `workflow` check kind as an installable contributor.
+pub const RULES: Contributor = Contributor {
+    name: "workflow-landing",
+    contribute,
+};
+
 /// Adds check 5's name, the `workflow` check kind and a resolver over the shipped workflows to
-/// `set`, whatever `settings` say. The user and profile layers are on this machine's disk and are
-/// not in the set; with no shipped folder set ([`set_resolver_dirs`]) no resolver is added.
-pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
-    contribute_over(set, resolver_dirs().and_then(|dirs| dirs.shipped));
+/// `set`, whatever the settings say. When the context holds the workflow layers (the engine sets
+/// them when it starts), the resolver reads every one of them but the project's own; otherwise
+/// the user and profile layers, which are on this machine's disk, are not in the set, and no
+/// resolver is added.
+pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
+    if let Some(layers) = context.workflow_layers() {
+        set.add_check_name(WORKFLOW_VALID_CHECK);
+        set.add_kind(WORKFLOW_KIND, parse_workflow);
+        let mut dirs = layers.clone();
+        dirs.project = None;
+        set.set_workflow_resolver(Arc::new(move |name: &str| {
+            resolve(&dirs).get(name).is_some()
+        }));
+        return;
+    }
+    contribute_over(set, None);
 }
 
 /// [`contribute`] with the shipped workflow folder `shipped` given.
@@ -61,35 +82,12 @@ pub fn contribute_over(set: &mut DefinitionRuleSet, shipped: Option<PathBuf>) {
     }
 }
 
-static RESOLVER_DIRS: RwLock<Option<LayerDirs>> = RwLock::new(None);
-
-/// Sets the shipped and user workflow folders the landing resolver reads (the engine does this
-/// when it starts); `None` makes the resolver accept every name again.
-pub fn set_resolver_dirs(dirs: Option<LayerDirs>) {
-    *RESOLVER_DIRS
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = dirs;
-}
-
-/// The shipped and user workflow folders the landing resolver reads; `None` until the engine
-/// sets them.
-pub fn resolver_dirs() -> Option<LayerDirs> {
-    RESOLVER_DIRS
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-}
-
 /// Resolves a workflow name in the user's and the shipped workflows for check 4. The project's
 /// own workflows are looked up by the check itself in the change. With no folders set, every
 /// name resolves, since nothing can be said.
 pub fn workflow_resolver() -> WorkflowResolver {
     Arc::new(|name: &str| {
-        let dirs = RESOLVER_DIRS
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let Some(mut dirs) = dirs else {
+        let Some(mut dirs) = resolver_dirs() else {
             return true;
         };
         dirs.project = None;
@@ -118,18 +116,22 @@ impl LandingCheck for WorkflowValid {
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
         let workflows = input.root.join(DEFINITIONS_DIR).join(WORKFLOWS_DIR);
         let touched = input.summary.workflows_touched.clone();
-        let hooks = input.hooks.to_vec();
-        async move { CheckOutcome::from_refusals(problems(&workflows, &touched, &hooks)) }.boxed()
+        let hooks = input.rules.hooks().to_vec();
+        let needs = input.rules.node_key_rule("needs");
+        async move { CheckOutcome::from_refusals(problems(&workflows, &touched, &hooks, needs)) }
+            .boxed()
     }
 }
 
 /// The errors of the workflows in `touched` (folder names under `workflows`), one line each.
 /// A folder with no `workflow.toml` (a workflow the change removed) has nothing to validate. The
-/// `hooks` (other crates' checks of `workflow: validate`) judge a landing too.
+/// `hooks` (other crates' checks of `workflow: validate`) judge a landing too, and `needs` is the
+/// rule a contributor declared for a node's `needs` (`None`: nodes with `needs` are refused).
 pub fn problems(
     workflows: &Path,
     touched: &[String],
-    hooks: &[bongos_workflow_model::ValidationHook],
+    hooks: &[bongos_workflow_model::NamedHook],
+    needs: Option<bongos_workflow_model::NodeKeyRule>,
 ) -> Vec<String> {
     let mut folders: Vec<&str> = touched.iter().map(String::as_str).collect();
     folders.sort_unstable();
@@ -161,8 +163,11 @@ pub fn problems(
             dir,
             overrides: Vec::new(),
         };
-        let (mut report, definition) =
-            check_parsed_in(&resolved, ValidationContext::default(), |_, _| {});
+        let (mut report, definition) = check_parsed_in(
+            &resolved,
+            ValidationContext::default().with_needs(needs.clone()),
+            |_, _| {},
+        );
         // The checks other crates add to `workflow: validate` judge a landing too.
         if let Some(definition) = definition {
             report
@@ -403,6 +408,11 @@ impl LandingCheck for WorkflowCheck {
         CheckPhase::BeforeQueue
     }
 
+    /// A workflow's judgment of the change stands after a rebase over unrelated files.
+    fn survives_unrelated(&self) -> bool {
+        true
+    }
+
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
         let workflow = self.workflow.clone();
         let task = run_task(input.summary).map(str::to_string);
@@ -425,6 +435,45 @@ impl LandingCheck for WorkflowCheck {
 mod tests {
     use super::*;
 
+    fn workflow_in(root: &tempfile::TempDir, name: &str) {
+        let dir = root.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(DEFINITION_FILE), format!("name = \"{name}\"\n")).unwrap();
+    }
+
+    #[test]
+    fn the_context_layers_give_the_resolver_and_no_layers_give_none() {
+        let shipped = tempfile::tempdir().unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        workflow_in(&shipped, "ship-it");
+        workflow_in(&profile, "mine");
+        workflow_in(&project, "own");
+        let layers = LayerDirs {
+            shipped: Some(shipped.path().to_path_buf()),
+            profile: Some(profile.path().to_path_buf()),
+            project: Some(project.path().to_path_buf()),
+        };
+        let context = RuleContext::default().with_workflow_layers(layers);
+        let mut given = DefinitionRuleSet::new(context.clone());
+        contribute(&mut given, &context);
+        assert!(given.workflow_resolves("ship-it"));
+        assert!(given.workflow_resolves("mine"));
+        assert!(
+            !given.workflow_resolves("own"),
+            "the project's own layer is left out"
+        );
+        assert!(given.has_check(WORKFLOW_VALID_CHECK));
+
+        // The process-wide folders are not read: with no layers in the context the set has no
+        // resolver, so every name resolves.
+        let mut none = DefinitionRuleSet::default();
+        contribute(&mut none, &RuleContext::default());
+        assert!(!none.has_workflow_resolver());
+        assert!(none.workflow_resolves("mine"));
+        assert!(none.has_check(WORKFLOW_VALID_CHECK));
+    }
+
     #[test]
     fn the_contributed_resolver_finds_a_shipped_workflow_and_not_a_profile_one() {
         let shipped = tempfile::tempdir().unwrap();
@@ -434,7 +483,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(DEFINITION_FILE), format!("name = \"{name}\"\n")).unwrap();
         }
-        let mut set = DefinitionRuleSet::new();
+        let mut set = DefinitionRuleSet::default();
         contribute_over(&mut set, Some(shipped.path().to_path_buf()));
         assert!(set.workflow_resolves("ship-it"));
         assert!(!set.workflow_resolves("mine"));

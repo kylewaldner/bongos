@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+pub use bongos_project_repo_model::{Diagnostic, MachineDependence, Severity, Span};
 use serde_json::{Map, Value, json};
 
 /// The checkout-relative files of the definitions, read through a counter so a test can see that
@@ -101,13 +102,54 @@ impl Group {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct CheckProblem {
-    pub file: String,
-    pub line: Option<u32>,
-    pub rule: String,
-    pub message: String,
-    pub group: Group,
+/// The folder every finding's file is relative to.
+pub const DEFINITIONS_DIR: &str = "definitions";
+
+/// The file a report shows for `diagnostic`: `definitions/<file>`, or `definitions` for the folder
+/// itself (an empty file).
+pub fn shown_file(diagnostic: &Diagnostic) -> String {
+    if diagnostic.file.is_empty() {
+        DEFINITIONS_DIR.to_string()
+    } else {
+        format!("{DEFINITIONS_DIR}/{}", diagnostic.file)
+    }
+}
+
+/// The line a report shows for `diagnostic`, when it has one.
+pub fn shown_line(diagnostic: &Diagnostic) -> Option<u32> {
+    diagnostic.span.map(|span| span.line)
+}
+
+/// A checkout-relative path (`definitions/x`, or `definitions` itself) relative to `definitions/`,
+/// as a finding names its file. A path outside `definitions/` is returned as it is.
+pub fn definitions_relative(path: &str) -> &str {
+    if path == DEFINITIONS_DIR {
+        return "";
+    }
+    path.strip_prefix(DEFINITIONS_DIR)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(path)
+}
+
+/// The text line of one problem: `file:line: rule: message`, or `file: rule: message` with no
+/// line.
+pub fn problem_line(diagnostic: &Diagnostic) -> String {
+    let file = shown_file(diagnostic);
+    match shown_line(diagnostic) {
+        Some(line) => format!("{file}:{line}: {}: {}", diagnostic.rule, diagnostic.message),
+        None => format!("{file}: {}: {}", diagnostic.rule, diagnostic.message),
+    }
+}
+
+/// The printed fields of a problem, in sort order: group, shown file, line, rule, message.
+fn print_key(group: Group, diagnostic: &Diagnostic) -> (Group, String, Option<u32>, &str, &str) {
+    (
+        group,
+        shown_file(diagnostic),
+        shown_line(diagnostic),
+        &diagnostic.rule,
+        &diagnostic.message,
+    )
 }
 
 /// What the check does not look at, by default.
@@ -153,8 +195,9 @@ impl ExitClass {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
     pub checkout: String,
-    /// Sorted by group, file, line (unknown first), rule, message, without duplicates.
-    pub problems: Vec<CheckProblem>,
+    /// Sorted by the printed fields (group, shown file, line with unknown first, rule, message),
+    /// without two entries whose printed fields are equal.
+    pub problems: Vec<(Group, Diagnostic)>,
     pub machine_checks_ran: Vec<String>,
     pub machine_checks_not_run: Vec<String>,
     pub not_checked: Vec<String>,
@@ -163,20 +206,17 @@ pub struct Report {
 impl Report {
     pub fn new(
         checkout: impl Into<String>,
-        mut problems: Vec<CheckProblem>,
+        mut problems: Vec<(Group, Diagnostic)>,
         machine_checks_ran: Vec<String>,
         machine_checks_not_run: Vec<String>,
         not_checked: Vec<String>,
     ) -> Self {
-        problems.sort_by(|a, b| {
-            a.group
-                .cmp(&b.group)
-                .then_with(|| a.file.cmp(&b.file))
-                .then(a.line.cmp(&b.line))
-                .then_with(|| a.rule.cmp(&b.rule))
-                .then_with(|| a.message.cmp(&b.message))
+        problems.sort_by(|(a_group, a), (b_group, b)| {
+            print_key(*a_group, a).cmp(&print_key(*b_group, b))
         });
-        problems.dedup();
+        problems.dedup_by(|(later_group, later), (earlier_group, earlier)| {
+            print_key(*later_group, later) == print_key(*earlier_group, earlier)
+        });
         Self {
             checkout: checkout.into(),
             problems,
@@ -188,7 +228,15 @@ impl Report {
 
     /// The number of problems in `group`.
     pub fn count(&self, group: Group) -> usize {
-        self.problems.iter().filter(|p| p.group == group).count()
+        self.in_group(group).count()
+    }
+
+    /// The problems of `group`, in report order.
+    pub fn in_group(&self, group: Group) -> impl Iterator<Item = &Diagnostic> {
+        self.problems
+            .iter()
+            .filter(move |(of, _)| *of == group)
+            .map(|(_, diagnostic)| diagnostic)
     }
 
     pub fn is_clean(&self) -> bool {
@@ -213,17 +261,9 @@ pub fn render_text(report: &Report) -> String {
         }
         out.push_str(group.heading());
         out.push('\n');
-        for problem in report.problems.iter().filter(|p| p.group == group) {
-            match problem.line {
-                Some(line) => out.push_str(&format!(
-                    "{}:{}: {}: {}\n",
-                    problem.file, line, problem.rule, problem.message
-                )),
-                None => out.push_str(&format!(
-                    "{}: {}: {}\n",
-                    problem.file, problem.rule, problem.message
-                )),
-            }
+        for problem in report.in_group(group) {
+            out.push_str(&problem_line(problem));
+            out.push('\n');
         }
         out.push('\n');
     }
@@ -258,13 +298,13 @@ pub fn render_json(report: &Report) -> String {
     let problems: Vec<Value> = report
         .problems
         .iter()
-        .map(|problem| {
+        .map(|(group, problem)| {
             json!({
-                "file": problem.file,
-                "line": problem.line,
+                "file": shown_file(problem),
+                "line": shown_line(problem),
                 "rule": problem.rule,
                 "message": problem.message,
-                "group": problem.group.name(),
+                "group": group.name(),
             })
         })
         .collect();
@@ -290,18 +330,6 @@ pub fn render_json(report: &Report) -> String {
     );
     document.insert("not_checked".into(), json!(report.not_checked));
     format!("{:#}\n", Value::Object(document))
-}
-
-/// "line 3: reason" as (Some(3), "reason"); a reason with no such prefix is returned as it is.
-pub fn split_line(reason: &str) -> (Option<u32>, String) {
-    reason
-        .strip_prefix("line ")
-        .and_then(|rest| rest.split_once(':'))
-        .and_then(|(line, reason)| Some((line.trim().parse().ok()?, reason.trim().to_string())))
-        .map_or_else(
-            || (None, reason.to_string()),
-            |(line, reason)| (Some(line), reason),
-        )
 }
 
 #[cfg(test)]

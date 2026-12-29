@@ -42,13 +42,13 @@ use gpui::{App, AppContext as _, Entity, Global};
 pub use actions::{action_types, chat, init_palette};
 pub use artifacts_view::{ROW_NOTE, STALE_LINE, artifacts_text, is_stale, stale_chat};
 pub use bongos_chat_engine::{
-    AgentCommand, CLAUDE_SETTINGS_FILE, CODEX_INSTRUCTIONS_FILE, CONTEXT_FILE, ChatDirs,
-    ChatHealth, ChatHealthEvent, ChatLaunchExtras, ChatLaunchInfo, ChatSessions, ChatStats,
-    ChatStore, ChatStoreEvent, ChatWriteError, ChatsSettings, ContextExtension, Health,
-    HealthState, HealthStats, IndexedChat, LaunchError, LaunchExtras, LaunchRequest,
-    MIN_REFRESH_INTERVAL, PLUGIN_DIR, PROBE_TIMEOUT, SYSTEM_FILE, add_context_extension,
-    clear_launch_extras, find_program, fix_logged_out, fix_login_unchecked, fix_not_found,
-    fix_not_probed, has_launch_extras, set_context_extension, set_launch_extras,
+    AgentCommand, CLAUDE_SETTINGS_FILE, CONTEXT_FILE, ChatDirs, ChatHealth, ChatHealthEvent,
+    ChatLaunchExtras, ChatLaunchInfo, ChatSessions, ChatStats, ChatStore, ChatStoreEvent,
+    ChatWriteError, ChatsSettings, ContextExtension, Health, HealthState, HealthStats, IndexedChat,
+    LaunchError, LaunchExtras, LaunchRequest, MIN_REFRESH_INTERVAL, PLUGIN_DIR, PROBE_TIMEOUT,
+    SYSTEM_FILE, add_context_extension, clear_launch_extras, find_program, fix_logged_out,
+    fix_login_unchecked, fix_not_found, fix_not_probed, has_launch_extras, set_context_extension,
+    set_launch_extras,
 };
 #[cfg(unix)]
 pub use bongos_chat_engine::{
@@ -144,6 +144,7 @@ pub fn init_in(
     buffer::register_mode(cx);
     buffer::register_restorer(cx);
     list_view::register_list_surface(cx);
+    init_palette(cx);
     let Some(store) = store else {
         return;
     };
@@ -240,5 +241,7 @@ mod runtime_tests;
 #[cfg(test)]
 mod send_tests;
 
+#[cfg(test)]
+mod palette_gate_tests;
 #[cfg(test)]
 mod palette_tests;

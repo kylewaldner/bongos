@@ -541,14 +541,8 @@ async fn test_turning_channels_off_moves_a_chat_to_off(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-async fn test_no_channel_for_codex_an_old_claude_or_channels_off(cx: &mut TestAppContext) {
+async fn test_no_channel_for_an_old_claude_or_channels_off(cx: &mut TestAppContext) {
     let c = channels(cx).await;
-    let codex = c.start(c.request(Agent::Codex, ""), cx).await;
-    assert_eq!(c.channel(&codex, cx), Some(ChannelStatus::Off));
-    assert_eq!(
-        c.off_reason(&codex, cx).as_deref(),
-        Some("Codex does not report its state yet")
-    );
     let old = c.start(c.request(Agent::Claude, "2.1.300"), cx).await;
     assert_eq!(c.channel(&old, cx), Some(ChannelStatus::Off));
     assert_eq!(
@@ -563,10 +557,7 @@ async fn test_no_channel_for_codex_an_old_claude_or_channels_off(cx: &mut TestAp
         std::fs::read_to_string(c.h.runtime_root.join(&off).join(CLAUDE_SETTINGS_FILE)).unwrap();
     assert!(!settings.contains("claude-hook"), "{settings}");
 
-    let env: Vec<String> = ["codex", "claude"]
-        .iter()
-        .flat_map(|name| c.h.logged(name, "env"))
-        .collect();
+    let env = c.h.logged("claude", "env");
     assert!(
         !env.iter().any(|line| line.starts_with("BONGOS_CHAT_TOKEN=")
             || line.starts_with("BONGOS_CHAT_SOCKET=")),
@@ -1213,12 +1204,7 @@ async fn test_the_estimated_tag_names_each_reason(cx: &mut TestAppContext) {
         Some("No turn end reported (interrupted or denied)")
     );
 
-    // An agent with no channel, and an old tool version.
-    let codex = c.start(c.request(Agent::Codex, ""), cx).await;
-    assert_eq!(
-        c.estimate_reason(&codex, cx).as_deref(),
-        Some("Codex does not report its state yet")
-    );
+    // An old tool version.
     let old = c.start(c.request(Agent::Claude, "2.1.300"), cx).await;
     assert_eq!(
         c.estimate_reason(&old, cx).as_deref(),

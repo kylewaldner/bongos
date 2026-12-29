@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::stamp::StampDiff;
 use crate::table::Pin;
+use crate::work_ahead::{WorkAheadReason, WorkAheadRecord, WorkAheadState};
 
 /// A lane instance such as `build-2`. Indexes are 1-based.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -202,6 +203,28 @@ pub enum WaitReason {
         #[serde(default)]
         exhausted: bool,
     },
+    /// The leaf is not worked ahead of its parent, for the reason given.
+    WorkAhead(WorkAheadReason),
+    /// A leaf is being worked ahead of this task: `child` is that leaf.
+    WorkedAheadBy {
+        child: TaskId,
+    },
+    /// The leaf is worked ahead and its ships todo waits for its parent.
+    WaitsForParent {
+        parent: TaskId,
+    },
+    /// The parent changed after the leaf started working ahead of it.
+    ParentChanged {
+        parent: TaskId,
+        /// How it changed, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<crate::work_ahead::ParentChange>,
+    },
+    /// A person parked the worked-ahead leaf after its parent changed.
+    Parked {
+        parent: TaskId,
+        by: String,
+    },
     Failed(String),
     Other(String),
 }
@@ -260,6 +283,21 @@ impl fmt::Display for WaitReason {
                 write!(f, "waits for pool {name}")
             }
             WaitReason::Pool { name, detail } => write!(f, "waiting for `{name}` ({detail})"),
+            WaitReason::WorkAhead(reason) => write!(f, "not worked ahead: {reason}"),
+            WaitReason::WorkedAheadBy { child } => write!(f, "{child} is worked ahead of it"),
+            WaitReason::WaitsForParent { parent } => {
+                write!(f, "waits for {parent} before it can ship")
+            }
+            WaitReason::ParentChanged { parent, why: None } => {
+                write!(f, "{parent} changed after it started")
+            }
+            WaitReason::ParentChanged {
+                parent,
+                why: Some(why),
+            } => write!(f, "parent changed: {parent} {why}"),
+            WaitReason::Parked { parent, by } => {
+                write!(f, "parked by {by} after {parent} changed")
+            }
             WaitReason::Environment(text) | WaitReason::Failed(text) | WaitReason::Other(text) => {
                 f.write_str(text)
             }
@@ -874,6 +912,39 @@ pub struct Progress {
     /// existed has none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fans: Vec<FanProgress>,
+    /// Set while the lane works a leaf ahead of its parent: what the Lanes view marks it with. A
+    /// record written before it existed has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_ahead: Option<WorkAheadMark>,
+}
+
+/// What a hosted lane publishes of the leaf it works ahead of its parent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkAheadMark {
+    /// The parent task the leaf is worked ahead of.
+    pub parent: TaskId,
+    /// The dependency edge worked ahead of, as the graph names it.
+    pub edge: String,
+    pub state: WorkAheadState,
+    /// The last parent commit the leaf's branch was seen to hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_tip: Option<String>,
+    /// Whether a merge of the parent's newest commit has started and not finished.
+    #[serde(default)]
+    pub merge_pending: bool,
+}
+
+impl WorkAheadMark {
+    /// The mark of the lane that holds `record`.
+    pub fn of(record: &WorkAheadRecord) -> Self {
+        Self {
+            parent: record.parent.clone(),
+            edge: record.edge.clone(),
+            state: record.state.clone(),
+            merged_tip: record.merged_tip.clone(),
+            merge_pending: record.pending_merge.is_some(),
+        }
+    }
 }
 
 /// One fan-out of the run placed in hosted jobs: its request and where each branch stands.

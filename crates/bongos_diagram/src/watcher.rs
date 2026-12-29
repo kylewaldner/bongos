@@ -6,8 +6,6 @@
 use std::path::Path;
 use std::time::SystemTime;
 
-use gpui::App;
-
 use crate::proposals::slug_of_proposal;
 use crate::store::disk::diagrams_dir;
 
@@ -41,9 +39,6 @@ pub fn stamps(task_dir: &Path) -> Vec<Stamp> {
     found.sort_by(|a, b| a.slug.cmp(&b.slug));
     found
 }
-
-/// Registers this part of diagrams; nothing to register: the store takes the stamps.
-pub fn register(_cx: &mut App) {}
 
 #[cfg(test)]
 mod tests {

@@ -39,6 +39,8 @@ mod apply_tests;
 #[cfg(test)]
 mod flow_tests;
 #[cfg(test)]
+mod palette_gate_tests;
+#[cfg(test)]
 mod startup_tests;
 #[cfg(test)]
 mod tests;
