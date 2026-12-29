@@ -31,10 +31,11 @@ use tempfile::TempDir;
 
 use crate::github_host::{
     HostWatch, HostedQueues, PassHolds, PassWatchRules, PlanSettings, RunnerPreflight,
-    free_fix_item, graph_with_verdicts, health_step, hosted_explain, hosted_view, load_at,
-    pick_under_budget, plan_from_files, preflight, prepare, profiles_at, project_workflow_hashes,
-    publish_hosted_view, queue_fixes, set_runner_preflight, task_facts, watcher_files_at,
-    watchers_step, with_fix_lines, with_record_results,
+    RunnerVerify, VERIFY_SANDBOX_PROBE, free_fix_item, graph_with_verdicts, health_step,
+    hosted_explain, hosted_view, load_at, pick_under_budget, plan_from_files, preflight, prepare,
+    profiles_at, project_workflow_hashes, publish_hosted_view, queue_fixes, runner_checks,
+    set_runner_preflight, set_runner_verify, task_facts, watcher_files_at, watchers_step,
+    with_fix_lines, with_record_results,
 };
 use crate::remote_claims_tests::FakeRemote;
 
@@ -1208,6 +1209,127 @@ async fn preflight_runs_the_runner_preflight_that_was_set(cx: &mut TestAppContex
     cx.update(|cx| set_runner_preflight(fails, cx));
     let refused = cx.update(|cx| preflight(repo.clone(), cx)).await;
     assert_eq!(refused.unwrap_err().to_string(), "gh is not installed");
+}
+
+/// A fake agent CLI: a version and every flag the runner needs, as the hosted smoke's.
+const FAKE_CLAUDE: &str = "#!/bin/sh\ncase \"$1\" in\n  --version) echo \"2.1.400 (Claude Code)\" ;;\n  --help)\n    for flag in --print --output-format --verbose --model --permission-mode --allowedTools \\\n      --max-turns --json-schema --append-system-prompt-file --session-id; do\n      echo \"  $flag <value>  a flag\"\n    done ;;\n  *) exit 1 ;;\nesac\n";
+
+/// Writes the fake agent CLI into `bin`, as a profile's install step would.
+fn install_fake_claude(bin: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = bin.join("claude");
+    std::fs::write(&path, FAKE_CLAUDE).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Sets the agent health of this process, with chats on and `bin` (empty for now) its only
+/// `PATH`, and waits for its first round, which finds no agent CLI.
+async fn health_on_path(cx: &mut TestAppContext, bin: &std::path::Path) {
+    use gpui::{AppContext as _, UpdateGlobal as _};
+    use settings::Settings as _;
+    cx.update(|cx| {
+        let store = settings::SettingsStore::test(cx);
+        cx.set_global(store);
+        bongos_chat_engine::ChatsSettings::register(cx);
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                let chats = content.chats.get_or_insert_default();
+                chats.enabled = Some(true);
+                let agents = chats.agents.get_or_insert_default();
+                agents.claude = Some(settings::ChatAgentContent {
+                    command: Some("claude".to_string()),
+                    extra_args: None,
+                });
+            });
+        });
+    });
+    let env = BTreeMap::from([("PATH".to_string(), bin.to_string_lossy().into_owned())]);
+    let health = cx.new(|cx| bongos_chat_engine::ChatHealth::new(env, cx));
+    cx.update(|cx| bongos_chat_engine::ChatHealth::set_global(health.clone(), cx));
+    cx.update(|cx| bongos_chat_engine::health::wait_for_probe(&health, cx))
+        .await;
+    let before = cx.update(|cx| bongos_workflow::engine::claude_check_now(cx));
+    assert!(
+        matches!(before, Some(Err(_))),
+        "no agent CLI before the install: {before:?}"
+    );
+}
+
+#[gpui::test]
+async fn preflight_reads_the_agent_health_again_after_the_install(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let repo = project(&root, &[("project.toml", GITHUB_AUTHORITY)]);
+    let bin = root.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    health_on_path(cx, &bin).await;
+
+    // The preflight runs the profile's install steps, which install the agent CLI.
+    let installs: RunnerPreflight = {
+        let bin = bin.clone();
+        Rc::new(move |_, _| {
+            install_fake_claude(&bin);
+            Task::ready(Ok(()))
+        })
+    };
+    cx.update(|cx| set_runner_preflight(installs, cx));
+    let answer = cx.update(|cx| preflight(repo.clone(), cx)).await.unwrap();
+    assert_eq!(answer["message"], "the runner preflight passed");
+
+    let after = cx.update(|cx| bongos_workflow::engine::claude_check_now(cx));
+    assert!(
+        matches!(after, Some(Ok(_))),
+        "the lane job reads the installed agent CLI: {after:?}"
+    );
+}
+
+#[gpui::test]
+async fn the_verify_job_runs_the_profile_install_before_the_sandbox_and_agent_checks(
+    cx: &mut TestAppContext,
+) {
+    use bongos_hosted::verify_job::RunnerChecks as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    health_on_path(cx, &bin).await;
+
+    // The profile check installs the agent CLI and the sandbox.
+    let installed = Arc::new(AtomicBool::new(false));
+    let installs: RunnerVerify = {
+        let bin = bin.clone();
+        let installed = installed.clone();
+        Rc::new(move |_, _| {
+            install_fake_claude(&bin);
+            installed.store(true, Ordering::SeqCst);
+            Task::ready(Ok("installed".to_string()))
+        })
+    };
+    cx.update(|cx| set_runner_verify(installs, cx));
+    let probe = move || {
+        if installed.load(Ordering::SeqCst) {
+            bongos_confine::SandboxAvailability::Available
+        } else {
+            bongos_confine::SandboxAvailability::Unavailable
+        }
+    };
+    let mut checks = cx
+        .update(|cx| {
+            cx.spawn(async move |cx| runner_checks("project-1", Vec::new(), probe, cx).await)
+        })
+        .await
+        .unwrap();
+    assert_eq!(checks.profile(), Ok("installed".to_string()));
+    assert!(checks.sandbox().is_ok(), "{:?}", checks.sandbox());
+    assert!(checks.agent().is_ok(), "{:?}", checks.agent());
+
+    // The job probes the sandbox afresh, not the answer cached at the process's first ask.
+    assert!(std::ptr::fn_addr_eq(
+        VERIFY_SANDBOX_PROBE,
+        bongos_confine::sandbox_availability_now as fn() -> _
+    ));
 }
 
 /// A store of fixed records for a pass that writes nothing it reads back.
