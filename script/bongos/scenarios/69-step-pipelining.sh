@@ -1,35 +1,32 @@
 # Scenario for feature 69-step-pipelining. Sourced by script/bongos/smoke after the base flow (the
 # app is quit, final.png exists), inside the bwrap sandbox, with set -euo pipefail, RUN, HOME,
 # DISPLAY, the proxy and the helpers of lib.sh. Debug builds only. Modelled on scenarios 48 and 67
-# (the project, the lanes, the host) and 53 (the fake headless Claude, the fake `gh`).
+# (the project, the lanes, the host) and 53 (the fake headless Claude, the fake `gh`). The switch
+# off is scenario 69-step-pipelining-off.
 #
 # Setup: `"base_keymap": "Emacs"`, one code repository $HOME/src/storefront, a fake headless Claude
 # (`chats.agents.claude.command`: no model runs) and a fake `gh` first on PATH that logs each call.
-# `lanes.pipelining` is named nowhere: it is on by default. The project "Relay" has two chains of
-# pull-request tasks under the groups Stack and Fork, and two `build` lanes running the workflow
-# "pipeline job" (one agent node, then the shipped `merge` node):
+# `lanes.pipelining` is named nowhere: it is on by default, and the project's lane table says
+# `[pipeline] enabled = true`. The project "Relay" has two chains of pull-request tasks under the
+# groups Stack and Fork, and two `build` lanes running the workflow "pipeline job" (one agent node,
+# then the shipped `merge` node):
 #   Stack:  Alpha -> Bravo -> Charlie  (`after` the one before, unblocked at merged)
 #   Fork:   Delta -> Echo
 # Alpha and Delta are in review (their implement todo is done and their pull request is open); each
 # has a branch and a worktree from `task: start` and one commit. Bravo, Charlie and Echo wait on
 # their parent. The fake Claude holds the goals named in $SCRATCH/hold, runs the work-ahead hook of
 # its settings file (the program of the engine host, as the real CLI would) at its stop, and logs
-# each call. The project's lane table starts with `[pipeline] enabled = false`.
-#   1. Off: the lanes start with the switch off. Once the dispatcher has judged the lanes idle,
-#      Bravo and Echo wait on their parents, the dry run has no work-ahead line, no work-ahead record
-#      exists and no job of theirs ran.
-#   2. The switch: `lanes: toggle pipelining` (the action of the Work settings page, no key) lands
-#      `[pipeline] enabled = true` in master.
-#   3. Works ahead: with the switch on, Bravo and Echo each start on a lane while Alpha and Delta
-#      are in review: a work-ahead record names the parent, the task records `work_ahead_parent`,
-#      Bravo's branch holds Alpha's commit. Charlie waits: the dry run refuses it with "the parent
-#      is not in review". The Lanes view shows the markers (a screenshot).
-#   4. A review fix: a commit on Alpha's branch while Bravo's agent runs is handed to the running
+# each call.
+#   1. Works ahead: Bravo and Echo each start on a lane while Alpha and Delta are in review: a
+#      work-ahead record names the parent, the task records `work_ahead_parent`, Bravo's branch
+#      holds Alpha's commit. Charlie waits: the dry run refuses it with "the parent is not in
+#      review". The Lanes view shows the markers (a screenshot).
+#   2. A review fix: a commit on Alpha's branch while Bravo's agent runs is handed to the running
 #      node (history line); the agent's stop hook merges it and tells the agent (the hook's answer
 #      names the commit and its file); Bravo's branch ends up holding the fix.
-#   5. Parent changed: `task: drop` on Delta; Echo's record becomes parent-changed, its history says
+#   3. Parent changed: `task: drop` on Delta; Echo's record becomes parent-changed, its history says
 #      so, and the Lanes view shows the marker (a screenshot).
-#   6. Landing: `task: complete` on Alpha. Bravo's `work_ahead_parent` clears, its history says it
+#   4. Landing: `task: complete` on Alpha. Bravo's `work_ahead_parent` clears, its history says it
 #      is based on main, its record is gone, and the fake `gh` is asked to retarget its pull request
 #      (12) to main. Charlie, which waited until Alpha was done, is then worked ahead of Bravo.
 # The scenario leaves the app and the host stopped and restores settings.json.
@@ -78,10 +75,11 @@ palette() {
   choose "$1"
 }
 
+# The click goes to the left editor pane: the base flow leaves a terminal in the right pane, which would take the keys.
 focus_center() {
   local WINDOW X Y WIDTH HEIGHT SCREEN
   eval "$(xdo getwindowgeometry --shell "$WIN")"
-  xdo mousemove --window "$WIN" $((WIDTH * 3 / 4)) $((HEIGHT / 3)) click 1
+  xdo mousemove --window "$WIN" $((WIDTH / 4)) $((HEIGHT / 3)) click 1
   wait_for_settled
 }
 
@@ -291,14 +289,15 @@ created = $(iso_now)
 TOML
 }
 
-# write_step <group folder> <folder> <goal> <pull request number> <after folder or ""> <implement done?>;
-# the id goes to $LAST_ID. A step whose implement todo is done is in review (its pull request is open).
+# write_step <group folder> <folder> <goal> <after folder or "">; the id goes to $LAST_ID and the id of
+# its implement todo to $LAST_IMPLEMENT. The todos have ids, so the state store's rows match them.
+# The result and the state of the todos are state, not definition: seed_state writes them.
 write_step() {
-  local dir="$SEED/definitions/tasks/$1/tasks/$2" after="" implement=""
+  local dir="$SEED/definitions/tasks/$1/tasks/$2" after=""
   LAST_ID=$(new_id)
+  LAST_IMPLEMENT=$(new_id)
   mkdir -p "$dir"
-  if [ -n "$5" ]; then after="after = [{ task = \"$5\", unblock = \"merged\" }]"; fi
-  if [ "$6" = yes ]; then implement='state = "done"'; fi
+  if [ -n "$4" ]; then after="after = [{ task = \"$4\", unblock = \"merged\" }]"; fi
   cat >"$dir/task.toml" <<TOML
 schema = 1
 id = "$LAST_ID"
@@ -308,30 +307,50 @@ work_kind = "code"
 $after
 created = $(iso_now)
 
-[result]
-kind = "pr"
-url = "https://github.com/acme/storefront/pull/$4"
-state = "open"
-
 [[todos]]
+id = "$LAST_IMPLEMENT"
 name = "implement"
 role = "produces-branch"
-$implement
 
 [[todos]]
+id = "$(new_id)"
 name = "review"
 
 [[todos]]
+id = "$(new_id)"
 name = "ship"
 role = "ships"
 TOML
+}
+
+# seed_state <task id> <pull request number> <implement todo id> <done|open>: gives the task an open
+# pull request as its result in the state store and, for done, its implement todo done: a task in
+# review. The app is quit.
+seed_state() {
+  python3 -I - "$STATE_DB" "$@" <<'PY'
+import sqlite3, sys
+path, task, number, implement, state = sys.argv[1:6]
+db = sqlite3.connect(path)
+row = db.execute("select state_toml from tasks where id = ?", (task,)).fetchone()
+text = row[0] if row else 'status = "open"\n'
+assert "[result]" not in text, text
+text = text.rstrip("\n") + '\n\n[result]\nkind = "pr"\nurl = "https://github.com/acme/storefront/pull/%s"\nstate = "open"\n' % number
+db.execute("insert into tasks (id, state_toml) values (?, ?) on conflict (id) do update set state_toml = excluded.state_toml", (task, text))
+if state == "done":
+    found = db.execute("select position from todos where task_id = ? and todo_id = ?", (task, implement)).fetchone()
+    if found:
+        db.execute("update todos set state = 'done' where task_id = ? and todo_id = ?", (task, implement))
+    else:
+        db.execute("insert into todos (task_id, position, todo_id, state, started) values (?, 0, ?, 'done', null)", (task, implement))
+db.commit()
+PY
 }
 
 LANE_TABLE='schema = 1
 owner = "top"
 
 [pipeline]
-enabled = false
+enabled = true
 
 [[kind]]
 name = "build"
@@ -362,17 +381,17 @@ kind = "other"
 created = $(iso_now)
 TOML
   write_group stack "Stack"
-  write_step stack alpha "Alpha" 11 "" yes
-  ALPHA_ID=$LAST_ID
-  write_step stack bravo "Bravo" 12 alpha no
-  BRAVO_ID=$LAST_ID
-  write_step stack charlie "Charlie" 13 bravo no
-  CHARLIE_ID=$LAST_ID
+  write_step stack alpha "Alpha" ""
+  ALPHA_ID=$LAST_ID; ALPHA_IMPL=$LAST_IMPLEMENT
+  write_step stack bravo "Bravo" alpha
+  BRAVO_ID=$LAST_ID; BRAVO_IMPL=$LAST_IMPLEMENT
+  write_step stack charlie "Charlie" bravo
+  CHARLIE_ID=$LAST_ID; CHARLIE_IMPL=$LAST_IMPLEMENT
   write_group fork "Fork"
-  write_step fork delta "Delta" 21 "" yes
-  DELTA_ID=$LAST_ID
-  write_step fork echo "Echo" 22 delta no
-  ECHO_ID=$LAST_ID
+  write_step fork delta "Delta" ""
+  DELTA_ID=$LAST_ID; DELTA_IMPL=$LAST_IMPLEMENT
+  write_step fork echo "Echo" delta
+  ECHO_ID=$LAST_ID; ECHO_IMPL=$LAST_IMPLEMENT
   mkdir -p "$SEED/definitions/lanes" "$SEED/definitions/workflows/pipeline-job"
   printf '%s' "$LANE_TABLE" >"$SEED/definitions/lanes/lanes.toml"
   cat >"$SEED/definitions/workflows/pipeline-job/workflow.toml" <<'TOML'
@@ -627,6 +646,12 @@ ALPHA_TREE=$(worktree_in_state "$ALPHA_ID")
 DELTA_TREE=$(worktree_in_state "$DELTA_ID")
 ALPHA_BRANCH=$(state_field "$ALPHA_ID" branch)
 [ -n "$ALPHA_BRANCH" ] || fail "Alpha records no branch after task: start"
+# The pull requests and the review state of the five tasks, written to the state store with the app quit.
+seed_state "$ALPHA_ID" 11 "$ALPHA_IMPL" done
+seed_state "$BRAVO_ID" 12 "$BRAVO_IMPL" open
+seed_state "$CHARLIE_ID" 13 "$CHARLIE_IMPL" open
+seed_state "$DELTA_ID" 21 "$DELTA_IMPL" done
+seed_state "$ECHO_ID" 22 "$ECHO_IMPL" open
 # Each parent holds one commit of its own work.
 for pair in "alpha:$ALPHA_TREE" "delta:$DELTA_TREE"; do
   printf 'work\n' >"${pair#*:}/${pair%%:*}-work.txt"
@@ -634,42 +659,6 @@ for pair in "alpha:$ALPHA_TREE" "delta:$DELTA_TREE"; do
   git -C "${pair#*:}" "${GIT_ID[@]}" commit -qm "the work of ${pair%%:*}"
 done
 say "smoke: project Relay added from $BARE; Alpha ($ALPHA_BRANCH) and Delta started, one commit each"
-
-# ---------------------------------------------------------------------------------------------
-step "Off: with [pipeline] enabled = false nothing is worked ahead; Bravo and Echo wait on their parents"
-start_host
-lane_has_reason() { status_json && [ -n "$(lane_field build-1 reason)" ] && [ -n "$(lane_field build-2 reason)" ]; }
-poll 60 "the dispatcher to judge both lanes" lane_has_reason || fail "the lanes show no reason after a pass: $(cat "$CLI_OUT")"
-[ "$(lane_field build-1 state)" = idle ] && [ "$(lane_field build-2 state)" = idle ] || fail "a lane works while pipelining is off: $(cat "$CLI_OUT")"
-dry_run_json || fail "dry-run: $(cat "$CLI_ERR")"
-dry_waits "$BRAVO_ID" || fail "Bravo is not waiting on Alpha with the switch off: $(cat "$CLI_OUT")"
-dry_waits "$ECHO_ID" || fail "Echo is not waiting on Delta with the switch off: $(cat "$CLI_OUT")"
-python3 -I - "$CLI_OUT" <<'PY' || fail "the dry run has work-ahead lines with the switch off: $(cat "$CLI_OUT")"
-import json, sys
-assert not json.load(open(sys.argv[1])).get("work_ahead"), "work-ahead lines"
-PY
-no_ahead_record "$BRAVO_ID" || fail "a work-ahead record of Bravo exists with the switch off"
-no_ahead_record "$ECHO_ID" || fail "a work-ahead record of Echo exists with the switch off"
-[ "$(runs_of "$BRAVO_ID")" = 0 ] && [ "$(runs_of "$ECHO_ID")" = 0 ] || fail "Bravo or Echo ran with the switch off"
-[ -z "$(state_field "$BRAVO_ID" work_ahead_parent)" ] || fail "Bravo records a work-ahead parent with the switch off"
-stop_host
-say "smoke: switch off: both lanes idle after a pass, Bravo and Echo wait on their parents, no work-ahead line, record or run"
-
-# ---------------------------------------------------------------------------------------------
-step "The switch: lanes: toggle pipelining (the Work settings page's action) lands enabled = true"
-launch_drawn
-focus_center
-wait_listed Relay
-git -C "$REPO" show main:definitions/lanes/lanes.toml | grep -q '^enabled = false' || fail "master does not say enabled = false before the switch"
-palette "lanes: toggle pipelining"
-sleep 2
-wait_for_settled
-shot pipeline-toggled
-frame_has_ui pipeline-toggled
-toggled() { git -C "$REPO" show main:definitions/lanes/lanes.toml | grep -q '^enabled = true'; }
-poll 90 "master to say enabled = true" toggled || fail "the switch did not land: $(git -C "$REPO" show main:definitions/lanes/lanes.toml)"
-quit_app
-say "smoke: lanes: toggle pipelining landed [pipeline] enabled = true in master"
 
 # ---------------------------------------------------------------------------------------------
 step "Works ahead: Bravo and Echo start while Alpha and Delta are in review; Charlie waits"

@@ -897,6 +897,19 @@ impl Lanes {
                 let loading = cx.update(|cx| host.load_commit(&commit, cx));
                 loading.await;
             }
+            // A landed change to the lane files is not adopted until the roll applies it, so the
+            // table the last dispatcher kept may be an older commit than the verified one: it is
+            // read too, or the start is refused for a table "not read yet".
+            let kept = parts
+                .writer
+                .read(read_dispatcher_record)
+                .ok()
+                .flatten()
+                .and_then(|record| record.table_commit);
+            if let Some(commit) = kept {
+                let loading = cx.update(|cx| host.load_commit(&commit, cx));
+                loading.await;
+            }
             let previous = started.borrow().upgrade().map(Dispatcher);
             let result =
                 cx.update(|cx| start_verified(parts, events, project, request, previous, cx));
