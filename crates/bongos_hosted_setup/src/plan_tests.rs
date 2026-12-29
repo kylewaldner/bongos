@@ -1,11 +1,8 @@
-use std::sync::Mutex;
-use std::time::Duration;
-
 use bongos_approvals_model::ProofMethod;
+use bongos_core::time::FakeClock;
 use bongos_forge::{CallOptions, FakeForge, FileContent, ForgeError, RepoInfo, RepoRef};
 use bongos_hosted::github_words::AUTHORITY_REFUSAL;
 use bongos_hosted::requirements_api::ApiLimits;
-use bongos_hosted::retry::Clock;
 use bongos_hosted::scrub::SECRET;
 use bongos_hosted::set_up::{SetUpInput, propose};
 use bongos_hosted::setup_listing::listing;
@@ -19,21 +16,8 @@ use crate::plan::{
 const PROJECT: &str = "owner/project";
 const TOKEN: &str = "ghp_Zx9SECRETvalue0123456789";
 
-/// A clock that never moves and never waits.
-struct FakeClock(Mutex<Duration>);
-
-impl Clock for FakeClock {
-    fn now(&self) -> Duration {
-        *self.0.lock().unwrap()
-    }
-
-    fn sleep(&self, duration: Duration) {
-        *self.0.lock().unwrap() += duration;
-    }
-}
-
 fn clock() -> FakeClock {
-    FakeClock(Mutex::new(Duration::ZERO))
+    FakeClock::new()
 }
 
 fn input(local_authority: bool) -> SetUpInput {

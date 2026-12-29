@@ -36,5 +36,6 @@ toml.workspace = true
 [dev-dependencies]
 bongos_engine_cli.workspace = true
 bongos_project_profile_model.workspace = true
+bongos_core = { workspace = true, features = ["test-support"] }
 bongos_hosted_model = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }

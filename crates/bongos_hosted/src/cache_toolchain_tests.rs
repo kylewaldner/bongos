@@ -4,8 +4,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use bongos_core::time::FakeClock;
 use bongos_forge::{FakeForge, RepoInfo, TreeBlob};
 use bongos_hosted_model::cache_key;
 use bongos_hosted_model::plan::HostedPlan;
@@ -13,8 +14,8 @@ use bongos_hosted_model::plan::fixtures::host_is_project;
 use bongos_project_profile_model::validate::{Rules, validate};
 
 use crate::cache_words::{
-    KeyRequest, OUTPUT_ENV, TOOL_TIMEOUT, ToolClock, ToolCommand, ToolProcess, ToolRunner,
-    Toolchain, key_request, keys_from_forge_with, prepare_clone_with, redact_token, render_outputs,
+    KeyRequest, OUTPUT_ENV, TOOL_TIMEOUT, ToolCommand, ToolProcess, ToolRunner, Toolchain,
+    key_request, keys_from_forge_with, prepare_clone_with, redact_token, render_outputs,
     run_cache_key_with,
 };
 use crate::checkouts::GitSetup;
@@ -173,31 +174,6 @@ impl ToolRunner for FakeRunner {
         self.dirs
             .as_ref()
             .is_none_or(|dirs| dirs.iter().any(|dir| dir == path))
-    }
-}
-
-/// A clock that moves only when paused.
-struct FakeClock {
-    start: Instant,
-    elapsed: Cell<Duration>,
-}
-
-impl FakeClock {
-    fn new() -> Self {
-        Self {
-            start: Instant::now(),
-            elapsed: Cell::new(Duration::ZERO),
-        }
-    }
-}
-
-impl ToolClock for FakeClock {
-    fn now(&self) -> Instant {
-        self.start + self.elapsed.get()
-    }
-
-    fn pause(&self, pause: Duration) {
-        self.elapsed.set(self.elapsed.get() + pause);
     }
 }
 
@@ -384,7 +360,7 @@ fn cache_key_toolchain_a_command_that_never_ends_gives_no_key_on_the_clock() {
         "{lines:?}"
     );
     assert_eq!(runner.killed.get(), 1);
-    let waited = clock.elapsed.get();
+    let waited = clock.elapsed();
     assert!(waited >= TOOL_TIMEOUT && waited < TOOL_TIMEOUT + Duration::from_secs(1));
 }
 

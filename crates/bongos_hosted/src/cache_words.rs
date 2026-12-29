@@ -26,8 +26,9 @@ use std::fmt;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use bongos_core::time::{Clock, SystemClock};
 use bongos_forge::{CallOptions, Forge, RepoRef, Token};
 use bongos_hosted_model::cache_budget::{self as budget, BudgetCache};
 use bongos_hosted_model::cache_key::{self, KeyError};
@@ -467,26 +468,6 @@ pub trait ToolRunner {
     fn is_dir(&self, path: &Path) -> bool;
 }
 
-/// The time a `key_toolchain` command is waited on with: [`SystemToolClock`], or a fake in tests.
-pub trait ToolClock {
-    fn now(&self) -> Instant;
-    /// Waits `pause` before the next look.
-    fn pause(&self, pause: Duration);
-}
-
-/// The system clock: `Instant::now` and a thread sleep.
-pub struct SystemToolClock;
-
-impl ToolClock for SystemToolClock {
-    fn now(&self) -> Instant {
-        Instant::now()
-    }
-
-    fn pause(&self, pause: Duration) {
-        std::thread::sleep(pause);
-    }
-}
-
 /// Runs a `key_toolchain` command as a process with only the given environment, no standard
 /// input and its standard error discarded, keeping the first [`TOOL_OUTPUT_MAX`] bytes of its
 /// standard output.
@@ -585,7 +566,7 @@ impl ToolProcess for RunningTool {
 /// on, the environment of every command ([`Toolchain::env_of`]) and the clone they run in.
 pub struct Toolchain<'a> {
     pub runner: &'a dyn ToolRunner,
-    pub clock: &'a dyn ToolClock,
+    pub clock: &'a dyn Clock,
     pub env: Vec<(String, String)>,
     pub cwd: PathBuf,
 }
@@ -612,7 +593,7 @@ impl Toolchain<'_> {
                 env: self.env.clone(),
             })
             .ok()?;
-        let deadline = self.clock.now() + TOOL_TIMEOUT;
+        let deadline = self.clock.monotonic() + TOOL_TIMEOUT;
         loop {
             if let Some(result) = process.finished() {
                 let output = result.ok()?;
@@ -621,11 +602,11 @@ impl Toolchain<'_> {
                 }
                 return Some(cache_key::output_sha(&output));
             }
-            if self.clock.now() >= deadline {
+            if self.clock.monotonic() >= deadline {
                 process.kill();
                 return None;
             }
-            self.clock.pause(TOOL_POLL);
+            self.clock.sleep(TOOL_POLL);
         }
     }
 }
@@ -684,7 +665,7 @@ pub fn toolchain_of<'a>(
     request: &KeyRequest,
     env: &dyn Fn(&str) -> Option<String>,
     runner: &'a dyn ToolRunner,
-    clock: &'a dyn ToolClock,
+    clock: &'a dyn Clock,
 ) -> Option<Toolchain<'a>> {
     runner_clone(request, env).map(|cwd| Toolchain {
         runner,
@@ -833,7 +814,7 @@ pub fn run_cache_key(
         request,
         env,
         &ProcessToolRunner,
-        &SystemToolClock,
+        &SystemClock::new(),
         delimiter,
         log,
     )
@@ -848,7 +829,7 @@ pub fn run_cache_key_with(
     request: &KeyRequest,
     env: &dyn Fn(&str) -> Option<String>,
     runner: &dyn ToolRunner,
-    clock: &dyn ToolClock,
+    clock: &dyn Clock,
     delimiter: &str,
     log: &mut dyn FnMut(&str),
 ) -> i32 {
@@ -1142,7 +1123,7 @@ pub fn run_cache_prune(
         request,
         env,
         &ProcessToolRunner,
-        &SystemToolClock,
+        &SystemClock::new(),
         log,
     )
 }
@@ -1155,7 +1136,7 @@ pub fn run_cache_prune_with(
     request: &KeyRequest,
     env: &dyn Fn(&str) -> Option<String>,
     runner: &dyn ToolRunner,
-    clock: &dyn ToolClock,
+    clock: &dyn Clock,
     log: &mut dyn FnMut(&str),
 ) -> i32 {
     let tools = toolchain_of(request, env, runner, clock);
@@ -1356,7 +1337,7 @@ pub fn run_cache_fit(
         env,
         fs,
         &ProcessToolRunner,
-        &SystemToolClock,
+        &SystemClock::new(),
         log,
     )
 }
@@ -1372,7 +1353,7 @@ pub fn run_cache_fit_with(
     env: &dyn Fn(&str) -> Option<String>,
     fs: &dyn SizeFs,
     runner: &dyn ToolRunner,
-    clock: &dyn ToolClock,
+    clock: &dyn Clock,
     log: &mut dyn FnMut(&str),
 ) -> i32 {
     let mut say = redacting(env, request, log, "github cache-fit");

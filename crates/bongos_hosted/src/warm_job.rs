@@ -45,6 +45,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Output;
 
 use bongos_confine::safe_git::SafeGit;
+use bongos_core::time::{Clock, SystemClock};
 use bongos_hosted_model::cache_key;
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_project_profile_model::confirmation::{Files, sha256_hex};
@@ -57,8 +58,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cache_words::{
-    self, KeyRequest, KeyedOutcome, OUTPUT_ENV, ProcessToolRunner, SystemToolClock, ToolClock,
-    ToolRunner, Toolchain,
+    self, KeyRequest, KeyedOutcome, OUTPUT_ENV, ProcessToolRunner, ToolRunner, Toolchain,
 };
 use crate::checkouts::{self, GitSetup, Repository};
 
@@ -387,7 +387,7 @@ pub(crate) async fn checkout_with(
     headless: &Path,
     setup: &GitSetup<'_>,
     runner: &dyn ToolRunner,
-    clock: &dyn ToolClock,
+    clock: &dyn Clock,
     tool_env: Vec<(String, String)>,
     delimiter: &str,
 ) -> Result<String, String> {
@@ -1000,7 +1000,7 @@ pub(crate) fn run_answer_with(
                 headless,
                 &setup,
                 &ProcessToolRunner,
-                &SystemToolClock,
+                &SystemClock::new(),
                 Toolchain::env_of(env),
                 delimiter,
             )) {
