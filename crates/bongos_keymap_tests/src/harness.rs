@@ -472,6 +472,7 @@ pub fn try_census(
     minimum: usize,
 ) -> Result<usize, String> {
     let count = census_count(cx, rows);
+    eprintln!("census {name}: table {count}, old file {minimum}");
     if count >= minimum {
         Ok(count)
     } else {
