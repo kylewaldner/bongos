@@ -42,6 +42,37 @@ fn checks_the_folder_validator_names_the_file_and_line_of_a_bad_set() {
 }
 
 #[test]
+fn the_folder_diagnostics_print_the_text_the_problems_always_had() {
+    use bongos_checks_model::{Finding, Severity};
+
+    let found = crate::definitions::folder_diagnostics(Path::new("checks/sets/rust.toml"), BAD_SET);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].to_problem().path, "checks/sets/rust.toml");
+    assert_eq!(
+        found[0].to_problem().reason,
+        "line 5, check both: both run and command are given; give exactly one"
+    );
+    let finding = |line, check: Option<&str>| Finding {
+        severity: Severity::Error,
+        file: "checks/sets/x.toml".to_string(),
+        line,
+        check: check.map(str::to_string),
+        message: "m".to_string(),
+    };
+    let reason = |line, check| {
+        crate::definitions::diagnostic(&finding(line, check))
+            .to_problem()
+            .reason
+    };
+    assert_eq!(reason(Some(3), None), "line 3: m");
+    assert_eq!(reason(Some(3), Some("c")), "line 3, check c: m");
+    assert_eq!(reason(None, None), "line unknown: m");
+    assert_eq!(reason(None, Some("c")), "line unknown, check c: m");
+    let spanned = crate::definitions::diagnostic(&finding(Some(3), None));
+    assert_eq!(spanned.span.map(|span| span.line), Some(3));
+}
+
+#[test]
 fn checks_the_folder_validator_accepts_a_good_set_and_ignores_other_files() {
     assert_eq!(
         validate_folder(Path::new("checks/sets/rust.toml"), GOOD_SET),
