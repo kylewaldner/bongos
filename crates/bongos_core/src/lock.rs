@@ -29,6 +29,12 @@ pub struct LockOptions {
     /// The permission bits of a file that is created, before the umask clears some of them.
     /// An existing file keeps its mode. Ignored where there are no permission bits.
     pub mode: u32,
+    /// Open the file read-only (a missing file is never created and [`LockFile::open`] fails
+    /// with `NotFound`), so that a file the caller cannot write can still be locked: `flock` works on a read-only
+    /// descriptor. A symbolic link at the path is followed, as a plain read-only open does;
+    /// [`LockGuard::write_pid`] fails on such a lock. The default (`false`) opens read and write
+    /// and refuses a symbolic link.
+    pub read_only: bool,
 }
 
 impl Default for LockOptions {
@@ -37,6 +43,7 @@ impl Default for LockOptions {
         Self {
             existing_only: false,
             mode: 0o600,
+            read_only: false,
         }
     }
 }
@@ -51,6 +58,12 @@ impl LockOptions {
     /// Sets [`Self::mode`].
     pub fn mode(mut self, mode: u32) -> Self {
         self.mode = mode;
+        self
+    }
+
+    /// Sets [`Self::read_only`].
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
         self
     }
 }
@@ -194,6 +207,9 @@ impl LockGuard {
 
 fn open_file(path: &Path, options: LockOptions) -> io::Result<File> {
     let mut open = OpenOptions::new();
+    if options.read_only {
+        return open.read(true).open(path);
+    }
     open.read(true)
         .write(true)
         .create(!options.existing_only)
