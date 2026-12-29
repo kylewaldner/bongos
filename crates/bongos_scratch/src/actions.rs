@@ -2,9 +2,9 @@ use std::any::TypeId;
 
 use bongos_emacs::prefix_arg::{self, Meaning};
 use bongos_scratch_model::SortKey;
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::FeatureGate;
 use gpui::{Action, App, Context, Entity, Window};
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use workspace::Workspace;
 
 use crate::{ScratchNotes, ScratchSettings, delete, list_view, note_view, rename};
@@ -114,23 +114,20 @@ pub(crate) fn declare_prefix_meanings(cx: &mut App) {
     }
 }
 
-/// Hides the actions of scratch notes from the command palette while `scratch.enabled` is false
-/// and shows them while it is true. Call after `command_palette_hooks::init` and [`crate::init`].
-pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+/// The palette gate of the scratch notes' actions: shown while `scratch.enabled` is true and
+/// hidden while it is false.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("scratch", palette_types(), scratch_enabled)
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = ScratchSettings::get_global(cx).enabled;
-    let types = palette_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// Hides the actions of scratch notes from the command palette while `scratch.enabled` is false
+/// and shows them while it is true. [`crate::init`] calls it; calling it again does nothing.
+pub fn init_palette(cx: &mut App) {
+    palette_gate().install(cx);
+}
+
+fn scratch_enabled(cx: &App) -> bool {
+    ScratchSettings::get_global(cx).enabled
 }
 
 /// `scratch: new`: a new note in the active pane, focused. While the notes are off, or before
