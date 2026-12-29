@@ -1,0 +1,23 @@
+[package]
+name = "bongos_redact"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_redact.rs"
+doctest = false
+
+[features]
+# The shared table of redaction cases and the harness that runs it against a redactor.
+test-support = ["proptest"]
+
+[dependencies]
+proptest = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest.workspace = true

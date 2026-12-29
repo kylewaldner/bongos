@@ -20,4 +20,5 @@ log.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+bongos_redact = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
