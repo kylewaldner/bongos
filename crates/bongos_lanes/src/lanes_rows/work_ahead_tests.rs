@@ -57,6 +57,7 @@ fn rows(lanes: Vec<LaneRow>) -> LanesViewRows {
         needs_you: Vec::new(),
         source_note: None,
         hosted: Vec::new(),
+        halted: Vec::new(),
         caps_line: None,
     }
 }
