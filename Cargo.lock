@@ -3462,6 +3462,7 @@ dependencies = [
 name = "bongos_notify"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "bongos_notify_linux",
  "bongos_notify_macos",
  "bongos_notify_model",
@@ -3496,6 +3497,7 @@ dependencies = [
 name = "bongos_notify_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "log",
  "serde",
  "serde_json",
