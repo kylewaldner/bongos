@@ -3677,6 +3677,7 @@ dependencies = [
 name = "bongos_project_profile_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_definition_reader",
  "bongos_lanes_model",
  "bongos_pools_model",
  "bongos_project_repo_model",
