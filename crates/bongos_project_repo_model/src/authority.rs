@@ -348,6 +348,9 @@ pub enum RecordKey {
     /// The run record of a branch-owning task group, keyed by the group's task id. Kept apart
     /// from the group's task record so a write of one never touches the other.
     Group(String),
+    /// The work-ahead record of a leaf worked ahead of its parent, keyed by the leaf's task id.
+    /// Taken in place of the leaf's task record: the top-level task's own record is untouched.
+    WorkAhead(String),
 }
 
 /// A kind of record, for listing the records of one kind that exist.
@@ -355,6 +358,8 @@ pub enum RecordKey {
 pub enum RecordKind {
     /// The records of [`RecordKey::Hosted`].
     Hosted,
+    /// The records of [`RecordKey::WorkAhead`].
+    WorkAhead,
 }
 
 impl RecordKind {
@@ -362,6 +367,7 @@ impl RecordKind {
     pub fn includes(self, key: &RecordKey) -> bool {
         match self {
             RecordKind::Hosted => matches!(key, RecordKey::Hosted(_)),
+            RecordKind::WorkAhead => matches!(key, RecordKey::WorkAhead(_)),
         }
     }
 
@@ -401,6 +407,7 @@ pub mod refs {
             RecordKey::Lock(name) => format!("{PREFIX}locks/{name}"),
             RecordKey::Hosted(name) => format!("{state}hosted/{name}"),
             RecordKey::Group(id) => format!("{state}group/{id}"),
+            RecordKey::WorkAhead(child) => format!("{state}workahead/{child}"),
         }
     }
 
@@ -408,6 +415,7 @@ pub mod refs {
         let state = state_prefix();
         match kind {
             RecordKind::Hosted => format!("{state}hosted/"),
+            RecordKind::WorkAhead => format!("{state}workahead/"),
         }
     }
 
@@ -428,6 +436,7 @@ pub mod refs {
             "inbox" => RecordKey::Inbox(segment(tail)?.to_string()),
             "hosted" => RecordKey::Hosted(segment(tail)?.to_string()),
             "group" => RecordKey::Group(segment(tail)?.to_string()),
+            "workahead" => RecordKey::WorkAhead(segment(tail)?.to_string()),
             "ledger" => RecordKey::Ledger(EngineId::new(tail).ok()?),
             "handoff" => {
                 let n: u64 = segment(tail)?.parse().ok()?;
@@ -464,7 +473,8 @@ impl RecordKey {
             | RecordKey::Inbox(name)
             | RecordKey::Lock(name)
             | RecordKey::Hosted(name)
-            | RecordKey::Group(name) => validate_segment(name)?,
+            | RecordKey::Group(name)
+            | RecordKey::WorkAhead(name) => validate_segment(name)?,
         }
         Ok(self)
     }

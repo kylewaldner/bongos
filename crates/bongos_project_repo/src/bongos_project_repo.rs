@@ -288,6 +288,8 @@ mod quick_edit_tests;
 #[cfg(test)]
 mod record_checks_tests;
 #[cfg(test)]
+mod redact_table_tests;
+#[cfg(test)]
 mod release_tests;
 #[cfg(test)]
 mod remove_checks_tests;

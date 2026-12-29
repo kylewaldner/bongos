@@ -130,7 +130,8 @@ fn walk(dir: &Path, dirs: &mut BTreeSet<PathBuf>) {
 }
 
 /// The watcher of one common git dir and the directories added to it.
-pub(crate) struct RefDirs {
+#[doc(hidden)]
+pub struct RefDirs {
     common_dir: PathBuf,
     watcher: Arc<dyn Watcher>,
     dirs: BTreeSet<PathBuf>,

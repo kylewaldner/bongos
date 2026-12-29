@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Counts hand-written redaction functions in the bongos crates and compares the count with a budget that only goes down.
+
+Counted (outside tests and the bongos_redact crate): functions whose name has a `scrub` or `redact` part and that take a text
+parameter (`&str`, `String`, a JSON or TOML `Value`), `let` closures named the same way with a typed text parameter, and
+every `trait ItemScrub`. Text is redacted through `bongos_redact::Redactor` instead.
+Usage: redaction-check <crates dir> [<budget file>]   (default budget file: redaction-budget.txt next to this script)
+Standard library only.
+"""
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True
+
+PARTS = {"scrub", "redact", "scrubbed", "redacted", "redacting"}
+TEXT = re.compile(r"&\s*(?:'\w+\s*)?str\b|\bString\b|\b(?:\w+::)*Value\b")
+ATTRS = r"(?:#\[[^\]]*\]\s*)*"
+VIS = r"(?:pub(?:\s*\([^)]*\))?\s+)?"
+FN = re.compile(
+    r"(?P<attrs>" + ATTRS + r")" + VIS + r"(?:(?:default|const|async|unsafe)\s+)*(?:extern\s*(?:\"[^\"]*\"\s*)?)?(?P<fn>\bfn)\s+(?P<name>\w+)"
+)
+CLOSURE = re.compile(r"\blet\s+(?:mut\s+)?(?P<name>\w+)\s*(?::[^=;]*?)?=\s*(?:move\s+)?\|(?P<params>[^|]*)\|")
+TRAIT = re.compile(r"\b" + VIS + r"trait\s+ItemScrub\b")
+TEST_MOD = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*" + ATTRS + VIS + r"mod\s+\w+\s*(?P<open>[{;])")
+TEST_ATTR = re.compile(r"#\[\s*(?:[\w]+\s*::\s*)*test\s*(?:\([^\]]*\))?\s*\]")
+
+
+def is_test_file(rel):
+    name = os.path.basename(rel)
+    return name.endswith("_tests.rs") or name in ("tests.rs", "test_support.rs") or "tests" in rel.split("/")[:-1]
+
+
+def redaction_name(name):
+    return any(part in PARTS for part in name.split("_"))
+
+
+def strip_comments_and_strings(text):
+    """Blanks comments and the insides of string and char literals (keeping line numbers and string quotes)."""
+    out = []
+    i, n = 0, len(text)
+
+    def blank(chunk):
+        return "".join(c if c == "\n" else " " for c in chunk)
+
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(blank(text[i:j]))
+            i = j
+        elif text.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif text.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            out.append(blank(text[i:j]))
+            i = j
+        elif c == "r" and (m := re.match(r'r(#*)"', text[i:])) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            end = text.find('"' + m.group(1), i + m.end())
+            j = n if end < 0 else end + 1 + len(m.group(1))
+            out.append('""' + blank(text[i + 2 : j]) if j - i >= 2 else blank(text[i:j]))
+            i = j
+        elif c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            j = min(j + 1, n)
+            out.append('"' + blank(text[i + 1 : j - 1]) + '"')
+            i = j
+        elif c == "'" and (m := re.match(r"'(?:\\.[^']*|[^\\'])'", text[i:])):
+            out.append(blank(m.group(0)))
+            i += m.end()
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def match_close(text, start, open_ch, close_ch):
+    """The index just past the bracket closing the one at `start`, or len(text)."""
+    depth = 0
+    for j in range(start, len(text)):
+        ch = text[j]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return len(text)
+
+
+def blank_test_modules(text):
+    for m in list(TEST_MOD.finditer(text)):
+        if m.group("open") == "{":
+            start = m.start("open")
+            end = match_close(text, start, "{", "}")
+            text = text[:start] + "".join(c if c == "\n" else " " for c in text[start:end]) + text[end:]
+    return text
+
+
+def params_of(text, after_name):
+    """The parameter list text of the function whose name ends at `after_name`, or None."""
+    i, n = after_name, len(text)
+    while i < n and text[i].isspace():
+        i += 1
+    if i < n and text[i] == "<":
+        depth = 0
+        while i < n:
+            if text.startswith("->", i):
+                i += 2
+                continue
+            if text[i] == "<":
+                depth += 1
+            elif text[i] == ">":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+            i += 1
+        while i < n and text[i].isspace():
+            i += 1
+    if i >= n or text[i] != "(":
+        return None
+    return text[i : match_close(text, i, "(", ")")]
+
+
+FN_TYPE = re.compile(r"\b(?:Fn|FnMut|FnOnce|fn)\s*\(")
+
+
+def without_fn_types(params):
+    """`params` with every function type (`Fn(&str) -> X`, `dyn FnMut(..)`, `fn(..)`) blanked: only top-level types count."""
+    while m := FN_TYPE.search(params):
+        end = match_close(params, m.end() - 1, "(", ")")
+        arrow = re.match(r"\s*->", params[end:])
+        if arrow:
+            end += arrow.end()
+            depth = 0
+            while end < len(params):
+                ch = params[end]
+                if ch in "(<[":
+                    depth += 1
+                elif ch in ")>]":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif ch == "," and depth == 0:
+                    break
+                end += 1
+        params = params[: m.start()] + " " + params[end:]
+    return params
+
+
+def findings(text):
+    """(line, kind, name) of the hand-written redaction functions in `text`."""
+    text = blank_test_modules(strip_comments_and_strings(text))
+    line_of = lambda at: text.count("\n", 0, at) + 1
+    found = []
+    for m in FN.finditer(text):
+        name = m.group("name")
+        if not redaction_name(name) or TEST_ATTR.search(m.group("attrs")):
+            continue
+        params = params_of(text, m.end())
+        if params is not None and TEXT.search(without_fn_types(params)):
+            found.append((line_of(m.start("fn")), "fn", name))
+    for m in CLOSURE.finditer(text):
+        if redaction_name(m.group("name")) and ":" in m.group("params") and TEXT.search(without_fn_types(m.group("params"))):
+            found.append((line_of(m.start()), "closure", m.group("name")))
+    for m in TRAIT.finditer(text):
+        found.append((line_of(m.start()), "trait", "ItemScrub"))
+    return found
+
+
+def scan(crates):
+    """The sorted (rel, line, kind, name) of every counted item under the crates directory."""
+    found = []
+    for base, dirs, files in os.walk(crates):
+        dirs[:] = [d for d in dirs if d not in ("target", ".git")]
+        for name in files:
+            if not name.endswith(".rs"):
+                continue
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, crates).replace(os.sep, "/")
+            crate = rel.split("/")[0]
+            if not crate.startswith("bongos") or crate == "bongos_redact" or is_test_file(rel):
+                continue
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+            found += [(rel, line, kind, fn_name) for line, kind, fn_name in findings(text)]
+    return sorted(found)
+
+
+def main(argv):
+    if len(argv) not in (2, 3):
+        print("usage: redaction-check <crates dir> [<budget file>]", file=sys.stderr)
+        return 2
+    budget_file = argv[2] if len(argv) == 3 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "redaction-budget.txt")
+    try:
+        with open(budget_file, encoding="utf-8") as handle:
+            budget = int(handle.read().strip())
+        if budget < 0:
+            raise ValueError("negative")
+    except (OSError, ValueError) as err:
+        print(f"redaction-check: cannot read a budget from {budget_file}: {err}", file=sys.stderr)
+        return 2
+    found = scan(argv[1])
+    count = len(found)
+    if count == budget:
+        print(f"redaction-check: ok ({count})")
+        return 0
+    if count > budget:
+        for rel, line, kind, name in found:
+            print(f"{rel}:{line}: {kind} {name}")
+        print(
+            f"redaction-check: a hand-written redaction function was added over the budget of {budget} (found {count}); "
+            "use bongos_redact::Redactor, see the # Redaction section of CLAUDE.md"
+        )
+        return 1
+    print(
+        f"redaction-check: count is {count}, below the budget {budget}; "
+        f"write {count} into script/bongos/redaction-budget.txt in the same pull request"
+    )
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

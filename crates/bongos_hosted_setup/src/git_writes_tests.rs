@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use bongos_forge::RepoRef;
 use bongos_hosted::set_up::Writes;
 use bongos_hosted_model::generate::{FileTarget, GeneratedFile};
+use bongos_hosted_model::tokens::TokenRef;
 use smol::process::Command;
 
 use crate::git_writes::GitWrites;
@@ -244,7 +245,7 @@ fn a_failure_never_shows_the_token() {
     assert!(!token.is_empty());
     let remote = remote();
     let mut writes = writes(&remote, false);
-    writes.tokens = vec![(repo(), name.to_string())];
+    writes.tokens = vec![(repo(), TokenRef::new(name))];
     writes.remote_base = remote
         .base
         .join(format!("missing-{token}"))
@@ -257,4 +258,60 @@ fn a_failure_never_shows_the_token() {
     assert!(error.starts_with("git clone:"), "{error}");
     assert!(error.contains("<redacted>"), "{error}");
     assert!(!error.contains(&token), "{error}");
+}
+
+#[test]
+fn the_shared_token_rows_are_hidden_in_a_git_failure() {
+    use bongos_redact::cases::{CASES, Kind};
+    use bongos_redact::check::assert_hidden;
+
+    let mut ran = 0;
+    for case in CASES
+        .iter()
+        .filter(|case| case.kind == Kind::Values && case.name.starts_with("token-git-writes-"))
+    {
+        let [value] = case.values else {
+            panic!("case {}: expected one value", case.name);
+        };
+        let token = Some((repo().to_string(), (*value).into()));
+        let output = crate::git_writes::redact(case.text, &token);
+        assert_hidden(case, &output);
+        assert_eq!(
+            output,
+            case.text.replace(value, "<redacted>"),
+            "case {}",
+            case.name
+        );
+        ran += 1;
+    }
+    assert!(ran > 0);
+}
+
+#[test]
+fn a_token_is_found_by_its_ref_and_an_empty_one_is_none() {
+    let empty = RepoRef::parse("o/empty").unwrap();
+    let unknown = RepoRef::parse("o/unknown").unwrap();
+    let writes = GitWrites {
+        remote_base: String::new(),
+        project: None,
+        tokens: vec![
+            (repo(), TokenRef::new("APP_TOKEN")),
+            (empty.clone(), TokenRef::new("EMPTY_TOKEN")),
+        ],
+        headless: PathBuf::from("headless"),
+        envs: Vec::new(),
+    };
+    let lookup = |name: &str| -> Option<std::ffi::OsString> {
+        match name {
+            "APP_TOKEN" => Some("secret".into()),
+            "EMPTY_TOKEN" => Some("".into()),
+            _ => None,
+        }
+    };
+    assert_eq!(
+        writes.token_of_with(&repo(), &lookup),
+        Some(("APP_TOKEN".to_string(), "secret".into()))
+    );
+    assert_eq!(writes.token_of_with(&empty, &lookup), None);
+    assert_eq!(writes.token_of_with(&unknown, &lookup), None);
 }

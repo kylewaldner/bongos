@@ -53,6 +53,7 @@ mod lanes_rows;
 mod locations;
 pub mod notify;
 mod pick_extension;
+pub mod pipeline_counters;
 mod prepare;
 mod profile;
 pub mod read_modes;
@@ -62,6 +63,7 @@ mod roots;
 mod run_notify;
 mod runs;
 mod scope;
+mod set_pipeline;
 mod settings;
 mod staleness;
 mod status_doc;
@@ -71,6 +73,8 @@ mod task_trees;
 mod wait_graph_source;
 mod wait_text;
 mod window_lanes;
+mod work_ahead_resolve;
+mod work_ahead_watch;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -103,9 +107,10 @@ pub use dispatcher::{
 };
 pub use done_owners::CLEARED_NO_CHECKS;
 pub use dry_run::{
-    Arrivals, DryRunInputs, HostedWait, HostedWaits, dry_run_buffer, dry_run_buffer_in,
-    dry_run_buffer_with, dry_run_text, dry_run_text_with, idle_reasons, idle_reasons_with,
-    no_arrivals, nothing_reason, nothing_reason_with,
+    Arrivals, DryRunInputs, HostedWait, HostedWaits, PipelineCounters, dry_run_buffer,
+    dry_run_buffer_counted, dry_run_buffer_in, dry_run_buffer_with, dry_run_text,
+    dry_run_text_with, idle_reasons, idle_reasons_with, no_arrivals, nothing_reason,
+    nothing_reason_with, work_ahead_text,
 };
 pub use engine_scope::{EngineScope, RUNNER_LABEL_ENV, runs_on_label};
 pub use env::{apply_env, second_tree_env, tip_env};
@@ -140,8 +145,9 @@ pub use lane_waits::{
 };
 pub use lanes_rows::{
     BranchRow, CapUsage, HOSTED_PLACE, HaltedRow, HostedCapUsage, HostedHalted, HostedLaneFacts,
-    HostedReadProvenance, HostedRow, LaneRow, LanesViewRows, NeedsYouRow, RowFacts, branch_link,
-    branch_state_text, caps_line, halted_rows, hosted_rows, hosted_rows_of_status, lanes_view_rows,
+    HostedReadProvenance, HostedRow, LaneRow, LanesViewRows, NeedsYouRow, RowFacts, WorkAheadFact,
+    WorkAheadNote, apply_pipeline_counters, apply_work_ahead, branch_link, branch_state_text,
+    caps_line, halted_rows, hosted_rows, hosted_rows_of_status, lanes_view_rows,
     lanes_view_rows_with, run_lifecycle_text, runs_on_text, time_in_job,
 };
 pub use locations::{
@@ -169,6 +175,7 @@ pub use remote_claims::{
 pub use roots::{LaneRootResolver, LaneTables};
 pub use runs::{LaneActivity, LaneLiveSource, LaneRuns, OwnedScope, SOURCE_NAME};
 pub use scope::LaneRunScope;
+pub use set_pipeline::{PipelineSet, pipeline_set_message, toggle_pipeline, toggle_pipeline_now};
 pub use settings::{LanesHostSettings, LanesOnInterruption, LanesOnLastWindowClose, LanesSettings};
 pub use staleness::{
     PinnedTree, Staleness, StalenessCheck, run_staleness_script, staleness_answer,
@@ -179,7 +186,7 @@ pub use status_doc::{
 };
 pub use store::{
     LANE_PREFIX, LANES_NAMESPACE, OWNER_PREFIX, delete_lane, delete_owner, put_lane, put_owner,
-    read_state, read_state_in, set_job_commit, write_state,
+    put_work_ahead, read_state, read_state_in, read_work_ahead, set_job_commit, write_state,
 };
 pub use summary::{
     HandoverNote, KindCount, StartableWorkflow, SummaryAbout, SummaryInputs, SummarySection,
@@ -192,6 +199,16 @@ pub use task_trees::{
 pub use wait_graph_source::{LanesEdgeSource, sync_wait_graph_source};
 pub use wait_text::{WaitTextFn, WaitTextFormatters};
 pub use window_lanes::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message};
+pub use work_ahead_resolve::{
+    ParentChoice, RebaseArgs, ResolveRequest, continue_on, park, rebase_onto_default, split_leaves,
+    waiting_children,
+};
+
+/// Hands the user setting `lanes.pipelining` to the definition validators.
+fn sync_pipelining(cx: &mut App) {
+    use ::settings::Settings as _;
+    definitions::set_pipelining(LanesSettings::get_global(cx).pipelining);
+}
 
 /// Registers the settings, the `lanes` definition folder and the prompt check, the `lanes` state
 /// exporter, the live and activity sources, and the `lane-run-scope` approval hook, all over one
@@ -202,6 +219,9 @@ pub use window_lanes::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_messa
 pub fn init(cx: &mut App) {
     use ::settings::Settings as _;
     LanesSettings::register(cx);
+    sync_pipelining(cx);
+    cx.observe_global::<::settings::SettingsStore>(sync_pipelining)
+        .detach();
     definitions::register(cx);
     LanesExporter::register();
     // A group's finish guard reads its steps' results (and where they landed) from their task
@@ -296,6 +316,8 @@ mod lane_tree_tests;
 #[cfg_attr(not(test), allow(unused))]
 mod locations_tests;
 #[cfg(test)]
+mod pipeline_counters_tests;
+#[cfg(test)]
 mod prepare_tests;
 #[cfg(test)]
 mod progress_write_tests;
@@ -320,3 +342,7 @@ pub mod test_support;
 mod wait_graph_scenarios_tests;
 #[cfg(test)]
 mod wait_graph_source_tests;
+#[cfg(test)]
+mod work_ahead_resolve_tests;
+#[cfg(test)]
+mod work_ahead_watch_tests;

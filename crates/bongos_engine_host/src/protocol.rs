@@ -120,6 +120,8 @@ pub enum LanesVerb {
     Pick,
     Status,
     AcceptGraph,
+    /// A person's choice for a worked-ahead task whose parent changed.
+    ResolveParentChange,
 }
 
 /// Control of the host itself.

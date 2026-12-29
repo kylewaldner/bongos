@@ -69,6 +69,9 @@ pub struct RunnerSnapshot {
     /// The rules and forced modes other features add to runs' steps
     /// ([`crate::tool_policy::ExtraPolicyRules`]), read whatever `unattended_runs.enabled` says.
     pub extra_policy: crate::tool_policy::ExtraPolicies,
+    /// The work-ahead hook of each run a lane works ahead of its parent, by run id; a run with no
+    /// entry runs no work-ahead hook.
+    pub work_ahead: BTreeMap<String, crate::runner_claude::WorkAheadHook>,
 }
 
 /// The two texts that explain the engine-owned result fields to an agent, one for an unattended

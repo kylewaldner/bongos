@@ -32,9 +32,10 @@ use bongos_core::time::{Clock, SystemClock};
 use bongos_forge::{CallOptions, Forge, RepoRef, Token};
 use bongos_hosted_model::cache_budget::{self as budget, BudgetCache};
 use bongos_hosted_model::cache_key::{self, KeyError};
-use bongos_hosted_model::generate::{ACTIONS_API_ENV, CLONES_DIR, GITHUB_TOKEN_ENV, keyed_paths};
+use bongos_hosted_model::generate::{CLONES_DIR, keyed_paths};
 use bongos_hosted_model::plan::{HostedPlan, KeyedCache, PlanCache};
 use bongos_hosted_model::prune;
+use bongos_hosted_model::tokens::{EnvVar, TokenRef, TokenSource};
 use bongos_project_profile_model::format::{Cache, CacheBudget};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -710,12 +711,7 @@ pub(crate) fn prepare_clone_with(
     let Some(state_dir) = clone.parent().and_then(Path::parent) else {
         return Ok(());
     };
-    let repositories = [crate::checkouts::Repository {
-        name: repository.name.clone(),
-        url: repository.url.clone(),
-        token_variable: repository.token.clone(),
-        keep: Vec::new(),
-    }];
+    let repositories = [crate::checkouts::Repository::for_warm(repository)];
     smol::block_on(crate::checkouts::prepare_at_tip_with(
         state_dir,
         headless,
@@ -738,10 +734,10 @@ pub(crate) fn redact_token(
         .ok()
         .and_then(|repository| env(&repository.token))
         .filter(|value| !value.is_empty());
-    match secret {
-        Some(secret) => text.replace(secret.as_str(), "<redacted>"),
-        None => text,
-    }
+    bongos_redact::Redactor::new(secret.map(bongos_redact::SecretValue::new))
+        .with_marker("<redacted>")
+        .redact_str(&text)
+        .into_owned()
 }
 
 /// A delimiter for the multi-line values of the output file, random so no value can end it.
@@ -840,12 +836,10 @@ pub fn run_cache_key_with(
         .ok()
         .and_then(|repository| env(&repository.token))
         .filter(|value| !value.is_empty());
+    let redactor = bongos_redact::Redactor::new(secret.map(bongos_redact::SecretValue::new))
+        .with_marker("<redacted>");
     let mut say = |line: String| {
-        let line = match &secret {
-            Some(secret) => line.replace(secret.as_str(), "<redacted>"),
-            None => line,
-        };
-        log(&line);
+        log(&redactor.redact_str(&line));
     };
     let profile = &request.profile;
     let outcomes = keys_from_forge_with(forge, request, env, tools.as_ref());
@@ -979,14 +973,7 @@ pub(crate) fn run_answer_with(
     }
 }
 
-/// The call options with the Actions credential alone (see [`actions_call`]).
-pub fn actions_options(env: &dyn Fn(&str) -> Option<String>) -> CallOptions {
-    [ACTIONS_API_ENV, GITHUB_TOKEN_ENV]
-        .iter()
-        .find_map(|name| env(name).filter(|value| !value.is_empty()))
-        .map(|token| CallOptions::with_token(Token::new(token)))
-        .unwrap_or_default()
-}
+pub use crate::tokens::actions_options;
 
 /// The repository the workflows run in and the call options with the Actions credential: the
 /// actions token the workflow passes, else the job's own token, else the provider's own sign-in
@@ -1003,6 +990,17 @@ pub fn actions_call(
     Ok((slug, call))
 }
 
+/// The variables whose values [`redacting`] replaces: the warm repository's token, when the
+/// request has one, then the Actions credential's.
+pub(crate) fn redacted_vars(request: &KeyRequest) -> Vec<EnvVar> {
+    let token = request
+        .warm
+        .as_ref()
+        .ok()
+        .map(|repository| TokenRef::new(repository.token.as_str()));
+    TokenSource::for_warm(token.as_ref()).all_secret_vars()
+}
+
 /// A line sink that replaces the values of the credentials `env` holds.
 fn redacting<'a>(
     env: &'a dyn Fn(&str) -> Option<String>,
@@ -1010,22 +1008,16 @@ fn redacting<'a>(
     log: &'a mut dyn FnMut(&str),
     prefix: &'a str,
 ) -> impl FnMut(String) + 'a {
-    let mut secrets: Vec<String> = Vec::new();
-    if let Ok(repository) = &request.warm {
-        secrets.extend(env(&repository.token));
-    }
-    secrets.extend(
-        [ACTIONS_API_ENV, GITHUB_TOKEN_ENV]
-            .iter()
-            .filter_map(|name| env(name)),
-    );
+    let mut secrets: Vec<String> = redacted_vars(request)
+        .iter()
+        .filter_map(|var| env(var.as_str()))
+        .collect();
     secrets.retain(|value| !value.is_empty());
+    let redactor =
+        bongos_redact::Redactor::new(secrets.into_iter().map(bongos_redact::SecretValue::new))
+            .with_marker("<redacted>");
     move |line: String| {
-        let mut line = format!("{prefix}: {line}");
-        for secret in &secrets {
-            line = line.replace(secret.as_str(), "<redacted>");
-        }
-        log(&line);
+        log(&redactor.redact_str(&format!("{prefix}: {line}")));
     }
 }
 

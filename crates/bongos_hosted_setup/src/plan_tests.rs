@@ -189,3 +189,26 @@ fn the_verify_key_is_outside_the_statement_and_scrubbed() {
     assert!(!output.render().contains(TOKEN));
     assert!(line.contains(SECRET), "{line}");
 }
+
+#[test]
+fn a_scrubbed_document_still_parses_back_with_its_keys() {
+    let env = |name: &str| (name == "APP_TOKEN").then(|| TOKEN.to_string());
+    let scrub = crate::plan::input_scrub(&input(false), &env);
+    let mut document = serde_json::json!({
+        "note": format!("denied for {TOKEN}"),
+        "items": [format!("{TOKEN} first"), {"inner": format!("x {TOKEN}")}],
+        "count": 3,
+        "flag": true,
+    });
+    let keys_before: Vec<String> = document.as_object().unwrap().keys().cloned().collect();
+
+    crate::plan::scrub_value(&scrub, &mut document);
+
+    let text = serde_json::to_string(&document).unwrap();
+    assert!(!text.contains(TOKEN), "{text}");
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed, document);
+    let keys_after: Vec<String> = parsed.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(keys_before, keys_after);
+    assert_eq!(parsed["count"], 3);
+}

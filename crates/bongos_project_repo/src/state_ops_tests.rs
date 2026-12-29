@@ -84,6 +84,42 @@ fn every_op() -> Vec<StateOp> {
 }
 
 #[test]
+fn a_closed_time_that_arrives_as_a_string_is_set() {
+    let root = TempDir::new().unwrap();
+    let writer = store(&root);
+    apply(
+        &writer,
+        vec![StateOp::Set {
+            task: "a".into(),
+            field: "closed".into(),
+            expected: None,
+            value: Some(toml::Value::String("2026-11-12T10:00:00Z".to_string())),
+        }],
+    );
+    let closed = task(&writer, "a").unwrap().closed;
+    assert_eq!(closed, Some("2026-11-12T10:00:00Z".parse().unwrap()));
+}
+
+#[test]
+fn a_closed_datetime_is_set() {
+    let root = TempDir::new().unwrap();
+    let writer = store(&root);
+    apply(
+        &writer,
+        vec![StateOp::Set {
+            task: "a".into(),
+            field: "closed".into(),
+            expected: None,
+            value: Some(toml::Value::Datetime(
+                "2026-11-12T10:00:00Z".parse().unwrap(),
+            )),
+        }],
+    );
+    let closed = task(&writer, "a").unwrap().closed;
+    assert_eq!(closed, Some("2026-11-12T10:00:00Z".parse().unwrap()));
+}
+
+#[test]
 fn every_state_op_round_trips_through_json() {
     for op in every_op() {
         let json = serde_json::to_string(&op).unwrap();

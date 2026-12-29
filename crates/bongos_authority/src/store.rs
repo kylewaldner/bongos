@@ -520,7 +520,8 @@ impl Inner {
 
     /// Checks that each ceded lane write of `writes` (at `ceded`) still names the lane's current
     /// version on `remote`, and that the same change rewrites the task the lane record holds,
-    /// at a version read.
+    /// at a version read: for a lane that works a leaf ahead of its parent (`work_ahead = true`),
+    /// the leaf's work-ahead record instead.
     async fn check_cede(
         &self,
         writes: &[RecordWrite],
@@ -543,21 +544,35 @@ impl Inner {
                 .next()
                 .flatten()
                 .filter(|record| record.handoff == self.config.handoff);
-            let task = record
-                .and_then(|record| record.body.parse::<toml::Table>().ok())
+            let table = record.and_then(|record| record.body.parse::<toml::Table>().ok());
+            let task = table
+                .as_ref()
                 .and_then(|table| table.get("task")?.as_str().map(str::to_string))
                 .ok_or_else(|| {
                     StateError::Denied(format!(
                         "{reference} cannot be ceded: its record names no task"
                     ))
                 })?;
-            let task_key = RecordKey::Task(task.clone());
+            // A lane that works a leaf ahead of its parent holds the leaf's work-ahead record,
+            // not a task record: that record is the one rewritten with it.
+            let work_ahead = table
+                .as_ref()
+                .and_then(|table| table.get("work_ahead")?.as_bool())
+                .unwrap_or(false);
+            let (held_key, held) = if work_ahead {
+                (
+                    RecordKey::WorkAhead(task.clone()),
+                    format!("the work-ahead record of {task}"),
+                )
+            } else {
+                (RecordKey::Task(task.clone()), format!("task {task}"))
+            };
             let rewritten = writes.iter().any(|write| {
-                write.key == task_key && write.body.is_some() && write.expected.is_some()
+                write.key == held_key && write.body.is_some() && write.expected.is_some()
             });
             if !rewritten {
                 return Err(StateError::Denied(format!(
-                    "{reference} can only be ceded with a rewrite of task {task}, which it holds, in the same change"
+                    "{reference} can only be ceded with a rewrite of {held}, which it holds, in the same change"
                 )));
             }
         }

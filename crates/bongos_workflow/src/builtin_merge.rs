@@ -8,6 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
+use bongos_work::forward_merge::{self, MergeCommit};
+
 use crate::worktrees::{At, Git, GitError, MergeError, short_id, task_git_dir, worktree_holding};
 
 /// The refusal for a task worktree with uncommitted changes.
@@ -379,53 +381,17 @@ async fn merge_commit(
     old: &str,
     run_head: &str,
 ) -> Result<String, ProjectMergeRefusal> {
-    let args = [
-        "merge-tree",
-        "--write-tree",
-        "--name-only",
-        "--no-messages",
-        old,
-        run_head,
-    ];
-    let output = git.output_at(tree, &args).await?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut lines = stdout.lines();
-    let merged_tree = lines.next().unwrap_or_default().trim().to_string();
-    match output.status.code() {
-        Some(0) if !merged_tree.is_empty() => {}
-        Some(1) => {
-            let mut files: Vec<String> = lines
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(str::to_string)
-                .collect();
-            files.dedup();
-            return Err(ProjectMergeRefusal::Conflict(files));
-        }
-        _ => {
-            return Err(GitError {
-                args: args.join(" "),
-                message: String::from_utf8_lossy(&output.stderr).trim().to_string(),
-            }
-            .into());
-        }
-    }
+    let safe = git.safe_at(tree, false);
     let message = request.commit_message();
-    Ok(git
-        .run_at(
-            tree,
-            &[
-                "commit-tree",
-                &merged_tree,
-                "-p",
-                old,
-                "-p",
-                run_head,
-                "-m",
-                &message,
-            ],
-        )
-        .await?)
+    match forward_merge::merge_commit(&safe, old, run_head, &message).await {
+        Ok(MergeCommit::Commit(commit)) => Ok(commit),
+        Ok(MergeCommit::Conflict(files)) => Err(ProjectMergeRefusal::Conflict(files)),
+        Err(error) => Err(GitError {
+            args: error.args,
+            message: error.message,
+        }
+        .into()),
+    }
 }
 
 /// The commit `reference` names.

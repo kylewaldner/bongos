@@ -23,6 +23,7 @@ bongos_hosted_model.workspace = true
 bongos_lanes.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
+bongos_redact.workspace = true
 bongos_work_model = { workspace = true, features = ["person-proof"] }
 chrono.workspace = true
 gpui.workspace = true
@@ -38,4 +39,5 @@ bongos_engine_cli.workspace = true
 bongos_project_profile_model.workspace = true
 bongos_core = { workspace = true, features = ["test-support"] }
 bongos_hosted_model = { workspace = true, features = ["test-support"] }
+bongos_redact = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }

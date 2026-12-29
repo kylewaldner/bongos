@@ -98,6 +98,16 @@ impl Forge for RetryingForge<'_> {
         self.retry(|| self.inner.pr_view(opts, repo, number))
     }
 
+    fn pr_set_base(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        number: u64,
+        new_base: &str,
+    ) -> Result<(), ForgeError> {
+        self.retry(|| self.inner.pr_set_base(opts, repo, number, new_base))
+    }
+
     fn workflow_dispatch(
         &self,
         opts: &CallOptions,

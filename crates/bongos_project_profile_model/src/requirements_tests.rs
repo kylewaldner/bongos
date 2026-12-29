@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 
 use bongos_lanes_model::LaneId;
 
+use crate::format::Variable;
 use crate::parse_profile;
-use crate::requirements::{Applied, Kind, SecretSource, graph, live_secret_names};
+use crate::requirements::{Applied, Kind, SecretSource, graph, live_secret_names, scope_covers};
 use crate::tokens::TokenScope;
 
 const PROFILE: &str = r#"schema = 1
@@ -179,4 +180,62 @@ fn the_graph_names_every_requirement_with_its_dependencies() {
         live_secret_names(&profile).into_iter().collect::<Vec<_>>(),
         ["TOKEN"]
     );
+}
+
+#[test]
+fn d5_scopes_cover_lane_implement_1_and_count_live_secrets_as_before() {
+    // (scope, covers `implement-1`, counted live, read as a logged-out timer's)
+    let rows = [
+        ("lane:implement", false, true, false),
+        ("lane:implement-3", false, true, false),
+        ("lane:implement-0", false, true, false),
+        ("lane:implement-007", false, true, false),
+        ("kind:", false, true, false),
+        ("lane:", false, true, false),
+        ("timer:", false, false, false),
+        ("timer:nightly", false, false, true),
+        ("bogus", false, true, false),
+        ("All", false, true, false),
+        (" all", false, true, false),
+        ("lane:implement-{lane_index}", true, true, false),
+    ];
+    let lane = LaneId::new("implement", 1);
+    let mut profile = parse_profile(
+        "profile.toml",
+        "schema = 1\nname = \"d5\"\n[timers.nightly]\nat = [\"04:30\"]\nlogged_out = true\n",
+    )
+    .unwrap();
+    for (index, (scope, ..)) in rows.iter().enumerate() {
+        profile.variable.push(Variable {
+            scope: scope.to_string(),
+            name: format!("VAR_{index}"),
+            secret: Some(format!("SECRET_{index}")),
+            ..Variable::default()
+        });
+    }
+    let applied = Applied {
+        lanes: [(lane.clone(), BTreeMap::new())].into(),
+    };
+    let requirements = graph(&profile, &applied, &TokenScope::default());
+    let live = live_secret_names(&profile);
+    for (index, (scope, covers, is_live, logged_out)) in rows.into_iter().enumerate() {
+        assert_eq!(scope_covers(scope, &lane), covers, "{scope}");
+        let secret = format!("SECRET_{index}");
+        assert_eq!(live.contains(&secret), is_live, "{scope}");
+        let requirement = requirements
+            .iter()
+            .find(|requirement| requirement.id == format!("secret:{secret}"))
+            .unwrap_or_else(|| panic!("no secret for {scope}"));
+        let lanes: &[LaneId] = if covers {
+            std::slice::from_ref(&lane)
+        } else {
+            &[]
+        };
+        assert_eq!(requirement.lanes, lanes, "{scope}");
+        assert!(
+            matches!(requirement.kind, Kind::Secret { logged_out: found, .. } if found == logged_out),
+            "{scope}: {:?}",
+            requirement.kind
+        );
+    }
 }

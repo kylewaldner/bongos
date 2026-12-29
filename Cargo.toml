@@ -274,6 +274,7 @@ members = [
     "crates/bongos_project_repo_model",
     "crates/bongos_prompts",
     "crates/bongos_prompts_model",
+    "crates/bongos_redact",
     "crates/bongos_markdown",
     "crates/bongos_markdown_model",
     "crates/bongos_terminal",
@@ -624,6 +625,7 @@ bongos_project_repo = { path = "crates/bongos_project_repo" }
 bongos_project_repo_model = { path = "crates/bongos_project_repo_model" }
 bongos_prompts = { path = "crates/bongos_prompts" }
 bongos_prompts_model = { path = "crates/bongos_prompts_model" }
+bongos_redact = { path = "crates/bongos_redact" }
 bongos_markdown = { path = "crates/bongos_markdown" }
 bongos_markdown_model = { path = "crates/bongos_markdown_model" }
 bongos_terminal = { path = "crates/bongos_terminal" }
