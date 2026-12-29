@@ -26,7 +26,7 @@
 
 use bongos_approvals_model::{inside_job_text, job_run};
 use bongos_hosted::scrub::Scrub;
-use bongos_hosted_model::generate::{ACTIONS_API_ENV, GITHUB_TOKEN_ENV};
+use bongos_hosted_model::tokens::{EnvVar, TokenSource};
 use serde_json::Value;
 
 use super::github_dispatch::{attach_host, release_host};
@@ -49,7 +49,18 @@ pub const DECLINED: &str = "nothing was written";
 const MODE: &str = "hosted-setup";
 
 /// The variables whose values are never printed.
-pub(super) const SECRET_VARIABLES: [&str; 3] = [GITHUB_TOKEN_ENV, ACTIONS_API_ENV, "GH_TOKEN"];
+pub(super) fn secret_variables() -> Vec<EnvVar> {
+    TokenSource::ambient().all_secret_vars()
+}
+
+/// The set, non-empty values `lookup` gives for [`secret_variables`], in their order.
+pub(super) fn secret_values(lookup: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    secret_variables()
+        .iter()
+        .filter_map(|var| lookup(var.as_str()))
+        .filter(|value| !value.is_empty())
+        .collect()
+}
 
 /// `args` with `words` (a word and the two that follow it, as `github set up`) written as the word
 /// and `joined` (`github set-up`), so the words parse as the one verb.
@@ -272,11 +283,7 @@ fn ran(
 /// Runs the word `verb` for `project`; `None` when `verb` is not a headless word.
 pub(super) fn run(project: &ProjectRef, verb: &GithubWord, env: &dyn Env) -> Option<Outcome> {
     let request = Request::of(verb)?;
-    let secrets: Vec<String> = SECRET_VARIABLES
-        .iter()
-        .filter_map(|name| env.var(name))
-        .filter(|value| !value.is_empty())
-        .collect();
+    let secrets = secret_values(&|name| env.var(name));
     let printed = Printed {
         scrub: Scrub::new(secrets, Vec::<String>::new(), None),
         stdout: String::new(),
@@ -410,11 +417,7 @@ fn request_code(error: &RequestError) -> (i32, &str) {
 /// expected.
 pub(super) fn hand_over(project: &ProjectRef, verb: &ProjectWord, env: &dyn Env) -> Outcome {
     let ProjectWord::HandOver { to, yes, dry_run } = verb;
-    let secrets: Vec<String> = SECRET_VARIABLES
-        .iter()
-        .filter_map(|name| env.var(name))
-        .filter(|value| !value.is_empty())
-        .collect();
+    let secrets = secret_values(&|name| env.var(name));
     let printed = Printed {
         scrub: Scrub::new(secrets, Vec::<String>::new(), None),
         stdout: String::new(),

@@ -16,8 +16,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use bongos_forge::{CallOptions, Forge, ForgeError, GhForge, PrState, RepoRef, Token};
-use bongos_hosted_model::generate::{ACTIONS_API_ENV, GITHUB_TOKEN_ENV};
+use bongos_forge::{CallOptions, Forge, ForgeError, GhForge, PrState, RepoRef};
 use bongos_project_repo::GithubLanesSettings;
 use bongos_work_model::commands::{Context, Outcome, set_result};
 use bongos_work_model::groups::branch_group_of;
@@ -353,14 +352,14 @@ impl Provider {
     /// The `gh` command line: the token of a workflow run (the actions token, else the job's own)
     /// when there is one, else `gh`'s own sign-in.
     pub fn gh() -> Self {
-        let call = [ACTIONS_API_ENV, GITHUB_TOKEN_ENV]
-            .iter()
-            .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
-            .map(|token| CallOptions::with_token(Token::new(token)))
-            .unwrap_or_default();
+        Self::gh_with(&|name| std::env::var(name).ok())
+    }
+
+    /// [`Self::gh`] with its token read through `lookup` instead of the process's environment.
+    pub fn gh_with(lookup: &dyn Fn(&str) -> Option<String>) -> Self {
         Self {
             forge: Arc::new(GhForge::new()),
-            call,
+            call: bongos_hosted::tokens::actions_options(lookup),
             signed_in: Arc::new(gh_signed_in),
         }
     }
