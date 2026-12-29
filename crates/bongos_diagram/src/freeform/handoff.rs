@@ -1,7 +1,7 @@
 //! Send to chat for a sketch: the chat pick, the prompt, and the send.
 //!
 //! `diagram: send to chat` on a shared freeform diagram asks which chat (the task's running ones,
-//! then "New Claude session" and "New Codex session"), then asks for the message: a first line
+//! then "New Claude session"), then asks for the message: a first line
 //! naming the canvas, its outline and its notes, and `diagram.handoff_prompt` after it, to edit.
 //! RET sends it and submits it. Before anything is started or sent the outline is written again
 //! ([`outline_file::ensure_current`]) and the diagram's visibility is read again; either one failing
@@ -31,9 +31,6 @@ use crate::view::DiagramView;
 /// The pick row that starts a Claude session.
 pub const NEW_CLAUDE: &str = "New Claude session";
 
-/// The pick row that starts a Codex session.
-pub const NEW_CODEX: &str = "New Codex session";
-
 /// The kind of chat a new session is.
 pub const CHAT_TYPE: &str = "implement";
 
@@ -60,12 +57,12 @@ pub enum Target {
     New(Agent),
 }
 
-/// The rows of the pick: the labels of `chats`, then the two new sessions.
+/// The rows of the pick: the labels of `chats`, then the new session.
 pub fn rows(chats: &[RunningChat]) -> Vec<String> {
     chats
         .iter()
         .map(|chat| chat.1.clone())
-        .chain([NEW_CLAUDE.to_string(), NEW_CODEX.to_string()])
+        .chain([NEW_CLAUDE.to_string()])
         .collect()
 }
 
@@ -74,7 +71,6 @@ pub fn target(chats: &[RunningChat], index: usize) -> Option<Target> {
     match index.checked_sub(chats.len()) {
         None => chats.get(index).map(|chat| Target::Chat(chat.0.clone())),
         Some(0) => Some(Target::New(Agent::Claude)),
-        Some(1) => Some(Target::New(Agent::Codex)),
         Some(_) => None,
     }
 }

@@ -423,15 +423,8 @@ async fn test_the_header_says_a_missing_cli_is_missing_and_how_to_fix_it(cx: &mu
         listing.health
     );
     assert!(fix.contains("chats.agents.claude.command"));
-    // Codex is not affected.
-    assert!(
-        listing
-            .health
-            .iter()
-            .any(|line| line.starts_with("codex: ready")),
-        "{:?}",
-        listing.health
-    );
+    // Only Claude is listed.
+    assert_eq!(listing.health.len(), 1, "{:?}", listing.health);
     let text = view_text(&list, cx);
     assert!(
         text.contains(&format!("claude: not found - {fix}")),
@@ -547,7 +540,7 @@ async fn test_the_list_state_survives_a_new_list(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_the_last_agent_is_saved_and_offered_first_in_a_new_run(cx: &mut TestAppContext) {
     let h = harness(cx, true, 60, &[]).await;
-    // The newest chat on record is claude's; the saved agent wins over it.
+    // A saved agent wins over the newest chat on record.
     let record = write_chat(
         &h.scope,
         &h.cwd,
@@ -558,8 +551,8 @@ async fn test_the_last_agent_is_saved_and_offered_first_in_a_new_run(cx: &mut Te
     wait_indexed(&h, &[&record.id], cx).await;
     assert_eq!(cx.update(|cx| crate::commands::last_agent(cx)), None);
     h.runtime
-        .update(cx, |runtime, cx| runtime.set_last_agent(Agent::Codex, cx));
-    saved(LAST_AGENT_KEY, Some("codex"), cx).await;
+        .update(cx, |runtime, cx| runtime.set_last_agent(Agent::Claude, cx));
+    saved(LAST_AGENT_KEY, Some("claude"), cx).await;
 
     // A runtime of a new run knows nothing in memory.
     let store = h.store.clone();
@@ -569,7 +562,7 @@ async fn test_the_last_agent_is_saved_and_offered_first_in_a_new_run(cx: &mut Te
     assert_eq!(fresh.read_with(cx, |runtime, _| runtime.last_agent()), None);
     assert_eq!(
         cx.update(|cx| crate::commands::last_agent(cx)),
-        Some(Agent::Codex)
+        Some(Agent::Claude)
     );
 }
 

@@ -506,10 +506,10 @@ fn test_cleanup_deletes_only_when_sure() {
 // The agents offered.
 
 #[gpui::test]
-async fn test_a_missing_cli_is_not_offered(cx: &mut TestAppContext) {
-    let h = harness(cx, true, 60, &[]).await;
+async fn test_only_claude_is_offered(cx: &mut TestAppContext) {
+    let _h = harness(cx, true, 60, &[]).await;
     let health = cx.update(|cx| crate::ChatHealth::global(cx).unwrap());
-    wait_for(cx, "both CLIs probed", STARTUP, |cx| {
+    wait_for(cx, "the CLI probed", STARTUP, |cx| {
         health.read_with(cx, |health, _| {
             !health.is_probing()
                 && health
@@ -527,12 +527,10 @@ async fn test_a_missing_cli_is_not_offered(cx: &mut TestAppContext) {
                 .collect()
         })
     };
-    assert_eq!(offered(None, cx), [Agent::Claude, Agent::Codex]);
-    // The last agent comes first.
-    assert_eq!(
-        offered(Some(Agent::Codex), cx),
-        [Agent::Codex, Agent::Claude]
-    );
+    assert_eq!(offered(None, cx), [Agent::Claude]);
+    assert_eq!(offered(Some(Agent::Claude), cx), [Agent::Claude]);
+    // A last agent kept from the retired Codex offers Claude first.
+    assert_eq!(offered(Some(Agent::Codex), cx), [Agent::Claude]);
     let labels: Vec<String> = health.read_with(cx, |health, _| {
         agent_choices(health.all(), None)
             .into_iter()
@@ -540,29 +538,46 @@ async fn test_a_missing_cli_is_not_offered(cx: &mut TestAppContext) {
             .collect()
     });
     assert!(labels[0].starts_with("claude: Claude Code"), "{labels:?}");
+}
 
-    // Codex's command is not there: it is not offered, even as the last agent.
-    let missing = h.base.join("no-such-codex");
-    cx.update(|cx| {
-        SettingsStore::update_global(cx, |store: &mut SettingsStore, cx| {
-            store.update_user_settings(cx, |content| {
-                let agents = content
-                    .chats
-                    .get_or_insert_default()
-                    .agents
-                    .get_or_insert_default();
-                agents.codex.get_or_insert_default().command =
-                    Some(missing.to_string_lossy().into_owned());
-            });
-        });
-    });
-    wait_for(cx, "codex not found", STARTUP, |cx| {
-        health.read_with(cx, |health, _| {
-            health.health(Agent::Codex).state == HealthState::NotFound
-        })
+#[gpui::test]
+async fn test_a_stored_codex_last_agent_offers_claude_first_and_is_not_rewritten(
+    cx: &mut TestAppContext,
+) {
+    let _h = harness(cx, true, 60, &[]).await;
+    let health = cx.update(|cx| crate::ChatHealth::global(cx).unwrap());
+    wait_for(cx, "the CLI probed", STARTUP, |cx| {
+        health.read_with(cx, |health, _| !health.is_probing())
     })
     .await;
-    assert_eq!(offered(Some(Agent::Codex), cx), [Agent::Claude]);
+    cx.update(|cx| {
+        crate::view_state::write(
+            crate::view_state::LAST_AGENT_KEY,
+            Some("codex".to_string()),
+            cx,
+        )
+    });
+    wait_for(cx, "the saved last agent", STARTUP, |cx| {
+        cx.update(|cx| crate::view_state::read(crate::view_state::LAST_AGENT_KEY, cx))
+            .as_deref()
+            == Some("codex")
+    })
+    .await;
+    let last = cx.update(|cx| crate::commands::last_agent(cx));
+    let offered: Vec<Agent> = health.read_with(cx, |health, _| {
+        agent_choices(health.all(), last)
+            .into_iter()
+            .map(|(agent, _)| agent)
+            .collect()
+    });
+    assert_eq!(offered.first(), Some(&Agent::Claude));
+    assert_eq!(offered, [Agent::Claude]);
+    // Reading it never rewrites the stored value.
+    assert_eq!(
+        cx.update(|cx| crate::view_state::read(crate::view_state::LAST_AGENT_KEY, cx))
+            .as_deref(),
+        Some("codex")
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
