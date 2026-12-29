@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{KeyBinding, KeyContext, Keymap, Keystroke, TestAppContext};
-use settings::{BaseKeymap, KeybindSource, KeymapFile, MetaModifier};
+use settings::{BaseKeymap, KeybindSource, KeymapFile, KeymapFileLoadResult, MetaModifier};
 use workspace::AppState;
 
 /// The platforms a profile row is checked on.
@@ -52,6 +52,9 @@ pub enum Load {
     },
     /// Each asset loaded with `KeymapFile::load_asset` in order, with its source.
     Files(&'static [(&'static str, KeybindSource)]),
+    /// Each asset loaded as in `Files`, then a keymap file given as JSON text, as a host loads its
+    /// own blocks after the shipped keymaps.
+    FilesWithHost(&'static [(&'static str, KeybindSource)], &'static str),
 }
 
 impl Load {
@@ -91,6 +94,7 @@ impl Load {
                 })
                 .collect(),
             Load::Files(files) => vec![Loaded::Files(files)],
+            Load::FilesWithHost(files, host) => vec![Loaded::FilesWithHost(files, host)],
         }
     }
 }
@@ -112,6 +116,7 @@ enum Loaded {
         without: &'static str,
     },
     Files(&'static [(&'static str, KeybindSource)]),
+    FilesWithHost(&'static [(&'static str, KeybindSource)], &'static str),
 }
 
 impl Loaded {
@@ -145,6 +150,14 @@ impl Loaded {
                 }
                 all
             }),
+            Loaded::FilesWithHost(files, host) => {
+                let mut all = Loaded::Files(files).bindings(cx);
+                all.extend(cx.update(|cx| match KeymapFile::load(host, cx) {
+                    KeymapFileLoadResult::Success { key_bindings } => key_bindings,
+                    _ => panic!("the host block does not load"),
+                }));
+                all
+            }
         }
     }
 
@@ -167,6 +180,7 @@ impl Loaded {
                 let paths: Vec<&str> = files.iter().map(|(path, _)| *path).collect();
                 paths.join(" + ")
             }
+            Loaded::FilesWithHost(files, _) => format!("{} + host", Loaded::Files(files).label()),
         }
     }
 }
