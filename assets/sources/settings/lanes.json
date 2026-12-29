@@ -21,6 +21,9 @@
     // The largest file, in bytes, kept when a lane tree is saved before a reset; larger files
     // are skipped and listed.
     "save_max_file_bytes": 10485760,
+    // Whether a project's [pipeline] table in lanes.toml takes effect. On by default. While it
+    // is off the table is read and ignored.
+    "pipelining": true,
     // How the engine host that runs lanes behaves.
     "host": {
       // Seconds an engine host with no lane running and no client waits before it exits.
