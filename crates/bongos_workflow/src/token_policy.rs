@@ -27,6 +27,7 @@ use bongos_workflow_model::{Definition, EnvEdit, Failure, FailureReason, NodeKey
 
 use crate::gate_policy::GateFacts;
 use crate::project_sources::RunProjects;
+use crate::repo_access::RepoAccess;
 use crate::runtime::RunBinding;
 
 /// Where a run's token grants were read from; a refusal names it.
@@ -135,16 +136,19 @@ impl TokenRefusal {
 ///
 /// The chosen token is [`choose`] over what the run holds: the default and the grants matching
 /// `facts` (workflow, layer and hash). With no facts (the run's record was not read) only the
-/// default is held. A repository the run does not touch (neither the primary nor bound by the
-/// profile) is left out.
+/// default is held. The statements name a token of the primary repository; every other one takes
+/// its default (when no primary is known, each is checked against them). A repository the run
+/// does not touch (neither the primary nor bound by the profile) is left out.
 ///
 /// With the grants [`TokenGrants::Off`], or for a repository without a `tokens` table, the edits
 /// are returned unchanged and the statements ignored. With the grants
-/// [`TokenGrants::Unread`] only the default is held: the edits are returned unchanged (the
-/// declarations that would name the other tokens were not read) and a node or workflow that
-/// asks for a token by name is refused, naming why the grants were not read.
+/// [`TokenGrants::Unread`] only the default is held: a node or workflow that asks for a token by
+/// name is refused, naming why the grants were not read, and otherwise the edits keep no token
+/// but the defaults, as [`defaults_only`] tells them apart with `declared` (the repositories
+/// [`crate::repo_access::declared`] gives).
 pub fn node_edits(
     edits: Vec<EnvEdit>,
+    declared: &[RepoAccess],
     grants: &TokenGrants,
     facts: Option<&GateFacts>,
     workflow_statement: Option<&str>,
@@ -163,7 +167,11 @@ pub fn node_edits(
                     workflow: facts.map_or(UNKNOWN, |facts| &facts.workflow).to_string(),
                     reason: reason.clone(),
                 }),
-                None => Ok(unchanged(edits)),
+                None => Ok(unchanged(defaults_only(
+                    edits,
+                    declared,
+                    facts.and_then(|facts| facts.repository.as_deref()),
+                ))),
             };
         }
         TokenGrants::Read {
@@ -210,6 +218,13 @@ pub fn node_edits(
             if facts.is_some() { grants } else { &[] },
             &token_facts,
         );
+        // The statements name a token of the primary repository; any other takes its default.
+        // With no primary known each repository is checked against them.
+        let (workflow_statement, node_statement) = if primary.is_none() || is_primary {
+            (workflow_statement, node_statement)
+        } else {
+            (None, None)
+        };
         let choice = choose(
             repository,
             &held,
@@ -252,16 +267,47 @@ pub fn node_edits(
     Ok(NodeEdits { edits, chosen })
 }
 
+/// `edits` keeping no repository token but the defaults, for a run whose grants were not read:
+/// every `SetSecret` edit of a declared repository's other token is removed. When the run names
+/// a repository (`primary`) that is not among `declared`, its other tokens cannot be told from
+/// other secrets, so every `SetSecret` edit but a declared default is removed.
+fn defaults_only(
+    edits: Vec<EnvEdit>,
+    declared: &[RepoAccess],
+    primary: Option<&str>,
+) -> Vec<EnvEdit> {
+    let known = primary.is_none_or(|name| declared.iter().any(|access| access.name == name));
+    let is_default = |secret: &String| declared.iter().any(|access| access.token == *secret);
+    let is_other = |secret: &String| {
+        declared
+            .iter()
+            .any(|access| access.other_tokens.contains(secret))
+    };
+    edits
+        .into_iter()
+        .filter(|edit| match edit {
+            EnvEdit::SetSecret { secret, .. } if known => !is_other(secret),
+            EnvEdit::SetSecret { secret, .. } => is_default(secret) && !is_other(secret),
+            _ => true,
+        })
+        .collect()
+}
+
 /// [`node_edits`] of `node` of `definition` in a run bound as `binding`: the run's edits, the
 /// grants read when the node started and the run's gate facts, with the workflow's and the node's
-/// `token` as the statements.
+/// `token` as the statements. The declared repositories are read only when the grants were not.
 pub fn node_edits_for(
     binding: &RunBinding,
     definition: &Definition,
     node: &str,
 ) -> Result<NodeEdits, TokenRefusal> {
+    let declared = match binding.setup.token_grants {
+        TokenGrants::Unread(_) => crate::repo_access::declared(),
+        _ => Vec::new(),
+    };
     node_edits(
         binding.setup.env_edits(),
+        &declared,
         &binding.setup.token_grants,
         binding.setup.gate.as_ref(),
         definition.token.as_ref().map(|token| token.value.as_str()),

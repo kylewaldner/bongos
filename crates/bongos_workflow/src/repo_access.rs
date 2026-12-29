@@ -24,6 +24,9 @@ pub struct RepoAccess {
     /// The name of the secret (and of the environment variable of the engine's process) that holds
     /// the repository's token.
     pub token: String,
+    /// The secrets of the repository's other tokens (those of its `tokens` table besides the
+    /// default); empty for a repository without that table.
+    pub other_tokens: Vec<String>,
 }
 
 /// What git is told for a node: the repository's URL and the `credential.helper` value.
@@ -58,12 +61,44 @@ pub fn set_open_declared(read: impl Fn() -> Vec<RepoAccess> + Send + Sync + 'sta
 /// The declared repositories that have a token: those the open projects declare now, then those
 /// of the settings with another name.
 pub fn declared() -> Vec<RepoAccess> {
+    #[cfg(test)]
+    if let Some(declared) = TEST_DECLARED.with(|declared| declared.borrow().clone()) {
+        return declared;
+    }
     let open = OPEN_DECLARED
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let snapshot = DECLARED.read().unwrap_or_else(|e| e.into_inner()).clone();
     merge_declared(open.map(|read| read()).unwrap_or_default(), snapshot)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What [`declared`] answers on this thread in place of the process's lists, while a
+    /// [`DeclaredOnThisThread`] lives.
+    static TEST_DECLARED: std::cell::RefCell<Option<Vec<RepoAccess>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Makes [`declared`] answer `declared` on this thread until it is dropped, so a test never
+/// changes what another test reads.
+#[cfg(test)]
+pub(crate) struct DeclaredOnThisThread(());
+
+#[cfg(test)]
+impl DeclaredOnThisThread {
+    pub(crate) fn new(declared: Vec<RepoAccess>) -> Self {
+        TEST_DECLARED.with(|cell| *cell.borrow_mut() = Some(declared));
+        Self(())
+    }
+}
+
+#[cfg(test)]
+impl Drop for DeclaredOnThisThread {
+    fn drop(&mut self) {
+        TEST_DECLARED.with(|cell| *cell.borrow_mut() = None);
+    }
 }
 
 /// `open` with every entry of `snapshot` whose name it does not have: a project's declaration

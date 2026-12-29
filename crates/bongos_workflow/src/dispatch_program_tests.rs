@@ -249,6 +249,7 @@ fn remote_takes_the_hosts_of_the_declared_url_over_a_local_origin() {
         name: "r".to_string(),
         url: "https://github.com/o/r.git".to_string(),
         token: "R_TOKEN".to_string(),
+        other_tokens: Vec::new(),
     }];
     assert_eq!(
         task_remote_hosts(&git(root.path()), &binding, &declared),
@@ -736,7 +737,7 @@ fn start_flow(
 }
 
 #[test]
-fn node_token_work_alone_reaches_a_program_and_its_push_uses_it() {
+fn node_token_work_alone_reaches_a_program_and_its_git_helper_names_it() {
     use crate::token_policy_tests::{SHIP_VALUE, WORK_VALUE, read_grants};
     let root = TempDir::new().unwrap();
     // The shim refuses a command looked up through a relative or empty `PATH` entry.
@@ -766,11 +767,14 @@ fn node_token_work_alone_reaches_a_program_and_its_push_uses_it() {
         root.path(),
         &["init", "-q", "--bare", &remote.to_string_lossy()],
     );
-    crate::repo_access::set_declared(vec![crate::repo_access::RepoAccess {
-        name: "app".to_string(),
-        url: remote.to_string_lossy().into_owned(),
-        token: "WORK_TOKEN".to_string(),
-    }]);
+    // Declared for this thread alone, so no other test reads it.
+    let _declared =
+        crate::repo_access::DeclaredOnThisThread::new(vec![crate::repo_access::RepoAccess {
+            name: "app".to_string(),
+            url: remote.to_string_lossy().into_owned(),
+            token: "WORK_TOKEN".to_string(),
+            other_tokens: vec!["SHIP_TOKEN".to_string()],
+        }]);
     // The workflow holds `ship` too, but no statement asks for it.
     let binding = token_binding(
         root.path(),
@@ -786,8 +790,9 @@ fn node_token_work_alone_reaches_a_program_and_its_push_uses_it() {
         if let Some(finish) = kind.poll().pop() {
             break finish;
         }
+        // A hang guard only: the loop ends as soon as the program finishes.
         assert!(Instant::now() < deadline, "the program did not finish");
-        std::thread::yield_now();
+        std::thread::sleep(Duration::from_millis(10));
     };
     assert_eq!(finish.outcome, Ok(json!({ "status": "ready" })));
 
@@ -810,8 +815,9 @@ fn node_token_work_alone_reaches_a_program_and_its_push_uses_it() {
             .all(|value| !value.as_str().unwrap_or_default().contains(SHIP_VALUE)),
         "the ship token reached the node"
     );
-    // The push went to the declared remote, and git would ask the engine's helper for the
-    // token in `GH_TOKEN`: the work token.
+    // The push went to the declared remote (a local path, so git asked no helper), and the one
+    // credential helper git is configured with names `GH_TOKEN`, which holds the work token. The
+    // helper itself is not run here: in a test the engine's executable is the test binary.
     let pushed = futures::executor::block_on(git(root.path()).run(
         &remote,
         &["rev-parse", "--verify", "refs/heads/work-branch"],

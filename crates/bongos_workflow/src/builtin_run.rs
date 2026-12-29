@@ -185,6 +185,7 @@ fn declared_access(cx: &gpui::App) -> Vec<crate::repo_access::RepoAccess> {
                 name: repository.name,
                 url: repository.url?,
                 token: repository.token?,
+                other_tokens: Vec::new(),
             })
         })
         .collect()
@@ -236,10 +237,17 @@ pub(crate) fn open_declared_access(
             if declared.url.is_empty() || found.iter().any(|known| known.name == declared.name) {
                 continue;
             }
+            let other_tokens = declared
+                .named_tokens
+                .iter()
+                .filter(|named| !named.default && named.secret != token)
+                .map(|named| named.secret.clone())
+                .collect();
             found.push(crate::repo_access::RepoAccess {
                 name: declared.name,
                 url: declared.url,
                 token,
+                other_tokens,
             });
         }
     }

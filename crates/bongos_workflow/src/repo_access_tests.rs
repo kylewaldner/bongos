@@ -13,6 +13,7 @@ fn access(name: &str, token: &str) -> RepoAccess {
         name: name.to_string(),
         url: format!("https://example.test/{name}.git"),
         token: token.to_string(),
+        other_tokens: Vec::new(),
     }
 }
 
