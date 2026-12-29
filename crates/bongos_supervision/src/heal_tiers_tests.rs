@@ -307,7 +307,7 @@ fn the_model_thresholds_default_to_the_settings_defaults(cx: &mut TestAppContext
 
 #[test]
 fn the_rule_set_judges_the_heal_tiers_of_a_tree_as_heal_tiers_does() {
-    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles};
+    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles, RuleContext};
 
     let files = OwnedTreeFiles::from_files(
         [
@@ -329,7 +329,7 @@ fn the_rule_set_judges_the_heal_tiers_of_a_tree_as_heal_tiers_does() {
     let mut on = DefinitionRuleSet::default();
     crate::contribute(
         &mut on,
-        &CheckSettings::empty().with("supervision.enabled", true.into()),
+        &RuleContext::new(CheckSettings::empty().with("supervision.enabled", true.into())),
     );
     let found = on.tree_problems(&files.view());
     assert_eq!(found.len(), 1, "{found:?}");
@@ -339,16 +339,18 @@ fn the_rule_set_judges_the_heal_tiers_of_a_tree_as_heal_tiers_does() {
 
     // Supervision off in the settings: the check judges nothing, whatever the tree holds.
     let mut off = DefinitionRuleSet::default();
-    crate::contribute(&mut off, &CheckSettings::empty());
+    crate::contribute(&mut off, &RuleContext::new(CheckSettings::empty()));
     assert!(off.tree_problems(&files.view()).is_empty());
 
     // The table's path is the setting's.
     let mut moved = DefinitionRuleSet::default();
     crate::contribute(
         &mut moved,
-        &CheckSettings::empty()
-            .with("supervision.enabled", true.into())
-            .with("unattended_runs.routing.table", "other/table.toml".into()),
+        &RuleContext::new(
+            CheckSettings::empty()
+                .with("supervision.enabled", true.into())
+                .with("unattended_runs.routing.table", "other/table.toml".into()),
+        ),
     );
     assert!(moved.tree_problems(&files.view()).is_empty());
 }

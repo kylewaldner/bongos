@@ -404,7 +404,7 @@ fn the_folder_validator_names_file_and_line() {
 
 #[test]
 fn the_rule_set_judges_the_profiles_of_a_tree_as_project_profile_does() {
-    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles};
+    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles, RuleContext};
 
     let text = GOOD.replace("[lanes.build]", "[lanes.buidl]");
     let line = line_of(&text, "[lanes.buidl]");
@@ -422,7 +422,7 @@ fn the_rule_set_judges_the_profiles_of_a_tree_as_project_profile_does() {
     let mut on = DefinitionRuleSet::default();
     crate::contribute(
         &mut on,
-        &CheckSettings::empty().with("project_profile.enabled", true.into()),
+        &RuleContext::new(CheckSettings::empty().with("project_profile.enabled", true.into())),
     );
     let found = on.tree_problems(&tree(&text).view());
     assert_eq!(found.len(), 1, "{found:?}");
@@ -439,6 +439,6 @@ fn the_rule_set_judges_the_profiles_of_a_tree_as_project_profile_does() {
 
     assert!(on.tree_problems(&tree(GOOD).view()).is_empty());
     let mut off = DefinitionRuleSet::default();
-    crate::contribute(&mut off, &CheckSettings::empty());
+    crate::contribute(&mut off, &RuleContext::new(CheckSettings::empty()));
     assert!(off.tree_checks().is_empty());
 }

@@ -13,7 +13,9 @@ use serde_json::json;
 use crate::builtin_checks::{BuiltinInput, ChangeFacts, ChangedFile, TreeFacts, run_builtin};
 use crate::landing_checks::CheckRegistry;
 use crate::test_support::{PROJECT_TOML, definition_toml};
-use crate::{CheckSettings, DefinitionRuleSet, TreeFiles, TreeProblem, contribute_builtins};
+use crate::{
+    CheckSettings, DefinitionRuleSet, RuleContext, TreeFiles, TreeProblem, contribute_builtins,
+};
 
 const BUILT_INS: [&str; 7] = [
     NO_STATE_CHECK,
@@ -115,8 +117,10 @@ fn broken() -> Fixture {
     )
 }
 
-fn settings() -> CheckSettings {
-    CheckSettings::empty().with("project_repository.text_file_limit_bytes", json!(350))
+fn settings() -> RuleContext {
+    RuleContext::new(
+        CheckSettings::empty().with("project_repository.text_file_limit_bytes", json!(350)),
+    )
 }
 
 /// A registry whose workflow resolver knows only `known`, and the rule set over it with the

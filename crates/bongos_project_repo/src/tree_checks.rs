@@ -20,7 +20,7 @@ use crate::builtin_checks::{
     secrets_outcome, size_and_kind_outcome,
 };
 use crate::definition_rules::DefinitionRuleSet;
-use crate::{CheckSettings, DEFAULT_SECRET_PATTERNS};
+use crate::{Contributor, DEFAULT_SECRET_PATTERNS, RuleContext};
 
 /// The files of one tree, as check 1 reads them.
 #[derive(Clone, Copy)]
@@ -322,12 +322,19 @@ fn all_added(tree: &DefinitionTree, files: &TreeFiles) -> bongos_project_repo_mo
     summarize(&DefinitionTree::default(), tree).with_files(added)
 }
 
+/// The built-in tree checks as an installable contributor.
+pub const RULES: Contributor = Contributor {
+    name: "project-repo",
+    contribute: contribute_builtins,
+};
+
 /// Adds the built-in checks that judge the new tree alone to `set`, with the limits and patterns
-/// of `settings` (`project_repository.text_file_limit_bytes`, `image_limit_bytes` and
+/// of the context's settings (`project_repository.text_file_limit_bytes`, `image_limit_bytes` and
 /// `secret_patterns`). `started-unchanged`, `group-branches`, `protected-changes`,
 /// `hosted-protected` and `approval` compare with master, live state or the author, and are not
 /// added.
-pub fn contribute_builtins(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
+pub fn contribute_builtins(set: &mut DefinitionRuleSet, context: &RuleContext) {
+    let settings = context.settings();
     let defaults = SizeLimits::default();
     let limits = SizeLimits {
         text_file_limit_bytes: settings.u64_at(
