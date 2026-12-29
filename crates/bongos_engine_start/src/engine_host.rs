@@ -49,6 +49,8 @@ use reqwest_client::ReqwestClient;
 use settings::{Settings, SettingsStore};
 use util::rotating_log::RotatingLogFile;
 
+use crate::engine_parts::{self, EngineInputs, HostInputs, RoleInputs};
+
 /// The name of the program that runs the engine host, as its messages name it.
 static PROGRAM: OnceLock<String> = OnceLock::new();
 
@@ -345,55 +347,21 @@ fn init_engine(
         exit.exit();
     }
     <dyn Fs>::set_global(fs.clone(), cx);
-    bongos_approvals::watch(cx);
-    let mut dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
-    dirs.locations = locations;
-    // The headless engine runs the refreshes of a remote authority's cache, which deliver the
-    // remote inbox items into this maildir.
-    bongos_inbox_engine::init_engine(bongos_inbox_engine::InboxDirs::new(&dirs.root));
-    bongos_work::init(fs, dirs, cx);
-    bongos_workflow::init(cx);
-    // The nodes this host launches reach its own MCP server (`mcp-<host pid>.sock`), so
-    // their outcome reports go to the engine that runs them.
-    bongos_mcp::init_headless(
-        bongos_mcp::McpDirs {
-            data_dir: paths::data_dir().clone(),
-            custom_data_dir,
+    let mut work_dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
+    work_dirs.locations = locations;
+    engine_parts::init(
+        EngineInputs {
+            fs,
+            work_dirs,
+            mcp: bongos_mcp::McpDirs {
+                data_dir: paths::data_dir().clone(),
+                custom_data_dir,
+            },
+            role: RoleInputs::Host(HostInputs),
         },
+        &mut |_, _| {},
         cx,
     );
-    bongos_checks::init(cx);
-    bongos_lanes::init(cx);
-    bongos_notify::init(cx);
-    bongos_notify::set_presence_provider(
-        cx,
-        Box::new(|cx| bongos_notify::Presence::Host {
-            window_clients: bongos_engine_host::WriterHosts::notifications(cx)
-                .iter()
-                .map(bongos_engine_host::HostNotifications::window_clients)
-                .sum(),
-        }),
-    );
-    bongos_notify::set_forwarder(
-        cx,
-        Box::new(|event, cx| {
-            for notifications in bongos_engine_host::WriterHosts::notifications(cx) {
-                notifications.broadcast(event.clone());
-            }
-        }),
-    );
-    bongos_hosted_setup::init(cx);
-    bongos_graph::init(cx);
-    bongos_pools::init(cx);
-    bongos_lanes::group_jobs::init(cx);
-    bongos_project_profile::init(cx);
-    crate::cache_facts::init(cx);
-    crate::project_check::init(cx);
-    bongos_unattended::init(cx);
-    bongos_supervision::init(cx);
-    bongos_supervision::init_writer(false, cx);
-    bongos_engine_host::init(cx);
-    bongos_authority::init(cx);
 }
 
 /// Ends the start from a checkout: each line on standard error, then the exit code.
