@@ -241,4 +241,6 @@ mod runtime_tests;
 mod send_tests;
 
 #[cfg(test)]
+mod palette_gate_tests;
+#[cfg(test)]
 mod palette_tests;
