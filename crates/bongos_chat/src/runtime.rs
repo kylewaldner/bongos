@@ -1849,7 +1849,6 @@ impl ChatRuntime {
     /// record it reads already has the `prompted` the runtime saw. A deleted record's runtime
     /// directory goes too.
     fn clean_up(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        let capture = self.capture_query(chat_id, cx);
         let runtime_dir = self.store.read(cx).dirs().runtime.join(chat_id);
         let home = self.home.clone();
         let env = ChatHealth::global(cx)
@@ -1879,7 +1878,6 @@ impl ChatRuntime {
                         live_session.as_deref(),
                         &home,
                         &env,
-                        || capture.as_ref().and_then(CaptureInput::run),
                     );
                     log::info!("chats: cleanup of an unprompted chat: {verdict:?}");
                     verdict == Cleanup::Delete

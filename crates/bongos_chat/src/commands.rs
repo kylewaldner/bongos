@@ -847,9 +847,7 @@ pub(crate) async fn discard_unstarted(
     let removed = store.update(cx, |store, cx| {
         store.delete_if(
             record_path,
-            move |record| {
-                cleanup_verdict(record, false, None, &home, &env, || None) == Cleanup::Delete
-            },
+            move |record| cleanup_verdict(record, false, None, &home, &env) == Cleanup::Delete,
             cx,
         )
     });

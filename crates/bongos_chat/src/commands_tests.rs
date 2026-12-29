@@ -375,8 +375,6 @@ fn test_cleanup_deletes_only_when_sure() {
     let home = std::fs::canonicalize(temp.path()).unwrap();
     let cwd = home.join("work");
     std::fs::create_dir_all(&cwd).unwrap();
-    let never = || -> Option<String> { panic!("Claude chats never look for a Codex session") };
-    let none = || None;
     let env = BTreeMap::new();
 
     // Claude, its projects directory there, no transcript: the sure case.
@@ -385,36 +383,36 @@ fn test_cleanup_deletes_only_when_sure() {
     let projects = home.join(".claude/projects");
     // Unsure: Claude's storage is not where it is looked for.
     assert_eq!(
-        cleanup_verdict(&claude, false, None, &home, &env, never),
+        cleanup_verdict(&claude, false, None, &home, &env),
         Cleanup::Keep(KeepReason::CannotCheck)
     );
     std::fs::create_dir_all(&projects).unwrap();
     assert_eq!(
-        cleanup_verdict(&claude, false, None, &home, &env, never),
+        cleanup_verdict(&claude, false, None, &home, &env),
         Cleanup::Delete
     );
     // Unsure: the record says prompted.
     let mut prompted = claude.clone();
     prompted.prompted = true;
     assert_eq!(
-        cleanup_verdict(&prompted, false, None, &home, &env, never),
+        cleanup_verdict(&prompted, false, None, &home, &env),
         Cleanup::Keep(KeepReason::Prompted)
     );
     // Unsure: the runtime saw input.
     assert_eq!(
-        cleanup_verdict(&claude, true, None, &home, &env, never),
+        cleanup_verdict(&claude, true, None, &home, &env),
         Cleanup::Keep(KeepReason::InputSeen)
     );
     // Unsure: no session id to look up.
     let mut no_id = claude.clone();
     no_id.session_id = None;
     assert_eq!(
-        cleanup_verdict(&no_id, false, None, &home, &env, never),
+        cleanup_verdict(&no_id, false, None, &home, &env),
         Cleanup::Keep(KeepReason::SessionUnknown)
     );
     // The live session id counts when the record has none yet.
     assert_eq!(
-        cleanup_verdict(&no_id, false, Some("abc"), &home, &env, never),
+        cleanup_verdict(&no_id, false, Some("abc"), &home, &env),
         Cleanup::Delete
     );
     // Unsure: a transcript exists.
@@ -424,53 +422,34 @@ fn test_cleanup_deletes_only_when_sure() {
         "{}\n",
     );
     assert_eq!(
-        cleanup_verdict(&claude, false, None, &home, &env, never),
+        cleanup_verdict(&claude, false, None, &home, &env),
         Cleanup::Keep(KeepReason::ConversationStored)
     );
     // Unsure: an agent this version does not know.
     let mut unknown = claude;
     unknown.agent = "gemini".to_string();
     assert_eq!(
-        cleanup_verdict(&unknown, false, None, &home, &env, never),
+        cleanup_verdict(&unknown, false, None, &home, &env),
         Cleanup::Keep(KeepReason::UnknownAgent)
     );
 
-    // Codex: an id captured means a session exists.
+    // Codex is retired: kept as an unknown agent, with or without a session id.
     let mut codex = ended(Agent::Codex, &cwd);
+    assert_eq!(
+        cleanup_verdict(&codex, false, None, &home, &env),
+        Cleanup::Keep(KeepReason::UnknownAgent)
+    );
     codex.session_id = Some("019a".to_string());
     assert_eq!(
-        cleanup_verdict(&codex, false, None, &home, &env, none),
-        Cleanup::Keep(KeepReason::ConversationStored)
-    );
-    codex.session_id = None;
-    assert_eq!(
-        cleanup_verdict(&codex, false, Some("019a"), &home, &env, none),
-        Cleanup::Keep(KeepReason::ConversationStored)
-    );
-    // Unsure: Codex's sessions directory is not there.
-    assert_eq!(
-        cleanup_verdict(&codex, false, None, &home, &env, none),
-        Cleanup::Keep(KeepReason::CannotCheck)
-    );
-    std::fs::create_dir_all(home.join(".codex/sessions")).unwrap();
-    // Unsure: a last look finds a session.
-    assert_eq!(
-        cleanup_verdict(&codex, false, None, &home, &env, || Some(
-            "019b".to_string()
-        )),
-        Cleanup::Keep(KeepReason::ConversationStored)
-    );
-    // Sure: no id captured and none found.
-    assert_eq!(
-        cleanup_verdict(&codex, false, None, &home, &env, none),
-        Cleanup::Delete
+        cleanup_verdict(&codex, false, Some("019b"), &home, &env),
+        Cleanup::Keep(KeepReason::UnknownAgent)
     );
 
     // Unsure: the CLI's storage was moved by its environment, so `~/.claude` and `~/.codex` say
     // nothing about it.
     let moved = |name: &str| BTreeMap::from([(name.to_string(), "/elsewhere".to_string())]);
     assert_eq!(
-        cleanup_verdict(&no_id, false, Some("abc"), &home, &env, never),
+        cleanup_verdict(&no_id, false, Some("abc"), &home, &env),
         Cleanup::Delete
     );
     assert_eq!(
@@ -480,26 +459,28 @@ fn test_cleanup_deletes_only_when_sure() {
             Some("abc"),
             &home,
             &moved("CLAUDE_CONFIG_DIR"),
-            never
         ),
         Cleanup::Keep(KeepReason::CannotCheck)
     );
-    assert_eq!(
-        cleanup_verdict(&codex, false, None, &home, &moved("CODEX_HOME"), none),
-        Cleanup::Keep(KeepReason::CannotCheck)
+}
+
+#[test]
+fn test_cleanup_keeps_a_codex_record_and_reads_nothing_under_the_home() {
+    let temp = TempDir::new().unwrap();
+    let home = std::fs::canonicalize(temp.path()).unwrap();
+    let cwd = home.join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    // A Codex session tree the old lookup would have found.
+    write(
+        &home.join(".codex/sessions/2026/01/02/rollout-2026-01-02T00-00-00-019a.jsonl"),
+        "{}\n",
     );
-    // The other CLI's variable changes nothing.
+    let codex = ended(Agent::Codex, &cwd);
     assert_eq!(
-        cleanup_verdict(
-            &codex,
-            false,
-            None,
-            &home,
-            &moved("CLAUDE_CONFIG_DIR"),
-            none
-        ),
-        Cleanup::Delete
+        cleanup_verdict(&codex, false, None, &home, &BTreeMap::new()),
+        Cleanup::Keep(KeepReason::UnknownAgent)
     );
+    assert_eq!(crate::cleanup::storage_reads(&home), 0);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1989,7 +1970,6 @@ async fn test_a_refused_launch_removes_the_record_only_when_sure_nothing_was_sai
                     .agents
                     .get_or_insert_default();
                 agents.claude.get_or_insert_default().command = Some(missing.clone());
-                agents.codex.get_or_insert_default().command = Some(missing.clone());
             });
         });
     });
