@@ -11,6 +11,7 @@ builder_keymap_tests = 50
 chat_keymap_tests = 157
 diagram_keymap_tests = 349
 emacs_keymap_tests = 715
+emacs_keymap_tests_moved = 10
 graph_keymap_tests = 6
 inbox_keymap_tests = 138
 inbox_keymap_tests_moved = 4
