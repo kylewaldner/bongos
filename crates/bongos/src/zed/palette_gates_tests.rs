@@ -1,6 +1,7 @@
 //! The palette gates of the whole app: every crate's own `init` installs its gate, each exactly
 //! once, no action type sits in two gates, and one settings change refreshes the palette filter
-//! once per gate.
+//! once per gate. The test runs the crates' `init`s in a fixed order after `init_test` has run
+//! `command_palette::init`, so it checks the gates, not the order `main` runs them in.
 
 use std::{collections::HashSet, path::Path, sync::Arc};
 
@@ -13,7 +14,32 @@ use super::tests::init_test;
 /// The gates that apply once and do not follow the settings.
 const UNOBSERVED_GATES: &[&str] = &["emacs.meta_key"];
 
-/// Runs the `init` of every crate whose palette gate the app installs, the way `main` does.
+/// The gates whose install moved from `main` into the crate's own `init`.
+const MOVED_GATES: &[&str] = &[
+    "work",
+    "inbox",
+    "chats",
+    "prompts",
+    "task_builder",
+    "language_extensions",
+    "linear",
+    "slack",
+    "notion",
+    "task_checks",
+    "lanes",
+    "runners",
+    "scratch",
+    "notes",
+    "pools",
+    "graph",
+    "project_profile",
+    "unattended",
+    "emacs.meta_key",
+    "review",
+    "diagram",
+];
+
+/// Runs the `init` of every crate whose palette gate the app installs.
 fn init_every_crate(home: &Path, data: &Path, cx: &mut gpui::App) {
     let fs: Arc<dyn fs::Fs> = fs::FakeFs::new(cx.background_executor().clone());
     let work_dirs = bongos_work::WorkDirs::for_test(home.join(".bongos"));
@@ -80,9 +106,9 @@ async fn every_gate_is_installed_once_by_the_crate_inits_and_refreshes_once(
         ids.len(),
         "a gate is installed twice: {ids:?}"
     );
-    for expected in ["github_lanes", "supervision"] {
+    for expected in MOVED_GATES.iter().chain(&["github_lanes", "supervision"]) {
         assert!(
-            ids.contains(&expected),
+            ids.contains(expected),
             "the {expected} gate is not installed: {ids:?}"
         );
     }
@@ -109,6 +135,9 @@ async fn every_gate_is_installed_once_by_the_crate_inits_and_refreshes_once(
     });
     cx.run_until_parked();
     let after = cx.update(|cx| gate_applications(cx));
+    let ids_before: Vec<&str> = before.iter().map(|(id, _)| *id).collect();
+    let ids_after: Vec<&str> = after.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids_before, ids_after, "the gates changed with the settings");
     for ((id, before), (_, after)) in before.iter().zip(&after) {
         let expected = usize::from(!UNOBSERVED_GATES.contains(id));
         assert_eq!(

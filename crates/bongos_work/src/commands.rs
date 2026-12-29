@@ -141,7 +141,8 @@ pub fn action_types() -> Vec<TypeId> {
 
 /// Hides the actions from the command palette while `work.enabled` is false and shows them
 /// while it is true; the repository actions also stay hidden while
-/// `project_repository.enabled` is false. Call after `command_palette_hooks::init`. Also installs
+/// `project_repository.enabled` is false. The crate's `init` already calls it; calling it again does
+/// nothing. Also installs
 /// the hooks through which engine code reaches the views (`install_view_hooks`).
 pub fn init_palette(cx: &mut App) {
     crate::install_view_hooks(cx);

@@ -199,7 +199,7 @@ fn palette_gate() -> FeatureGate {
 }
 
 /// Hides the actions from the command palette while `project_profile.enabled` is false and
-/// shows them while it is true. Call after `command_palette_hooks::init` and [`crate::init`];
+/// shows them while it is true. The crate's `init` already calls it;
 /// calling it again does nothing.
 pub fn init_palette(cx: &mut App) {
     palette_gate().install(cx);
