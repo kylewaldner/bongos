@@ -32,7 +32,7 @@ mod import_settings;
 #[cfg(test)]
 mod inbox_keymap_tests;
 #[cfg(test)]
-mod isearch_keymap_tests;
+mod isearch_key_window_tests;
 #[cfg(test)]
 mod keybinding_page_tests;
 #[cfg(test)]
@@ -79,7 +79,7 @@ mod prompts_key_window_tests;
 mod query_replace_keymap_tests;
 mod quick_action_bar;
 #[cfg(test)]
-mod quick_search_keymap_tests;
+mod quick_search_key_window_tests;
 #[cfg(test)]
 mod scratch_key_window_tests;
 #[cfg(test)]
