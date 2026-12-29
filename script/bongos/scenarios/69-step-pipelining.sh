@@ -672,7 +672,8 @@ ECHO_LANE=$(lane_with_task "$ECHO_ID")
 for pair in "$BRAVO_ID:$ALPHA_ID" "$ECHO_ID:$DELTA_ID"; do
   record=$(ahead_record "${pair%%:*}") || fail "no work-ahead record of ${pair%%:*}"
   grep -qF "${pair#*:}" <<<"$record" || fail "the record of ${pair%%:*} does not name its parent ${pair#*:}: $record"
-  [ "$(state_field "${pair%%:*}" work_ahead_parent)" = "${pair#*:}" ] || fail "${pair%%:*} does not record work_ahead_parent ${pair#*:}"
+  records_parent() { [ "$(state_field "${pair%%:*}" work_ahead_parent)" = "${pair#*:}" ]; }
+  poll 60 "${pair%%:*} to record work_ahead_parent ${pair#*:}" records_parent || fail "${pair%%:*} does not record work_ahead_parent ${pair#*:}"
 done
 BRAVO_BRANCH=$(state_field "$BRAVO_ID" branch)
 [ -n "$BRAVO_BRANCH" ] || fail "Bravo records no branch"
