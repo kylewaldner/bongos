@@ -1,0 +1,4 @@
+{"event":"Created"}
+{"event":"NodeStarted","key":{"node":"work","pass":1},"try":1,"pid":4007,"pid_start_time":0}
+{"event":"Halted"}
+{"event":"Cancelled"}

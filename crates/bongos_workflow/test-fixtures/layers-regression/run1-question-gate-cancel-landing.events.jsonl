@@ -1,0 +1,16 @@
+{"event":"Created"}
+{"event":"NodeStarted","key":{"node":"work","pass":1},"try":1,"pid":4000,"pid_start_time":0}
+{"event":"NodeFinished","key":{"node":"work","pass":1},"try":1,"result":{"summary":"asked","bongos_question":{"question":"Which parser?","options":["nom","pest"],"recommended":"pest","why":"both fit"}},"cost_usd":0.0,"elapsed_ms":0,"session_id":"sess-work-0001"}
+{"event":"QuestionHeld","key":{"node":"work","pass":1},"question":{"question":"Which parser?","options":["nom","pest"],"recommended":"pest","why":"both fit"}}
+{"event":"QuestionAnswered","key":{"node":"work","pass":1},"answer":"pest","by":"ana"}
+{"event":"NodeStarted","key":{"node":"work","pass":1},"try":2,"pid":4001,"pid_start_time":0}
+{"event":"GraphEditsStaged","key":{"node":"work","pass":1},"try":2}
+{"event":"NodeFinished","key":{"node":"work","pass":1},"try":2,"result":{"edits":{"ops":[{"op":"create","parent":"leaf-id","goal":"More"}]},"summary":"done"},"cost_usd":0.0,"elapsed_ms":0,"session_id":"sess-work-0001"}
+{"event":"NodeStarted","key":{"node":"review","pass":1},"try":1,"pid":4002,"pid_start_time":0}
+{"event":"NodeFinished","key":{"node":"review","pass":1},"try":1,"result":{"summary":"ok"},"cost_usd":0.0,"elapsed_ms":0}
+{"event":"GateOpened","key":{"node":"review","pass":1},"question":"Good?"}
+{"event":"GateClosed","key":{"node":"review","pass":1},"by":"person"}
+{"event":"NodeStarted","key":{"node":"check","pass":1},"try":1,"pid":4003,"pid_start_time":0}
+{"event":"NodeFinished","key":{"node":"check","pass":1},"try":1,"result":{"summary":"ok"},"cost_usd":0.0,"elapsed_ms":0}
+{"event":"Ending"}
+{"event":"Cancelled"}
