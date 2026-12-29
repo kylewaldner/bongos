@@ -374,7 +374,7 @@ fn named_servers(tree: &BTreeMap<String, Vec<u8>>) -> BTreeMap<AgentKind, BTreeS
             }
         }
     }
-    [AgentKind::Claude, AgentKind::Codex]
+    [AgentKind::Claude]
         .into_iter()
         .map(|agent| (agent, servers.clone()))
         .collect()
