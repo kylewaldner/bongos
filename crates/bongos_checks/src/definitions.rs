@@ -54,8 +54,26 @@ pub fn contribute(set: &mut DefinitionRuleSet, _context: &RuleContext) {
         ),
     );
     set.add_tree_rule(CHECKS_VALID, |files, _| {
-        refusal_diagnostics(CHECKS_VALID, task_set_findings(files, None))
+        checks_valid_diagnostics(&task_findings(files, None))
     });
+}
+
+/// The tree findings of `checks-valid` for `findings`, built from their fields. A finding with a
+/// line and no check name has its line as the span; any other keeps the text of its refusal line,
+/// split at the first ": " into file and message.
+pub(crate) fn checks_valid_diagnostics(findings: &[Finding]) -> Vec<Diagnostic> {
+    findings
+        .iter()
+        .flat_map(|finding| match (finding.line, &finding.check) {
+            (Some(line), None) => {
+                let mut diagnostic = Diagnostic::new(finding.file.clone(), finding.message.clone())
+                    .at(u32::try_from(line).unwrap_or(u32::MAX));
+                diagnostic.rule = CHECKS_VALID.to_string();
+                vec![diagnostic]
+            }
+            _ => refusal_diagnostics(CHECKS_VALID, vec![finding.to_string()]),
+        })
+        .collect()
 }
 
 /// [`folder_diagnostics`], and the errors of the flaky test registry (`checks/flaky.toml`) with
@@ -234,12 +252,20 @@ pub(crate) fn task_set_findings(
     files: &TreeFiles,
     touched: Option<&BTreeSet<String>>,
 ) -> Vec<String> {
+    task_findings(files, touched)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// The error findings behind [`task_set_findings`].
+pub(crate) fn task_findings(files: &TreeFiles, touched: Option<&BTreeSet<String>>) -> Vec<Finding> {
     // Definitions that do not parse are refused by the schema check.
     let Some(tree) = files.definitions() else {
         return Vec::new();
     };
     let sets = named_sets_in(files);
-    let mut found: Vec<String> = Vec::new();
+    let mut found: Vec<Finding> = Vec::new();
     for node in tree.nodes() {
         let id = node.definition.id.as_str();
         if touched.is_some_and(|touched| !touched.contains(id))
@@ -267,9 +293,13 @@ pub(crate) fn task_set_findings(
                 Err(finding) => task_findings.push(finding),
             },
             Err(error) => {
-                found.push(format!(
-                    "{file}, line unknown: the file could not be read: {error}"
-                ));
+                found.push(Finding {
+                    severity: Severity::Error,
+                    file: file.clone(),
+                    line: None,
+                    check: None,
+                    message: format!("the file could not be read: {error}"),
+                });
                 continue;
             }
         }
@@ -287,7 +317,7 @@ pub(crate) fn task_set_findings(
             task_findings
                 .iter()
                 .filter(|finding| finding.severity == Severity::Error)
-                .map(ToString::to_string),
+                .cloned(),
         );
     }
     found

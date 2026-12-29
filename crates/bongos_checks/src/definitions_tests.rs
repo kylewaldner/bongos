@@ -301,3 +301,53 @@ fn the_rule_set_judges_the_task_check_sets_of_a_tree_as_checks_valid_does() {
     let broken = OwnedTreeFiles::from_files([("task.toml".to_string(), b"= not toml".to_vec())]);
     assert!(set.tree_diagnostics(&broken.view()).is_empty());
 }
+
+fn finding(line: Option<usize>, check: Option<&str>) -> bongos_checks_model::Finding {
+    bongos_checks_model::Finding {
+        severity: bongos_checks_model::Severity::Error,
+        file: "tasks/a/task.toml".to_string(),
+        line,
+        check: check.map(str::to_string),
+        message: "bad".to_string(),
+    }
+}
+
+/// What the tree rule prints for one finding: file, line and message.
+fn tree_text(finding: bongos_checks_model::Finding) -> (String, Option<u32>, String) {
+    let found = crate::definitions::checks_valid_diagnostics(&[finding]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rule, CHECKS_VALID);
+    (
+        found[0].file.clone(),
+        found[0].span.map(|span| span.line),
+        found[0].message.clone(),
+    )
+}
+
+#[test]
+fn the_tree_rule_prints_a_line_only_finding_with_the_file_clean_and_the_line_as_span() {
+    assert_eq!(
+        tree_text(finding(Some(3), None)),
+        ("tasks/a/task.toml".to_string(), Some(3), "bad".to_string())
+    );
+}
+
+#[test]
+fn the_tree_rule_keeps_the_text_of_findings_with_a_check_name_or_no_line() {
+    assert_eq!(
+        tree_text(finding(Some(3), Some("tests"))),
+        (
+            "tasks/a/task.toml, line 3, check tests".to_string(),
+            None,
+            "bad".to_string()
+        )
+    );
+    assert_eq!(
+        tree_text(finding(None, None)),
+        (
+            "tasks/a/task.toml, line unknown".to_string(),
+            None,
+            "bad".to_string()
+        )
+    );
+}
