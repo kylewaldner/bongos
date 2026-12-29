@@ -221,6 +221,14 @@ impl Registered {
     }
 }
 
+/// The checks and definition rules one landing runs all its check runs with, read when it
+/// starts ([`ProjectRepo::landing_rules`]).
+#[derive(Clone)]
+pub(crate) struct LandingRules {
+    pub(crate) registry: CheckRegistry,
+    pub(crate) rules: Arc<crate::DefinitionRuleSet>,
+}
+
 /// Adds `hook` to `hooks` unless a hook of its name is there already; whether it was added.
 pub(crate) fn add_named(hooks: &mut Vec<NamedHook>, hook: NamedHook) -> bool {
     if hooks.iter().any(|known| known.name == hook.name) {
@@ -381,10 +389,9 @@ impl ProjectRepo {
 
     /// The checks a landing of this project runs now, with the definition rules installed in
     /// the app when it last copied them (and this project's own added). Both are read in one
-    /// go, so a check run holds the rules of one build, whatever is installed meanwhile.
-    pub(crate) fn check_registry_and_rules(
-        &self,
-    ) -> (CheckRegistry, Arc<crate::DefinitionRuleSet>) {
+    /// go, once per landing, so every check run of the landing holds the rules of one build,
+    /// whatever is installed or copied meanwhile.
+    pub(crate) fn landing_rules(&self) -> LandingRules {
         let (registered, rules) = {
             let registered = self.engine.registered.lock();
             (registered.checks.clone(), registered.rules.clone())
@@ -397,7 +404,10 @@ impl ProjectRepo {
         } else {
             rules
         };
-        (registered.merged(&local), rules)
+        LandingRules {
+            registry: registered.merged(&local),
+            rules,
+        }
     }
 
     /// Adds a landing check to this project's landings only.
