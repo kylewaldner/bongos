@@ -86,6 +86,48 @@ fn a_landing_left_in_flight_is_completed_only_by_the_holder_of_the_lock() {
 }
 
 #[test]
+fn a_master_check_that_a_landing_overtakes_reads_again_instead_of_refusing() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let author = person();
+    let copy = new_copy(&repo, "amber-otter-0001", &author);
+    add_task(&copy, "alpha", "a1");
+    let old = main_commit(&repo);
+    let overtaken: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(Some(copy.change_id)));
+    let landed_in_probe: Arc<Mutex<Option<LandingResult>>> = Arc::new(Mutex::new(None));
+    {
+        let repo_in_probe = repo.clone();
+        let landed_in_probe = landed_in_probe.clone();
+        repo.set_probe(Arc::new(move |point, _| {
+            let repo = repo_in_probe.clone();
+            let landed_in_probe = landed_in_probe.clone();
+            let author = author.clone();
+            // Only the first master check is overtaken; the landing's own checks go on.
+            let lands = (point == ProbePoint::MasterReadMain)
+                .then(|| overtaken.lock().take())
+                .flatten();
+            async move {
+                if let Some(change_id) = lands {
+                    // The check read `main` before this landing; the state it reads next is
+                    // after it.
+                    let result = land_as(&repo, &change_id, request("alpha", &author), start())
+                        .await
+                        .unwrap();
+                    *landed_in_probe.lock() = Some(result);
+                }
+                false
+            }
+            .boxed()
+        }));
+    }
+    let status = block_on(repo.check_master()).unwrap();
+    let commit = landed(landed_in_probe.lock().take().unwrap());
+    assert_ne!(commit, old);
+    assert_eq!(main_commit(&repo), commit);
+    assert_eq!(status, MasterStatus::Clean);
+}
+
+#[test]
 fn finishing_a_checkout_clears_only_its_own_marker() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
