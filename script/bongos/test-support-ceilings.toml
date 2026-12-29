@@ -42,4 +42,4 @@ load_themes_just_base = 109
 fake_authority_system = 4
 fake_task_source = 0
 fake_flaky_queue = 0
-fake_registry_repo = 3
+fake_registry_repo = 0

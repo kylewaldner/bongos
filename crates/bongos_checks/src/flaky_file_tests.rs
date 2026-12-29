@@ -2,8 +2,6 @@
 //! (no git, no subprocess); each test has its own state store in a temporary folder, and the
 //! clock of the entries is injected.
 
-use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -11,19 +9,16 @@ use bongos_checks_model::evidence::{EvidenceRecord, Params, StartedBy};
 use bongos_checks_model::flaky::{self, FlakyOutcome, Registry, TestOutcome, TestVerdict};
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::{RELEASED_MESSAGE, StateWriter};
-use bongos_project_repo_model::{Author, ChangeMeta};
 use futures::channel::oneshot;
-use gpui::{App, AsyncApp, Task, TestAppContext};
+use gpui::{AsyncApp, TestAppContext};
 use tempfile::TempDir;
 
 use crate::evidence_store::{scan_records, store_record, task_prefix};
 use crate::flaky_file::{ADD, Filer, Filing, SIGHTING, TOO_OFTEN};
-use crate::flaky_guard::{diff, proven, read_facts};
 use crate::flaky_seams::{FlakyItemState, FlakyQueue as _, NO_QUEUE, Sighting};
 use crate::flaky_state::{ChangeKind, PendingRow, get_proof, scan_pending};
-use crate::flaky_writer::{LandOutcome, RegistryRepo};
 use crate::run::Now;
-use crate::test_support::fakes::{FakeQueue, QueueCall};
+use crate::test_support::fakes::{FakeQueue, FakeRegistryRepo, QueueCall, Script};
 use crate::test_support::{record, writer};
 
 const PROJECT: &str = "project-1";
@@ -74,268 +69,12 @@ pub(crate) fn filing_queue() -> FakeQueue {
         .forbid(QueueCall::DoneItems, "filing never lists done items")
 }
 
-// The fake repository.
+// The fake repository: copies carry master's revision, and each landing records what it saw of
+// the proofs of the watched state stores.
 
-enum Script {
-    Refuse(String),
-    /// Sent as a pull request: the change waits until [`FakeRepo::merge`] or
-    /// [`FakeRepo::abandon`].
-    Send,
-    /// Waits for the sender before it is judged.
-    Gate(oneshot::Receiver<()>),
-}
-
-struct FakeCopy {
-    base: u32,
-    text: Option<String>,
-}
-
-#[derive(Default)]
-struct RepoState {
-    master: Option<String>,
-    revision: u32,
-    copies: std::collections::BTreeMap<String, FakeCopy>,
-    next_id: u32,
-    script: VecDeque<Script>,
-    landed: u32,
-    /// The state stores whose proof rows each landing looks for.
-    proofs: Vec<Arc<StateWriter>>,
-    /// At each landing: whether a proof row of the change was in some watched store, and its
-    /// record ids.
-    proofs_seen: Vec<Option<Vec<String>>>,
-    /// At each landing: whether the landing guard's own proof check passed every difference in
-    /// some watched store.
-    guarded: Vec<bool>,
-    /// While set, reading master fails.
-    master_down: bool,
-    /// The changes sent as a pull request that wait for it.
-    waiting: std::collections::BTreeSet<String>,
-}
-
-#[derive(Clone, Default)]
-struct FakeRepo(Rc<RefCell<RepoState>>);
-
-impl FakeRepo {
-    fn new(master: Option<&str>) -> Self {
-        let repo = FakeRepo::default();
-        repo.0.borrow_mut().master = master.map(str::to_string);
-        repo
-    }
-
-    fn watch(&self, state: &Arc<StateWriter>) {
-        self.0.borrow_mut().proofs.push(state.clone());
-    }
-
-    fn master(&self) -> Registry {
-        parse(
-            self.0
-                .borrow()
-                .master
-                .as_deref()
-                .expect("master has a registry"),
-        )
-    }
-
-    fn landed(&self) -> u32 {
-        self.0.borrow().landed
-    }
-
-    fn proofs_seen(&self) -> Vec<Option<Vec<String>>> {
-        self.0.borrow().proofs_seen.clone()
-    }
-
-    fn script(&self, script: Script) {
-        self.0.borrow_mut().script.push_back(script);
-    }
-
-    fn guarded(&self) -> Vec<bool> {
-        self.0.borrow().guarded.clone()
-    }
-
-    fn master_down(&self, down: bool) {
-        self.0.borrow_mut().master_down = down;
-    }
-
-    /// How many working copies were made.
-    fn copies_made(&self) -> u32 {
-        self.0.borrow().next_id
-    }
-
-    fn waiting(&self) -> Vec<String> {
-        self.0.borrow().waiting.iter().cloned().collect()
-    }
-
-    /// Someone merges the request of the sent `change_id`: master becomes its text.
-    fn merge(&self, change_id: &str) {
-        let mut state = self.0.borrow_mut();
-        assert!(state.waiting.remove(change_id), "{change_id} was not sent");
-        let copy = state
-            .copies
-            .remove(change_id)
-            .expect("the sent copy is kept");
-        state.master = copy.text;
-        state.revision += 1;
-    }
-
-    /// Someone closes the request of the sent `change_id` unmerged, abandoning the change.
-    fn abandon(&self, change_id: &str) {
-        let mut state = self.0.borrow_mut();
-        assert!(state.waiting.remove(change_id), "{change_id} was not sent");
-        state.copies.remove(change_id);
-    }
-
-    fn judge(state: &RefCell<RepoState>, change_id: &str) -> Result<LandOutcome, String> {
-        let mut state = state.borrow_mut();
-        let copy = state
-            .copies
-            .remove(change_id)
-            .ok_or_else(|| format!("there is no change {change_id}"))?;
-        if copy.base != state.revision {
-            return Ok(LandOutcome::MasterMoved {
-                reason: format!("master moved to r{} during the landing", state.revision),
-            });
-        }
-        // What the proof seam wrote for the change's test before this landing.
-        let (master, text) = (
-            parse(state.master.as_deref().unwrap_or(EMPTY)),
-            copy.text.clone().unwrap_or_default(),
-        );
-        let landing = parse(&text);
-        let changed = landing
-            .tests
-            .iter()
-            .find(|entry| master.lookup(&entry.check, &entry.key) != Some(entry))
-            .or_else(|| {
-                landing
-                    .tests
-                    .iter()
-                    .find(|entry| master.lookup(&entry.check, &entry.key).is_none())
-            });
-        let seen = changed.and_then(|entry| {
-            let signature = flaky::signature(&entry.check, &entry.key);
-            let kind = match master.lookup(&entry.check, &entry.key) {
-                None => ChangeKind::Add,
-                Some(_) => ChangeKind::Relink,
-            };
-            state.proofs.iter().find_map(|store| {
-                store
-                    .read(|read| get_proof(read, &signature, kind))
-                    .ok()
-                    .flatten()
-                    .filter(|proof| proof.item == entry.item)
-                    .map(|proof| proof.record_ids)
-            })
-        });
-        state.proofs_seen.push(seen);
-        // The landing guard's own check of the change, against the proofs of each store.
-        let guarded =
-            diff(state.master.as_deref(), copy.text.as_deref()).is_ok_and(|differences| {
-                state.proofs.iter().any(|store| {
-                    store.read(read_facts).is_ok_and(|facts| {
-                        differences
-                            .iter()
-                            .all(|difference| proven(difference, &facts))
-                    })
-                })
-            });
-        state.guarded.push(guarded);
-        state.master = copy.text;
-        state.revision += 1;
-        state.landed += 1;
-        Ok(LandOutcome::Landed {
-            commit: format!("r{}", state.revision),
-        })
-    }
-}
-
-impl RegistryRepo for FakeRepo {
-    fn master_registry(
-        &self,
-        _project: &str,
-        _cx: &mut App,
-    ) -> Task<Result<Option<String>, String>> {
-        let state = self.0.borrow();
-        if state.master_down {
-            return Task::ready(Err("the repository is busy".to_string()));
-        }
-        Task::ready(Ok(state.master.clone()))
-    }
-
-    fn open_copies(
-        &self,
-        _project: &str,
-        _author: &Author,
-        _cx: &mut App,
-    ) -> Result<Vec<String>, String> {
-        Ok(Vec::new())
-    }
-
-    fn create_copy(
-        &self,
-        _project: &str,
-        _author: &Author,
-        _cx: &mut App,
-    ) -> Task<Result<String, String>> {
-        let mut state = self.0.borrow_mut();
-        state.next_id += 1;
-        let id = format!("c{}", state.next_id);
-        let copy = FakeCopy {
-            base: state.revision,
-            text: state.master.clone(),
-        };
-        state.copies.insert(id.clone(), copy);
-        Task::ready(Ok(id))
-    }
-
-    fn write_registry(&self, _project: &str, change_id: &str, text: &str) -> Result<(), String> {
-        let mut state = self.0.borrow_mut();
-        let copy = state
-            .copies
-            .get_mut(change_id)
-            .ok_or_else(|| format!("there is no change {change_id}"))?;
-        copy.text = Some(text.to_string());
-        Ok(())
-    }
-
-    fn land(
-        &self,
-        _project: &str,
-        change_id: &str,
-        _meta: ChangeMeta,
-        cx: &mut App,
-    ) -> Task<Result<LandOutcome, String>> {
-        let script = self.0.borrow_mut().script.pop_front();
-        let state = self.0.clone();
-        let change_id = change_id.to_string();
-        match script {
-            None => Task::ready(FakeRepo::judge(&state, &change_id)),
-            Some(Script::Refuse(reason)) => Task::ready(Ok(LandOutcome::Refused { reason })),
-            Some(Script::Send) => {
-                state.borrow_mut().waiting.insert(change_id);
-                Task::ready(Ok(LandOutcome::Sent {
-                    reason: "sent as pull request #7".to_string(),
-                }))
-            }
-            Some(Script::Gate(gate)) => cx.spawn(async move |_| {
-                gate.await.ok();
-                FakeRepo::judge(&state, &change_id)
-            }),
-        }
-    }
-
-    fn discard(&self, _project: &str, change_id: &str, _cx: &mut App) -> Task<Result<(), String>> {
-        self.0.borrow_mut().copies.remove(change_id);
-        Task::ready(Ok(()))
-    }
-
-    fn waits_for_request(
-        &self,
-        _project: &str,
-        change_id: &str,
-        _cx: &mut App,
-    ) -> Result<bool, String> {
-        Ok(self.0.borrow().waiting.contains(change_id))
-    }
+/// The repository as the filer sees it, which never lists a copy left open.
+fn repo_with(master: Option<&str>) -> FakeRegistryRepo {
+    FakeRegistryRepo::judge_by_revision(master).lists_no_copies()
 }
 
 // The outcomes.
@@ -385,7 +124,7 @@ fn failed(id: &str, outcome: &FlakyOutcome) -> EvidenceRecord {
 struct Fixture {
     state: Arc<StateWriter>,
     queue: FakeQueue,
-    repo: FakeRepo,
+    repo: FakeRegistryRepo,
     filer: Rc<Filer>,
     _root: TempDir,
 }
@@ -393,7 +132,7 @@ struct Fixture {
 fn fixture(master: Option<&str>, queue: FakeQueue) -> Fixture {
     let root = TempDir::new().unwrap();
     let state = writer(&root);
-    let repo = FakeRepo::new(master);
+    let repo = repo_with(master);
     repo.watch(&state);
     let filer = Rc::new(Filer::new(Rc::new(repo.clone()), 3, now()));
     Fixture {
@@ -782,7 +521,7 @@ async fn a_pending_add_whose_entry_is_at_master_is_deleted_unfiled(cx: &mut Test
     let landed = format!(
         "{master}\n[[test]]\ncheck = \"tests\"\nkey = \"billing::invoice\"\nitem = \"fixes#4\"\n"
     );
-    fixture.repo.0.borrow_mut().master = Some(landed);
+    fixture.repo.set_master(Some(&landed));
     fixture.queue.down(false);
 
     fixture.retry(&mut acx).await;
