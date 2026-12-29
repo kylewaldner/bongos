@@ -589,7 +589,11 @@ pub(crate) mod tests {
         let root = tempfile::tempdir().unwrap();
         let cache = cache_at(root.path());
         fs::create_dir_all(cache.cache_path().parent().unwrap()).unwrap();
-        fs::write(cache.cache_path().with_extension("json.tmp"), b"not a cache").unwrap();
+        fs::write(
+            cache.cache_path().with_extension("json.tmp"),
+            b"not a cache",
+        )
+        .unwrap();
         assert!(cache.load(&manifest_url(), &release_keys()).is_none());
 
         assert_eq!(
