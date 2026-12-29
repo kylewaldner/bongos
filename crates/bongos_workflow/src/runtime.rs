@@ -4901,7 +4901,7 @@ impl<R: Runner> Runtime<R> {
     /// The wait of run `id` at `key`, with how many waits that key started (what tells this wait
     /// from a later one of the same key); `None` when it has none.
     pub fn env_wait(&self, id: &str, key: &WaitKey) -> Option<(EnvWait, u32)> {
-        let state = self.state(id)?;
+        let state = self.state_ref(id)?;
         let wait = state.env_waits.get(key)?.clone();
         Some((wait, state.env_wait_count.get(key).copied().unwrap_or(0)))
     }
