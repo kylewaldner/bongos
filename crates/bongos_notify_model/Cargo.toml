@@ -16,6 +16,7 @@ doctest = false
 test-support = []
 
 [dependencies]
+bongos_redact.workspace = true
 log.workspace = true
 serde.workspace = true
 
