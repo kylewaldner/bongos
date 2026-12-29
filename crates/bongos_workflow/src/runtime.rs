@@ -67,7 +67,7 @@ use bongos_unattended_model::policy::Mode as PolicyMode;
 use bongos_work_model::store::Project;
 use bongos_workflow_model::inputs::Input;
 use bongos_workflow_model::record::{
-    JudgeVerdict, RoutedTry, RunningNode, StartedBy, VerifyOutcome, VerifyPhase,
+    JudgeVerdict, Replayer, RoutedTry, RunningNode, StartedBy, VerifyOutcome, VerifyPhase,
 };
 use bongos_workflow_model::scheduler::Branch;
 use bongos_workflow_model::state_doc::FrozenBranch;
@@ -76,7 +76,7 @@ use bongos_workflow_model::{
     Budget, CannotArrive, ClearedBy, Command, DeferredStart, Definition, EnvEdit, EnvWait, Event,
     Failure, FailureReason, LaneRef, Limits, NodeKey, PrereqCleared, PrereqReport, PrereqWait,
     Reply, ResumeWhy, RunState, StopOptions, Tokens, WaitAction, WaitKey, Work, fan_width, record,
-    replay, scheduler,
+    scheduler,
 };
 use futures::channel::oneshot;
 use serde_json::Value;
@@ -629,6 +629,8 @@ struct LiveRun {
     definition: Definition,
     log: File,
     events: Vec<Event>,
+    /// The fold of `events`, kept in step by [`LiveRun::record_in_memory`] alone.
+    replayer: Replayer,
     status: Status,
     /// Tries this runtime started whose finish it has not seen.
     in_flight: BTreeSet<NodeKey>,
@@ -721,8 +723,23 @@ struct PoolWait {
 }
 
 impl LiveRun {
-    fn state(&self) -> RunState {
-        replay(&self.events)
+    fn state(&self) -> &RunState {
+        self.replayer.state()
+    }
+
+    /// The one place the events in memory change: `event` joins them and the held state.
+    fn record_in_memory(&mut self, event: Event) {
+        self.replayer.push(&event);
+        self.events.push(event);
+        #[cfg(test)]
+        record::without_counting(|| {
+            assert_eq!(
+                self.replayer.state(),
+                &record::replay(&self.events),
+                "the held state of run {} drifted from the replay of its events",
+                self.id
+            );
+        });
     }
 
     /// Appends `event` to the log (one line, then `sync_data`) and to the events in memory. A
@@ -735,7 +752,7 @@ impl LiveRun {
                 self.id
             );
         }
-        self.events.push(event);
+        self.record_in_memory(event);
     }
 
     /// Appends `events` to the log in one write (their lines together, then `sync_data`) and to
@@ -750,7 +767,9 @@ impl LiveRun {
                 self.id
             );
         }
-        self.events.extend(events);
+        for event in events {
+            self.record_in_memory(event);
+        }
     }
 
     /// What a built-in started for this run is told of it: its binding's facts, unattended as
@@ -778,13 +797,13 @@ impl LiveRun {
     /// memory nor taken as done, so the caller can refuse what it records.
     fn try_append(&mut self, event: Event) -> std::io::Result<()> {
         record::append(&mut self.log, &event)?;
-        self.events.push(event);
+        self.record_in_memory(event);
         Ok(())
     }
 
     /// The number of the next try of `key` ([`record::next_try`]).
     fn next_try(&self, key: &NodeKey) -> u32 {
-        record::next_try(&self.events, key)
+        self.replayer.state().next_try(key)
     }
 
     /// The tries in flight that hold a session slot: every one but a checks node's and the
@@ -804,12 +823,7 @@ impl LiveRun {
 
     /// Whether the run has started anything: a try or a gate.
     fn has_begun(&self) -> bool {
-        self.events.iter().any(|event| {
-            matches!(
-                event,
-                Event::NodeStarted { .. } | Event::GateOpened { .. } | Event::BranchMerged { .. }
-            )
-        })
+        self.replayer.state().has_begun()
     }
 
     /// Whether `key` waits for its admission after a resume or a retry step.
@@ -1741,6 +1755,11 @@ impl<R: Runner> Runtime<R> {
 
     /// The replayed state of run `id`.
     pub fn state(&self, id: &str) -> Option<RunState> {
+        self.state_ref(id).cloned()
+    }
+
+    /// The state of run `id`, borrowed: the fold the run holds, nothing replayed.
+    pub fn state_ref(&self, id: &str) -> Option<&RunState> {
         self.find(id).map(|index| self.runs[index].state())
     }
 
@@ -1870,11 +1889,13 @@ impl<R: Runner> Runtime<R> {
             );
             let state = run.state();
             // A key placed elsewhere still runs there: it is not interrupted.
-            let interrupted = local_running(&state);
-            if !interrupted.is_empty() && !state.halted && !state.is_over() {
+            let interrupted = local_running(state);
+            let (halted, over) = (state.halted, state.is_over());
+            let verify_running = state.verify_running.is_some();
+            if !interrupted.is_empty() && !halted && !over {
                 run.append(Event::Interrupted { keys: interrupted });
             }
-            if state.verify_running.is_some() && !state.is_over() {
+            if verify_running && !over {
                 // Its phase runs again from its start; the process itself was stopped above.
                 run.append(Event::Interrupted {
                     keys: vec![NodeKey::verify_pre()],
@@ -1890,17 +1911,18 @@ impl<R: Runner> Runtime<R> {
                     note: None,
                 });
             }
-            let state = run.state();
             // Replay never grants: a run loaded from disk starts with no grant, so a key its
             // log released from an ask asks again.
             self.consents.forget(&run.id);
-            self.recover_builtins(&run, &state);
-            if LiveRun::is_held(&state) {
+            let state = run.state();
+            self.recover_builtins(&run, state);
+            let has_placed = !state.placed.is_empty();
+            if LiveRun::is_held(state) {
                 // An uncleared wait of the whole run raised by its checks wins over their
                 // markers: the phase runs again only once the wait clears ([`Self::requeue`]).
                 run.status = Status::Held;
             } else if self.hold_success
-                && (state.ending.is_some() || verifying_end(&state))
+                && (state.ending.is_some() || verifying_end(state))
                 && state.open_gates.is_empty()
             {
                 // Waiting at its success end while its graph edits land or its checks run: never
@@ -1914,7 +1936,7 @@ impl<R: Runner> Runtime<R> {
                 run.status = Status::Queued;
                 self.queue.push_back(run.id.clone());
             }
-            if !state.placed.is_empty() {
+            if has_placed {
                 self.to_adopt.push(run.id.clone());
             }
             self.runs.push(run);
@@ -2137,24 +2159,27 @@ impl<R: Runner> Runtime<R> {
         let state = self.runs[index].state();
         // The cap is whatever the limits say now (`set_limits` follows the settings), never a
         // value kept from when the run halted.
-        if let Some((_, cost)) = cap_crossing(&state, self.limits.run_max_cost_usd) {
+        if let Some((_, cost)) = cap_crossing(state, self.limits.run_max_cost_usd) {
             return Err(RuntimeError::OverCap {
                 run: id.to_string(),
                 cost,
             });
         }
+        let waiting: Vec<_> = state.env_waits.keys().cloned().collect();
+        let reopen = state.paused || state.halted || !state.held.is_empty();
+        let resume_set = scheduler::resume_set(state);
         // A person's resume clears every environment wait of the run: each waiting key reruns.
-        for key in state.env_waits.keys() {
+        for key in waiting {
             self.runs[index].append(Event::EnvWaitCleared {
-                key: key.clone(),
+                key,
                 by: ClearedBy::Person,
                 at: None,
             });
         }
-        if state.paused || state.halted || !state.held.is_empty() {
+        if reopen {
             self.runs[index].append(Event::Resumed);
         }
-        let keys: Vec<NodeKey> = scheduler::resume_set(&state)
+        let keys: Vec<NodeKey> = resume_set
             .into_iter()
             .filter(|key| {
                 !self.runs[index].in_flight.contains(key)
@@ -2407,6 +2432,14 @@ impl<R: Runner> Runtime<R> {
         let index = self.live(id)?;
         self.runs[index].reported.insert(key.clone());
         Ok(())
+    }
+
+    /// Swaps the open log of run `id` for a read-only handle on the file at `path`, so every
+    /// later write to the log fails.
+    #[cfg(test)]
+    pub(crate) fn make_log_unwritable(&mut self, id: &str, path: &Path) {
+        let index = self.find(id).unwrap();
+        self.runs[index].log = File::open(path).unwrap();
     }
 
     fn find(&self, id: &str) -> Option<usize> {
@@ -2847,13 +2880,12 @@ impl<R: Runner> Runtime<R> {
             if self.runs[index].status != Status::Parked {
                 continue;
             }
-            let state = self.runs[index].state();
-            if self.run_held(index, &state) {
+            if self.run_held(index, self.runs[index].state()) {
                 self.hold(index);
                 changed = true;
                 continue;
             }
-            if self.has_work(index, &state) {
+            if self.has_work(index) {
                 let run = &mut self.runs[index];
                 run.status = Status::Queued;
                 self.queue.push_back(run.id.clone());
@@ -2866,7 +2898,7 @@ impl<R: Runner> Runtime<R> {
     /// Whether parked run `index` can do something now: a command other than a start of a key
     /// still waiting for its admission, or a start that has a session slot. A key waiting for its
     /// admission is asked again here, so a grant wakes the run.
-    fn has_work(&mut self, index: usize, state: &RunState) -> bool {
+    fn has_work(&mut self, index: usize) -> bool {
         // A run given back does nothing more until its cancel ends it.
         if self.given_back.contains_key(&self.runs[index].id) {
             return false;
@@ -2888,7 +2920,7 @@ impl<R: Runner> Runtime<R> {
             }
         }
         let free = self.limits.free_sessions(self.sessions_in_flight());
-        for command in self.commands(index, state) {
+        for command in self.commands(index, self.runs[index].state()) {
             // A spread that waits for its placement has nothing to do until the next tick.
             if let Command::Spread { fan, .. } = &command
                 && self
@@ -2922,10 +2954,11 @@ impl<R: Runner> Runtime<R> {
     /// Drops the waits of run `index` the scheduler no longer offers (another branch failed, a
     /// join `any` took another branch, the run paused, a drain), telling the admission. A wait
     /// started by a resume or a retry step stays: the runtime asks it itself.
-    fn drop_stale_waits(&mut self, index: usize, state: &RunState) {
+    fn drop_stale_waits(&mut self, index: usize) {
         if self.runs[index].pool_waiting.is_empty() {
             return;
         }
+        let state = self.runs[index].state();
         let ready: BTreeSet<NodeKey> = if self.draining || state.paused {
             BTreeSet::new()
         } else {
@@ -2986,26 +3019,20 @@ impl<R: Runner> Runtime<R> {
             {
                 continue;
             }
-            let state = self.runs[index].state();
-            if self.run_held(index, &state) {
+            if self.run_held(index, self.runs[index].state()) {
                 self.hold(index);
                 changed = true;
                 continue;
             }
-            self.drop_stale_waits(index, &state);
+            self.drop_stale_waits(index);
             // A run given back starts nothing and gets no command (its keys in flight still
             // finish) until its cancel ends it.
             let given_back = self.given_back.contains_key(&self.runs[index].id);
             let mut stepped = !given_back && self.start_forced(index);
-            let state = if stepped {
-                self.runs[index].state()
-            } else {
-                state
-            };
-            let commands = if given_back || self.run_held(index, &state) {
+            let commands = if given_back || self.run_held(index, self.runs[index].state()) {
                 Vec::new()
             } else {
-                self.commands(index, &state)
+                self.commands(index, self.runs[index].state())
             };
             // The scheduler had room for the waiting keys too; no more than the free slots start.
             let mut free = self.limits.free_sessions(self.sessions_in_flight());
@@ -3015,8 +3042,7 @@ impl<R: Runner> Runtime<R> {
                     // Held only on the sandbox ask, the step's other starts still go ahead, so
                     // keys that need the same answer join the one ask; anything else waits.
                     let state = self.runs[index].state();
-                    if !(LiveRun::held_on_ask_only(&state) && matches!(command, Command::Start(_)))
-                    {
+                    if !(LiveRun::held_on_ask_only(state) && matches!(command, Command::Start(_))) {
                         break;
                     }
                 }
@@ -3669,12 +3695,12 @@ impl<R: Runner> Runtime<R> {
                 // switch off still sends: only a key nobody approved is subject to the switch.
                 if switch_on {
                     let approved = builtin.start_gate(&start).is_some_and(|question| {
-                        record::start_gate_approved(&run.events, &key, &question, BY_PERSON)
+                        run.state().start_gate_approved(&key, &question, BY_PERSON)
                     });
                     start.unattended_approvals = !approved;
                 }
                 if let Some(question) = builtin.start_gate(&start)
-                    && !record::start_gate_approved(&run.events, &key, &question, BY_PERSON)
+                    && !run.state().start_gate_approved(&key, &question, BY_PERSON)
                 {
                     // Not a try: what the admission let go is given back; the key is admitted
                     // again once the gate is approved.
@@ -4583,10 +4609,11 @@ impl<R: Runner> Runtime<R> {
         // run; the consent is written first, so the next try carries it.
         if bongos_unattended_model::enforcement::consents(answer) {
             let asked = state.policy_asked.get(key).cloned().unwrap_or_default();
-            for rule in asked {
-                if state.policy_consents.contains(&rule) {
-                    continue;
-                }
+            let to_consent: Vec<_> = asked
+                .into_iter()
+                .filter(|rule| !state.policy_consents.contains(rule))
+                .collect();
+            for rule in to_consent {
                 self.runs[index]
                     .try_append(Event::PolicyConsented {
                         key: key.clone(),
@@ -4824,10 +4851,7 @@ impl<R: Runner> Runtime<R> {
             }
             let id = self.runs[index].id.clone();
             let due = self.env_waits_due(&id);
-            self.runs[index].gate_waits.clear();
-            if due.is_empty() {
-                continue;
-            }
+            let mut started = Vec::with_capacity(due.len());
             for (key, failure) in due {
                 let wait = if failure.reason == FailureReason::CheckNoVerdict {
                     EnvWait::for_failure(&failure, WaitAction::Ask, now)
@@ -4845,7 +4869,7 @@ impl<R: Runner> Runtime<R> {
                     };
                     wait_for(&WaitDue {
                         run: &id,
-                        state: &state,
+                        state,
                         key: &key,
                         failure: &failure,
                         declared,
@@ -4856,6 +4880,13 @@ impl<R: Runner> Runtime<R> {
                     "workflows: run {id} waits on the environment at {key}: {}",
                     failure
                 );
+                started.push((key, wait));
+            }
+            self.runs[index].gate_waits.clear();
+            if started.is_empty() {
+                continue;
+            }
+            for (key, wait) in started {
                 self.runs[index].append(Event::EnvWaitStarted {
                     key: Some(key),
                     wait,
@@ -4870,7 +4901,7 @@ impl<R: Runner> Runtime<R> {
     /// The wait of run `id` at `key`, with how many waits that key started (what tells this wait
     /// from a later one of the same key); `None` when it has none.
     pub fn env_wait(&self, id: &str, key: &WaitKey) -> Option<(EnvWait, u32)> {
-        let state = self.state(id)?;
+        let state = self.state_ref(id)?;
         let wait = state.env_waits.get(key)?.clone();
         Some((wait, state.env_wait_count.get(key).copied().unwrap_or(0)))
     }
@@ -5392,6 +5423,7 @@ fn open_run(spec: RunSpec) -> Result<LiveRun, RuntimeError> {
         id: spec.id,
         definition: spec.definition,
         log,
+        replayer: Replayer::from_events(&parsed.events),
         events: parsed.events,
         status: Status::Held,
         in_flight: BTreeSet::new(),

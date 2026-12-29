@@ -1595,3 +1595,60 @@ fn a_log_cut_after_an_unattended_run_end_open_replays_as_a_gate_that_asks() {
             .is_err()
     );
 }
+
+/// A runtime holding run 1 of [`SINGLE`], and the path of its log.
+fn run_with_log(temp: &TempDir) -> (Runtime<FakeRunner>, std::path::PathBuf) {
+    let mut runtime = runtime(FakeRunner::new());
+    runtime.add(spec(temp.path(), 1, SINGLE)).unwrap();
+    let log = spec(temp.path(), 1, SINGLE).attempt_dir.join(EVENTS_FILE);
+    (runtime, log)
+}
+
+#[test]
+fn reading_the_state_of_a_long_run_applies_each_event_once() {
+    let temp = TempDir::new().unwrap();
+    let (mut runtime, _) = run_with_log(&temp);
+    let id = run_id(1);
+    let before = bongos_workflow_model::record::applied_events();
+    for _ in 0..2_000 {
+        runtime.record_usage_probe(&id, true, 0.0).unwrap();
+    }
+    for _ in 0..1_000 {
+        assert!(runtime.state_ref(&id).is_some());
+        assert!(!runtime.has_begun(&id));
+    }
+    assert_eq!(
+        bongos_workflow_model::record::applied_events() - before,
+        2_000
+    );
+    assert_eq!(
+        runtime.state_ref(&id),
+        Some(&replay(runtime.events(&id).unwrap()))
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn a_failed_append_still_applies_and_a_failed_try_append_applies_nothing() {
+    let temp = TempDir::new().unwrap();
+    let (mut runtime, log) = run_with_log(&temp);
+    let id = run_id(1);
+    runtime.make_log_unwritable(&id, &log);
+    let logged = fs::read(&log).unwrap();
+    let held = runtime.events(&id).unwrap().len();
+
+    runtime.record_usage_probe(&id, true, 0.5).unwrap();
+    let events = runtime.events(&id).unwrap();
+    assert_eq!(events.len(), held + 1);
+    assert!(matches!(events.last(), Some(Event::UsageProbe { .. })));
+    assert_eq!(runtime.state_ref(&id), Some(&replay(events)));
+
+    assert!(
+        runtime
+            .record_start_fingerprint(&id, "digest".to_string())
+            .is_err()
+    );
+    assert_eq!(runtime.events(&id).unwrap().len(), held + 1);
+    assert!(runtime.state_ref(&id).unwrap().start_fingerprint.is_none());
+    assert_eq!(fs::read(&log).unwrap(), logged);
+}
