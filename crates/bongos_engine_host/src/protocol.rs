@@ -20,15 +20,8 @@ pub fn version_refusal(server_version: &str) -> String {
     )
 }
 
-/// Which kind of process holds the writer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HostMode {
-    /// A window that opened the project first.
-    Window,
-    /// A separate host process.
-    Host,
-}
+/// Which kind of process holds the writer, as `host.json` records it.
+pub use bongos_engine_cli::host_record::HostMode;
 
 /// A line from a client.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -37,7 +37,7 @@ pub const NOT_READY_EXIT_CODE: i32 = 3;
 /// The exit code of any other failure to start from a checkout (it cannot be read).
 pub const FAILED_EXIT_CODE: i32 = 1;
 
-pub use bongos_engine_cli::{CHECKOUT_CACHES_DIR, checkout_cache_dir};
+pub use bongos_core::paths::{CHECKOUT_CACHES_DIR, checkout_cache_dir};
 
 /// The record, inside a checkout's cache directory, of the one location its engine opens.
 pub const CHECKOUT_RECORD_FILE: &str = LOCATIONS_FILE;
