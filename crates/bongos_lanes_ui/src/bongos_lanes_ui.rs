@@ -48,3 +48,5 @@ mod lanes_view_surface_tests;
 mod lanes_view_tests;
 #[cfg(test)]
 mod last_window_tests;
+#[cfg(test)]
+mod palette_gate_tests;

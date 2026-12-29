@@ -167,7 +167,7 @@ pub fn register_gated_action<A: Action>(
     workspace: &mut Workspace,
     enabled: fn(&App) -> bool,
     off: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
-    handler: fn(&mut Workspace, &A, &mut Window, &mut Context<Workspace>),
+    handler: impl Fn(&mut Workspace, &A, &mut Window, &mut Context<Workspace>) + 'static,
 ) {
     workspace.register_action(
         move |workspace, action: &A, window: &mut Window, cx: &mut Context<Workspace>| {
