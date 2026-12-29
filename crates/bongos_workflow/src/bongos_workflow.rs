@@ -40,6 +40,7 @@ pub mod gates;
 pub mod graph_edits;
 pub mod landing;
 pub mod launch_extras;
+pub mod layer_dirs;
 pub mod lifecycle;
 pub mod mcp;
 pub mod memory_source;

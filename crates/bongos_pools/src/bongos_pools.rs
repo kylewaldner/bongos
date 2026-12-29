@@ -93,7 +93,9 @@ use bongos_project_repo_model::Problem as FolderProblem;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow::{NodeStatusSources, RunStatus, WorkflowEngine, WorkflowEvent};
-use bongos_workflow_model::{Definition, DefinitionSource, Diagnostic, Severity, hook_folder};
+use bongos_workflow_model::{
+    Definition, DefinitionSource, Diagnostic, NamedHook, Severity, hook_folder,
+};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use gpui::{App, Global};
@@ -184,6 +186,8 @@ pub use triggers_exporter::{TRIGGERS_EXPORT_NAMESPACE, TRIGGERS_STATE_FILE, Trig
 
 /// The name of the landing check over the references between folders.
 pub const POOL_REFERENCES: &str = "pool-references";
+/// The name of the validation hook of `workflow: validate` that [`contribute`] adds.
+pub const POOL_REFERENCES_HOOK: &str = "pool-references";
 
 /// What this process registered.
 #[derive(Default)]
@@ -586,7 +590,16 @@ pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
     set.node_key("needs", Arc::new(validate_node_needs));
     set.add_check_name(POOL_REFERENCES);
     set.extends(LANE_TABLE, &LANE_TABLE_KEYS);
-    set.add_fn_hook(workflow_reference_diagnostics);
+    let layers = context.workflow_layers().cloned();
+    set.add_hook(NamedHook::new(
+        POOL_REFERENCES_HOOK,
+        move |definition, source| {
+            let other = layers
+                .clone()
+                .map_or(OtherWorkflows::Unknown, OtherWorkflows::Layers);
+            workflow_reference_diagnostics_over(definition, source, other)
+        },
+    ));
     set.add_tree_check(POOL_REFERENCES, |files, rules| {
         let rules = rules.clone();
         let unresolved = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
@@ -641,7 +654,7 @@ impl LandingCheck for PoolReferences {
 
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
         let definitions = input.root.join(DEFINITIONS_DIR);
-        let other_layers = bongos_workflow::landing::resolver_dirs();
+        let other_layers = input.rules.context().workflow_layers().cloned();
         let on = input.rules.has_check(POOL_REFERENCES);
         async move {
             if !on {
@@ -667,28 +680,14 @@ pub fn reference_outcome(files: &TreeFiles, other: OtherWorkflows) -> CheckOutco
     )
 }
 
-/// The validation hook of `workflow: validate`: the reference problems found in this workflow's
-/// own file (an undeclared pool in a node's `needs`, a task input or a merge node of a workflow
-/// that a `pulls` entry or a trigger runs with no task), as errors on their lines. It is added to
-/// a rule set only while `pools.enabled` is on ([`contribute`]), and reads the project's
+/// The validation hook of `workflow: validate` ([`POOL_REFERENCES_HOOK`]): the reference problems
+/// found in this workflow's own file (an undeclared pool in a node's `needs`, a task input or a
+/// merge node of a workflow that a `pulls` entry or a trigger runs with no task), as errors on
+/// their lines. [`contribute`] adds it only while `pools.enabled` is on, with the workflow
+/// layers of its context as the workflows outside the project. It reads the project's
 /// definitions through `source`; a source with no `project.toml` is not a project's, so a user's
-/// or shipped workflow reports nothing. The workflows outside the project are the folders the
-/// engine set ([`bongos_workflow::landing::resolver_dirs`]); see
-/// [`workflow_reference_diagnostics_over`] to give them.
-pub fn workflow_reference_diagnostics(
-    definition: &Definition,
-    source: &dyn DefinitionSource,
-) -> Vec<Diagnostic> {
-    if source.read(PROJECT_FILE).is_err() {
-        return Vec::new();
-    }
-    let other = bongos_workflow::landing::resolver_dirs()
-        .map_or(OtherWorkflows::Unknown, OtherWorkflows::Layers);
-    workflow_reference_diagnostics_over(definition, source, other)
-}
-
-/// [`workflow_reference_diagnostics`] with the workflows outside the project given as `other`,
-/// so it reads no process state and, with no [`OtherWorkflows::Layers`], nothing but `source`.
+/// or shipped workflow reports nothing. The workflows outside the project are `other`, so it
+/// reads no process state and, with no [`OtherWorkflows::Layers`], nothing but `source`.
 pub fn workflow_reference_diagnostics_over(
     definition: &Definition,
     source: &dyn DefinitionSource,

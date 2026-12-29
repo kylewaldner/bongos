@@ -609,8 +609,8 @@ fn the_engines_workflow_folders_do_not_change_the_pass() {
         IMPLEMENT.replace("\"implement\"", "\"my-flow\""),
     )
     .unwrap();
-    // Only a profile folder: the rule set's shipped resolver, which other tests of this binary
-    // build, reads the shipped folder alone and stays as it was.
+    // The pass gives its rule context no workflow layers, so the folders the engine set in this
+    // process are not read: the pass reads nothing of this machine's disk.
     let previous = bongos_workflow::landing::resolver_dirs();
     bongos_workflow::landing::set_resolver_dirs(Some(bongos_workflow_model::LayerDirs {
         shipped: None,
