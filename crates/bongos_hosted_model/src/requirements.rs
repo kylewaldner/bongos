@@ -725,7 +725,7 @@ fn kind_variables(plan: &HostedPlan, kind: &str) -> Vec<Variable> {
                 .iter()
                 .filter(|receiver| receiver.kind == kind)
                 .map(|receiver| Variable {
-                    scope: receiver.scope.clone(),
+                    scope: receiver.scope.to_string(),
                     name: receiver.variable.clone(),
                     secret: Some(secret.name.clone()),
                     ..Variable::default()
