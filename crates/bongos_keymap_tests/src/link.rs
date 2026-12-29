@@ -77,7 +77,8 @@ keep![
     extension_host::init,
     extensions_ui::init,
     file_finder::init,
-    git::Oid::display_short,
+    // `::git`: the `git` stand-in module below shadows the crate.
+    ::git::Oid::display_short,
     git_ui::init,
     gpui::Keymap::new,
     image_viewer::init,
@@ -174,7 +175,12 @@ mod tests {
 
     /// Combinations that fail to load on main today, each with its reason. The list may only
     /// shrink: an entry that loads fails the test until it is removed.
-    const EXCEPTIONS: &[(&str, &str)] = &[];
+    const EXCEPTIONS: &[(&str, &str)] = &[(
+        "file keymaps/storybook.json",
+        "binds cmd-q to storybook::Quit, the storybook app's action, which bongos does not link \
+         (the storybook crate is not in the workspace; the app's test_bundled_keymaps_load skips \
+         this file too)",
+    )];
 
     /// Every keymap asset the app ships, as the asset path `KeymapFile::load_asset` takes, sorted.
     fn shipped_keymaps() -> Vec<String> {
