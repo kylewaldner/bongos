@@ -28,7 +28,11 @@ use std::{
 };
 
 use bongos_confine::safe_git::SafeGit;
+use bongos_hosted_model::plan::PlanRepository;
+use bongos_hosted_model::tokens::TokenRef;
 use bongos_workflow_model::FailureReason;
+
+use crate::cache_words::WarmRepository;
 
 /// The folder of the state directory that holds the clones.
 pub const REPOSITORIES_DIR: &str = "repositories";
@@ -52,6 +56,48 @@ pub struct Repository {
     /// Paths relative to its clone that a restore may have put there before the clone exists
     /// (a restored keyed cache): kept across a fresh clone ([`prepare`]), see [`HOLD_DIR`].
     pub keep: Vec<String>,
+}
+
+impl Repository {
+    /// A repository cloned from `url` into the folder `name`, with the token `token` names.
+    pub fn new(
+        name: impl Into<String>,
+        url: impl Into<String>,
+        token: TokenRef,
+        keep: Vec<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            url: url.into(),
+            token_variable: token.secret_name().as_str().to_string(),
+            keep,
+        }
+    }
+
+    /// A declared repository of a hosted plan, keeping `keep` across a fresh clone.
+    pub fn for_plan(repository: &PlanRepository, keep: Vec<String>) -> Self {
+        Self::new(
+            repository.name.as_str(),
+            repository.url.as_str(),
+            repository.token_ref(),
+            keep,
+        )
+    }
+
+    /// The repository a warm checkout reads.
+    pub fn for_warm(repository: &WarmRepository) -> Self {
+        Self::new(
+            repository.name.as_str(),
+            repository.url.as_str(),
+            TokenRef::new(repository.token.as_str()),
+            Vec::new(),
+        )
+    }
+
+    /// The token the repository is cloned and fetched with, by name.
+    pub fn token(&self) -> TokenRef {
+        TokenRef::new(self.token_variable.as_str())
+    }
 }
 
 /// A repository that could not be cloned or fetched.

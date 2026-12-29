@@ -10,8 +10,8 @@
 //!   secrets and the alert token's value, and every repository but the alert repository.
 
 use bongos_forge::RepoRef;
-use bongos_hosted_model::generate::{ACTIONS_API_ENV, GITHUB_TOKEN_ENV};
-use bongos_hosted_model::plan::{HostedPlan, SecretRole, WorkflowHost};
+use bongos_hosted_model::plan::{HostedPlan, WorkflowHost};
+use bongos_hosted_model::tokens::{EnvVar, TokenSource};
 use bongos_redact::escape::forms;
 use bongos_redact::walk::toml_document_strings;
 use bongos_redact::{Redactor, SecretValue};
@@ -91,19 +91,16 @@ pub fn for_alerts(
 /// them unless it is the job token, which the plan leaves out; its value is scrubbed all the
 /// same, from the variables the generated workflows set for it.
 fn plan_secrets(plan: &HostedPlan, env: &impl Fn(&str) -> Option<String>) -> Vec<String> {
-    let job_token_names = if plan.tokens.actions_uses_job_token() {
-        vec![GITHUB_TOKEN_ENV, ACTIONS_API_ENV]
-    } else {
-        Vec::new()
-    };
-    plan.secrets
+    plan_secret_vars(plan)
         .iter()
-        .filter(|secret| secret.role != SecretRole::ProjectRepository)
-        .map(|secret| secret.name.as_str())
-        .chain(job_token_names)
-        .filter_map(env)
+        .filter_map(|var| env(var.as_str()))
         .filter(|value| !value.is_empty())
         .collect()
+}
+
+/// The variables [`plan_secrets`] reads, in order.
+pub(crate) fn plan_secret_vars(plan: &HostedPlan) -> Vec<EnvVar> {
+    TokenSource::for_plan(plan).all_secret_vars()
 }
 
 /// The project repository's slug: `project_repository`, else the one of the URL `env` gives for

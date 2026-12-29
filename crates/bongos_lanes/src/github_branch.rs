@@ -219,12 +219,7 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
                 .plan
                 .repositories
                 .iter()
-                .map(|repository| Repository {
-                    name: repository.name.clone(),
-                    url: repository.url.clone(),
-                    token_variable: repository.token.clone(),
-                    keep: Vec::new(),
-                })
+                .map(|repository| Repository::for_plan(repository, Vec::new()))
                 .collect(),
             state_dir: paths::state_dir().clone(),
         };
@@ -287,17 +282,12 @@ fn label_env_of(
 fn declared(plan: &HostedPlan) -> Vec<DeclaredRepository> {
     plan.repositories
         .iter()
-        .map(|repository| DeclaredRepository {
-            name: repository.name.clone(),
-            url: repository.url.clone(),
-            default_branch: repository.default_branch.clone(),
-            setup_command: None,
-            merge_method: repository.merge_method.clone(),
-            merge_is_ship: repository.merge_is_ship,
-            deployments: repository.deployments,
-            branch_template: None,
-            token: Some(repository.token.clone()).filter(|token| !token.is_empty()),
-            read_token: repository.read_token.clone(),
+        .map(|repository| {
+            let declared = repository.to_declared();
+            DeclaredRepository {
+                token: declared.token.filter(|token| !token.is_empty()),
+                ..declared
+            }
         })
         .collect()
 }

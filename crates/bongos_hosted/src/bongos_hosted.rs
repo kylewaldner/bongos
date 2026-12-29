@@ -24,6 +24,7 @@
 //!   a hosted plan and the environment it is given.
 //! - [`set_up`]: the logic of `github: set up`, UI-free.
 //! - [`setup_listing`]: the listing of what a setup writes, read from the repositories.
+//! - [`tokens`]: the Actions credential of every Actions API call, read through one rule.
 //! - [`triggers`]: the trigger sweep of the dispatcher pass and the trigger job.
 //! - [`watch`]: the dispatcher pass's watchers over the hosted lanes' progress.
 //! - [`cache_facts`]: the key and entry count of each keyed cache, for `profile verify`.
@@ -59,6 +60,7 @@ pub mod retry;
 pub mod scrub;
 pub mod set_up;
 pub mod setup_listing;
+pub mod tokens;
 pub mod triggers;
 pub mod verify_job;
 pub mod verify_wait;
@@ -120,6 +122,8 @@ mod scrub_tests;
 mod set_up_tests;
 #[cfg(test)]
 mod setup_listing_tests;
+#[cfg(test)]
+mod tokens_tests;
 #[cfg(test)]
 mod triggers_tests;
 #[cfg(test)]
