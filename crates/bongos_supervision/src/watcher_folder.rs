@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use bongos_project_repo_model::Problem;
+use bongos_project_repo_model::{Diagnostic, Problem};
 use bongos_supervision_model::watchers::{self, Declaration, DeclarationError, ErrorKind};
 use bongos_workflow::definitions::{ShippedFile, materialize};
 
@@ -101,11 +101,9 @@ pub fn describe(kind: &ErrorKind) -> String {
     }
 }
 
-fn problem(error: &DeclarationError) -> Problem {
-    Problem {
-        path: error.file.clone(),
-        reason: format!("line {}: {}", error.line, describe(&error.kind)),
-    }
+fn diagnostic(error: &DeclarationError) -> Diagnostic {
+    Diagnostic::new(error.file.clone(), describe(&error.kind))
+        .at(u32::try_from(error.line).unwrap_or(u32::MAX))
 }
 
 /// Parses and checks one declaration; every error carries its file and line. A declaration that
@@ -128,13 +126,21 @@ pub fn check_declaration(path: &str, text: &str) -> Result<Declaration, Vec<Decl
 /// The validator of the `watchers` folder: `path` is relative to `definitions/`. Only the
 /// declarations (`watchers/<name>.toml`) are judged; scripts are not.
 pub fn validate_folder(path: &Path, text: &str) -> Vec<Problem> {
+    folder_diagnostics(path, text)
+        .iter()
+        .map(Diagnostic::to_problem)
+        .collect()
+}
+
+/// The findings [`validate_folder`] prints, each with its line as its span.
+pub fn folder_diagnostics(path: &Path, text: &str) -> Vec<Diagnostic> {
     let shown = path.to_string_lossy().replace('\\', "/");
     if declaration_name(&shown).is_none() {
         return Vec::new();
     }
     match check_declaration(&shown, text) {
         Ok(_) => Vec::new(),
-        Err(errors) => errors.iter().map(problem).collect(),
+        Err(errors) => errors.iter().map(diagnostic).collect(),
     }
 }
 

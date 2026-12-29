@@ -3636,7 +3636,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_confine",
- "bongos_definitions_check_model",
  "bongos_engine_host",
  "bongos_hosted_model",
  "bongos_lanes",
