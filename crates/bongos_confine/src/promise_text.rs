@@ -39,7 +39,7 @@ const LINUX: Promise = Promise {
     title: "Jobs are confined",
     body: "Jobs (workflow programs, agent steps and task checks) can write only to their job \
            tree, their scratch directory and the directories they declare; agent steps may also \
-           write the agent CLI's own state directories (such as ~/.claude and ~/.codex). They \
+           write the agent CLI's own state directories (such as ~/.claude). They \
            never get your repository's shared git data: bongos brings back their commits and branches after \
            each run and checks them. Git run by bongos and by the editor never uses \
            configuration or pointers a job wrote.",
@@ -49,7 +49,7 @@ const MACOS: Promise = Promise {
     title: "Jobs are confined by path",
     body: "Jobs can write only to their job tree, their scratch directory and the directories \
            they declare, and agent steps may also write the agent CLI's own state directories \
-           (such as ~/.claude and ~/.codex); macOS enforces this by path. Reads are not restricted, and a process a \
+           (such as ~/.claude); macOS enforces this by path. Reads are not restricted, and a process a \
            job leaves running may outlive it, so what keeps job-written files from running code \
            on your machine is bongos's import and git handling rather than an isolated view of \
            the disk.",

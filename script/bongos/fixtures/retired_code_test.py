@@ -30,6 +30,10 @@ RUNNER = "use runner_codex::CodexRunner;\n"
 PLACEHOLDER = "use gpui::App;\n\npub fn init(_cx: &mut App) {}\n"
 PLACEHOLDER_CRATE = "pub(crate) fn register(_: &mut gpui::App) {\n}\n"
 PLACEHOLDER_SPACED = "//! A crate.\n\npub fn init(\n    _cx: &mut App,\n) {\n}\n"
+ENUM_AGENT = "pub enum Agent {\n    Claude,\n    Codex,\n}\n"
+ENUM_AGENT_KIND = "enum AgentKind {\n    Claude,\n    Codex { fast: bool },\n}\n"
+SELF_CODEX_FILE = "enum Agent {\n    Claude,\n}\nimpl Agent {\n    fn f() -> Self { Self::Codex }\n}\n"
+TOML = "[dependencies]\nrunner_codex.workspace = true\n"
 
 MARKERS = """\
 pub const RETIRED_AGENTS: &[&str] = &["codex"];
@@ -42,6 +46,8 @@ METHOD = "impl Thing {\n    pub fn init(&self, _cx: &mut App) {}\n}\n"
 TRAIT_IMPL = "impl Module for Thing {\n    fn init(_cx: &mut App) {}\n}\n"
 OTHER_PARAMS = "pub fn start(_run_id: &str, _cx: &mut App) {}\n"
 REAL_INIT = "pub fn init(cx: &mut App) {\n    cx.set_global(Thing::default());\n}\n"
+OTHER_ENUM = "enum Provider {\n    Codex,\n}\nimpl Provider {\n    fn f() -> Self { Self::Codex }\n}\n"
+TOML_CLEAN = "[dependencies]\n# runner_codex was retired\nrunner_claude.workspace = true\n"
 OTHER_NAMES = "enum Agent { Claude }\nfn f() { let codex_note = \"Agent::Claude\"; let runner_codexes = 1; }\n"
 
 
@@ -78,6 +84,21 @@ class RetiredCodeTest(unittest.TestCase):
         ]:
             with self.subTest(name):
                 self.assertNotEqual(self.scan({"bongos_x/src/a.rs": text}), [])
+
+    def test_new_rules_fail(self):
+        for name, files in [
+            ("agent enum variant", {"agent/src/a.rs": ENUM_AGENT}),
+            ("agent kind enum variant", {"agent/src/a.rs": ENUM_AGENT_KIND}),
+            ("self codex", {"agent/src/a.rs": SELF_CODEX_FILE}),
+            ("runner dir", {"crates/runner_codex_x/src/a.rs": "fn f() {}\n"}),
+            ("runner in toml", {"agent/Cargo.toml": TOML}),
+        ]:
+            with self.subTest(name):
+                self.assertNotEqual(self.scan(files), [])
+
+    def test_new_rules_leave_other_code_alone(self):
+        files = {"agent/src/a.rs": OTHER_ENUM, "agent/Cargo.toml": TOML_CLEAN}
+        self.assertEqual(self.scan(files), [])
 
     def test_retired_names_fail_in_any_crate(self):
         for text in (AGENT, AGENT_KIND, RUNNER):
