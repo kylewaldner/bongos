@@ -1,6 +1,5 @@
-//! Tests of MCP discovery and the start-time checks: parsing `mcp list` text of both CLIs
-//! (the Claude fixtures are recorded from Claude Code 2.1.322; the Codex ones follow the assumed
-//! format), the configuration-file fallback, the cache, the lister that runs a fake CLI, and the
+//! Tests of MCP discovery and the start-time checks: parsing `mcp list` text of Claude (the
+//! fixtures are recorded from Claude Code 2.1.322), the configuration-file fallback, the cache, the lister that runs a fake CLI, and the
 //! refusals that name a server.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,14 +7,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use bongos_workflow_model::definition::AgentKind;
-use bongos_workflow_model::{Failure, FailureReason, NodeKey, ValidationContext, parse, validate};
+use bongos_workflow_model::{Failure, FailureReason, NodeKey, ValidationContext};
 use tempfile::TempDir;
 
 use crate::lifecycle::StartChecks as _;
 use crate::mcp::{
     CACHE_TTL, Discovery, Lister, Location, McpCache, ProcessLister, Source, available,
-    check_start, check_start_with_seam, codex_disable_args, discover, parse_list,
-    validation_servers,
+    check_start, check_start_with_seam, discover, parse_list, validation_servers,
 };
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/test-fixtures");
@@ -23,7 +21,6 @@ const FAKE_CLAUDE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/test-fixtures/fake-claude-headless"
 );
-const FAKE_CODEX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/test-fixtures/fake-codex-exec");
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(Path::new(FIXTURES).join(name)).unwrap()
@@ -59,12 +56,12 @@ impl Lister for Fixed {
     }
 }
 
-/// An isolated home with the fixture configuration files of both CLIs.
+/// An isolated home with the fixture Claude configuration files.
 fn home_with_configs() -> (TempDir, Location) {
     let root = TempDir::new().unwrap();
     let home = root.path().join("home");
     let project = root.path().join("work/proj");
-    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&project).unwrap();
     // The fixture names `/work/proj`; point it at this temp project.
     let config = fixture("claude-config.json").replace("/work/proj", &project.to_string_lossy());
@@ -72,11 +69,6 @@ fn home_with_configs() -> (TempDir, Location) {
     std::fs::write(
         project.join(".mcp.json"),
         fixture("claude-project-mcp.json"),
-    )
-    .unwrap();
-    std::fs::write(
-        home.join(".codex/config.toml"),
-        fixture("codex-config.toml"),
     )
     .unwrap();
     let location = Location::new(project, home);
@@ -100,16 +92,6 @@ fn claude_list_text_gives_names() {
         parse_list(AgentKind::Claude, "error: unknown command 'mcp'\n"),
         None
     );
-}
-
-#[test]
-fn codex_list_text_gives_names_from_every_table() {
-    let servers = parse_list(AgentKind::Codex, &fixture("codex-mcp-list.txt")).unwrap();
-    // `linear` is disabled but configured, and the second table holds `sentry`.
-    assert_eq!(servers, names(&["github", "linear", "sentry"]));
-    let empty = parse_list(AgentKind::Codex, &fixture("codex-mcp-list-empty.txt")).unwrap();
-    assert!(empty.is_empty());
-    assert_eq!(parse_list(AgentKind::Codex, "warning: something\n"), None);
 }
 
 #[test]
@@ -143,10 +125,10 @@ fn discovery_prefers_the_list_and_falls_back_to_the_files() {
     assert_eq!(never.calls.get(), 0);
     assert_eq!(from_files.source, Source::Config);
 
-    // Codex: the `[mcp_servers.*]` tables, nested tables not counted.
+    // Codex has no servers.
     let codex = discover(AgentKind::Codex, false, &Fixed::new(None), &location);
     assert_eq!(codex.source, Source::Config);
-    assert_eq!(codex.servers, names(&["github", "sentry"]));
+    assert!(codex.servers.is_empty());
 
     // No files at all: nothing, from the files.
     let bare = Location::new(location.cwd.clone(), location.cwd.join("no-home"));
@@ -188,10 +170,7 @@ fn a_discovery_is_cached_for_sixty_seconds() {
 fn the_process_lister_runs_mcp_list_of_a_fake_cli() {
     let root = TempDir::new().unwrap();
     let lister = ProcessLister {
-        programs: BTreeMap::from([
-            (AgentKind::Claude, PathBuf::from(FAKE_CLAUDE)),
-            (AgentKind::Codex, PathBuf::from(FAKE_CODEX)),
-        ]),
+        programs: BTreeMap::from([(AgentKind::Claude, PathBuf::from(FAKE_CLAUDE))]),
         env: BTreeMap::from([
             (
                 "PATH".to_string(),
@@ -209,9 +188,6 @@ fn the_process_lister_runs_mcp_list_of_a_fake_cli() {
     let claude = discover(AgentKind::Claude, true, &lister, &location);
     assert_eq!(claude.source, Source::List);
     assert_eq!(claude.servers, names(&["alpha", "beta", "delta", "gamma"]));
-    let codex = discover(AgentKind::Codex, true, &lister, &location);
-    assert_eq!(codex.source, Source::List);
-    assert_eq!(codex.servers, names(&["github", "linear", "sentry"]));
     // The captured output is not left behind.
     assert_eq!(
         std::fs::read_dir(root.path().join("scratch"))
@@ -312,7 +288,7 @@ fn an_excluded_server_is_gone_for_both_clis() {
         (
             AgentKind::Codex,
             Discovery {
-                servers: installed.clone(),
+                servers: installed,
                 source: Source::Config,
             },
         ),
@@ -324,90 +300,6 @@ fn an_excluded_server_is_gone_for_both_clis() {
         available(&discovered[&AgentKind::Codex], &exclude),
         names(&["linear"])
     );
-
-    // On Codex it is disabled even though nothing names it; allowed servers stay on.
-    assert_eq!(
-        codex_disable_args(&installed, &list(&["mcp__linear__*"]), &exclude),
-        list(&["-c", "mcp_servers.github.enabled=false"])
-    );
-    assert_eq!(
-        codex_disable_args(&installed, &[], &[]),
-        list(&[
-            "-c",
-            "mcp_servers.github.enabled=false",
-            "-c",
-            "mcp_servers.linear.enabled=false"
-        ])
-    );
-    // A name that is not a plain key is quoted.
-    assert_eq!(
-        codex_disable_args(&names(&["my.server"]), &[], &[]),
-        list(&["-c", "mcp_servers.\"my.server\".enabled=false"])
-    );
-}
-
-#[test]
-fn a_single_tool_entry_on_codex_is_rejected_at_validation_and_at_start() {
-    let text = "schema = 1\nname = \"w\"\nstart = \"a\"\n\n[nodes.a]\nkind = \"agent\"\n\
-                agent = \"codex\"\nprompt = \"a.md\"\n\
-                allowed_tools = [\"mcp__linear__search\"]\n\
-                output = { note = { type = \"text\" } }\nroutes = [{ to = \"done\" }]\n\n\
-                [ends.done]\nkind = \"success\"\n";
-    let definition = parse(text).unwrap();
-    let discovered = BTreeMap::from([(
-        AgentKind::Codex,
-        Discovery {
-            servers: names(&["linear"]),
-            source: Source::List,
-        },
-    )]);
-    let context = ValidationContext {
-        mcp_servers: validation_servers(&discovered, &[]),
-        dir_exists: true,
-        files: names(&["a.md"]),
-        ..ValidationContext::default()
-    };
-    let diagnostics = validate(&definition, &context);
-    assert!(
-        diagnostics.iter().any(|diagnostic| diagnostic.is_error()
-            && diagnostic
-                .message
-                .contains("codex limits MCP by server; use mcp__linear__*")),
-        "{diagnostics:?}"
-    );
-
-    let refusal = check_start(
-        AgentKind::Codex,
-        None,
-        &list(&["mcp__linear__search"]),
-        &names(&["linear"]),
-        &[],
-    )
-    .unwrap_err();
-    assert!(
-        refusal
-            .detail
-            .contains("codex limits MCP by server; use mcp__linear__*"),
-        "{}",
-        refusal.detail
-    );
-    // The same entry is fine on Claude, and the whole server is fine on Codex.
-    check_start(
-        AgentKind::Claude,
-        None,
-        &list(&["mcp__linear__search"]),
-        &names(&["linear"]),
-        &[],
-    )
-    .unwrap();
-    check_start(
-        AgentKind::Codex,
-        None,
-        &list(&["mcp__linear__*"]),
-        &names(&["linear"]),
-        &[],
-    )
-    .unwrap();
 }
 
 #[test]
@@ -424,13 +316,6 @@ fn a_malformed_exclude_name_refuses_the_start() {
         }
         assert!(check_start(agent, None, &[], &BTreeSet::new(), &list(&["ok-name_1.x"])).is_ok());
     }
-}
-
-#[test]
-fn codex_does_not_disable_an_excluded_server_that_is_not_installed() {
-    let installed = names(&["github"]);
-    let args = codex_disable_args(&installed, &[], &list(&["ghost"]));
-    assert_eq!(args, list(&["-c", "mcp_servers.github.enabled=false"]));
 }
 
 // The app's start checks answer from a refreshed cache (D8).

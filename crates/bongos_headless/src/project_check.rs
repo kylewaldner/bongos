@@ -236,11 +236,10 @@ impl RealDirs {
         if let Some(home) = &self.home {
             facts.workflow_layers = Some(profile_layer_names(home));
             let location = mcp::Location::new(checkout, home);
-            let servers: BTreeMap<AgentKind, BTreeSet<String>> =
-                [AgentKind::Claude, AgentKind::Codex]
-                    .into_iter()
-                    .map(|cli| (cli, mcp::discover(cli, false, &NoLister, &location).servers))
-                    .collect();
+            let servers: BTreeMap<AgentKind, BTreeSet<String>> = [AgentKind::Claude]
+                .into_iter()
+                .map(|cli| (cli, mcp::discover(cli, false, &NoLister, &location).servers))
+                .collect();
             facts.mcp_servers = Some(servers);
         }
         facts
