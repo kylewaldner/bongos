@@ -5,7 +5,8 @@
 //! [`schema`] types node results. [`record`] is the run record (`run.toml` and the checkpoint log,
 //! replayed into the run state), [`failure`] the closed list of failure reasons, [`inputs`] resolves
 //! a definition's inputs against a task, and [`state_doc`] builds what a program node reads.
-//! [`unsandboxed`] decides how a program starts when no OS sandbox is available.
+//! [`unsandboxed`] decides how a program starts when no OS sandbox is available. [`hold`] lists
+//! what holds a run, and folds the run's status and waits from that list.
 //! [`scheduler`] decides what a run does next from its definition and replayed state; `fake` (feature
 //! `test-support`) drives it with scripted results, `record_fixtures` (same gate) holds shared
 //! event-log builders, and `hold_reference` (same gate) frozen copies of the hold predicates.
@@ -18,6 +19,7 @@ pub mod failure;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 pub mod fan_width;
+pub mod hold;
 #[cfg(any(test, feature = "test-support"))]
 pub mod hold_reference;
 pub mod inputs;
@@ -82,6 +84,8 @@ mod env_wait_tests;
 mod failing_tests_tests;
 #[cfg(test)]
 mod failure_tests;
+#[cfg(test)]
+mod hold_tests;
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]
