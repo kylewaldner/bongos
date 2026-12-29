@@ -223,6 +223,7 @@ members = [
     "crates/bongos_extensions_model",
     "crates/bongos_isearch",
     "crates/bongos_isearch_model",
+    "crates/bongos_keymap_tests",
     "crates/bongos_query_replace",
     "crates/bongos_query_replace_model",
     "crates/bongos_review",
