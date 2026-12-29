@@ -1442,3 +1442,14 @@ fn no_default_keymap_binds_remove_project() {
         );
     }
 }
+
+#[test]
+fn expand_home_trims_and_collapses_the_slashes_after_the_tilde() {
+    use crate::view::expand_home_in;
+    let home = Path::new("/home/someone");
+    assert_eq!(expand_home_in("  ~  ", home), home);
+    assert_eq!(expand_home_in(" ~/code/app ", home), home.join("code/app"));
+    assert_eq!(expand_home_in("~///code/app", home), home.join("code/app"));
+    assert_eq!(expand_home_in("~user/code", home), Path::new("~user/code"));
+    assert_eq!(expand_home_in(" /abs/path ", home), Path::new("/abs/path"));
+}

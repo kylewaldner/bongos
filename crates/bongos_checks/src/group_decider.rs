@@ -58,12 +58,12 @@ use crate::evidence_store::{
 };
 use crate::live::HoldRow;
 use crate::owed::{LastChild, LastRow, OwedMarker, last_row_in, put_last, uses_unknown_set};
-use crate::process::StopHandle;
 use crate::retained::{KeptTree, delete_ref, has_tree, keep_trees, kept_tree, list_refs};
 use crate::settings::TaskChecksSettings;
 use crate::task_git::TaskGit;
 use crate::task_source::{TREE_KEYS_FOLDER, TaskChecks};
 use crate::trees::{EnvBase, SecondTree, SecondTreeLease, TaskTreesRegistry};
+use bongos_core::cancel::CancelToken;
 
 /// "not done: the tree of <child> is gone; reopen it".
 pub fn tree_gone(child: &str) -> String {
@@ -867,7 +867,7 @@ impl ChecksEngine {
             .insert(id.clone(), ended_receiver.shared());
         // Held until the run has ended, and released on every path out; a drain stops the run
         // and releases them at the latest when it resolves.
-        let stop = StopHandle::default();
+        let stop = CancelToken::default();
         let leases: Leases = Rc::default();
         self.decider.group_holds.insert(
             id.clone(),
@@ -914,7 +914,7 @@ impl ChecksEngine {
             // The one place a group's recorded trees are made ready: checked out in a lent
             // tree, else written out cold under the scratch folder.
             for (tree, lent) in recorded.trees.iter_mut().zip(lent) {
-                if stop.is_stopped() {
+                if stop.is_cancelled() {
                     stopped = true;
                     break;
                 }
@@ -934,7 +934,7 @@ impl ChecksEngine {
                     match check_out_tree_in_lent_tree(&git, &path, &tree.tree, &protected, &stop)
                         .await
                     {
-                        Ok(()) if !stop.is_stopped() => {
+                        Ok(()) if !stop.is_cancelled() => {
                             leases.borrow_mut().push(lease);
                             tree.path = path;
                             tree.env = env;
@@ -951,7 +951,7 @@ impl ChecksEngine {
                             drop(lease);
                         }
                     }
-                    if stop.is_stopped() {
+                    if stop.is_cancelled() {
                         stopped = true;
                         break;
                     }
@@ -976,7 +976,7 @@ impl ChecksEngine {
                     }
                 }
             }
-            if stopped || stop.is_stopped() {
+            if stopped || stop.is_cancelled() {
                 log::info!("the closing checks of {id} did not start: the engine is drained");
                 stopped = true;
             }

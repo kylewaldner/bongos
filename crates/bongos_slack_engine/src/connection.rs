@@ -14,7 +14,7 @@
 
 use std::fmt;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -124,9 +124,7 @@ pub fn write_connection(dir: &Path, connection: &Connection) -> io::Result<()> {
     write_atomic(dir, CONNECTION_FILE, text.as_bytes())
 }
 
-static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// Whether `file_name` is a temporary file of `name`, as [`write_atomic`] names them.
+/// Whether `file_name` is a temporary file of `name`, as an older build named them.
 fn is_temporary_of(file_name: &str, name: &str) -> bool {
     file_name
         .strip_prefix(&format!(".{name}."))
@@ -134,8 +132,9 @@ fn is_temporary_of(file_name: &str, name: &str) -> bool {
 }
 
 /// Writes `bytes` to `dir/name` by writing a temporary file in `dir` and renaming it over the
-/// file, so a reader sees the old file or the new one. Temporary files left by an interrupted
-/// write are removed first.
+/// file, so a reader sees the old file or the new one. Only temporary files left by an older
+/// build (`.<name>.<pid>-<n>.tmp`) are removed first; the shared writer removes its own
+/// temporary file on failure.
 pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     for entry in fs::read_dir(dir)? {
@@ -148,18 +147,13 @@ pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
             fs::remove_file(entry.path())?;
         }
     }
-    let unique = TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temporary = dir.join(format!(".{name}.{}-{unique}.tmp", std::process::id()));
-    let written = (|| {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&temporary, dir.join(name))
-    })();
-    if written.is_err() {
-        fs::remove_file(&temporary).ok();
-    }
-    written
+    bongos_core::fs::write_atomic_with_options(
+        &dir.join(name),
+        bytes,
+        bongos_core::fs::WriteOptions {
+            mode: bongos_core::fs::FileMode::KeepOrUmask,
+        },
+    )
 }
 
 /// Removes `path`; a missing file is not an error.

@@ -13,6 +13,7 @@ path = "src/bongos_app.rs"
 doctest = false
 
 [dependencies]
+bongos_core.workspace = true
 gpui.workspace = true
 paths.workspace = true
 settings.workspace = true

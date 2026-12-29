@@ -275,6 +275,19 @@ mod install_state {
     }
 
     #[test]
+    fn both_temp_names_are_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("record.json");
+        write_atomic(&path, &sample_record(), "z").unwrap();
+        fs::write(dir.path().join("record.json.tmp-old"), b"{").unwrap();
+        fs::write(dir.path().join(".record.json.tmp-1-abcdefgh"), b"{").unwrap();
+        remove_torn_temp_files(dir.path()).unwrap();
+        assert!(!dir.path().join("record.json.tmp-old").exists());
+        assert!(!dir.path().join(".record.json.tmp-1-abcdefgh").exists());
+        assert!(matches!(read(&path).unwrap(), ReadOutcome::Ok(_)));
+    }
+
+    #[test]
     fn unreadable_record_is_renamed_bad() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("record.json");

@@ -13,13 +13,15 @@ path = "src/bongos_notify_model.rs"
 doctest = false
 
 [features]
-test-support = []
+test-support = ["bongos_core/test-support"]
 
 [dependencies]
+bongos_core.workspace = true
 bongos_redact.workspace = true
 log.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+bongos_core = { workspace = true, features = ["test-support"] }
 bongos_redact = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true

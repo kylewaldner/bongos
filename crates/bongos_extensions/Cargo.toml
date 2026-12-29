@@ -24,6 +24,7 @@ test-support = []
 [dependencies]
 anyhow.workspace = true
 async-trait.workspace = true
+bongos_core.workspace = true
 bongos_extensions_model.workspace = true
 bongos_minibuffer.workspace = true
 bongos_net.workspace = true

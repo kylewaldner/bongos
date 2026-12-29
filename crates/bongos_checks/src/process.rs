@@ -14,7 +14,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,7 @@ use bongos_checks_model::verdict::{
 use bongos_confine::{
     Confinement, HostGit, JobDeclaration, JobKind, JobTree, TreeAccess, TreeGit, annotate,
 };
+use bongos_core::cancel::CancelToken;
 use bongos_project_repo_model::RelPath;
 use bongos_workflow::process::{
     NodeProcess, OrphanOutcome, ProcessRecord, kill_orphans, start_time, stop_all_with,
@@ -52,60 +53,6 @@ const DRAIN: Duration = Duration::from_secs(2);
 const READ_BUFFER: usize = 64 * 1024;
 /// The longest line kept to look for a refused write in.
 const LINE_CAP: usize = 64 * 1024;
-
-/// A switch the owner of a running part flips to stop it (cancel, halt, quit).
-#[derive(Clone, Debug, Default)]
-pub struct StopHandle(Arc<StopState>);
-
-#[derive(Debug, Default)]
-struct StopState {
-    stopped: AtomicBool,
-    /// Woken by the stop: everyone awaiting [`StopHandle::stopped`].
-    wakers: Mutex<Vec<std::task::Waker>>,
-}
-
-impl StopHandle {
-    pub fn stop(&self) {
-        self.0.stopped.store(true, Ordering::SeqCst);
-        let wakers = std::mem::take(
-            &mut *self
-                .0
-                .wakers
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        );
-        for waker in wakers {
-            waker.wake();
-        }
-    }
-
-    pub fn is_stopped(&self) -> bool {
-        self.0.stopped.load(Ordering::SeqCst)
-    }
-
-    /// Resolves once the handle is stopped (at once when it already is).
-    pub fn stopped(&self) -> impl std::future::Future<Output = ()> + 'static {
-        let state = self.0.clone();
-        std::future::poll_fn(move |cx| {
-            if state.stopped.load(Ordering::SeqCst) {
-                return std::task::Poll::Ready(());
-            }
-            let mut wakers = state
-                .wakers
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            // Checked again under the lock: a stop between the two reads takes the wakers
-            // after this one is in.
-            if state.stopped.load(Ordering::SeqCst) {
-                return std::task::Poll::Ready(());
-            }
-            if !wakers.iter().any(|waker| waker.will_wake(cx.waker())) {
-                wakers.push(cx.waker().clone());
-            }
-            std::task::Poll::Pending
-        })
-    }
-}
 
 /// What the part's process is told about its scope.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,7 +155,7 @@ pub struct PartSpec {
     pub budget: Option<Duration>,
     /// Everything is gone this long after a stop starts.
     pub kill_grace: Duration,
-    pub stop: StopHandle,
+    pub stop: CancelToken,
     /// Called with the pid, its start time and the token before any output is read.
     pub on_start: Option<Box<dyn FnOnce(&PartStart) + Send>>,
     /// `Some` while `confinement.task_checks` is on.
@@ -661,7 +608,7 @@ fn run_blocking(mut spec: PartSpec) -> PartOutcome {
         if process.has_exited() {
             break (Ending::Exited, None);
         }
-        if spec.stop.is_stopped() {
+        if spec.stop.is_cancelled() {
             break stop(&mut process, NoVerdictReason::Cancelled);
         }
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
@@ -1306,7 +1253,11 @@ fn stray_alive(stray: Stray) -> bool {
     match (stray.start_time, start_time(stray.pid)) {
         (Some(recorded), Some(now)) => recorded == now && !is_zombie(stray.pid),
         // Never signalled on Linux (see `signal_stray`), so never waited for either.
-        (None, _) => !cfg!(target_os = "linux") && pid_alive(stray.pid),
+        (None, _) => {
+            !cfg!(target_os = "linux")
+                && stray.pid > 1
+                && bongos_core::process::pid_exists(stray.pid)
+        }
         (Some(_), None) => false,
     }
 }
@@ -1325,14 +1276,6 @@ fn is_zombie(pid: u32) -> bool {
 #[cfg(not(target_os = "linux"))]
 fn is_zombie(_pid: u32) -> bool {
     false
-}
-
-fn pid_alive(pid: u32) -> bool {
-    let Ok(pid) = i32::try_from(pid) else {
-        return false;
-    };
-    // SAFETY: signal 0 only checks that the process exists.
-    pid > 1 && unsafe { libc::kill(pid, 0) } == 0
 }
 
 #[derive(Clone, Copy)]

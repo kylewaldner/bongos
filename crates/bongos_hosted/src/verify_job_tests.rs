@@ -896,3 +896,34 @@ fn verify_under_the_job_budget_checks_every_file_set_up_writes_and_the_pass_expe
     let unbudgeted = fixture.build().unwrap();
     assert_ne!(host_files(&unbudgeted)[&fan], files[&fan]);
 }
+
+#[test]
+fn verify_files_on_host_ignores_a_header_only_difference() {
+    let plan = plan_solo();
+    let files: Vec<GeneratedFile> = generate_checked(&plan, &options()).unwrap();
+    let newer: Vec<GeneratedFile> = generate_checked(
+        &plan,
+        &GenerateOptions {
+            definitions_commit: "b".repeat(40),
+        },
+    )
+    .unwrap();
+    assert_ne!(files[0].content, newer[0].content);
+    let host = RepoRef::parse("owner/project").unwrap();
+    let call = CallOptions::default();
+    let forge = FakeForge::new();
+    for file in &files {
+        forge.push_file_view(Ok(FileContent {
+            text: file.content.clone(),
+            sha: "s".into(),
+        }));
+    }
+    assert!(files_on_host(&*forge, &call, &host, "main", &newer).unwrap());
+    // A hand edit still never counts as landed.
+    let forge = FakeForge::new();
+    forge.push_file_view(Ok(FileContent {
+        text: files[0].content.replacen("name:", "name: edited", 1),
+        sha: "s".into(),
+    }));
+    assert!(!files_on_host(&*forge, &call, &host, "main", &newer).unwrap());
+}

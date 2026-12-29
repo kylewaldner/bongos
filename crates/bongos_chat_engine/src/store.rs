@@ -179,7 +179,7 @@ impl ChatStore {
     /// [`ChatDirs`].
     pub fn types_root(&self, cx: &App) -> PathBuf {
         match &ChatsSettings::get_global(cx).types_dir {
-            Some(dir) => expand_home(dir),
+            Some(dir) => bongos_core::paths::expand_home(dir, util::paths::home_dir()),
             None => self.dirs.types_root.clone(),
         }
     }
@@ -498,18 +498,6 @@ fn update_now(
         }
         _ => ChatWriteError::Failed(error.to_string()),
     })
-}
-
-/// `~` or `~/...` under the home directory; any other path as written.
-#[doc(hidden)]
-pub fn expand_home(dir: &str) -> PathBuf {
-    if dir == "~" {
-        return util::paths::home_dir().clone();
-    }
-    match dir.strip_prefix("~/") {
-        Some(rest) => util::paths::home_dir().join(rest),
-        None => PathBuf::from(dir),
-    }
 }
 
 /// The writer job of [`ChatStore::update`].

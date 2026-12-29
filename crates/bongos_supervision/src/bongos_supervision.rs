@@ -126,6 +126,8 @@ mod roll_mark_tests;
 #[cfg(test)]
 mod roll_rollout_tests;
 #[cfg(test)]
+mod roll_wiring_tests;
+#[cfg(test)]
 mod run_tests_tests;
 #[cfg(test)]
 mod sections_tests;

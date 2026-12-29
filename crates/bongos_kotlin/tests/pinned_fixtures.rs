@@ -10,29 +10,17 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, atomic::AtomicBool},
-    time::{Duration, Instant},
 };
 
+use bongos_core::time::FakeClock;
 use bongos_kotlin::{
-    LockClock, LockRegistry, Manifest,
+    LockRegistry, Manifest,
     pinned::{self, JDTLS, PinnedServer, TERRAFORM_LS},
 };
-use futures::{executor::block_on, future::BoxFuture};
+use futures::executor::block_on;
 use http_client::{AsyncBody, FakeHttpClient, HttpClientWithUrl, Response};
 
 const FAKE_SERVER: &str = env!("CARGO_BIN_EXE_bongos-fake-kotlin-server");
-
-struct NoWait;
-
-impl LockClock for NoWait {
-    fn now(&self) -> Instant {
-        Instant::now()
-    }
-
-    fn sleep(&self, _: Duration) -> BoxFuture<'static, ()> {
-        Box::pin(futures::future::ready(()))
-    }
-}
 
 /// Runs make-archives into `out` and returns the servers.toml it wrote. A test thread may block.
 #[allow(clippy::disallowed_methods)]
@@ -82,7 +70,7 @@ fn install(
     languages: &Path,
 ) -> anyhow::Result<pinned::PinnedInstall> {
     let entry = pinned::entry(manifest, server.name, "linux-x64")?;
-    let locks = LockRegistry::new(Arc::new(NoWait));
+    let locks = LockRegistry::with_clock(Arc::new(FakeClock::new()));
     block_on(pinned::ensure_installed(
         &locks,
         server,

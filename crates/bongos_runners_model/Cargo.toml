@@ -13,3 +13,4 @@ path = "src/bongos_runners_model.rs"
 doctest = false
 
 [dependencies]
+bongos_core.workspace = true

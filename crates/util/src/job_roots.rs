@@ -118,7 +118,7 @@ impl JobRoots {
     /// A registry stored at `path` (`roots.json`), locked through `roots.lock` beside it. Owner
     /// liveness is read from the operating system.
     pub fn new(path: &Path) -> Self {
-        Self::with_owner_check(path, Arc::new(process_alive))
+        Self::with_owner_check(path, Arc::new(owner_alive))
     }
 
     /// Like [`JobRoots::new`], with the owner liveness check replaced.
@@ -619,43 +619,30 @@ fn looks_like_git_directory(directory: &Path) -> bool {
     has("HEAD") && ((has("objects") && has("refs")) || has("commondir"))
 }
 
-/// The start time of process `pid` (field 22 of `/proc/<pid>/stat`, in clock ticks since boot),
-/// or `None` when it is gone or unknown.
-pub fn process_start_time(pid: u32) -> Option<u64> {
-    #[cfg(target_os = "linux")]
-    {
-        let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        parse_start_time(&text)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = pid;
-        None
-    }
+/// Whether the owner `pid`, recorded with `start_time`, is alive, by the process identity of
+/// `bongos_core::process`. A start time of 0 means unknown: on Linux it is compared as any other
+/// (a root recorded without one is retired); elsewhere, where entries written by older builds
+/// hold 0, it falls back to whether the pid exists. A nonzero start time that the system cannot
+/// give now (a process of another user, or a failed read) also falls back to the pid check: a
+/// pid that still exists counts as alive, so its root stays refused, and a gone pid is dead.
+pub fn owner_alive(pid: u32, start_time: u64) -> bool {
+    owner_alive_on(pid, start_time, !cfg!(target_os = "linux"))
 }
 
-/// Field 22 of `/proc/<pid>/stat`. The command name (field 2) is in parentheses and may hold
-/// spaces and parentheses, so fields are counted after the last `)`.
-#[cfg(target_os = "linux")]
-fn parse_start_time(text: &str) -> Option<u64> {
-    let rest = &text[text.rfind(')')? + 1..];
-    rest.split_whitespace().nth(19)?.parse().ok()
-}
+/// [`owner_alive`], with `zero_is_unknown` choosing whether a start time of 0 is unknown.
+pub fn owner_alive_on(pid: u32, start_time: u64, zero_is_unknown: bool) -> bool {
+    use bongos_core::process;
 
-/// Whether process `pid` is alive and started at `start_time`. Where that cannot be told, the
-/// owner counts as alive, so its root stays refused.
-pub fn process_alive(pid: u32, start_time: u64) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        match fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Ok(text) => parse_start_time(&text).is_none_or(|started| started == start_time),
-            Err(error) => error.kind() != io::ErrorKind::NotFound,
-        }
+    if pid == 0 {
+        return false;
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (pid, start_time);
-        true
+    let pid_check = || i32::try_from(pid).is_ok_and(process::pid_alive);
+    if zero_is_unknown && start_time == 0 {
+        return pid_check();
+    }
+    match process::start_time(pid) {
+        Some(now) => now == start_time,
+        None => pid_check(),
     }
 }
 
@@ -698,6 +685,53 @@ pub fn contains(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pid no process can have: above the largest `pid_max` Linux allows (2^22).
+    const DEAD_PID: u32 = 2_000_000_000;
+
+    #[test]
+    fn test_owner_with_unknown_start_falls_back_to_the_pid_check() {
+        assert!(owner_alive_on(std::process::id(), 0, true));
+        assert!(!owner_alive_on(DEAD_PID, 0, true));
+        assert!(!owner_alive_on(0, 0, true));
+    }
+
+    #[test]
+    fn test_owner_with_a_wrong_start_for_a_live_pid_is_stale() {
+        let pid = std::process::id();
+        let Some(start) = bongos_core::process::start_time(pid) else {
+            return;
+        };
+        for zero_is_unknown in [false, true] {
+            assert!(owner_alive_on(pid, start, zero_is_unknown));
+            assert!(!owner_alive_on(pid, start + 1, zero_is_unknown));
+        }
+        assert!(owner_alive(pid, start));
+        assert!(!owner_alive(DEAD_PID, start));
+    }
+
+    #[test]
+    fn test_roots_recorded_with_start_zero_follow_the_pid() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("registry").join("roots.json");
+        // The check an older macOS file meets: start 0 means unknown.
+        let roots = JobRoots::with_owner_check(
+            &file,
+            Arc::new(|pid, start| owner_alive_on(pid, start, true)),
+        );
+        let live = directory.path().join("live");
+        let dead = directory.path().join("dead");
+        fs::create_dir_all(&live).unwrap();
+        fs::create_dir_all(&dead).unwrap();
+        let job = |pid| RootLifetime::Job { pid, start_time: 0 };
+        roots.register(&live, &[], job(std::process::id())).unwrap();
+        roots.register(&dead, &[], job(DEAD_PID)).unwrap();
+
+        roots.prune().unwrap();
+        let entries = roots.current_entries();
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].root, fs::canonicalize(&live).unwrap());
+    }
 
     #[test]
     fn test_root_registered_by_second_registry_is_seen_by_first() {

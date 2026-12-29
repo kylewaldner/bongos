@@ -24,7 +24,6 @@ use settings::{Settings as _, SettingsStore};
 use util::command::{Stdio, new_command};
 
 use crate::ChatsSettings;
-use crate::store::expand_home;
 
 /// How long one probe may run before the CLI counts as not answering.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -190,7 +189,7 @@ pub fn find_program(command: &str, env: &BTreeMap<String, String>) -> Option<Pat
     if command.is_empty() {
         return None;
     }
-    let command = expand_home(command);
+    let command = bongos_core::paths::expand_home(command, util::paths::home_dir());
     let path = env
         .get("PATH")
         .map(OsString::from)

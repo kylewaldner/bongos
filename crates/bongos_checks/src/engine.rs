@@ -70,7 +70,6 @@ use crate::flaky_seams::HostedRunner;
 use crate::live::{Flush, LiveRow, LiveRows};
 use crate::pin::{Pin, master_definitions};
 use crate::pools::{CheckClock, CheckPoolsRegistry, ExecutorClock};
-use crate::process::StopHandle;
 use crate::run::{CheckRun, LiveState, Now, RunTree};
 use crate::settings::TaskChecksSettings;
 use crate::task_git::TaskGit;
@@ -78,6 +77,7 @@ use crate::task_source::{TREE_KEYS_FOLDER, TaskChecks, TaskSource, WorkTaskSourc
 use crate::task_tree::{RunWorktrees, TaskTree, WorkflowRunWorktrees, resolve_task_tree};
 use crate::tree_key::{key_inputs_digest, trees_key};
 use crate::trees::{EnvBase, SecondTree, SecondTreeLease, TaskTreesRegistry};
+use bongos_core::cancel::CancelToken;
 
 /// What a run of checks is asked for.
 #[derive(Clone, Debug)]
@@ -262,7 +262,7 @@ pub struct ChecksStatus {
 pub(crate) type Leases = Rc<RefCell<Vec<Box<dyn SecondTreeLease>>>>;
 
 struct ActiveRun {
-    stop: StopHandle,
+    stop: CancelToken,
     live: BTreeMap<String, Live>,
     writer: Arc<StateWriter>,
     node: Option<(RunId, NodeKey)>,
@@ -276,7 +276,7 @@ struct Plan {
     rows: Vec<Row>,
     tree: TaskTree,
     writer: Arc<StateWriter>,
-    stop: StopHandle,
+    stop: CancelToken,
     settings: TaskChecksSettings,
     pools: Option<Rc<dyn crate::pools::CheckPools>>,
     trees: Option<Rc<dyn crate::trees::TaskTrees>>,
@@ -296,7 +296,7 @@ struct Plan {
 impl Plan {
     /// The plan of one rerun of a check of this run for the flaky registry: clean, with
     /// `params` and `started_by`, stopped through `stop`, on the same trees, leases and settings.
-    fn rerun(&self, params: Params, started_by: StartedBy, stop: StopHandle) -> Plan {
+    fn rerun(&self, params: Params, started_by: StartedBy, stop: CancelToken) -> Plan {
         Plan {
             request: RunChecksRequest {
                 task_id: self.request.task_id.clone(),
@@ -905,7 +905,7 @@ impl ChecksEngine {
     pub fn cancel(&mut self, task_id: &str) -> bool {
         match self.active.get(task_id) {
             Some(run) => {
-                run.stop.stop();
+                run.stop.cancel();
                 true
             }
             None => false,
@@ -975,7 +975,7 @@ impl ChecksEngine {
         request: RunChecksRequest,
         task: TaskChecks,
         recorded: RecordedTrees,
-        stop: StopHandle,
+        stop: CancelToken,
         leases: Leases,
         cx: &mut Context<Self>,
     ) -> Result<Task<RunReport>, Refusal> {
@@ -1113,19 +1113,19 @@ impl ChecksEngine {
         let mut leases = Vec::new();
         for run in self.active.values() {
             leases.push(run.leases.clone());
-            run.stop.stop();
+            run.stop.cancel();
             if let Some(node) = &run.node {
                 stopped.push(node.clone());
             }
         }
         // A group run still making its trees ready holds its leases outside any active run.
         for group in self.decider.group_holds.values() {
-            group.stop.stop();
+            group.stop.cancel();
             leases.push(group.leases.clone());
         }
         for run in self.landing.values_mut() {
             run.moving = true;
-            run.stop.stop();
+            run.stop.cancel();
         }
         let ended = if self.active.is_empty() && self.landing.is_empty() {
             None
@@ -1314,7 +1314,7 @@ impl ChecksEngine {
             rows,
             tree,
             writer,
-            stop: StopHandle::default(),
+            stop: CancelToken::default(),
             settings: TaskChecksSettings::get_global(cx).clone(),
             pools: CheckPoolsRegistry::get(cx),
             trees: TaskTreesRegistry::get(cx),
@@ -1499,7 +1499,7 @@ async fn execute(plan: Plan, this: &WeakEntity<ChecksEngine>, cx: &mut AsyncApp)
     };
     let mut cancelled = false;
     for row in &plan.rows {
-        if plan.stop.is_stopped() {
+        if plan.stop.is_cancelled() {
             cancelled = true;
             break;
         }
@@ -1681,7 +1681,7 @@ pub(crate) async fn classify_and_file<F, Fut>(
     cx: &mut AsyncApp,
 ) -> Classified
 where
-    F: FnMut(Params, StartedBy, StopHandle) -> Fut,
+    F: FnMut(Params, StartedBy, CancelToken) -> Fut,
     Fut: Future<Output = Option<EvidenceRecord>>,
 {
     let pin = failed.pin;
@@ -1711,7 +1711,7 @@ async fn run_rerun(
     pin: &Arc<Pin>,
     params: Params,
     started_by: StartedBy,
-    stop: StopHandle,
+    stop: CancelToken,
     this: &WeakEntity<ChecksEngine>,
     cx: &mut AsyncApp,
 ) -> Option<EvidenceRecord> {
@@ -1928,7 +1928,7 @@ async fn base_trees(
     protected.push(task.project.location().repository.as_path());
     let mut trees = Vec::with_capacity(tips.len());
     for (tip, commit) in tips.iter().zip(commits) {
-        if plan.stop.is_stopped() {
+        if plan.stop.is_cancelled() {
             return Err(NoVerdictReason::Cancelled);
         }
         let answer = plan
@@ -1950,7 +1950,7 @@ async fn base_trees(
                         LentTreeError::Failed(why) => NoVerdictReason::StartFailed(why),
                     })?;
                 plan.leases.borrow_mut().push(lease);
-                if plan.stop.is_stopped() {
+                if plan.stop.is_cancelled() {
                     return Err(NoVerdictReason::Cancelled);
                 }
                 trees.push(RepoTree {

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use bongos_checks_model::decl::CheckDecl;
 use bongos_checks_model::evidence::{PartRecord, TreeKind};
 use bongos_checks_model::verdict::{Exit, NoVerdictReason, Verdict};
+use bongos_core::cancel::CancelToken;
 use bongos_project_repo::ProjectRepo;
 use futures::executor::block_on;
 use tempfile::TempDir;
@@ -14,7 +15,7 @@ use tempfile::TempDir;
 use crate::output::{OutputSink, cut_marker};
 use crate::pin::Pin;
 use crate::process::{
-    PartOutcome, PartScope, PartSpec, PartStart, StopHandle, kill_orphan_parts, part_env, run_part,
+    PartOutcome, PartScope, PartSpec, PartStart, kill_orphan_parts, part_env, run_part,
 };
 use crate::test_support::{commit_everything, fixture_project, new_copy, person, write_definition};
 use crate::trees::{EnvBase, SecondTree, TaskTrees};
@@ -101,7 +102,7 @@ impl Fixture {
             result_limit: 64 * 1024,
             budget: None,
             kill_grace: Duration::from_secs(5),
-            stop: StopHandle::default(),
+            stop: CancelToken::default(),
             on_start: None,
             confinement: None,
         }
@@ -524,7 +525,7 @@ fn output_is_readable_while_the_part_runs() {
     wait_for("the first line", || {
         std::fs::read_to_string(&output).is_ok_and(|text| text.contains("first line"))
     });
-    stop.stop();
+    stop.cancel();
     let outcome = running.join().unwrap();
     assert_eq!(
         outcome.verdict,
@@ -653,7 +654,7 @@ fn cancel_ends_a_script_ignoring_sigterm_and_its_detached_child_within_the_grace
     assert!(process_alive(leader.pid));
 
     let cancelled = Instant::now();
-    stop.stop();
+    stop.cancel();
     let outcome = running.join().unwrap();
     let took = cancelled.elapsed();
     // SIGTERM is ignored, so only the SIGKILL one second before the end of the grace ends it.
