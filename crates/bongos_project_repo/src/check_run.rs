@@ -20,7 +20,7 @@ use crate::declared_checks::{CheckPlan, plan};
 use crate::document_checks::{DocumentWrite, checks as document_checks, read_write};
 use crate::git::{CommitId, Git, TreeId};
 use crate::landing::LandingResult;
-use crate::landing_checks::{CheckInput, CheckRegistry};
+use crate::landing_checks::{CheckInput, CheckRegistry, LandingRules};
 use crate::pins::PinGuard;
 use crate::record_checks::{RecordAppend, checks as record_checks, read_append, touches_records};
 use crate::state::StateWriter;
@@ -113,6 +113,8 @@ pub(crate) struct CheckRun {
     pub(crate) change_id: String,
     pub(crate) facts: ChangeFacts,
     pub(crate) registry: CheckRegistry,
+    /// The definition rules every check of the run reads, read with `registry`.
+    pub(crate) rules: std::sync::Arc<crate::DefinitionRuleSet>,
     pub(crate) plan: CheckPlan,
     pub(crate) live: LiveFacts,
     pub(crate) project: ProjectFile,
@@ -148,7 +150,7 @@ impl CheckRun {
             master_root: master_root.path(),
             summary: &self.facts.summary,
             meta: &self.meta,
-            hooks: &self.registry.hooks,
+            rules: &self.rules,
             live: &self.live,
             timer: self.timer.clone(),
             changed: &self.facts.changed,
@@ -156,6 +158,14 @@ impl CheckRun {
             record: self.record.as_ref(),
             git: &self.git,
             repository: &self.repository,
+        }
+    }
+
+    /// The checks and rules the run was prepared with, for the next run of the same landing.
+    pub(crate) fn landing_rules(&self) -> LandingRules {
+        LandingRules {
+            registry: self.registry.clone(),
+            rules: self.rules.clone(),
         }
     }
 
@@ -181,23 +191,27 @@ impl CheckRun {
 }
 
 impl ProjectRepo {
-    /// Reads what the checks of `change_id` at `treeish` against master at `master` need.
+    /// Reads what the checks of `change_id` at `treeish` against master at `master` need, with
+    /// the checks and rules `checks` the landing read when it started.
     pub(crate) async fn prepare_checks(
         &self,
+        checks: &LandingRules,
         change_id: &str,
         master: &str,
         treeish: &str,
         meta: &ChangeMeta,
         author: &Author,
     ) -> Result<CheckRun> {
-        self.prepare_checks_with_live(change_id, master, treeish, meta, author, None)
+        self.prepare_checks_with_live(checks, change_id, master, treeish, meta, author, None)
             .await
     }
 
     /// [`Self::prepare_checks`] whose live facts also read `extra` (the started tasks of a
     /// remote authority, as just fetched) and what the registered prefetches read now.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn prepare_checks_with_live(
         &self,
+        checks: &LandingRules,
         change_id: &str,
         master: &str,
         treeish: &str,
@@ -205,7 +219,7 @@ impl ProjectRepo {
         author: &Author,
         extra: Option<std::sync::Arc<dyn bongos_project_repo_model::checks::LiveSource>>,
     ) -> Result<CheckRun> {
-        let registry = self.check_registry();
+        let LandingRules { registry, rules } = checks.clone();
         let folders: Vec<String> = registry
             .folders
             .iter()
@@ -269,6 +283,7 @@ impl ProjectRepo {
             change_id: change_id.to_string(),
             facts,
             registry,
+            rules,
             plan,
             live,
             project,

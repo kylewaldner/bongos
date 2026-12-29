@@ -139,8 +139,9 @@ pub(crate) struct Engine {
     pub(crate) landing_events:
         Mutex<Vec<futures::channel::mpsc::UnboundedSender<(String, crate::LandingEvent)>>>,
     pub(crate) repo_events: Mutex<Vec<futures::channel::mpsc::UnboundedSender<crate::RepoEvent>>>,
-    /// The checks registered in the app, as the last `land` with an app saw them.
-    pub(crate) registered: Mutex<crate::landing_checks::CheckRegistry>,
+    /// The checks registered and the rules installed in the app, as the last `land` with an app
+    /// saw them.
+    pub(crate) registered: Mutex<crate::landing_checks::Registered>,
     /// The checks added to this project only.
     pub(crate) local: Mutex<crate::landing_checks::CheckRegistry>,
     pub(crate) options: Mutex<crate::LandOptions>,

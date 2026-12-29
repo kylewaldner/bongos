@@ -118,7 +118,7 @@ impl LandingCheck for WorkflowValid {
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
         let workflows = input.root.join(DEFINITIONS_DIR).join(WORKFLOWS_DIR);
         let touched = input.summary.workflows_touched.clone();
-        let hooks = input.hooks.to_vec();
+        let hooks = input.rules.hooks().to_vec();
         async move { CheckOutcome::from_refusals(problems(&workflows, &touched, &hooks)) }.boxed()
     }
 }
