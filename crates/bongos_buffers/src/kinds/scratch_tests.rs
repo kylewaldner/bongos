@@ -4,12 +4,11 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 
 use bongos_buffers_core::live::{self, BufferRow, LiveBuffersEvent};
 use bongos_buffers_model::Location;
+use bongos_test_window::{Options, app_with_window};
 use gpui::{BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
 use language::{Language, LanguageConfig, LanguageMatcher};
-use project::Project;
-use serde_json::json;
 use settings::SettingsStore;
-use workspace::{AppState, MultiWorkspace, OpenOptions, Pane, Workspace};
+use workspace::{OpenOptions, Pane, Workspace};
 
 use crate::actions::Scratch;
 use crate::registry::ScratchBuffers;
@@ -21,49 +20,46 @@ struct World {
 
 /// A window on `/root` with `a.kt`, where scratch buffers are on.
 async fn setup(cx: &mut TestAppContext) -> World {
-    let params = cx.update(|cx| {
-        let params = AppState::test(cx);
-        theme_settings::init(theme::LoadThemes::JustBase, cx);
-        command_palette_hooks::init(cx);
-        editor::init(cx);
-        bongos_emacs::init(cx);
-        bongos_minibuffer::init(cx);
-        bongos_window::init(cx);
-        bongos_buffers_core::init(cx);
-        crate::init(cx);
-        params
-    });
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.scratch_buffers.get_or_insert_default().enabled = Some(true);
-            });
-        });
-    });
-    params
-        .fs
-        .as_fake()
-        .insert_tree("/root", json!({ "a.kt": "fun a() {}\n" }))
-        .await;
-    let project = Project::test(params.fs.clone(), ["/root".as_ref()], cx).await;
-    project.read_with(cx, |project, _| {
-        project.languages().add(Arc::new(Language::new(
-            LanguageConfig {
-                name: "Kotlin".into(),
-                matcher: LanguageMatcher {
-                    path_suffixes: vec!["kt".to_string()],
-                    ..LanguageMatcher::default()
+    let world = app_with_window(
+        cx,
+        Options::default()
+            .files(&[("a.kt", "fun a() {}\n")])
+            .before(|cx| {
+                command_palette_hooks::init(cx);
+                bongos_emacs::init(cx);
+                bongos_minibuffer::init(cx);
+                bongos_window::init(cx);
+                bongos_buffers_core::init(cx);
+                crate::init(cx);
+                cx.update_global::<SettingsStore, _>(|store, cx| {
+                    store.update_user_settings(cx, |content| {
+                        content.scratch_buffers.get_or_insert_default().enabled = Some(true);
+                    });
+                });
+            }),
+    )
+    .await;
+    let World { workspace, mut cx } = World {
+        workspace: world.workspace,
+        cx: world.cx,
+    };
+    workspace.read_with(&cx, |workspace, cx| {
+        workspace
+            .project()
+            .read(cx)
+            .languages()
+            .add(Arc::new(Language::new(
+                LanguageConfig {
+                    name: "Kotlin".into(),
+                    matcher: LanguageMatcher {
+                        path_suffixes: vec!["kt".to_string()],
+                        ..LanguageMatcher::default()
+                    },
+                    ..LanguageConfig::default()
                 },
-                ..LanguageConfig::default()
-            },
-            None,
-        )));
+                None,
+            )));
     });
-    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-    let workspace = window
-        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
-        .expect("the window holds a workspace");
-    let mut cx = VisualTestContext::from_window(window.into(), cx);
     workspace.update_in(&mut cx, |workspace, window, cx| {
         window.focus(&workspace.active_pane().read(cx).focus_handle(cx), cx);
     });
