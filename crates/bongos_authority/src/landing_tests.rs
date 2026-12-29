@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use bongos_project_repo::test_support::FixtureProject;
 use bongos_project_repo::{
     Adoption, ApprovalHook, ApprovalInput, ApprovalOpinion, AuthorityOpen, AuthoritySettings,
     AuthoritySystem as _, AutomaticRule, ChangeState, CheckInput, CheckOutcome, CheckPhase,
@@ -163,22 +164,7 @@ fn definition_toml(id: &str, goal: &str, extra: &str) -> String {
 /// The definitions of the project: the top group `g1` with the leaves `backfill` (`l1`) and
 /// `report` (`l2`).
 pub(crate) fn fixture_definitions() -> Vec<(&'static str, String)> {
-    vec![
-        (
-            "project.toml",
-            "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n".to_string(),
-        ),
-        ("task.toml", definition_toml("g1", "Invoicing", "")),
-        ("plan.md", String::new()),
-        (
-            "tasks/backfill/task.toml",
-            definition_toml("l1", "Backfill", ""),
-        ),
-        (
-            "tasks/report/task.toml",
-            definition_toml("l2", "Report", ""),
-        ),
-    ]
+    FixtureProject::new().plain_definitions().definitions()
 }
 
 /// A bare remote holding the project's main and the shared state's meta record, and a seeding
