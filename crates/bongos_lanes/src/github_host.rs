@@ -918,7 +918,7 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             .collect();
         let clones = checkouts::prepare(paths::state_dir(), &headless, &repositories)
             .await
-            .map_err(|error| anyhow!("{error}"))?;
+            .map_err(|error| anyhow!("{}", scrub.text(&error.to_string())))?;
         if let Some(token) = loaded.hosted.tokens.project.as_deref() {
             checkouts::configure_checkout(&repo.location().repository, token, &headless).await?;
             // The documents view of this job's runs is fetched from the project repository with
@@ -1074,7 +1074,14 @@ pub(crate) fn preflight(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> 
         match check {
             None => Ok(json!({ "message": "no runner preflight" })),
             Some(check) => {
-                check.await.map_err(|problems| anyhow!(problems))?;
+                check.await.map_err(|problems| {
+                    // The problems may name a private repository: scrubbed with the job's
+                    // scrub, and withheld when `github prepare` has not set it up.
+                    match process_scrub() {
+                        Ok(scrub) => anyhow!("{}", scrub.text(&problems.to_string())),
+                        Err(reason) => anyhow!("the runner preflight failed ({reason})"),
+                    }
+                })?;
                 // The preflight's install steps may have installed the agent CLI: read its
                 // health again before the lane starts.
                 cx.update(bongos_workflow::engine::refresh_claude_check)

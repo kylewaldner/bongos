@@ -124,9 +124,9 @@ impl JobHost for CliJobHost<'_> {
             .map_err(|failure| start_failed(&failure, self.env).stderr)
     }
 
-    /// Scrubs the values of the token variables. The plan's private repository names live in the
-    /// host process (`github prepare` sets its scrub source there), which scrubs what it answers;
-    /// this process holds no plan, so it masks the known secret variables on top of that.
+    /// Masks the values of the token variables, as a last guard. The host process scrubs the
+    /// plan-specific names (private repository names and URLs) in the verbs that hold the plan;
+    /// this process holds no plan.
     fn scrub(&self, text: &str) -> String {
         let secrets: Vec<String> = super::hosted_setup_cli::SECRET_VARIABLES
             .iter()

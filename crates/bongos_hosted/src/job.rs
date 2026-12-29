@@ -29,7 +29,8 @@
 //! "nothing left" (`lanes.exit_when_idle`) is not used.
 //!
 //! The job's log holds the driver's phases and the lane's state words, plus a scrubbed, bounded
-//! tail of the text of a step that failed. The full text of a failed step goes to the host's
+//! tail of the text of a step that failed. The driver itself never logs a task id or goal; the
+//! failed-step tail is the host's scrubbed text. The full text of a failed step goes to the host's
 //! detail file through [`JobHost::record`].
 //!
 //! Exit codes: [`EXIT_AT_REST`] when the lane came to rest, [`EXIT_FAILED`] when the lane halted
@@ -206,7 +207,8 @@ pub trait JobHost {
     /// Whether `hosted/cancel-<run id>` exists for the hosted run this job belongs to (a fresh
     /// read, not the mirror of the last pruning fetch). `false` for a job with no run identity.
     fn cancel_requested(&mut self) -> Result<bool, String>;
-    /// The text with every secret and private name replaced.
+    /// The text with the host's masking of secrets and private names applied, as far as that
+    /// host knows them.
     fn scrub(&self, text: &str) -> String;
     /// `github prepare`.
     fn prepare(&mut self) -> Result<String, String>;
@@ -466,7 +468,7 @@ fn run_started(
         }
     }
     if let Some(pick) = host.planned_pick(&options.kind) {
-        // The unit's id stays out of the log, as every task id does.
+        // The driver never logs the unit's id (nor any task id or goal) itself.
         host.record("planned unit", &pick);
         log("github job: planned unit: set (the lane takes it first)");
     }
