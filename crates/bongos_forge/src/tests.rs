@@ -2405,3 +2405,169 @@ fn store_workflow_state() {
         WorkflowState::Enabled
     );
 }
+
+/// Runs git with no global or system configuration.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a test builds a repository with real git"
+)]
+fn run_git(dir: &std::path::Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A folder of bare repositories holding `acme/widgets` with one commit on `trunk`.
+fn git_base() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let bare = root.path().join("remotes/acme/widgets.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    run_git(&bare, &["init", "--quiet", "--bare", "-b", "trunk"]);
+    let work = root.path().join("work");
+    std::fs::create_dir_all(work.join("docs")).unwrap();
+    std::fs::create_dir_all(work.join(".github/workflows")).unwrap();
+    std::fs::write(work.join(".github/workflows/ci.yml"), "on: push\n").unwrap();
+    run_git(&work, &["init", "--quiet", "-b", "trunk"]);
+    std::fs::write(work.join("README.md"), "hello\n").unwrap();
+    std::fs::write(work.join("docs/a.md"), "a\n").unwrap();
+    std::fs::write(work.join("docs/b.md"), "b\n").unwrap();
+    run_git(
+        &work,
+        &[
+            "add",
+            "README.md",
+            "docs/a.md",
+            "docs/b.md",
+            ".github/workflows/ci.yml",
+        ],
+    );
+    run_git(&work, &["commit", "--quiet", "-m", "first"]);
+    run_git(&work, &["push", "--quiet", bare.to_str().unwrap(), "trunk"]);
+    root
+}
+
+#[test]
+fn over_git_reads_a_committed_file_and_the_default_branch() {
+    let root = git_base();
+    let fake = FakeForge::over_git(&root.path().join("remotes"));
+    let opts = CallOptions::default();
+    let file = fake
+        .file_view(&opts, &repo(), "README.md", "trunk")
+        .unwrap();
+    assert_eq!(file.text, "hello\n");
+    assert_eq!(
+        fake.repo_view(&opts, &repo()).unwrap().default_branch,
+        "trunk"
+    );
+    assert_eq!(fake.calls().len(), 2);
+}
+
+#[test]
+fn over_git_lists_a_folder_and_the_root() {
+    let root = git_base();
+    let fake = FakeForge::over_git(&root.path().join("remotes"));
+    let opts = CallOptions::default();
+    assert_eq!(
+        fake.list_dir(&opts, &repo(), "docs"),
+        Ok(Some(strs(&["docs/a.md", "docs/b.md"])))
+    );
+    assert_eq!(
+        fake.list_dir(&opts, &repo(), ""),
+        Ok(Some(strs(&[".github", "README.md", "docs"])))
+    );
+}
+
+#[test]
+fn over_git_a_missing_file_or_folder_is_none_or_not_found() {
+    let root = git_base();
+    let fake = FakeForge::over_git(&root.path().join("remotes"));
+    let opts = CallOptions::default();
+    assert_eq!(
+        fake.file_view(&opts, &repo(), "nope.md", "trunk"),
+        Err(ForgeError::NotFound)
+    );
+    assert_eq!(fake.list_dir(&opts, &repo(), "nope"), Ok(None));
+}
+
+#[test]
+fn over_git_an_unreadable_repository_is_an_error() {
+    let root = git_base();
+    let fake = FakeForge::over_git(&root.path().join("remotes"));
+    let opts = CallOptions::default();
+    let other = RepoRef::parse("acme/other").unwrap();
+    assert!(fake.file_view(&opts, &other, "README.md", "trunk").is_err());
+    assert!(fake.list_dir(&opts, &other, "").is_err());
+    assert!(fake.repo_view(&opts, &other).is_err());
+}
+
+#[test]
+fn over_git_keeps_pull_requests_in_memory_without_seeding() {
+    let root = git_base();
+    let fake = FakeForge::over_git(&root.path().join("remotes"));
+    fake.set_pr_url_base("https://example.com/");
+    let opts = CallOptions::default();
+    let pr = fake
+        .pr_open(&opts, &repo(), &pr_request("topic", "trunk"))
+        .unwrap();
+    assert_eq!(pr.url, "https://example.com/acme/widgets/pull/1");
+    assert_eq!(fake.pr_find(&opts, &repo(), "topic"), Ok(Some(pr.clone())));
+    assert_eq!(fake.prs(&repo()), vec![pr.clone()]);
+    // The repository is not seeded: other answers still come from the scripts.
+    assert_eq!(
+        fake.environment_view(&opts, &repo(), "prod"),
+        Err(ForgeError::Other("unscripted environment_view".into()))
+    );
+    assert_eq!(
+        fake.pr_view(&opts, &repo(), 1),
+        Err(ForgeError::Other("unscripted pr_view".into()))
+    );
+    let merged = fake.merge_pr(&repo(), pr.number).unwrap();
+    assert_eq!(merged.state, PrState::Merged);
+}
+
+#[test]
+fn over_git_workflow_disable_needs_the_file_on_the_default_branch() {
+    let root = git_base();
+    let fake = FakeForge::over_git(&root.path().join("remotes"));
+    let opts = CallOptions::default();
+    assert_eq!(fake.workflow_disable(&opts, &repo(), "ci.yml"), Ok(()));
+    assert_eq!(
+        fake.workflow_disable(&opts, &repo(), "other.yml"),
+        Err(ForgeError::NotFound)
+    );
+}
+
+#[test]
+fn fail_always_fails_every_call_of_the_method_and_records_them() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    fake.default_repo_view(Ok(RepoInfo {
+        default_branch: "main".into(),
+        visibility: "public".into(),
+        private: false,
+        allow_merge_commit: true,
+        allow_squash_merge: true,
+        allow_rebase_merge: true,
+    }));
+    fake.fail_always("repo_view", ForgeError::Offline);
+    assert_eq!(fake.repo_view(&opts, &repo()), Err(ForgeError::Offline));
+    assert_eq!(fake.repo_view(&opts, &repo()), Err(ForgeError::Offline));
+    assert_eq!(fake.calls().len(), 2);
+    assert_eq!(
+        fake.owner_is_user(&opts, "acme"),
+        Err(ForgeError::Other("unscripted owner_is_user".into()))
+    );
+}

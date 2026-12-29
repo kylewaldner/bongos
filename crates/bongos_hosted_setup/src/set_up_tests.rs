@@ -149,7 +149,7 @@ fn apply_verifying(
             project_id: PROJECT_ID,
             line: Some(line),
             input: &world.input,
-            forge: &**hub,
+            forge: hub.forge(),
             writes_for: writes,
             clock: &clock(),
             limits: Default::default(),
@@ -329,7 +329,7 @@ fn another_nonces_record_is_ignored() {
     assert_eq!(output.code, 5, "{output:?}");
 
     // A second wait of the same files, over the same store, takes only its own nonce's record.
-    let forge = &*world.hub;
+    let forge = world.hub.forge();
     let call = world.input.call.clone();
     let host = RepoRef::parse(PROJECT).unwrap();
     let proposal_files = world.plan(PlanVerb::SetUp).proposal.files;
@@ -544,7 +544,7 @@ fn a_host_read_that_keeps_failing_exits_1_after_a_bounded_retry() {
     let files = world.plan(PlanVerb::SetUp).proposal.files;
     world.hub.fail("repo_view", ForgeError::Offline);
     let clock = StepClock::new();
-    let forge = &*world.hub;
+    let forge = world.hub.forge();
     let host = RepoRef::parse(PROJECT).unwrap();
     let mut read = || -> Result<Option<String>, String> { panic!("no record is read") };
     let outcome = run_verify(
@@ -659,7 +659,7 @@ fn a_regenerate_starts_no_verify() {
             project_id: PROJECT_ID,
             line: Some(&line),
             input: &world.input,
-            forge: &**hub,
+            forge: hub.forge(),
             writes_for: &*writes,
             clock: &clock(),
             limits: Default::default(),

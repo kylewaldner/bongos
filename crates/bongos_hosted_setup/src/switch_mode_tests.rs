@@ -41,7 +41,7 @@ fn plan(world: &World, key: &str, on: bool, nonce: &str) -> SwitchPlan {
         nonce,
         method: ProofMethod::Paired,
         input: &world.input,
-        forge: &*world.hub,
+        forge: world.hub.forge(),
         env: &*world.env,
     })
     .expect("a plan")
@@ -79,7 +79,7 @@ fn apply_full(
         on,
         line,
         input: &world.input,
-        forge: &*world.hub,
+        forge: world.hub.forge(),
         writes_for: &writes,
         records,
         env: &*world.env,
@@ -190,7 +190,7 @@ fn switch_a_jobs_author_through_the_same_path_refuses() {
                 author.clone(),
                 &options,
                 &Records::new(),
-                hub,
+                hub.forge(),
                 &writes,
             );
             assert_eq!(lines.len(), 1, "{author:?}: {lines:?}");
@@ -389,7 +389,7 @@ fn switch_plan_refuses_under_local_authority_and_the_args_parse() {
         nonce: "nonce-1",
         method: ProofMethod::Keyring,
         input: &world.input,
-        forge: &*world.hub,
+        forge: world.hub.forge(),
         env: &*world.env,
     })
     .unwrap_err();
