@@ -326,3 +326,35 @@ fn list_children_align_recursively() {
     );
     assert!(alignment[1].children().is_empty());
 }
+
+// Result pins for the anchoring matcher (`lcs`): it trims the common prefix and suffix first, so
+// on a tie it pairs the later duplicate, where a plain table walk pairs the first.
+#[test]
+fn anchors_pair_the_trimmed_suffix_on_a_tie_and_the_first_when_nothing_trims() {
+    // Base [y, x, x] against local [x]: the common suffix is trimmed first, pairing base 3.
+    let three = base(&[
+        (1, 0, "paragraph", "Yankee"),
+        (2, 0, "paragraph", "Xray"),
+        (3, 0, "paragraph", "Xray"),
+    ]);
+    assert_eq!(
+        shape(&align::match_blocks(&three, &local("Xray\n"))),
+        vec!["removed 1", "removed 2", "same 3@0"]
+    );
+    // Base [x, x] against local [x]: the common prefix is trimmed first, pairing base 1.
+    let two = base(&[(1, 0, "paragraph", "Xray"), (2, 0, "paragraph", "Xray")]);
+    assert_eq!(
+        shape(&align::match_blocks(&two, &local("Xray\n"))),
+        vec!["same 1@0", "removed 2"]
+    );
+    // Nothing to trim, and the longest common subsequence is not the prefix: base [a, b] against
+    // local [b, a, b] pairs (0, 1) and (1, 2).
+    let ab = base(&[(1, 0, "paragraph", "Alpha"), (2, 0, "paragraph", "Bravo")]);
+    assert_eq!(
+        shape(&align::match_blocks(
+            &ab,
+            &local("Bravo\n\nAlpha\n\nBravo\n")
+        )),
+        vec!["added@0", "same 1@1", "same 2@2"]
+    );
+}

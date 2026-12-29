@@ -111,6 +111,8 @@ mod unsandboxed_tests;
 #[cfg(test)]
 mod usage_record_tests;
 #[cfg(test)]
+mod validate_builtin_golden_tests;
+#[cfg(test)]
 mod validate_tests;
 #[cfg(test)]
 mod verify_record_tests;
