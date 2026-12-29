@@ -80,13 +80,13 @@ pub(crate) fn register(workspace: &mut Workspace) {
     register_gated_action::<setup::RunFirstRunSetup>(
         workspace,
         setup_enabled,
-        say_off,
+        show_off_toast,
         |workspace, _, window, cx| crate::flow::show(workspace, window, cx),
     );
     register_gated_action::<zed_actions::settings::OpenGeneral>(
         workspace,
         setup_enabled,
-        say_off,
+        show_off_toast,
         |workspace, _, window, cx| {
             crate::repository_notes::refresh(cx);
             bongos_settings_editor::open_section(workspace, GENERAL_SECTION, window, cx);
@@ -95,7 +95,7 @@ pub(crate) fn register(workspace: &mut Workspace) {
 }
 
 /// Shows the off toast while `setup.enabled` is false.
-fn say_off(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+fn show_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     #[cfg(test)]
     cx.set_global(LastToast(OFF_MESSAGE.to_string()));
     workspace.show_toast(

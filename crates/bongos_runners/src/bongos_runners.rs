@@ -148,6 +148,7 @@ pub fn init(cx: &mut App) {
         workspace.register_action(navigation::bury);
     })
     .detach();
+    init_palette(cx);
 }
 
 /// The palette gate of the `runners` actions: shown while `runners.enabled` is true.

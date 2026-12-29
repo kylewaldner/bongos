@@ -174,6 +174,7 @@ pub fn init(fs: Arc<dyn Fs>, dirs: WorkDirs, cx: &mut App) {
     focus::init(cx);
     authority_commands::init(cx);
     rebase::observe_focus(cx);
+    init_palette(cx);
 }
 
 /// Installs the hooks through which engine code reaches the views: the built-in row chips a

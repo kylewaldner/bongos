@@ -18,6 +18,7 @@ use gpui::App;
 /// [`bongos_graph::init`].
 pub fn init(cx: &mut App) {
     repos_chip::install(cx);
+    init_palette(cx);
 }
 
 #[cfg(test)]

@@ -26,6 +26,7 @@ pub fn init(cx: &mut App) {
     inbox_bridge_window::register_actions(cx);
     throughput_command::declare_prefix(cx);
     progress_report::declare_prefix(cx);
+    init_palette(cx);
 }
 
 #[cfg(test)]
