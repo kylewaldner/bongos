@@ -32,6 +32,8 @@ mod holds_tests;
 #[cfg(test)]
 mod host_window_tests;
 #[cfg(test)]
+mod palette_gate_tests;
+#[cfg(test)]
 mod section_source_tests;
 #[cfg(test)]
 mod tree_watch_tests;
