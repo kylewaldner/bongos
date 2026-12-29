@@ -566,7 +566,22 @@ impl Picker<'_> {
                 return Err(WaitReason::Held { reason });
             }
         }
-        let Some(matched) = ctx.kind.and_then(|kind| self.workflow_for(kind, leaf)) else {
+        let Some(matched) = ctx.kind.and_then(|kind| {
+            self.workflow_for(kind, leaf).or_else(|| {
+                // A leaf that waits on its parent is Blocked, so a rule that names `ready` or
+                // `in-progress` would never match it: its rules see it as it will be once its
+                // parent is done.
+                (leaf.state == TaskState::Blocked).then(|| {
+                    let mut unblocked = leaf.clone();
+                    unblocked.state = if leaf.branch {
+                        TaskState::InProgress
+                    } else {
+                        TaskState::Ready
+                    };
+                    self.workflow_for(kind, &unblocked)
+                })?
+            })
+        }) else {
             return Err(self.no_workflow(lane, leaf));
         };
         self.check_pins(state, lane, &path)?;
