@@ -456,3 +456,45 @@ fn the_rule_set_judges_the_graph_tables_of_a_tree_as_graph_settings_does() {
     let broken = OwnedTreeFiles::from_files([("project.toml".to_string(), b"= not toml".to_vec())]);
     assert!(set.tree_problems(&broken.view()).is_empty());
 }
+
+/// What the `graph-settings` tree check prints, byte for byte: each refusal line of the landing
+/// check is one finding with no file, no line and no machine dependence, and as a problem it is
+/// the text it always was.
+#[test]
+fn the_graph_settings_tree_check_prints_the_text_the_landing_check_does() {
+    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles, RuleContext};
+
+    let mut set = DefinitionRuleSet::default();
+    crate::contribute(&mut set, &RuleContext::new(CheckSettings::empty()));
+    let tables = "\n[graph]\nrequire_review = \"yes\"\nbogus = 1\n";
+    let files = OwnedTreeFiles::from_files(
+        [
+            ("project.toml", project_toml(tables)),
+            (
+                "task.toml",
+                "schema = 1\nid = \"g1\"\ngoal = \"Invoicing\"\nkind = \"other\"\n\
+                 created = 2026-01-01T10:00:00Z\n"
+                    .to_string(),
+            ),
+        ]
+        .map(|(path, text)| (path.to_string(), text.into_bytes())),
+    );
+    let found = set.tree_diagnostics(&files.view());
+    let project: ProjectFile = toml::from_str(&project_toml(tables)).unwrap();
+    let lines = settings_problems(&project);
+    assert!(!lines.is_empty());
+    assert_eq!(found.len(), lines.len(), "{found:?}");
+    for (diagnostic, line) in found.iter().zip(&lines) {
+        assert_eq!(diagnostic.rule, GRAPH_SETTINGS_CHECK);
+        assert_eq!(diagnostic.file, "");
+        assert_eq!(diagnostic.span, None);
+        assert_eq!(diagnostic.machine, None);
+        assert_eq!(&diagnostic.message, line);
+        assert_eq!(diagnostic.to_problem().reason, *line);
+    }
+    assert!(
+        found
+            .iter()
+            .any(|diagnostic| diagnostic.message == "[graph] require_review must be true or false")
+    );
+}
