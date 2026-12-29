@@ -15,6 +15,7 @@ use bongos_lanes_model::LaneId;
 
 use crate::format::{LaneBinding, Location, Profile};
 use crate::manifest::{EntryState, Manifest};
+use crate::scope::{LanePattern, Target, VariableScope};
 use crate::tokens::{TokenScope, expand};
 
 /// Bytes in one `_gb`: profile sizes are gigabytes of 10^9 bytes.
@@ -408,10 +409,10 @@ pub fn graph(profile: &Profile, applied: &Applied, machine: &TokenScope) -> Vec<
             .collect();
         let logged_out = profile.variable.iter().any(|variable| {
             variable.secret.as_deref() == Some(name.as_str())
-                && variable.scope.strip_prefix("timer:").is_some_and(|timer| {
+                && timer_of(&variable.scope).is_some_and(|timer| {
                     profile
                         .timers
-                        .get(timer)
+                        .get(&timer)
                         .is_some_and(|timer| timer.logged_out == Some(true))
                 })
         });
@@ -675,7 +676,7 @@ pub fn live_secret_names(profile: &Profile) -> BTreeSet<String> {
     profile
         .variable
         .iter()
-        .filter(|variable| !variable.scope.starts_with("timer:"))
+        .filter(|variable| !matches!(variable.scope.parse(), Ok(VariableScope::Timer(_))))
         .filter_map(|variable| variable.secret.clone())
         .collect()
 }
@@ -709,21 +710,22 @@ pub fn secret_sources(profile: &Profile, name: &str, machine: &TokenScope) -> Ve
 /// Whether a variable of `scope` reaches `lane`: `all`, `kind:<its kind>`, or `lane:<its name
 /// or a pattern matching it>`.
 pub fn scope_covers(scope: &str, lane: &LaneId) -> bool {
-    if scope == "all" {
-        return true;
-    }
-    if let Some(kind) = scope.strip_prefix("kind:") {
-        return kind == lane.kind;
-    }
     scope
-        .strip_prefix("lane:")
-        .is_some_and(|pattern| lane_matches(pattern, lane))
+        .parse::<VariableScope>()
+        .is_ok_and(|scope| scope.reaches(Target::Lane(lane)))
 }
 
 /// Whether an instance name or a pattern with `{lane_index}` names `lane`.
 pub fn lane_matches(pattern: &str, lane: &LaneId) -> bool {
-    let name = lane.to_string();
-    pattern == name || pattern.replace("{lane_index}", &lane.index.to_string()) == name
+    LanePattern::new(pattern).matches(lane)
+}
+
+/// The timer a variable of `scope` is set for, when it is a timer's.
+fn timer_of(scope: &str) -> Option<String> {
+    match scope.parse() {
+        Ok(VariableScope::Timer(timer)) => Some(timer),
+        _ => None,
+    }
 }
 
 /// The binding of `lane` in `profile`: the entry whose `match` is the lane's name, else the

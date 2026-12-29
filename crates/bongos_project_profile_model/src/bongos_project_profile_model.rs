@@ -26,6 +26,7 @@ pub use catalog::{Machine, MatchScore, suggest};
 pub use classify::{ChangeClass, ProfileChange};
 pub use format::{Profile, ProfileProblem, parse_profile};
 pub use layers::{Layer, Sources, effective};
+pub use scope::{LanePattern, ScopeError, Target, VariableScope};
 pub use validate::validate;
 
 #[cfg(test)]
