@@ -54,6 +54,15 @@ pub fn sandbox_availability() -> SandboxAvailability {
 /// asks after its install steps, which may have installed the sandbox). Runs the same brief probe
 /// as [`sandbox_availability`].
 pub fn sandbox_availability_now() -> SandboxAvailability {
+    match sandbox_unavailable_reason_now() {
+        None => SandboxAvailability::Available,
+        Some(_) => SandboxAvailability::Unavailable,
+    }
+}
+
+/// Why the platform's sandbox cannot run here now (`None` when it can), probed afresh on every
+/// call. The text names the cause: `bwrap` missing from `PATH`, or what its probe printed.
+pub fn sandbox_unavailable_reason_now() -> Option<String> {
     let policy = SandboxPolicy {
         fs: SandboxFsPolicy::Restricted {
             writable_paths: vec![std::env::temp_dir()],
@@ -62,10 +71,9 @@ pub fn sandbox_availability_now() -> SandboxAvailability {
         git: GitSandboxPolicy::default(),
         read_only_masks: Vec::new(),
     };
-    match sandbox::Sandbox::can_create(&policy, None) {
-        Ok(()) => SandboxAvailability::Available,
-        Err(_) => SandboxAvailability::Unavailable,
-    }
+    sandbox::Sandbox::can_create(&policy, None)
+        .err()
+        .map(|error| error.to_string())
 }
 
 /// The rule a refused write broke, quoted in every refusal bongos reports.

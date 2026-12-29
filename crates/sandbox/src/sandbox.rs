@@ -280,7 +280,7 @@ pub enum SandboxError {
     /// The only Bubblewrap executable found is setuid-root, which is refused.
     BwrapSetuidRejected,
     /// Bubblewrap was found but failed to create the sandbox.
-    SandboxProbeFailed,
+    SandboxProbeFailed(String),
     /// The sandbox bridge executable path could not be resolved.
     BridgeExecutableUnavailable(String),
     /// Windows sandboxing through WSL is unavailable.
@@ -307,18 +307,17 @@ impl fmt::Display for SandboxError {
                 write!(formatter, "sandboxing is not supported on this platform")
             }
             SandboxError::BwrapNotFound => {
-                write!(formatter, "no usable `bwrap` binary was found on PATH")
+                write!(formatter, "`bwrap` was not found on PATH")
             }
             SandboxError::BwrapSetuidRejected => write!(
                 formatter,
                 "the only available `bwrap` is setuid-root, which bongos refuses to run"
             ),
-            SandboxError::SandboxProbeFailed => {
-                write!(
-                    formatter,
-                    "`bwrap` is present but failed to create a sandbox"
-                )
-            }
+            SandboxError::SandboxProbeFailed(detail) => write!(
+                formatter,
+                "`bwrap` is present but failed to create a sandbox (unprivileged user \
+                 namespaces may be disabled): {detail}"
+            ),
             SandboxError::BridgeExecutableUnavailable(message) => write!(
                 formatter,
                 "failed to resolve sandbox bridge executable: {message}"
@@ -967,7 +966,7 @@ fn map_linux_status(status: linux_bubblewrap::LauncherStatus) -> SandboxError {
     match status {
         linux_bubblewrap::LauncherStatus::BwrapNotFound => SandboxError::BwrapNotFound,
         linux_bubblewrap::LauncherStatus::SetuidRejected => SandboxError::BwrapSetuidRejected,
-        linux_bubblewrap::LauncherStatus::SandboxProbeFailed => SandboxError::SandboxProbeFailed,
+        linux_bubblewrap::LauncherStatus::SandboxProbeFailed(detail) => SandboxError::SandboxProbeFailed(detail),
     }
 }
 

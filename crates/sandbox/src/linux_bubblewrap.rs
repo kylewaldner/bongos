@@ -68,28 +68,30 @@ pub struct SandboxPermissions {
 }
 
 /// The outcome of preparing a Linux sandbox.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LauncherStatus {
     /// No usable `bwrap` binary was found on `PATH` (or bundled).
     BwrapNotFound,
     /// The only `bwrap` found is setuid-root, which we refuse to execute.
     SetuidRejected,
     /// `bwrap` is present but failed to set up the sandbox with our arguments.
-    SandboxProbeFailed,
+    /// The string is what the probe reported (bwrap's stderr, its exit status or the spawn error).
+    SandboxProbeFailed(String),
 }
 
 impl LauncherStatus {
     /// A human-readable explanation suitable for diagnostics.
-    pub fn describe(self) -> &'static str {
+    pub fn describe(&self) -> String {
         match self {
-            LauncherStatus::BwrapNotFound => "no usable `bwrap` binary was found on PATH",
+            LauncherStatus::BwrapNotFound => "`bwrap` was not found on PATH".to_string(),
             LauncherStatus::SetuidRejected => {
                 "the only available `bwrap` is setuid-root, which bongos refuses to run"
+                    .to_string()
             }
-            LauncherStatus::SandboxProbeFailed => {
+            LauncherStatus::SandboxProbeFailed(detail) => format!(
                 "`bwrap` is present but failed to create a sandbox (unprivileged user \
-                 namespaces may be disabled)"
-            }
+                 namespaces may be disabled): {detail}"
+            ),
         }
     }
 }
@@ -156,17 +158,26 @@ fn is_setuid_root(path: &Path) -> bool {
     clippy::disallowed_methods,
     reason = "the probe is a short-lived background operation that must block on bwrap"
 )]
-fn probe_bwrap(bwrap: &Path, bwrap_args: &[String]) -> bool {
-    Command::new(bwrap)
+fn probe_bwrap(bwrap: &Path, bwrap_args: &[String]) -> std::result::Result<(), String> {
+    let output = Command::new(bwrap)
         .args(bwrap_args)
         .arg("--")
         .arg("true")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("could not run {}: {error}", bwrap.display()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr: String = stderr.trim().chars().take(300).collect();
+    Err(if stderr.is_empty() {
+        format!("{} exited with {}", bwrap.display(), output.status)
+    } else {
+        format!("{} exited with {}: {stderr}", bwrap.display(), output.status)
+    })
 }
 
 /// Build the `bwrap` argument list (everything after the `bwrap` program and
@@ -388,9 +399,7 @@ fn prepare_sandbox(
         cwd,
         proxy_socket_path,
     );
-    if !probe_bwrap(&bwrap, &bwrap_args) {
-        return Err(LauncherStatus::SandboxProbeFailed);
-    }
+    probe_bwrap(&bwrap, &bwrap_args).map_err(LauncherStatus::SandboxProbeFailed)?;
     Ok((bwrap, bwrap_args))
 }
 
@@ -703,6 +712,39 @@ mod tests {
             .chain(args)
             .map(OsString::from)
             .collect()
+    }
+
+    #[test]
+    fn test_probe_bwrap_error_carries_bwrap_stderr() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("bwrap");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\necho 'setting up uid map: Permission denied' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let error = probe_bwrap(&fake, &[]).unwrap_err();
+        assert!(
+            error.contains("setting up uid map: Permission denied"),
+            "{error}"
+        );
+        let described = LauncherStatus::SandboxProbeFailed(error).describe();
+        assert!(
+            described.contains("setting up uid map: Permission denied"),
+            "{described}"
+        );
+    }
+
+    #[test]
+    fn test_missing_bwrap_names_path() {
+        assert!(LauncherStatus::BwrapNotFound.describe().contains("not found on PATH"));
+        assert!(
+            crate::SandboxError::BwrapNotFound
+                .to_string()
+                .contains("not found on PATH")
+        );
     }
 
     #[test]
