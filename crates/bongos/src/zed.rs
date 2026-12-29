@@ -16,8 +16,6 @@ mod buffers_keymap_tests;
 #[cfg(test)]
 mod buffers_model_key_window_tests;
 #[cfg(test)]
-mod chat_keymap_tests;
-#[cfg(test)]
 mod diagram_keymap_tests;
 #[cfg(test)]
 mod dock_removal_tests;
@@ -45,7 +43,7 @@ mod keymap_test_helpers;
 #[cfg(test)]
 mod lanes_keymap_tests;
 #[cfg(test)]
-mod markdown_keymap_tests;
+mod markdown_key_window_tests;
 #[cfg(test)]
 mod meanings_tests;
 pub(crate) mod menus;
