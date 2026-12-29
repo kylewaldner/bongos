@@ -8,9 +8,9 @@ use gpui::{BorrowAppContext as _, TestAppContext};
 use settings::{Settings as _, SettingsStore};
 
 use crate::{
-    HooksSettings, LANE_TABLE, LANE_TABLE_KEYS, PoolsSettings, QueuesSettings, TriggersSettings,
-    is_registered, pools_for_checks, validate_pools_folder, validate_queues_folder,
-    validate_triggers_folder, workflow_reference_diagnostics,
+    HooksSettings, LANE_TABLE, LANE_TABLE_KEYS, OtherWorkflows, PoolsSettings, QueuesSettings,
+    TriggersSettings, is_registered, pools_for_checks, validate_pools_folder,
+    validate_queues_folder, validate_triggers_folder, workflow_reference_diagnostics_over,
 };
 
 fn use_default_settings(cx: &mut TestAppContext) {
@@ -275,8 +275,11 @@ fn the_validation_hook_reports_problems_in_the_workflows_own_file() {
 
     let hook = |definition: &bongos_workflow_model::Definition| {
         bongos_workflow::run_hooks_on_disk(
-            &[bongos_workflow::NamedHook::from_fn(
-                workflow_reference_diagnostics,
+            &[bongos_workflow::NamedHook::new(
+                "pool-references",
+                |definition, source| {
+                    workflow_reference_diagnostics_over(definition, source, OtherWorkflows::Unknown)
+                },
             )],
             definition,
             &dir,
@@ -304,6 +307,41 @@ fn the_validation_hook_reports_problems_in_the_workflows_own_file() {
     std::fs::remove_file(definitions.join("project.toml")).unwrap();
     std::fs::remove_file(definitions.join("pools/pools.toml")).unwrap();
     assert!(hook(&definition).is_empty());
+}
+
+#[test]
+fn the_contributed_hook_is_named_and_present_only_while_pools_are_on() {
+    let contributed = |enabled: bool, layers: Option<bongos_workflow_model::LayerDirs>| {
+        let settings = CheckSettings::shipped().with("pools.enabled", enabled.into());
+        let mut context = bongos_project_repo::RuleContext::new(settings);
+        if let Some(layers) = layers {
+            context = context.with_workflow_layers(layers);
+        }
+        let mut set = DefinitionRuleSet::default();
+        crate::contribute(&mut set, &context);
+        set
+    };
+    assert!(
+        contributed(false, None)
+            .hook(crate::POOL_REFERENCES_HOOK)
+            .is_none()
+    );
+    assert!(
+        contributed(true, None)
+            .hook(crate::POOL_REFERENCES_HOOK)
+            .is_some()
+    );
+    let layers = bongos_workflow_model::LayerDirs::default();
+    let set = contributed(true, Some(layers));
+    let hook = set.hook(crate::POOL_REFERENCES_HOOK).unwrap();
+    // A source with no project.toml is not a project's: nothing to report, layers or not.
+    let definition = bongos_workflow_model::parse(
+        "schema = 1\nname = \"build\"\nstart = \"done\"\n[ends.done]\nkind = \"success\"\n",
+    )
+    .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let empty = bongos_workflow_model::FsSource::new(root.path());
+    assert!(hook.run(&definition, &empty).is_empty());
 }
 
 /// With no views installed, a trigger's lanes start goes to the engine's own starter, which

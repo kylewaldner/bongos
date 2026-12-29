@@ -44,11 +44,11 @@ pub mod review_checks;
 pub mod scope_hook;
 pub mod settings;
 pub mod status;
+pub mod switch;
 pub mod validate_hook;
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::settings::Settings as _;
 use bongos_lanes::{JobRepositories, SummarySections};
@@ -68,15 +68,7 @@ pub use records::Records;
 pub use repos_check::{MachineRepositories, RepositoriesValid};
 pub use scope_hook::{EngineRuns, GraphEditsScope, GraphRun, RunLookup};
 pub use settings::GraphEditsSettings;
-
-/// Whether graph edits are registered now; the validation check, the approval hook and the
-/// summary lines read it.
-static ON: AtomicBool = AtomicBool::new(false);
-
-/// Whether graph edits are on now.
-pub fn is_on() -> bool {
-    ON.load(Ordering::SeqCst)
-}
+pub use switch::is_on;
 
 /// The setting that turns graph edits on.
 const GRAPH_EDITS_ENABLED_KEY: &str = "graph_edits.enabled";
@@ -88,12 +80,15 @@ pub const RULES: Contributor = Contributor {
 };
 
 /// Adds the rebalancer check of workflow validation, the check of a `projects` scope (while
-/// `graph_edits.enabled` is on in the context's settings), the names of the landing checks this crate registers and the `rebalance` amending check
+/// `graph_edits.enabled` is on in the context's settings and the context holds the open
+/// projects), the names of the landing checks this crate registers and the `rebalance` amending check
 /// with its stamp path to `set`, whatever the settings say: they are registered in every app.
 pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
     set.add_fn_hook(validate_hook::check_rebalancer);
     if context.settings().bool_at(GRAPH_EDITS_ENABLED_KEY, false) {
-        set.add_fn_hook(validate_hook::check_projects);
+        if let Some(open) = context.open_projects() {
+            set.add_hook(validate_hook::projects_hook(open.clone()));
+        }
     }
     set.add_check_name(review_checks::GRAPH_REVIEW_CHECK);
     set.add_check_name(review_checks::GRAPH_SETTINGS_CHECK);
@@ -131,6 +126,7 @@ pub fn init(cx: &mut App) {
     TaskStartHooks::register(Arc::new(repos_start::ExtraRepositories::default()), cx);
     JobRepositories::register(repos_jobs::job_repositories, cx);
     StateExporters::global().register(Arc::new(repos_export::ReposExporter));
+    set_open_projects(cx);
     follow_enabled(cx);
     cx.observe_global::<::settings::SettingsStore>(follow_enabled)
         .detach();
@@ -247,9 +243,16 @@ fn machine_repositories(cx: &mut App) -> MachineRepositories {
     machine
 }
 
+/// Gives the rules the open projects of this machine, read from the app's list each time a hook
+/// asks.
+fn set_open_projects(cx: &mut App) {
+    let projects = bongos_work_engine::project_repos::OpenProjectRepos::global(cx);
+    bongos_project_repo::set_open_projects(validate_hook::open_projects_of(projects), cx);
+}
+
 fn follow_enabled(cx: &mut App) {
     let enabled = GraphEditsSettings::get_global(cx).enabled;
-    if enabled == ON.load(Ordering::SeqCst) && (!enabled || GraphEditSinks::is_set(cx)) {
+    if enabled == is_on() && (!enabled || GraphEditSinks::is_set(cx)) {
         return;
     }
     if enabled {
@@ -269,15 +272,12 @@ pub fn enable(sink: GraphEdits, cx: &mut App) {
         Rc::new(status::GraphNeedsYou(pending)),
         cx,
     );
-    validate_hook::set_open_projects(bongos_work_engine::project_repos::OpenProjectRepos::global(
-        cx,
-    ));
-    ON.store(true, Ordering::SeqCst);
+    switch::set_on(true);
 }
 
 /// Unregisters the sink and the needs-you source; the validation check reports nothing.
 pub fn disable(cx: &mut App) {
-    ON.store(false, Ordering::SeqCst);
+    switch::set_on(false);
     GraphEditSinks::clear(cx);
     NeedsYouRegistry::remove_source(status::NEEDS_YOU_SOURCE, cx);
 }
