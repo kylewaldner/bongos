@@ -167,6 +167,7 @@ fn main() -> ExitCode {
     // app's order: the tool-call hook and the sandbox bridge take their arguments verbatim, so
     // they come before anything reads the command line.
     bongos_unattended_model::hook::run_if_invoked();
+    bongos_workflow::work_ahead_hook::run_if_invoked();
     sandbox::run_sandbox_launcher_if_invoked();
     #[cfg(not(target_os = "windows"))]
     run_askpass_if_invoked();
@@ -288,8 +289,9 @@ mod tests {
     use super::*;
 
     /// Every spelling of a flag that starts a re-entry mode; none may appear in the usage.
-    const REENTRY_FLAGS: [&str; 6] = [
+    const REENTRY_FLAGS: [&str; 7] = [
         "--policy-hook",
+        "--work-ahead-hook",
         "--askpass",
         "--chat-report",
         "--slack",
@@ -483,6 +485,10 @@ mod tests {
             );
         }
         assert_eq!(bongos_unattended_model::hook::HOOK_FLAG, "--policy-hook");
+        assert_eq!(
+            bongos_workflow::work_ahead_hook::HOOK_FLAG,
+            "--work-ahead-hook"
+        );
     }
 
     #[test]

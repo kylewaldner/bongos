@@ -233,7 +233,7 @@ fn the_prompts_file_is_mentioned_only_when_shared() {
 }
 
 #[test]
-fn codex_instructions_hold_the_context_and_claude_system_does_not() {
+fn the_claude_system_does_not_hold_the_context() {
     let root = types_root();
     let claude = Fixture::new(
         &root,
@@ -241,17 +241,8 @@ fn codex_instructions_hold_the_context_and_claude_system_does_not() {
         Agent::Claude,
         vec![artifact("/t/a.md", "A")],
     );
-    let codex = Fixture::new(
-        &root,
-        "implement",
-        Agent::Codex,
-        vec![artifact("/t/a.md", "A")],
-    );
     let context = render_context(&claude.input());
     assert!(!render_system(&claude.input()).contains("Goal: Backfill"));
-    let instructions = render_codex_instructions(&codex.input());
-    assert!(instructions.contains(render_context(&codex.input()).trim_end()));
-    assert!(instructions.contains(SKILL_TEXT));
     assert!(context.contains("/t/a.md: A"));
 }
 
@@ -269,12 +260,10 @@ fn the_agent_override_follows_the_type_context() {
     )
     .unwrap();
     let claude = Fixture::new(&root, "implement", Agent::Claude, vec![]);
-    let codex = Fixture::new(&root, "implement", Agent::Codex, vec![]);
     let system = render_system(&claude.input());
     assert!(system.contains("CLAUDE-ONLY-OVERRIDE"));
     let type_context = system.find("TYPE-CONTEXT-MARKER").unwrap();
     assert!(type_context < system.find("CLAUDE-ONLY-OVERRIDE").unwrap());
-    assert!(!render_codex_instructions(&codex.input()).contains("CLAUDE-ONLY-OVERRIDE"));
 }
 
 #[test]
@@ -356,14 +345,14 @@ fn the_environment_holds_the_ids_and_paths_and_nothing_else() {
     let fixture = Fixture::new(
         &root,
         "implement",
-        Agent::Codex,
+        Agent::Claude,
         vec![artifact("/t/a.md", "A")],
     );
     let env = render_env(&fixture.input());
     let expected = [
         ("BONGOS_CHAT_ID", "0190aaaa-bbbb-7ccc-8ddd-eeeeffff0000"),
         ("BONGOS_CHAT_TYPE", "implement"),
-        ("BONGOS_CHAT_AGENT", "codex"),
+        ("BONGOS_CHAT_AGENT", "claude"),
         (
             "BONGOS_CHAT_RECORD",
             "/work/projects/invoicing/tasks/backfill/chats/c.toml",
@@ -464,11 +453,10 @@ fn every_output_with_extra(
     let mut all = Vec::new();
     for (chat_type, agent) in [
         ("plan", Agent::Claude),
-        ("free", Agent::Codex),
+        ("free", Agent::Claude),
         ("implement", Agent::Claude),
-        ("implement", Agent::Codex),
         ("review", Agent::Claude),
-        ("thinking", Agent::Codex),
+        ("thinking", Agent::Claude),
     ] {
         let mut fixture = Fixture::new(root, chat_type, agent, vec![]);
         fixture.context = context.clone();
@@ -488,7 +476,6 @@ fn every_output_with_extra(
         };
         all.push(render_context(&input));
         all.push(render_system(&input));
-        all.push(render_codex_instructions(&input));
         all.push(render_settings(input.context_path, None).unwrap());
         let channel = channel_of("/opt/bongos/bongos");
         all.push(render_settings(input.context_path, Some(&channel)).unwrap());
@@ -730,25 +717,12 @@ fn the_token_is_in_no_generated_file() {
     }
 }
 
-/// The `codex-instructions.md` text for a chat with id `chat_id`, as the renderer writes it.
-pub(crate) fn rendered_codex_instructions(chat_id: &str) -> String {
-    let root = types_root();
-    let mut fixture = Fixture::new(&root, "implement", Agent::Codex, vec![]);
-    fixture.record.id = chat_id.to_string();
-    render_codex_instructions(&fixture.input())
-}
-
 #[test]
-fn codex_instructions_carry_the_chat_id() {
-    let text = rendered_codex_instructions("0190aaaa-bbbb-7ccc-8ddd-000011112222");
-    assert!(
-        text.lines()
-            .any(|line| line == "chat id: 0190aaaa-bbbb-7ccc-8ddd-000011112222")
-    );
+fn the_claude_system_has_no_chat_id_line() {
     // Claude's system file has no such line: its id is known before launch.
     let root = types_root();
     let fixture = Fixture::new(&root, "implement", Agent::Claude, vec![]);
-    assert!(!render_system(&fixture.input()).contains(CHAT_ID_LABEL));
+    assert!(!render_system(&fixture.input()).contains("chat id: "));
 }
 
 #[test]
@@ -770,23 +744,20 @@ fn no_extra_context_leaves_the_context_unchanged() {
 }
 
 #[test]
-fn extra_context_ends_context_and_codex_instructions() {
+fn extra_context_ends_the_context() {
     let root = types_root();
     for chat_type in ["plan", "implement"] {
         let mut fixture = Fixture::new(
             &root,
             chat_type,
-            Agent::Codex,
+            Agent::Claude,
             vec![artifact("/t/a.md", "A")],
         );
         let plain_context = render_context(&fixture.input());
-        let plain_codex = render_codex_instructions(&fixture.input());
         fixture.extra_context = Some("## Extra section\nPlan like this.\n".to_string());
         let context = render_context(&fixture.input());
-        let codex = render_codex_instructions(&fixture.input());
         let tail = "\n## Extra section\nPlan like this.\n";
         assert_eq!(context, format!("{plain_context}{tail}"));
-        assert_eq!(codex, format!("{plain_codex}{tail}"));
         // The shared artifacts come first.
         assert!(context.find("/t/a.md").unwrap() < context.find("## Extra section").unwrap());
     }

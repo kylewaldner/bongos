@@ -62,7 +62,6 @@ pub mod run_end_checks;
 pub mod run_sections;
 pub mod run_view;
 pub mod runner_claude;
-pub mod runner_codex;
 pub mod runner_program;
 pub mod runs_panel;
 pub mod runtime;
@@ -83,6 +82,7 @@ pub mod test_world;
 pub mod tool_policy;
 mod view_hooks;
 pub mod wait_arrival;
+pub mod work_ahead_hook;
 pub mod workflow_tests;
 pub mod worktrees;
 
@@ -251,8 +251,6 @@ mod run_sections_tests;
 mod runner_claude_tests;
 #[cfg(test)]
 mod runner_claude_usage_tests;
-#[cfg(test)]
-mod runner_codex_tests;
 #[cfg(test)]
 mod runs_panel_tests;
 #[cfg(test)]

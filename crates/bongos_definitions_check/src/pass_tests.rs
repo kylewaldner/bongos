@@ -579,6 +579,70 @@ fn a_profile_workflow_named_by_a_lane_rule_is_only_a_machine_problem() {
 }
 
 #[test]
+fn a_lane_table_that_pulls_is_refused_only_while_pools_are_off() {
+    let texts = pulling("implement");
+    let on = run(&texts, &MachineFacts::none());
+    assert!(on.problems.is_empty(), "{}", shown(&on));
+
+    let settings = CheckSettings::shipped().with("pools.enabled", false.into());
+    let off = check(&files(&texts), &MachineFacts::none(), &settings);
+    let problem = one(&off, "lanes", "pulls are not available yet");
+    assert_eq!(problem.group, Group::Definitions);
+    assert_eq!(problem.file, "definitions/lanes/lanes.toml");
+}
+
+const POOL_M: &str = "schema = 1\n[[pool]]\nname = \"m\"\nkind = \"slots\"\nsize = 2\n";
+
+/// The clean project whose workflow's one node has `needs`, with the pool `m` declared.
+fn needing(needs: &str) -> Vec<(String, String)> {
+    let workflow = IMPLEMENT.replace(
+        "prompt = \"work.md\"\n",
+        &format!("prompt = \"work.md\"\nneeds = {needs}\n"),
+    );
+    with(
+        clean(),
+        &[
+            ("workflows/implement/workflow.toml", &workflow),
+            ("pools/pools.toml", POOL_M),
+        ],
+    )
+}
+
+#[test]
+fn a_workflow_node_that_needs_a_pool_is_refused_only_while_pools_are_off() {
+    let texts = needing("[\"m\"]");
+    let on = run(&texts, &MachineFacts::none());
+    assert!(on.problems.is_empty(), "{}", shown(&on));
+
+    let settings = CheckSettings::shipped().with("pools.enabled", false.into());
+    let off = check(&files(&texts), &MachineFacts::none(), &settings);
+    let problem = one(&off, "workflow", bongos_workflow::NEEDS_NOT_AVAILABLE);
+    assert_eq!(problem.group, Group::Definitions);
+    assert_eq!(
+        problem.file,
+        "definitions/workflows/implement/workflow.toml"
+    );
+}
+
+#[test]
+fn a_malformed_needs_entry_is_a_workflow_problem_with_pools_on() {
+    let texts = needing("[{ pool = \"m\", size = 2 }]");
+    let report = run(&texts, &MachineFacts::none());
+    // The needs validator's own problem, beside the pools reference hook's.
+    let problem = one(
+        &report,
+        "workflow",
+        "node work: unknown key \"size\" in a needs entry",
+    );
+    assert_eq!(problem.group, Group::Definitions);
+    assert!(
+        find(&report, "workflow", bongos_workflow::NEEDS_NOT_AVAILABLE).is_empty(),
+        "{}",
+        shown(&report)
+    );
+}
+
+#[test]
 fn open_projects_is_listed_as_run_only_when_it_ran() {
     let facts = MachineFacts {
         open_projects: Some(vec![("project-1".to_string(), "Invoicing".to_string())]),

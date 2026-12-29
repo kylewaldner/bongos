@@ -71,9 +71,6 @@ impl State {
     }
 }
 
-/// Registers this part at start-up.
-pub fn register(_cx: &mut App) {}
-
 /// Adds this part's actions and listeners to the root `div` of a freeform tab.
 pub fn bind(root: Div, _cx: &Context<DiagramView>) -> Div {
     root

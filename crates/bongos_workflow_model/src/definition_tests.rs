@@ -90,7 +90,8 @@ fn agent_node_keys_parse() {
     assert_eq!(plan.kind.value, NodeKind::Agent);
     assert_eq!(plan.kind.line, line_of(FULL, "[nodes.plan]") + 1);
     assert_eq!(plan.prompt.as_ref().unwrap().value, "plan.md");
-    assert_eq!(plan.settings.agent, Some(AgentKind::Codex));
+    assert_eq!(plan.settings.agent, None);
+    assert!(plan.settings.retired_agent);
     assert_eq!(plan.settings.model.as_deref(), Some("gpt"));
     assert_eq!(plan.settings.permission_mode.as_deref(), Some("plan"));
     assert_eq!(plan.settings.allowed_tools, Some(vec!["Read".to_string()]));

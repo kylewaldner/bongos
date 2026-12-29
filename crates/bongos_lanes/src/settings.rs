@@ -25,6 +25,9 @@ pub struct LanesSettings {
     pub staleness_timeout: Duration,
     /// The largest file kept when a lane tree is saved before a reset.
     pub save_max_file_bytes: u64,
+    /// Whether a project's `[pipeline]` table takes effect (on by default). While false the
+    /// table is read and ignored.
+    pub pipelining: bool,
     /// How the engine host behaves.
     pub host: LanesHostSettings,
 }
@@ -57,6 +60,7 @@ impl Settings for LanesSettings {
             dry_run_limit: lanes.dry_run_limit.expect(DEFINED),
             staleness_timeout: Duration::from_secs(lanes.staleness_timeout_seconds.expect(DEFINED)),
             save_max_file_bytes: lanes.save_max_file_bytes.expect(DEFINED),
+            pipelining: lanes.pipelining.expect(DEFINED),
             host: LanesHostSettings {
                 idle_exit: Duration::from_secs(host.idle_exit_seconds.expect(DEFINED)),
                 start_timeout: Duration::from_secs(host.start_timeout_seconds.expect(DEFINED)),

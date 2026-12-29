@@ -63,6 +63,13 @@ pub trait LandingCheck: Send + Sync + 'static {
         Stamp::tree(input.tree.0.clone())
     }
 
+    /// Whether a stored pass or fail stands after a rebase that moved master only in files the
+    /// change does not touch (a workflow check's judgment; the setting
+    /// `project_repository.judgment_survives_unrelated` turns it off). A no verdict never does.
+    fn survives_unrelated(&self) -> bool {
+        false
+    }
+
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome>;
 }
 

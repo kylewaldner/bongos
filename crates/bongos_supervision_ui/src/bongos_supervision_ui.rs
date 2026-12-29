@@ -31,6 +31,8 @@ pub fn register(workspace: &mut Workspace) {
 #[cfg(test)]
 mod heal_promote_command_tests;
 #[cfg(test)]
+mod palette_gate_tests;
+#[cfg(test)]
 mod roll_command_tests;
 #[cfg(test)]
 mod supervision_dump_tests;

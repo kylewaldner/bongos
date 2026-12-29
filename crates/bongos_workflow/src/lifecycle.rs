@@ -198,6 +198,9 @@ pub struct StartRequest {
     /// Tiers that replace the declared `tier` of nodes, for this run only, before model routing
     /// reads them. One naming a node the definition does not have refuses the start.
     pub node_tiers: Vec<NodeTier>,
+    /// For a leaf a lane works ahead of its parent: the hook its agent steps run. Held by the
+    /// engine while the process lives; it is not written to the run's record.
+    pub work_ahead: Option<crate::runner_claude::WorkAheadHook>,
 }
 
 impl StartRequest {
@@ -236,6 +239,7 @@ impl StartRequest {
             test_mode: false,
             pass_limits: Vec::new(),
             node_tiers: Vec::new(),
+            work_ahead: None,
         }
     }
 
@@ -4819,7 +4823,7 @@ impl<R: Runner> Lifecycle<R> {
     }
 
     /// The shell command that resumes the agent session of `key` (or of the last node with a
-    /// session) in its worktree: `claude --resume <id>` or `codex resume <id>`.
+    /// session) in its worktree: `claude --resume <id>`.
     pub fn resume_command(&self, run: &str, key: Option<&NodeKey>) -> Result<String, Refusal> {
         let entry = self.entry(run)?;
         let state = self.state_of(run)?;
@@ -4854,7 +4858,6 @@ impl<R: Runner> Lifecycle<R> {
         };
         let resume = match kind {
             AgentKind::Claude => format!("claude --resume {}", shell_quote(session)),
-            AgentKind::Codex => format!("codex resume {}", shell_quote(session)),
         };
         Ok(format!(
             "cd {} && {resume}",
@@ -5592,7 +5595,6 @@ pub fn agent_of(definition: &Definition, node: &Node) -> AgentKind {
 fn agent_label(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "Claude Code",
-        AgentKind::Codex => "Codex",
     }
 }
 

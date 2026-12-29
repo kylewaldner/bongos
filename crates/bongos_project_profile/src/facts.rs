@@ -12,11 +12,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use bongos_project_profile_model::requirements::{GB, Kind, graph};
-use gpui::App;
 
 use crate::profiles::ProjectProfiles;
-
-pub fn init(_cx: &mut App) {}
 
 /// A drive the active profile expects.
 #[derive(Clone, Debug, PartialEq, Eq)]

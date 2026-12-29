@@ -251,6 +251,14 @@ pub trait LanesSource {
             bongos_project_repo_model::authority::Provenance::Live,
         )
     }
+    /// The leaves worked ahead of their parents, for the lane rows' marker and the header counts.
+    fn work_ahead(&self, _cx: &App) -> Vec<bongos_lanes::WorkAheadFact> {
+        Vec::new()
+    }
+    /// The pipelining counters of the project's newest dispatcher run, for the header.
+    fn pipeline_counters(&self, _cx: &App) -> Option<bongos_lanes_model::Counters> {
+        None
+    }
     /// The progress the hosted lanes last published, for the hosted rows' phase and branches.
     fn hosted_progress(
         &self,
@@ -348,6 +356,28 @@ impl LanesSource for StoreLanes {
 
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<StateEvent>> {
         Some(self.repo.state()?.opened_writer()?.subscribe())
+    }
+
+    fn pipeline_counters(&self, cx: &App) -> Option<bongos_lanes_model::Counters> {
+        bongos_lanes::PipelineCounters::get(&self.repo.location().id, cx)
+    }
+
+    fn work_ahead(&self, _cx: &App) -> Vec<bongos_lanes::WorkAheadFact> {
+        let Some(state) = self.repo.state() else {
+            return Vec::new();
+        };
+        let records = state
+            .read(bongos_lanes::read_work_ahead)
+            .unwrap_or_default();
+        records
+            .into_values()
+            .filter(|record| record.is_held() || !record.state.is_active())
+            .map(|record| bongos_lanes::WorkAheadFact {
+                mark: bongos_lanes_model::WorkAheadMark::of(&record),
+                child: record.child,
+                unmerged: None,
+            })
+            .collect()
     }
 
     fn status(&self, _cx: &App) -> Result<LanesStatus> {
@@ -533,6 +563,10 @@ impl LanesView {
                 &WaitTextFormatters::global(cx),
                 &|task| source.arrival(task, cx),
             );
+            bongos_lanes::apply_work_ahead(&mut rows, &source.work_ahead(cx), &|task| {
+                source.goal(task, cx)
+            });
+            bongos_lanes::apply_pipeline_counters(&mut rows, source.pipeline_counters(cx).as_ref());
             let now = (self.clock)();
             rows.source_note = source.source_note(now.timestamp().max(0) as u64, cx);
             for row in &mut rows.rows {
@@ -824,6 +858,39 @@ impl Render for LanesView {
                             cx.listener(move |this, _, window, cx| this.set_point(at, window, cx)),
                         )
                         .child(Label::new(text))
+                        .children(lane.work_ahead.iter().flat_map(|note| {
+                            let marker_color = if note.needs_resolution {
+                                Color::Warning
+                            } else {
+                                Color::Muted
+                            };
+                            let mut parts = vec![
+                                Label::new(note.marker.clone())
+                                    .color(marker_color)
+                                    .into_any_element(),
+                                Label::new(note.waits.clone())
+                                    .color(Color::Muted)
+                                    .into_any_element(),
+                            ];
+                            if note.needs_resolution {
+                                parts.push(
+                                    Button::new(
+                                        ("lanes-view-resolve", lane_index),
+                                        "Resolve parent change",
+                                    )
+                                    .on_click(|_, window, cx| {
+                                        use gpui::Action as _;
+                                        window.dispatch_action(
+                                            crate::actions::lanes::ResolveParentChange
+                                                .boxed_clone(),
+                                            cx,
+                                        );
+                                    })
+                                    .into_any_element(),
+                                );
+                            }
+                            parts
+                        }))
                         .children(
                             lane.allowed
                                 .iter()

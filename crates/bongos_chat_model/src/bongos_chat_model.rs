@@ -12,7 +12,6 @@ mod adapter;
 mod capture;
 pub mod channel;
 mod claude;
-mod codex;
 mod digest;
 mod error;
 mod facts;
@@ -24,32 +23,30 @@ mod shipped;
 mod types;
 
 pub use adapter::{
-    AgentAdapter, CHANNEL_SOCKET_ENV, CHANNEL_TOKEN_ENV, Capabilities, CaptureQuery, ChannelOff,
-    ChannelPlan, ENV_NAMES, Fallback, GeneratedFiles, HiddenFlag, LaunchKind, LaunchPlan,
-    LaunchSpec, Login, Shape, VersionRow, VersionTable, adapter_for, plan_channel,
-    version_at_least,
+    CHANNEL_SOCKET_ENV, CHANNEL_TOKEN_ENV, Capabilities, CaptureQuery, ChannelOff, ChannelPlan,
+    ENV_NAMES, Fallback, GeneratedFiles, HiddenFlag, LaunchKind, LaunchPlan, LaunchSpec, Login,
+    Shape, VersionRow, VersionTable, plan_channel, version_at_least,
 };
 pub use claude::{
     BELL_KEY, BELL_VALUE, ClaudeAdapter, HOOK_REPORT_MODE, HOOKS, REPORT_HOOK_EVENTS,
     REPORT_HOOK_TIMEOUT_SECS, VERSION_TABLE, project_dirs, project_slug, project_slug_known,
 };
-pub use codex::{CODEX_TABLE, CodexAdapter, CodexTable};
 pub use digest::{DIGEST_PREFIX, context_digest};
 pub use error::{Error, ErrorKind, Result};
 pub use facts::TaskFacts;
 pub use inject::{
-    CHAT_ID_LABEL, HandoffParent, RenderInput, handoff_note, render_codex_instructions,
-    render_context, render_env, render_settings, render_settings_allowing, render_system,
-    shell_quote,
+    HandoffParent, RenderInput, handoff_note, render_context, render_env, render_settings,
+    render_settings_allowing, render_system, shell_quote,
 };
 pub use list::{
     ChatEntry, ChatLists, chat_lists, display_order, forks_of, read_chats_dir, read_scope_chats,
 };
 pub use naming::{MAX_NAME_CHARS, default_name, from_prompt, from_title};
 pub use record::{
-    Agent, ChatRecord, Extra, Fork, Layout, NamedBy, SCHEMA, Timestamp, chats_dir, create_record,
-    is_record_file_name, parse_record, read_record, record_path, serialize_record, timestamp_utc,
-    update_record, write_record,
+    Agent, AgentRefusal, ChatRecord, Extra, Fork, Layout, NamedBy, RETIRED_AGENTS,
+    RETIRED_CHAT_MESSAGE, SCHEMA, Timestamp, chats_dir, create_record, is_record_file_name,
+    parse_record, read_record, record_path, serialize_record, timestamp_utc, update_record,
+    write_record,
 };
 pub use shipped::{HIDDEN_TYPES, PUBLISH_TYPE, SHIPPED_TYPES, ShippedType};
 pub use types::{
@@ -62,9 +59,6 @@ mod adapter_tests;
 
 #[cfg(test)]
 mod claude_tests;
-
-#[cfg(test)]
-mod codex_tests;
 
 #[cfg(test)]
 mod digest_tests;

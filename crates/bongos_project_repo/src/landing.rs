@@ -150,6 +150,9 @@ pub struct LandOptions {
     /// Whether project authority is on (`project_authority.enabled`); the `protected-changes`
     /// check guards the `[release]` table only then.
     pub authority_enabled: bool,
+    /// Whether a workflow check's pass or fail stands after a rebase that moved master only in
+    /// files the change does not touch (`project_repository.judgment_survives_unrelated`).
+    pub judgment_survives_unrelated: bool,
 }
 
 impl Default for LandOptions {
@@ -162,6 +165,7 @@ impl Default for LandOptions {
             size_limits: SizeLimits::default(),
             secret_patterns: DEFAULT_SECRET_PATTERNS.map(str::to_string).to_vec(),
             authority_enabled: false,
+            judgment_survives_unrelated: true,
         }
     }
 }

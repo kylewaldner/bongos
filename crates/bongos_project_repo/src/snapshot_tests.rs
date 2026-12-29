@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use bongos_project_repo_model::TaskStateRecord;
+use bongos_redact::cases::Kind;
+use bongos_redact::check::{assert_hidden, run_table};
 use bongos_work_model::{HistoryEntry, Status, TodoState};
 use chrono::{DateTime, TimeZone as _, Utc};
 use futures::executor::block_on;
@@ -684,4 +686,78 @@ fn a_bad_state_branch_setting_is_reported_and_nothing_is_written() {
     assert!(!history.contains("FORMAT"));
     let status = block_on(repo.backup_status(start())).unwrap();
     assert!(status.snapshot_error.unwrap().contains("would be master"));
+}
+
+#[test]
+fn the_shared_patterns_cases_are_withheld_and_untouched_text_is_not_reported() {
+    run_table(Kind::Patterns, |case| {
+        let patterns: Vec<String> = case.patterns.iter().map(|p| p.to_string()).collect();
+        let secrets = Secrets::new(&patterns, &[]).unwrap();
+        let cleaned = secrets.clean(case.text);
+        // `redact` reports a change exactly when the text changed.
+        assert_eq!(
+            secrets.redact(case.text).is_some(),
+            cleaned != case.text,
+            "case {}",
+            case.name
+        );
+        assert_hidden(case, &cleaned);
+        cleaned
+    });
+}
+
+#[test]
+fn a_redacted_exported_toml_file_still_parses() {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root);
+    repo.use_exporters(exporters(vec![fixed(
+        "linear",
+        &[(
+            "linear/data.toml",
+            "note = \"a SECRET-123456-TAIL b\"\nlist = [\"tok_abcdefgh\", \"ok\"]\n\
+             [nested.\"SECRET-654321\"]\nvalue = \"ключ-абвг \\\"quoted\\\"\"\n",
+        )],
+    )]));
+
+    block_on(repo.snapshot_now(SnapshotReason::Manual, start())).unwrap();
+
+    let files = state_files(&repo);
+    let data: toml::Table = toml::from_str(&files["linear/data.toml"]).unwrap();
+    assert_eq!(
+        data["note"].as_str(),
+        Some(format!("a {WITHHELD_SECRET} b").as_str())
+    );
+    assert_eq!(data["list"][0].as_str(), Some(WITHHELD_SECRET));
+    assert_eq!(data["list"][1].as_str(), Some("ok"));
+    assert_eq!(
+        data["nested"][WITHHELD_SECRET]["value"].as_str(),
+        Some(format!("{WITHHELD_SECRET} \"quoted\"").as_str())
+    );
+    assert_no_secret(&files, &["SECRET-123456", "SECRET-654321", "tok_abcdefgh"]);
+}
+
+#[test]
+fn a_pattern_that_matches_only_the_empty_string_withholds_nothing() {
+    let secrets = Secrets::new(&["(?:)".to_string(), "^$".to_string()], &[]).unwrap();
+    assert_eq!(secrets.redact("any text, 日本"), None);
+    assert_eq!(secrets.redact(""), None);
+
+    let root = TempDir::new().unwrap();
+    let repo = project(&root);
+    let mut options = test_options();
+    options.secret_patterns = vec!["(?:)".to_string(), "^$".to_string()];
+    options.secret_keys = Vec::new();
+    repo.set_backup_options(options);
+    let text = "plain = \"text\"\nempty = \"\"\n";
+    repo.use_exporters(exporters(vec![fixed("linear", &[("linear/a.toml", text)])]));
+    change_state(&repo, TodoState::Done);
+
+    block_on(repo.snapshot_now(SnapshotReason::Manual, start())).unwrap();
+
+    let files = state_files(&repo);
+    let exported: toml::Table = toml::from_str(&files["linear/a.toml"]).unwrap();
+    assert_eq!(exported, toml::from_str::<toml::Table>(text).unwrap());
+    assert!(files.values().all(|text| !text.contains(WITHHELD_SECRET)));
+    let status = block_on(repo.backup_status(start())).unwrap();
+    assert!(status.withheld.is_empty(), "{:?}", status.withheld);
 }

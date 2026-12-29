@@ -820,6 +820,65 @@ async fn a_hosted_cede_racing_the_owners_release_has_one_winner(cx: &mut TestApp
     assert_eq!(body(&ceder, &task("t1")).await.as_deref(), Some(winner));
 }
 
+#[gpui::test]
+async fn a_work_ahead_lane_is_ceded_only_with_a_rewrite_of_its_work_ahead_record(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put_meta(1);
+    let lane_version = fixture.put(
+        &lane("hosted-r1", "l1"),
+        RecordFile::new(1, "task = \"c1\"\nwork_ahead = true\n"),
+    );
+    let ahead = RecordKey::WorkAhead("c1".to_string());
+    let record = fixture.put(&ahead, RecordFile::new(1, "held by l1"));
+    // The top-level task's own record, and a task record named like the leaf.
+    let top = fixture.put(&task("t1"), RecordFile::new(1, "owned elsewhere"));
+    let leaf_task = fixture.put(&task("c1"), RecordFile::new(1, "a task record"));
+    let store = fixture.store(cx, "engine-a", 1);
+
+    let refused = [
+        // The lane alone.
+        vec![delete(lane("hosted-r1", "l1"), &lane_version)],
+        // A rewrite of the task record the lane's leaf names, not of its work-ahead record.
+        vec![
+            delete(lane("hosted-r1", "l1"), &lane_version),
+            replace(task("c1"), &leaf_task, "released"),
+        ],
+        // A rewrite of the top-level task's record.
+        vec![
+            delete(lane("hosted-r1", "l1"), &lane_version),
+            replace(task("t1"), &top, "released"),
+        ],
+    ];
+    for writes in refused {
+        let error = store.cede(writes.clone()).await.unwrap_err();
+        assert!(
+            matches!(error, StateError::Denied(_)),
+            "{writes:?}: {error:?}"
+        );
+        assert_eq!(
+            fixture.remote_value(&lane("hosted-r1", "l1")),
+            Some(lane_version.clone())
+        );
+        assert_eq!(fixture.remote_value(&ahead), Some(record.clone()));
+        assert_eq!(fixture.remote_value(&task("t1")), Some(top.clone()));
+        assert_eq!(fixture.remote_value(&task("c1")), Some(leaf_task.clone()));
+    }
+
+    store
+        .cede(vec![
+            delete(lane("hosted-r1", "l1"), &lane_version),
+            replace(ahead.clone(), &record, "released"),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(fixture.remote_value(&lane("hosted-r1", "l1")), None);
+    assert_eq!(body(&store, &ahead).await.as_deref(), Some("released"));
+    assert_eq!(fixture.remote_value(&task("t1")), Some(top));
+}
+
 /// A clock that always reads the time it holds.
 struct FixedClock(UnixSeconds);
 

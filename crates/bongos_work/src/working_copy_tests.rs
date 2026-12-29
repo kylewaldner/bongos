@@ -632,6 +632,7 @@ fn a_landing_message_says_how_the_landing_ended() {
             tree: "t".to_string(),
             stamp: "t".to_string(),
             outcome: CheckOutcome::fail("junk.txt"),
+            ran_on: None,
         }],
     };
     assert_eq!(

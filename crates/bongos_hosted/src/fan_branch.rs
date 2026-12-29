@@ -40,6 +40,7 @@ use bongos_hosted_model::fan::{
 use bongos_project_profile_model::format::Variable;
 use bongos_project_repo_model::DeclaredRepository;
 use bongos_project_repo_model::authority::RecordKey;
+use bongos_redact::{Keys, walk};
 use bongos_workflow_model::branch_files::{CollectedFile, FILE_BYTES_DEFAULT, FileDecl};
 use bongos_workflow_model::{EnvEdit, FailureReason};
 use serde_json::Value;
@@ -255,42 +256,15 @@ pub fn node_of(request: &FanRequest, index: u32) -> Option<&str> {
 }
 
 /// `value` with every string in it, and every object key, scrubbed.
-fn scrub_value(scrub: &Scrub, value: Value) -> Value {
-    match value {
-        Value::String(text) => Value::String(scrub.text(&text)),
-        Value::Array(items) => Value::Array(
-            items
-                .into_iter()
-                .map(|item| scrub_value(scrub, item))
-                .collect(),
-        ),
-        Value::Object(fields) => Value::Object(
-            fields
-                .into_iter()
-                .map(|(name, item)| (scrub.text(&name), scrub_value(scrub, item)))
-                .collect(),
-        ),
-        other => other,
-    }
+fn scrub_value(scrub: &Scrub, mut value: Value) -> Value {
+    walk::json_strings(&mut value, Keys::Redact, &|text| scrub.text(text));
+    value
 }
 
-fn scrub_toml(scrub: &Scrub, value: toml::Value) -> toml::Value {
-    match value {
-        toml::Value::String(text) => toml::Value::String(scrub.text(&text)),
-        toml::Value::Array(items) => toml::Value::Array(
-            items
-                .into_iter()
-                .map(|item| scrub_toml(scrub, item))
-                .collect(),
-        ),
-        toml::Value::Table(table) => toml::Value::Table(
-            table
-                .into_iter()
-                .map(|(name, item)| (name, scrub_toml(scrub, item)))
-                .collect(),
-        ),
-        other => other,
-    }
+/// `value` with every string in it scrubbed; the keys stay.
+fn scrub_toml(scrub: &Scrub, mut value: toml::Value) -> toml::Value {
+    walk::toml_strings(&mut value, Keys::Keep, &|text| scrub.text(text));
+    value
 }
 
 /// The bundle `bundle` (a TOML document) with every string in it scrubbed; `None` when it is not

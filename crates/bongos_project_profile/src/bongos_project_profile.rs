@@ -92,20 +92,6 @@ pub fn init(cx: &mut App) {
     cx.observe_global::<SettingsStore>(sync).detach();
 
     lane_source::init(cx);
-    pool_source::init(cx);
-    applied::init(cx);
-    verify::init(cx);
-    secrets::init(cx);
-    report::init(cx);
-    facts::init(cx);
-    confirmation::init(cx);
-    preflight::init(cx);
-    run_preflight::init(cx);
-    install::init(cx);
-    scheduler::init(cx);
-    cli_path::init(cx);
-    timers::init(cx);
-    uninstall::init(cx);
     command_line::init(cx);
 }
 

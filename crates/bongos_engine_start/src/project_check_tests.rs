@@ -52,7 +52,8 @@ const PULLING_LANES: &str = "schema = 1\n\n[[kind]]\nname = \"build\"\ncount = 2
                              pulls = [{ queue = \"tasked\", workflow = \"my-flow\" }]\n\n\
                              [rules.implement]\nworkflow = \"implement\"\n";
 
-const TASKED_QUEUE: &str = "schema = 1\n\n[[queue]]\nname = \"tasked\"\nsource = \"tasks\"\n\
+const TASKED_QUEUE: &str = "schema = 1\n\n[[queue]]\nname = \"tasked\"\n\
+                            item = { test = { type = \"text\" }, task = { type = \"task\" } }\n\
                             task_field = \"task\"\n";
 
 /// A lane table with a pin of a kind it does not have: a problem of the `lanes` rule.
@@ -284,33 +285,10 @@ fn machine_and_hosted_problems_never_refuse() {
         .find(|(group, _)| *group == Group::Machine)
         .map(|(_, problem)| problem)
         .expect("a machine problem");
-    // The fixture also has definitions problems (of `pool-references`: it has no lane tree), so it
-    // is refused, and only for those: the lane table accepts `pulls` while pools are on.
-    assert!(
-        report.count(Group::Definitions) > 0,
-        "{:?}",
-        report.problems
-    );
-    assert!(
-        report
-            .problems
-            .iter()
-            .all(|(_, problem)| problem.rule != "lanes"),
-        "{:?}",
-        report.problems
-    );
-    let refused = refusal(&pulling).expect_err("definitions problems refuse");
-    assert!(
-        !refused.contains(&machine.message),
-        "{refused} lists a machine problem"
-    );
-    assert!(
-        refused.starts_with(&format!(
-            "the project's definitions have {} problem",
-            report.count(Group::Definitions)
-        )),
-        "{refused}"
-    );
+    // With pools on, the lane table's `pulls` is no definitions problem, so nothing refuses.
+    assert!(!machine.message.is_empty());
+    assert_eq!(report.count(Group::Definitions), 0, "{:?}", report.problems);
+    assert_eq!(refusal(&pulling), Ok(()));
 }
 
 #[test]

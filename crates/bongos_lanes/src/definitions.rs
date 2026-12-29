@@ -15,7 +15,7 @@ use bongos_project_repo::{
 use bongos_project_repo_model::Diagnostic as FolderDiagnostic;
 use bongos_project_repo_model::layout::LANES_TABLE_FILE;
 use bongos_workflow_model::{
-    Definition, DefinitionSource, Diagnostic, Severity, hook_folder, source::utf8,
+    Definition, DefinitionSource, Diagnostic, NamedHook, Severity, hook_folder, source::utf8,
 };
 use gpui::App;
 
@@ -45,8 +45,12 @@ pub const RULES: Contributor = Contributor {
 /// Adds the folders lanes own to `set`, whatever the context's settings say: `lanes`, `github` (the hosted
 /// lanes' settings, which two validators read) and the hosted settings' own validator of the
 /// `github` folder, and the prompt check of workflow validation.
-pub fn contribute(set: &mut DefinitionRuleSet, _context: &RuleContext) {
-    set.add_fn_hook(prompt_lane_diagnostics);
+pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
+    let pipelining_on = pipelining(context);
+    set.add_hook(NamedHook::new(
+        std::any::type_name_of_val(&prompt_lane_diagnostics),
+        move |definition, source| prompt_lane_diagnostics_with(definition, source, pipelining_on),
+    ));
     // The lane table keys other features declared with `extends` are read from the rule set the
     // validator runs in, so two rule sets in one process judge by their own contributors.
     set.add_folder_validator(
@@ -56,7 +60,7 @@ pub fn contribute(set: &mut DefinitionRuleSet, _context: &RuleContext) {
             |path, text, rules| {
                 let accepted = rules.accepted_keys(LANES_TABLE_FILE);
                 let accepted: Vec<&str> = accepted.iter().map(String::as_str).collect();
-                lanes_diagnostics(path, text, &accepted)
+                lanes_diagnostics_with(path, text, &accepted, pipelining(rules.context()))
             },
         ),
     );
@@ -129,8 +133,13 @@ fn is_lane_table(path: &Path) -> bool {
 
 /// The names a table refers to that only master can resolve (workflows, task ids). The folder
 /// validator sees one file alone, so it takes them as known; what it judges is the table itself.
-fn names_taken_as_known(table: &LaneTable) -> ValidationContext {
-    let mut context = ValidationContext::default();
+/// `pipelining` is the user setting `lanes.pipelining`: while it is off a `[pipeline]` table is
+/// said to be ignored.
+fn names_taken_as_known(table: &LaneTable, pipelining: bool) -> ValidationContext {
+    let mut context = ValidationContext {
+        pipelining,
+        ..ValidationContext::default()
+    };
     for rule in &table.rules {
         for located in [&rule.workflow, &rule.refresh].into_iter().flatten() {
             context.workflow_names.insert(located.value.clone());
@@ -149,12 +158,31 @@ fn names_taken_as_known(table: &LaneTable) -> ValidationContext {
     context
 }
 
+/// The user setting `lanes.pipelining` in the settings the rule set was built with.
+fn pipelining(context: &RuleContext) -> bool {
+    context.settings().bool_at(PIPELINING_KEY, false)
+}
+
+/// The setting that makes a project's `[pipeline]` table take effect.
+const PIPELINING_KEY: &str = "lanes.pipelining";
+
 /// The findings of one file of the `lanes` folder: `path` is relative to `definitions/`. Only
 /// `lanes/lanes.toml` is read; each finding names its line. A rule set's validator accepts the
 /// keys its contributors declared with `DefinitionRuleSet::extends` (see [`contribute`]); no key
 /// other features define is accepted otherwise.
-/// `accepted` are the lane table keys to take (key paths such as `kind.pulls`).
+/// `accepted` are the lane table keys to take (key paths such as `kind.pulls`). It judges as with
+/// `lanes.pipelining` off; the rule set's validator uses [`lanes_diagnostics_with`].
 pub fn lanes_diagnostics(path: &Path, text: &str, accepted: &[&str]) -> Vec<FolderDiagnostic> {
+    lanes_diagnostics_with(path, text, accepted, false)
+}
+
+/// [`lanes_diagnostics`] with `pipelining`, the user setting `lanes.pipelining`.
+pub fn lanes_diagnostics_with(
+    path: &Path,
+    text: &str,
+    accepted: &[&str],
+    pipelining: bool,
+) -> Vec<FolderDiagnostic> {
     if !is_lane_table(path) {
         return Vec::new();
     }
@@ -163,7 +191,7 @@ pub fn lanes_diagnostics(path: &Path, text: &str, accepted: &[&str]) -> Vec<Fold
         |line: usize, message: &str| FolderDiagnostic::new(shown.clone(), message).at(line as u32);
     match parse_accepting(text, accepted) {
         Err(error) => vec![found(error.line, &error.message)],
-        Ok(table) => validate_lane_table(&table, &names_taken_as_known(&table))
+        Ok(table) => validate_lane_table(&table, &names_taken_as_known(&table, pipelining))
             .iter()
             .map(|diagnostic| found(diagnostic.line, &diagnostic.message))
             .collect(),
@@ -191,10 +219,20 @@ fn named_by_a_rule(table: &LaneTable, name: &str) -> bool {
 /// prompt or script of a workflow that a dispatch rule names, that names an instance of a
 /// declared lane kind (`build-2`), is an error on the node's `prompt` or `script` line, whose
 /// message names the file's own line, and the lane table's warnings. A project with no lane table, and a workflow no rule
-/// names, are not checked.
+/// names, are not checked. It judges as with `lanes.pipelining` off; the rule set's hook uses
+/// [`prompt_lane_diagnostics_with`].
 pub fn prompt_lane_diagnostics(
     definition: &Definition,
     source: &dyn DefinitionSource,
+) -> Vec<Diagnostic> {
+    prompt_lane_diagnostics_with(definition, source, false)
+}
+
+/// [`prompt_lane_diagnostics`] with `pipelining`, the user setting `lanes.pipelining`.
+pub fn prompt_lane_diagnostics_with(
+    definition: &Definition,
+    source: &dyn DefinitionSource,
+    pipelining: bool,
 ) -> Vec<Diagnostic> {
     let Some(table) = lane_table_near(source) else {
         return Vec::new();
@@ -206,7 +244,8 @@ pub fn prompt_lane_diagnostics(
     let folder = hook_folder(definition);
     // The lane table's own warnings (a hosted kind that sets `count`) show beside the errors and
     // do not fail the validation.
-    let mut out: Vec<Diagnostic> = bongos_lanes_model::lane_table_warnings(&table)
+    let known = names_taken_as_known(&table, pipelining);
+    let mut out: Vec<Diagnostic> = bongos_lanes_model::lane_table_warnings_in(&table, &known)
         .into_iter()
         .map(|warning| Diagnostic {
             node: None,

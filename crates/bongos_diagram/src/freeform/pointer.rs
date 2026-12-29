@@ -23,8 +23,8 @@ use bongos_diagram_model::geometry::{
 use bongos_diagram_model::layout::{Point, Rect};
 use bongos_diagram_model::{Diagram, Node, NodeType};
 use gpui::{
-    AnyElement, App, Context, Div, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Window,
-    div, prelude::*, px,
+    AnyElement, Context, Div, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Window, div,
+    prelude::*, px,
 };
 use settings::Settings as _;
 use theme::ActiveTheme as _;
@@ -58,9 +58,6 @@ pub struct State {
     guides: Vec<Guide>,
     preview: Option<Preview>,
 }
-
-/// Registers this part at start-up.
-pub fn register(_cx: &mut App) {}
 
 /// Adds this part's actions and listeners to the root `div` of a freeform tab.
 pub fn bind(root: Div, _cx: &Context<DiagramView>) -> Div {

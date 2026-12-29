@@ -14,6 +14,10 @@
 //!   it waits on a person; with `resume` it is resumed once: `interruptions/<run id>` records the
 //!   resume in a transaction committed before the resume, so no run is ever resumed twice by
 //!   recovery, and a second interruption waits.
+//! - A work-ahead record whose job is dead (its lane no longer holds the run, or the run
+//!   succeeded or was cancelled) has its `lane` and `run_id` cleared. The record is never
+//!   deleted and nothing is started: the leaf stays known as worked ahead, and any lane may take
+//!   it at the next pass.
 //!
 //! Every step is idempotent: running recovery again changes nothing more.
 
@@ -31,7 +35,7 @@ use crate::dispatcher::{
 use crate::lane_control::RunEnd;
 use crate::pick_extension::{PickExtensions, with_parts};
 use crate::settings::LanesOnInterruption;
-use crate::store::{LANES_NAMESPACE, read_state};
+use crate::store::{LANES_NAMESPACE, read_state, release_ended_work_ahead};
 
 /// The note a dead host's dispatcher run is cancelled with.
 pub const HOST_STOPPED: &str = "host stopped";
@@ -80,6 +84,8 @@ pub struct Recovered {
     pub resumed: Vec<String>,
     /// The interrupted lane runs left waiting on a person.
     pub waiting: Vec<String>,
+    /// The leaves whose work-ahead record lost its dead job (its `lane` and `run_id` cleared).
+    pub work_ahead_released: Vec<bongos_lanes_model::TaskId>,
 }
 
 /// The interruption policy of a project: `lanes.toml`'s `on_interruption` when it names one,
@@ -122,13 +128,35 @@ fn live_dispatcher(parts: &LanesParts, record: Option<&DispatcherRecord>) -> boo
 pub fn recover(parts: &LanesParts, policy: LanesOnInterruption, cx: &mut App) -> Result<Recovered> {
     let closed_dispatcher = close_dead_dispatcher(parts, cx)?;
     let cleared = clear_unstarted_jobs(parts, cx)?;
+    let work_ahead_released = release_dead_work_ahead(parts)?;
     let (resumed, waiting) = apply_interruption_policy(parts, policy, cx)?;
     Ok(Recovered {
         closed_dispatcher,
         cleared,
         resumed,
         waiting,
+        work_ahead_released,
     })
+}
+
+/// Whether the run `run` is over for good: it succeeded or was cancelled. A failed or halted
+/// run may still be retried, so its lane keeps what it holds.
+pub(crate) fn run_over(engine: &dyn JobEngine, run: &str) -> bool {
+    matches!(
+        engine.run_status(run),
+        Some(bongos_workflow::RunStatus::Succeeded | bongos_workflow::RunStatus::Cancelled)
+    )
+}
+
+/// Clears `lane` and `run_id` of every work-ahead record whose job is dead, in one transaction;
+/// the records stay. The leaves released.
+pub(crate) fn release_dead_work_ahead(
+    parts: &LanesParts,
+) -> Result<Vec<bongos_lanes_model::TaskId>> {
+    let engine = &parts.engine;
+    parts
+        .writer
+        .transact(|tx| release_ended_work_ahead(tx, &|run| run_over(&**engine, run)))
 }
 
 /// Closes the dispatcher record of a dead host: its run, while active, is interrupted and

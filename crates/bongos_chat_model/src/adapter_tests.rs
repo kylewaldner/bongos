@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use crate::*;
 
 pub(crate) const CLAUDE_HELP: &str = include_str!("fixtures/help/claude-2.1.319.txt");
-pub(crate) const CODEX_HELP: &str = include_str!("fixtures/help/codex-unverified.txt");
 pub(crate) const CLAUDE_VERSION: &str = "2.1.319 (Claude Code)";
 pub(crate) const SESSION: &str = "7f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f";
 pub(crate) const SOURCE: &str = "11111111-2222-4333-8444-555555555555";
@@ -25,10 +24,6 @@ pub(crate) fn help_without(help: &str, drop: &[&str]) -> String {
 pub(crate) fn claude_caps(drop: &[&str]) -> Capabilities {
     ClaudeAdapter::new("claude")
         .capabilities_from_help(CLAUDE_VERSION, &help_without(CLAUDE_HELP, drop))
-}
-
-pub(crate) fn codex_caps(drop: &[&str]) -> Capabilities {
-    CodexAdapter::new("codex").capabilities_from_help("0.0.0", &help_without(CODEX_HELP, drop))
 }
 
 pub(crate) fn files() -> GeneratedFiles {
@@ -142,46 +137,16 @@ fn an_unquotable_reporter_turns_the_channel_off() {
 }
 
 #[test]
-fn the_codex_line_ignores_a_channel() {
-    let kinds = [
-        LaunchKind::New,
-        LaunchKind::Resume,
-        LaunchKind::Fork {
-            source_session: SOURCE.to_string(),
-            native: true,
-        },
-    ];
-    for kind in kinds {
-        for session in [Some(SESSION), None] {
-            let adapter = CodexAdapter::new("codex");
-            let without =
-                adapter.launch(&plan(Agent::Codex, kind.clone(), session), &codex_caps(&[]));
-            let with = adapter.launch(
-                &channel_plan(Agent::Codex, kind.clone(), session),
-                &codex_caps(&[]),
-            );
-            assert_eq!(with, without, "{kind:?} {session:?}");
-            assert!(!with.channel);
-            assert!(!with.env.contains_key(CHANNEL_TOKEN_ENV));
-        }
-    }
-}
-
-#[test]
 fn a_plain_env_never_passes_the_channel_names() {
     let mut plan = plan(Agent::Claude, LaunchKind::New, Some(SESSION));
     plan.env
         .insert(CHANNEL_TOKEN_ENV.to_string(), TOKEN_MARKER.to_string());
     plan.env
         .insert(CHANNEL_SOCKET_ENV.to_string(), SOCKET.to_string());
-    for spec in [
-        ClaudeAdapter::new("claude").launch(&plan, &claude_caps(&[])),
-        CodexAdapter::new("codex").launch(&plan, &codex_caps(&[])),
-    ] {
-        assert!(!spec.env.contains_key(CHANNEL_TOKEN_ENV));
-        assert!(!spec.env.contains_key(CHANNEL_SOCKET_ENV));
-        assert!(!spec.channel);
-    }
+    let spec = ClaudeAdapter::new("claude").launch(&plan, &claude_caps(&[]));
+    assert!(!spec.env.contains_key(CHANNEL_TOKEN_ENV));
+    assert!(!spec.env.contains_key(CHANNEL_SOCKET_ENV));
+    assert!(!spec.channel);
 }
 
 pub(crate) fn strings(items: &[&str]) -> Vec<String> {
@@ -364,25 +329,9 @@ fn every_fallback_has_a_label() {
         Fallback::CaptureSessionId,
         Fallback::ForkUnsupported,
         Fallback::RestartNoSession,
-        Fallback::ResumedLatest,
-        Fallback::ContextAsFirstMessage,
     ];
     let labels: std::collections::BTreeSet<_> = all.iter().map(|f| f.label()).collect();
     assert_eq!(labels.len(), all.len());
-    assert_eq!(
-        Fallback::ResumedLatest.label(),
-        "resumed the latest Codex session in this directory"
-    );
-    assert_eq!(
-        Fallback::ContextAsFirstMessage.label(),
-        "context sent as first message"
-    );
-}
-
-#[test]
-fn adapter_for_picks_the_agent() {
-    assert_eq!(adapter_for(Agent::Claude, "claude").agent(), Agent::Claude);
-    assert_eq!(adapter_for(Agent::Codex, "codex").agent(), Agent::Codex);
 }
 
 #[test]
@@ -394,26 +343,19 @@ fn the_environment_holds_only_the_d10_names() {
     env.insert("ANTHROPIC_API_KEY".to_string(), "secret".to_string());
     env.insert("OPENAI_API_KEY".to_string(), "secret".to_string());
     env.insert("BONGOS_SECRET".to_string(), "secret".to_string());
-    for agent in [Agent::Claude, Agent::Codex] {
-        let mut plan = plan(agent, LaunchKind::New, Some(SESSION));
-        plan.env = env.clone();
-        let caps = if agent == Agent::Claude {
-            claude_caps(&[])
-        } else {
-            codex_caps(&[])
-        };
-        let spec = adapter_for(agent, "x").launch(&plan, &caps);
-        let names: Vec<_> = spec.env.keys().map(String::as_str).collect();
-        // The channel's names come only from a channel plan, never from the plain env.
-        let mut expected: Vec<_> = ENV_NAMES
-            .iter()
-            .copied()
-            .filter(|name| ![CHANNEL_SOCKET_ENV, CHANNEL_TOKEN_ENV].contains(name))
-            .collect();
-        expected.sort_unstable();
-        assert_eq!(names, expected);
-        assert!(spec.env.values().all(|value| value == "v"));
-    }
+    let mut plan = plan(Agent::Claude, LaunchKind::New, Some(SESSION));
+    plan.env = env;
+    let spec = ClaudeAdapter::new("x").launch(&plan, &claude_caps(&[]));
+    let names: Vec<_> = spec.env.keys().map(String::as_str).collect();
+    // The channel's names come only from a channel plan, never from the plain env.
+    let mut expected: Vec<_> = ENV_NAMES
+        .iter()
+        .copied()
+        .filter(|name| ![CHANNEL_SOCKET_ENV, CHANNEL_TOKEN_ENV].contains(name))
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(names, expected);
+    assert!(spec.env.values().all(|value| value == "v"));
     assert_eq!(ENV_NAMES.len(), 13);
     assert!(ENV_NAMES.contains(&CHANNEL_SOCKET_ENV) && ENV_NAMES.contains(&CHANNEL_TOKEN_ENV));
 }

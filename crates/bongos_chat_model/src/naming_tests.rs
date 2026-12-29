@@ -10,8 +10,8 @@ fn default_name_is_type_agent_date() {
         "implement claude 2026-11-08"
     );
     assert_eq!(
-        default_name("free", Agent::Codex, date),
-        "free codex 2026-11-08"
+        default_name("free", Agent::Claude, date),
+        "free claude 2026-11-08"
     );
 }
 

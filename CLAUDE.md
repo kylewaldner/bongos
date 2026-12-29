@@ -15,12 +15,27 @@ Bongos is an Emacs-shaped Kotlin IDE and a hard fork of Zed, licensed GPL-3.0-or
 - Stage specific files, never `git add -A`.
 - Delegate work to subagents through the `model-routing` skill instead of doing it inline, and invoke it before the first delegation of a session.
 - Never pick a Claude model ID from memory. Defaults and examples use the newest Claude family (Claude 5: `claude-fable-5-1`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`). If a task needs another ID, ask; do not guess an older one.
+- Settings sections: a sourced section of `assets/settings/default.json` is edited in its source file under `assets/sources/settings/`, then `script/bongos/assemble-settings` runs to rewrite `default.json`; a direct `default.json` edit of a sourced section fails `check`. Inherited sections (no source file) are still edited in `default.json`. Deleting a source does not remove its span from `default.json`; the section then reads as inherited.
+
+# Where a feature's shared pieces go
+
+A feature adds its own files and edits no file that every feature shares by hand.
+
+- **Settings keys.** A feature's `default.json` section lives in `assets/sources/settings/<key>.json` and `script/bongos/assemble-settings` writes it into `assets/settings/default.json` (see "Settings sections" above for the rules and for inherited sections). `check` runs it with `--check`.
+- **Emacs keys.** Add a binding to the Linux keymap only. Put a real macOS difference in `assets/sources/keymaps/emacs-macos-overrides.json`, then run `script/bongos/emacs-macos-keymap`; `check` runs it with `--check`.
+- **Commands behind a setting.** Hide and show a feature's actions with `command_palette_hooks::FeatureGate` (`FeatureGate::new(id, types, shown).install(cx)`; `install_once` when the setting is not watched) and answer a key-bound action while the feature is off with `register_gated_action`. Never write a `sync_palette` or `say_off` function of your own; `script/bongos/shared-files-check` counts them outside `crates/command_palette_hooks` and fails on a new one.
+- **Crates.** The workspace `members` holds `"crates/*"`, so a new crate under `crates/` needs no `members` entry (only `[workspace.dependencies]` if other crates use it). An explicit `"crates/<name>"` entry fails `shared-files-check`; nested or out-of-tree members (`crates/refineable/derive_refineable`, `tooling/perf`) stay listed.
+- **The settings importer.** The literal in `settings_content()` of `crates/settings/src/vscode_import.rs` ends with `..Default::default()`, so a new settings key needs no edit there. The check fails when the tail is gone.
+- **Untracked folders.** A leftover folder under `crates/` without a `Cargo.toml` (what git leaves after a branch switch removed a crate that held ignored build files) stops cargo in that checkout, because the `crates/*` glob must read a manifest in every folder. Delete the folder. The check also fails on a tracked folder with no `Cargo.toml`.
+
+`script/bongos/shared-files-check <repository root>` runs these checks and its self-test is `script/bongos/fixtures/shared_files_check_test.py`; both run from `check`.
 
 # Rust coding guidelines
 
 * Prioritize code correctness and clarity. Speed and efficiency are secondary priorities unless otherwise specified.
 * Do not write organizational or comments that summarize the code. Comments should only be written in order to explain "why" the code is written in some way in the case there is a reason that is tricky / non-obvious.
 * Prefer implementing functionality in existing files unless it is a new logical component. Avoid creating many small files.
+* Claude is the one agent runtime; a module is added when it has something to register, never as an empty placeholder (`script/bongos/retired-code-check`, run by `check`, fails on Codex variants and on an empty exported `pub fn init(_cx: &mut App) {}` in a bongos crate).
 * Avoid using functions that panic like `unwrap()`, instead use mechanisms like `?` to propagate errors.
 * Be careful with operations like indexing which may panic if the indexes are out of bounds.
 * Never silently discard errors with `let _ =` on fallible operations. Always handle errors appropriately:
@@ -178,3 +193,19 @@ Other entities can then register a callback to handle these events by doing `cx.
 - Problems are `Diagnostic`s with structured fields, never text another crate parses (no `split_line`). Do not add `*Problem` or `*Diagnostic` types: `script/bongos/problem-types-ceiling` holds the count, which may only go down.
 - Hooks have names; compare them by name, never by `fn_addr_eq`.
 - `script/bongos/definition-rules-check` enforces this from `script/bongos/check`; its self-test is `script/bongos/fixtures/definition_rules_check_test.py`.
+
+## Hosted platform seam
+
+- A lane kind's platform is `Platform` (`bongos_hosted_model::platform`); tool-dependent shell snippets come from `RunnerShell` (`generate/shell.rs`) only.
+- A variable scope is parsed and matched only through `VariableScope` (`bongos_project_profile_model::scope`).
+- A token is found through `TokenSource` (`bongos_hosted_model::tokens`); the Actions token through `bongos_hosted::tokens`.
+- A checkout repository comes from `Repository::for_plan` (or `new`, `for_warm`) in `bongos_hosted::checkouts`.
+- `script/bongos/hosted-seam-check` enforces this; its token budgets only go down.
+
+# Redaction
+
+- Remove secrets from text only through `bongos_redact::Redactor` (values, patterns, heuristics; a per-caller marker through `with_marker`).
+- Never Debug-print a `SecretValue`.
+- Redact JSON and TOML through `redact_json` and `redact_toml` (`redact_toml_document` for rendered records).
+- `script/bongos/redaction-check` counts the hand-written redaction functions and closures and compares the count with `script/bongos/redaction-budget.txt`.
+- The budget only goes down: a pull request that removes one lowers the number in the same pull request, and a new hand-written scrub or redact function needs the redactor instead.

@@ -135,6 +135,8 @@ pub struct WorkflowEngine {
     merger: Merger,
     /// The project repository of each run started in a new-format project.
     projects: RunProjects,
+    /// The work-ahead hook of each run a lane works ahead of its parent, by run id.
+    work_ahead: Arc<Mutex<BTreeMap<RunId, crate::runner_claude::WorkAheadHook>>>,
     /// Whether a node's gate reads the project's `[[gates]]` rules (`github_lanes.enabled`), set
     /// at every tick ([`crate::gate_policy`]).
     gate_policy_on: Arc<AtomicBool>,
@@ -422,7 +424,7 @@ impl AppReading {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         let now = Instant::now();
         let cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-        let mcp = [AgentKind::Claude, AgentKind::Codex]
+        let mcp = [AgentKind::Claude]
             .into_iter()
             .filter_map(|kind| Some((kind, cache.get(kind, &cwd, now)?.servers.clone())))
             .collect();
@@ -550,6 +552,7 @@ impl WorkflowEngine {
             writes: Arc::new(StoreWrites),
             merger: git_merger(),
             projects,
+            work_ahead: Arc::default(),
             gate_policy_on,
             unattended,
             start_refusals: Arc::default(),
@@ -721,6 +724,11 @@ impl WorkflowEngine {
         next.routing = self.routing_of_runs(cx);
         next.policy = self.policy_inputs(cx);
         next.extra_policy = self.extra_policy(cx);
+        next.work_ahead = self
+            .work_ahead
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         // The runtime records the refusals of these rules in test-mode runs, and refuses a
         // `command` wait they refuse.
         let test_rules = crate::tool_policy::TestModeRules::rules(cx);
@@ -1185,7 +1193,6 @@ impl WorkflowEngine {
         if let Some(health) = ChatHealth::global(cx) {
             let health = health.read(cx);
             env = health.env().clone();
-            // Codex nodes are refused before start in this build, so only Claude is discovered.
             let command = bongos_chat::ChatsSettings::get_global(cx)
                 .claude
                 .command
@@ -1850,6 +1857,7 @@ impl WorkflowEngine {
                 }
             }
         }
+        let work_ahead = request.work_ahead.clone();
         let mut result = {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
@@ -1879,6 +1887,13 @@ impl WorkflowEngine {
             lifecycle.start(request, &task_dirs.dirs, &context)
         };
         if let Ok(run) = &result {
+            // The hook is registered before the run's first node starts.
+            if let Some(hook) = work_ahead {
+                self.work_ahead
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(run.clone(), hook);
+            }
             // Both registrations come before any event of the run is handed on.
             if let Some(reply) = reply.take() {
                 self.landing_waiters
@@ -2133,6 +2148,20 @@ impl WorkflowEngine {
 
     pub fn halt(&self, run: &RunId, cx: &mut App) -> Result<(), Refusal> {
         self.act(cx, |lifecycle, _| lifecycle.halt(run))
+    }
+
+    /// Gives `run` its work-ahead hook when it has none: the hooks live in memory only, so a run
+    /// resumed after a restart gets its hook back this way before its next node starts. A run
+    /// this engine does not know is left alone.
+    pub fn restore_work_ahead_hook(&self, run: &RunId, hook: crate::runner_claude::WorkAheadHook) {
+        if self.lifecycle().status(run).is_none() {
+            return;
+        }
+        self.work_ahead
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(run.clone())
+            .or_insert(hook);
     }
 
     /// Stops the try of `key` of `run` and finishes it as failed with `reason`, so the node's own
@@ -2549,6 +2578,15 @@ impl WorkflowEngine {
                 let mut projects = self.projects.lock().unwrap_or_else(PoisonError::into_inner);
                 for run in &outcome.cleared {
                     projects.remove(run);
+                }
+            }
+            {
+                let mut work_ahead = self
+                    .work_ahead
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                for run in &outcome.cleared {
+                    work_ahead.remove(run);
                 }
             }
             {
@@ -4127,10 +4165,6 @@ fn merge_request(context: &SettleContext) -> Option<MergeRequest> {
     })
 }
 
-/// Why a Codex node cannot start in this build.
-pub(crate) const CODEX_UNSUPPORTED: &str =
-    "Codex nodes need Codex support, which is not in this build";
-
 /// The start checks of the app: 04's agent health, the program interpreter lookup and the MCP
 /// servers the background discovery found (`None`, which skips the check, for a CLI that was
 /// never discovered or whose discovery timed out).
@@ -4156,7 +4190,7 @@ impl AppChecks {
         mcp_exclude: Vec<String>,
     ) -> Self {
         let cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-        let mcp = [AgentKind::Claude, AgentKind::Codex]
+        let mcp = [AgentKind::Claude]
             .into_iter()
             .filter_map(|kind| {
                 let found = cache.get(kind, cwd, now)?;
@@ -4180,19 +4214,12 @@ impl AppChecks {
         if let Some(health) = ChatHealth::global(cx) {
             let health = health.read(cx);
             env = health.env().clone();
-            for (kind, agent) in [
-                (AgentKind::Claude, Agent::Claude),
-                (AgentKind::Codex, Agent::Codex),
-            ] {
-                let health = health.health(agent);
-                let verdict = match health.state {
-                    HealthState::NotFound | HealthState::LoggedOut => Err(health.fix.clone()),
-                    HealthState::Ready { .. } | HealthState::Unchecked | HealthState::Waiting => {
-                        Ok(())
-                    }
-                };
-                agents.insert(kind, verdict);
-            }
+            let claude = health.health(Agent::Claude);
+            let verdict = match claude.state {
+                HealthState::NotFound | HealthState::LoggedOut => Err(claude.fix.clone()),
+                HealthState::Ready { .. } | HealthState::Unchecked | HealthState::Waiting => Ok(()),
+            };
+            agents.insert(AgentKind::Claude, verdict);
         }
         let repositories = known_repositories(cx);
         let settings = WorkflowsSettings::get_global(cx);
@@ -4217,9 +4244,6 @@ impl AppChecks {
 
 impl StartChecks for AppChecks {
     fn agent(&self, kind: AgentKind) -> Result<(), String> {
-        if kind == AgentKind::Codex {
-            return Err(CODEX_UNSUPPORTED.to_string());
-        }
         self.agents.get(&kind).cloned().unwrap_or(Ok(()))
     }
 

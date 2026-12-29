@@ -92,6 +92,8 @@ mod notes_keymap_tests;
 mod old_profile_tests;
 mod open_listener;
 #[cfg(test)]
+mod palette_gates_tests;
+#[cfg(test)]
 mod project_profile_keymap_tests;
 #[cfg(test)]
 mod project_view_keymap_tests;

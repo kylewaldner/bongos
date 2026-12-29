@@ -1293,10 +1293,6 @@ pub fn exit(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
     cx.notify();
 }
 
-/// Keeps the focus actions known by name; the workspace handles them (see
-/// [`crate::actions::register`]).
-pub fn register(_cx: &mut App) {}
-
 /// The rows highlighted in `editor` by focus mode, 0-based, as `first..=last`.
 pub fn highlighted_rows(editor: &Entity<Editor>, cx: &App) -> Vec<(u32, u32)> {
     use editor::ToPoint as _;

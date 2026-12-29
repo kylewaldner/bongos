@@ -20,7 +20,7 @@ use crate::declared_checks::{CheckPlan, plan};
 use crate::document_checks::{DocumentWrite, checks as document_checks, read_write};
 use crate::git::{CommitId, Git, TreeId};
 use crate::landing::LandingResult;
-use crate::landing_checks::{CheckInput, CheckRegistry, LandingRules};
+use crate::landing_checks::{CheckInput, CheckRegistry, LandingCheck, LandingRules};
 use crate::pins::PinGuard;
 use crate::record_checks::{RecordAppend, checks as record_checks, read_append, touches_records};
 use crate::state::StateWriter;
@@ -32,6 +32,9 @@ pub struct CheckResult {
     pub tree: String,
     pub stamp: String,
     pub outcome: CheckOutcome,
+    /// The tree the judgment really ran on, when this result was carried over a rebase from an
+    /// earlier tree; `None` when it ran on `tree`.
+    pub ran_on: Option<String>,
 }
 
 /// How a result is stored.
@@ -45,10 +48,72 @@ struct StoredResult {
     text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     output: Option<PathBuf>,
+    /// The master commit the judgment read, and the digest of the change's files it judged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    master: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content: Option<String>,
+    /// The tree it really ran on, when this is a carried copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ran_on: Option<String>,
+}
+
+/// What a stored judgment read besides its tree: the master commit and the change's own files. A
+/// pass or fail of a check that survives unrelated master changes stands while the change's files
+/// are the same and master moved only in other files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Provenance {
+    pub(crate) master: Option<String>,
+    pub(crate) content: Option<String>,
+}
+
+impl Provenance {
+    /// What `run` read: master and the digest of the change's files.
+    fn of(run: &CheckRun) -> Self {
+        Self {
+            master: Some(run.facts.master_commit.clone()),
+            content: Some(content_digest(&run.facts)),
+        }
+    }
+}
+
+/// A digest of the `(path, mode, object)` of every file the change adds, changes or removes.
+fn content_digest(facts: &ChangeFacts) -> String {
+    use sha2::{Digest as _, Sha256};
+    let entries: BTreeMap<&str, (&str, &str)> = facts
+        .new
+        .entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.path.as_str(),
+                (entry.mode.as_str(), entry.object.as_str()),
+            )
+        })
+        .collect();
+    let mut lines: Vec<String> = facts
+        .changed
+        .iter()
+        .map(|file| match entries.get(file.path.as_str()) {
+            Some((mode, object)) => format!("{}\0{mode}\0{object}", file.path),
+            None => format!("{}\0-\0-", file.path),
+        })
+        .collect();
+    lines.sort();
+    let mut hasher = Sha256::new();
+    for line in &lines {
+        hasher.update(line.as_bytes());
+        hasher.update(b"\n");
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 impl CheckResult {
-    fn to_record(&self) -> Result<String> {
+    fn to_record(&self, provenance: &Provenance) -> Result<String> {
         let (text, output) = match &self.outcome {
             CheckOutcome::Pass => (None, None),
             CheckOutcome::Fail { message, output } => (Some(message.clone()), output.clone()),
@@ -61,11 +126,18 @@ impl CheckResult {
             outcome: self.outcome.word().to_string(),
             text,
             output,
+            master: provenance.master.clone(),
+            content: provenance.content.clone(),
+            ran_on: self.ran_on.clone(),
         })
         .context("serializing a check result")
     }
 
     pub(crate) fn from_record(record: &str) -> Result<Self> {
+        Ok(Self::from_record_with(record)?.0)
+    }
+
+    fn from_record_with(record: &str) -> Result<(Self, Provenance)> {
         let stored: StoredResult = toml::from_str(record).context("reading a check result")?;
         let text = stored.text.unwrap_or_default();
         let outcome = match stored.outcome.as_str() {
@@ -79,12 +151,20 @@ impl CheckResult {
                 output: stored.output,
             },
         };
-        Ok(Self {
-            check: stored.check,
-            tree: stored.tree,
-            stamp: stored.stamp,
-            outcome,
-        })
+        let provenance = Provenance {
+            master: stored.master,
+            content: stored.content,
+        };
+        Ok((
+            Self {
+                check: stored.check,
+                tree: stored.tree,
+                stamp: stored.stamp,
+                outcome,
+                ran_on: stored.ran_on,
+            },
+            provenance,
+        ))
     }
 }
 
@@ -344,7 +424,17 @@ impl ProjectRepo {
         change_id: &str,
         result: &CheckResult,
     ) -> Result<()> {
-        let record = result.to_record()?;
+        self.store_result_with(writer, change_id, result, &Provenance::default())
+    }
+
+    fn store_result_with(
+        &self,
+        writer: &StateWriter,
+        change_id: &str,
+        result: &CheckResult,
+        provenance: &Provenance,
+    ) -> Result<()> {
+        let record = result.to_record(provenance)?;
         writer.transact(|tx| {
             tx.set_check_result(
                 change_id,
@@ -371,6 +461,7 @@ impl ProjectRepo {
                 tree: run.tree().to_string(),
                 stamp: builtin_stamp(name, &input).0,
                 outcome: run_builtin(name, &input),
+                ran_on: None,
             };
             self.store_result(writer, &run.change_id, &result)?;
             results.push(result);
@@ -410,6 +501,16 @@ impl ProjectRepo {
                 .map(|record| CheckResult::from_record(&record))
                 .transpose()?
                 .filter(|result| !matches!(result.outcome, CheckOutcome::NoVerdict { .. }));
+            let stored = match stored {
+                Some(stored) => Some(stored),
+                None => match self.carried_result(run, check.as_ref(), &stamp).await? {
+                    Some((carried, provenance)) => {
+                        self.store_result_with(writer, &run.change_id, &carried, &provenance)?;
+                        Some(carried)
+                    }
+                    None => None,
+                },
+            };
             if stored.is_none() {
                 pending.push((index, stamp, check.run(run.input())));
             }
@@ -421,14 +522,16 @@ impl ProjectRepo {
             .map(|(index, stamp, future)| ((index, stamp), future))
             .unzip();
         let outcomes = futures::future::join_all(futures).await;
+        let provenance = Provenance::of(run);
         for ((index, stamp), outcome) in indexes.into_iter().zip(outcomes) {
             let result = CheckResult {
                 check: checks[index].name().to_string(),
                 tree: tree.clone(),
                 stamp: stamp.0,
                 outcome,
+                ran_on: None,
             };
-            self.store_result(writer, &run.change_id, &result)?;
+            self.store_result_with(writer, &run.change_id, &result, &provenance)?;
             results[index] = Some(result);
         }
         Ok((results.into_iter().flatten().collect(), stamps))
@@ -456,11 +559,91 @@ impl ProjectRepo {
                 now.insert(check.name().to_string(), check.stamp(&run.input()));
             }
         }
-        Ok(seen
+        let mut moved = BTreeSet::new();
+        for (name, stamp) in seen {
+            if now.get(name) == Some(stamp) {
+                continue;
+            }
+            // A judgment that stands over the rebase has not moved, though its tree did.
+            let current = run
+                .plan
+                .checks
+                .iter()
+                .find(|check| check.name() == name)
+                .cloned();
+            if let (Some(check), Some(current)) = (current, now.get(name)) {
+                if self
+                    .carried_result(run, check.as_ref(), current)
+                    .await?
+                    .is_some()
+                {
+                    continue;
+                }
+            }
+            moved.insert(name.clone());
+        }
+        Ok(moved)
+    }
+
+    /// The stored pass or fail of `check` on this change that stands on the tree of `run` though
+    /// it ran on another: the check's judgment survives unrelated changes, the option is on, the
+    /// change's own files are the same, and master moved since the commit it read only in files
+    /// the change does not touch. A no verdict is never carried. The copy is for the current tree
+    /// and `stamp`, and says which tree it ran on.
+    async fn carried_result(
+        &self,
+        run: &CheckRun,
+        check: &dyn LandingCheck,
+        stamp: &Stamp,
+    ) -> Result<Option<(CheckResult, Provenance)>> {
+        if !check.survives_unrelated() || !self.land_options().judgment_survives_unrelated {
+            return Ok(None);
+        }
+        let content = content_digest(&run.facts);
+        let rows = self.read_state(|read| read.check_results(&run.change_id))?;
+        let touched: BTreeSet<&str> = run
+            .facts
+            .changed
             .iter()
-            .filter(|(name, stamp)| now.get(*name) != Some(*stamp))
-            .map(|(name, _)| name.clone())
-            .collect())
+            .map(|file| file.path.as_str())
+            .collect();
+        // The newest stored judgment first.
+        for (name, record) in rows.iter().rev() {
+            if name != check.name() {
+                continue;
+            }
+            let (stored, provenance) = CheckResult::from_record_with(record)?;
+            let Some(master) = provenance.master.as_deref() else {
+                continue;
+            };
+            if matches!(stored.outcome, CheckOutcome::NoVerdict { .. })
+                || provenance.content.as_deref() != Some(content.as_str())
+            {
+                continue;
+            }
+            let Ok(moved) = self
+                .git
+                .diff_names(&self.location.repository, master, &run.facts.master_commit)
+                .await
+            else {
+                continue;
+            };
+            if moved.iter().any(|path| touched.contains(path.as_str())) {
+                continue;
+            }
+            let ran_on = stored.ran_on.clone().unwrap_or_else(|| stored.tree.clone());
+            return Ok(Some((
+                CheckResult {
+                    check: stored.check,
+                    tree: run.tree().to_string(),
+                    stamp: stamp.0.clone(),
+                    outcome: stored.outcome,
+                    ran_on: Some(ran_on),
+                },
+                provenance,
+            )));
+        }
+        Ok(None)
     }
 
     /// The stored check results of `change_id`, every tree.

@@ -126,3 +126,33 @@ impl Command {
         self.0.get_program()
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_stdout_and_stderr_redirected_to_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("out.txt");
+        let file = std::fs::File::create(&path).expect("create file");
+        let stderr_file = file.try_clone().expect("clone file");
+
+        let status = smol::block_on(async {
+            new_command("sh")
+                .args(["-c", "echo out; echo err 1>&2"])
+                .stdin(Stdio::null())
+                .stdout(file)
+                .stderr(stderr_file)
+                .status()
+                .await
+        })
+        .expect("command should run");
+        assert!(status.success());
+
+        let contents = std::fs::read_to_string(&path).expect("read file back");
+        let mut lines: Vec<&str> = contents.lines().collect();
+        lines.sort_unstable();
+        assert_eq!(lines, ["err", "out"]);
+    }
+}

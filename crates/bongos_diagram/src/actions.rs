@@ -5,9 +5,9 @@
 
 use std::any::TypeId;
 
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::{FeatureGate, register_gated_action};
 use gpui::{App, Context, Window};
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
@@ -304,37 +304,34 @@ pub fn publish_action_types() -> Vec<TypeId> {
     ]
 }
 
-/// Hides the actions of diagrams from the command palette while `diagram.enabled` is false and
-/// shows them while it is true; the actions of freeform diagrams also wait for `diagram.freeform`,
-/// and the publish actions for `diagram.publish`. Call after `command_palette_hooks::init`.
-pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+/// The palette gate of diagrams: the actions are shown while `diagram.enabled` is true, those of
+/// freeform diagrams also wait for `diagram.freeform`, and the publish actions for `diagram.publish`.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("diagram", action_types(), diagrams_enabled)
+        .group(freeform_action_types(), freeform_enabled)
+        .group(publish_action_types(), publish_enabled)
 }
 
-fn sync_palette(cx: &mut App) {
+/// Hides the actions of diagrams from the command palette while `diagram.enabled` is false and
+/// shows them while it is true; the actions of freeform diagrams also wait for `diagram.freeform`,
+/// and the publish actions for `diagram.publish`. Call after `command_palette_hooks::init`; calling
+/// it again does nothing.
+pub fn init_palette(cx: &mut App) {
+    palette_gate().install(cx);
+}
+
+fn diagrams_enabled(cx: &App) -> bool {
+    DiagramSettings::get_global(cx).enabled
+}
+
+fn freeform_enabled(cx: &App) -> bool {
     let settings = DiagramSettings::get_global(cx);
-    let (enabled, freeform, publish) = (settings.enabled, settings.freeform, settings.publish);
-    let types = action_types();
-    let freeform_types = freeform_action_types();
-    let publish_types = publish_action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-        if enabled && freeform {
-            filter.show_action_types(&freeform_types);
-        } else {
-            filter.hide_action_types(&freeform_types);
-        }
-        if enabled && publish {
-            filter.show_action_types(&publish_types);
-        } else {
-            filter.hide_action_types(&publish_types);
-        }
-    });
+    settings.enabled && settings.freeform
+}
+
+fn publish_enabled(cx: &App) -> bool {
+    let settings = DiagramSettings::get_global(cx);
+    settings.enabled && settings.publish
 }
 
 /// A toast of the diagram commands.
@@ -362,85 +359,97 @@ pub(crate) fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Co
 /// fit, selection, expand and collapse, layout, direction and close) are handled by the diagram tab
 /// while it has focus.
 fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
-    workspace.register_action(
-        |workspace, action: &A, window: &mut Window, cx: &mut Context<Workspace>| {
-            if !DiagramSettings::get_global(cx).enabled {
-                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
-            } else if crate::focus::handle(workspace, action as &dyn std::any::Any, window, cx) {
-            } else if crate::search::handle(workspace, action as &dyn std::any::Any, window, cx) {
-            } else if crate::review_clicks::handle(
-                workspace,
-                action as &dyn std::any::Any,
-                window,
-                cx,
-            ) {
-            } else if TypeId::of::<A>() == TypeId::of::<ToggleHumanOnly>() {
-                toggle_human_only(workspace, window, cx);
-            } else if TypeId::of::<A>() == TypeId::of::<SendToChat>() {
-                crate::chat_send::send_to_chat(workspace, window, cx);
-            } else if TypeId::of::<A>() == TypeId::of::<Open>() {
-                open::choose(workspace, false, window, cx);
-            } else if TypeId::of::<A>() == TypeId::of::<List>() {
-                open::choose(workspace, true, window, cx);
-            } else if TypeId::of::<A>() == TypeId::of::<RevealFiles>() {
-                open::reveal_files(workspace, cx);
-            } else if TypeId::of::<A>() == TypeId::of::<Generate>() {
-                generate::generate(workspace, window, cx);
-            } else if TypeId::of::<A>() == TypeId::of::<Regenerate>() {
-                generate::regenerate(workspace, window, cx);
-            } else if TypeId::of::<A>() == TypeId::of::<DumpState>() {
-                open::dump_state(workspace, window, cx);
-            } else if TypeId::of::<A>() == TypeId::of::<ListStale>() {
-                stale::list_stale(workspace, cx);
-            } else if TypeId::of::<A>() == TypeId::of::<Rebind>() {
-                let all = bongos_emacs::prefix_arg::take(window, cx).is_some();
-                stale::rebind(workspace, all, window, cx);
-            } else if TypeId::of::<A>() == TypeId::of::<RebindAllMoved>() {
-                stale::rebind(workspace, true, window, cx);
-            }
-        },
+    register_gated_action::<A>(
+        workspace,
+        diagrams_enabled,
+        show_off_toast,
+        handle_action::<A>,
     );
+}
+
+fn show_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+}
+
+fn handle_action<A: gpui::Action>(
+    workspace: &mut Workspace,
+    action: &A,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if crate::focus::handle(workspace, action as &dyn std::any::Any, window, cx) {
+    } else if crate::search::handle(workspace, action as &dyn std::any::Any, window, cx) {
+    } else if crate::review_clicks::handle(workspace, action as &dyn std::any::Any, window, cx) {
+    } else if TypeId::of::<A>() == TypeId::of::<ToggleHumanOnly>() {
+        toggle_human_only(workspace, window, cx);
+    } else if TypeId::of::<A>() == TypeId::of::<SendToChat>() {
+        crate::chat_send::send_to_chat(workspace, window, cx);
+    } else if TypeId::of::<A>() == TypeId::of::<Open>() {
+        open::choose(workspace, false, window, cx);
+    } else if TypeId::of::<A>() == TypeId::of::<List>() {
+        open::choose(workspace, true, window, cx);
+    } else if TypeId::of::<A>() == TypeId::of::<RevealFiles>() {
+        open::reveal_files(workspace, cx);
+    } else if TypeId::of::<A>() == TypeId::of::<Generate>() {
+        generate::generate(workspace, window, cx);
+    } else if TypeId::of::<A>() == TypeId::of::<Regenerate>() {
+        generate::regenerate(workspace, window, cx);
+    } else if TypeId::of::<A>() == TypeId::of::<DumpState>() {
+        open::dump_state(workspace, window, cx);
+    } else if TypeId::of::<A>() == TypeId::of::<ListStale>() {
+        stale::list_stale(workspace, cx);
+    } else if TypeId::of::<A>() == TypeId::of::<Rebind>() {
+        let all = bongos_emacs::prefix_arg::take(window, cx).is_some();
+        stale::rebind(workspace, all, window, cx);
+    } else if TypeId::of::<A>() == TypeId::of::<RebindAllMoved>() {
+        stale::rebind(workspace, true, window, cx);
+    }
 }
 
 /// Registers the handler of the freeform action `A` on the workspace: the off toast while
 /// `diagram.enabled` or `diagram.freeform` is false, else what the action does on the workspace
 /// (see [`crate::freeform`]; the canvas actions are the tab's, through its `bind` hooks).
 fn register_freeform_action<A: gpui::Action>(workspace: &mut Workspace) {
-    workspace.register_action(
-        |workspace, action: &A, window: &mut Window, cx: &mut Context<Workspace>| {
-            let settings = DiagramSettings::get_global(cx);
-            if !settings.enabled {
-                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
-            } else if !settings.freeform {
-                show_toast(workspace, FREEFORM_OFF_MESSAGE.to_string(), cx);
-            } else {
-                crate::freeform::handle(workspace, action as &dyn std::any::Any, window, cx);
-            }
+    register_gated_action::<A>(
+        workspace,
+        freeform_enabled,
+        show_freeform_off_toast,
+        |workspace, action, window, cx| {
+            crate::freeform::handle(workspace, action as &dyn std::any::Any, window, cx);
         },
     );
+}
+
+fn show_freeform_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    let message = if DiagramSettings::get_global(cx).enabled {
+        FREEFORM_OFF_MESSAGE
+    } else {
+        OFF_MESSAGE
+    };
+    show_toast(workspace, message.to_string(), cx);
 }
 
 /// Registers the handler of the publish action `A` on the workspace: the off toast while
 /// `diagram.enabled` or `diagram.publish` is false, else what the action does (see
 /// [`crate::publish::commands`]).
 fn register_publish_action<A: gpui::Action>(workspace: &mut Workspace) {
-    workspace.register_action(
-        |workspace, action: &A, window: &mut Window, cx: &mut Context<Workspace>| {
-            let settings = DiagramSettings::get_global(cx);
-            if !settings.enabled {
-                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
-            } else if !settings.publish {
-                show_toast(workspace, PUBLISH_OFF_MESSAGE.to_string(), cx);
-            } else {
-                crate::publish::commands::handle(
-                    workspace,
-                    action as &dyn std::any::Any,
-                    window,
-                    cx,
-                );
-            }
+    register_gated_action::<A>(
+        workspace,
+        publish_enabled,
+        show_publish_off_toast,
+        |workspace, action, window, cx| {
+            crate::publish::commands::handle(workspace, action as &dyn std::any::Any, window, cx);
         },
     );
+}
+
+fn show_publish_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    let message = if DiagramSettings::get_global(cx).enabled {
+        PUBLISH_OFF_MESSAGE
+    } else {
+        OFF_MESSAGE
+    };
+    show_toast(workspace, message.to_string(), cx);
 }
 
 /// The context of a write the person at the keyboard asked for through an action of `window`: the

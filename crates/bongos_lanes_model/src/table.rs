@@ -14,6 +14,7 @@ use toml::Spanned;
 
 use crate::binding::check_tokens;
 use crate::problem::Problem;
+use crate::work_ahead::PipelineSettings;
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -27,6 +28,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "pin",
     "exempt",
     "locations",
+    "pipeline",
 ];
 const LOCATIONS_KEYS: &[&str] = &["worktree_root", "dirs_root"];
 const KIND_KEYS: &[&str] = &[
@@ -40,6 +42,7 @@ const KIND_KEYS: &[&str] = &[
     "runner",
 ];
 const AHEAD_KEYS: &[&str] = &["cap"];
+const PIPELINE_KEYS: &[&str] = &["enabled", "safe_point_wait_seconds", "remote_poll_seconds"];
 const BINDING_KEYS: &[&str] = &["env", "dirs", "trees", "floors"];
 const TREE_KEYS: &[&str] = &["repo", "mode", "location", "base_tree"];
 const BASE_TREE_KEYS: &[&str] = &["dirs"];
@@ -125,6 +128,8 @@ pub struct LaneTable {
     pub exemptions: Vec<Exemption>,
     /// The project's own default locations (`[locations]`); empty when the table has none.
     pub locations: Locations,
+    /// The `[pipeline]` table; the default (off) when the table is absent.
+    pub pipeline: PipelineSettings,
     /// Problems found while parsing that still produced a table: unknown keys, bad counts.
     /// [`validate_lane_table`] reports them with its own.
     pub diagnostics: Vec<Diagnostic>,
@@ -382,6 +387,7 @@ impl LaneTable {
             pins: Vec::new(),
             exemptions: Vec::new(),
             locations: Locations::default(),
+            pipeline: PipelineSettings::default(),
             diagnostics: Vec::new(),
         }
     }
@@ -398,6 +404,9 @@ pub struct ValidationContext {
     pub workflow_names: BTreeSet<String>,
     /// Ids of the tasks in master.
     pub task_ids: BTreeSet<String>,
+    /// The user setting `lanes.pipelining`. While false a `[pipeline]` table parses and is
+    /// ignored, which [`lane_table_warnings_in`] says.
+    pub pipelining: bool,
 }
 
 #[derive(Deserialize)]
@@ -415,6 +424,14 @@ struct RawTable {
     #[serde(default)]
     exempt: Vec<Spanned<RawExempt>>,
     locations: Option<RawLocations>,
+    pipeline: Option<Spanned<RawPipeline>>,
+}
+
+#[derive(Deserialize)]
+struct RawPipeline {
+    enabled: Option<Spanned<toml::Value>>,
+    safe_point_wait_seconds: Option<Spanned<toml::Value>>,
+    remote_poll_seconds: Option<Spanned<toml::Value>>,
 }
 
 #[derive(Deserialize)]
@@ -629,6 +646,11 @@ pub fn parse_accepting(text: &str, accepted: &[&str]) -> Result<LaneTable, Parse
         .map(|locations| convert_locations(locations, text, &lines))
         .unwrap_or_default();
 
+    let pipeline = raw
+        .pipeline
+        .map(|pipeline| convert_pipeline(pipeline, &lines, &mut diagnostics))
+        .unwrap_or_default();
+
     Ok(LaneTable {
         schema: *raw.schema.get_ref(),
         owner,
@@ -639,8 +661,63 @@ pub fn parse_accepting(text: &str, accepted: &[&str]) -> Result<LaneTable, Parse
         pins,
         exemptions,
         locations,
+        pipeline,
         diagnostics,
     })
+}
+
+fn convert_pipeline(
+    pipeline: Spanned<RawPipeline>,
+    lines: &LineIndex,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> PipelineSettings {
+    let mut settings = PipelineSettings {
+        line: Some(lines.line_of(&pipeline)),
+        ..PipelineSettings::default()
+    };
+    let raw = pipeline.into_inner();
+    if let Some(value) = &raw.enabled {
+        match value.get_ref().as_bool() {
+            Some(enabled) => settings.enabled = enabled,
+            None => diagnostics.push(Diagnostic {
+                line: lines.line_of(value),
+                message: "pipeline.enabled must be true or false".to_string(),
+            }),
+        }
+    }
+    let seconds = |value: &Option<Spanned<toml::Value>>,
+                   what: &str,
+                   default: u32,
+                   diagnostics: &mut Vec<Diagnostic>| {
+        let Some(value) = value else {
+            return default;
+        };
+        let parsed = value
+            .get_ref()
+            .as_integer()
+            .and_then(|number| u32::try_from(number).ok())
+            .filter(|number| *number > 0);
+        parsed.unwrap_or_else(|| {
+            diagnostics.push(Diagnostic {
+                line: lines.line_of(value),
+                message: format!("{what} must be a positive integer"),
+            });
+            default
+        })
+    };
+    settings.safe_point_wait_seconds = seconds(
+        &raw.safe_point_wait_seconds,
+        "pipeline.safe_point_wait_seconds",
+        settings.safe_point_wait_seconds,
+        diagnostics,
+    );
+    settings.remote_poll_seconds = seconds(
+        &raw.remote_poll_seconds,
+        "pipeline.remote_poll_seconds",
+        settings.remote_poll_seconds,
+        diagnostics,
+    );
+    settings
 }
 
 fn convert_locations(raw: RawLocations, text: &str, lines: &LineIndex) -> Locations {
@@ -1008,14 +1085,17 @@ fn collect_unknown_keys(
             }
         }
     }
-    for pin in children(root, "pin") {
-        check_keys(&mut reader, pin, PIN_KEYS, "[[pin]]", plain);
-    }
-    for exempt in children(root, "exempt") {
-        check_keys(&mut reader, exempt, EXEMPT_KEYS, "[[exempt]]", plain);
-    }
-    for locations in children(root, "locations") {
-        check_keys(&mut reader, locations, LOCATIONS_KEYS, "[locations]", plain);
+    // The top-level tables whose keys are fixed, each with its keys and its name in a message.
+    let fixed: [(&str, &[&str], &str); 4] = [
+        ("pin", PIN_KEYS, "[[pin]]"),
+        ("exempt", EXEMPT_KEYS, "[[exempt]]"),
+        ("pipeline", PIPELINE_KEYS, "[pipeline]"),
+        ("locations", LOCATIONS_KEYS, "[locations]"),
+    ];
+    for (name, known, place) in fixed {
+        for table in children(root, name) {
+            check_keys(&mut reader, table, known, place, plain);
+        }
     }
     out.extend(reader.messages.into_iter().map(Diagnostic::from));
     Ok(())
@@ -1090,6 +1170,22 @@ pub fn lane_table_warnings(table: &LaneTable) -> Vec<Diagnostic> {
             ),
         })
         .collect()
+}
+
+/// [`lane_table_warnings`] and the notes that depend on `ctx`: a `[pipeline]` table is ignored
+/// while the user setting `lanes.pipelining` is off.
+pub fn lane_table_warnings_in(table: &LaneTable, ctx: &ValidationContext) -> Vec<Diagnostic> {
+    let mut out = lane_table_warnings(table);
+    if let Some(line) = table.pipeline.line
+        && !ctx.pipelining
+    {
+        out.push(Diagnostic {
+            line,
+            message: "the [pipeline] table is ignored while the setting lanes.pipelining is off"
+                .to_string(),
+        });
+    }
+    out
 }
 
 /// Every validation of the lane table; each diagnostic names its line.

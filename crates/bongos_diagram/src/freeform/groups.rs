@@ -13,7 +13,7 @@ use bongos_diagram_model::geometry::{
 use bongos_diagram_model::layout::{GROUP_PADDING, Point, Rect};
 use bongos_diagram_model::{Diagram, Node, NodeType};
 use gpui::{
-    AnyElement, App, Context, Div, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Window,
+    AnyElement, Context, Div, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Window,
 };
 
 use super::tools::{self, Tool};
@@ -28,9 +28,6 @@ const TITLE_BAND: f64 = 28.0;
 /// What every freeform tab keeps for this part.
 #[derive(Default)]
 pub struct State;
-
-/// Registers this part at start-up.
-pub fn register(_cx: &mut App) {}
 
 /// Adds this part's actions and listeners to the root `div` of a freeform tab.
 pub fn bind(root: Div, cx: &Context<DiagramView>) -> Div {

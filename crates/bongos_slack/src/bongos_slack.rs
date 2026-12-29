@@ -31,14 +31,16 @@ pub use status_item::SlackStatusItem;
 
 /// Runs the engine's [`init_engine`] (the `slack` settings, the connection from
 /// `connection.toml`, the client, the service and the workflow steps `slack-read` and
-/// `slack-post`), installs the disconnect hook that deletes the state dump and registers the
-/// action handlers on every workspace. Nothing here sends a request. Call once the HTTP client
-/// is set and before [`init_palette`].
+/// `slack-post`), installs the disconnect hook that deletes the state dump, registers the
+/// action handlers on every workspace and installs the palette gate ([`init_palette`], which
+/// waits for `command_palette_hooks::init` when that has not run yet). Nothing here sends a
+/// request. Call once the HTTP client is set.
 pub fn init(cx: &mut App) {
     init_engine(cx);
     connection::install_disconnect_hook(dump::remove_dump, cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| register(workspace))
         .detach();
+    init_palette(cx);
 }
 
 #[cfg(test)]

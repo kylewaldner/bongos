@@ -52,7 +52,8 @@ pub use view::{Mark, ProposalView};
 /// whatever the setting says, starts watching proposal files with the "needs you" source and
 /// registers the `propose_tasks` sink; the hooks, the watch and the source do nothing, and the
 /// sink refuses, while `task_builder.enabled` is false. Call after
-/// `bongos_work::init` and before [`init_palette`].
+/// `bongos_work::init` and `command_palette_hooks::init`; it installs the palette gate
+/// ([`init_palette`]), which waits for the latter when it has not run yet.
 pub fn init(fs: Arc<dyn Fs>, dirs: BuilderDirs, cx: &mut App) {
     TaskBuilderSettings::register(cx);
     plan::install_hooks(cx);
@@ -62,6 +63,7 @@ pub fn init(fs: Arc<dyn Fs>, dirs: BuilderDirs, cx: &mut App) {
     needs_you::install(cx);
     own_subtree::install(cx);
     submit::install(cx);
+    init_palette(cx);
 }
 
 #[cfg(test)]
@@ -72,6 +74,8 @@ mod builder_tests;
 mod later_tests;
 #[cfg(test)]
 mod own_subtree_tests;
+#[cfg(test)]
+mod palette_gate_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(test)]

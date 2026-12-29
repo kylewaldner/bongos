@@ -19,7 +19,6 @@ use anyhow::{Context as _, Result};
 use bongos_lanes::{dispatcher_record, read_state_in};
 use bongos_lanes_model::{LaneId, LaneState};
 use bongos_project_repo::{StateRead, StateTx};
-use gpui::App;
 use serde::{Deserialize, Serialize};
 
 use crate::exporter::KV_NAMESPACE;
@@ -32,9 +31,6 @@ pub const APPLIED_PREFIX: &str = "applied/";
 pub const APPLIED_PROJECT_KEY: &str = "applied/project";
 /// The named location of `[locations]` that says where the project's repository is expected.
 pub const REPOSITORY_LOCATION: &str = "repository";
-
-/// The registration happens with the lane source (see [`crate::lane_source::register`]).
-pub fn init(_cx: &mut App) {}
 
 /// The locations a lane uses, as they were when they last applied: by 48's location name
 /// (`<dir>`, `tree:<repo>`), each path with its tokens expanded.

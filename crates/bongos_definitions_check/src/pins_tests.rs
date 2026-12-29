@@ -16,7 +16,7 @@
 //!
 //! The `facts` file is optional: one `name: values` line per fact the machine gave, values
 //! separated by commas (`workflow_layers: a, b`, `mcp_servers.claude: github`,
-//! `mcp_servers.codex: x`, `mcp_exclude: github`, `open_projects: id=Title`). Without the file no
+//! `mcp_exclude: github`, `open_projects: id=Title`). Without the file no
 //! fact is given. Lines starting with `#` are skipped.
 //!
 //! Run with `BONGOS_UPDATE_PINS=1` to write the expected files instead of comparing; a plain run
@@ -77,16 +77,11 @@ fn facts_of(case: &Path) -> MachineFacts {
         match name.trim() {
             "workflow_layers" => facts.workflow_layers = Some(values.into_iter().collect()),
             "mcp_exclude" => facts.mcp_exclude = Some(values),
-            "mcp_servers.claude" | "mcp_servers.codex" => {
-                let agent = if name.trim().ends_with("claude") {
-                    AgentKind::Claude
-                } else {
-                    AgentKind::Codex
-                };
-                facts
-                    .mcp_servers
-                    .get_or_insert_with(BTreeMap::new)
-                    .insert(agent, values.into_iter().collect::<BTreeSet<_>>());
+            "mcp_servers.claude" => {
+                facts.mcp_servers.get_or_insert_with(BTreeMap::new).insert(
+                    AgentKind::Claude,
+                    values.into_iter().collect::<BTreeSet<_>>(),
+                );
             }
             "open_projects" => {
                 facts.open_projects = Some(

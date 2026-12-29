@@ -118,9 +118,9 @@ pub fn candidates(
         let (Some(file), Some(id)) = (task.file.as_ref(), task.id()) else {
             continue;
         };
-        let Some(edge) = &file.stacked_on else {
+        if file.stacked_on.is_none() && file.work_ahead_parent.is_none() {
             continue;
-        };
+        }
         // A closed task a done hold keeps from Done still has work ahead, so it is still checked.
         let finished = match file.status {
             Status::Open => false,
@@ -133,7 +133,13 @@ pub fn candidates(
         let Ok(place) = Place::locate(tree, id) else {
             continue;
         };
-        let Some(parent) = place.sibling(&edge.task).and_then(|p| p.file.as_ref()) else {
+        // A leaf worked ahead of its parent is based on the parent's branch as a stacked one is.
+        let parent = match (&file.stacked_on, &file.work_ahead_parent) {
+            (Some(edge), _) => place.sibling(&edge.task),
+            (None, Some(parent)) => tree.task_by_id(parent),
+            (None, None) => None,
+        };
+        let Some(parent) = parent.and_then(|p| p.file.as_ref()) else {
             continue;
         };
         if parent.status == Status::Cancelled {

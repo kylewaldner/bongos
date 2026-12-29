@@ -2727,7 +2727,6 @@
     // The agent CLIs: the program to run and arguments added to every launch.
     "agents": {
       "claude": { "command": "claude", "extra_args": [] },
-      "codex": { "command": "codex", "extra_args": [] },
     },
   },
   "prompts": {
@@ -2964,6 +2963,9 @@
     // The largest file, in bytes, kept when a lane tree is saved before a reset; larger files
     // are skipped and listed.
     "save_max_file_bytes": 10485760,
+    // Whether a project's [pipeline] table in lanes.toml takes effect. On by default. While it
+    // is off the table is read and ignored.
+    "pipelining": true,
     // How the engine host that runs lanes behaves.
     "host": {
       // Seconds an engine host with no lane running and no client waits before it exits.
@@ -3444,7 +3446,6 @@
     // Paths each agent CLI must write to keep its session and login; ~ is the job's HOME.
     "agent_state_paths": {
       "claude": ["~/.claude"],
-      "codex": ["~/.codex"],
     },
   },
   // Settings overrides to use when using bongos Preview.
