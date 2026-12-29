@@ -26,7 +26,7 @@ mod emacs_keymap_tests;
 mod emacs_prefix_view_tests;
 mod import_settings;
 #[cfg(test)]
-mod inbox_keymap_tests;
+mod inbox_key_window_tests;
 #[cfg(test)]
 mod isearch_key_window_tests;
 #[cfg(test)]
@@ -88,7 +88,7 @@ pub(crate) mod surfaces;
 #[cfg(test)]
 mod surfaces_tests;
 #[cfg(test)]
-mod symbol_keymap_tests;
+mod symbol_key_window_tests;
 #[cfg(test)]
 mod terminal_removal_tests;
 #[cfg(test)]

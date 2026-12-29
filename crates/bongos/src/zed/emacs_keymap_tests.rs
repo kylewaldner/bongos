@@ -432,7 +432,7 @@ async fn the_key_table_covers_every_emacs_action(cx: &mut gpui::TestAppContext) 
         // `pop-global-mark` is a workspace key (the `mark` keymap table) and the implementations
         // jump stays in the palette. The digit keys carry an argument, so they are tested apart.
         // The goto stack's arrows (center pane editors only) and `xref-history-list` (a workspace
-        // key) are tested in `symbol_keymap_tests`.
+        // key) are tested in the `symbol` keymap table.
         // `emacs::ToggleMetaKey` is a palette-only settings toggle, hidden off macOS.
         // The sentence commands are palette-only until a later step binds them.
         // The expression, mark, dabbrev and ignore commands are palette-only too.

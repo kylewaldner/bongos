@@ -1,16 +1,14 @@
-//! The keys of the Inbox: `C-c i` opens it under the Emacs base, the mode keys of the view (key
-//! context `InboxView`) reach their actions in a real window, `n` typed in an editor is still
-//! text, and the palette lists the inbox's commands only while `inbox.enabled`.
+//! The keys of the Inbox in a real window: `C-c i` opens it under the Emacs base, the mode keys of
+//! the view (key context `InboxView`) reach their actions, `n` typed in an editor is still text, and
+//! the palette lists the inbox's commands only while `inbox.enabled`. The keymap queries are the
+//! `inbox` table of `bongos_keymap_tests`.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{TimeZone as _, Utc};
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc, select_biased};
-use gpui::{
-    BorrowAppContext as _, Entity, Focusable as _, KeyBinding, KeyContext, Keymap, Keystroke,
-    TestAppContext, VisualTestContext,
-};
+use gpui::{BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
 use serde_json::json;
 use settings::{KeymapFile, SettingsStore};
 use tempfile::TempDir;
@@ -21,127 +19,13 @@ use bongos_inbox::{Inbox, InboxDirs, InboxEvent, InboxState, InboxView};
 use bongos_inbox_model::format::Item;
 use bongos_inbox_model::maildir;
 
-use super::tests::{init_keymap_test, init_test};
+use super::tests::init_test;
 
 const LINUX: [&str; 3] = [
     "keymaps/default-linux.json",
     "keymaps/linux/emacs.json",
     "keymaps/specific-overrides.json",
 ];
-const MACOS: [&str; 3] = [
-    "keymaps/default-macos.json",
-    "keymaps/macos/emacs.json",
-    "keymaps/specific-overrides-macos.json",
-];
-
-/// The keys of the view and what each asks for; the Emacs base adds the keys of `EMACS_VIEW_KEYS`.
-const VIEW_KEYS: &[(&str, &str)] = &[
-    ("n", "inbox::Next"),
-    ("p", "inbox::Previous"),
-    ("enter", "inbox::OpenItem"),
-    ("a", "inbox::Accept"),
-    ("d", "inbox::Dismiss"),
-    ("o", "inbox::OpenTarget"),
-    ("u", "inbox::MarkUnread"),
-    ("/", "inbox::Filter"),
-    ("g", "inbox::Refresh"),
-    ("right", "inbox::FocusItem"),
-    ("left", "inbox::FocusList"),
-    ("escape", "menu::Cancel"),
-];
-
-const EMACS_VIEW_KEYS: &[(&str, &str)] = &[
-    ("ctrl-n", "inbox::Next"),
-    ("ctrl-p", "inbox::Previous"),
-    ("ctrl-f", "inbox::FocusItem"),
-    ("ctrl-b", "inbox::FocusList"),
-];
-
-const VIEW: [&str; 3] = ["Workspace", "Pane", "InboxView"];
-const ITEM_PANE: [&str; 4] = ["Workspace", "Pane", "InboxView", "InboxItem"];
-const EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full"];
-
-fn load(paths: &[&str], cx: &TestAppContext) -> Keymap {
-    let bindings: Vec<KeyBinding> = cx.update(|cx| {
-        let mut all = Vec::new();
-        for path in paths {
-            all.extend(
-                KeymapFile::load_asset(path, None, cx)
-                    .unwrap_or_else(|error| panic!("{path}: {error}")),
-            );
-        }
-        all
-    });
-    Keymap::new(bindings)
-}
-
-fn resolve(keymap: &Keymap, input: &str, contexts: &[&str]) -> Vec<&'static str> {
-    let keys: Vec<Keystroke> = input
-        .split(' ')
-        .map(|key| Keystroke::parse(key).unwrap())
-        .collect();
-    let stack: Vec<KeyContext> = contexts
-        .iter()
-        .map(|context| KeyContext::parse(context).unwrap())
-        .collect();
-    let (bindings, _) = keymap.bindings_for_input(&keys, &stack);
-    bindings
-        .iter()
-        .map(|binding| binding.action().name())
-        .collect()
-}
-
-/// Whether `input` runs `action` in `contexts`: some binding that matches there asks for it, and
-/// every one in front of it is one the view does not handle, so the key falls through to it.
-fn runs(keymap: &Keymap, input: &str, contexts: &[&str], action: &str) -> bool {
-    resolve(keymap, input, contexts).contains(&action)
-}
-
-#[gpui::test]
-async fn the_view_resolves_its_keys_in_both_profiles(cx: &mut TestAppContext) {
-    init_keymap_test(cx);
-    for (paths, emacs_base) in [
-        (&LINUX[..], true),
-        (&MACOS[..], true),
-        (&LINUX[..1], false),
-        (&MACOS[..1], false),
-    ] {
-        let keymap = load(paths, cx);
-        let profile = paths[0];
-        for (input, action) in VIEW_KEYS {
-            for contexts in [&VIEW[..], &ITEM_PANE[..]] {
-                assert!(
-                    runs(&keymap, input, contexts, action),
-                    "{profile}: {input} in {contexts:?}"
-                );
-            }
-        }
-        // The Emacs keys come with the Emacs base only.
-        for (input, action) in EMACS_VIEW_KEYS {
-            assert_eq!(
-                runs(&keymap, input, &VIEW, action),
-                emacs_base,
-                "{profile}: {input}"
-            );
-        }
-        // The Inbox keys are the view's alone: an editor keeps its own.
-        for (input, _) in VIEW_KEYS.iter().chain(EMACS_VIEW_KEYS) {
-            assert!(
-                !resolve(&keymap, input, &EDITOR)
-                    .iter()
-                    .any(|name| name.starts_with("inbox::")),
-                "{profile}: {input} in an editor"
-            );
-        }
-        for contexts in [&["Workspace", "Pane"][..], &EDITOR[..]] {
-            assert_eq!(
-                runs(&keymap, "ctrl-c i", contexts, "inbox::Open"),
-                emacs_base,
-                "{profile}: ctrl-c i in {contexts:?}"
-            );
-        }
-    }
-}
 
 /// Loads the keymaps the app loads on Linux with the Emacs base.
 fn load_app_keymap(cx: &mut gpui::App) {
