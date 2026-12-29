@@ -2972,8 +2972,10 @@ async fn three_give_backs_with_an_unchanged_tree_reach_three_attempts(_cx: &mut 
             assert!(reached(note, 3, 6));
         }
     }
-    // The tree changed on the fourth run: the count restarts.
-    assert_eq!(last.unwrap().attempts, 1);
+    // The tree changed on the fourth run, and a time-limit end that made progress is no try: the
+    // count restarts at 0 and one limit end is recorded.
+    let last = last.unwrap();
+    assert_eq!((last.attempts, last.limit_ends), (0, 1));
 }
 
 #[gpui::test]
@@ -3943,7 +3945,10 @@ async fn a_class_release_for_a_usage_limit_does_not_count_and_a_new_tree_restart
         .await
         .unwrap();
     let note = task_claim(&remote, "t1").unwrap().note.unwrap();
-    assert_eq!((note.attempts, note.tree.as_str()), (1, "tree-b"));
+    assert_eq!(
+        (note.attempts, note.limit_ends, note.tree.as_str()),
+        (0, 1, "tree-b")
+    );
 }
 
 #[gpui::test]

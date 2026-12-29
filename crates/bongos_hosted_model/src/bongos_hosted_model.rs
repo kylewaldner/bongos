@@ -1206,9 +1206,7 @@ impl HostedSettings {
             );
         }
 
-        if timing.unit_minutes > 0
-            && timing.unit_minutes >= timing.job_minutes.saturating_sub(20)
-        {
+        if timing.unit_minutes > 0 && timing.unit_minutes >= timing.job_minutes.saturating_sub(20) {
             problem(
                 &["timing.unit_minutes"],
                 format!(
