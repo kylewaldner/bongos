@@ -2,13 +2,21 @@
 //! `repository: show trees` bound under `C-c f L`, `graph: dump` bound to nothing, and no
 //! `C-c f L <letter>` key bound twice.
 
-use gpui::{KeyBinding, KeyContext, Keymap, Keystroke, TestAppContext};
-use settings::KeymapFile;
+use gpui::TestAppContext;
+use settings::{KeybindSource, KeymapFile};
 
-use super::tests::init_keymap_test;
+use crate::harness::{self, Expect, Load, Row};
 
-const LINUX: (&str, &str) = ("keymaps/default-linux.json", "keymaps/linux/emacs.json");
-const MACOS: (&str, &str) = ("keymaps/default-macos.json", "keymaps/macos/emacs.json");
+const LINUX: Load = Load::Files(&[
+    ("keymaps/default-linux.json", KeybindSource::Default),
+    ("keymaps/linux/emacs.json", KeybindSource::Base),
+]);
+const MACOS: Load = Load::Files(&[
+    ("keymaps/default-macos.json", KeybindSource::Default),
+    ("keymaps/macos/emacs.json", KeybindSource::Base),
+]);
+
+const CONTEXTS: &[&str] = &["Workspace", "Pane"];
 
 const GRAPH_KEYS: &[(&str, &str)] = &[
     ("ctrl-c f L b", "graph::Rebalance"),
@@ -20,49 +28,46 @@ const GRAPH_KEYS: &[(&str, &str)] = &[
 /// letters of the other tables), which the graph keys must not take.
 const OTHER_LETTERS: &str = "LsSpcdjoaqQtfzh";
 
-fn load(paths: &[&str], cx: &TestAppContext) -> Vec<KeyBinding> {
-    cx.update(|cx| {
-        let mut all = Vec::new();
-        for path in paths {
-            all.extend(
-                KeymapFile::load_asset(path, None, cx)
-                    .unwrap_or_else(|error| panic!("{path}: {error}")),
-            );
+fn rows() -> Vec<Row> {
+    let mut rows = Vec::new();
+    for load in [LINUX, MACOS] {
+        for &(keys, action) in GRAPH_KEYS {
+            rows.push(Row {
+                load,
+                contexts: CONTEXTS,
+                keys,
+                expect: Expect::Only(action),
+            });
         }
-        all
-    })
-}
-
-fn resolve(keymap: &Keymap, input: &str) -> (Vec<&'static str>, bool) {
-    let keys: Vec<Keystroke> = input
-        .split(' ')
-        .map(|key| Keystroke::parse(key).unwrap())
-        .collect();
-    let contexts = [
-        KeyContext::parse("Workspace").unwrap(),
-        KeyContext::parse("Pane").unwrap(),
-    ];
-    let (bindings, pending) = keymap.bindings_for_input(&keys, &contexts);
-    (
-        bindings
-            .iter()
-            .map(|binding| binding.action().name())
-            .collect(),
-        pending,
-    )
+    }
+    rows
 }
 
 #[gpui::test]
-async fn emacs_binds_the_graph_keys_and_leaves_dump_unbound(cx: &mut TestAppContext) {
-    init_keymap_test(cx);
-    for (default, emacs) in [LINUX, MACOS] {
-        let bindings = load(&[default, emacs], cx);
-        let keymap = Keymap::new(bindings.clone());
-        for (input, action) in GRAPH_KEYS {
-            let (names, pending) = resolve(&keymap, input);
-            assert_eq!(names, [*action], "{emacs}: {input}");
-            assert!(!pending, "{emacs}: {input}");
-        }
+fn the_graph_keys_hold(cx: &mut TestAppContext) {
+    harness::init(cx);
+    let rows = rows();
+    harness::check(cx, "graph_keymap_tests", &rows);
+    harness::check_census(cx, "graph_keymap_tests", &rows);
+}
+
+#[gpui::test]
+async fn emacs_leaves_dump_unbound(cx: &mut TestAppContext) {
+    harness::init(cx);
+    for (default, emacs) in [
+        ("keymaps/default-linux.json", "keymaps/linux/emacs.json"),
+        ("keymaps/default-macos.json", "keymaps/macos/emacs.json"),
+    ] {
+        let bindings = cx.update(|cx| {
+            let mut all = Vec::new();
+            for path in [default, emacs] {
+                all.extend(
+                    KeymapFile::load_asset(path, None, cx)
+                        .unwrap_or_else(|error| panic!("{path}: {error}")),
+                );
+            }
+            all
+        });
         for binding in &bindings {
             assert_ne!(binding.action().name(), "graph::Dump", "{emacs}: bound");
         }

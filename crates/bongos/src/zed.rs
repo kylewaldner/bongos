@@ -6,7 +6,7 @@ mod attach_allowlist_tests;
 #[cfg(test)]
 mod attach_input_tests;
 #[cfg(test)]
-mod avy_keymap_tests;
+mod avy_key_window_tests;
 #[cfg(test)]
 mod bongos_tests;
 #[cfg(test)]
@@ -32,8 +32,6 @@ mod emacs_ghost_tests;
 mod emacs_keymap_tests;
 #[cfg(test)]
 mod emacs_prefix_view_tests;
-#[cfg(test)]
-mod graph_keymap_tests;
 mod import_settings;
 #[cfg(test)]
 mod inbox_keymap_tests;
@@ -53,11 +51,7 @@ mod kill_ring_keymap_tests;
 #[cfg(test)]
 mod lanes_keymap_tests;
 #[cfg(test)]
-mod lanes_view_keymap_tests;
-#[cfg(test)]
 mod ledger_keymap_tests;
-#[cfg(test)]
-mod linear_keymap_tests;
 #[cfg(test)]
 mod mark_keymap_tests;
 #[cfg(test)]
@@ -103,8 +97,6 @@ mod quick_action_bar;
 #[cfg(test)]
 mod quick_search_keymap_tests;
 #[cfg(test)]
-mod rectangle_keymap_tests;
-#[cfg(test)]
 mod review_keymap_tests;
 #[cfg(test)]
 mod scratch_keymap_tests;
@@ -112,8 +104,6 @@ mod scratch_keymap_tests;
 mod scratch_quit_tests;
 #[cfg(test)]
 mod selection_actions_tests;
-#[cfg(test)]
-mod server_keymap_tests;
 #[cfg(test)]
 mod server_restore_tests;
 #[cfg(test)]

@@ -131,6 +131,10 @@ pub enum Expect {
     FirstAndPending(&'static str),
     /// The deepest binding, if any, runs none of these actions.
     NotFirst(&'static [&'static str]),
+    /// None of the bindings the keys resolve to, at any depth, runs one of these actions.
+    NoneOf(&'static [&'static str]),
+    /// The keys resolve to exactly one binding, running this action, and do not wait for more.
+    Only(&'static str),
     /// The keys resolve to nothing and do not wait for more.
     Unbound,
     /// One of the bindings the keys resolve to runs this action.
@@ -237,6 +241,8 @@ fn problem(keymap: &Keymap, row: &Row, cx: &TestAppContext) -> Option<String> {
                 Expect::Pending => pending,
                 Expect::FirstAndPending(action) => first == Some(action) && pending,
                 Expect::NotFirst(actions) => first.is_none_or(|first| !actions.contains(&first)),
+                Expect::NoneOf(actions) => names.iter().all(|name| !actions.contains(name)),
+                Expect::Only(action) => names == [action] && !pending,
                 Expect::Unbound => names.is_empty() && !pending,
                 Expect::Contains(action) => names.contains(&action),
                 Expect::KeyFor { .. } | Expect::Registered(_) => unreachable!(),
@@ -590,6 +596,61 @@ mod tests {
         );
         assert!(report.contains("wrong[2] keymaps/default-linux.json + keymaps/linux/emacs.json + keymaps/specific-overrides.json: \"ctrl-x r\""), "{report}");
         assert!(!report.contains("wrong[0]"), "{report}");
+    }
+
+    #[gpui::test]
+    fn none_of_looks_at_every_binding_not_only_the_first(cx: &mut TestAppContext) {
+        init(cx);
+        let load = Load::Files(LINUX_EMACS_FILES);
+        let (names, _) = resolve(
+            &Keymap::new(load.expand()[0].bindings(cx)),
+            "ctrl-w",
+            EDITOR,
+        );
+        assert!(names.len() > 1, "{names:?}");
+        let below: &'static [&'static str] = Box::leak(Box::new([names[1]]));
+        assert_ne!(names[0], names[1]);
+        let row = |expect| Row {
+            expect,
+            ..pending_row(load, "ctrl-w")
+        };
+        let rows = [
+            row(Expect::NotFirst(below)),
+            row(Expect::NoneOf(&["editor::Cut", "emacs::Yank"])),
+            row(Expect::NoneOf(&[])),
+        ];
+        assert_eq!(try_check(cx, "none_of", &rows), Ok(3));
+        let report = try_check(cx, "none_of", &[row(Expect::NoneOf(below))]).unwrap_err();
+        assert!(report.contains("none_of[0]"), "{report}");
+    }
+
+    #[gpui::test]
+    fn only_needs_exactly_one_binding(cx: &mut TestAppContext) {
+        init(cx);
+        let load = Load::Files(LINUX_EMACS_FILES);
+        let (names, _) = resolve(
+            &Keymap::new(load.expand()[0].bindings(cx)),
+            "ctrl-w",
+            EDITOR,
+        );
+        assert!(names.len() > 1, "{names:?}");
+        let row = |keys, expect| Row {
+            keys,
+            expect,
+            ..pending_row(load, "")
+        };
+        let only_first = Expect::Only(names[0]);
+        let report = try_check(cx, "only", &[row("ctrl-w", only_first)]).unwrap_err();
+        assert!(report.contains("only[0]"), "{report}");
+        assert_eq!(
+            try_check(cx, "only", &[row("ctrl-w", Expect::First(names[0]))]),
+            Ok(1)
+        );
+        let single = Row {
+            contexts: &["Workspace", "Pane"],
+            ..row("ctrl-c f L b", Expect::Only("graph::Rebalance"))
+        };
+        assert_eq!(try_check(cx, "only", &[single]), Ok(1));
     }
 
     #[gpui::test]
