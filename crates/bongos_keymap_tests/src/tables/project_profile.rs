@@ -2,13 +2,32 @@
 //! the debug dump bound under `C-c w p`, `C-c w p n` still creating a project, no clash with the
 //! keys of the other Work features, and the keys of the profile views.
 
-use gpui::{KeyBinding, KeyContext, Keymap, Keystroke, TestAppContext};
-use settings::KeymapFile;
+use gpui::{KeyBinding, Keymap, TestAppContext};
+use settings::{KeybindSource, KeymapFile};
 
-use super::tests::init_keymap_test;
+use crate::harness::{self, Expect, Load, Row};
 
-const LINUX: (&str, &str) = ("keymaps/default-linux.json", "keymaps/linux/emacs.json");
-const MACOS: (&str, &str) = ("keymaps/default-macos.json", "keymaps/macos/emacs.json");
+type Files = &'static [(&'static str, KeybindSource)];
+
+/// The default keymap, the Emacs base and the specific overrides every profile loads after it.
+const LINUX_FILES: Files = &[
+    ("keymaps/default-linux.json", KeybindSource::Default),
+    ("keymaps/linux/emacs.json", KeybindSource::Base),
+    ("keymaps/specific-overrides.json", KeybindSource::Default),
+];
+const MACOS_FILES: Files = &[
+    ("keymaps/default-macos.json", KeybindSource::Default),
+    ("keymaps/macos/emacs.json", KeybindSource::Base),
+    (
+        "keymaps/specific-overrides-macos.json",
+        KeybindSource::Default,
+    ),
+];
+/// The default keymaps alone.
+const LINUX_DEFAULT: Files = &[("keymaps/default-linux.json", KeybindSource::Default)];
+const MACOS_DEFAULT: Files = &[("keymaps/default-macos.json", KeybindSource::Default)];
+
+const WORKSPACE_PANE: &[&str] = &["Workspace", "Pane"];
 
 const PROFILE_KEYS: &[(&str, &str)] = &[
     ("ctrl-c w p i", "project_profile::Install"),
@@ -44,58 +63,73 @@ const OTHER_PREFIXES: &[&str] = &[
     "ctrl-c f S",
 ];
 
-fn load(paths: &[&str], cx: &TestAppContext) -> (Keymap, Vec<KeyBinding>) {
-    cx.update(|cx| {
-        let mut all = Vec::new();
-        for path in paths {
-            all.extend(
-                KeymapFile::load_asset(path, None, cx)
-                    .unwrap_or_else(|error| panic!("{path}: {error}")),
-            );
-            // The view keys live in the specific overrides, which every profile loads after its
-            // base keymap.
-            let overrides = match *path {
-                "keymaps/linux/emacs.json" => Some("keymaps/specific-overrides.json"),
-                "keymaps/macos/emacs.json" => Some("keymaps/specific-overrides-macos.json"),
-                _ => None,
-            };
-            if let Some(overrides) = overrides {
-                all.extend(
-                    KeymapFile::load_asset(overrides, None, cx)
-                        .unwrap_or_else(|error| panic!("{overrides}: {error}")),
-                );
-            }
-        }
-        (Keymap::new(all.clone()), all)
-    })
+const STATUS_VIEW: &[&str] = &["Workspace", "ProjectProfileStatus", "Editor mode=full"];
+const PROBLEMS_VIEW: &[&str] = &["Workspace", "ProjectProfileProblems", "Editor mode=full"];
+
+fn row(load: Load, contexts: &'static [&'static str], keys: &'static str, expect: Expect) -> Row {
+    Row {
+        load,
+        contexts,
+        keys,
+        expect,
+    }
 }
 
-fn resolve(keymap: &Keymap, input: &str, contexts: &[&str]) -> (Vec<&'static str>, bool) {
-    let keys: Vec<Keystroke> = input
-        .split(' ')
-        .map(|key| Keystroke::parse(key).unwrap())
-        .collect();
-    let stack: Vec<KeyContext> = contexts
-        .iter()
-        .map(|context| KeyContext::parse(context).unwrap())
-        .collect();
-    let (bindings, pending) = keymap.bindings_for_input(&keys, &stack);
-    (
-        bindings
-            .iter()
-            .map(|binding| binding.action().name())
-            .collect(),
-        pending,
-    )
+fn rows() -> Vec<Row> {
+    let mut rows = Vec::new();
+    for files in [LINUX_FILES, MACOS_FILES] {
+        let load = Load::Files(files);
+        for &(keys, action) in PROFILE_KEYS {
+            rows.push(row(load, WORKSPACE_PANE, keys, Expect::Only(action)));
+        }
+        // `C-c w p n` is still `project: new`, and the prefix alone waits for the next key.
+        rows.push(row(
+            load,
+            WORKSPACE_PANE,
+            "ctrl-c w p n",
+            Expect::Only("project::New"),
+        ));
+        rows.push(row(load, WORKSPACE_PANE, "ctrl-c w p", Expect::Pending));
+        rows.push(row(
+            load,
+            STATUS_VIEW,
+            "v",
+            Expect::First("project_profile_status::VerifyNow"),
+        ));
+        rows.push(row(
+            load,
+            PROBLEMS_VIEW,
+            "enter",
+            Expect::First("project_profile_problems::OpenProblem"),
+        ));
+    }
+    rows
+}
+
+#[gpui::test]
+fn the_project_profile_keys_hold(cx: &mut TestAppContext) {
+    harness::init(cx);
+    let rows = rows();
+    harness::check(cx, "project_profile_keymap_tests", &rows);
+    harness::check_census(cx, "project_profile_keymap_tests", &rows);
+}
+
+fn bindings_of(files: Files, cx: &TestAppContext) -> Vec<KeyBinding> {
+    cx.update(|cx| {
+        let mut all = Vec::new();
+        for &(path, source) in files {
+            all.extend(
+                KeymapFile::load_asset(path, Some(source), cx)
+                    .unwrap_or_else(|error| panic!("{path}: {error}")),
+            );
+        }
+        all
+    })
 }
 
 /// `input` as a binding spells its keystrokes (`V` is `shift-v`).
 fn normal(input: &str) -> String {
-    input
-        .split(' ')
-        .map(|key| Keystroke::parse(key).unwrap().unparse())
-        .collect::<Vec<_>>()
-        .join(" ")
+    harness::normalize_keys(input)
 }
 
 fn sequence(binding: &KeyBinding) -> String {
@@ -107,23 +141,27 @@ fn sequence(binding: &KeyBinding) -> String {
         .join(" ")
 }
 
+/// The prefix `C-c w p` alone is bound to nothing itself and waits for the next key.
 #[gpui::test]
-async fn emacs_binds_every_project_profile_key_without_a_clash(cx: &mut TestAppContext) {
-    init_keymap_test(cx);
-    for (default, emacs) in [LINUX, MACOS] {
-        let (keymap, bindings) = load(&[default, emacs], cx);
-        for (input, action) in PROFILE_KEYS {
-            let (names, pending) = resolve(&keymap, input, &["Workspace", "Pane"]);
-            assert_eq!(names, [*action], "{emacs}: {input}");
-            assert!(!pending, "{emacs}: {input}");
-        }
-        // `C-c w p n` is still `project: new`, and the prefix alone waits for the next key.
-        let (names, pending) = resolve(&keymap, "ctrl-c w p n", &["Workspace", "Pane"]);
-        assert_eq!(names, ["project::New"], "{emacs}");
-        assert!(!pending, "{emacs}");
-        let (names, pending) = resolve(&keymap, "ctrl-c w p", &["Workspace", "Pane"]);
-        assert!(names.is_empty() && pending, "{emacs}: the prefix is bound");
+fn the_profile_prefix_waits_without_running_anything(cx: &mut TestAppContext) {
+    harness::init(cx);
+    for files in [LINUX_FILES, MACOS_FILES] {
+        let keymap = Keymap::new(bindings_of(files, cx));
+        let (names, pending) = harness::resolve(&keymap, "ctrl-c w p", WORKSPACE_PANE);
+        assert!(
+            names.is_empty() && pending,
+            "{}: the prefix is bound",
+            files[1].0
+        );
+    }
+}
 
+#[gpui::test]
+fn emacs_binds_every_project_profile_key_without_a_clash(cx: &mut TestAppContext) {
+    harness::init(cx);
+    for files in [LINUX_FILES, MACOS_FILES] {
+        let emacs = files[1].0;
+        let bindings = bindings_of(files, cx);
         // Every action of the namespace is in the table or stays unbound.
         for binding in &bindings {
             let name = binding.action().name();
@@ -174,39 +212,16 @@ async fn emacs_binds_every_project_profile_key_without_a_clash(cx: &mut TestAppC
 }
 
 #[gpui::test]
-async fn default_base_has_no_project_profile_binding(cx: &mut TestAppContext) {
-    init_keymap_test(cx);
-    for (default, _) in [LINUX, MACOS] {
-        let (_, bindings) = load(&[default], cx);
-        for binding in &bindings {
+fn default_base_has_no_project_profile_binding(cx: &mut TestAppContext) {
+    harness::init(cx);
+    for files in [LINUX_DEFAULT, MACOS_DEFAULT] {
+        for binding in &bindings_of(files, cx) {
             let name = binding.action().name();
             assert!(
                 !name.starts_with("project_profile"),
-                "{default}: {name} is bound"
+                "{}: {name} is bound",
+                files[0].0
             );
-        }
-    }
-}
-
-#[gpui::test]
-async fn the_profile_views_bind_their_keys(cx: &mut TestAppContext) {
-    init_keymap_test(cx);
-    for (default, emacs) in [LINUX, MACOS] {
-        let (keymap, _) = load(&[default, emacs], cx);
-        for (input, contexts, action) in [
-            (
-                "v",
-                ["Workspace", "ProjectProfileStatus", "Editor mode=full"],
-                "project_profile_status::VerifyNow",
-            ),
-            (
-                "enter",
-                ["Workspace", "ProjectProfileProblems", "Editor mode=full"],
-                "project_profile_problems::OpenProblem",
-            ),
-        ] {
-            let (names, _) = resolve(&keymap, input, &contexts);
-            assert_eq!(names.first(), Some(&action), "{emacs}: {input}");
         }
     }
 }
