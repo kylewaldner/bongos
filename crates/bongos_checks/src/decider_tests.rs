@@ -662,7 +662,9 @@ impl World {
     async fn complete(&self, cx: &mut TestAppContext) {
         let worktree = self.tree.clone();
         cx.update(|cx| {
-            if !cx.has_global::<CompletionHooks>() {
+            if bongos_workflow::EngineExtensions::try_read(cx)
+                .is_none_or(|extensions| extensions.completion_hooks.is_empty())
+            {
                 crate::completion::register(cx);
             }
             CompletionHooks::after_complete(TASK, &RUN.to_string(), &worktree, cx)
