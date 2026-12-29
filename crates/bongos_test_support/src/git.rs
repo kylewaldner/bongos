@@ -223,9 +223,7 @@ mod tests {
         command.env("GIT_DIR", elsewhere.path().join(".git"));
         command.env("GIT_WORK_TREE", elsewhere.path());
         repo.isolate(&mut command);
-        command
-            .current_dir(repo.path())
-            .args(["rev-parse", "HEAD"]);
+        command.current_dir(repo.path()).args(["rev-parse", "HEAD"]);
         #[allow(clippy::disallowed_methods)]
         let output = command.output().expect("git runs");
         assert!(output.status.success());
