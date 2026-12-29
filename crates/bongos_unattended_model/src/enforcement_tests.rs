@@ -15,7 +15,7 @@ use crate::enforcement::{
 };
 use crate::hook::{self, LogLine};
 use crate::policy::{
-    Action, Builtins, Mode, PolicyFile, Rule, TASK_UNHOOKED, effective, parse_policy_file,
+    Builtins, Mode, PolicyFile, Rule, TASK_UNHOOKED, effective, parse_policy_file,
 };
 
 const RULES: &str = r#"
@@ -54,13 +54,6 @@ fn rules_of(declared: &[Rule]) -> Vec<Rule> {
         ..Builtins::default()
     };
     effective(declared, &[], &[], &builtins)
-}
-
-fn only_count() -> Vec<Rule> {
-    declared()
-        .into_iter()
-        .filter(|rule| rule.action == Action::Count)
-        .collect()
 }
 
 fn args(list: &[&str]) -> Vec<String> {
