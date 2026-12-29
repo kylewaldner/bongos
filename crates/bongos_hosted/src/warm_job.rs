@@ -327,12 +327,7 @@ fn repository_of(request: &WarmRequest) -> Result<Repository, String> {
         .warm
         .as_ref()
         .map_err(|failure| failure.to_string())?;
-    Ok(Repository {
-        name: repository.name.clone(),
-        url: repository.url.clone(),
-        token_variable: repository.token.clone(),
-        keep: Vec::new(),
-    })
+    Ok(Repository::for_warm(repository))
 }
 
 /// The profile's warm run, or why there is none.
