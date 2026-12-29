@@ -60,6 +60,7 @@ use bongos_lanes::github_host::{PlanBuildError, actions_call, api_limits, in_tra
 use bongos_lanes::read_modes::{location, read_only_repo};
 use bongos_project_repo::ProjectRepo;
 use bongos_project_repo_model::authority::RecordKey;
+use bongos_redact::{Keys, Redactor, SecretValue, walk};
 use gpui::{App, AppContext as _, Task};
 use serde_json::{Value, json};
 
@@ -210,12 +211,7 @@ fn is_failing(requirement: &Requirement) -> bool {
 }
 
 pub(crate) fn scrub_value(scrub: &Scrub, value: &mut Value) {
-    match value {
-        Value::String(text) => *text = scrub.text(text),
-        Value::Array(items) => items.iter_mut().for_each(|item| scrub_value(scrub, item)),
-        Value::Object(map) => map.values_mut().for_each(|item| scrub_value(scrub, item)),
-        _ => {}
-    }
+    walk::json_strings(value, Keys::Keep, &|text| scrub.text(text));
 }
 
 /// The statement as the plan document shows it, with the bytes the person signs.
@@ -653,14 +649,17 @@ pub fn gh_list_workflows(
     if let Some(token) = &call.token {
         command.env("GH_TOKEN", token.expose());
     }
-    let redact = |text: &str| match &call.token {
-        Some(token) if !token.expose().is_empty() => text.replace(token.expose(), "<redacted>"),
-        _ => text.to_string(),
-    };
+    let redactor = match &call.token {
+        Some(token) => Redactor::new([SecretValue::new(token.expose())]),
+        None => Redactor::new([]),
+    }
+    .with_marker("<redacted>");
     let output = smol::block_on(command.output())
         .map_err(|error| format!("listing {WORKFLOWS_DIR} of {repo}: {error}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = redact(&String::from_utf8_lossy(&output.stderr));
+    let stderr = redactor
+        .redact_str(&String::from_utf8_lossy(&output.stderr))
+        .into_owned();
     workflows_of_listing(
         repo,
         &GhListing {
@@ -672,7 +671,7 @@ pub fn gh_list_workflows(
             forge
                 .repo_view(call, repo)
                 .map(|_| ())
-                .map_err(|error| redact(&error.to_string()))
+                .map_err(|error| redactor.redact_str(&error.to_string()).into_owned())
         },
     )
 }

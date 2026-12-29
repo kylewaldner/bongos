@@ -403,6 +403,11 @@ impl LandingCheck for WorkflowCheck {
         CheckPhase::BeforeQueue
     }
 
+    /// A workflow's judgment of the change stands after a rebase over unrelated files.
+    fn survives_unrelated(&self) -> bool {
+        true
+    }
+
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
         let workflow = self.workflow.clone();
         let task = run_task(input.summary).map(str::to_string);

@@ -34,10 +34,6 @@ const ROWS_WITHOUT_READER: &[(&str, &str)] = &[
         "a sub-page link to the LLM providers page, not a field; the agent panel that opened it is gone",
     ),
     (
-        "project_repository.judgment_survives_unrelated",
-        "no code outside settings_content reads the field yet; the row only edits it",
-    ),
-    (
         "session.trust_all_projects",
         "the row path is not the real field name: the setting is stored as `session.trust_all_worktrees`",
     ),

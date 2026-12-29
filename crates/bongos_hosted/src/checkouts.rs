@@ -302,12 +302,15 @@ async fn prepare_one(
     let helper = credential_helper(headless, &repository.token_variable)
         .map_err(|error| unavailable(error.to_string()))?;
     let token = (setup.lookup)(&repository.token_variable).filter(|token| !token.is_empty());
-    let redact = |text: &str| match token.as_ref().and_then(|token| token.to_str()) {
-        Some(token) => text.replace(token, "<redacted>"),
-        None => text.to_string(),
-    };
+    let redactor = bongos_redact::Redactor::new(
+        token
+            .as_ref()
+            .and_then(|token| token.to_str())
+            .map(bongos_redact::SecretValue::new),
+    )
+    .with_marker("<redacted>");
     let failed = |stderr: String| {
-        let stderr = redact(&stderr);
+        let stderr = redactor.redact_str(&stderr).into_owned();
         CheckoutError::new(repository, classify_git_failure(&stderr), stderr)
     };
 
