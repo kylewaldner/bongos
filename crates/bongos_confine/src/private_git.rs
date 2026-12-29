@@ -988,7 +988,8 @@ fn this_owner() -> Result<(u32, u64)> {
 }
 
 /// Whether the owner `pid`, started at `start_time`, is alive (see the module documentation).
-/// When that cannot be told the owner counts as alive, so its tree stays taken.
+/// When its start time cannot be read but the pid still exists, the owner counts as alive, so
+/// its tree stays taken; a pid that is gone is dead.
 pub(crate) fn owner_alive(pid: u32, start_time: u64) -> bool {
     util::job_roots::owner_alive(pid, start_time)
 }

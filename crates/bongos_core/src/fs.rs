@@ -104,9 +104,11 @@ fn write_atomic_inner(
     write(temp.as_file_mut())?;
     temp.as_file().sync_all()?;
     if options.mode != FileMode::AlwaysPrivate
-        && let Ok(metadata) = std::fs::metadata(path)
+        && let Ok(metadata) = std::fs::symlink_metadata(path)
+        && metadata.file_type().is_file()
     {
-        // The temporary file has its own mode; keep the mode the target already had.
+        // The temporary file has its own mode; keep the mode a regular target already had. A
+        // symlink is replaced by the rename, so the mode of what it points at is not copied.
         temp.as_file().set_permissions(metadata.permissions())?;
     }
     check()?;

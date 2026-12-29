@@ -623,8 +623,8 @@ fn looks_like_git_directory(directory: &Path) -> bool {
 /// `bongos_core::process`. A start time of 0 means unknown: on Linux it is compared as any other
 /// (a root recorded without one is retired); elsewhere, where entries written by older builds
 /// hold 0, it falls back to whether the pid exists. A nonzero start time that the system cannot
-/// give now (a process of another user) also falls back to the pid check. An owner whose
-/// liveness cannot be told counts as alive, so its root stays refused.
+/// give now (a process of another user, or a failed read) also falls back to the pid check: a
+/// pid that still exists counts as alive, so its root stays refused, and a gone pid is dead.
 pub fn owner_alive(pid: u32, start_time: u64) -> bool {
     owner_alive_on(pid, start_time, !cfg!(target_os = "linux"))
 }
@@ -642,7 +642,6 @@ pub fn owner_alive_on(pid: u32, start_time: u64, zero_is_unknown: bool) -> bool 
     }
     match process::start_time(pid) {
         Some(now) => now == start_time,
-        None if cfg!(target_os = "linux") => false,
         None => pid_check(),
     }
 }

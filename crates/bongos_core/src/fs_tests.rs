@@ -293,6 +293,18 @@ mod modes {
     }
 
     #[test]
+    fn keep_or_umask_does_not_copy_the_mode_of_a_symlink_target() {
+        let directory = TempDir::new().unwrap();
+        let expected = umask_mode(directory.path());
+        let pointed_at = existing(directory.path(), 0o4755);
+        let path = directory.path().join("link.toml");
+        std::os::unix::fs::symlink(&pointed_at, &path).unwrap();
+        write_atomic_with_options(&path, b"new", options(FileMode::KeepOrUmask)).unwrap();
+        assert_eq!(mode_of(&path), expected);
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+
+    #[test]
     fn always_private_makes_a_new_file_private() {
         let directory = TempDir::new().unwrap();
         let path = directory.path().join("task.toml");
