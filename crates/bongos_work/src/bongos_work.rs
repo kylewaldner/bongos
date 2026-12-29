@@ -234,6 +234,8 @@ mod move_command_tests;
 #[cfg(test)]
 mod overview_tests;
 #[cfg(test)]
+mod palette_gate_tests;
+#[cfg(test)]
 mod panel_marks_tests;
 #[cfg(test)]
 mod panel_tests;

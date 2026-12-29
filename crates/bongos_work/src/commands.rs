@@ -19,9 +19,9 @@ use bongos_work_model::graph::state_label;
 use bongos_work_model::rules::{self, Place};
 use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::{Kind, Status, Todo, TodoRole, TodoState};
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::FeatureGate;
 use gpui::{App, Context, Global, Window};
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
@@ -145,8 +145,7 @@ pub fn action_types() -> Vec<TypeId> {
 /// the hooks through which engine code reaches the views (`install_view_hooks`).
 pub fn init_palette(cx: &mut App) {
     crate::install_view_hooks(cx);
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+    palette_gate().install(cx);
 }
 
 /// The actions that only make sense while projects live in a repository.
@@ -173,52 +172,42 @@ pub fn repository_action_types() -> Vec<TypeId> {
     ]
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = WorkSettings::get_global(cx).enabled;
-    // Without the setting registered nothing gates the repository actions.
-    let repositories =
-        enabled && ProjectRepositorySettings::try_get(cx).is_none_or(|settings| settings.enabled);
-    let types = action_types();
-    let repository_types = repository_action_types();
+fn work_enabled(cx: &App) -> bool {
+    WorkSettings::get_global(cx).enabled
+}
+
+/// Whether the actions that only make sense while projects live in a repository are on. Without
+/// the setting registered nothing gates them.
+fn repositories_enabled(cx: &App) -> bool {
+    work_enabled(cx) && ProjectRepositorySettings::try_get(cx).is_none_or(|settings| settings.enabled)
+}
+
+/// The authority actions also wait for project authority to be on.
+fn authority_on(cx: &App) -> bool {
+    repositories_enabled(cx) && authority_commands::authority_enabled(cx)
+}
+
+/// The group branch actions also wait for task group branches to be on.
+fn group_branches_on(cx: &App) -> bool {
+    work_enabled(cx) && group_branch_commands::branches_enabled(cx)
+}
+
+/// The palette gate of the work actions, its groups applying in this order: group branches,
+/// authority, the main actions, `project: remove` (handled by its own module; it follows the same
+/// setting), the repository actions (hidden while repositories are off) and the key actions.
+fn palette_gate() -> FeatureGate {
     let mut key_types = approval_key_commands::action_types();
     key_types.extend(verify_commands::action_types());
-    // The authority actions also wait for project authority to be on.
-    let authority_types = authority_commands::action_types();
-    let authority = repositories && authority_commands::authority_enabled(cx);
-    // The group branch actions also wait for task group branches to be on.
-    let group_types = group_branch_commands::action_types();
-    let group_branches = enabled && group_branch_commands::branches_enabled(cx);
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if group_branches {
-            filter.show_action_types(&group_types);
-        } else {
-            filter.hide_action_types(&group_types);
-        }
-        if authority {
-            filter.show_action_types(&authority_types);
-        } else {
-            filter.hide_action_types(&authority_types);
-        }
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-        // `project: remove` is handled by its own module; it follows the same setting.
-        if enabled {
-            filter.show_action_types(&[TypeId::of::<project::Remove>()]);
-        } else {
-            filter.hide_action_types(&[TypeId::of::<project::Remove>()]);
-        }
-        if !repositories {
-            filter.hide_action_types(&repository_types);
-        }
-        if repositories {
-            filter.show_action_types(&key_types);
-        } else {
-            filter.hide_action_types(&key_types);
-        }
-    });
+    FeatureGate::new(
+        "work",
+        group_branch_commands::action_types(),
+        group_branches_on,
+    )
+    .group(authority_commands::action_types(), authority_on)
+    .group(action_types(), work_enabled)
+    .group(vec![TypeId::of::<project::Remove>()], work_enabled)
+    .hide_when(repository_action_types(), |cx| !repositories_enabled(cx))
+    .group(key_types, repositories_enabled)
 }
 
 /// Registers the handlers on a workspace.
