@@ -365,8 +365,10 @@ impl JobHost for FakeHost {
     }
 
     fn scrub(&self, text: &str) -> String {
-        // The fake models a host whose scrub also knows the task text and id (the real host
-        // scrubs only secrets and private names); tests of secrets assert on `secrets` alone.
+        // The real host scrubs only secrets and private names. This fake additionally masks the
+        // task text and id so the older no-task-text assertions keep checking the tail path.
+        // In production the host guards task text by never putting it in a failure message of
+        // these steps. Tests of secrets assert on `secrets` alone.
         let mut secrets = self.secrets.clone();
         secrets.push(TASK_TEXT.to_string());
         secrets.push(TASK_ID.to_string());
@@ -678,6 +680,11 @@ fn job_log_bounds_the_failure_tail_in_bytes() {
     let (_, log) = run(&mut host, &FakeClock::new());
     let prefix = "github job: prepare: ";
     let tail: Vec<&String> = log.iter().filter(|l| l.starts_with(prefix)).collect();
+    assert!(!tail.is_empty(), "{log:#?}");
+    assert!(
+        tail.iter().all(|l| l[prefix.len()..].starts_with("long ")),
+        "a partial first line was kept: {log:#?}"
+    );
     assert!(tail.iter().any(|l| l.contains("long 19 ")), "{log:#?}");
     assert!(!tail.iter().any(|l| l.contains("long 00 ")), "{log:#?}");
     let bytes: usize = tail.iter().map(|l| l.len() - prefix.len()).sum();
