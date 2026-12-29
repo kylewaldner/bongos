@@ -315,3 +315,16 @@ fn a_token_is_found_by_its_ref_and_an_empty_one_is_none() {
     assert_eq!(writes.token_of_with(&empty, &lookup), None);
     assert_eq!(writes.token_of_with(&unknown, &lookup), None);
 }
+
+#[test]
+fn the_credential_helper_names_the_flag_the_executables_answer() {
+    let helper =
+        bongos_hosted::checkouts::credential_helper(Path::new("/opt/bongos"), "TOKEN_1").unwrap();
+    assert_eq!(
+        helper,
+        format!(
+            "!'/opt/bongos' {} 'TOKEN_1'",
+            bongos_engine_cli::git_credential::FLAG
+        )
+    );
+}
