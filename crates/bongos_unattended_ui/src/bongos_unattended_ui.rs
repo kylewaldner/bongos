@@ -31,4 +31,6 @@ pub fn init(cx: &mut App) {
 #[cfg(test)]
 mod ledger_view_tests;
 #[cfg(test)]
+mod palette_gate_tests;
+#[cfg(test)]
 mod palette_tests;
