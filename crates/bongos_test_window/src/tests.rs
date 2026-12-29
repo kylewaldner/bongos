@@ -123,3 +123,63 @@ async fn test_window_the_root_exists_without_files(cx: &mut TestAppContext) {
     let world = app_with_window(cx, Options::default()).await;
     assert!(world.fs.is_dir(std::path::Path::new("/root")).await);
 }
+
+#[gpui::test]
+async fn test_window_a_fake_item_follows_shared_dirty_state_and_a_custom_save(
+    cx: &mut TestAppContext,
+) {
+    use workspace::item::{Item as _, SaveOptions};
+
+    let mut world = app_with_window(cx, Options::default()).await;
+    let shared = Rc::new(Cell::new(true));
+    let fails = Rc::new(Cell::new(true));
+    let item = world.cx.update(|_, cx| {
+        let dirty = shared.clone();
+        let (clean, fails) = (shared.clone(), fails.clone());
+        FakeItem::new("fake", cx)
+            .dirty_with(move || dirty.get())
+            .save_with(move |_| {
+                if fails.get() {
+                    return gpui::Task::ready(Err(anyhow::anyhow!("the disk is full")));
+                }
+                clean.set(false);
+                gpui::Task::ready(Ok(()))
+            })
+    });
+    let saved = item.saved();
+    let entity = world.cx.new(|_| item);
+    assert!(entity.read_with(&world.cx, |item, cx| item.is_dirty(cx)));
+
+    let project = world
+        .workspace
+        .read_with(&world.cx, |workspace, _| workspace.project().clone());
+    let failed = entity.update_in(&mut world.cx, |item, window, cx| {
+        item.save(SaveOptions::default(), project.clone(), window, cx)
+    });
+    assert_eq!(failed.await.unwrap_err().to_string(), "the disk is full");
+    assert!(entity.read_with(&world.cx, |item, cx| item.is_dirty(cx)));
+
+    fails.set(false);
+    let saved_ok = entity.update_in(&mut world.cx, |item, window, cx| {
+        item.save(SaveOptions::default(), project, window, cx)
+    });
+    saved_ok.await.unwrap();
+    assert!(!entity.read_with(&world.cx, |item, cx| item.is_dirty(cx)));
+    assert_eq!(saved.get(), 2);
+}
+
+#[gpui::test]
+async fn test_window_a_fake_item_keeps_its_point_and_can_be_made_dirty(cx: &mut TestAppContext) {
+    use workspace::item::Item as _;
+
+    let mut world = app_with_window(cx, Options::default()).await;
+    let item = world.cx.update(|_, cx| FakeItem::new("fake", cx));
+    let entity = world.cx.new(|_| item);
+    assert_eq!(entity.read_with(&world.cx, |item, _| item.point()), 0);
+    entity.update(&mut world.cx, |item, _| {
+        item.set_point(7);
+        item.set_dirty(true);
+    });
+    assert_eq!(entity.read_with(&world.cx, |item, _| item.point()), 7);
+    assert!(entity.read_with(&world.cx, |item, cx| item.is_dirty(cx)));
+}

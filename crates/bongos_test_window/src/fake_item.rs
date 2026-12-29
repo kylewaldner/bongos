@@ -19,6 +19,8 @@ pub enum SaveOutcome {
     Fails(String),
 }
 
+type SaveWith = Rc<dyn Fn(&mut Context<FakeItem>) -> Task<anyhow::Result<()>>>;
+
 /// A workspace item with settable answers and counters tests can read through shared handles.
 pub struct FakeItem {
     title: SharedString,
@@ -27,6 +29,9 @@ pub struct FakeItem {
     can_split: bool,
     buffer_kind: ItemBufferKind,
     on_save: SaveOutcome,
+    dirty_with: Option<Rc<dyn Fn() -> bool>>,
+    save_with: Option<SaveWith>,
+    point: usize,
     focus_handle: FocusHandle,
     closed: Rc<Cell<usize>>,
     deactivated: Rc<Cell<usize>>,
@@ -42,6 +47,9 @@ impl FakeItem {
             can_split: false,
             buffer_kind: ItemBufferKind::None,
             on_save: SaveOutcome::Saved,
+            dirty_with: None,
+            save_with: None,
+            point: 0,
             focus_handle: cx.focus_handle(),
             closed: Rc::default(),
             deactivated: Rc::default(),
@@ -64,6 +72,37 @@ impl FakeItem {
     pub fn dirty(mut self, dirty: bool) -> Self {
         self.dirty = dirty;
         self
+    }
+
+    /// The item is dirty whenever `is_dirty` says so, for state the test shares with other code.
+    /// It takes the place of [`FakeItem::dirty`] and [`FakeItem::set_dirty`].
+    pub fn dirty_with(mut self, is_dirty: impl Fn() -> bool + 'static) -> Self {
+        self.dirty_with = Some(Rc::new(is_dirty));
+        self
+    }
+
+    /// Replaces the save: the counter still counts the run, and `save` decides the task and what
+    /// the item looks like afterwards. It takes the place of [`FakeItem::on_save`].
+    pub fn save_with(
+        mut self,
+        save: impl Fn(&mut Context<FakeItem>) -> Task<anyhow::Result<()>> + 'static,
+    ) -> Self {
+        self.save_with = Some(Rc::new(save));
+        self
+    }
+
+    /// Makes the item dirty or clean after it exists.
+    pub fn set_dirty(&mut self, dirty: bool) {
+        self.dirty = dirty;
+    }
+
+    /// A position in the item that stays with it, for tests of a view being kept and shown again.
+    pub fn point(&self) -> usize {
+        self.point
+    }
+
+    pub fn set_point(&mut self, point: usize) {
+        self.point = point;
     }
 
     pub fn can_split(mut self, can_split: bool) -> Self {
@@ -150,7 +189,10 @@ impl Item for FakeItem {
     }
 
     fn is_dirty(&self, _: &App) -> bool {
-        self.dirty
+        match &self.dirty_with {
+            Some(is_dirty) => is_dirty(),
+            None => self.dirty,
+        }
     }
 
     fn can_save(&self, _: &App) -> bool {
@@ -162,9 +204,12 @@ impl Item for FakeItem {
         _: SaveOptions,
         _: Entity<Project>,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<()>> {
         self.saved.set(self.saved.get() + 1);
+        if let Some(save) = self.save_with.clone() {
+            return save(cx);
+        }
         match &self.on_save {
             SaveOutcome::Saved => {
                 self.dirty = false;
