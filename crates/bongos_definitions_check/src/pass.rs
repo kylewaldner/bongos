@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use bongos_definitions_check_model::{
@@ -25,7 +26,9 @@ use bongos_project_repo_model::checks::{
     SCHEMA_CHECK, approval_policy_problems, landing_declaration_problems, layout_problems,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE, WORKFLOWS_DIR};
-use bongos_workflow::definitions::{Report as WorkflowReport, validate_project_definitions_from};
+use bongos_workflow::definitions::{
+    NeedsJudge, Report as WorkflowReport, validate_project_definitions_judging,
+};
 use bongos_workflow_model::definition::AgentKind;
 use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::{
@@ -205,10 +208,34 @@ fn check_one(view: &TreeFiles, rules: &DefinitionRuleSet, found: &mut Found) {
     }
     for (path, bytes) in view.folder_files {
         let folder = path.split('/').next().unwrap_or(path);
-        for problem in rules.folder_file_problems(path, bytes) {
+        for problem in folder_file_problems(rules, path, bytes) {
             found.problem(Group::Definitions, folder, &problem);
         }
     }
+}
+
+/// [`DefinitionRuleSet::folder_file_problems`], with the lane table judged by the keys of
+/// `rules` rather than by those the app registered in this process: the check has no app, so
+/// `kind.pulls` is accepted exactly when the settings turn on the feature that reads it.
+fn folder_file_problems(rules: &DefinitionRuleSet, path: &str, bytes: &[u8]) -> Vec<Problem> {
+    let Some((folder, _)) = path.split_once('/') else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(bytes);
+    let lane_table_keys = rules.lane_table_keys();
+    rules
+        .folders()
+        .iter()
+        .filter(|(name, _)| name == folder)
+        .flat_map(|(_, validator)| {
+            let lanes = bongos_lanes::validate_folder as bongos_project_repo::FolderValidator;
+            if std::ptr::fn_addr_eq(*validator, lanes) {
+                bongos_lanes::validate_folder_accepting(Path::new(path), &text, &lane_table_keys)
+            } else {
+                validator(Path::new(path), &text)
+            }
+        })
+        .collect()
 }
 
 /// Every tree check of `rules`, under its name. A workflow name the shipped and project
@@ -429,7 +456,9 @@ fn workflows(
     let context = validation_context(settings);
     let validate = |machine: MachineContext| {
         let context = context.clone().with_machine(machine);
-        match validate_project_definitions_from(&source, None, &context, rules) {
+        // The nodes' `needs` are judged as the settings say, not as this process registered.
+        let needs = NeedsJudge::Exactly(rules.needs());
+        match validate_project_definitions_judging(&source, None, &context, rules, needs) {
             Ok(report) => workflow_errors(&report),
             Err(error) => vec![(
                 format!("{DEFINITIONS_DIR}/{WORKFLOWS_DIR}"),
