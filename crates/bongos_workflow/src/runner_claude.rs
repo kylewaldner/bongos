@@ -576,6 +576,17 @@ pub(crate) fn node_env(
     for (repo, tree) in node.trees {
         env.insert(crate::repo_trees::worktree_variable(repo), path(tree));
     }
+    // With sccache in use, hash paths relative to this node's tree, so trees at different
+    // paths share cache entries. A value already set wins. Needs a recent sccache (0.12+,
+    // unverified on runners).
+    let uses_sccache = env
+        .get("RUSTC_WRAPPER")
+        .is_some_and(|wrapper| wrapper.contains("sccache"))
+        || env.keys().any(|name| name.starts_with("SCCACHE_"));
+    if uses_sccache {
+        env.entry("SCCACHE_BASEDIRS".to_string())
+            .or_insert_with(|| path(node.worktree));
+    }
     env
 }
 
