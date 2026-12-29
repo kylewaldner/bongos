@@ -57,7 +57,7 @@ pub(super) fn dispatch_body(plan: &HostedPlan) -> String {
     env.extend(run_env());
 
     let mut steps: Vec<Step> = mask_step(plan).into_iter().collect();
-    steps.push(install_step(plan));
+    steps.push(install_step(plan, RunnerShell(control_platform(plan))));
     steps.push(clone_step(plan));
     let mut dispatch = Step::run(
         "Dispatch",

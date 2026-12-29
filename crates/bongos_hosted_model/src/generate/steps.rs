@@ -10,6 +10,15 @@ pub(super) fn control_label(plan: &HostedPlan) -> String {
         .map_or_else(|| CONTROL_LABEL.to_string(), |kind| kind.label.clone())
 }
 
+/// The platform of the runner of [`control_label`]: that of the kind it picks, else the default.
+pub(super) fn control_platform(plan: &HostedPlan) -> Platform {
+    plan.trigger_kind
+        .as_deref()
+        .and_then(|name| plan.kinds.iter().find(|kind| kind.name == name))
+        .or_else(|| plan.kinds.first())
+        .map_or_else(Platform::default, |kind| kind.platform)
+}
+
 /// The credential of the Actions API: the job's own token or the declared secret.
 pub(super) fn actions_credential(plan: &HostedPlan) -> Option<String> {
     if plan.tokens.actions_uses_job_token() {
@@ -61,7 +70,7 @@ echo "::add-mask::$name"
 /// It fetches `SHA256SUMS` and `bongos-headless-<version>-linux-x86_64.tar.gz` from the release
 /// source (the release pin, else the newest version `SHA256SUMS` lists), checks the archive
 /// against its one line there and only then unpacks it.
-pub(super) fn install_step(plan: &HostedPlan) -> Step {
+pub(super) fn install_step(plan: &HostedPlan, shell_of: RunnerShell) -> Step {
     let Some(source) = plan.release_source.as_deref() else {
         return Step::run(
             "Install bongos-headless",
@@ -70,12 +79,14 @@ pub(super) fn install_step(plan: &HostedPlan) -> Step {
     };
     let source = source.trim_end_matches('/');
     let version = plan.release_pin.as_deref().unwrap_or("");
-    let platform = ARCHIVE_PLATFORM;
+    let platform = shell_of.platform().archive_suffix();
+    let mktemp = shell_of.mktemp_dir();
+    let check = shell_of.sha256_check("expected");
     let script = format!(
         r#"source={source}
 version={version}
 dest={dest}
-download="$(mktemp -d)"
+download="$({mktemp})"
 fetch() {{
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
     --output "$download/$1" "$source/$1"
@@ -96,7 +107,7 @@ if [ "$(wc -l < "$download/expected")" -ne 1 ]; then
   exit 1
 fi
 fetch "$archive"
-(cd "$download" && sha256sum --check --strict expected)
+(cd "$download" && {check})
 rm -rf "$dest"
 mkdir -p "$dest"
 tar -xzf "$download/$archive" -C "$dest" --strip-components=1
@@ -105,7 +116,7 @@ rm -rf "$download"
 "#,
         source = shell(source),
         version = shell(version),
-        dest = shell(APP_DIR),
+        dest = shell(shell_of.app_dir()),
     );
     Step::run("Install bongos-headless", script)
 }

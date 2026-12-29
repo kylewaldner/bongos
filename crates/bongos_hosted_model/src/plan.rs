@@ -27,6 +27,7 @@ use bongos_work_model::ProjectFile;
 
 use crate::budget::{Derived, derive};
 use crate::cache_key;
+use crate::platform::Platform;
 use crate::{CacheSettings, Caps, FanSettings, HostedSettings, Switches, Timing, Tokens};
 
 /// What a token of the project repository should be able to do.
@@ -78,6 +79,8 @@ pub struct PlanKind {
     pub cap: u32,
     /// The profiles whose `[runner] labels` hold the label, in the order given.
     pub profiles: Vec<String>,
+    /// The platform of the label.
+    pub platform: Platform,
 }
 
 /// A declared code repository of a project with a hosted kind; its token is always set.
@@ -371,6 +374,14 @@ impl fmt::Display for PlanError {
 impl std::error::Error for PlanError {}
 
 impl HostedPlan {
+    /// The kinds whose lane files take a firing input: the trigger kind alone.
+    pub fn firing_kinds(&self) -> Vec<&PlanKind> {
+        self.kinds
+            .iter()
+            .filter(|kind| self.trigger_kind.as_deref() == Some(kind.name.as_str()))
+            .collect()
+    }
+
     /// Whether the project has no hosted kind: no lane or wake file is generated and nothing is required.
     pub fn is_empty(&self) -> bool {
         self.kinds.is_empty()
@@ -604,6 +615,7 @@ impl HostedPlan {
                         .filter(|profile| profile.runner.labels.contains(&label))
                         .map(|profile| profile.name.clone())
                         .collect(),
+                    platform: Platform::from_label(&label),
                     label,
                 }
             })
@@ -1299,6 +1311,7 @@ mod tests {
                 moving_label: false,
                 cap: 4,
                 profiles: vec!["ci".into()],
+                platform: Platform::LinuxX86_64,
             }]
         );
         assert_eq!(plan.trigger_kind.as_deref(), Some("implement"));

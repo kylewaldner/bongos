@@ -2,7 +2,11 @@ use super::*;
 
 pub(super) fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
     let name = &kind.name;
-    let is_trigger = plan.trigger_kind.as_deref() == Some(name.as_str());
+    let is_trigger = plan
+        .firing_kinds()
+        .iter()
+        .any(|firing| firing.name == *name);
+    let runner = RunnerShell(kind.platform);
     let mut out = header(&format!("bongos lane {name}"));
     let _ = writeln!(out, "run-name: bongos {name}-${{{{ inputs.slot }}}}");
     out.push_str(
@@ -50,7 +54,7 @@ pub(super) fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
             ..Step::default()
         });
     }
-    steps.push(install_step(plan));
+    steps.push(install_step(plan, runner));
     steps.push(clone_step(plan));
     let keyed: Vec<(&PlanCache, Vec<&str>)> = caches
         .iter()
@@ -94,9 +98,10 @@ pub(super) fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
         let mut script = format!("cd {}\nkey=\"$(\n  {{\n", shell(PROJECT_DIR));
         for file in &cache.key_files {
             let file = shell(file);
+            let sum = runner.sha256_file(&file);
             let _ = writeln!(
                 script,
-                "    if [ -f {file} ]; then sha256sum -- {file}; else echo \"absent \"{file}; fi"
+                "    if [ -f {file} ]; then {sum}; else echo \"absent \"{file}; fi"
             );
         }
         for variable in &cache.key_env {
@@ -109,8 +114,10 @@ pub(super) fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
             // Nothing keys the cache, so each run saves a new one.
             script.push_str("    echo \"$GITHUB_RUN_ID\"\n");
         }
-        script.push_str(
-            "  } | sha256sum | cut -c1-32\n)\"\necho \"key=$key\" >> \"$GITHUB_OUTPUT\"\n",
+        let _ = write!(
+            script,
+            "  }} | {} | cut -c1-32\n)\"\necho \"key=$key\" >> \"$GITHUB_OUTPUT\"\n",
+            runner.sha256_of_stdin()
         );
         let condition = format!("always() && steps.{JOB_STEP}.outcome != 'skipped'");
         steps.push(
