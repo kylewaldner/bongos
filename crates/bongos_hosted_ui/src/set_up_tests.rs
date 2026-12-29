@@ -327,12 +327,14 @@ impl Setting {
     }
 
     fn seam(self) -> Seam {
-        let forge = self.forge.clone();
+        let Setting {
+            fixture,
+            local_authority,
+            forge,
+            fail_land,
+            record,
+        } = self;
         let call = CallOptions::with_token(Token::new(TOKEN));
-        let fixture = self.fixture.clone();
-        let local_authority = self.local_authority;
-        let fail_land = self.fail_land;
-        let record = self.record.clone();
         let project = RepoRef::parse(PROJECT).unwrap();
         Seam {
             forge: forge.clone(),
