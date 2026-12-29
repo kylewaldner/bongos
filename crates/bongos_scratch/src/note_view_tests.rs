@@ -15,15 +15,14 @@ use editor::actions::{Redo, Undo};
 use editor::{Editor, MultiBufferOffset, SelectionEffects};
 use gpui::{
     BorrowAppContext as _, Entity, Focusable as _, KeyBinding, TestAppContext, VisualTestContext,
-    WindowHandle,
 };
 use language::{Buffer, Language, LanguageConfig, LanguageRegistry, Point};
 use parking_lot::Mutex;
-use project::Project;
+use bongos_test_window::{Options, app_with_window};
 use settings::SettingsStore;
 use tempfile::TempDir;
 use workspace::item::Item as _;
-use workspace::{AppState, CloseIntent, MultiWorkspace, Pane, Workspace};
+use workspace::{CloseIntent, Pane, Workspace};
 use zed_actions::minibuffer;
 
 use crate::{
@@ -84,46 +83,51 @@ pub(crate) async fn setup_with(cx: &mut TestAppContext, enabled: bool) -> Env {
     let dir = tempfile::tempdir().expect("a temp dir");
     let dirs = ScratchDirs::new(dir.path().join("scratch"));
     let clock = Arc::new(TestClock(Mutex::new(at(9))));
-    let (app_state, notes) = cx.update(|cx| {
-        let app_state = AppState::test(cx);
-        theme_settings::init(theme::LoadThemes::JustBase, cx);
-        editor::init(cx);
-        command_palette_hooks::init(cx);
-        bongos_emacs::init(cx);
-        bongos_minibuffer::init(cx);
-        bongos_prompts::init(cx);
-        bongos_markdown::init(cx);
-        bongos_navigation::init(cx);
-        bongos_undo_tree::init(cx);
-        crate::init(cx);
-        set_scratch_settings(
-            &format!(r#"{{ "scratch": {{ "enabled": {enabled} }} }}"#),
-            cx,
-        );
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                let minibuffer = content.minibuffer.get_or_insert_default();
-                minibuffer.enabled_for = Some(vec![bongos_navigation::lines::HOST.to_string()]);
-                minibuffer.style = Some(settings::MinibufferStyleContent::Minibuffer);
-            });
-        });
-        cx.bind_keys([KeyBinding::new(
-            "ctrl-x ctrl-s",
-            workspace::Save { save_intent: None },
-            None,
-        )]);
-        let languages = Arc::new(LanguageRegistry::test(cx.background_executor().clone()));
-        languages.add(markdown_language());
-        let notes = init_notes(dirs.clone(), clock.clone(), languages, cx);
-        (app_state, notes)
-    });
-    let project = Project::test(app_state.fs.clone(), [], cx).await;
-    let window: WindowHandle<MultiWorkspace> =
-        cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-    let workspace = window
-        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
-        .expect("the window holds a workspace");
-    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    let notes_slot: Rc<RefCell<Option<Entity<ScratchNotes>>>> = Rc::default();
+    let slot = notes_slot.clone();
+    let setup_dirs = dirs.clone();
+    let setup_clock = clock.clone();
+    let mut world = app_with_window(
+        cx,
+        Options::default()
+            .minibuffer_hosts(&[bongos_navigation::lines::HOST])
+            .before(move |cx| {
+                command_palette_hooks::init(cx);
+                bongos_emacs::init(cx);
+                bongos_minibuffer::init(cx);
+                bongos_prompts::init(cx);
+                bongos_markdown::init(cx);
+                bongos_navigation::init(cx);
+                bongos_undo_tree::init(cx);
+                crate::init(cx);
+                set_scratch_settings(
+                    &format!(r#"{{ "scratch": {{ "enabled": {enabled} }} }}"#),
+                    cx,
+                );
+                cx.update_global::<SettingsStore, _>(|store, cx| {
+                    store.update_user_settings(cx, |content| {
+                        let minibuffer = content.minibuffer.get_or_insert_default();
+                        minibuffer.style = Some(settings::MinibufferStyleContent::Minibuffer);
+                    });
+                });
+                cx.bind_keys([KeyBinding::new(
+                    "ctrl-x ctrl-s",
+                    workspace::Save { save_intent: None },
+                    None,
+                )]);
+                let languages =
+                    Arc::new(LanguageRegistry::test(cx.background_executor().clone()));
+                languages.add(markdown_language());
+                *slot.borrow_mut() = Some(init_notes(setup_dirs, setup_clock, languages, cx));
+            }),
+    )
+    .await;
+    let notes = notes_slot
+        .borrow_mut()
+        .take()
+        .expect("the notes are initialized");
+    let workspace = world.workspace.clone();
+    let mut cx = world.cx;
     workspace.update_in(&mut cx, |workspace, window, cx| {
         crate::register(workspace);
         window.focus(&workspace.focus_handle(cx), cx);

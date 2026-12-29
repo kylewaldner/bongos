@@ -3416,13 +3416,11 @@ dependencies = [
  "anyhow",
  "bongos_buffers_core",
  "bongos_buffers_model",
+ "bongos_test_window",
  "editor",
  "gpui",
  "language",
- "project",
  "settings",
- "theme",
- "theme_settings",
  "ui",
  "workspace",
 ]
@@ -4157,6 +4155,7 @@ dependencies = [
  "bongos_navigation",
  "bongos_prompts",
  "bongos_scratch_model",
+ "bongos_test_window",
  "bongos_undo_tree",
  "chrono",
  "command_palette_hooks",
@@ -4690,6 +4689,7 @@ name = "bongos_test_window"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_buffers_model",
  "breadcrumbs",
  "editor",
  "fs",

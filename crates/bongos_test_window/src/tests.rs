@@ -244,3 +244,24 @@ async fn test_window_a_fake_item_keeps_its_point_and_can_be_made_dirty(cx: &mut 
     assert_eq!(entity.read_with(&world.cx, |item, _| item.point()), 7);
     assert!(entity.read_with(&world.cx, |item, cx| item.is_dirty(cx)));
 }
+
+#[gpui::test]
+async fn test_window_a_fake_item_reports_the_modes_it_is_given(cx: &mut TestAppContext) {
+    let mut world = app_with_window(cx, Options::default()).await;
+    let item = world.cx.update(|_, cx| FakeItem::new("fake", cx));
+    let plain = world.cx.new(|_| item);
+    world.cx.read(|cx| {
+        assert!(plain.read(cx).major_mode(cx).is_none());
+        assert!(plain.read(cx).minor_modes(cx).is_empty());
+    });
+    let item = world
+        .cx
+        .update(|_, cx| FakeItem::new("fake", cx).modes("rust-mode", &["auto-save", "flycheck"]));
+    let moded = world.cx.new(|_| item);
+    world.cx.read(|cx| {
+        let item = moded.read(cx);
+        assert_eq!(item.major_mode(cx).expect("a major mode").as_str(), "rust-mode");
+        let minors: Vec<_> = item.minor_modes(cx).iter().map(|m| m.to_string()).collect();
+        assert_eq!(minors, ["auto-save", "flycheck"]);
+    });
+}

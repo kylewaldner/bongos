@@ -10,14 +10,13 @@ use bongos_scratch_model::{
 use chrono::{DateTime, FixedOffset, Local, Offset as _, TimeZone as _, Utc};
 use gpui::{
     BorrowAppContext as _, Entity, Focusable as _, KeyBinding, TestAppContext, VisualTestContext,
-    WindowHandle,
 };
 use language::LanguageRegistry;
 use parking_lot::Mutex;
-use project::Project;
+use bongos_test_window::{Options, app_with_window};
 use settings::SettingsStore;
 use tempfile::TempDir;
-use workspace::{AppState, MultiWorkspace, Pane, Workspace};
+use workspace::{Pane, Workspace};
 use zed_actions::minibuffer;
 
 use crate::list_view::ask_sort;
@@ -99,46 +98,45 @@ async fn setup(cx: &mut TestAppContext, seeded: bool) -> Env {
     let dirs = ScratchDirs::new(dir.path().join("scratch"));
     let clock = Arc::new(TestClock(Mutex::new(at(15))));
     let seed = seeded.then(|| seed(&dirs, clock.clone()));
-    let app_state = cx.update(|cx| {
-        let app_state = AppState::test(cx);
-        theme_settings::init(theme::LoadThemes::JustBase, cx);
-        editor::init(cx);
-        command_palette_hooks::init(cx);
-        bongos_emacs::init(cx);
-        bongos_minibuffer::init(cx);
-        bongos_prompts::init(cx);
-        bongos_markdown::init(cx);
-        crate::init(cx);
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store
-                .set_user_settings(r#"{ "scratch": { "enabled": true } }"#, cx)
-                .result()
-                .unwrap();
-            store.update_user_settings(cx, |content| {
-                let minibuffer = content.minibuffer.get_or_insert_default();
-                minibuffer.enabled_for = Some(vec![SORT_HOST.to_string()]);
-                minibuffer.style = Some(settings::MinibufferStyleContent::Minibuffer);
-            });
-        });
-        cx.bind_keys([
-            KeyBinding::new(
-                "ctrl-u",
-                bongos_emacs::actions::UniversalArgument,
-                Some("Editor"),
-            ),
-            KeyBinding::new("f1", scratch::SortByCreated, None),
-        ]);
-        let languages = Arc::new(LanguageRegistry::test(cx.background_executor().clone()));
-        init_notes(dirs.clone(), clock.clone(), languages, cx);
-        app_state
-    });
-    let project = Project::test(app_state.fs.clone(), [], cx).await;
-    let window: WindowHandle<MultiWorkspace> =
-        cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-    let workspace = window
-        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
-        .expect("the window holds a workspace");
-    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    let setup_dirs = dirs.clone();
+    let setup_clock = clock.clone();
+    let mut world = app_with_window(
+        cx,
+        Options::default()
+            .minibuffer_hosts(&[SORT_HOST])
+            .before(move |cx| {
+                command_palette_hooks::init(cx);
+                bongos_emacs::init(cx);
+                bongos_minibuffer::init(cx);
+                bongos_prompts::init(cx);
+                bongos_markdown::init(cx);
+                crate::init(cx);
+                cx.update_global::<SettingsStore, _>(|store, cx| {
+                    store
+                        .set_user_settings(r#"{ "scratch": { "enabled": true } }"#, cx)
+                        .result()
+                        .unwrap();
+                    store.update_user_settings(cx, |content| {
+                        let minibuffer = content.minibuffer.get_or_insert_default();
+                        minibuffer.style = Some(settings::MinibufferStyleContent::Minibuffer);
+                    });
+                });
+                cx.bind_keys([
+                    KeyBinding::new(
+                        "ctrl-u",
+                        bongos_emacs::actions::UniversalArgument,
+                        Some("Editor"),
+                    ),
+                    KeyBinding::new("f1", scratch::SortByCreated, None),
+                ]);
+                let languages =
+                    Arc::new(LanguageRegistry::test(cx.background_executor().clone()));
+                init_notes(setup_dirs, setup_clock, languages, cx);
+            }),
+    )
+    .await;
+    let workspace = world.workspace.clone();
+    let mut cx = world.cx;
     workspace.update_in(&mut cx, |workspace, window, cx| {
         crate::register(workspace);
         window.focus(&workspace.focus_handle(cx), cx);
