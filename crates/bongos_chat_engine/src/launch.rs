@@ -17,9 +17,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use bongos_chat_model::{
-    Agent, AgentRefusal, Capabilities, ChannelPlan, ChatRecord, Fallback, GeneratedFiles,
-    HandoffParent, LaunchKind, LaunchPlan, LaunchSpec, RETIRED_CHAT_MESSAGE, RenderInput,
-    ResolvedType, TaskFacts, adapter_for, context_digest, render_context, render_env,
+    Agent, AgentRefusal, Capabilities, ChannelPlan, ChatRecord, ClaudeAdapter, Fallback,
+    GeneratedFiles, HandoffParent, LaunchKind, LaunchPlan, LaunchSpec, RETIRED_CHAT_MESSAGE,
+    RenderInput, ResolvedType, TaskFacts, context_digest, render_context, render_env,
     render_settings_allowing, render_system,
 };
 use bongos_work_model::{SessionContext, SharedArtifact};
@@ -355,7 +355,7 @@ pub fn prepare_with_channel(
     }
     // Only a Claude launch takes the seam's extras.
     let extras = extras.filter(|_| agent == Agent::Claude);
-    let adapter = adapter_for(agent, &command.command);
+    let adapter = ClaudeAdapter::new(&command.command);
     let shape = adapter.shape(caps);
 
     let mut record = request.record.clone();

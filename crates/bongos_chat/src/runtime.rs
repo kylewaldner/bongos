@@ -20,9 +20,9 @@
 //! back to the state of the last write; a title change never does. The newest change of any kind
 //! is kept in memory ([`ChatRuntime::live_activity`]), which the lists sort live chats by.
 //!
-//! Agents that report their session id only in their own files (Codex) are launched one at a time
-//! per directory: the next launch in a directory waits until the previous one's id was captured
-//! and claimed, at most [`CAPTURE_WINDOW`].
+//! A launch whose session id is read from the CLI's own files afterward is one at a time per
+//! directory: the next launch in a directory waits until the previous one's id was captured and
+//! claimed, at most [`CAPTURE_WINDOW`].
 //!
 //! Nothing starts while `chats.enabled` is false.
 //!
@@ -32,7 +32,7 @@
 //! is a new launch with a new token, so the previous process's reports are rejected. A channel is
 //! pending until its first verified report and live after it. A launch with a channel that exits
 //! with an error within [`EARLY_EXIT`] before any report is started once more without it. Turning
-//! `chats.channels` off moves every chat's channel to off. Codex never gets a channel (D7).
+//! `chats.channels` off moves every chat's channel to off.
 //! A report reaches only the chat it names, and only while it carries that chat's current token;
 //! any other report is dropped silently (D4). A Claude chat's session id is chosen before launch
 //! and needs no capture; a `session_start` report naming another id (a fork launched without
@@ -53,8 +53,8 @@ use bongos_chat_model::channel::state::{
 };
 pub use bongos_chat_model::channel::state::{ChannelStatus, ChatState, MID_TURN, Source};
 use bongos_chat_model::{
-    Agent, Capabilities, CaptureQuery, ChannelOff, ChannelPlan, Fallback, HOOKS, LaunchKind,
-    NamedBy, VERSION_TABLE, adapter_for, from_title,
+    Agent, Capabilities, CaptureQuery, ChannelOff, ChannelPlan, ClaudeAdapter, Fallback, HOOKS,
+    LaunchKind, NamedBy, VERSION_TABLE, from_title,
 };
 use bongos_work_model::{SharedArtifact, Timestamp};
 use futures::FutureExt as _;
@@ -1931,7 +1931,6 @@ impl ChatRuntime {
                 .filter_map(|(_, live)| live.session_id.clone()),
         );
         Some(CaptureInput {
-            agent: chat.agent,
             command: chat.command.clone(),
             chat_id: chat_id.to_string(),
             cwd: chat.cwd.clone(),
@@ -1973,7 +1972,6 @@ impl ChatRuntime {
 }
 
 pub(crate) struct CaptureInput {
-    agent: Agent,
     command: String,
     chat_id: String,
     cwd: PathBuf,
@@ -1984,7 +1982,7 @@ pub(crate) struct CaptureInput {
 
 impl CaptureInput {
     pub(crate) fn run(&self) -> Option<String> {
-        adapter_for(self.agent, &self.command).capture_session_id(&CaptureQuery {
+        ClaudeAdapter::new(&self.command).capture_session_id(&CaptureQuery {
             chat_id: &self.chat_id,
             cwd: &self.cwd,
             since: self.since,
