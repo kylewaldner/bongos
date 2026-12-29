@@ -1,6 +1,8 @@
 use bongos_work_model::{ProjectFile, parse_project, serialize_project};
 
-use crate::declared::{declaration_problems, declared_repositories, gate_rules};
+use crate::declared::{
+    declaration_problems, declaration_warnings, declared_repositories, gate_rules, token_grants,
+};
 use crate::test_trees::PROJECT;
 
 const EXAMPLE: &str = r#"repositories = ["app"]
@@ -197,4 +199,226 @@ fn a_bad_gate_layer_is_refused() {
         reasons(&body),
         vec!["gates entry 1: layer global must be shipped, profile or project"]
     );
+}
+
+const TOKENS_EXAMPLE: &str = r#"repositories = ["app"]
+
+[code_repository.app]
+url = "https://github.com/owner/app.git"
+
+[code_repository.app.tokens.work]
+secret = "APP_WORK_TOKEN"
+purpose = "push work branches and open pull requests"
+default = true
+
+[code_repository.app.tokens.ship]
+secret = "APP_SHIP_TOKEN"
+purpose = "merge to the default branch"
+merges = true
+
+[[token_grants]]
+repository = "app"
+token = "ship"
+workflow = "ship PR"
+layer = "shipped"
+hash = "9f2c"
+"#;
+
+const TOKENS_REPOSITORY: &str = r#"repositories = ["app"]
+[code_repository.app]
+url = "https://h/x.git"
+[code_repository.app.tokens.work]
+secret = "W"
+purpose = "p"
+default = true
+[code_repository.app.tokens.ship]
+secret = "S"
+purpose = "p"
+merges = true
+"#;
+
+fn repository_with(tokens: &str) -> String {
+    format!("repositories = [\"app\"]\n[code_repository.app]\nurl = \"https://h/x.git\"\n{tokens}")
+}
+
+fn grant() -> String {
+    format!(
+        "{TOKENS_REPOSITORY}[[token_grants]]\nrepository = \"app\"\ntoken = \"ship\"\nworkflow = \"w\"\nlayer = \"shipped\"\nhash = \"h\"\n"
+    )
+}
+
+#[test]
+fn named_tokens_and_grants_parse() {
+    let file = project(TOKENS_EXAMPLE);
+    let app = &declared_repositories(&file)[0];
+    let tokens = app.tokens();
+    assert_eq!(
+        tokens
+            .iter()
+            .map(|token| (token.name.as_str(), token.secret.as_str(), token.merges))
+            .collect::<Vec<_>>(),
+        vec![
+            ("work", "APP_WORK_TOKEN", false),
+            ("ship", "APP_SHIP_TOKEN", true)
+        ]
+    );
+    assert!(tokens[0].default && !tokens[1].default);
+    assert_eq!(
+        tokens[0].purpose,
+        "push work branches and open pull requests"
+    );
+    assert_eq!(app.token.as_deref(), Some("APP_WORK_TOKEN"));
+    assert_eq!(
+        app.token_secrets(),
+        vec!["APP_WORK_TOKEN", "APP_SHIP_TOKEN"]
+    );
+    let grants = token_grants(&file);
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].repository, "app");
+    assert_eq!(grants[0].token, "ship");
+    assert_eq!(grants[0].workflow, "ship PR");
+    assert_eq!(grants[0].layer, "shipped");
+    assert_eq!(grants[0].hash, "9f2c");
+    assert!(declaration_problems(&file).is_empty());
+    assert!(declaration_warnings(&file).is_empty());
+}
+
+#[test]
+fn a_single_token_is_one_implicit_default() {
+    let file = project(&repository_with("token = \"APP_TOKEN\"\n"));
+    let app = &declared_repositories(&file)[0];
+    assert_eq!(app.token.as_deref(), Some("APP_TOKEN"));
+    let tokens = app.tokens();
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(tokens[0].name, "default");
+    assert_eq!(tokens[0].secret, "APP_TOKEN");
+    assert!(tokens[0].default && !tokens[0].merges);
+    assert_eq!(app.token_secrets(), vec!["APP_TOKEN"]);
+    assert!(declaration_problems(&file).is_empty());
+    assert!(declaration_warnings(&file).is_empty());
+}
+
+#[test]
+fn invalid_token_declarations_are_refused_naming_the_line() {
+    let table = |name: &str, body: &str| format!("[code_repository.app.tokens.{name}]\n{body}");
+    let work = table("work", "secret = \"W\"\npurpose = \"p\"\ndefault = true\n");
+    let cases: Vec<(String, &str)> = vec![
+        (
+            repository_with(&format!("token = \"T\"\n{work}")),
+            "code_repository.app: token and tokens may not both be set",
+        ),
+        (
+            repository_with(&table("work", "secret = \"W\"\npurpose = \"p\"\n")),
+            "code_repository.app.tokens: exactly one token must set default = true, found 0",
+        ),
+        (
+            repository_with(&format!(
+                "{work}{}",
+                table("two", "secret = \"X\"\npurpose = \"p\"\ndefault = true\n")
+            )),
+            "code_repository.app.tokens: exactly one token must set default = true, found 2",
+        ),
+        (
+            repository_with(&table(
+                "work",
+                "secret = \"W\"\npurpose = \"p\"\ndefault = true\nmerges = true\n",
+            )),
+            "code_repository.app.tokens.work: the default token may not merge",
+        ),
+        (
+            repository_with(&table(
+                "Work",
+                "secret = \"W\"\npurpose = \"p\"\ndefault = true\n",
+            )),
+            "code_repository.app.tokens.Work: the name must match [a-z][a-z0-9_-]*",
+        ),
+        (
+            repository_with(&table(
+                "work",
+                "secret = \"\"\npurpose = \"p\"\ndefault = true\n",
+            )),
+            "code_repository.app.tokens.work: secret is missing or empty",
+        ),
+        (
+            repository_with(&table("work", "secret = \"W\"\ndefault = true\n")),
+            "code_repository.app.tokens.work: purpose is missing or empty",
+        ),
+        (
+            repository_with(&format!(
+                "{work}{}",
+                table("ship", "secret = \"W\"\npurpose = \"p\"\n")
+            )),
+            "code_repository.app.tokens.work: secret W is already the secret of ship",
+        ),
+        (
+            repository_with(&format!("read_token = \"W\"\n{work}")),
+            "code_repository.app: read_token W is the secret of token work",
+        ),
+        (
+            grant().replace("repository = \"app\"", "repository = \"gone\""),
+            "token_grants entry 1: repository gone is not declared",
+        ),
+        (
+            grant().replace("token = \"ship\"", "token = \"nope\""),
+            "token_grants entry 1: repository app declares no token nope",
+        ),
+        (
+            grant().replace("token = \"ship\"", "token = \"work\""),
+            "token_grants entry 1: the default token work needs no grant",
+        ),
+        (
+            grant().replace("workflow = \"w\"\n", ""),
+            "token_grants entry 1 needs a workflow",
+        ),
+        (
+            grant().replace("layer = \"shipped\"\n", ""),
+            "token_grants entry 1 needs a layer",
+        ),
+        (
+            grant().replace("layer = \"shipped\"", "layer = \"global\""),
+            "token_grants entry 1: layer global must be shipped, profile or project",
+        ),
+        (
+            grant().replace("hash = \"h\"\n", ""),
+            "token_grants entry 1: token ship merges, so the grant needs a hash",
+        ),
+    ];
+    for (body, expected) in cases {
+        let found = reasons(&body);
+        assert!(
+            found.iter().any(|reason| reason == expected),
+            "{expected}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn tokens_without_a_ship_token_warn_but_never_refuse() {
+    let file = project(&repository_with(
+        "[code_repository.app.tokens.work]\nsecret = \"W\"\npurpose = \"p\"\ndefault = true\n",
+    ));
+    assert!(declaration_problems(&file).is_empty());
+    let warnings = declaration_warnings(&file);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].reason.starts_with(
+        "code_repository.app: shipped ship PR, babysit PR and ship group ask for token ship at their merge node"
+    ));
+    assert!(
+        warnings[0]
+            .reason
+            .ends_with("declare it or their manual starts are refused")
+    );
+}
+
+#[test]
+fn a_project_with_neither_token_table_reads_as_today() {
+    let file = project(EXAMPLE);
+    let app = &declared_repositories(&file)[0];
+    assert!(app.named_tokens.is_empty());
+    assert_eq!(app.token.as_deref(), Some("APP_TOKEN"));
+    assert_eq!(app.token_secrets(), vec!["APP_TOKEN"]);
+    assert!(token_grants(&file).is_empty());
+    assert!(declaration_problems(&file).is_empty());
+    assert!(declaration_warnings(&file).is_empty());
+    assert!(declaration_warnings(&project("")).is_empty());
 }

@@ -438,6 +438,7 @@ fn repository(name: &str, token: &str, read_token: Option<&str>) -> DeclaredRepo
         branch_template: None,
         token: Some(token.to_string()),
         read_token: read_token.map(str::to_string),
+        named_tokens: Vec::new(),
     }
 }
 

@@ -126,6 +126,7 @@ impl PlanRepository {
             branch_template: None,
             token: Some(self.token.clone()),
             read_token: self.read_token.clone(),
+            named_tokens: Vec::new(),
         }
     }
 }
