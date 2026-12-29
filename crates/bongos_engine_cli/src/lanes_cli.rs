@@ -2210,11 +2210,7 @@ fn log_tail(log: &Path, env: &dyn Env) -> String {
     };
     let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.lines().collect();
-    let secrets: Vec<String> = hosted_setup_cli::SECRET_VARIABLES
-        .iter()
-        .filter_map(|name| env.var(name))
-        .filter(|value| !value.is_empty())
-        .collect();
+    let secrets = hosted_setup_cli::secret_values(&|name| env.var(name));
     let scrub = bongos_hosted::scrub::Scrub::new(secrets, Vec::<String>::new(), None);
     // Scrub before cutting, so a secret the byte cut would split is masked whole.
     let tail = scrub.text(&lines[lines.len().saturating_sub(LOG_TAIL_LINES)..].join("\n"));

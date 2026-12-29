@@ -75,6 +75,16 @@ pub fn pr_find_args(repo: &RepoRef, head_branch: &str) -> Vec<String> {
     args
 }
 
+pub fn pr_set_base_args(repo: &RepoRef, number: u64, new_base: &str) -> Vec<String> {
+    let mut args = strings(["pr", "edit"]);
+    args.push(number.to_string());
+    args.push(s("--repo"));
+    args.push(s(repo.as_str()));
+    args.push(s("--base"));
+    args.push(s(new_base));
+    args
+}
+
 pub fn pr_view_args(repo: &RepoRef, number: u64) -> Vec<String> {
     let mut args = strings(["pr", "view"]);
     args.push(number.to_string());
@@ -1040,6 +1050,17 @@ impl Forge for GhForge {
     ) -> Result<PrInfo, ForgeError> {
         let raw: RawPr = self.json(opts, &pr_view_args(repo, number))?;
         Ok(raw.into_info())
+    }
+
+    fn pr_set_base(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        number: u64,
+        new_base: &str,
+    ) -> Result<(), ForgeError> {
+        self.run(opts, &pr_set_base_args(repo, number, new_base), None)?;
+        Ok(())
     }
 
     fn workflow_dispatch(

@@ -493,6 +493,8 @@ pub struct StartedWorktree {
     /// The parent the worktree was meant for, when it was not writable and the worktree went to
     /// the central directory instead.
     pub fallback: Option<String>,
+    /// The parent the leaf is worked ahead of, when its base is that parent's branch.
+    pub work_ahead_parent: Option<TaskId>,
 }
 
 /// What a branch-only start made: the branch and what it was cut from, with no worktree.
@@ -603,6 +605,22 @@ pub fn record_branch(tree: &WorkTree, ctx: &Context, id: &str, started: StartedB
     })
 }
 
+/// The parent of a worked-ahead task landed: the task is based on `base` (the default branch, or
+/// its group's) and works ahead of nothing. A task that already works ahead of nothing is left as
+/// it is, so a landing that stopped half way is made again.
+pub fn work_ahead_landed(tree: &WorkTree, ctx: &Context, id: &str, base: &str) -> Outcome {
+    edit_task(tree, ctx, id, |_place, file| {
+        let Some(parent) = file.work_ahead_parent.take() else {
+            return Ok(("parent already landed", None));
+        };
+        file.base = Some(base.to_string());
+        Ok((
+            "parent landed",
+            Some(format!("{parent} is Done; now based on {base}")),
+        ))
+    })
+}
+
 /// `task: start`: record the worktree just created for an open leaf and mark its current todo
 /// started. Refused when the task already records a worktree, so a second one is never written
 /// over the first.
@@ -625,6 +643,9 @@ pub fn record_worktree(
         file.base = started.base.clone();
         file.base_sha = started.base_sha.clone();
         file.worktree = Some(started.worktree.clone());
+        if started.work_ahead_parent.is_some() {
+            file.work_ahead_parent = started.work_ahead_parent.clone();
+        }
         if let Some(todo) = file
             .todos
             .iter_mut()

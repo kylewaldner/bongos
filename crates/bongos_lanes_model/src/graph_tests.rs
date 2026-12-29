@@ -294,3 +294,22 @@ fn builds_from_a_work_tree() {
     assert_eq!(graph.dependents(&feature_id), vec![later_id.clone()]);
     assert_eq!(critical_path(&graph), 3);
 }
+
+#[test]
+fn carries_opt_outs_and_branches_from_a_work_tree() {
+    let mut started = leaf("started", Status::Open);
+    file_mut(&mut started).branch = Some("work/started".to_string());
+    let mut kept = group("kept", vec![leaf("inner", Status::Open)]);
+    file_mut(&mut kept)
+        .extra
+        .insert("pipeline".to_string(), toml::Value::Boolean(false));
+    let tree = tree(vec![started, kept, leaf("plain", Status::Open)]);
+    let graph = from_work_tree(&tree, "p", &LiveFacts::default()).unwrap();
+    let task = |slug: &str| graph.task(&id(&id_of(&tree, slug))).unwrap();
+    assert!(task("started").branch);
+    assert!(!task("started").opted_out);
+    assert!(task("kept").opted_out);
+    assert!(task("inner").opted_out);
+    assert!(!task("inner").branch);
+    assert!(!task("plain").opted_out);
+}

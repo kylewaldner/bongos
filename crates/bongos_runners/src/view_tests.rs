@@ -210,6 +210,7 @@ pub(crate) fn fixture(kind: &str, task: &str) -> Rc<FakeRunners> {
                 ready: 2,
                 critical_path: 0,
                 parallel: 0,
+                work_ahead: Vec::new(),
             },
             caps: vec![CapUsage {
                 name: "total".to_string(),
@@ -240,6 +241,7 @@ fn empty_fixture() -> Rc<FakeRunners> {
                 ready: 0,
                 critical_path: 0,
                 parallel: 0,
+                work_ahead: Vec::new(),
             },
             caps: Vec::new(),
             senders: RefCell::new(Vec::new()),

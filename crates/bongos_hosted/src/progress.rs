@@ -127,6 +127,7 @@ pub fn build(input: &RunInput) -> Progress {
         phase,
         nodes,
         fans: Vec::new(),
+        work_ahead: None,
     }
 }
 

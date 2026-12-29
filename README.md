@@ -1438,7 +1438,7 @@ you start them, and they stop at a job boundary, never in the middle of a job.
 - **Settings.** All under `lanes`, user level: `enabled` (true), `reevaluate_interval` (60
   seconds between looks for work), `exit_when_idle` (false), `on_interruption` (`ask`),
   `on_last_window_close` (`ask`), `dry_run_limit` (12),
-  `staleness_timeout_seconds` (60), `save_max_file_bytes` (10485760) and `host` with
+  `staleness_timeout_seconds` (60), `save_max_file_bytes` (10485760), `pipelining` (true; while off a project's `[pipeline]` table is read and ignored) and `host` with
   `idle_exit_seconds` (300), `start_timeout_seconds` (15), `handover_timeout_seconds` (1800) and
   `log_max_bytes` (1048576). A lane run waiting on a person shows a desktop notification only
   while `notifications.enabled` (false) and `notifications.lane_gates` (true) are both on. The
@@ -1449,6 +1449,54 @@ you start them, and they stop at a job boundary, never in the middle of a job.
   and `g` refreshes. A lane job runs in the lane's own trees. `dry-run` and `pick` are served by
   whichever process holds the writer (a running host answers them), and `lanes start` carries
   `--until`, `--max-jobs` and `--unattended` to the host.
+
+## Step pipelining
+
+Step pipelining lets lanes work one step ahead along a chain of tasks that wait on each other. With
+`a -> b -> c`, a free lane starts `b` on top of `a`'s unmerged code once `a` is in review, merges
+`a`'s review fixes forward into `b` while it works, and starts `c` only once `a` is done and `b` is
+in review. It is the same on a developer's machine and on a hosted runner.
+
+- **The switches.** Two things must be on. `lanes.pipelining` is a user setting, on by default;
+  while it is off a project's `[pipeline]` table is read and ignored. The project's
+  `definitions/lanes/lanes.toml` has a `[pipeline]` table with `enabled` (false when the table is
+  absent), `safe_point_wait_seconds` (120: how long a merge waits for a running node before the
+  agent is asked to stop at a safe point) and `remote_poll_seconds` (60: how often a runner looks
+  at its parent's pushed branch). The Work settings page has a switch for the project that flips
+  `[pipeline] enabled` and lands the edit as you (`lanes: toggle pipelining`; no key is bound to
+  it). A task or a group opts out with `pipeline = false` in its `task.toml`.
+- **What works ahead.** Normal work always comes first: only a lane with nothing else to take
+  works a leaf ahead. The leaf waits on an `after` or `stacked_on` edge to one sibling that is in
+  review and has a branch; the sibling is not itself worked ahead and its own edges are done; the
+  area rule and the workflow limit apply as for any job of the leaf. The lane starts the leaf
+  itself, on a branch cut from the parent's branch, and records the parent in the leaf's
+  `work_ahead_parent`; it does not take the owner of the leaf's top-level task. A rule that lists
+  `ready` or `in-progress` still matches the leaf, though it is blocked. A task you started by
+  hand keeps the normal rules, and the ship todo of a worked-ahead leaf waits until its parent is
+  done.
+- **Forward merges.** Whenever the parent's branch moves (a review fix, say) its new commits are
+  merged into the leaf's branch: merges only, never a rebase or a forced update. With no run on
+  the leaf the merge goes into its branch; between two nodes, into the run's tree, with a notice
+  for the next node; while a node runs, the node is handed a notice and a marker and the agent's
+  hook merges at its next stop (a node with no hook gets the notice at the start of its prompt).
+  The agent is told the parent's new commits, the files they changed and any conflicts, without
+  being restarted. A conflict is left for the agent to resolve; a run whose node ended without
+  resolving it halts with "forward merge conflict unresolved: <files>". A merge that changed
+  files after the leaf's review ran reopens the review, with the files in the task's history.
+- **The parent changes.** If the parent is halted, cancelled, split or rewritten, the leaf's
+  record becomes "parent changed": nothing is merged, the live run pauses at its next node
+  boundary and no new job of the leaf starts. `lanes: resolve parent change` asks for the leaf and
+  then to continue, rebase onto the default branch, or park it.
+- **Landing.** When the parent is done the lane makes the last merge from the branch the parent
+  landed on (the default branch, or the group's), the leaf is based on it, `work_ahead_parent`
+  clears, its pull request is retargeted to that branch (`gh pr edit --base`), its record is
+  deleted and its history says "its parent landed: now based on <branch>".
+- **In the Lanes view and the dry run.** A lane row working ahead says "working ahead: <task> on
+  <parent>, up to date" (or how many parent commits are not merged yet), or "parent changed: <why>"
+  with a button for `lanes: resolve parent change`; the header counts "N working ahead, M parent
+  changed". `lanes: dry run` says under each waiting task "work ahead: yes on build-1" or "work
+  ahead: no (the parent is not in review)", and `bongos lanes dry-run --json` has them as
+  `work_ahead`.
 
 ## Graph edits and the rebalancer
 
@@ -2016,7 +2064,8 @@ repository holds the profiles; nothing about a machine is in the app. A project 
   `{trigger}`, `{project_name}`, `{xdg_config_home}` and the slots of a timer.
 - **Install actions.** Six kinds: `make_directory`, `make_link`, `set_variable` (writes an
   environment file for a scope, never a secret value), `install_timer`, `run_command` (a script from
-  the profile's folder, with `skip_if` and `undo` scripts) and `write_file` (from a template). An
+  the profile's folder, with `skip_if` and `undo` scripts; on a runner a command is stopped after
+  10 minutes unless its `timeout_minutes` says 1 to 120) and `write_file` (from a template). An
   install shows every line, command, path and variable name first, runs only after you confirm, and
   records what it made. Uninstall reverses only what the record says bongos made, lists what it
   keeps and what it cannot reverse, and refuses while the project's lanes run. What you confirmed is

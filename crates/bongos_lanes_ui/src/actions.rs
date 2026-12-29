@@ -9,6 +9,11 @@
 //! author the same way: it asks for a stopped or halted task, one of the free lanes
 //! ([`adopt_prompt`]) and the reason, then runs [`adopt_as_person`] on the lanes this window
 //! reaches ([`WindowLanes`]).
+//!
+//! `lanes: resolve parent change` asks for a worked-ahead task whose parent changed, then for
+//! continue, rebase onto the default branch or park, and after a split for the parent's leaf to
+//! continue on; the writer runs it as the person ([`bongos_lanes::ResolveRequest`]). Like every
+//! lanes command it has no key binding.
 
 use crate::notification_window::notification_window;
 use std::any::TypeId;
@@ -41,6 +46,7 @@ use bongos_lanes::accept_graph;
 use bongos_lanes::read_state;
 use bongos_lanes::{AdoptRequest, Adopted};
 pub use bongos_lanes::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message};
+use bongos_lanes::{ParentChoice, ResolveRequest, read_work_ahead, split_leaves, waiting_children};
 
 pub mod lanes {
     use gpui::actions;
@@ -66,8 +72,13 @@ pub mod lanes {
             Adopt,
             /// Accepts the current task graph as the recorded one.
             AcceptGraph,
+            /// Turns step pipelining on or off for the project, in its lanes.toml.
+            TogglePipelining,
             /// Writes the lanes state to a file in the logs folder, for debugging.
             Dump,
+            /// Chooses what happens to a task worked ahead of a parent that changed (halted,
+            /// cancelled, split or rewritten): continue, rebase onto the default branch, or park.
+            ResolveParentChange,
         ]
     );
 }
@@ -96,7 +107,9 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<lanes::Pick>(),
         TypeId::of::<lanes::Adopt>(),
         TypeId::of::<lanes::AcceptGraph>(),
+        TypeId::of::<lanes::TogglePipelining>(),
         TypeId::of::<lanes::Dump>(),
+        TypeId::of::<lanes::ResolveParentChange>(),
         TypeId::of::<task::Run>(),
     ]
 }
@@ -190,6 +203,38 @@ fn accept_graph_action(
     let accepting = accept_graph(repo, ctx, prefix, cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let message = accepted_message(&accepting.await);
+        workspace
+            .update(cx, |workspace, cx| show_toast(workspace, &message, cx))
+            .ok();
+    })
+    .detach();
+}
+
+/// `lanes: toggle pipelining`: flips `[pipeline] enabled` in the project's lanes.toml as the
+/// person who asked (the settings page's switch dispatches it). No key is bound to it.
+fn toggle_pipelining_action(
+    workspace: &mut Workspace,
+    _: &lanes::TogglePipelining,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if !LanesSettings::get_global(cx).enabled {
+        show_toast(workspace, OFF_MESSAGE, cx);
+        return;
+    }
+    let repos = bongos_work::OpenProjectRepos::global(cx).list();
+    let [project] = repos.as_slice() else {
+        show_toast(workspace, ONE_PROJECT_MESSAGE, cx);
+        return;
+    };
+    let repo = project.repo().clone();
+    let prefix = ProjectRepositorySettings::get_global(cx)
+        .branch_prefix
+        .clone();
+    let ctx = WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx));
+    let toggling = bongos_lanes::toggle_pipeline(repo, ctx, prefix, cx);
+    cx.spawn_in(window, async move |workspace, cx| {
+        let message = bongos_lanes::pipeline_set_message(&toggling.await);
         workspace
             .update(cx, |workspace, cx| show_toast(workspace, &message, cx))
             .ok();
@@ -372,6 +417,18 @@ impl AdoptHost {
                 .state()
                 .ok_or_else(|| anyhow::anyhow!("the project's state is not open"))?
                 .read(read_state),
+        }
+    }
+
+    fn read_work_ahead(
+        &self,
+    ) -> Result<std::collections::BTreeMap<TaskId, bongos_lanes_model::WorkAheadRecord>> {
+        match self {
+            Self::Window(lanes) => lanes.parts.writer.read(read_work_ahead),
+            Self::Socket { repo, .. } => repo
+                .state()
+                .ok_or_else(|| anyhow::anyhow!("the project's state is not open"))?
+                .read(read_work_ahead),
         }
     }
 }
@@ -1185,7 +1242,190 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(run_alias_action);
     workspace.register_action(adopt_action);
     workspace.register_action(accept_graph_action);
+    workspace.register_action(toggle_pipelining_action);
+    workspace.register_action(resolve_parent_change_action);
     register_action::<lanes::Dump>(workspace);
+}
+
+/// The toast of `lanes: resolve parent change` with no worked-ahead task whose parent changed.
+pub const NOTHING_TO_RESOLVE_MESSAGE: &str = "No worked-ahead task waits on a changed parent";
+
+/// The choices `lanes: resolve parent change` offers for a task, in [`ParentChoice::ALL`] order.
+pub fn parent_choice_labels() -> Vec<String> {
+    ParentChoice::ALL
+        .iter()
+        .map(|choice| choice.label().to_string())
+        .collect()
+}
+
+/// The tasks `lanes: resolve parent change` offers, each with what it waits on ("C: parent
+/// changed: P was split").
+pub fn resolvable_tasks(
+    records: &std::collections::BTreeMap<TaskId, bongos_lanes_model::WorkAheadRecord>,
+) -> Vec<(TaskId, String)> {
+    waiting_children(records)
+        .into_iter()
+        .filter_map(|child| {
+            let record = records.get(&child)?;
+            let reason = record.state.wait_reason(&record.parent)?;
+            Some((child.clone(), format!("{child}: {reason}")))
+        })
+        .collect()
+}
+
+/// `lanes: resolve parent change`: asks for a worked-ahead task whose parent changed, then what
+/// to do with it (continue, rebase onto the default branch, park), and for a continue after a
+/// split which of the parent's leaves to continue on. Runs it as the person at the keyboard.
+fn resolve_parent_change_action(
+    workspace: &mut Workspace,
+    _: &lanes::ResolveParentChange,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if !LanesSettings::get_global(cx).enabled {
+        show_toast(workspace, OFF_MESSAGE, cx);
+        return;
+    }
+    let Some(host) = AdoptHost::of(cx) else {
+        show_toast(workspace, ENGINE_HOST_MESSAGE, cx);
+        return;
+    };
+    let records = match host.read_work_ahead() {
+        Ok(records) => records,
+        Err(error) => {
+            let message = format!("The work-ahead records cannot be read: {error:#}");
+            show_toast(workspace, &message, cx);
+            return;
+        }
+    };
+    let tasks = resolvable_tasks(&records);
+    if tasks.is_empty() {
+        show_toast(workspace, NOTHING_TO_RESOLVE_MESSAGE, cx);
+        return;
+    }
+    let labels = tasks.iter().map(|(_, label)| label.clone()).collect();
+    let then = Box::new(
+        move |index: usize,
+              workspace: &mut Workspace,
+              window: &mut Window,
+              cx: &mut Context<Workspace>| {
+            let Some((child, _)) = tasks.get(index) else {
+                return;
+            };
+            let Some(parent) = records.get(child).map(|record| record.parent.clone()) else {
+                return;
+            };
+            ask_parent_choice(host, child.clone(), parent, workspace, window, cx);
+        },
+    );
+    pick(
+        workspace,
+        "Resolve parent change of".to_string(),
+        labels,
+        then,
+        window,
+        cx,
+    );
+}
+
+fn ask_parent_choice(
+    host: AdoptHost,
+    child: TaskId,
+    parent: TaskId,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let placeholder = format!("{child}: its parent {parent} changed");
+    let then = Box::new(
+        move |index: usize,
+              workspace: &mut Workspace,
+              window: &mut Window,
+              cx: &mut Context<Workspace>| {
+            let Some(choice) = ParentChoice::ALL.get(index).copied() else {
+                return;
+            };
+            let leaves = bongos_work::WorkStore::global(cx)
+                .and_then(|store| store.read(cx).snapshot())
+                .map(|tree| split_leaves(&tree, &parent))
+                .unwrap_or_default();
+            if choice != ParentChoice::Continue || leaves.is_empty() {
+                run_resolve(host, child, choice, None, workspace, window, cx);
+                return;
+            }
+            let labels = leaves.iter().map(ToString::to_string).collect();
+            let then = Box::new(
+                move |index: usize,
+                      workspace: &mut Workspace,
+                      window: &mut Window,
+                      cx: &mut Context<Workspace>| {
+                    if let Some(leaf) = leaves.get(index).cloned() {
+                        run_resolve(host, child, choice, Some(leaf), workspace, window, cx);
+                    }
+                },
+            );
+            pick(
+                workspace,
+                format!("{parent} was split: continue on"),
+                labels,
+                then,
+                window,
+                cx,
+            );
+        },
+    );
+    pick(
+        workspace,
+        placeholder,
+        parent_choice_labels(),
+        then,
+        window,
+        cx,
+    );
+}
+
+/// Runs the choice as the person at the keyboard and shows what it did.
+fn run_resolve(
+    host: AdoptHost,
+    child: TaskId,
+    choice: ParentChoice,
+    new_parent: Option<TaskId>,
+    _workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let ctx = WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx));
+    match host {
+        AdoptHost::Window(lanes) => {
+            let request = ResolveRequest {
+                child,
+                choice,
+                new_parent,
+                by: Author::Person(ctx.author.name),
+            };
+            let resolving = lanes.resolve_parent_change(request, cx);
+            cx.spawn_in(window, async move |workspace, cx| {
+                let message = match resolving.await {
+                    Ok(line) => line,
+                    Err(error) => format!("{error:#}"),
+                };
+                workspace
+                    .update(cx, |workspace, cx| show_toast(workspace, &message, cx))
+                    .ok();
+            })
+            .detach();
+        }
+        AdoptHost::Socket { access, .. } => {
+            let payload = LanesPayload {
+                task: Some(child.to_string()),
+                choice: Some(choice),
+                new_parent: new_parent.map(|leaf| leaf.to_string()),
+                person: Some(ctx.author.name),
+                ..LanesPayload::default()
+            };
+            send_lanes_command(access, LanesVerb::ResolveParentChange, payload, window, cx);
+        }
+    }
 }
 
 /// Opens the `run.toml` of run `run` in the active pane, found under the `runs` directory of a
