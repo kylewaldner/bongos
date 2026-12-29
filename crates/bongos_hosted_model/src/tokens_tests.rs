@@ -293,6 +293,7 @@ fn a_plan_repository_declares_itself_with_both_callers_token_forms() {
             branch_template: None,
             token: Some(repository.token.clone()),
             read_token: repository.read_token.clone(),
+            named_tokens: Vec::new(),
         };
         let declared = repository.to_declared();
         // The requirements list names the token as it is, even when it is empty.

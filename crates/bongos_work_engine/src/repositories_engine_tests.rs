@@ -35,6 +35,7 @@ fn declared(name: &str) -> DeclaredRepository {
         branch_template: Some("t/{slug}".to_string()),
         token: Some("INVOICING_TOKEN".to_string()),
         read_token: None,
+        named_tokens: Vec::new(),
     }
 }
 

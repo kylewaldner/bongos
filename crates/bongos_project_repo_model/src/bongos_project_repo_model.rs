@@ -28,7 +28,8 @@ pub use change_record::{
 };
 pub use declared::{
     CODE_REPOSITORY_TABLE, DeclaredRepository, GATE_LAYERS, GATES_TABLE, GateRule, MERGE_METHODS,
-    declaration_problems, declared_repositories, gate_rules,
+    RepositoryToken, TOKEN_GRANTS_TABLE, TokenGrant, declaration_problems, declaration_warnings,
+    declared_repositories, gate_rules, token_grants,
 };
 pub use definitions::{
     DefinitionNode, DefinitionOp, DefinitionTree, Problem, RelPath, StateLookup, task_parses,
