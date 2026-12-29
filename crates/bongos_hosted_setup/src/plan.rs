@@ -51,11 +51,11 @@ use bongos_hosted::set_up::{
 use bongos_hosted::setup_listing::regenerate_listing;
 use bongos_hosted::verify_wait::new_nonce;
 use bongos_hosted_model::generate::{
-    ACTIONS_API_ENV, DISPATCH_FILE, FileTarget, GITHUB_TOKEN_ENV, GenerateOptions, TIMER_FILE,
-    WORKFLOWS_DIR, is_edited,
+    DISPATCH_FILE, FileTarget, GenerateOptions, TIMER_FILE, WORKFLOWS_DIR, is_edited,
 };
 use bongos_hosted_model::requirements::{Kind, Presence, Requirement, TIMER_ENVIRONMENT};
 use bongos_hosted_model::setup::{FileChange as ListedChange, PlannedWrite, SetupListing, Target};
+use bongos_hosted_model::tokens::{EnvVar, TokenSource};
 use bongos_lanes::github_host::{PlanBuildError, actions_call, api_limits, in_transaction, load};
 use bongos_lanes::read_modes::{location, read_only_repo};
 use bongos_project_repo::ProjectRepo;
@@ -116,14 +116,16 @@ impl std::error::Error for PlanRefusal {}
 
 /// The token variables scrubbed when no plan names the secrets (the plan cannot be built, or the
 /// project could not be read).
-const FALLBACK_SECRETS: [&str; 3] = [GITHUB_TOKEN_ENV, ACTIONS_API_ENV, "GH_TOKEN"];
+pub(crate) fn fallback_secret_vars() -> Vec<EnvVar> {
+    TokenSource::ambient().all_secret_vars()
+}
 
 /// The scrub of text printed before there is a plan to build one from: the values of the usual
 /// token variables.
 pub fn fallback_scrub(env: &dyn Fn(&str) -> Option<String>) -> Scrub {
-    let secrets: Vec<String> = FALLBACK_SECRETS
+    let secrets: Vec<String> = fallback_secret_vars()
         .iter()
-        .filter_map(|name| env(name))
+        .filter_map(|var| env(var.as_str()))
         .filter(|value| !value.is_empty())
         .collect();
     Scrub::new(secrets, Vec::<String>::new(), None)
