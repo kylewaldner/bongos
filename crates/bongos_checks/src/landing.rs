@@ -42,11 +42,12 @@ use crate::flaky_run::{Classified, FailedRow};
 use crate::flaky_seams::HostedRunner;
 use crate::pin::{Pin, master_definitions};
 use crate::pools::{CheckClock, CheckPoolsRegistry};
-use crate::process::{StopHandle, part_output_path};
+use crate::process::part_output_path;
 use crate::run::{CheckRun, Now};
 use crate::settings::TaskChecksSettings;
 use crate::task_git::TaskGit;
 use crate::trees::EnvBase;
+use bongos_core::cancel::CancelToken;
 
 /// The key of a `[[landing.checks]]` entry's `run` table that holds a check declaration.
 pub const LANDING_KIND: &str = "check";
@@ -321,7 +322,7 @@ impl bongos_work::group_landing::LandingChecksRun for GroupLandingChecks {
 
 /// A landing check the engine runs now.
 pub(crate) struct LandingRun {
-    pub(crate) stop: StopHandle,
+    pub(crate) stop: CancelToken,
     /// Set by a drain: the check is answered [`MOVING_TO_HOST`] when its process has ended.
     pub(crate) moving: bool,
 }
@@ -340,7 +341,7 @@ struct LandingPlan {
     pools: Option<std::rc::Rc<dyn crate::pools::CheckPools>>,
     clock: std::rc::Rc<dyn CheckClock>,
     now: Now,
-    stop: StopHandle,
+    stop: CancelToken,
 }
 
 impl ChecksEngine {
@@ -390,7 +391,7 @@ impl ChecksEngine {
         };
         let id = self.next_landing;
         self.next_landing += 1;
-        let stop = StopHandle::default();
+        let stop = CancelToken::default();
         self.landing.insert(
             id,
             LandingRun {
@@ -522,7 +523,7 @@ async fn run_landing(
                 included: &included,
                 rerun_by: None,
             };
-            let rerun = |params: Params, started_by: StartedBy, stop: StopHandle| {
+            let rerun = |params: Params, started_by: StartedBy, stop: CancelToken| {
                 // A landing has no base branch, so a base rerun has no tree to run on.
                 let run = (params.tree != Some(TreeKind::Base)).then(|| {
                     let settings = TaskChecksSettings {
@@ -608,7 +609,7 @@ fn landing_run(
     started_by: StartedBy,
     clean: bool,
     settings: TaskChecksSettings,
-    stop: StopHandle,
+    stop: CancelToken,
 ) -> CheckRun {
     CheckRun {
         task_id: LANDING_PREFIX.to_string(),
