@@ -4669,6 +4669,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_test_support"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures 0.3.32",
+ "http_client",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "bongos_unattended"
 version = "0.1.0"
 dependencies = [
