@@ -1,0 +1,8 @@
+{
+  // Settings for project search.
+  "project_search": {
+    // Where quick project search opens: "modal", a centered dialog with clickable controls, or
+    // "minibuffer", the bottom strip prompt. Independent of `minibuffer.style`.
+    "quick_style": "modal",
+  },
+}

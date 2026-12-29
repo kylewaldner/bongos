@@ -1,0 +1,13 @@
+{
+  // Settings for scratch buffers: buffers that belong to no file.
+  "scratch_buffers": {
+    // Whether scratch buffers are on. While it is off their commands are hidden.
+    "enabled": true,
+    // The size an appended buffer may reach, in megabytes, before it is trimmed from the top. Kept between 1 and 1024.
+    "append_limit_mb": 64,
+    // A scratch buffer with more characters than this is named in the quit notice.
+    "quit_notice_chars": 200,
+    // Whether saving a scratch buffer asks for a name and keeps it as a note.
+    "save_flow": true,
+  },
+}

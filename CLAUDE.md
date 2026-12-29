@@ -15,6 +15,7 @@ Bongos is an Emacs-shaped Kotlin IDE and a hard fork of Zed, licensed GPL-3.0-or
 - Stage specific files, never `git add -A`.
 - Delegate work to subagents through the `model-routing` skill instead of doing it inline, and invoke it before the first delegation of a session.
 - Never pick a Claude model ID from memory. Defaults and examples use the newest Claude family (Claude 5: `claude-fable-5-1`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`). If a task needs another ID, ask; do not guess an older one.
+- Settings sections: a sourced section of `assets/settings/default.json` is edited in its source file under `assets/sources/settings/`, then `script/bongos/assemble-settings` runs to rewrite `default.json`; a direct `default.json` edit of a sourced section fails `check`. Inherited sections (no source file) are still edited in `default.json`. Deleting a source does not remove its span from `default.json`; the section then reads as inherited.
 
 # Rust coding guidelines
 

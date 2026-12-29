@@ -28,9 +28,9 @@ use bongos_work_model::PersonAtKeyboard;
 use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::derive::{self, Shape};
 use bongos_work_model::store::WorkTree;
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::FeatureGate;
 use gpui::{App, AppContext as _, Context, Task, Window};
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
@@ -101,23 +101,20 @@ pub fn action_types() -> Vec<TypeId> {
     ]
 }
 
-/// Hides the actions of lanes from the command palette while `lanes.enabled` is false and shows
-/// them while it is true. Call after `command_palette_hooks::init` and `bongos_lanes::init`.
-pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+/// The palette gate of lanes: the actions are shown while `lanes.enabled` is true.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("lanes", action_types(), lanes_enabled)
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = LanesSettings::get_global(cx).enabled;
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// Hides the actions of lanes from the command palette while `lanes.enabled` is false and shows
+/// them while it is true. Call after `command_palette_hooks::init` and `bongos_lanes::init`;
+/// calling it again does nothing.
+pub fn init_palette(cx: &mut App) {
+    palette_gate().install(cx);
+}
+
+fn lanes_enabled(cx: &App) -> bool {
+    LanesSettings::get_global(cx).enabled
 }
 
 /// A toast of the lane commands.

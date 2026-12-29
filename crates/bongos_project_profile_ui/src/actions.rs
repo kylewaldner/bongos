@@ -38,10 +38,10 @@ use bongos_project_repo::{ChangeFilter, ProjectRepositorySettings, clean_name};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_work_model::PersonAtKeyboard;
 use bongos_work_model::commands::Context as WorkContext;
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::{FeatureGate, register_gated_action};
 use editor::Editor;
 use gpui::{Action as _, App, AppContext as _, AsyncWindowContext, Context, Window};
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
@@ -193,23 +193,40 @@ pub fn action_types() -> Vec<TypeId> {
     ]
 }
 
-/// Hides the actions from the command palette while `project_profile.enabled` is false and
-/// shows them while it is true. Call after `command_palette_hooks::init` and [`crate::init`].
-pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+/// The palette gate of the actions: shown while `project_profile.enabled` is true.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("project_profile", action_types(), settings_enabled)
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = ProjectProfileSettings::get_global(cx).enabled;
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// Hides the actions from the command palette while `project_profile.enabled` is false and
+/// shows them while it is true. Call after `command_palette_hooks::init` and [`crate::init`];
+/// calling it again does nothing.
+pub fn init_palette(cx: &mut App) {
+    palette_gate().install(cx);
+}
+
+fn settings_enabled(cx: &App) -> bool {
+    ProjectProfileSettings::get_global(cx).enabled
+}
+
+/// Whether a handler may act: the setting is on and the profiles exist.
+fn profiles_enabled(cx: &App) -> bool {
+    ProjectProfiles::try_global(cx).is_some() && settings_enabled(cx)
+}
+
+fn show_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    show_toast(workspace, OFF_MESSAGE, cx);
+}
+
+/// The off answer of `project profile: install`: it still takes the prefix argument, as the
+/// handler does.
+fn show_install_off_toast(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    bongos_emacs::prefix_arg::take(window, cx);
+    show_toast(workspace, OFF_MESSAGE, cx);
 }
 
 /// A toast of the actions.
@@ -792,19 +809,85 @@ fn switch_action(
     crate::switch_command::switch_command(source, project, window, cx);
 }
 
-/// Registers the handlers of the actions on `workspace`.
+/// Registers the handlers of the actions on `workspace`; each answers with the off toast while
+/// project profiles are off.
 pub fn register(workspace: &mut Workspace) {
-    workspace.register_action(status_action);
-    workspace.register_action(show_changes_action);
-    workspace.register_action(show_action);
-    workspace.register_action(new_action);
-    workspace.register_action(validate_action);
-    workspace.register_action(check_definitions_action);
-    workspace.register_action(verify_action);
-    workspace.register_action(deep_verify_action);
-    workspace.register_action(dump_action);
-    workspace.register_action(install_action);
-    workspace.register_action(uninstall_action);
-    workspace.register_action(show_installed_action);
-    workspace.register_action(switch_action);
+    register_gated_action::<project_profile::Status>(
+        workspace,
+        profiles_enabled,
+        show_off_toast,
+        status_action,
+    );
+    register_gated_action::<project_profile::ShowChanges>(
+        workspace,
+        profiles_enabled,
+        show_off_toast,
+        show_changes_action,
+    );
+    register_gated_action::<project_profile::Show>(
+        workspace,
+        profiles_enabled,
+        show_off_toast,
+        show_action,
+    );
+    register_gated_action::<project_profile::New>(
+        workspace,
+        profiles_enabled,
+        show_off_toast,
+        new_action,
+    );
+    register_gated_action::<project_profile::Validate>(
+        workspace,
+        profiles_enabled,
+        show_off_toast,
+        validate_action,
+    );
+    register_gated_action::<project::CheckDefinitions>(
+        workspace,
+        profiles_enabled,
+        show_off_toast,
+        check_definitions_action,
+    );
+    register_gated_action::<project_profile::Verify>(
+        workspace,
+        profiles_enabled,
+        show_off_toast,
+        verify_action,
+    );
+    register_gated_action::<project_profile::DeepVerify>(
+        workspace,
+        profiles_enabled,
+        show_off_toast,
+        deep_verify_action,
+    );
+    register_gated_action::<project_profile::Dump>(
+        workspace,
+        profiles_enabled,
+        show_off_toast,
+        dump_action,
+    );
+    register_gated_action::<project_profile::Install>(
+        workspace,
+        profiles_enabled,
+        show_install_off_toast,
+        install_action,
+    );
+    register_gated_action::<project_profile::Uninstall>(
+        workspace,
+        profiles_enabled,
+        show_off_toast,
+        uninstall_action,
+    );
+    register_gated_action::<project_profile::ShowInstalled>(
+        workspace,
+        profiles_enabled,
+        show_off_toast,
+        show_installed_action,
+    );
+    register_gated_action::<project_profile::Switch>(
+        workspace,
+        profiles_enabled,
+        show_off_toast,
+        switch_action,
+    );
 }
