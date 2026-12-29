@@ -901,9 +901,15 @@ const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 fn serve(repo: bongos_project_repo::ProjectRepo, cx: &mut App) {
     let id = repo.location().id.clone();
     // The participant plans the profile's install steps and verify only when its runner label
-    // is one of the profile's.
+    // is one of the profile's. On a hosted runner, a project with no pointer takes the profile
+    // whose `[runner]` labels hold the label.
     if let Some(source) = bongos_project_profile::lane_source::global_source(cx) {
         source.set_runner_label(checkout::process_environment().runner_label);
+        let role = std::env::var(bongos_pools::HOSTED_ROLE_VARIABLE).ok();
+        source.set_hosted(
+            bongos_pools::HostedRole::from_value(role.as_deref())
+                != bongos_pools::HostedRole::Unhosted,
+        );
     }
     publish_source_facts(repo.clone(), cx);
     let options = HostProcessOptions {

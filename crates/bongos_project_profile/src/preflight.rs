@@ -451,12 +451,33 @@ impl ProfileLaneSource {
         pinned: Option<String>,
         cx: &mut AsyncApp,
     ) -> Result<(), Vec<Problem>> {
+        let installs_here = matches!(scope, PreflightScope::Run | PreflightScope::Dispatcher);
         let prepared = cx.update(|cx| {
             let Some(inputs) = self.verify_inputs(project) else {
                 // The project has a pointer but master is not read (no verified commit, or its
                 // read failed): nothing can be checked, so the start is refused rather than
                 // let through. A read master that lacks the profile runs as if none is active.
-                return (!self.master_is_read(project)).then_some(Err(()));
+                if !self.master_is_read(project) {
+                    return Some(Err(crate::lane_source::unreadable(format!(
+                        "the project profile of {project} is not read yet"
+                    ))));
+                }
+                // A hosted runner with no pointer whose label picks no profile refuses a start
+                // that would install: it has nothing to install or check.
+                return installs_here
+                    .then(|| self.runner_unselected(project))
+                    .flatten()
+                    .map(|why| {
+                        Err(Problem {
+                            requirement: NOT_ACTIVE_REQUIREMENT.to_string(),
+                            message: why,
+                            hint: Some(
+                                "list the runner label in the [runner] labels of exactly one \
+                                 profile"
+                                    .to_string(),
+                            ),
+                        })
+                    });
             };
             // A participant labeled as one of the profile's runners starts a run or a
             // dispatcher by installing (once per profile and set of install actions in this
@@ -477,7 +498,6 @@ impl ProfileLaneSource {
                 Vec::new()
             };
             let reader = (!wanted_secrets.is_empty()).then(|| self.secret_reader(project, cx));
-            let installs_here = matches!(scope, PreflightScope::Run | PreflightScope::Dispatcher);
             let actions = if installs_here {
                 install_steps(&plan, &inputs.profile)
             } else {
@@ -542,11 +562,7 @@ impl ProfileLaneSource {
         let (requirements, checker, budget, mut problems, install, wanted_secrets, reader) =
             match prepared {
                 None => return Ok(()),
-                Some(Err(())) => {
-                    return Err(vec![crate::lane_source::unreadable(format!(
-                        "the project profile of {project} is not read yet"
-                    ))]);
-                }
+                Some(Err(problem)) => return Err(vec![problem]),
                 Some(Ok(prepared)) => prepared,
             };
 
