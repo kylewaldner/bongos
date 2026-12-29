@@ -114,10 +114,12 @@ impl ProjectRepo {
         Ok(None)
     }
 
-    /// Step 3's amending checks on the change at `path`, based on master at `master`.
+    /// Step 3's amending checks on the change at `path`, based on master at `master`, with the
+    /// checks and rules `checks` of the landing.
     pub(crate) async fn run_amending_checks(
         &self,
         writer: &StateWriter,
+        checks: &crate::landing_checks::LandingRules,
         row: &mut ChangeRow,
         path: &Path,
         master: &str,
@@ -125,7 +127,7 @@ impl ProjectRepo {
     ) -> Result<Amended> {
         let head = self.git.rev_parse(path, "HEAD").await?;
         let run = self
-            .prepare_checks(&row.change_id, master, &head, meta, &row.author)
+            .prepare_checks(checks, &row.change_id, master, &head, meta, &row.author)
             .await?;
         if run.plan.amending.is_empty() {
             return Ok(Amended::Done {
@@ -212,6 +214,7 @@ impl ProjectRepo {
             .live
             .started_set(author_run.facts.task_ids().iter().map(String::as_str));
         let checks: Vec<Arc<dyn AmendingCheck>> = author_run.plan.amending.clone();
+        let landing_rules = author_run.landing_rules();
         let mut head = author_tip.clone();
         self.git
             .worktree_add_detached(&self.location.repository, scratch, &head)
@@ -294,7 +297,14 @@ impl ProjectRepo {
                 head = commit;
                 last = Some(name);
                 current = self
-                    .prepare_checks(&row.change_id, master, &head, meta, &row.author)
+                    .prepare_checks(
+                        &landing_rules,
+                        &row.change_id,
+                        master,
+                        &head,
+                        meta,
+                        &row.author,
+                    )
                     .await?;
                 continue 'rounds;
             }

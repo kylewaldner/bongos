@@ -20,7 +20,7 @@ use crate::declared_checks::{CheckPlan, plan};
 use crate::document_checks::{DocumentWrite, checks as document_checks, read_write};
 use crate::git::{CommitId, Git, TreeId};
 use crate::landing::LandingResult;
-use crate::landing_checks::{CheckInput, CheckRegistry};
+use crate::landing_checks::{CheckInput, CheckRegistry, LandingRules};
 use crate::pins::PinGuard;
 use crate::record_checks::{RecordAppend, checks as record_checks, read_append, touches_records};
 use crate::state::StateWriter;
@@ -161,6 +161,14 @@ impl CheckRun {
         }
     }
 
+    /// The checks and rules the run was prepared with, for the next run of the same landing.
+    pub(crate) fn landing_rules(&self) -> LandingRules {
+        LandingRules {
+            registry: self.registry.clone(),
+            rules: self.rules.clone(),
+        }
+    }
+
     /// The started tasks among those the change touches.
     pub(crate) fn started_touched(&self) -> BTreeSet<String> {
         let ids = self.facts.touched_task_ids();
@@ -183,23 +191,27 @@ impl CheckRun {
 }
 
 impl ProjectRepo {
-    /// Reads what the checks of `change_id` at `treeish` against master at `master` need.
+    /// Reads what the checks of `change_id` at `treeish` against master at `master` need, with
+    /// the checks and rules `checks` the landing read when it started.
     pub(crate) async fn prepare_checks(
         &self,
+        checks: &LandingRules,
         change_id: &str,
         master: &str,
         treeish: &str,
         meta: &ChangeMeta,
         author: &Author,
     ) -> Result<CheckRun> {
-        self.prepare_checks_with_live(change_id, master, treeish, meta, author, None)
+        self.prepare_checks_with_live(checks, change_id, master, treeish, meta, author, None)
             .await
     }
 
     /// [`Self::prepare_checks`] whose live facts also read `extra` (the started tasks of a
     /// remote authority, as just fetched) and what the registered prefetches read now.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn prepare_checks_with_live(
         &self,
+        checks: &LandingRules,
         change_id: &str,
         master: &str,
         treeish: &str,
@@ -207,7 +219,7 @@ impl ProjectRepo {
         author: &Author,
         extra: Option<std::sync::Arc<dyn bongos_project_repo_model::checks::LiveSource>>,
     ) -> Result<CheckRun> {
-        let (registry, rules) = self.check_registry_and_rules();
+        let LandingRules { registry, rules } = checks.clone();
         let folders: Vec<String> = registry
             .folders
             .iter()

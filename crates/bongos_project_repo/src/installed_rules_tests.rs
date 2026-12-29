@@ -2,19 +2,23 @@ use std::sync::Arc;
 
 use bongos_project_repo_model::{Author, ChangeMeta};
 use bongos_workflow_model::{LayerDirs, NamedHook};
+use futures::FutureExt as _;
+use futures::StreamExt as _;
 use futures::channel::oneshot;
 use futures::executor::block_on;
 use gpui::{BorrowAppContext as _, TestAppContext};
+use parking_lot::Mutex;
 use serde_json::{Value, json};
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
 use crate::check_fakes::FakeCheck;
-use crate::test_support::{add_task, fixture_project, land_as, new_copy, start};
+use crate::landing::ProbePoint;
+use crate::test_support::{add_task, fixture_project, land_as, landed, new_copy, request, start};
 use crate::{
     CheckPhase, CheckSettings, Contributor, DefinitionFolders, DefinitionRuleSet, InstalledRules,
-    LEGACY_CONTRIBUTOR, LandMode, LandRequest, LandingChecks, LandingResult, OpenProject,
-    ProjectRepositorySettings, RuleContext, install_contributor, installed_rules,
+    LEGACY_CONTRIBUTOR, LandMode, LandRequest, LandingChecks, LandingEvent, LandingResult,
+    OpenProject, ProjectRepositorySettings, RuleContext, install_contributor, installed_rules,
 };
 
 fn pools_hook(set: &mut DefinitionRuleSet, context: &RuleContext) {
@@ -419,5 +423,110 @@ fn a_landing_keeps_the_rules_it_started_with(cx: &mut TestAppContext) {
         "the next landing read the new rules"
     );
     // The old set is still whole while held.
+    assert_eq!(hook_names(&old), ["pools-on"]);
+}
+
+/// A landing held in the queue's slot, after its amending and before-queue run and before its
+/// in-slot run, while another `land` copies a changed set from the app, runs its in-slot checks
+/// on the set it started with; the other landing runs all of its checks on the new set.
+#[gpui::test]
+async fn a_landing_in_the_queue_keeps_its_rules_while_another_land_copies_new_ones(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let before = Arc::new(FakeCheck::new("before", CheckPhase::BeforeQueue));
+    let in_slot = Arc::new(FakeCheck::new("in-slot", CheckPhase::InQueue));
+    cx.update(|cx| {
+        init_with_store(cx);
+        install_contributor(POOLS, cx);
+        user_settings(r#"{"pools": {"enabled": true}}"#, cx);
+        LandingChecks::register(before.clone(), cx);
+        LandingChecks::register(in_slot.clone(), cx);
+    });
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let author = Author::agent("chat 1");
+    let first = new_copy(&repo, "amber-otter-0001", &author);
+    let second = new_copy(&repo, "calm-heron-0002", &author);
+    add_task(&first, "alpha", "a1");
+    add_task(&second, "beta", "b1");
+
+    // The first landing stops in the queue's slot until the test opens it.
+    let (paused_tx, paused_rx) = oneshot::channel::<()>();
+    let (open_tx, open_rx) = oneshot::channel::<()>();
+    let paused_tx = Mutex::new(Some(paused_tx));
+    let open_rx = Mutex::new(Some(open_rx));
+    let first_id = first.change_id.clone();
+    repo.set_probe(Arc::new(move |point, change| {
+        let held = point == ProbePoint::InQueue && change == first_id;
+        let paused = held.then(|| paused_tx.lock().take()).flatten();
+        let open = held.then(|| open_rx.lock().take()).flatten();
+        async move {
+            if let Some(paused) = paused {
+                paused.send(()).ok();
+            }
+            if let Some(open) = open {
+                open.await.ok();
+            }
+            false
+        }
+        .boxed()
+    }));
+    let mut events = repo.landing_events();
+
+    let old = cx.update(|cx| installed_rules(cx));
+    assert_eq!(hook_names(&old), ["pools-on"]);
+    let first_landing =
+        cx.update(|cx| repo.land(&first.change_id, request("first", &author), cx));
+    paused_rx.await.unwrap();
+    assert_eq!(before.calls(), 1, "the first landing ran its before-queue checks");
+    assert_eq!(in_slot.calls(), 0, "and waits before its in-slot checks");
+
+    cx.update(|cx| user_settings(r#"{"pools": {"enabled": false}}"#, cx));
+    let new = cx.update(|cx| installed_rules(cx));
+    assert!(!Arc::ptr_eq(&old, &new));
+    assert!(hook_names(&new).is_empty());
+    // The second `land` copies the new set into the project while the first waits in the slot.
+    let second_landing =
+        cx.update(|cx| repo.land(&second.change_id, request("second", &author), cx));
+    let second_id = second.change_id.clone();
+    while let Some((change, event)) = events.next().await {
+        if change == second_id && event == (LandingEvent::Queued { position: 1 }) {
+            break;
+        }
+    }
+    assert_eq!(before.calls(), 2, "the second landing ran its before-queue checks");
+    open_tx.send(()).unwrap();
+
+    landed(first_landing.await.unwrap());
+    landed(second_landing.await.unwrap());
+
+    let before_seen = before.seen.lock().clone();
+    let in_slot_seen = in_slot.seen.lock().clone();
+    // The second landing, rebased on the first, may run its before-queue checks again; every
+    // call after the first landing's is the second's.
+    assert!(before_seen.len() >= 2, "{before_seen:?}");
+    assert_eq!(in_slot_seen.len(), 2, "{in_slot_seen:?}");
+    assert_eq!(
+        before_seen[0].rules,
+        address(&old),
+        "the first landing's before-queue run read the old rules"
+    );
+    assert_eq!(
+        in_slot_seen[0].rules,
+        address(&old),
+        "the first landing's in-slot run read the old rules"
+    );
+    assert!(
+        before_seen[1..]
+            .iter()
+            .all(|seen| seen.rules == address(&new)),
+        "the second landing's before-queue runs read the new rules"
+    );
+    assert_eq!(
+        in_slot_seen[1].rules,
+        address(&new),
+        "the second landing's in-slot run read the new rules"
+    );
     assert_eq!(hook_names(&old), ["pools-on"]);
 }
