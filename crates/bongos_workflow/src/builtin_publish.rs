@@ -374,10 +374,22 @@ impl PublishNode {
             grouped: finished.is_none() && group_base.is_some(),
             push: finished.is_none(),
             finish: finished.is_some(),
-            base: option("base")?
-                .or(group_base)
-                .or_else(|| input("task.base"))
-                .or_else(|| task_text(task.as_ref().and_then(|task| task.base.as_deref()))),
+            base: {
+                let task_base = || {
+                    input("task.base")
+                        .or_else(|| task_text(task.as_ref().and_then(|task| task.base.as_deref())))
+                };
+                // A worked-ahead child's pull request targets its parent's branch until the parent
+                // lands, whatever the group lands into (the landing retarget moves it then).
+                let worked_ahead = task
+                    .as_ref()
+                    .is_some_and(|task| task.work_ahead_parent.is_some());
+                match option("base")? {
+                    Some(base) => Some(base),
+                    None if worked_ahead => task_base().or(group_base),
+                    None => group_base.or_else(task_base),
+                }
+            },
             result_pr,
             goal: input("task.goal")
                 .or_else(|| task_text(task.as_ref().map(|task| task.goal.as_str())))
