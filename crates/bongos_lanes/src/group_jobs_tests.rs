@@ -757,6 +757,7 @@ fn held_claim(item: &str) -> String {
             cancels: 0,
             held_by: Some(item.to_string()),
             ending: None,
+            limit_ends: 0,
         }),
         ..TaskClaim::default()
     };
