@@ -448,7 +448,8 @@ fn problems_skip_a_removed_workflow_and_a_folder_name_that_is_not_plain() {
         landing::problems(
             &workflows,
             &["leftover".to_string(), "gone".to_string()],
-            &[]
+            &[],
+            None
         )
         .is_empty()
     );
@@ -456,6 +457,7 @@ fn problems_skip_a_removed_workflow_and_a_folder_name_that_is_not_plain() {
         &workflows,
         &["../escape".to_string(), "a/b".to_string(), "..".to_string()],
         &[],
+        None,
     );
     assert_eq!(lines.len(), 3, "{lines:?}");
     // A definition that does not parse is a line of its own, with no node.
@@ -465,7 +467,7 @@ fn problems_skip_a_removed_workflow_and_a_folder_name_that_is_not_plain() {
         "schema = 1\nname = \n",
     )
     .unwrap();
-    let lines = landing::problems(&workflows, &["torn".to_string()], &[]);
+    let lines = landing::problems(&workflows, &["torn".to_string()], &[], None);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with("workflow torn: "), "{lines:?}");
 }

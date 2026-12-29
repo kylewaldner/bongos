@@ -128,17 +128,20 @@ impl LandingCheck for WorkflowValid {
         let workflows = input.root.join(DEFINITIONS_DIR).join(WORKFLOWS_DIR);
         let touched = input.summary.workflows_touched.clone();
         let hooks = input.rules.hooks().to_vec();
-        async move { CheckOutcome::from_refusals(problems(&workflows, &touched, &hooks)) }.boxed()
+        let needs = input.rules.node_key_rule("needs");
+        async move { CheckOutcome::from_refusals(problems(&workflows, &touched, &hooks, needs)) }.boxed()
     }
 }
 
 /// The errors of the workflows in `touched` (folder names under `workflows`), one line each.
 /// A folder with no `workflow.toml` (a workflow the change removed) has nothing to validate. The
-/// `hooks` (other crates' checks of `workflow: validate`) judge a landing too.
+/// `hooks` (other crates' checks of `workflow: validate`) judge a landing too, and `needs` is the
+/// rule a contributor declared for a node's `needs` (`None`: nodes with `needs` are refused).
 pub fn problems(
     workflows: &Path,
     touched: &[String],
     hooks: &[bongos_workflow_model::NamedHook],
+    needs: Option<bongos_workflow_model::NodeKeyRule>,
 ) -> Vec<String> {
     let mut folders: Vec<&str> = touched.iter().map(String::as_str).collect();
     folders.sort_unstable();
@@ -171,7 +174,11 @@ pub fn problems(
             overrides: Vec::new(),
         };
         let (mut report, definition) =
-            check_parsed_in(&resolved, ValidationContext::default(), |_, _| {});
+            check_parsed_in(
+                &resolved,
+                ValidationContext::default().with_needs(needs.clone()),
+                |_, _| {},
+            );
         // The checks other crates add to `workflow: validate` judge a landing too.
         if let Some(definition) = definition {
             report

@@ -1,10 +1,6 @@
 Definitions
 definitions/workflows/ghosty:8: pool-references: pool `ghost` is not declared in pools/pools.toml
-# false problem: removed by the needs change
-definitions/workflows/ghosty/workflow.toml:8: workflow: node work: `needs` is not available (pools are off: pools.enabled)
 definitions/workflows/ghosty/workflow.toml:8: workflow: pool `ghost` is not declared in pools/pools.toml
-# false problem: removed by the needs change
-definitions/workflows/needy/workflow.toml:8: workflow: node work: `needs` is not available (pools are off: pools.enabled)
 
 Not checked (needs GitHub)
   token reach
@@ -30,4 +26,4 @@ Machine checks not run
   program-interpreters
   open-projects
 
-4 problems (definitions 4, machine 0, hosted offline 0)
+2 problems (definitions 2, machine 0, hosted offline 0)

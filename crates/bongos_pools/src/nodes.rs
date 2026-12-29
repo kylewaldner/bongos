@@ -41,7 +41,7 @@ use bongos_pools_model::{
 };
 use bongos_workflow::process::ProcessRecord;
 use bongos_workflow::{
-    Admission, NodeAdmission, NodeNeeds, NodeStatus, NodeStatusSource, NodeWait,
+    Admission, NodeAdmission, NodeStatus, NodeStatusSource, NodeWait,
 };
 use bongos_workflow_model::definition::Node;
 use bongos_workflow_model::{Definition, Diagnostic, NodeKey, Severity};
@@ -63,13 +63,9 @@ pub fn node_needs(node: &Node) -> Result<Vec<Need>, String> {
     }
 }
 
-/// The validator of a node's `needs` ([`NodeNeeds::set`]): while `pools.enabled` is off it is
-/// not available; otherwise each entry must parse. Whether each pool is declared is the
-/// `pool-references` check's.
+/// The rule of a node's `needs`, declared while `pools.enabled` is on: each entry must parse.
+/// Whether each pool is declared is the `pool-references` check's.
 pub fn validate_node_needs(node: &Node) -> Vec<Diagnostic> {
-    if !crate::enabled() {
-        return NodeNeeds::not_available(node).into_iter().collect();
-    }
     let Some(needs) = &node.needs else {
         return Vec::new();
     };

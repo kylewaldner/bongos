@@ -11,10 +11,9 @@
 //!
 //! In an expected file a line that starts with `# ` is a comment: it is skipped when comparing,
 //! and when the files are regenerated it stays above the line that follows it. A comment of
-//! `# false problem: removed by the needs change` or `# false problem: removed by the lane keys
-//! change` marks a line the check prints today although the declaring feature accepts it (the
-//! node `needs` and the lane table keys are validated through process statics that only the
-//! app's start fills).
+//! `# false problem: removed by the lane keys change` marks a line the check prints today although
+//! the declaring feature accepts it (the lane table keys are validated through a process static
+//! that only the app's start fills).
 //!
 //! The `facts` file is optional: one `name: values` line per fact the machine gave, values
 //! separated by commas (`workflow_layers: a, b`, `mcp_servers.claude: github`,
