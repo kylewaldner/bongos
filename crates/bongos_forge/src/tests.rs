@@ -2406,6 +2406,68 @@ fn store_workflow_state() {
     );
 }
 
+#[test]
+fn store_pr_files_and_disable_log() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    assert!(!fake.has_files());
+    let pr = PrInfo {
+        number: 41,
+        url: "https://example.com/pull/41".into(),
+        state: PrState::Open,
+        head_branch: "topic".into(),
+        base_branch: "main".into(),
+        merge_commit: None,
+    };
+    fake.put_pr(&repo(), pr.clone());
+    assert_eq!(fake.prs(&repo()), vec![pr.clone()]);
+    assert_eq!(fake.pr_find(&opts, &repo(), "topic"), Ok(Some(pr)));
+    assert!(!fake.has_files());
+    fake.put_file(&repo(), "main", "a.txt", "a");
+    assert!(fake.has_files());
+
+    // Disabling needs the file on the default branch once the repository asks for it.
+    fake.require_workflow_file_to_disable(&repo());
+    assert_eq!(
+        fake.workflow_disable(&opts, &repo(), "ci.yml"),
+        Err(ForgeError::NotFound)
+    );
+    fake.put_file(&repo(), "main", ".github/workflows/ci.yml", "x");
+    assert_eq!(fake.workflow_disable(&opts, &repo(), "ci.yml"), Ok(()));
+    fake.fail_once("workflow_disable", ForgeError::Offline);
+    assert_eq!(
+        fake.workflow_disable(&opts, &repo(), "ci.yml"),
+        Err(ForgeError::Offline)
+    );
+    assert_eq!(
+        fake.disabled_workflows(),
+        vec![(repo().to_string(), "ci.yml".to_string())]
+    );
+}
+
+#[test]
+fn note_call_records_and_takes_injected_failures() {
+    let fake = FakeForge::new();
+    fake.fail_nth("push_branch", 2, ForgeError::Offline);
+    assert_eq!(fake.note_call("push_branch", vec!["a".into()]), Ok(()));
+    assert_eq!(
+        fake.note_call("push_branch", vec!["b".into()]),
+        Err(ForgeError::Offline)
+    );
+    assert_eq!(fake.note_call("push_branch", vec![]), Ok(()));
+    let methods: Vec<_> = fake.calls().iter().map(|call| call.method).collect();
+    assert_eq!(methods, ["push_branch"; 3]);
+    assert_eq!(fake.calls()[0].args, ["a"]);
+    fake.clear_calls();
+    assert!(fake.calls().is_empty());
+    // The numbering goes on: the next failure is for the call after the three made.
+    fake.fail_once("push_branch", ForgeError::Denied);
+    assert_eq!(
+        fake.note_call("push_branch", vec![]),
+        Err(ForgeError::Denied)
+    );
+}
+
 /// Runs git with no global or system configuration.
 #[allow(
     clippy::disallowed_methods,

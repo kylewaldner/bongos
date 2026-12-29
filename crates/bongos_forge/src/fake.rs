@@ -88,6 +88,8 @@ struct RepoStore {
     environment_secrets: BTreeMap<String, BTreeSet<String>>,
     organization_secrets: BTreeSet<String>,
     workflows: BTreeMap<String, WorkflowState>,
+    /// `workflow_disable` needs the workflow file on the default branch.
+    disable_needs_file: bool,
     /// Made only to hold pull requests (by [`FakeForge::over_git`]); it answers nothing else
     /// until the repository is seeded.
     prs_only: bool,
@@ -111,6 +113,7 @@ impl RepoStore {
             environment_secrets: BTreeMap::new(),
             organization_secrets: BTreeSet::new(),
             workflows: BTreeMap::new(),
+            disable_needs_file: false,
             prs_only: false,
         }
     }
@@ -192,6 +195,8 @@ struct Inner {
     actions_permissions: Script<ActionsPermissions>,
     selected_actions: Script<SelectedActions>,
     caches: Vec<CacheEntry>,
+    /// The `(repository, workflow)` of each successful `workflow_disable`, in call order.
+    disabled: Vec<(String, String)>,
     tree: Script<Vec<TreeBlob>>,
     list_dir: Script<Option<Vec<String>>>,
     /// Whether `tree` answers as the provider does for a tree too large to list.
@@ -654,6 +659,50 @@ impl FakeForge {
             .insert(name.to_string());
     }
 
+    /// Adds a pull request as it is, with its number. Seeds the repository.
+    pub fn put_pr(&self, repo: &RepoRef, pr: PrInfo) {
+        self.lock().store(repo).prs.push(pr);
+    }
+
+    /// Whether any seeded repository holds a file at any ref.
+    pub fn has_files(&self) -> bool {
+        self.lock()
+            .stores
+            .values()
+            .any(|store| store.files.values().any(|files| !files.is_empty()))
+    }
+
+    /// From now on `workflow_disable` on the repository answers `NotFound` unless the workflow
+    /// file `.github/workflows/<workflow>` is on its default branch in the store, as the
+    /// provider does. Seeds the repository.
+    pub fn require_workflow_file_to_disable(&self, repo: &RepoRef) {
+        self.lock().store(repo).disable_needs_file = true;
+    }
+
+    /// The `(repository, workflow)` of every `workflow_disable` call that succeeded, in call
+    /// order.
+    pub fn disabled_workflows(&self) -> Vec<(String, String)> {
+        self.lock().disabled.clone()
+    }
+
+    /// Forgets the recorded calls (see [`Self::calls`]); call counts, and so the numbering of
+    /// [`Self::fail_nth`], go on.
+    pub fn clear_calls(&self) {
+        self.lock().calls.clear();
+    }
+
+    /// Records a call of an interface that shares this log (for example git writes next to the
+    /// forge): the call is recorded and counted under `method`, and an injected failure for it
+    /// (see [`Self::fail_nth`], [`Self::fail_always`]) is returned.
+    pub fn note_call(&self, method: &'static str, args: Vec<String>) -> Result<(), ForgeError> {
+        let mut inner = self.lock();
+        Self::record(&mut inner, method, &CallOptions::default(), args);
+        match Self::count_call(&mut inner, method) {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
     /// Sets the enabled state of a workflow (named as the calls name it). Seeds the repository.
     pub fn set_workflow_state(&self, repo: &RepoRef, workflow: &str, state: WorkflowState) {
         self.lock()
@@ -927,27 +976,41 @@ impl Forge for FakeForge {
         repo: &RepoRef,
         workflow: &str,
     ) -> Result<(), ForgeError> {
-        answer!(
-            self,
-            opts,
-            workflow_disable,
-            "workflow_disable",
-            v([repo.to_string(), workflow.into()]),
-            inner => inner
-                .over_git(|base| {
-                    let path = format!(".github/workflows/{workflow}");
-                    match crate::fake_git::has_file_on_default_branch(base, repo, &path)? {
-                        true => Ok(()),
-                        false => Err(ForgeError::NotFound),
-                    }
-                })
-                .or_else(|| inner.stored(repo, |store| {
-                    store
-                        .workflows
-                        .insert(workflow.to_string(), WorkflowState::Disabled);
-                    Ok(())
-                }))
-        )
+        let result = (|| {
+            answer!(
+                self,
+                opts,
+                workflow_disable,
+                "workflow_disable",
+                v([repo.to_string(), workflow.into()]),
+                inner => inner
+                    .over_git(|base| {
+                        let path = format!(".github/workflows/{workflow}");
+                        match crate::fake_git::has_file_on_default_branch(base, repo, &path)? {
+                            true => Ok(()),
+                            false => Err(ForgeError::NotFound),
+                        }
+                    })
+                    .or_else(|| inner.stored(repo, |store| {
+                        let on_default_branch = store
+                            .files_at(&store.info.default_branch)
+                            .any(|(path, _)| *path == format!(".github/workflows/{workflow}"));
+                        if store.disable_needs_file && !on_default_branch {
+                            return Err(ForgeError::NotFound);
+                        }
+                        store
+                            .workflows
+                            .insert(workflow.to_string(), WorkflowState::Disabled);
+                        Ok(())
+                    }))
+            )
+        })();
+        if result.is_ok() {
+            self.lock()
+                .disabled
+                .push((repo.to_string(), workflow.to_string()));
+        }
+        result
     }
 
     fn workflow_view(
