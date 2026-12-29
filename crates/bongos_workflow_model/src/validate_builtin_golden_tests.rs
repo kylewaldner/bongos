@@ -80,20 +80,9 @@ kind = "success"
 }
 
 fn assert_golden(text: &str, expected: &[&str]) {
-    use std::io::Write;
-    let _ = expected;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("/tmp/claude-1001/golden.txt")
-        .unwrap();
-    writeln!(
-        f,
-        "{}\t{:?}",
-        std::thread::current().name().unwrap(),
-        rendered(text)
-    )
-    .unwrap();
+    let actual = rendered(text);
+    let expected: Vec<String> = expected.iter().map(|line| line.to_string()).collect();
+    assert_eq!(actual, expected, "golden mismatch for case:\n{text}");
 }
 
 #[test]
