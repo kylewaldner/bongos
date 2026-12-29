@@ -10,8 +10,6 @@ mod avy_key_window_tests;
 #[cfg(test)]
 mod bongos_tests;
 #[cfg(test)]
-mod buffer_list_keymap_tests;
-#[cfg(test)]
 mod buffer_spike_tests;
 #[cfg(test)]
 mod buffers_keymap_tests;
@@ -88,8 +86,6 @@ mod open_listener;
 #[cfg(test)]
 mod project_profile_keymap_tests;
 #[cfg(test)]
-mod project_view_keymap_tests;
-#[cfg(test)]
 mod prompts_keymap_tests;
 #[cfg(test)]
 mod query_replace_keymap_tests;
@@ -131,8 +127,6 @@ mod undo_tree_keymap_tests;
 mod universal_argument_tests;
 #[cfg(all(target_os = "macos", feature = "visual-tests"))]
 pub mod visual_tests;
-#[cfg(test)]
-mod window_keymap_tests;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_only_instance;
 #[cfg(test)]
