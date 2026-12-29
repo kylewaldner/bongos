@@ -8,10 +8,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_checks_model::evidence::{EvidenceRecord, Params, TreeKind};
-use bongos_checks_model::flaky::{self, FlakyOutcome, Registry, TestOutcome, TestVerdict};
+use bongos_checks_model::flaky::{self, FlakyOutcome, TestOutcome, TestVerdict};
 use bongos_checks_model::verdict::{NoVerdictReason, Verdict};
 use bongos_project_repo::StateWriter;
-use bongos_project_repo_model::{Author, ChangeMeta};
 use futures::channel::oneshot;
 use gpui::{App, AsyncApp, Task, TestAppContext};
 use tempfile::TempDir;
@@ -28,9 +27,8 @@ use crate::flaky_state::{
     ChangeKind, ClosingRow, ClosingSource, SliceOf, WatchRow, get_closing, get_proof, get_watch,
     put_closing,
 };
-use crate::flaky_writer::{LandOutcome, RegistryRepo};
 use crate::run::Now;
-use crate::test_support::fakes::{FakeQueue, FileStyle};
+use crate::test_support::fakes::{FakeQueue, FakeRegistryRepo, FileStyle};
 use crate::test_support::{record, writer};
 
 const PROJECT: &str = "project-1";
@@ -49,12 +47,6 @@ const EMPTY: &str = "version = 1\n\n[registry]\nqueue = \"fixes\"\n";
 /// `billing::retry` names `fixes#1`.
 fn registered() -> String {
     format!("{EMPTY}\n[[test]]\ncheck = \"tests\"\nkey = \"billing::retry\"\nitem = \"fixes#1\"\n")
-}
-
-fn parse(text: &str) -> Registry {
-    let (registry, findings) = flaky::parse(text);
-    assert!(findings.is_empty(), "{findings:?}");
-    registry
 }
 
 fn now() -> Now {
@@ -115,193 +107,15 @@ impl ItemOne for FakeQueue {
 // The fake repository: each landing runs the landing guard's proof check against the watched
 // state stores and is refused when it does not pass.
 
-#[derive(Default)]
-struct RepoState {
-    master: Option<String>,
-    copies: BTreeMap<String, String>,
-    next_id: u32,
-    landed: u32,
-    /// How many of the next landings are refused.
-    refusals: u32,
-    /// Whether the next landing is sent as a pull request.
-    send_next: bool,
-    /// The changes sent as a pull request that wait for it.
-    waiting: BTreeMap<String, String>,
-    proofs: Vec<Arc<StateWriter>>,
-    /// Runs once right after the next landing.
-    after_land: Option<Box<dyn FnOnce()>>,
-    /// The next read of master waits for this gate.
-    master_gate: Option<oneshot::Receiver<()>>,
+/// What the tests ask of the repository's master.
+trait MasterEntry {
+    /// Whether master's registry has the test's entry.
+    fn has_entry(&self) -> bool;
 }
 
-#[derive(Clone, Default)]
-struct FakeRepo(Rc<RefCell<RepoState>>);
-
-impl FakeRepo {
-    fn new(master: &str) -> Self {
-        let repo = FakeRepo::default();
-        repo.0.borrow_mut().master = Some(master.to_string());
-        repo
-    }
-
-    fn watch(&self, state: &Arc<StateWriter>) {
-        self.0.borrow_mut().proofs.push(state.clone());
-    }
-
-    fn master(&self) -> Registry {
-        parse(self.0.borrow().master.as_deref().unwrap())
-    }
-
+impl MasterEntry for FakeRegistryRepo {
     fn has_entry(&self) -> bool {
         self.master().lookup(CHECK, RETRY).is_some()
-    }
-
-    fn landed(&self) -> u32 {
-        self.0.borrow().landed
-    }
-
-    fn refuse(&self, count: u32) {
-        self.0.borrow_mut().refusals = count;
-    }
-
-    fn send_next(&self) {
-        self.0.borrow_mut().send_next = true;
-    }
-
-    fn after_land(&self, run: impl FnOnce() + 'static) {
-        self.0.borrow_mut().after_land = Some(Box::new(run));
-    }
-
-    /// The next read of master waits until the returned sender is used or dropped.
-    fn gate_master(&self) -> oneshot::Sender<()> {
-        let (open, gate) = oneshot::channel();
-        self.0.borrow_mut().master_gate = Some(gate);
-        open
-    }
-
-    /// Someone merges every waiting request: master becomes its text.
-    fn merge_all(&self) {
-        let mut state = self.0.borrow_mut();
-        let waiting = std::mem::take(&mut state.waiting);
-        for (_, text) in waiting {
-            state.master = Some(text);
-            state.landed += 1;
-        }
-    }
-}
-
-impl RegistryRepo for FakeRepo {
-    fn master_registry(
-        &self,
-        _project: &str,
-        cx: &mut App,
-    ) -> Task<Result<Option<String>, String>> {
-        let gate = self.0.borrow_mut().master_gate.take();
-        match gate {
-            None => Task::ready(Ok(self.0.borrow().master.clone())),
-            Some(gate) => {
-                let this = self.clone();
-                cx.spawn(async move |_| {
-                    gate.await.ok();
-                    Ok(this.0.borrow().master.clone())
-                })
-            }
-        }
-    }
-
-    fn open_copies(
-        &self,
-        _project: &str,
-        _author: &Author,
-        _cx: &mut App,
-    ) -> Result<Vec<String>, String> {
-        Ok(Vec::new())
-    }
-
-    fn create_copy(
-        &self,
-        _project: &str,
-        _author: &Author,
-        _cx: &mut App,
-    ) -> Task<Result<String, String>> {
-        let mut state = self.0.borrow_mut();
-        state.next_id += 1;
-        let id = format!("c{}", state.next_id);
-        let text = state.master.clone().unwrap_or_default();
-        state.copies.insert(id.clone(), text);
-        Task::ready(Ok(id))
-    }
-
-    fn write_registry(&self, _project: &str, change_id: &str, text: &str) -> Result<(), String> {
-        self.0
-            .borrow_mut()
-            .copies
-            .insert(change_id.to_string(), text.to_string());
-        Ok(())
-    }
-
-    fn land(
-        &self,
-        _project: &str,
-        change_id: &str,
-        _meta: ChangeMeta,
-        _cx: &mut App,
-    ) -> Task<Result<LandOutcome, String>> {
-        let outcome = {
-            let mut state = self.0.borrow_mut();
-            let text = state.copies.remove(change_id).unwrap_or_default();
-            if state.refusals > 0 {
-                state.refusals -= 1;
-                Ok(LandOutcome::Refused {
-                    reason: "the landing queue is down".to_string(),
-                })
-            } else {
-                let guarded = diff(state.master.as_deref(), Some(&text)).is_ok_and(|differences| {
-                    state.proofs.iter().any(|store| {
-                        store.read(read_facts).is_ok_and(|facts| {
-                            differences
-                                .iter()
-                                .all(|difference| proven(difference, &facts))
-                        })
-                    })
-                });
-                if !guarded {
-                    Ok(LandOutcome::Refused {
-                        reason: "flaky.toml: the change has no proof".to_string(),
-                    })
-                } else if std::mem::take(&mut state.send_next) {
-                    state.waiting.insert(change_id.to_string(), text);
-                    Ok(LandOutcome::Sent {
-                        reason: "sent as pull request #7".to_string(),
-                    })
-                } else {
-                    state.master = Some(text);
-                    state.landed += 1;
-                    Ok(LandOutcome::Landed {
-                        commit: format!("r{}", state.landed),
-                    })
-                }
-            }
-        };
-        let after = self.0.borrow_mut().after_land.take();
-        if let Some(after) = after {
-            after();
-        }
-        Task::ready(outcome)
-    }
-
-    fn discard(&self, _project: &str, change_id: &str, _cx: &mut App) -> Task<Result<(), String>> {
-        self.0.borrow_mut().copies.remove(change_id);
-        Task::ready(Ok(()))
-    }
-
-    fn waits_for_request(
-        &self,
-        _project: &str,
-        change_id: &str,
-        _cx: &mut App,
-    ) -> Result<bool, String> {
-        Ok(self.0.borrow().waiting.contains_key(change_id))
     }
 }
 
@@ -442,7 +256,7 @@ impl Repeats for FakeRepeats {
 struct Fixture {
     state: Arc<StateWriter>,
     queue: FakeQueue,
-    repo: FakeRepo,
+    repo: FakeRegistryRepo,
     repeats: FakeRepeats,
     closer: Rc<Closer>,
     _root: TempDir,
@@ -469,7 +283,7 @@ fn sighting_record() -> EvidenceRecord {
 }
 
 /// An engine over `repo` and `queue`, holding the evidence of the test's latest sighting.
-fn engine(repo: &FakeRepo, queue: &FakeQueue) -> Fixture {
+fn engine(repo: &FakeRegistryRepo, queue: &FakeQueue) -> Fixture {
     let fixture = engine_without_sighting(repo, queue);
     fixture
         .state
@@ -478,7 +292,7 @@ fn engine(repo: &FakeRepo, queue: &FakeQueue) -> Fixture {
     fixture
 }
 
-fn engine_without_sighting(repo: &FakeRepo, queue: &FakeQueue) -> Fixture {
+fn engine_without_sighting(repo: &FakeRegistryRepo, queue: &FakeQueue) -> Fixture {
     let root = TempDir::new().unwrap();
     let state = writer(&root);
     repo.watch(&state);
@@ -498,7 +312,7 @@ fn engine_without_sighting(repo: &FakeRepo, queue: &FakeQueue) -> Fixture {
 /// An engine whose master registers the test with its item `Done`.
 fn fixture() -> Fixture {
     engine(
-        &FakeRepo::new(&registered()),
+        &FakeRegistryRepo::land_into_master(&registered()),
         &queue_with(FlakyItemState::Done),
     )
 }
@@ -666,7 +480,10 @@ async fn a_reopen_right_after_the_landing_leaves_the_item_open(cx: &mut TestAppC
 async fn a_crash_after_the_landing_closes_the_item_on_the_next_pass(cx: &mut TestAppContext) {
     // What a crash between the landing and the close leaves: the closing record, the entry gone,
     // the item still done.
-    let fixture = engine(&FakeRepo::new(EMPTY), &queue_with(FlakyItemState::Done));
+    let fixture = engine(
+        &FakeRegistryRepo::land_into_master(EMPTY),
+        &queue_with(FlakyItemState::Done),
+    );
     fixture.write_closing(0);
 
     let ended = fixture.pass(&mut cx.to_async()).await;
@@ -722,7 +539,7 @@ async fn a_failed_landing_is_retried_on_the_next_pass_from_the_closing_record(
     cx: &mut TestAppContext,
 ) {
     let fixture = fixture();
-    fixture.repo.refuse(1);
+    fixture.repo.refusals(1);
 
     let first = fixture.pass(&mut cx.to_async()).await;
 
@@ -841,7 +658,7 @@ async fn a_note_that_failed_to_write_is_written_by_the_next_pass(cx: &mut TestAp
 #[gpui::test]
 async fn no_evidence_of_a_sighting_leaves_the_item_done_with_its_note(cx: &mut TestAppContext) {
     let unknown = engine_without_sighting(
-        &FakeRepo::new(&registered()),
+        &FakeRegistryRepo::land_into_master(&registered()),
         &queue_with(FlakyItemState::Done),
     );
     unknown.queue.note_failures(1);
@@ -911,17 +728,22 @@ async fn a_repeat_with_no_verdict_stops_without_reopening_or_closing(cx: &mut Te
 #[gpui::test]
 async fn no_done_item_or_no_registry_does_nothing(cx: &mut TestAppContext) {
     for queue in [empty_queue(), queue_with(FlakyItemState::Open)] {
-        let fixture = engine(&FakeRepo::new(&registered()), &queue);
+        let fixture = engine(&FakeRegistryRepo::land_into_master(&registered()), &queue);
         assert!(fixture.pass(&mut cx.to_async()).await.is_empty());
         assert_eq!(fixture.repeats.runs(), 0);
         assert_eq!(fixture.repo.landed(), 0);
     }
     // A done item whose test has no entry is not the closer's.
-    let unregistered = engine(&FakeRepo::new(EMPTY), &queue_with(FlakyItemState::Done));
+    let unregistered = engine(
+        &FakeRegistryRepo::land_into_master(EMPTY),
+        &queue_with(FlakyItemState::Done),
+    );
     assert!(unregistered.pass(&mut cx.to_async()).await.is_empty());
     assert_eq!(unregistered.repeats.runs(), 0);
     // No registry at master.
-    let none = engine(&FakeRepo::default(), &queue_with(FlakyItemState::Done));
+    let no_registry = FakeRegistryRepo::land_into_master(EMPTY);
+    no_registry.set_master(None);
+    let none = engine(&no_registry, &queue_with(FlakyItemState::Done));
     assert!(none.pass(&mut cx.to_async()).await.is_empty());
     assert_eq!(none.repeats.runs(), 0);
     assert!(none.queue.closes().is_empty());
@@ -1010,7 +832,7 @@ async fn the_closer_skips_a_project_run_sighting_and_verifies_on_the_task_sighti
 #[gpui::test]
 async fn only_project_run_sightings_leave_the_item_done_with_no_evidence(cx: &mut TestAppContext) {
     let fixture = engine_without_sighting(
-        &FakeRepo::new(&registered()),
+        &FakeRegistryRepo::land_into_master(&registered()),
         &queue_with(FlakyItemState::Done),
     );
     fixture
@@ -1146,7 +968,7 @@ fn slice_pass(n: u32) -> EvidenceRecord {
 fn project_fixture(cx: &mut TestAppContext, on: bool) -> Fixture {
     project_close(cx, on);
     let fixture = engine_without_sighting(
-        &FakeRepo::new(&registered()),
+        &FakeRegistryRepo::land_into_master(&registered()),
         &queue_with(FlakyItemState::Done),
     );
     fixture.store(&slice_sighting());
