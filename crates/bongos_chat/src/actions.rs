@@ -4,9 +4,9 @@
 
 use std::any::TypeId;
 
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::FeatureGate;
 use gpui::App;
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 
 use crate::ChatsSettings;
 
@@ -131,18 +131,12 @@ pub fn action_types() -> Vec<TypeId> {
 /// Hides the `chat` actions from the command palette while `chats.enabled` is false and shows
 /// them while it is true. Call after `command_palette_hooks::init`.
 pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+    palette_gate().install(cx);
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = ChatsSettings::get_global(cx).enabled;
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// The palette gate of the `chat` actions, `chat: dump view` included in debug builds.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("chats", action_types(), |cx| {
+        ChatsSettings::get_global(cx).enabled
+    })
 }
