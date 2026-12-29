@@ -115,3 +115,11 @@ async fn test_window_without_paint_draws_fewer_frames(cx: &mut TestAppContext) {
         "the default paints: {again} against {before}"
     );
 }
+
+#[gpui::test]
+async fn test_window_the_root_exists_without_files(cx: &mut TestAppContext) {
+    use fs::Fs as _;
+
+    let world = app_with_window(cx, Options::default()).await;
+    assert!(world.fs.is_dir(std::path::Path::new("/root")).await);
+}

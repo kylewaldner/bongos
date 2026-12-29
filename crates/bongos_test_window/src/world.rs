@@ -109,24 +109,30 @@ pub async fn app_with_window(cx: &mut TestAppContext, options: Options<'_>) -> W
         if let Some(before) = before {
             before(cx);
         }
-        if !minibuffer_hosts.is_empty() {
-            let hosts: Vec<String> = minibuffer_hosts
-                .iter()
-                .map(|host| host.to_string())
-                .collect();
+        app_state
+    });
+    // In its own update, so the setting's observers have run before the window exists.
+    if !minibuffer_hosts.is_empty() {
+        let hosts: Vec<String> = minibuffer_hosts
+            .iter()
+            .map(|host| host.to_string())
+            .collect();
+        cx.update(|cx| {
             cx.update_global::<SettingsStore, _>(|store, cx| {
                 store.update_user_settings(cx, |content| {
                     content.minibuffer.get_or_insert_default().enabled_for = Some(hosts);
                 });
             });
-        }
-        app_state
-    });
+        });
+    }
 
     let fs = app_state.fs.as_fake();
+    fs.create_dir(Path::new(root))
+        .await
+        .expect("the root directory is created");
     for (path, content) in files {
         let full = Path::new(root).join(path);
-        if let Some(parent) = full.parent() {
+        if let Some(parent) = full.parent().filter(|parent| *parent != Path::new(root)) {
             fs.create_dir(parent)
                 .await
                 .expect("the parent directory is created");
