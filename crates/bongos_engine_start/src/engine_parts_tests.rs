@@ -1,0 +1,352 @@
+//! The engine's parts: each kind of process starts today's parts in today's order, a part shared
+//! by both is in both orders, and no binary starts a part's crate outside `engine_parts.rs`.
+
+use std::cell::RefCell;
+
+use gpui::{App, TestAppContext};
+
+use crate::engine_parts::{EngineRole, Part, PartRole, order, run, started};
+
+/// The order a window starts its parts in, written out.
+const WINDOW: &[Part] = &[
+    Part::ApprovalsWatch,
+    Part::ApprovalSigner,
+    Part::WindowHosting,
+    Part::InboxEngine,
+    Part::Work,
+    Part::Workflow,
+    Part::Checks,
+    Part::Lanes,
+    Part::Notify,
+    Part::Authority,
+    Part::Mcp,
+    Part::Graph,
+    Part::Pools,
+    Part::GroupJobs,
+    Part::WorkSeams,
+    Part::LandingGroup,
+    Part::RecordsSink,
+    Part::ProjectProfile,
+    Part::Unattended,
+    Part::Supervision,
+    Part::ProjectCheck,
+    Part::SupervisionWriter,
+    Part::EngineHost,
+];
+
+/// The order an engine host starts its parts in, written out.
+const HOST: &[Part] = &[
+    Part::ApprovalsWatch,
+    Part::InboxEngine,
+    Part::Work,
+    Part::Workflow,
+    Part::Mcp,
+    Part::Checks,
+    Part::Lanes,
+    Part::Notify,
+    Part::NotifyHost,
+    Part::HostedSetup,
+    Part::Graph,
+    Part::Pools,
+    Part::GroupJobs,
+    Part::ProjectProfile,
+    Part::CacheFacts,
+    Part::ProjectCheck,
+    Part::Unattended,
+    Part::Supervision,
+    Part::SupervisionWriter,
+    Part::EngineHost,
+    Part::Authority,
+];
+
+/// Every part, once.
+const ALL: &[Part] = &[
+    Part::ApprovalsWatch,
+    Part::InboxEngine,
+    Part::Work,
+    Part::Workflow,
+    Part::Mcp,
+    Part::Checks,
+    Part::Lanes,
+    Part::Notify,
+    Part::NotifyHost,
+    Part::HostedSetup,
+    Part::Graph,
+    Part::Pools,
+    Part::GroupJobs,
+    Part::WorkSeams,
+    Part::LandingGroup,
+    Part::ProjectProfile,
+    Part::CacheFacts,
+    Part::ProjectCheck,
+    Part::Unattended,
+    Part::Supervision,
+    Part::SupervisionWriter,
+    Part::EngineHost,
+    Part::Authority,
+    Part::WindowHosting,
+    Part::ApprovalSigner,
+    Part::RecordsSink,
+];
+
+// The tables, not a run of the real parts: those register process-wide exporters and read the
+// process's data directory, which a test must not touch. `run` is checked with stand-in bodies.
+#[test]
+fn each_role_starts_todays_parts_in_todays_order() {
+    assert_eq!(order(EngineRole::Window), WINDOW);
+    assert_eq!(order(EngineRole::Host), HOST);
+}
+
+#[test]
+fn a_part_is_in_the_orders_of_its_roles_only() {
+    for &part in ALL {
+        let in_window = order(EngineRole::Window).contains(&part);
+        let in_host = order(EngineRole::Host).contains(&part);
+        let expected = match part.role() {
+            PartRole::Both => (true, true),
+            PartRole::Window => (true, false),
+            PartRole::Host => (false, true),
+        };
+        assert_eq!((in_window, in_host), expected, "{part:?}");
+    }
+    for role in [EngineRole::Window, EngineRole::Host] {
+        let parts = order(role);
+        let mut sorted = parts.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), parts.len(), "{role:?} starts each part once");
+    }
+}
+
+// Suspected drift, which a later change may align: these window parts are seams the engine runs
+// on, not a window's hosting or views, and an engine host starts none of them.
+#[test]
+fn the_host_lacks_the_windows_seams() {
+    // A window's own matters: attaching to or serving a host, signing a person's approvals, and
+    // keeping the group records where its row chips read them.
+    let window_matters = [Part::WindowHosting, Part::ApprovalSigner, Part::RecordsSink];
+    let lacked: Vec<Part> = order(EngineRole::Window)
+        .iter()
+        .copied()
+        .filter(|part| !order(EngineRole::Host).contains(part))
+        .filter(|part| !window_matters.contains(part))
+        .collect();
+    assert_eq!(lacked, vec![Part::WorkSeams, Part::LandingGroup]);
+}
+
+#[gpui::test]
+fn run_records_each_part_as_it_starts_and_calls_between_after_it(cx: &mut TestAppContext) {
+    let calls: RefCell<Vec<(&str, Part, usize)>> = RefCell::new(Vec::new());
+    cx.update(|cx| {
+        assert!(started(cx).is_empty(), "nothing started before a run");
+        run(
+            &[Part::Work, Part::Graph],
+            &mut |part, cx: &mut App| calls.borrow_mut().push(("start", part, started(cx).len())),
+            &mut |part, cx: &mut App| {
+                calls
+                    .borrow_mut()
+                    .push(("between", part, started(cx).len()))
+            },
+            cx,
+        );
+        assert_eq!(started(cx), &[Part::Work, Part::Graph]);
+    });
+    assert_eq!(
+        calls.into_inner(),
+        vec![
+            ("start", Part::Work, 1),
+            ("between", Part::Work, 1),
+            ("start", Part::Graph, 2),
+            ("between", Part::Graph, 2),
+        ]
+    );
+}
+
+/// The starts that make a binary call a part's crate.
+const PART_CALLS: &[&str] = &[
+    "bongos_approvals::watch(",
+    "bongos_approvals::window::init_",
+    "bongos_engine_host::install_window(",
+    "bongos_inbox_engine::init_engine(",
+    "bongos_inbox::init(",
+    "bongos_work::init(",
+    "bongos_workflow::init(",
+    "bongos_mcp::init",
+    "bongos_checks::init(",
+    "bongos_lanes::init(",
+    "bongos_notify::init(",
+    "bongos_notify::set_",
+    "bongos_hosted_setup::init(",
+    "bongos_graph::init(",
+    "bongos_pools::init(",
+    "bongos_lanes::group_jobs::init(",
+    "install_production_seams(",
+    "landing_group::install(",
+    "bongos_lanes::group_jobs::set_records_sink(",
+    "bongos_project_profile::init(",
+    "cache_facts::init(",
+    "project_check::init(",
+    "bongos_unattended::init(",
+    "bongos_supervision::init",
+    "bongos_engine_host::init(",
+    "bongos_authority::init(",
+];
+
+/// The sources of the binaries' starts, by name.
+const SOURCES: &[(&str, &str)] = &[
+    (
+        "bongos/src/main.rs",
+        include_str!("../../bongos/src/main.rs"),
+    ),
+    (
+        "bongos_engine_start/src/engine_host.rs",
+        include_str!("engine_host.rs"),
+    ),
+    (
+        "bongos_engine_start/src/reentry.rs",
+        include_str!("reentry.rs"),
+    ),
+    (
+        "bongos_headless/src/main.rs",
+        include_str!("../../bongos_headless/src/main.rs"),
+    ),
+];
+
+/// What a binary calls outside `engine_parts.rs` on purpose: the file, the call, and why.
+const ALLOWED: &[(&str, &str, &str)] = &[
+    (
+        "bongos/src/main.rs",
+        "bongos_approvals::init(",
+        "the process's approval keys, before the app",
+    ),
+    (
+        "bongos_engine_start/src/reentry.rs",
+        "bongos_approvals::init(",
+        "the process's approval keys, before the app",
+    ),
+    (
+        "bongos_headless/src/main.rs",
+        "bongos_approvals::init(",
+        "the process's approval keys, before the app",
+    ),
+    (
+        "bongos/src/main.rs",
+        "bongos_approvals::project_sources::init(",
+        "a project source: the per-machine records a project removal counts",
+    ),
+    (
+        "bongos/src/main.rs",
+        "bongos_inbox::project_sources::init(",
+        "a project source: the per-machine records a project removal counts",
+    ),
+    (
+        "bongos/src/main.rs",
+        "bongos_work::recent_records::init(",
+        "a project source of the window only: its recent projects",
+    ),
+    (
+        "bongos/src/main.rs",
+        "bongos_engine_start::set_build_identity(",
+        "the version stamp, set before the app",
+    ),
+    (
+        "bongos_headless/src/main.rs",
+        "bongos_engine_start::set_build_identity(",
+        "the version stamp, set before the app",
+    ),
+    (
+        "bongos_engine_start/src/engine_host.rs",
+        "bongos_slack_engine::init_engine_host_in(",
+        "part of the host's network setup, a core start",
+    ),
+    (
+        "bongos/src/main.rs",
+        "Box::new(bongos_inbox::init)",
+        "the window's inbox with its views, a crate a headless binary never links, called by \
+         the inbox part",
+    ),
+    (
+        "bongos/src/main.rs",
+        "Box::new(bongos_work::init)",
+        "the window's work with its views, a crate a headless binary never links, called by the \
+         work part",
+    ),
+    (
+        "bongos/src/main.rs",
+        "install_production_seams(",
+        "the window's group branch seams live in work's view crate, which a headless binary \
+         never links; the app makes the call and the seams part runs it at its place",
+    ),
+    (
+        "bongos/src/main.rs",
+        "bongos_lanes::group_jobs::set_records_sink(",
+        "the window's row chips cache lives in work's view crate, which a headless binary never \
+         links; the app makes the call and the records sink part runs it at its place",
+    ),
+];
+
+/// The calls of `PART_CALLS` in `text`, outside comments, that `allowed` does not name; each
+/// starts where no identifier character is right before it.
+fn part_calls(text: &str, allowed: &[&str]) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let code = line.find("//").map_or(line, |at| &line[..at]);
+        for pattern in PART_CALLS {
+            for (at, _) in code.match_indices(pattern) {
+                let before = code[..at].chars().next_back();
+                if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let covered = |call: &&str| {
+                    code.match_indices(*call)
+                        .any(|(start, _)| start <= at && at < start + call.len())
+                };
+                if allowed.iter().any(covered) {
+                    continue;
+                }
+                found.push(code.trim().to_string());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn the_scan_finds_a_part_started_outside_the_parts() {
+    let seeded = "    bongos_lanes::init(cx);\n    bongos_lanes_ui::init(cx);\n    \
+                  // bongos_graph::init(cx);\n    my_bongos_pools::init(cx);\n";
+    assert_eq!(part_calls(seeded, &[]), vec!["bongos_lanes::init(cx);"]);
+    let seams = "    bongos_work::install_production_seams(None, cx);\n";
+    assert_eq!(part_calls(seams, &[]).len(), 1);
+    assert!(part_calls(seams, &["install_production_seams("]).is_empty());
+}
+
+#[test]
+fn no_binary_starts_a_part_outside_the_parts() {
+    let mut violations = Vec::new();
+    for (name, text) in SOURCES {
+        let allowed: Vec<&str> = ALLOWED
+            .iter()
+            .filter(|(file, _, _)| file == name)
+            .map(|(_, call, _)| *call)
+            .collect();
+        for call in part_calls(text, &allowed) {
+            violations.push(format!("{name}: {call}"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "a binary starts a part's crate outside engine_parts.rs:\n{}",
+        violations.join("\n")
+    );
+    for (file, call, reason) in ALLOWED {
+        let (_, text) = SOURCES
+            .iter()
+            .find(|(name, _)| name == file)
+            .unwrap_or_else(|| panic!("{file} is scanned"));
+        assert!(
+            text.contains(call),
+            "{file} no longer holds {call} ({reason}); drop it from the allowed calls"
+        );
+    }
+}
