@@ -429,7 +429,7 @@ async fn the_key_table_covers_every_emacs_action(cx: &mut gpui::TestAppContext) 
     cx.update(|cx| {
         let names = cx.all_action_names();
         // Every emacs action has an editor key; the cursor toggle is left unbound on purpose.
-        // `pop-global-mark` is a workspace key (`mark_keymap_tests`) and the implementations
+        // `pop-global-mark` is a workspace key (the `mark` keymap table) and the implementations
         // jump stays in the palette. The digit keys carry an argument, so they are tested apart.
         // The goto stack's arrows (center pane editors only) and `xref-history-list` (a workspace
         // key) are tested in `symbol_keymap_tests`.

@@ -2,9 +2,12 @@
 
 pub mod avy;
 pub mod buffer_list;
+pub mod buffers_model;
 pub mod graph;
 pub mod lanes_view;
+pub mod ledger;
 pub mod linear;
+pub mod mark;
 pub mod mcp;
 pub mod minibuffer_style;
 pub mod project_view;
@@ -13,5 +16,8 @@ pub mod runners;
 pub mod server;
 pub mod shell_env;
 pub mod slack;
+pub mod supervision;
 pub mod supervision_view;
+pub mod undo_tree;
 pub mod window;
+pub mod workflow;

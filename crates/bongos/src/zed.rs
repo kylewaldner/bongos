@@ -14,7 +14,7 @@ mod buffer_spike_tests;
 #[cfg(test)]
 mod buffers_keymap_tests;
 #[cfg(test)]
-mod buffers_model_keymap_tests;
+mod buffers_model_key_window_tests;
 #[cfg(test)]
 mod builder_keymap_tests;
 #[cfg(test)]
@@ -48,10 +48,6 @@ mod keymap_test_helpers;
 mod kill_ring_keymap_tests;
 #[cfg(test)]
 mod lanes_keymap_tests;
-#[cfg(test)]
-mod ledger_keymap_tests;
-#[cfg(test)]
-mod mark_keymap_tests;
 #[cfg(test)]
 mod markdown_keymap_tests;
 #[cfg(test)]
@@ -109,8 +105,6 @@ mod slack_key_window_tests;
 #[cfg(test)]
 mod slack_read_tests;
 #[cfg(test)]
-mod supervision_keymap_tests;
-#[cfg(test)]
 mod surface_inventory_tests;
 pub(crate) mod surfaces;
 #[cfg(test)]
@@ -122,7 +116,7 @@ mod terminal_removal_tests;
 #[cfg(test)]
 mod terminals_tests;
 #[cfg(test)]
-mod undo_tree_keymap_tests;
+mod undo_tree_key_window_tests;
 #[cfg(test)]
 mod universal_argument_tests;
 #[cfg(all(target_os = "macos", feature = "visual-tests"))]
@@ -131,8 +125,6 @@ pub mod visual_tests;
 pub(crate) mod windows_only_instance;
 #[cfg(test)]
 mod work_keymap_tests;
-#[cfg(test)]
-mod workflow_keymap_tests;
 #[cfg(test)]
 mod workflow_tests;
 
