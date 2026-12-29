@@ -12,11 +12,11 @@ use bongos_project_repo_model::authority::parse_handoff_trailer;
 use bongos_project_repo_model::checks::{
     CheckOutcome, DECLARATIONS_VALID_CHECK, FileFacts, GROUP_BRANCHES_CHECK, GroupsInput,
     HOSTED_PROTECTED_CHECK, LiveFacts, NO_CYCLE_CHECK, NO_STATE_CHECK, PROTECTED_CHANGES_CHECK,
-    REFERENCES_CHECK, RELEASE_PIN_CHECK, SCHEMA_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK,
-    STARTED_UNCHANGED_CHECK, SizeLimits, StagedTodoMove, Stamp, StartedInput,
+    REFERENCES_CHECK, RELEASE_PIN_CHECK, Reference, SCHEMA_CHECK, SECRETS_CHECK,
+    SIZE_AND_KIND_CHECK, STARTED_UNCHANGED_CHECK, SizeLimits, StagedTodoMove, Stamp, StartedInput,
     approval_policy_problems, compile_secret_patterns, group_branches,
-    landing_declaration_problems, no_cycle, no_state, references_in, schema_problems, secrets,
-    size_and_kind, started_unchanged,
+    landing_declaration_problems, no_cycle, no_state_refusals, references_refusals,
+    schema_problems, secrets_refusals, size_and_kind_refusals, started_unchanged,
 };
 use bongos_project_repo_model::layout::{
     DEFINITIONS_DIR, PROJECT_FILE, TASK_FILE, WORKFLOW_FILE, WORKFLOWS_DIR,
@@ -431,6 +431,14 @@ pub(crate) fn no_state_outcome<'p>(
     paths: impl IntoIterator<Item = &'p str>,
     files: &[(RelPath, Vec<u8>)],
 ) -> CheckOutcome {
+    CheckOutcome::from_refusals(no_state_lines(paths, files))
+}
+
+/// The refusals of check 2, one per problem.
+pub(crate) fn no_state_lines<'p>(
+    paths: impl IntoIterator<Item = &'p str>,
+    files: &[(RelPath, Vec<u8>)],
+) -> Vec<String> {
     let texts: Vec<(String, String)> = files
         .iter()
         .filter(|(path, _)| path.file_name() == TASK_FILE)
@@ -441,7 +449,7 @@ pub(crate) fn no_state_outcome<'p>(
             )
         })
         .collect();
-    no_state(
+    no_state_refusals(
         paths.into_iter().map(|path| -> &str { path }),
         texts
             .iter()
@@ -449,28 +457,37 @@ pub(crate) fn no_state_outcome<'p>(
     )
 }
 
-/// Check 4 over the parsed `tree` whose paths (from the repository root) are `paths`, with the
-/// workflows of the tree's own folder and then those of `rules` resolving a todo's workflow.
-/// Also the workflow names the rule set was asked about and could not resolve. `change` is
-/// master's tree and the change's summary, when there is a master.
+/// Check 4 as an outcome, over the same arguments as [`references_findings`].
 pub(crate) fn references_outcome(
     tree: &DefinitionTree,
     change: Option<(&DefinitionTree, &ChangeSummary)>,
     paths: &[&str],
     rules: &DefinitionRuleSet,
-) -> (CheckOutcome, Vec<String>) {
+) -> CheckOutcome {
+    CheckOutcome::from_refusals(
+        references_findings(tree, change, paths, rules)
+            .into_iter()
+            .map(|refusal| refusal.line)
+            .collect(),
+    )
+}
+
+/// Check 4 over the parsed `tree` whose paths (from the repository root) are `paths`, with the
+/// workflows of the tree's own folder and then those of `rules` resolving a todo's workflow.
+/// The refusals carry the workflow they could not resolve. `change` is
+/// master's tree and the change's summary, when there is a master.
+pub(crate) fn references_findings(
+    tree: &DefinitionTree,
+    change: Option<(&DefinitionTree, &ChangeSummary)>,
+    paths: &[&str],
+    rules: &DefinitionRuleSet,
+) -> Vec<Reference> {
     let prefix = format!("{DEFINITIONS_DIR}/{WORKFLOWS_DIR}/");
-    let unresolved = std::cell::RefCell::new(Vec::new());
     let resolves = |workflow: &str| {
         let file = format!("{prefix}{workflow}/{WORKFLOW_FILE}");
-        let found = paths.iter().any(|path| *path == file) || rules.workflow_resolves(workflow);
-        if !found {
-            unresolved.borrow_mut().push(workflow.to_string());
-        }
-        found
+        paths.iter().any(|path| *path == file) || rules.workflow_resolves(workflow)
     };
-    let outcome = references_in(tree, change, &resolves);
-    (outcome, unresolved.into_inner())
+    references_refusals(tree, change, &resolves)
 }
 
 /// Check 7 over `(path from the repository root, bytes)` of the changed files.
@@ -478,7 +495,15 @@ pub(crate) fn size_and_kind_outcome<'a>(
     files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
     limits: SizeLimits,
 ) -> CheckOutcome {
-    size_and_kind(
+    CheckOutcome::from_refusals(size_and_kind_lines(files, limits))
+}
+
+/// The refusals of check 7, one per problem.
+pub(crate) fn size_and_kind_lines<'a>(
+    files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    limits: SizeLimits,
+) -> Vec<String> {
+    size_and_kind_refusals(
         files.into_iter().map(|(path, bytes)| FileFacts {
             path,
             len: bytes.len() as u64,
@@ -494,38 +519,56 @@ pub(crate) fn secrets_outcome<'a>(
     files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
     patterns: &[String],
 ) -> CheckOutcome {
+    match secrets_lines(files, patterns) {
+        Ok(refusals) => CheckOutcome::from_refusals(refusals),
+        Err(error) => CheckOutcome::no_verdict(error),
+    }
+}
+
+/// The refusals of check 8, one per problem, or why the patterns cannot be read.
+pub(crate) fn secrets_lines<'a>(
+    files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    patterns: &[String],
+) -> Result<Vec<String>, String> {
     match compile_secret_patterns(patterns) {
-        Ok(patterns) => secrets(
+        Ok(patterns) => Ok(secrets_refusals(
             files
                 .into_iter()
                 .filter_map(|(path, bytes)| Some((path, std::str::from_utf8(bytes).ok()?))),
             &patterns,
             // The schema marks no key secret yet; the patterns are the whole check for now.
             &[],
-        ),
-        Err(error) => CheckOutcome::no_verdict(error),
+        )),
+        Err(error) => Err(error),
     }
 }
 
 /// The release pin check over the text of `project.toml`, when the tree has one.
 pub(crate) fn release_pin_outcome(project_text: Option<&str>) -> CheckOutcome {
-    match project_text {
-        Some(text) => match bongos_project_repo_model::release::parse(text) {
-            Ok(_) => CheckOutcome::Pass,
-            Err(error) => CheckOutcome::fail(error.to_string()),
-        },
-        None => CheckOutcome::Pass,
+    CheckOutcome::from_refusals(release_pin_lines(project_text))
+}
+
+/// The refusal of the release pin check, if any.
+pub(crate) fn release_pin_lines(project_text: Option<&str>) -> Vec<String> {
+    match project_text.map(bongos_project_repo_model::release::parse) {
+        Some(Err(error)) => vec![error.to_string()],
+        _ => Vec::new(),
     }
 }
 
 /// The declarations check over the parsed definitions.
 pub(crate) fn declarations_outcome(tree: &DefinitionTree) -> CheckOutcome {
+    CheckOutcome::from_refusals(declarations_lines(tree))
+}
+
+/// The refusals of the declarations check, one per problem.
+pub(crate) fn declarations_lines(tree: &DefinitionTree) -> Vec<String> {
     let problems = tree
         .project
         .as_ref()
         .map(bongos_project_repo_model::declaration_problems)
         .unwrap_or_default();
-    CheckOutcome::from_refusals(problems.iter().map(ToString::to_string).collect())
+    problems.iter().map(ToString::to_string).collect()
 }
 
 /// Runs the built-in `name`.
@@ -556,7 +599,7 @@ pub(crate) fn run_builtin(name: &str, input: &BuiltinInput) -> CheckOutcome {
                     .as_ref()
                     .ok()
                     .map(|master| (master, &facts.summary));
-                references_outcome(tree, change, &paths, input.rules).0
+                references_outcome(tree, change, &paths, input.rules)
             }
             Err(_) => CheckOutcome::no_verdict(UNPARSED),
         },

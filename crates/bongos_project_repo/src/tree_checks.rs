@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 
 use bongos_project_repo_model::checks::{
     CheckOutcome, DECLARATIONS_VALID_CHECK, NO_CYCLE_CHECK, NO_STATE_CHECK, REFERENCES_CHECK,
-    RELEASE_PIN_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK, SizeLimits, no_cycle,
+    RELEASE_PIN_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK, SizeLimits, no_cycle_refusals,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE, TASK_FILE};
 use bongos_project_repo_model::{
@@ -16,8 +16,8 @@ use bongos_project_repo_model::{
 };
 
 use crate::builtin_checks::{
-    declarations_outcome, no_state_outcome, references_outcome, release_pin_outcome,
-    secrets_outcome, size_and_kind_outcome,
+    declarations_lines, no_state_lines, references_findings, release_pin_lines, secrets_lines,
+    size_and_kind_lines,
 };
 use crate::definition_rules::DefinitionRuleSet;
 use crate::{Contributor, DEFAULT_SECRET_PATTERNS, RuleContext};
@@ -307,6 +307,27 @@ fn never(_: &str) -> bool {
     false
 }
 
+/// The finding for one refusal line of the check `rule`: its file is the path before the first
+/// ": " (relative to `definitions/`), its message the rest; a line with no path has an empty file.
+fn diagnostic_of(rule: &str, line: &str) -> Diagnostic {
+    let line = line
+        .strip_prefix(&format!("{DEFINITIONS_DIR}/"))
+        .unwrap_or(line);
+    let (file, message) = line.split_once(": ").unwrap_or(("", line));
+    let mut diagnostic = Diagnostic::new(file, message);
+    diagnostic.rule = rule.to_string();
+    diagnostic
+}
+
+/// One finding for each line of `refusals`.
+fn refusal_diagnostics(rule: &str, refusals: Vec<String>) -> Vec<Diagnostic> {
+    refusals
+        .iter()
+        .flat_map(|refusal| refusal.lines())
+        .map(|line| diagnostic_of(rule, line))
+        .collect()
+}
+
 /// The change summary of a tree against no master: every file added.
 fn all_added(tree: &DefinitionTree, files: &TreeFiles) -> bongos_project_repo_model::ChangeSummary {
     let prefix = format!("{DEFINITIONS_DIR}/");
@@ -356,60 +377,68 @@ pub fn contribute_builtins(set: &mut DefinitionRuleSet, context: &RuleContext) {
         })
         .unwrap_or_else(|| DEFAULT_SECRET_PATTERNS.map(str::to_string).to_vec());
 
-    set.add_tree_check(NO_STATE_CHECK, |files, _| {
-        let outcome = no_state_outcome(files.paths(), files.files);
-        problems_of(NO_STATE_CHECK, &outcome, &never)
+    set.add_tree_rule(NO_STATE_CHECK, |files, _| {
+        refusal_diagnostics(NO_STATE_CHECK, no_state_lines(files.paths(), files.files))
     });
-    set.add_tree_check(NO_CYCLE_CHECK, |files, _| {
+    set.add_tree_rule(NO_CYCLE_CHECK, |files, _| {
         let Some(tree) = files.definitions() else {
             return Vec::new();
         };
-        let outcome = no_cycle(&tree, &all_added(&tree, files));
-        problems_of(NO_CYCLE_CHECK, &outcome, &never)
+        refusal_diagnostics(
+            NO_CYCLE_CHECK,
+            no_cycle_refusals(&tree, &all_added(&tree, files)),
+        )
     });
-    set.add_tree_check(REFERENCES_CHECK, |files, rules| {
+    set.add_tree_rule(REFERENCES_CHECK, |files, rules| {
         let Some(tree) = files.definitions() else {
             return Vec::new();
         };
         let paths: Vec<&str> = files.paths().collect();
-        let (outcome, unresolved) = references_outcome(&tree, None, &paths, rules);
-        let machine_dependent = |line: &str| {
-            unresolved
-                .iter()
-                .any(|name| line.ends_with(&format!("names workflow {name}, which does not exist")))
-        };
-        problems_of(REFERENCES_CHECK, &outcome, &machine_dependent)
+        references_findings(&tree, None, &paths, rules)
+            .into_iter()
+            .flat_map(|reference| {
+                let workflow = reference.unresolved_workflow;
+                refusal_diagnostics(REFERENCES_CHECK, vec![reference.line])
+                    .into_iter()
+                    .map(move |diagnostic| match &workflow {
+                        Some(name) => diagnostic.machine_dependent_on(name.clone()),
+                        None => diagnostic,
+                    })
+            })
+            .collect()
     });
-    set.add_tree_check(SIZE_AND_KIND_CHECK, move |files, _| {
+    set.add_tree_rule(SIZE_AND_KIND_CHECK, move |files, _| {
         let all = files.all_files();
-        let outcome = size_and_kind_outcome(
-            all.iter().map(|(path, bytes)| (path.as_str(), *bytes)),
-            limits,
-        );
-        problems_of(SIZE_AND_KIND_CHECK, &outcome, &never)
+        refusal_diagnostics(
+            SIZE_AND_KIND_CHECK,
+            size_and_kind_lines(
+                all.iter().map(|(path, bytes)| (path.as_str(), *bytes)),
+                limits,
+            ),
+        )
     });
-    set.add_tree_check(SECRETS_CHECK, move |files, _| {
+    set.add_tree_rule(SECRETS_CHECK, move |files, _| {
         let all = files.all_files();
-        let outcome = secrets_outcome(
+        match secrets_lines(
             all.iter().map(|(path, bytes)| (path.as_str(), *bytes)),
             &patterns,
-        );
-        problems_of(SECRETS_CHECK, &outcome, &never)
+        ) {
+            Ok(lines) => refusal_diagnostics(SECRETS_CHECK, lines),
+            Err(error) => vec![diagnostic_of(SECRETS_CHECK, &error)],
+        }
     });
-    set.add_tree_check(RELEASE_PIN_CHECK, |files, _| {
+    set.add_tree_rule(RELEASE_PIN_CHECK, |files, _| {
         let text = files
             .files
             .iter()
             .find(|(path, _)| path.as_str() == PROJECT_FILE)
             .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned());
-        let outcome = release_pin_outcome(text.as_deref());
-        problems_of(RELEASE_PIN_CHECK, &outcome, &never)
+        refusal_diagnostics(RELEASE_PIN_CHECK, release_pin_lines(text.as_deref()))
     });
-    set.add_tree_check(DECLARATIONS_VALID_CHECK, |files, _| {
+    set.add_tree_rule(DECLARATIONS_VALID_CHECK, |files, _| {
         let Some(tree) = files.definitions() else {
             return Vec::new();
         };
-        let outcome = declarations_outcome(&tree);
-        problems_of(DECLARATIONS_VALID_CHECK, &outcome, &never)
+        refusal_diagnostics(DECLARATIONS_VALID_CHECK, declarations_lines(&tree))
     });
 }

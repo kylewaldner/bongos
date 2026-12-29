@@ -317,3 +317,137 @@ fn no_change_relative_built_in_is_in_the_set() {
         assert!(!names.contains(&excluded), "{excluded}");
     }
 }
+
+/// What each built-in finds in [`broken`]: `(check, file, message, machine)` per finding, and the
+/// text its landing outcome shows.
+#[test]
+fn each_built_in_pins_its_findings_and_its_outcome_text() {
+    use bongos_project_repo_model::MachineDependence;
+    let fixture = broken();
+    let (landing, rules) = registry_and_rules();
+    let diagnostics = rules.tree_diagnostics(&fixture.view());
+    let release = "release version \"v1\" must be three dot-separated numbers like \"0.4.7\", \
+                   without a leading v or leading zeros";
+    let pins: [(&str, Vec<(&str, &str, Option<MachineDependence>)>, String); 7] = [
+        (
+            NO_STATE_CHECK,
+            vec![("state/leak.txt", "the state part never lands", None)],
+            "definitions/state/leak.txt: the state part never lands".into(),
+        ),
+        (
+            NO_CYCLE_CHECK,
+            vec![("cycle", "b after c closes c -> b", None)],
+            "cycle: b after c closes c -> b".into(),
+        ),
+        (
+            REFERENCES_CHECK,
+            vec![
+                ("a", "after names ghost, which is not a sibling", None),
+                (
+                    "a",
+                    "todo go names workflow nowhere, which does not exist",
+                    Some(MachineDependence::Workflow("nowhere".into())),
+                ),
+            ],
+            "a: after names ghost, which is not a sibling\n\
+             a: todo go names workflow nowhere, which does not exist"
+                .into(),
+        ),
+        (
+            SIZE_AND_KIND_CHECK,
+            vec![(
+                "notes/big.txt",
+                "a text file of 500 bytes is over the limit of 350",
+                None,
+            )],
+            "definitions/notes/big.txt: a text file of 500 bytes is over the limit of 350".into(),
+        ),
+        (
+            SECRETS_CHECK,
+            vec![(
+                "notes/secret.txt:1",
+                "matches the secret pattern AKIA[0-9A-Z]{16}",
+                None,
+            )],
+            "definitions/notes/secret.txt:1: matches the secret pattern AKIA[0-9A-Z]{16}".into(),
+        ),
+        (
+            RELEASE_PIN_CHECK,
+            vec![("project.toml line 6", release, None)],
+            format!("project.toml line 6: {release}"),
+        ),
+        (
+            DECLARATIONS_VALID_CHECK,
+            vec![
+                (
+                    "project.toml",
+                    "code_repository.x is not in the project's repositories",
+                    None,
+                ),
+                (
+                    "project.toml",
+                    "code_repository.x: merge_method must be squash, merge or rebase",
+                    None,
+                ),
+            ],
+            "project.toml: code_repository.x is not in the project's repositories\n\
+             project.toml: code_repository.x: merge_method must be squash, merge or rebase"
+                .into(),
+        ),
+    ];
+    for (name, expected, text) in pins {
+        let found: Vec<(String, String, Option<MachineDependence>)> = diagnostics
+            .iter()
+            .filter(|d| d.rule == name)
+            .map(|d| (d.file.clone(), d.message.clone(), d.machine.clone()))
+            .collect();
+        let expected: Vec<(String, String, Option<MachineDependence>)> = expected
+            .into_iter()
+            .map(|(file, message, machine)| (file.to_string(), message.to_string(), machine))
+            .collect();
+        assert_eq!(found, expected, "{name}");
+        assert_eq!(
+            landing_outcome(name, &fixture, &landing),
+            CheckOutcome::fail(text),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_unresolved_workflow_names_itself_in_its_machine_dependence() {
+    use bongos_project_repo_model::MachineDependence;
+    let fixture = Fixture::new("", &[("a", task("a", &todo_with_workflow("nowhere")))], &[]);
+    let (_, rules) = registry_and_rules();
+    let found: Vec<_> = rules
+        .tree_diagnostics(&fixture.view())
+        .into_iter()
+        .filter(|d| d.rule == REFERENCES_CHECK)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].machine,
+        Some(MachineDependence::Workflow("nowhere".to_string()))
+    );
+}
+
+#[test]
+fn an_unreadable_secret_pattern_gives_one_finding_that_says_why() {
+    let fixture = broken();
+    let mut rules = DefinitionRuleSet::default();
+    let context = RuleContext::new(
+        CheckSettings::empty().with("project_repository.secret_patterns", json!(["("])),
+    );
+    contribute_builtins(&mut rules, &context);
+    let found: Vec<_> = rules
+        .tree_diagnostics(&fixture.view())
+        .into_iter()
+        .filter(|d| d.rule == SECRETS_CHECK)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let outcome = crate::builtin_checks::secrets_outcome(std::iter::empty(), &["(".to_string()]);
+    let CheckOutcome::NoVerdict { reason, .. } = outcome else {
+        panic!("a pattern that does not compile has no verdict");
+    };
+    assert_eq!(format!("{}: {}", found[0].file, found[0].message), reason);
+}
