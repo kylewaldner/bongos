@@ -1,7 +1,8 @@
 //! `github job --project <checkout> --kind <kind>`: one hosted job in the foreground, driven by
 //! `bongos_hosted::job` over the engine host of the checkout, reached as every other word reaches
-//! it. The job's log (this process's standard output) holds the driver's lines only; what the
-//! host answers goes to `hosted-job-<kind>.log` in the project's state folder, and the host's own
+//! it. The job's log (this process's standard output) holds the driver's lines and a scrubbed,
+//! bounded tail of a failed step's text; what the host answers goes in full to
+//! `hosted-job-<kind>.log` in the project's state folder, and the host's own
 //! output to its log file, `engine-host-<12 hex>.log` in the logs directory (not the state
 //! folder).
 
@@ -121,6 +122,18 @@ impl JobHost for CliJobHost<'_> {
         writer
             .map(|_| ())
             .map_err(|failure| start_failed(&failure, self.env).stderr)
+    }
+
+    /// Masks the values of the token variables, as a last guard. The host process scrubs the
+    /// plan-specific names (private repository names and URLs) in the verbs that hold the plan;
+    /// this process holds no plan.
+    fn scrub(&self, text: &str) -> String {
+        let secrets: Vec<String> = super::hosted_setup_cli::SECRET_VARIABLES
+            .iter()
+            .filter_map(|name| self.env.var(name))
+            .filter(|value| !value.is_empty())
+            .collect();
+        bongos_hosted::scrub::Scrub::new(secrets, Vec::<String>::new(), None).text(text)
     }
 
     fn hosted_status(&mut self) -> Result<Value, String> {
