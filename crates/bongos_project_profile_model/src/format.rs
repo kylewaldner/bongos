@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use bongos_definition_reader::LineIndex;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -599,26 +600,6 @@ impl Profile {
     }
 }
 
-struct LineIndex {
-    newlines: Vec<usize>,
-}
-
-impl LineIndex {
-    fn new(text: &str) -> Self {
-        Self {
-            newlines: text
-                .bytes()
-                .enumerate()
-                .filter_map(|(offset, byte)| (byte == b'\n').then_some(offset))
-                .collect(),
-        }
-    }
-
-    fn line(&self, offset: usize) -> usize {
-        self.newlines.partition_point(|&newline| newline < offset) + 1
-    }
-}
-
 #[derive(Deserialize)]
 struct SchemaProbe {
     schema: toml::Spanned<u32>,
@@ -628,7 +609,7 @@ struct SchemaProbe {
 /// an unknown key, a wrong type and an unsupported schema each name their line.
 pub fn parse_profile(file: &str, text: &str) -> Result<Profile, ProfileProblem> {
     let index = LineIndex::new(text);
-    let at = |span: Option<std::ops::Range<usize>>| span.map_or(1, |span| index.line(span.start));
+    let at = |span: Option<std::ops::Range<usize>>| index.of(span);
 
     let document = toml_edit::ImDocument::parse(text)
         .map_err(|error| ProfileProblem::error(file, at(error.span()), error.message()))?;
@@ -638,7 +619,7 @@ pub fn parse_profile(file: &str, text: &str) -> Result<Profile, ProfileProblem> 
         Ok(probe) => {
             return Err(ProfileProblem::error(
                 file,
-                index.line(probe.schema.span().start),
+                index.line_of(&probe.schema),
                 format!(
                     "schema {} is not supported; this version reads schema {SCHEMA}",
                     probe.schema.get_ref()
