@@ -201,9 +201,14 @@ fn prepare_clones_with_the_helper_and_writes_no_token() {
     assert_eq!(
         fixture.git(
             &clone,
-            &["config", "--get", "remote.origin.partialclonefilter"]
+            &[
+                "config",
+                "--get",
+                "--default=",
+                "remote.origin.partialclonefilter"
+            ]
         ),
-        "blob:none"
+        ""
     );
 
     let files = files_below(&clone.join(".git"));
@@ -243,6 +248,122 @@ fn prepare_again_fetches_new_commits() {
     );
     // Fetched in place, not cloned again.
     assert!(marker.exists());
+}
+
+/// A private git on the clone shares its object directory with no promisor remote, so every
+/// object of a fetched branch must be in the clone itself, never left for git to fetch lazily.
+#[test]
+fn prepare_again_fetches_every_blob_of_a_merged_branch() {
+    let fixture = Fixture::new();
+    let (url, source) = fixture.bare("app");
+    let repositories = [fixture.repository("app", &url)];
+    fixture.prepare(&repositories).unwrap();
+    let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+
+    let bare = fixture.base.join("app.git");
+    fixture.git(&source, &["branch", "feature"]);
+    fs::write(source.join("b.txt"), "two\n").unwrap();
+    fixture.git(&source, &["add", "b.txt"]);
+    fixture.git(&source, &["commit", "-q", "-m", "two"]);
+    fixture.git(&source, &["checkout", "-q", "feature"]);
+    fixture.git(
+        &source,
+        &["merge", "-q", "--no-ff", "-m", "merge main", "main"],
+    );
+    fixture.git(
+        &source,
+        &["push", "-q", bare.to_str().unwrap(), "main", "feature"],
+    );
+
+    fixture.prepare(&repositories).unwrap();
+    let missing = fixture.git(
+        &clone,
+        &[
+            "rev-list",
+            "--objects",
+            "--missing=print",
+            "refs/remotes/origin/feature",
+        ],
+    );
+    assert!(
+        !missing.lines().any(|line| line.starts_with('?')),
+        "the clone lacks objects of origin/feature: {missing}"
+    );
+    fixture.git(&clone, &["merge", "-q", "--ff-only", "origin/feature"]);
+    assert_eq!(fs::read_to_string(clone.join("b.txt")).unwrap(), "two\n");
+}
+
+/// A clone an earlier version made with `--filter=blob:none` becomes a full clone.
+#[test]
+fn prepare_makes_an_old_partial_clone_a_full_clone() {
+    let fixture = Fixture::new();
+    let (url, source) = fixture.bare("app");
+    // An old version of README that the partial clone never needs to check out.
+    let bare = fixture.base.join("app.git");
+    fs::write(source.join("README"), "zero\n").unwrap();
+    fixture.git(&source, &["commit", "-q", "-a", "-m", "zero"]);
+    fixture.git(&source, &["push", "-q", bare.to_str().unwrap(), "main"]);
+    let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+    fs::create_dir_all(clone.parent().unwrap()).unwrap();
+    fixture.git(
+        &fixture.base,
+        &[
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            "--origin",
+            "origin",
+            url.as_str(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let filter = |fixture: &Fixture| {
+        fixture.git(
+            &clone,
+            &[
+                "config",
+                "--get",
+                "--default=",
+                "remote.origin.partialclonefilter",
+            ],
+        )
+    };
+    assert_eq!(filter(&fixture), "blob:none");
+    let missing = |fixture: &Fixture| {
+        fixture.git(
+            &clone,
+            &["rev-list", "--objects", "--missing=print", "--all"],
+        )
+    };
+    assert!(
+        missing(&fixture).lines().any(|line| line.starts_with('?')),
+        "the partial clone has every object"
+    );
+
+    fixture.git(&source, &["branch", "feature"]);
+    fs::write(source.join("b.txt"), "two\n").unwrap();
+    fixture.git(&source, &["add", "b.txt"]);
+    fixture.git(&source, &["commit", "-q", "-m", "two"]);
+    fixture.git(&source, &["checkout", "-q", "feature"]);
+    fixture.git(
+        &source,
+        &["merge", "-q", "--no-ff", "-m", "merge main", "main"],
+    );
+    fixture.git(
+        &source,
+        &["push", "-q", bare.to_str().unwrap(), "main", "feature"],
+    );
+
+    fixture.prepare(&[fixture.repository("app", &url)]).unwrap();
+    assert_eq!(filter(&fixture), "");
+    let missing = fixture.git(
+        &clone,
+        &["rev-list", "--objects", "--missing=print", "--all"],
+    );
+    assert!(
+        !missing.lines().any(|line| line.starts_with('?')),
+        "the clone lacks objects: {missing}"
+    );
 }
 
 #[test]

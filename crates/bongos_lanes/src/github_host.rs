@@ -18,7 +18,8 @@
 //! hosted jobs ([`crate::github_branch`]).
 //!
 //! The writer also serves `verify-job`, for `github verify-job`: the runner checks of the verify
-//! job (the sandbox, the agent CLI, each clone, the profile check [`set_runner_verify`] gives), then
+//! job (first the profile check [`set_runner_verify`] gives, whose install steps may install what
+//! the others look for, then the sandbox, the agent CLI and each clone), then
 //! [`bongos_hosted::verify_job::run_verify_job`], which reads the host's files and writes
 //! `hosted/verify` last, by one swap.
 
@@ -263,7 +264,8 @@ pub type HostedSettingsObserver = Rc<dyn Fn(Option<&HostedSettings>, &mut App)>;
 pub type RunnerPreflight = Rc<dyn Fn(&str, &mut App) -> Task<Result<(), String>>>;
 
 /// Runs the profile check of the verify job for the project with this id: the profile's install
-/// actions, then `profile verify --deep`. `Ok` says what passed, an error why it failed.
+/// actions, then `profile verify --deep`. `Ok` says what passed, an error why it failed. It runs
+/// before the job's sandbox and agent checks, so they see what the install actions installed.
 pub type RunnerVerify = Rc<dyn Fn(&str, &mut App) -> Task<Result<String, String>>>;
 
 /// What the trigger step of the dispatcher pass is built from: the project, its authority's
@@ -916,7 +918,7 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             .collect();
         let clones = checkouts::prepare(paths::state_dir(), &headless, &repositories)
             .await
-            .map_err(|error| anyhow!("{error}"))?;
+            .map_err(|error| anyhow!("{}", scrub.text(&error.to_string())))?;
         if let Some(token) = loaded.hosted.tokens.project.as_deref() {
             checkouts::configure_checkout(&repo.location().repository, token, &headless).await?;
             // The documents view of this job's runs is fetched from the project repository with
@@ -1057,7 +1059,8 @@ fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
     }
 }
 
-/// `github preflight`: the runner preflight the profile crate set; nothing when none is set.
+/// `github preflight`: the runner preflight the profile crate set, then the agent's health read
+/// again; nothing when none is set.
 pub(crate) fn preflight(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
     cx.spawn(async move |cx| {
         if in_transaction(&repo).await {
@@ -1071,7 +1074,19 @@ pub(crate) fn preflight(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> 
         match check {
             None => Ok(json!({ "message": "no runner preflight" })),
             Some(check) => {
-                check.await.map_err(|problems| anyhow!(problems))?;
+                check.await.map_err(|problems| {
+                    // The problems may name a private repository: scrubbed with the job's
+                    // scrub. Before `github prepare` (no plan loaded, so no private names are
+                    // known) there is no scrub and the problems are answered as they are.
+                    match process_scrub() {
+                        Ok(scrub) => anyhow!("{}", scrub.text(&problems)),
+                        Err(_) => anyhow!(problems),
+                    }
+                })?;
+                // The preflight's install steps may have installed the agent CLI: read its
+                // health again before the lane starts.
+                cx.update(bongos_workflow::engine::refresh_claude_check)
+                    .await;
                 Ok(json!({ "message": "the runner preflight passed" }))
             }
         }
@@ -1294,6 +1309,7 @@ struct HostGiveBack {
     targets: BTreeMap<String, PushTarget>,
     kept: BTreeMap<String, crate::remote_claims::KeptState>,
     max_attempts: u32,
+    max_limit_ends: u32,
     waiter: crate::remote_claims::ExecutorWaiter,
     forge: GhForge,
     call: CallOptions,
@@ -1483,6 +1499,7 @@ impl GiveBackSeams for HostGiveBack {
                         end,
                         tree,
                         max_attempts: self.max_attempts,
+                        max_limit_ends: self.max_limit_ends,
                     },
                 );
             }
@@ -1702,6 +1719,7 @@ pub(crate) fn give_back_over(
         targets: BTreeMap::new(),
         kept,
         max_attempts: 3,
+        max_limit_ends: 6,
         waiter,
         forge: GhForge::new(),
         call: actions_call(),
@@ -1747,6 +1765,7 @@ pub(crate) fn record_changed_over(
         targets: BTreeMap::from([(task.to_string(), push)]),
         kept: BTreeMap::new(),
         max_attempts: 3,
+        max_limit_ends: 6,
         waiter,
         forge: GhForge::new(),
         call: actions_call(),
@@ -1968,6 +1987,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             targets,
             kept,
             max_attempts: settings.timing.max_attempts,
+            max_limit_ends: settings.timing.max_limit_ends,
             waiter: crate::remote_claims::ExecutorWaiter::new(executor),
             forge: GhForge::new(),
             call: actions_call(),
@@ -5618,7 +5638,7 @@ pub fn publish_hosted_view(project: &str, view: HostedView, cx: &mut App) {
 const AGENT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The runner checks of a verify job, each run before the job's checks are read.
-struct RanChecks {
+pub(crate) struct RanChecks {
     sandbox: Result<String, String>,
     agent: Result<String, String>,
     clones: BTreeMap<String, Result<String, FailureReason>>,
@@ -5646,6 +5666,79 @@ impl RunnerChecks for RanChecks {
     }
 }
 
+/// The sandbox probe the verify job runs: a fresh one, as the profile's install steps may have
+/// installed the sandbox since this process first asked.
+pub(crate) const VERIFY_SANDBOX_PROBE: fn() -> bongos_confine::SandboxAvailability =
+    bongos_confine::sandbox_availability_now;
+
+/// The runner checks of the verify job on this runner, for `project`. The profile check runs
+/// first, as its install steps may install what the others look for; then the node sandbox (by
+/// `sandbox_probe`), the agent CLI (its health read again) and a clone of each of `repositories`.
+pub(crate) async fn runner_checks(
+    project: &str,
+    repositories: Vec<Repository>,
+    sandbox_probe: impl FnOnce() -> bongos_confine::SandboxAvailability + Send + 'static,
+    cx: &mut gpui::AsyncApp,
+) -> Result<RanChecks> {
+    let profile = match cx.update(|cx| {
+        let hook = cx.try_global::<HostedHooks>()?.verify.clone()?;
+        Some(hook(project, cx))
+    }) {
+        Some(check) => check.await,
+        None => Err("no profile check is set in this process, so it could not run".into()),
+    };
+
+    let sandbox = cx
+        .background_spawn(async move {
+            match sandbox_probe() {
+                bongos_confine::SandboxAvailability::Available => {
+                    Ok("a node sandbox starts on this runner".to_string())
+                }
+                _ => Err("the node sandbox does not start on this runner".to_string()),
+            }
+        })
+        .await;
+
+    cx.update(bongos_workflow::engine::refresh_claude_check)
+        .await;
+    let waited = std::time::Instant::now();
+    let agent = loop {
+        if let Some(found) = cx.update(|cx| bongos_workflow::engine::claude_check_now(cx)) {
+            break found;
+        }
+        if waited.elapsed() >= AGENT_WAIT {
+            break Err(format!(
+                "the agent's health was not read within {} seconds, so the check could not run",
+                AGENT_WAIT.as_secs()
+            ));
+        }
+        cx.background_executor()
+            .timer(std::time::Duration::from_secs(1))
+            .await;
+    };
+
+    let headless = std::env::current_exe().context("finding this executable")?;
+    let mut clones = BTreeMap::new();
+    for repository in repositories {
+        let outcome = checkouts::prepare(
+            paths::state_dir(),
+            &headless,
+            std::slice::from_ref(&repository),
+        )
+        .await
+        .map(|_| format!("cloned {}", repository.name))
+        .map_err(|error| error.failure_reason());
+        clones.insert(repository.name.clone(), outcome);
+    }
+
+    Ok(RanChecks {
+        sandbox,
+        agent,
+        clones,
+        profile,
+    })
+}
+
 /// `github verify-job`: the verify job on this runner. Every check runs, then the record
 /// is written by one swap ([`bongos_hosted::verify_job`]). A record that says failed is an error
 /// with the job's lines, so the workflow step fails.
@@ -5669,61 +5762,8 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
         let project = repo.location().id.clone();
         let loaded = load(&repo, true, plan_settings_async(&cx)).await?;
 
-        let sandbox = cx
-            .background_spawn(async {
-                match bongos_confine::sandbox_availability() {
-                    bongos_confine::SandboxAvailability::Available => {
-                        Ok("a node sandbox starts on this runner".to_string())
-                    }
-                    _ => Err("the node sandbox does not start on this runner".to_string()),
-                }
-            })
-            .await;
-
-        let waited = std::time::Instant::now();
-        let agent = loop {
-            if let Some(found) = cx.update(|cx| bongos_workflow::engine::claude_check_now(cx)) {
-                break found;
-            }
-            if waited.elapsed() >= AGENT_WAIT {
-                break Err(format!(
-                    "the agent's health was not read within {} seconds, so the check could not run",
-                    AGENT_WAIT.as_secs()
-                ));
-            }
-            cx.background_executor()
-                .timer(std::time::Duration::from_secs(1))
-                .await;
-        };
-
-        let headless = std::env::current_exe().context("finding this executable")?;
-        let mut clones = BTreeMap::new();
-        for repository in bongos_hosted::verify_job::repositories(&loaded.plan) {
-            let outcome = checkouts::prepare(
-                paths::state_dir(),
-                &headless,
-                std::slice::from_ref(&repository),
-            )
-            .await
-            .map(|_| format!("cloned {}", repository.name))
-            .map_err(|error| error.failure_reason());
-            clones.insert(repository.name.clone(), outcome);
-        }
-
-        let profile = match cx.update(|cx| {
-            let hook = cx.try_global::<HostedHooks>()?.verify.clone()?;
-            Some(hook(&project, cx))
-        }) {
-            Some(check) => check.await,
-            None => Err("no profile check is set in this process, so it could not run".into()),
-        };
-
-        let checks = RanChecks {
-            sandbox,
-            agent,
-            clones,
-            profile,
-        };
+        let repositories = bongos_hosted::verify_job::repositories(&loaded.plan);
+        let checks = runner_checks(&project, repositories, VERIFY_SANDBOX_PROBE, cx).await?;
         let project_url = loaded
             .plan
             .tokens
