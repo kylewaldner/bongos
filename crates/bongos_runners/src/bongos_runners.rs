@@ -143,7 +143,6 @@ pub fn init(cx: &mut App) {
     ] {
         prefix_arg::declare(cx, name, Meaning::Ignored);
     }
-    init_palette(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         register_gated_action::<Show>(workspace, runners_enabled, show_off, show);
         workspace.register_action(navigation::bury);
@@ -157,7 +156,7 @@ fn palette_gate() -> FeatureGate {
 }
 
 /// Hides the `runners` actions from the command palette while `runners.enabled` is false and
-/// shows them while it is true. [`init`] calls it; calling it again does nothing.
+/// shows them while it is true. Call after `command_palette_hooks::init` and the settings are loaded; calling it again does nothing.
 pub fn init_palette(cx: &mut App) {
     palette_gate().install(cx);
 }
