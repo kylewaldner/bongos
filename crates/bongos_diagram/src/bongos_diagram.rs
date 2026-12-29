@@ -91,3 +91,6 @@ fn register_parts(cx: &mut App) {
     freeform::register(cx);
     suggest::init(cx);
 }
+
+#[cfg(test)]
+mod palette_gate_tests;
