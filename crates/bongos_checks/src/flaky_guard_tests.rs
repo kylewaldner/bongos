@@ -10,7 +10,7 @@ use futures::executor::block_on;
 use futures::future::BoxFuture;
 use tempfile::TempDir;
 
-use crate::definitions::{validate_folder, validate_folder_with_registry};
+use crate::definitions::{folder_diagnostics, validate_folder_with_registry};
 use crate::engine_tests::World;
 use crate::evidence_store::store_record;
 use crate::flaky_guard::{
@@ -683,7 +683,7 @@ fn the_folder_validator_parses_the_registry_with_its_lines_only_when_on() {
     assert_eq!(broken.len(), 1, "{broken:?}");
     assert!(broken[0].reason.starts_with("line 2: "), "{broken:?}");
     // Off, the registry is not the validator's to judge, as on main.
-    assert_eq!(validate_folder(path, &duplicate), vec![]);
+    assert_eq!(folder_diagnostics(path, &duplicate), vec![]);
     // The named sets are still judged.
     assert_eq!(
         validate_folder_with_registry(Path::new("checks/sets/x.toml"), "[[check]]\nname = \n")

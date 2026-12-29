@@ -7,7 +7,7 @@ use bongos_workflow::definitions::validate_definitions_in;
 use bongos_workflow_model::{LayerDirs, Severity};
 use tempfile::TempDir;
 
-use crate::definitions::{prompt_lane_diagnostics, validate_folder};
+use crate::definitions::{lanes_diagnostics, prompt_lane_diagnostics};
 
 const TABLE: &str = r#"schema = 1
 
@@ -23,6 +23,14 @@ workflow = "implement step"
 task = "0193"
 kind = "build"
 "#;
+
+/// The problems of one file of the `lanes` folder, as its findings print them.
+fn validate_folder(path: &Path, text: &str) -> Vec<bongos_project_repo_model::Problem> {
+    lanes_diagnostics(path, text, &[])
+        .iter()
+        .map(bongos_project_repo_model::Diagnostic::to_problem)
+        .collect()
+}
 
 fn reasons(path: &str, text: &str) -> Vec<String> {
     validate_folder(Path::new(path), text)
@@ -349,21 +357,9 @@ fn the_github_diagnostics_give_the_texts_of_the_github_problems() {
 }
 
 #[test]
-fn the_lanes_shim_equals_the_structured_validator_through_to_problem() {
-    use crate::definitions::lanes_diagnostics;
+fn the_lanes_diagnostics_carry_the_line_as_the_span() {
     let path = Path::new("lanes/lanes.toml");
-    let undeclared = TABLE.replace(
-        "rules = [\"implement\"]",
-        "rules = [\"implement\", \"ship\"]",
-    );
     let broken = TABLE.replace("count = 2", "count = = 2");
-    for text in [TABLE, undeclared.as_str(), broken.as_str()] {
-        let structured: Vec<_> = lanes_diagnostics(path, text, &[])
-            .iter()
-            .map(|d| d.to_problem())
-            .collect();
-        assert_eq!(structured, validate_folder(path, text));
-    }
     let found = lanes_diagnostics(path, &broken, &[]);
     assert_eq!(found[0].span.map(|span| span.line), Some(5));
     assert!(!found[0].message.starts_with("line "));

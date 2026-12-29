@@ -1656,7 +1656,7 @@ fn hosted_with_settings(repo: &ProjectRepo, name: &str, text: &str) {
     let engine = bongos_project_repo_model::authority::EngineId::new("laptop").unwrap();
     let record = bongos_project_repo_model::authority::AuthorityRecord::default();
     repo.use_authority(Arc::new(crate::LocalAuthority::new(engine, record)));
-    repo.add_definition_folder("github", |_, _| Vec::new());
+    repo.add_definition_rules(|rules| rules.add_folder("github", |_, _| Vec::new()));
     let settings = new_copy(repo, name, &person());
     write_definition(&settings, "github/github.toml", text);
     landed(

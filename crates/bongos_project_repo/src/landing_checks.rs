@@ -330,20 +330,11 @@ impl ProjectRepo {
         self.engine.local.lock().amending.push(check);
     }
 
-    /// Adds a check kind to this project's landings only.
+    /// Adds definition rules (folders, check kinds with a plain `fn` parser) to this project's
+    /// landings only: `add` runs over the project's own rule set.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn add_check_kind(&self, kind_name: &str, parse: CheckKindParser) {
-        self.engine.local_rules.lock().add_kind(kind_name, parse);
-    }
-
-    /// Adds a definition folder to this project's landings only.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn add_definition_folder(
-        &self,
-        name: &str,
-        validator: impl Fn(&Path, &str) -> Vec<Problem> + Send + Sync + 'static,
-    ) {
-        self.engine.local_rules.lock().add_folder(name, validator);
+    pub fn add_definition_rules(&self, add: impl FnOnce(&mut crate::DefinitionRuleSet)) {
+        add(&mut self.engine.local_rules.lock());
     }
 
     /// Adds an approval hook to this project's landings only.
