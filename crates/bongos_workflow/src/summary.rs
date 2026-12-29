@@ -434,7 +434,6 @@ fn write_node(out: &mut String, node: &NodeSummary) {
     if let Some(agent) = node.agent {
         let agent = match agent {
             AgentKind::Claude => "claude",
-            AgentKind::Codex => "codex",
         };
         let _ = writeln!(out, "    agent: {agent}");
     }

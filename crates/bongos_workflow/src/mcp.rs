@@ -77,7 +77,6 @@ pub trait Lister {
 pub fn cli_name(cli: AgentKind) -> &'static str {
     match cli {
         AgentKind::Claude => "claude",
-        AgentKind::Codex => "codex",
     }
 }
 
@@ -112,7 +111,6 @@ pub fn parse_list(cli: AgentKind, text: &str) -> Option<BTreeSet<String>> {
     }
     let servers = match cli {
         AgentKind::Claude => parse_claude_list(text),
-        AgentKind::Codex => BTreeSet::new(),
     };
     (!servers.is_empty()).then_some(servers)
 }
@@ -141,7 +139,6 @@ fn parse_claude_list(text: &str) -> BTreeSet<String> {
 fn read_config(cli: AgentKind, location: &Location) -> BTreeSet<String> {
     match cli {
         AgentKind::Claude => claude_config(location),
-        AgentKind::Codex => BTreeSet::new(),
     }
 }
 

@@ -418,7 +418,6 @@ fn is_safe_node_name(name: &str) -> bool {
 fn agent_name(agent: AgentKind) -> &'static str {
     match agent {
         AgentKind::Claude => "claude",
-        AgentKind::Codex => "codex",
     }
 }
 

@@ -4842,7 +4842,6 @@ impl<R: Runner> Lifecycle<R> {
         };
         let resume = match kind {
             AgentKind::Claude => format!("claude --resume {}", shell_quote(session)),
-            AgentKind::Codex => format!("codex resume {}", shell_quote(session)),
         };
         Ok(format!(
             "cd {} && {resume}",
@@ -5577,7 +5576,6 @@ pub fn agent_of(definition: &Definition, node: &Node) -> AgentKind {
 fn agent_label(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "Claude Code",
-        AgentKind::Codex => "Codex",
     }
 }
 

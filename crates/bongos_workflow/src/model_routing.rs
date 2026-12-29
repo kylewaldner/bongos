@@ -68,7 +68,6 @@ impl RoutingSeam {
 pub fn runner_name(agent: AgentKind) -> &'static str {
     match agent {
         AgentKind::Claude => CLAUDE_RUNNER,
-        AgentKind::Codex => RETIRED_RUNNERS[0],
     }
 }
 
