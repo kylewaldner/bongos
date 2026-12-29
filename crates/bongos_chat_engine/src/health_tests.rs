@@ -42,7 +42,7 @@ fn env_of(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn set_settings(cx: &mut TestAppContext, enabled: bool, claude: &str, codex: &str) {
+fn set_settings(cx: &mut TestAppContext, enabled: bool, claude: &str) {
     cx.update(|cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |content| {
@@ -51,10 +51,6 @@ fn set_settings(cx: &mut TestAppContext, enabled: bool, claude: &str, codex: &st
                 let agents = chats.agents.get_or_insert_default();
                 agents.claude = Some(ChatAgentContent {
                     command: Some(claude.to_string()),
-                    extra_args: None,
-                });
-                agents.codex = Some(ChatAgentContent {
-                    command: Some(codex.to_string()),
                     extra_args: None,
                 });
             });
@@ -73,17 +69,15 @@ fn setup(
     cx: &mut TestAppContext,
     enabled: bool,
     claude: &str,
-    codex: &str,
     env: BTreeMap<String, String>,
 ) -> Setup {
-    setup_with_timeout(cx, enabled, claude, codex, env, SHORT_TIMEOUT)
+    setup_with_timeout(cx, enabled, claude, env, SHORT_TIMEOUT)
 }
 
 fn setup_with_timeout(
     cx: &mut TestAppContext,
     enabled: bool,
     claude: &str,
-    codex: &str,
     env: BTreeMap<String, String>,
     timeout: Duration,
 ) -> Setup {
@@ -93,7 +87,7 @@ fn setup_with_timeout(
         cx.set_global(settings);
         ChatsSettings::register(cx);
     });
-    set_settings(cx, enabled, claude, codex);
+    set_settings(cx, enabled, claude);
     let health = cx.new(|cx| ChatHealth::with_timeout(env, timeout, cx));
     let events = Arc::new(Mutex::new(0));
     let subscription = cx.update(|cx| {
@@ -144,17 +138,14 @@ fn calls(log: &Path) -> Vec<String> {
         .collect()
 }
 
-fn fakes() -> (String, String) {
-    (
-        command_of(&fixture("fake-claude")),
-        command_of(&fixture("fake-codex")),
-    )
+fn fakes() -> String {
+    command_of(&fixture("fake-claude"))
 }
 
 #[gpui::test]
 async fn test_both_clis_ready(cx: &mut TestAppContext) {
-    let (claude, codex) = fakes();
-    let setup = setup(cx, true, &claude, &codex, BTreeMap::new());
+    let claude = fakes();
+    let setup = setup(cx, true, &claude, BTreeMap::new());
     wait_round(cx, &setup.health, 1).await;
 
     let claude = health_of(cx, &setup.health, Agent::Claude);
@@ -180,29 +171,12 @@ async fn test_both_clis_ready(cx: &mut TestAppContext) {
     );
     assert!(chat_caps.has("auth") && chat_caps.has_flag("--session-id"));
     assert!(!chat_caps.has_subcommand("auth"));
-
-    let codex = health_of(cx, &setup.health, Agent::Codex);
-    assert_eq!(
-        codex.state,
-        HealthState::Ready {
-            version: "0.46.0".to_string(),
-            login_checked: true
-        }
-    );
-    assert_eq!(codex.chat_caps, codex.caps);
-    assert!(codex.caps.unwrap().has_subcommand("fork"));
     assert_eq!(*setup.events.lock().unwrap(), 1);
 }
 
 #[gpui::test]
 async fn test_program_not_found(cx: &mut TestAppContext) {
-    let setup = setup(
-        cx,
-        true,
-        "bongos-no-such-cli-claude",
-        "/no/such/dir/codex",
-        BTreeMap::new(),
-    );
+    let setup = setup(cx, true, "bongos-no-such-cli-claude", BTreeMap::new());
     wait_round(cx, &setup.health, 1).await;
 
     let claude = health_of(cx, &setup.health, Agent::Claude);
@@ -215,13 +189,6 @@ async fn test_program_not_found(cx: &mut TestAppContext) {
     assert!(!claude.is_offered());
     assert!(claude.caps.is_none());
     assert!(claude.chat_caps.is_none());
-
-    let codex = health_of(cx, &setup.health, Agent::Codex);
-    assert_eq!(codex.state, HealthState::NotFound);
-    assert_eq!(
-        codex.fix,
-        "/no/such/dir/codex was not found; fix chats.agents.codex.command"
-    );
     setup.health.read_with(cx, |health, _| {
         assert_eq!(health.offered().count(), 0);
     });
@@ -229,14 +196,8 @@ async fn test_program_not_found(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn test_logged_out(cx: &mut TestAppContext) {
-    let (claude, codex) = fakes();
-    let setup = setup(
-        cx,
-        true,
-        &claude,
-        &codex,
-        env_of(&[("FAKE_CLI_LOGGED_OUT", "1")]),
-    );
+    let claude = fakes();
+    let setup = setup(cx, true, &claude, env_of(&[("FAKE_CLI_LOGGED_OUT", "1")]));
     wait_round(cx, &setup.health, 1).await;
 
     let claude_health = health_of(cx, &setup.health, Agent::Claude);
@@ -250,19 +211,13 @@ async fn test_logged_out(cx: &mut TestAppContext) {
             .expect("logged out still has chat caps")
             .has("auth")
     );
-    let codex_health = health_of(cx, &setup.health, Agent::Codex);
-    assert_eq!(codex_health.state, HealthState::LoggedOut);
-    assert_eq!(
-        codex_health.fix,
-        format!("Run `{codex} login` in a terminal and log in")
-    );
 }
 
 #[gpui::test]
 async fn test_unchecked_before_a_probe_and_without_a_login_probe(cx: &mut TestAppContext) {
-    let (claude, codex) = fakes();
+    let claude = fakes();
     // Never probed: chats are off.
-    let off = setup(cx, false, &claude, &codex, BTreeMap::new());
+    let off = setup(cx, false, &claude, BTreeMap::new());
     let before = health_of(cx, &off.health, Agent::Claude);
     assert_eq!(before.state, HealthState::Unchecked);
     assert_eq!(before.fix, "Claude Code not checked yet");
@@ -270,13 +225,7 @@ async fn test_unchecked_before_a_probe_and_without_a_login_probe(cx: &mut TestAp
     drop(off);
 
     // The CLI has no offline login probe: ready, with a note.
-    let on = setup(
-        cx,
-        true,
-        &claude,
-        &codex,
-        env_of(&[("FAKE_CLI_NO_AUTH", "1")]),
-    );
+    let on = setup(cx, true, &claude, env_of(&[("FAKE_CLI_NO_AUTH", "1")]));
     wait_round(cx, &on.health, 1).await;
     let claude_health = health_of(cx, &on.health, Agent::Claude);
     assert_eq!(
@@ -292,14 +241,8 @@ async fn test_unchecked_before_a_probe_and_without_a_login_probe(cx: &mut TestAp
 
 #[gpui::test]
 async fn test_hanging_version_probe_is_unchecked(cx: &mut TestAppContext) {
-    let (claude, codex) = fakes();
-    let setup = setup(
-        cx,
-        true,
-        &claude,
-        &codex,
-        env_of(&[("FAKE_CLI_HANG", "all")]),
-    );
+    let claude = fakes();
+    let setup = setup(cx, true, &claude, env_of(&[("FAKE_CLI_HANG", "all")]));
     // Both `--version` calls are running and their timers are set: move the clock past them.
     cx.run_until_parked();
     cx.executor().advance_clock(SHORT_TIMEOUT * 2);
@@ -312,10 +255,6 @@ async fn test_hanging_version_probe_is_unchecked(cx: &mut TestAppContext) {
     assert!(claude_health.caps.is_none());
     // An unreadable version is an empty set (every fallback applies), not an error.
     assert_eq!(claude_health.chat_caps, Some(Capabilities::default()));
-    assert_eq!(
-        health_of(cx, &setup.health, Agent::Codex).state,
-        HealthState::Unchecked
-    );
 }
 
 #[gpui::test]
@@ -364,9 +303,9 @@ async fn test_a_hanging_probe_times_out_and_is_killed(cx: &mut TestAppContext) {
 async fn test_nothing_probes_while_disabled(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let log = temp.path().join("calls.log");
-    let (claude, codex) = fakes();
+    let claude = fakes();
     let env = env_of(&[("FAKE_CLI_LOG", log.to_str().unwrap())]);
-    let setup = setup(cx, false, &claude, &codex, env.clone());
+    let setup = setup(cx, false, &claude, env.clone());
 
     setup.health.update(cx, |health, cx| {
         health.refresh(cx);
@@ -385,7 +324,7 @@ async fn test_nothing_probes_while_disabled(cx: &mut TestAppContext) {
     assert_eq!(*setup.events.lock().unwrap(), 0);
 
     // Turning chats on probes; turning them off again resets the health and probes no more.
-    set_settings(cx, true, &claude, &codex);
+    set_settings(cx, true, &claude);
     wait_round(cx, &setup.health, 1).await;
     assert!(!calls(&log).is_empty());
     assert!(matches!(
@@ -393,7 +332,7 @@ async fn test_nothing_probes_while_disabled(cx: &mut TestAppContext) {
         HealthState::Ready { .. }
     ));
 
-    set_settings(cx, false, &claude, &codex);
+    set_settings(cx, false, &claude);
     let seen = calls(&log).len();
     assert_eq!(
         health_of(cx, &setup.health, Agent::Claude).state,
@@ -411,9 +350,9 @@ async fn test_nothing_probes_while_disabled(cx: &mut TestAppContext) {
 async fn test_capabilities_are_cached_per_version(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let log = temp.path().join("calls.log");
-    let (claude, codex) = fakes();
+    let claude = fakes();
     let base = [("FAKE_CLI_LOG", log.to_str().unwrap())];
-    let setup = setup(cx, true, &claude, &codex, env_of(&base));
+    let setup = setup(cx, true, &claude, env_of(&base));
     wait_round(cx, &setup.health, 1).await;
     let help_calls = |log: &Path, program: &str| {
         calls(log)
@@ -435,7 +374,6 @@ async fn test_capabilities_are_cached_per_version(cx: &mut TestAppContext) {
     setup.health.update(cx, |health, cx| health.refresh_now(cx));
     wait_round(cx, &setup.health, 2).await;
     assert_eq!(help_calls(&log, "claude"), 1);
-    assert_eq!(help_calls(&log, "codex"), 1);
     assert_eq!(
         calls(&log)
             .iter()
@@ -465,21 +403,15 @@ async fn test_capabilities_are_cached_per_version(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn test_changing_a_command_probes_again(cx: &mut TestAppContext) {
-    let (claude, codex) = fakes();
-    let setup = setup(
-        cx,
-        true,
-        "bongos-no-such-cli-claude",
-        &codex,
-        BTreeMap::new(),
-    );
+    let claude = fakes();
+    let setup = setup(cx, true, "bongos-no-such-cli-claude", BTreeMap::new());
     wait_round(cx, &setup.health, 1).await;
     assert_eq!(
         health_of(cx, &setup.health, Agent::Claude).state,
         HealthState::NotFound
     );
 
-    set_settings(cx, true, &claude, &codex);
+    set_settings(cx, true, &claude);
     wait_round(cx, &setup.health, 2).await;
     assert!(matches!(
         health_of(cx, &setup.health, Agent::Claude).state,
@@ -497,8 +429,8 @@ fn test_find_program_uses_the_given_path() {
     );
     assert_eq!(find_program("fake-nothing", &env), None);
     assert_eq!(
-        find_program(fixture("fake-codex").to_str().unwrap(), &BTreeMap::new()),
-        Some(fixture("fake-codex"))
+        find_program(fixture("fake-claude").to_str().unwrap(), &BTreeMap::new()),
+        Some(fixture("fake-claude"))
     );
     assert_eq!(find_program("  ", &env), None);
     // A file that is not executable is not a program.
@@ -515,16 +447,8 @@ fn test_fix_texts() {
         "claude was not found on PATH; install Claude Code or set chats.agents.claude.command"
     );
     assert_eq!(
-        fix_not_found(Agent::Codex, "codex"),
-        "codex was not found on PATH; install Codex or set chats.agents.codex.command"
-    );
-    assert_eq!(
         fix_logged_out(Agent::Claude, "claude"),
         "Run `claude` in a terminal and log in"
-    );
-    assert_eq!(
-        fix_logged_out(Agent::Codex, "codex"),
-        "Run `codex login` in a terminal and log in"
     );
 }
 
@@ -532,14 +456,8 @@ fn test_fix_texts() {
 async fn test_old_claude_version_gives_fallbacks_from_the_version_not_the_help(
     cx: &mut TestAppContext,
 ) {
-    let (claude, codex) = fakes();
-    let setup = setup(
-        cx,
-        true,
-        &claude,
-        &codex,
-        env_of(&[("FAKE_CLI_VERSION", "2.0.0")]),
-    );
+    let claude = fakes();
+    let setup = setup(cx, true, &claude, env_of(&[("FAKE_CLI_VERSION", "2.0.0")]));
     wait_round(cx, &setup.health, 1).await;
     let health = health_of(cx, &setup.health, Agent::Claude);
     let adapter = ClaudeAdapter::new("claude");
@@ -560,12 +478,11 @@ async fn test_old_claude_version_gives_fallbacks_from_the_version_not_the_help(
 
 #[gpui::test]
 async fn test_unreadable_version_gives_every_fallback_quietly(cx: &mut TestAppContext) {
-    let (claude, codex) = fakes();
+    let claude = fakes();
     let setup = setup(
         cx,
         true,
         &claude,
-        &codex,
         env_of(&[("FAKE_CLI_VERSION", "not-a-version")]),
     );
     wait_round(cx, &setup.health, 1).await;
@@ -600,14 +517,7 @@ const MISSING: &str = "bongos-no-such-cli-for-health-test";
 /// The not-found fix of `MISSING` once the shell environment settled with `status`.
 async fn not_found_fix_with(cx: &mut TestAppContext, status: EnvStatus) -> String {
     install_shell_env(cx, shell_state(status, Some("/nonexistent")));
-    let setup = setup_with_timeout(
-        cx,
-        true,
-        MISSING,
-        MISSING,
-        BTreeMap::new(),
-        GENEROUS_TIMEOUT,
-    );
+    let setup = setup_with_timeout(cx, true, MISSING, BTreeMap::new(), GENEROUS_TIMEOUT);
     wait_round(cx, &setup.health, 1).await;
     let health = health_of(cx, &setup.health, Agent::Claude);
     assert_eq!(health.state, HealthState::NotFound);
@@ -617,8 +527,8 @@ async fn not_found_fix_with(cx: &mut TestAppContext, status: EnvStatus) -> Strin
 #[gpui::test]
 async fn test_waiting_probes_nothing(cx: &mut TestAppContext) {
     install_shell_env(cx, shell_state(EnvStatus::Waiting, None));
-    let (claude, codex) = fakes();
-    let setup = setup(cx, true, &claude, &codex, BTreeMap::new());
+    let claude = fakes();
+    let setup = setup(cx, true, &claude, BTreeMap::new());
     // A round is counted on the main thread the moment it would start, so once the effects ran
     // there is nothing to wait for.
     cx.run_until_parked();
@@ -626,25 +536,16 @@ async fn test_waiting_probes_nothing(cx: &mut TestAppContext) {
         .health
         .read_with(cx, |health, _| (health.stats().rounds, health.is_probing()));
     assert_eq!((rounds, probing), (0, false));
-    for agent in [Agent::Claude, Agent::Codex] {
-        let health = health_of(cx, &setup.health, agent);
-        assert_eq!(health.state, HealthState::Waiting);
-        assert_eq!(health.fix, "Checking your shell environment...");
-        assert_eq!(health.fix, FIX_WAITING);
-    }
+    let health = health_of(cx, &setup.health, Agent::Claude);
+    assert_eq!(health.state, HealthState::Waiting);
+    assert_eq!(health.fix, "Checking your shell environment...");
+    assert_eq!(health.fix, FIX_WAITING);
 }
 
 #[gpui::test]
 async fn test_ready_after_waiting_uses_the_new_path(cx: &mut TestAppContext) {
     let environment = install_shell_env(cx, shell_state(EnvStatus::Waiting, None));
-    let setup = setup_with_timeout(
-        cx,
-        true,
-        "fake-claude",
-        "fake-codex",
-        BTreeMap::new(),
-        GENEROUS_TIMEOUT,
-    );
+    let setup = setup_with_timeout(cx, true, "fake-claude", BTreeMap::new(), GENEROUS_TIMEOUT);
     cx.run_until_parked();
     assert_eq!(setup.health.read_with(cx, |h, _| h.stats().rounds), 0);
 
@@ -693,13 +594,22 @@ async fn test_ready_adds_no_sentence_to_not_found(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_waiting_is_offered(cx: &mut TestAppContext) {
     install_shell_env(cx, shell_state(EnvStatus::Waiting, None));
-    let (claude, codex) = fakes();
-    let setup = setup(cx, true, &claude, &codex, BTreeMap::new());
+    let claude = fakes();
+    let setup = setup(cx, true, &claude, BTreeMap::new());
     let offered = setup.health.read_with(cx, |health, _| {
         (
             health.offered().count(),
             health.all().iter().all(Health::is_offered),
         )
     });
-    assert_eq!(offered, (2, true));
+    assert_eq!(offered, (1, true));
+}
+
+#[gpui::test]
+async fn test_a_fresh_store_has_only_claude(cx: &mut TestAppContext) {
+    let setup = setup(cx, false, "claude", BTreeMap::new());
+    setup.health.read_with(cx, |health, _| {
+        let agents: Vec<Agent> = health.all().iter().map(|health| health.agent).collect();
+        assert_eq!(agents, vec![Agent::Claude]);
+    });
 }
