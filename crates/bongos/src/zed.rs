@@ -16,7 +16,6 @@ mod buffers_keymap_tests;
 #[cfg(test)]
 mod buffers_model_key_window_tests;
 #[cfg(test)]
-#[cfg(test)]
 mod dock_removal_tests;
 pub mod edit_prediction_registry;
 #[cfg(test)]
@@ -61,7 +60,6 @@ mod migrate;
 mod minibuffer_placement_tests;
 #[cfg(target_os = "macos")]
 pub(crate) mod move_to_applications;
-#[cfg(test)]
 #[cfg(test)]
 mod notes_key_window_tests;
 #[cfg(test)]
