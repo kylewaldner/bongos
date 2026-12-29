@@ -70,6 +70,12 @@ pub fn validate_node_needs(node: &Node) -> Vec<Diagnostic> {
     if !crate::enabled() {
         return NodeNeeds::not_available(node).into_iter().collect();
     }
+    parse_node_needs(node)
+}
+
+/// The problems of a node's `needs` with pools on: each entry must parse. It reads no process
+/// state, so a check with no app judges `needs` with it under its own settings.
+pub fn parse_node_needs(node: &Node) -> Vec<Diagnostic> {
     let Some(needs) = &node.needs else {
         return Vec::new();
     };

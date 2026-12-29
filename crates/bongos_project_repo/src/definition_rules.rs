@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use bongos_project_repo_model::{Problem, RelPath};
-use bongos_workflow_model::{Definition, DefinitionSource, Diagnostic, ValidationHook};
+use bongos_workflow_model::{
+    Definition, DefinitionSource, Diagnostic, NeedsValidator, ValidationHook,
+};
 
 use crate::landing_checks::{CheckKindParser, CheckRegistry, FolderValidator, WorkflowResolver};
 use crate::tree_checks::{TreeCheck, TreeFiles, TreeProblem};
@@ -23,9 +25,35 @@ pub struct DefinitionRuleSet {
     workflows: Option<WorkflowResolver>,
     tree_checks: Vec<TreeCheck>,
     hooks: Vec<ValidationHook>,
+    /// The keys a lane table may hold beyond the lanes' own (`kind.pulls`, say).
+    lane_table_keys: Vec<String>,
+    /// The validator of a workflow node's `needs`; with none, `needs` is not available.
+    needs: Option<NeedsValidator>,
 }
 
 impl DefinitionRuleSet {
+    /// Accepts `key` in a lane table beyond the lanes' own keys.
+    pub fn add_lane_table_key(&mut self, key: &str) {
+        if !self.lane_table_keys.iter().any(|known| known == key) {
+            self.lane_table_keys.push(key.to_string());
+        }
+    }
+
+    /// The keys a lane table may hold beyond the lanes' own, in the order they were added.
+    pub fn lane_table_keys(&self) -> Vec<&str> {
+        self.lane_table_keys.iter().map(String::as_str).collect()
+    }
+
+    /// Judges a workflow node's `needs` with `validator`.
+    pub fn set_needs(&mut self, validator: NeedsValidator) {
+        self.needs = Some(validator);
+    }
+
+    /// The validator of a workflow node's `needs`, when one was set.
+    pub fn needs(&self) -> Option<NeedsValidator> {
+        self.needs
+    }
+
     /// A set with no folders.
     pub fn new() -> Self {
         Self::default()
@@ -224,6 +252,8 @@ impl From<&CheckRegistry> for DefinitionRuleSet {
             workflows: registry.workflows.clone(),
             tree_checks: Vec::new(),
             hooks: registry.hooks.clone(),
+            lane_table_keys: Vec::new(),
+            needs: None,
         }
     }
 }
