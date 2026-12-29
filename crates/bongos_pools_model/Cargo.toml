@@ -13,6 +13,7 @@ path = "src/bongos_pools_model.rs"
 doctest = false
 
 [dependencies]
+bongos_definition_reader.workspace = true
 chrono.workspace = true
 serde.workspace = true
 toml.workspace = true
