@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Guards the hosted platform seam over crates/**/*.rs (standard library only).
+
+Rules (test files, `*_tests.rs` and anything under a `tests` directory, are skipped):
+  1. No sha256sum, mktemp or /tmp/bongos-hosted in crates/bongos_hosted_model/src outside generate/shell.rs.
+  2. Variable scopes are matched by prefix only in crates/bongos_project_profile_model/src/scope.rs.
+  3. Ratchet: a `token_variable:` field holding a bare name stays within TOKEN_VARIABLE_BUDGET.
+  4. Ratchet: a hand-written Actions token list stays within ACTIONS_LIST_BUDGET.
+
+Usage: hosted-seam-check [--root <dir>]. Exit 1 on a violation.
+"""
+import os
+import re
+import sys
+
+TOKEN_VARIABLE_BUDGET = 5
+ACTIONS_LIST_BUDGET = 1
+
+SHELL_RS = "crates/bongos_hosted_model/src/generate/shell.rs"
+MODEL_SRC = "crates/bongos_hosted_model/src/"
+SCOPE_RS = "crates/bongos_project_profile_model/src/scope.rs"
+TOKENS_RS = "crates/bongos_hosted_model/src/tokens.rs"
+
+# A Rust binding or format argument named `mktemp` is not the tool.
+SHELL_WORDS = re.compile(r"sha256sum|(?<!let )(?<![{\w.])mktemp(?![\w}])|/tmp/bongos-hosted")
+SCOPE_PREFIX = [
+    re.compile(r"""scope\s*\.\s*(starts_with|strip_prefix)\(\s*"(kind|lane|timer):\""""),
+    re.compile(r""""kind:",\s*"lane:\""""),
+]
+TOKEN_VARIABLE = re.compile(r"\btoken_variable:(?!\s*(?:&|String\b|Option\b|impl\b|\?))")
+ACTIONS_LIST = re.compile(
+    r"\[\s*(ACTIONS_API_ENV\s*,\s*GITHUB_TOKEN_ENV|GITHUB_TOKEN_ENV\s*,\s*ACTIONS_API_ENV)"
+    r"""\s*(,\s*"GH_TOKEN"\s*)?\]"""
+)
+
+
+def rust_files(root):
+    """Relative paths (with /) of the non-test .rs files under root/crates."""
+    found = []
+    for base, dirs, files in os.walk(os.path.join(root, "crates")):
+        dirs[:] = [name for name in dirs if name != "tests" and name != "target"]
+        for name in files:
+            if name.endswith(".rs") and not name.endswith("_tests.rs"):
+                rel = os.path.relpath(os.path.join(base, name), root)
+                found.append(rel.replace(os.sep, "/"))
+    return sorted(found)
+
+
+def line_of(text, offset):
+    return text.count("\n", 0, offset) + 1
+
+
+def scan(root):
+    """Returns (violations, token_sites, actions_sites); each site is (rule, file, line)."""
+    violations, token_sites, actions_sites = [], [], []
+    for rel in rust_files(root):
+        with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+        if rel.startswith(MODEL_SRC) and rel != SHELL_RS:
+            for match in SHELL_WORDS.finditer(text):
+                violations.append((1, rel, line_of(text, match.start())))
+        if rel != SCOPE_RS:
+            for pattern in SCOPE_PREFIX:
+                for match in pattern.finditer(text):
+                    violations.append((2, rel, line_of(text, match.start())))
+        for match in TOKEN_VARIABLE.finditer(text):
+            token_sites.append((3, rel, line_of(text, match.start())))
+        if rel != TOKENS_RS:
+            for match in ACTIONS_LIST.finditer(text):
+                actions_sites.append((4, rel, line_of(text, match.start())))
+    return violations, token_sites, actions_sites
+
+
+def ratchet(name, sites, budget, out):
+    print(f"hosted-seam: {name}: {len(sites)} (budget {budget})")
+    if len(sites) > budget:
+        for rule, rel, line in sites:
+            out.append((rule, rel, line))
+        return False
+    if len(sites) < budget:
+        print(f"hosted-seam: {name}: lower the budget to {len(sites)}")
+    return True
+
+
+def main(argv):
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    args = argv[1:]
+    if args[:1] == ["--root"] and len(args) == 2:
+        root = args[1]
+    elif args:
+        print("usage: hosted-seam-check [--root <dir>]", file=sys.stderr)
+        return 2
+    violations, token_sites, actions_sites = scan(root)
+    ratchet("token_variable sites", token_sites, TOKEN_VARIABLE_BUDGET, violations)
+    ratchet("Actions token lists", actions_sites, ACTIONS_LIST_BUDGET, violations)
+    for rule, rel, line in sorted(violations):
+        print(f"hosted-seam: rule {rule}: {rel}:{line}")
+    return 1 if violations else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

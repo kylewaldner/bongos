@@ -135,7 +135,11 @@ no_direct_repositories() {
 }
 run_check "no direct work.repositories reads" no_direct_repositories
 
-run_check "install-headless self-test" python3 "$here/fixtures/install_headless_test.py"
+run_check "hosted seam self-test" python3 "$here/fixtures/hosted_seam_test.py"
+
+run_check "hosted seam" python3 "$here/hosted-seam-check"
+
+run_check "install-headless self-test"python3 "$here/fixtures/install_headless_test.py"
 
 run_check "headless-verify self-test" python3 "$here/fixtures/headless_verify_test.py"
 
