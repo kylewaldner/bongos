@@ -866,3 +866,27 @@ fn create_named_and_rename_refuse_invalid_and_taken_names() {
         ]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn rewriting_a_world_readable_note_leaves_it_private() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_temp, dirs) = scratch();
+    let mut store = open(&dirs);
+    let note = id("private");
+    store
+        .write_note(&note, "# Private\n", now(), None, None)
+        .unwrap();
+    let path = dirs.note_path(&note);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    let seen = store.fingerprint(&note).unwrap();
+
+    let outcome = store
+        .write_note(&note, "# Private\nmore\n", now(), Some(&seen), None)
+        .unwrap();
+    assert!(matches!(outcome, WriteOutcome::Written(_)), "{outcome:?}");
+    assert_eq!(fs::read(&path).unwrap(), b"# Private\nmore\n");
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}

@@ -5,7 +5,6 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -108,25 +107,23 @@ fn load(state_dir: &Path) -> Result<OverrideFile> {
     Ok(file)
 }
 
-/// Writes the new contents next to the target; `commit_staged` renames it into place.
-pub(crate) fn stage(path: &Path, contents: &[u8]) -> Result<PathBuf> {
-    let staged = path.with_extension("json.tmp");
-    let mut file =
-        fs::File::create(&staged).with_context(|| format!("creating {}", staged.display()))?;
-    file.write_all(contents)?;
-    file.sync_all()?;
-    Ok(staged)
-}
-
-pub(crate) fn commit_staged(staged: &Path, path: &Path) -> Result<()> {
-    fs::rename(staged, path).with_context(|| format!("replacing {}", path.display()))
+/// Replaces `path` with `contents` through a uniquely named synced temp file in the same
+/// directory, so a reader sees the old file or the new one, never a mix. The directory must exist.
+pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
+    bongos_core::fs::write_atomic_with_options(
+        path,
+        contents,
+        bongos_core::fs::WriteOptions {
+            mode: bongos_core::fs::FileMode::KeepOrUmask,
+        },
+    )
+    .with_context(|| format!("replacing {}", path.display()))
 }
 
 fn store(state_dir: &Path, file: &OverrideFile) -> Result<()> {
     fs::create_dir_all(state_dir)?;
     let path = file_path(state_dir);
-    let staged = stage(&path, &serde_json::to_vec_pretty(file)?)?;
-    commit_staged(&staged, &path)
+    write_atomic(&path, &serde_json::to_vec_pretty(file)?)
 }
 
 /// The override for a project, or `None` when there is none. An unreadable or corrupt file is an
@@ -478,8 +475,9 @@ mod tests {
                 set: "2026-01-01T00:00:00+00:00".into(),
             },
         );
-        // The process dies after staging and before the rename.
-        let staged = stage(&path, &serde_json::to_vec_pretty(&file).unwrap()).unwrap();
+        // An older build died after staging and before the rename.
+        let staged = path.with_extension("json.tmp");
+        fs::write(&staged, serde_json::to_vec_pretty(&file).unwrap()).unwrap();
 
         assert!(staged.exists());
         assert_eq!(fs::read(&path).unwrap(), original);
@@ -490,7 +488,6 @@ mod tests {
         assert_eq!(project_override(state.path(), other.path()).unwrap(), None);
 
         set_project_override(state.path(), other.path(), KotlinServerKind::KotlinLsp).unwrap();
-        assert!(!staged.exists());
         assert_eq!(
             project_override(state.path(), other.path()).unwrap(),
             Some(KotlinServerKind::KotlinLsp)
