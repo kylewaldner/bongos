@@ -1161,4 +1161,368 @@ mod tests {
             .settings_content();
         assert_eq!(unset.agent, None);
     }
+
+    fn imported_json(vscode_settings: &str) -> Value {
+        let settings = VsCodeSettings::from_str(vscode_settings, VsCodeSettingsSource::VsCode)
+            .unwrap()
+            .settings_content();
+        serde_json::to_value(&settings).unwrap()
+    }
+
+    fn assert_imported_json(vscode_settings: &str, expected: &str) {
+        let actual = imported_json(vscode_settings);
+        let expected: Value = serde_json::from_str(expected).unwrap();
+        assert_eq!(
+            actual,
+            expected,
+            "imported settings differ, actual:\n{}",
+            serde_json::to_string_pretty(&actual).unwrap()
+        );
+    }
+
+    /// A file that sets every key the importer maps imports to this exact settings content.
+    #[test]
+    fn a_full_import_matches_its_snapshot() {
+        assert_imported_json(FULL_VSCODE_SETTINGS, FULL_IMPORT_SNAPSHOT);
+    }
+
+    /// An empty file imports to this exact settings content.
+    #[test]
+    fn an_empty_import_matches_its_snapshot() {
+        assert_imported_json("{}", EMPTY_IMPORT_SNAPSHOT);
+    }
+
+    const FULL_VSCODE_SETTINGS: &str = r##"{
+        "chat.agent.enabled": true,
+        "http.proxy": "http://proxy.example:8080",
+        "editor.parameterHints.enabled": true,
+        "editor.cursorBlinking": "solid",
+        "editor.cursorStyle": "block-outline",
+        "editor.renderLineHighlight": "gutter",
+        "editor.fastScrollSensitivity": 2.5,
+        "editor.hover.delay": 250,
+        "editor.hover.enabled": false,
+        "editor.hover.sticky": true,
+        "editor.hover.hidingDelay": 125,
+        "editor.links": false,
+        "editor.multiCursorModifier": "alt",
+        "editor.lineNumbers": "relative",
+        "editor.roundedSelection": false,
+        "editor.mouseWheelZoom": true,
+        "editor.mouseWheelScrollSensitivity": 1.5,
+        "editor.find.seedSearchStringFromSelection": "selection",
+        "editor.selectionHighlight": false,
+        "search.smartCase": true,
+        "editor.cursorSurroundingLines": 4,
+        "editor.stickyScroll.enabled": true,
+        "editor.showFoldingControls": "never",
+        "editor.scrollbar.horizontal": "hidden",
+        "editor.scrollbar.vertical": "visible",
+        "search.useIgnoreFiles": false,
+        "editor.semanticTokenColorCustomizations": {
+            "rules": {
+                "variable": {
+                    "foreground": "#ff0000",
+                    "fontStyle": "bold italic",
+                    "underline": true
+                }
+            }
+        },
+        "editor.minimap.enabled": true,
+        "editor.minimap.autohide": true,
+        "editor.minimap.showSlider": "always",
+        "editor.minimap.maxColumn": 80,
+        "git.defaultBranchName": "trunk",
+        "editor.formatOnPaste": true,
+        "editor.suggest.showWords": false,
+        "files.insertFinalNewline": true,
+        "files.eol": "\n",
+        "editor.guides.formatOnSave": true,
+        "editor.insertSpaces": false,
+        "editor.guides.indentation": false,
+        "editor.semanticHighlighting.enabled": true,
+        "editor.linkedEditing": true,
+        "editor.wordWrapColumn": 100,
+        "editor.trimAutoWhitespace": true,
+        "editor.bracketPairColorization.enabled": true,
+        "editor.suggestOnTriggerCharacters": false,
+        "editor.inlineSuggest.enabled": false,
+        "editor.renderWhitespace": "trailing",
+        "editor.wordWrap": "bounded",
+        "editor.tabSize": 3,
+        "editor.autoSurround": "never",
+        "editor.formatOnType": true,
+        "editor.rulers": [80, 120],
+        "files.associations": { "*.kts": "kotlin" },
+        "cursor.general.globalCursorIgnoreList": ["**/secret/**"],
+        "outline.icons": false,
+        "git.decorations.enabled": false,
+        "npm.packageManager": "pnpm",
+        "git.blame.editorDecoration.enabled": true,
+        "workbench.editor.tabActionLocation": "left",
+        "workbench.editor.showIcons": false,
+        "workbench.editor.focusRecentEditorAfterClose": false,
+        "workbench.editor.tabActionCloseVisibility": false,
+        "workbench.editor.enablePreview": false,
+        "workbench.editor.enablePreviewFromQuickOpen": false,
+        "workbench.editor.enablePreviewFromCodeNavigation": true,
+        "workbench.editor.showTabs": "single",
+        "workbench.editor.editorActionsLocation": "hidden",
+        "workbench.statusBar.visible": false,
+        "explorer.compactFolders": false,
+        "explorer.autoReveal": false,
+        "explorer.excludeGitIgnore": true,
+        "workbench.list.horizontalScrolling": true,
+        "problems.decorations.enabled": true,
+        "explorer.sortOrder": "filesFirst",
+        "explorer.sortOrderLexicographicOptions": "upper",
+        "terminal.integrated.fontFamily": "'Fira Code', monospace",
+        "terminal.integrated.cursorBlinking": true,
+        "terminal.integrated.copyOnSelection": true,
+        "terminal.integrated.cursorStyle": "underline",
+        "terminal.integrated.fontSize": 13.5,
+        "terminal.integrated.lineHeight": 1.25,
+        "terminal.integrated.scrollback": 5000,
+        "accessibility.signals.terminalBell": { "sound": "on" },
+        "terminal.integrated.macOptionIsMeta": true,
+        "editor.fontFamily": "\"JetBrains Mono\", Menlo",
+        "editor.fontSize": 15,
+        "editor.fontWeight": 500,
+        "files.autoSave": "afterDelay",
+        "files.autoSaveDelay": 2000,
+        "window.confirmBeforeClose": "never",
+        "workbench.editor.limit.enabled": true,
+        "workbench.editor.limit.value": 7,
+        "workbench.editor.restoreViewState": false,
+        "files.simpleDialog.enable": true,
+        "window.nativeTabs": true,
+        "window.closeWhenEmpty": true,
+        "accessibility.dimUnfocused.enabled": true,
+        "accessibility.dimUnfocused.opacity": 0.5,
+        "files.watcherExclude": ["**/target/**"],
+        "files.watcherInclude": ["**/src/**"],
+        "files.readonlyExclude": { "**/vendor/**": true, "**/other/**": false }
+    }"##;
+
+    const FULL_IMPORT_SNAPSHOT: &str = r##"{
+      "edit_predictions": {
+        "disabled_globs": [
+          "**/secret/**"
+        ]
+      },
+      "tab_size": 3,
+      "hard_tabs": true,
+      "soft_wrap": "bounded",
+      "preferred_line_length": 100,
+      "wrap_guides": [
+        80,
+        120
+      ],
+      "indent_guides": {
+        "enabled": false
+      },
+      "format_on_save": "on",
+      "remove_trailing_whitespace_on_save": true,
+      "ensure_final_newline_on_save": true,
+      "line_ending": "prefer_lf",
+      "semantic_tokens": "full",
+      "show_edit_predictions": false,
+      "show_whitespaces": "trailing",
+      "use_auto_surround": false,
+      "use_on_type_format": true,
+      "linked_edits": true,
+      "auto_indent_on_paste": true,
+      "show_completions_on_input": false,
+      "completions": {
+        "words": "disabled"
+      },
+      "colorize_brackets": true,
+      "languages": {},
+      "file_types": {
+        "kotlin": [
+          "*.kts"
+        ]
+      },
+      "prevent_sharing_in_public_channels": false,
+      "file_scan_exclusions": [
+        "**/target/**"
+      ],
+      "file_scan_inclusions": [
+        "**/src/**"
+      ],
+      "read_only_files": [
+        "**/vendor/**"
+      ],
+      "lsp": {},
+      "dap": {},
+      "buffer_font_family": "JetBrains Mono",
+      "buffer_font_fallbacks": [
+        "Menlo"
+      ],
+      "buffer_font_size": 15.0,
+      "buffer_font_weight": 500.0,
+      "theme_overrides": {},
+      "auto_install_extensions": {},
+      "auto_update_extensions": {},
+      "active_pane_modifiers": {
+        "inactive_opacity": 0.5
+      },
+      "confirm_quit": false,
+      "autosave": {
+        "after_delay": {
+          "milliseconds": 2000
+        }
+      },
+      "restore_on_file_reopen": false,
+      "when_closing_with_no_tabs": "close_window",
+      "use_system_path_prompts": false,
+      "command_aliases": {},
+      "max_tabs": 7,
+      "use_system_window_tabs": true,
+      "cursor_blink": false,
+      "cursor_shape": "hollow",
+      "current_line_highlight": "gutter",
+      "selection_highlight": false,
+      "rounded_selection": false,
+      "hover_popover_enabled": false,
+      "hover_popover_delay": 250,
+      "hover_popover_sticky": true,
+      "hover_popover_hiding_delay": 125,
+      "scrollbar": {
+        "axes": {
+          "horizontal": false,
+          "vertical": true
+        }
+      },
+      "minimap": {
+        "show": "auto",
+        "thumb": "always",
+        "max_width_columns": 80
+      },
+      "gutter": {
+        "line_numbers": true,
+        "folds": false
+      },
+      "vertical_scroll_margin": 4.0,
+      "scroll_sensitivity": 1.5,
+      "mouse_wheel_zoom": true,
+      "fast_scroll_sensitivity": 2.5,
+      "sticky_scroll": {
+        "enabled": true
+      },
+      "relative_line_numbers": "enabled",
+      "seed_search_query_from_cursor": "selection",
+      "use_smartcase_search": true,
+      "multi_cursor_modifier": "alt",
+      "search": {
+        "include_ignored": false
+      },
+      "auto_signature_help": true,
+      "show_signature_help_after_edits": true,
+      "lsp_document_links": false,
+      "git_panel": {
+        "fallback_branch_name": "trunk"
+      },
+      "tabs": {
+        "git_status": false,
+        "close_position": "left",
+        "file_icons": false,
+        "activate_on_close": "left_neighbour",
+        "show_close_button": "hidden"
+      },
+      "tab_bar": {
+        "show": false,
+        "show_tab_bar_buttons": false
+      },
+      "status_bar": {
+        "experimental.show": false
+      },
+      "preview_tabs": {
+        "enabled": false,
+        "enable_preview_from_file_finder": false,
+        "enable_keep_preview_on_code_navigation": true
+      },
+      "agent": {
+        "enabled": true,
+        "model_parameters": []
+      },
+      "base_keymap": "VSCode",
+      "git": {
+        "inline_blame": {
+          "enabled": true
+        }
+      },
+      "global_lsp_settings": {
+        "semantic_token_rules": [
+          {
+            "token_type": "variable",
+            "token_modifiers": [],
+            "style": [],
+            "foreground_color": "#ff0000ff",
+            "background_color": null,
+            "underline": true,
+            "strikethrough": null,
+            "font_weight": "bold",
+            "font_style": "italic"
+          }
+        ]
+      },
+      "outline_panel": {
+        "file_icons": false,
+        "folder_icons": false,
+        "git_status": false
+      },
+      "project_panel": {
+        "hide_gitignore": true,
+        "git_status": false,
+        "auto_reveal_entries": false,
+        "auto_fold_dirs": false,
+        "scrollbar": {
+          "horizontal_scroll": true
+        },
+        "show_diagnostics": "off",
+        "sort_mode": "files_first",
+        "sort_order": "upper"
+      },
+      "node": {
+        "npm_path": "pnpm"
+      },
+      "proxy": "http://proxy.example:8080",
+      "terminal": {
+        "shell": null,
+        "env": null,
+        "detect_venv": null,
+        "path_hyperlink_regexes": null,
+        "path_hyperlink_timeout_ms": null,
+        "font_size": 13.5,
+        "font_family": "Fira Code",
+        "font_fallbacks": [
+          "monospace"
+        ],
+        "line_height": {
+          "custom": 1.25
+        },
+        "cursor_shape": "underline",
+        "blinking": "on",
+        "option_as_meta": true,
+        "copy_on_select": true,
+        "max_scroll_history_lines": 5000,
+        "bell": "system"
+      }
+    }"##;
+
+    const EMPTY_IMPORT_SNAPSHOT: &str = r#"{
+      "languages": {},
+      "prevent_sharing_in_public_channels": false,
+      "lsp": {},
+      "dap": {},
+      "theme_overrides": {},
+      "auto_install_extensions": {},
+      "auto_update_extensions": {},
+      "command_aliases": {},
+      "minimap": {
+        "show": "always"
+      },
+      "base_keymap": "VSCode"
+    }"#;
 }
