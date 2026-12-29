@@ -1,0 +1,12 @@
+{
+  "active_workspace_id": 2,
+  "sidebar_open": true,
+  "sidebar_state": "{\"width\":300}",
+  "project_group_keys": [],
+  "docks": {
+    "right": { "visible": true, "active_panel": "AgentPanel", "zoom": false }
+  },
+  "items": [
+    { "kind": "AgentThread", "thread_id": "00000000-0000-0000-0000-000000000001", "active": true }
+  ]
+}

@@ -16,7 +16,6 @@ const NAMED_KEYS: &[&str] = &[
     "terminal",
     "title_bar",
     "agent",
-    "agent_servers",
     "language_models",
     "git",
     "diagnostics",
@@ -26,7 +25,11 @@ const NAMED_KEYS: &[&str] = &[
 ];
 
 /// In-scope top-level keys that are not shown on purpose (each carries an `x-hidden` reason).
-const HIDDEN: &[&str] = &["command_aliases"];
+const HIDDEN: &[&str] = &[
+    "command_aliases",
+    "context_servers",
+    "context_server_timeout",
+];
 
 fn schema() -> Value {
     serde_json::to_value(schemars::schema_for!(SettingsContent)).unwrap()
@@ -186,4 +189,35 @@ fn terminal_option_as_meta_follows_the_macos_meta_key() {
         DefaultShown::Follows(SettingPath::keys(&["emacs", "macos_meta_key"]))
     );
     assert!(row.meta.follows.is_some());
+}
+
+#[test]
+fn terminal_home_directory_is_a_folder_path() {
+    let (_, flat) = in_scope_rows();
+    let row = row_at(&flat, "terminal.home_directory");
+    assert_eq!(row.control, Control::Path { folder: true });
+}
+
+#[test]
+fn terminal_default_position_is_a_dropdown_of_six_labeled_choices() {
+    let (_, flat) = in_scope_rows();
+    let row = row_at(&flat, "terminal.default_position");
+    let Control::Dropdown(choices) = &row.control else {
+        panic!("default_position is {:?}", row.control);
+    };
+    let pairs: Vec<(&str, &str)> = choices
+        .iter()
+        .map(|choice| (choice.value.as_str(), choice.label.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            ("bottom", "Bottom"),
+            ("right_side_column", "Right side column"),
+            ("left_side_column", "Left side column"),
+            ("right_side_full", "Right side full"),
+            ("left_side_full", "Left side full"),
+            ("full_screen", "Full screen"),
+        ]
+    );
 }

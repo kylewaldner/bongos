@@ -689,6 +689,139 @@ fn exit_code_three_is_a_host_that_could_not_start_with_its_log() {
 }
 
 #[test]
+fn a_host_that_could_not_start_shows_the_tail_of_its_log_without_secrets() {
+    let directory = tempfile::tempdir().unwrap();
+    let log = directory.path().join("engine-host-abc.log");
+    std::fs::write(
+        &log,
+        "starting the engine host: lanes start\nopening the store\nbongos engine host: no space left, token s3cr3t-value-77 rejected\n",
+    )
+    .unwrap();
+    let mut fake = Fake::new();
+    fake.vars = Some(std::collections::BTreeMap::from([(
+        "GH_TOKEN".to_string(),
+        "s3cr3t-value-77".to_string(),
+    )]));
+    fake.start = Err(StartFailure {
+        message: "the engine host exited (exit status: 3)".to_string(),
+        log: log.clone(),
+    });
+    let outcome = fake.run("lanes start");
+    assert_eq!(outcome.code, EXIT_HOST_START, "{outcome:?}");
+    assert!(
+        outcome.stderr.starts_with(&format!(
+            "the engine host exited (exit status: 3); see {}",
+            log.display()
+        )),
+        "{outcome:?}"
+    );
+    assert!(outcome.stderr.contains("opening the store"), "{outcome:?}");
+    assert!(outcome.stderr.contains("no space left"), "{outcome:?}");
+    assert!(!outcome.stderr.contains("s3cr3t-value-77"), "{outcome:?}");
+}
+
+#[test]
+fn a_host_log_longer_than_the_bound_shows_only_its_tail() {
+    let directory = tempfile::tempdir().unwrap();
+    let log = directory.path().join("engine-host-abc.log");
+    let lines: Vec<String> = (0..500)
+        .map(|number| format!("log line {number}"))
+        .collect();
+    std::fs::write(&log, lines.join("\n") + "\n").unwrap();
+    let mut fake = Fake::new();
+    fake.start = Err(StartFailure {
+        message: "the engine host exited (exit status: 1)".to_string(),
+        log,
+    });
+    let outcome = fake.run("lanes start");
+    assert_eq!(outcome.code, EXIT_HOST_START);
+    assert!(!outcome.stderr.contains("log line 0\n"), "{outcome:?}");
+    assert!(!outcome.stderr.contains("log line 479"), "{outcome:?}");
+    assert!(outcome.stderr.contains("log line 499"), "{outcome:?}");
+    assert!(outcome.stderr.lines().count() <= 22, "{outcome:?}");
+    assert!(outcome.stderr.len() <= 4096 + 512, "{outcome:?}");
+}
+
+#[test]
+fn a_host_log_of_one_huge_line_is_cut_on_a_char_boundary() {
+    let directory = tempfile::tempdir().unwrap();
+    let log = directory.path().join("engine-host-abc.log");
+    std::fs::write(&log, format!("first\n{}\n", "é".repeat(10_000))).unwrap();
+    let mut fake = Fake::new();
+    fake.start = Err(StartFailure {
+        message: "the engine host exited (exit status: 1)".to_string(),
+        log,
+    });
+    let outcome = fake.run("lanes start");
+    assert_eq!(outcome.code, EXIT_HOST_START);
+    assert!(outcome.stderr.len() <= 4096 + 512, "{outcome:?}");
+    assert!(!outcome.stderr.contains("first"), "{outcome:?}");
+}
+
+#[test]
+fn a_secret_split_by_the_byte_cut_of_the_host_log_tail_is_still_masked() {
+    let directory = tempfile::tempdir().unwrap();
+    let log = directory.path().join("engine-host-abc.log");
+    let secret = "s3cr3t-value-77";
+    // The secret starts a few bytes before the cut, so a cut made first would keep its suffix.
+    let line = format!("{}{secret}{}", "a".repeat(10), "b".repeat(4090));
+    std::fs::write(&log, format!("{line}\n")).unwrap();
+    let mut fake = Fake::new();
+    fake.vars = Some(std::collections::BTreeMap::from([(
+        "GH_TOKEN".to_string(),
+        secret.to_string(),
+    )]));
+    fake.start = Err(StartFailure {
+        message: "the engine host exited (exit status: 1)".to_string(),
+        log,
+    });
+    let outcome = fake.run("lanes start");
+    assert_eq!(outcome.code, EXIT_HOST_START);
+    for fragment in ["s3cr3t", "value-77", "-77"] {
+        assert!(!outcome.stderr.contains(fragment), "{outcome:?}");
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_real_host_that_exits_at_start_has_its_reason_in_the_error() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::create_dir_all(root.join("state")).unwrap();
+    let script = root.join("host.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\necho \"bongos engine host: the store is on a read-only disk\"\nexit 3\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut project = project("p1", "/work");
+    project.state = root.join("state");
+    let failure = crate::lanes_cli::real::start_host_process(
+        &script,
+        &project,
+        "bongos lanes start",
+        false,
+        &root.join("logs").join("engine-host.log"),
+        std::time::Duration::from_secs(60),
+        // A hang bound only: the host has exited by then.
+        std::time::Duration::from_millis(100),
+    )
+    .unwrap_err();
+    let mut fake = Fake::new();
+    fake.start = Err(failure);
+    let outcome = fake.run("lanes start");
+    assert_eq!(outcome.code, EXIT_HOST_START, "{outcome:?}");
+    assert!(outcome.stderr.contains("exited"), "{outcome:?}");
+    assert!(
+        outcome.stderr.contains("the store is on a read-only disk"),
+        "{outcome:?}"
+    );
+}
+
+#[test]
 fn a_host_refused_by_a_newer_state_is_one_line_and_exit_one() {
     let directory = tempfile::tempdir().unwrap();
     let log = directory.path().join("engine-host-abc.log");
@@ -2445,6 +2578,55 @@ fn github_release_and_clear_pause_write_through_the_host() {
 }
 
 #[test]
+fn github_clear_pause_sends_its_actor_and_reason() {
+    let mut fake = Fake::new().with_writer(host_writer());
+    fake.vars = Some(std::collections::BTreeMap::from([(
+        bongos_hosted_model::acted::AGENT_VARIABLE.to_string(),
+        "helper".to_string(),
+    )]));
+    let outcome = fake.run("github clear-pause --reason limits-reset");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    let sent = fake.sent();
+    let (_, payload) = extension_of(&sent[0]);
+    assert_eq!(payload["actor"], json!({ "by": "agent", "name": "helper" }));
+    assert_eq!(payload["reason"], "limits-reset");
+    let mut fake = Fake::new().with_writer(host_writer());
+    fake.vars = Some(std::collections::BTreeMap::new());
+    let bare = fake.run("github clear-pause");
+    assert_eq!(bare.code, EXIT_DONE, "{bare:?}");
+    let sent = fake.sent();
+    let (_, payload) = extension_of(&sent[0]);
+    assert_eq!(payload["actor"], json!({ "by": "command_line" }));
+    assert!(payload.get("reason").is_none(), "{payload}");
+}
+
+#[test]
+fn github_release_sends_its_task_actor_and_reason() {
+    let mut fake = Fake::new().with_writer(host_writer());
+    fake.vars = Some(std::collections::BTreeMap::from([(
+        bongos_hosted_model::acted::AGENT_VARIABLE.to_string(),
+        "helper".to_string(),
+    )]));
+    let outcome = fake.run("github release t1 --reason fixed-by-hand");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    let sent = fake.sent();
+    let (_, payload) = extension_of(&sent[0]);
+    assert_eq!(payload["verb"], "release");
+    assert_eq!(payload["task"], "t1");
+    assert_eq!(payload["actor"], json!({ "by": "agent", "name": "helper" }));
+    assert_eq!(payload["reason"], "fixed-by-hand");
+    let mut fake = Fake::new().with_writer(host_writer());
+    fake.vars = Some(std::collections::BTreeMap::new());
+    let bare = fake.run("github release t1");
+    assert_eq!(bare.code, EXIT_DONE, "{bare:?}");
+    let sent = fake.sent();
+    let (_, payload) = extension_of(&sent[0]);
+    assert_eq!(payload["task"], "t1");
+    assert_eq!(payload["actor"], json!({ "by": "command_line" }));
+    assert!(payload.get("reason").is_none(), "{payload}");
+}
+
+#[test]
 fn a_bare_github_release_is_a_usage_error_that_asks_nothing() {
     let fake = Fake::new().with_writer(host_writer());
     let outcome = fake.run("github release");
@@ -3208,4 +3390,22 @@ fn github_requirements_prints_the_report_and_exits_with_the_code_the_writer_name
     let outcome = passing.run("github requirements");
     assert_eq!(outcome.code, EXIT_DONE);
     assert_eq!(outcome.stdout, "Check by hand\n");
+}
+
+#[test]
+fn cli_start_time_is_the_shared_process_start_time() {
+    let pid = std::process::id();
+    let seen = real::start_time(pid);
+    assert!(seen.is_some(), "the cli sees its own start time");
+    assert_eq!(seen, bongos_workflow::process::start_time(pid));
+}
+
+#[test]
+fn cli_process_is_matches_the_recorded_start_time() {
+    let pid = std::process::id();
+    let started = bongos_workflow::process::start_time(pid).expect("own start time");
+    assert!(real::process_is(pid, Some(started)));
+    assert!(!real::process_is(pid, Some(started.wrapping_add(1))));
+    assert!(!real::process_is(pid, None));
+    assert!(!real::process_is(0, Some(started)));
 }

@@ -686,12 +686,9 @@ for file in "$HOME/$BONGOS_LOG_PATH" "$RUN/app.out"; do
   fi
 done
 if grep -rqF -- "$MARKER" "$PROJECT_DIR/chats"; then fail "hook content reached a chat record"; fi
-registry_host=$(sed -nE 's|^const REGISTRY_URL: &str = "https://([^/"]+)/.*|\1|p' \
-  "$BONGOS_ROOT/crates/project/src/agent_registry_store.rs")
-[ -n "$registry_host" ] || fail "no REGISTRY_URL host in crates/project/src/agent_registry_store.rs"
 chat_requests=$(tail -n +"$((PROXY_LINES_BEFORE + 1))" "$RUN/proxy.log")
 stray_requests=$(printf '%s\n' "$chat_requests" |
-  awk -v registry="CONNECT $registry_host" 'NF && $0 != registry && $0 != "GET localhost"')
+  awk 'NF && $0 != "GET localhost"')
 if [ -n "$stray_requests" ]; then
   echo "bongos: the channels scenario reached the proxy for other hosts:" >&2
   printf '%s\n' "$stray_requests" | sort | uniq -c >&2

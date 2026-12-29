@@ -58,9 +58,8 @@ impl bongos_lanes_ui::LanesViewSection for WorkedOnSection {
     }
 
     fn rows(&self, cx: &gpui::App) -> Vec<String> {
-        cx.try_global::<HeldTasks>()
-            .map(|held| mark_lines(&held.0))
-            .unwrap_or_default()
+        // Known limitation: with two projects open both are listed, unlabeled.
+        mark_lines(&HeldTasks::held_all(cx))
     }
 
     fn shown(&self, cx: &gpui::App) -> bool {

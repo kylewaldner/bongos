@@ -4,11 +4,10 @@ use collections::HashMap;
 use fs::Fs;
 use gpui::Rgba;
 use paths::{cursor_settings_file_paths, vscode_settings_file_paths};
-use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::{
     num::{NonZeroU32, NonZeroUsize},
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
 };
 
@@ -236,6 +235,7 @@ impl VsCodeSettings {
             notion: None,
             workflows: None,
             lanes: None,
+            runners: None,
             notifications: None,
             task_groups: None,
             server: None,
@@ -269,8 +269,7 @@ impl VsCodeSettings {
     fn agent_settings_content(&self) -> Option<AgentSettingsContent> {
         let enabled = self.read_bool("chat.agent.enabled");
         skip_default(AgentSettingsContent {
-            enabled: enabled,
-            button: enabled,
+            enabled,
             ..Default::default()
         })
     }
@@ -554,7 +553,7 @@ impl VsCodeSettings {
             lsp: Default::default(),
             terminal: None,
             dap: Default::default(),
-            context_servers: self.context_servers(),
+            context_servers: None,
             context_server_timeout: None,
             load_direnv: None,
             git_hosting_providers: None,
@@ -729,38 +728,6 @@ impl VsCodeSettings {
             }),
             ..Default::default()
         })
-    }
-
-    fn context_servers(&self) -> HashMap<Arc<str>, ContextServerSettingsContent> {
-        #[derive(Deserialize)]
-        struct VsCodeContextServerCommand {
-            command: PathBuf,
-            args: Option<Vec<String>>,
-            env: Option<HashMap<String, String>>,
-            // note: we don't support envFile and type
-        }
-        let Some(mcp) = self.read_value("mcp").and_then(|v| v.as_object()) else {
-            return Default::default();
-        };
-        mcp.iter()
-            .filter_map(|(k, v)| {
-                Some((
-                    k.clone().into(),
-                    ContextServerSettingsContent::Stdio {
-                        enabled: true,
-                        remote: false,
-                        command: serde_json::from_value::<VsCodeContextServerCommand>(v.clone())
-                            .ok()
-                            .map(|cmd| ContextServerCommand {
-                                path: cmd.command,
-                                args: cmd.args.unwrap_or_default(),
-                                env: cmd.env,
-                                timeout: None,
-                            })?,
-                    },
-                ))
-            })
-            .collect()
     }
 
     fn item_settings_content(&self) -> Option<ItemSettingsContent> {
@@ -944,6 +911,9 @@ impl VsCodeSettings {
             scrollbar: None,
             scroll_multiplier: None,
             toolbar: None,
+            shell_integration: None,
+            home_directory: None,
+            default_position: None,
         })
     }
 
@@ -972,7 +942,6 @@ impl VsCodeSettings {
             shell: self
                 .read_string(&format!("terminal.integrated.{platform}Exec"))
                 .map(|s| Shell::Program(s)),
-            working_directory: None,
             env,
             detect_venv: None,
             path_hyperlink_regexes: None,
@@ -1129,5 +1098,67 @@ fn skip_default<T: Default + PartialEq>(value: T) -> Option<T> {
         None
     } else {
         Some(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_servers_are_ignored_and_the_rest_is_imported() {
+        let settings = VsCodeSettings::from_str(
+            r#"{
+                "editor.tabSize": 3,
+                "mcp": {
+                    "example": { "command": "npx", "args": ["server"] }
+                }
+            }"#,
+            VsCodeSettingsSource::VsCode,
+        )
+        .unwrap()
+        .settings_content();
+
+        assert!(settings.project.context_servers.is_none());
+        assert_eq!(
+            settings.project.all_languages.defaults.tab_size,
+            std::num::NonZeroU32::new(3)
+        );
+    }
+
+    /// The agent settings an import builds hold only what AI settings read: whether AI is
+    /// enabled. None of the removed agent's keys, and none of the removed top-level keys, are set.
+    #[test]
+    fn an_import_builds_the_reduced_agent_settings() {
+        let settings = VsCodeSettings::from_str(
+            r#"{
+                "chat.agent.enabled": false,
+                "chat.editor.fontSize": 18,
+                "editor.fontSize": 13
+            }"#,
+            VsCodeSettingsSource::VsCode,
+        )
+        .unwrap()
+        .settings_content();
+
+        assert_eq!(
+            settings.agent,
+            Some(AgentSettingsContent {
+                enabled: Some(false),
+                ..Default::default()
+            })
+        );
+        assert!(settings.agent.unwrap().removed_keys.is_empty());
+        assert_eq!(settings.agent_servers, None);
+        assert_eq!(settings.message_editor, None);
+        assert_eq!(settings.project.context_servers, None);
+        assert_eq!(settings.project.context_server_timeout, None);
+        assert_eq!(settings.theme.agent_ui_font_size, None);
+        assert_eq!(settings.theme.agent_buffer_font_size, None);
+
+        let unset = VsCodeSettings::from_str("{}", VsCodeSettingsSource::VsCode)
+            .unwrap()
+            .settings_content();
+        assert_eq!(unset.agent, None);
     }
 }

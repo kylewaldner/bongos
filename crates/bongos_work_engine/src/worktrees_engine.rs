@@ -105,6 +105,9 @@ pub struct Request {
     /// ([`branch_sync::BaseSource::RemoteOnly`]) and records it as its base. `None` cuts it as
     /// before.
     group_branch: Option<String>,
+    /// The parent task the leaf is worked ahead of, when a lane works it ahead; `None` for every
+    /// other start. Carried along, not read yet.
+    work_ahead_parent: Option<bongos_work_model::TaskId>,
 }
 
 /// Where the worktrees of `task: start` go besides the repository's own settings: the default
@@ -135,6 +138,16 @@ impl Request {
     pub fn new_branch_name(&self) -> Option<&str> {
         match &self.branch {
             Branch::New { name, .. } => Some(name),
+            Branch::PullRequest { .. } => None,
+        }
+    }
+
+    /// The base the new branch is cut from, when the request names one besides the default.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn new_branch_base(&self) -> Option<&str> {
+        match &self.branch {
+            Branch::New { base, .. } => base.as_deref(),
             Branch::PullRequest { .. } => None,
         }
     }
@@ -268,6 +281,19 @@ pub fn plan_with(
     layout: &Layout,
     root_override: RootOverride<'_>,
 ) -> Result<Plan, String> {
+    plan_for(tree, id, repositories, layout, root_override, false)
+}
+
+/// [`plan_with`]; `ahead` is set for a leaf a lane works ahead of its parent, which the edge to
+/// that parent blocks and which is started all the same.
+fn plan_for(
+    tree: &WorkTree,
+    id: &str,
+    repositories: &[Repository],
+    layout: &Layout,
+    root_override: RootOverride<'_>,
+    ahead: bool,
+) -> Result<Plan, String> {
     let place = Place::locate(tree, id)?;
     let slug = place.slug();
     if place.task.needs_conversion {
@@ -307,7 +333,7 @@ pub fn plan_with(
             gone_worktree(slug, existing, file.branch.as_deref())
         });
     }
-    if derive::state(place.task, tree) == State::Blocked {
+    if !ahead && derive::state(place.task, tree) == State::Blocked {
         return Err(format!(
             "{slug} is Blocked; task: show blockers says what holds it back"
         ));
@@ -416,6 +442,7 @@ pub fn plan_with(
         layout: layout.clone(),
         sync: None,
         group_branch: None,
+        work_ahead_parent: None,
     };
     if file.kind == Kind::Review {
         let url = pull_request_urls(file).into_iter().next().ok_or_else(|| {
@@ -485,6 +512,33 @@ fn gone_worktree(slug: &str, worktree: &str, branch: Option<&str>) -> String {
              Remove the `worktree` line from its task.toml and start it again"
         ),
     }
+}
+
+/// `request` for a leaf worked ahead of `parent`: a leaf not stacked on anything is based on the
+/// parent's branch, as a stacked one is. A stacked leaf keeps its base; without a parent the
+/// request is unchanged.
+#[doc(hidden)]
+pub fn based_on_work_ahead_parent(
+    mut request: Request,
+    tree: &WorkTree,
+    parent: Option<bongos_work_model::TaskId>,
+) -> Result<Request, String> {
+    let Some(parent) = parent else {
+        return Ok(request);
+    };
+    if let Branch::New { base, .. } = &mut request.branch
+        && base.is_none()
+    {
+        let branch = tree.task_by_id(&parent).and_then(parent_branch);
+        *base = Some(branch.ok_or_else(|| {
+            format!(
+                "{} is worked ahead of {parent}, which has no branch yet",
+                request.id
+            )
+        })?);
+    }
+    request.work_ahead_parent = Some(parent);
+    Ok(request)
 }
 
 fn parent_branch(parent: &Task) -> Option<String> {
@@ -998,9 +1052,11 @@ pub fn start_planned<T: 'static>(
 /// head chosen. Under a runner label the repository's setup command runs once in the new
 /// worktree, and a failure of it is added to `after_start`; elsewhere the record says the setup
 /// command was not run when the repository has one. A refusal of the branch sync carries its
-/// failure reason ([`StartRefused`]).
+/// failure reason ([`StartRefused`]). `work_ahead_parent` names the parent a lane works the leaf
+/// ahead of, `None` for any other start.
 pub fn start_task_headless<T: 'static>(
     id: &str,
+    work_ahead_parent: Option<bongos_work_model::TaskId>,
     ctx: model::Context,
     cx: &mut Context<T>,
 ) -> gpui::Task<Result<StartRecord, StartRefused>> {
@@ -1028,12 +1084,22 @@ pub fn start_task_headless<T: 'static>(
     };
     let planned = {
         let app: &gpui::App = cx;
-        plan_with(&tree, id, &repositories, &layout, &|project, repo| {
-            WorktreeRootResolvers::root(project, repo, app)
-        })
+        plan_for(
+            &tree,
+            id,
+            &repositories,
+            &layout,
+            &|project, repo| WorktreeRootResolvers::root(project, repo, app),
+            work_ahead_parent.is_some(),
+        )
     };
     let request = match planned {
-        Ok(Plan::Ready(request)) => request,
+        Ok(Plan::Ready(request)) => {
+            match based_on_work_ahead_parent(request, &tree, work_ahead_parent) {
+                Ok(request) => request,
+                Err(message) => return refuse(message),
+            }
+        }
         Ok(Plan::ChoosePullRequest { request, .. }) => {
             return refuse(format!(
                 "{} is a babysit task, which starts on a PR's head; pass a branch or a base to \
@@ -1160,6 +1226,7 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
             base_sha,
             worktree: worktree.to_string_lossy().into_owned(),
             fallback,
+            work_ahead_parent: request.work_ahead_parent.clone(),
         });
     }
     let synced = synced_cut(repository.as_ref(), request, &branch).await?;
@@ -1250,6 +1317,7 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
                 base_sha,
                 worktree: worktree.to_string_lossy().into_owned(),
                 fallback,
+                work_ahead_parent: request.work_ahead_parent.clone(),
             })
         }
         Branch::PullRequest { github, number, .. } => {
@@ -1292,6 +1360,7 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
                 base_sha: None,
                 worktree: worktree.to_string_lossy().into_owned(),
                 fallback,
+                work_ahead_parent: None,
             })
         }
     }
@@ -1390,6 +1459,17 @@ impl BranchStart {
     /// The start with `hooks` to run once the branch is cut.
     pub fn with_hooks(mut self, hooks: TaskStartHooks) -> Self {
         self.hooks = hooks;
+        self
+    }
+
+    /// The parent task the leaf is worked ahead of, when a lane works it ahead.
+    pub fn work_ahead_parent(&self) -> Option<&str> {
+        self.request.work_ahead_parent.as_deref()
+    }
+
+    /// The start of a leaf worked ahead of `parent` (`None` for any other start).
+    pub fn with_work_ahead_parent(mut self, parent: Option<bongos_work_model::TaskId>) -> Self {
+        self.request.work_ahead_parent = parent;
         self
     }
 }

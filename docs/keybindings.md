@@ -97,7 +97,9 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | Command | Emacs | Vim | VS Code |
 | --- | --- | --- | --- |
 | `github::CancelRun` (`f shift-g c`) | `ctrl-c f shift-g c` / `ctrl-c f shift-g c` | `ctrl-k b f shift-g c`, `space f shift-g c` / `cmd-k b f shift-g c`, `space f shift-g c` | `ctrl-k b f shift-g c` / `cmd-k b f shift-g c` |
+| `github::ClearPause` (`f shift-g p`) | `ctrl-c f shift-g p` / `ctrl-c f shift-g p` | `ctrl-k b f shift-g p`, `space f shift-g p` / `cmd-k b f shift-g p`, `space f shift-g p` | `ctrl-k b f shift-g p` / `cmd-k b f shift-g p` |
 | `github::RegenerateWorkflows` (`f shift-g w`) | `ctrl-c f shift-g w` / `ctrl-c f shift-g w` | `ctrl-k b f shift-g w`, `space f shift-g w` / `cmd-k b f shift-g w`, `space f shift-g w` | `ctrl-k b f shift-g w` / `cmd-k b f shift-g w` |
+| `github::ReleaseTask` (`f shift-g l`) | `ctrl-c f shift-g l` / `ctrl-c f shift-g l` | `ctrl-k b f shift-g l`, `space f shift-g l` / `cmd-k b f shift-g l`, `space f shift-g l` | `ctrl-k b f shift-g l` / `cmd-k b f shift-g l` |
 | `github::Requirements` (`f shift-g r`) | `ctrl-c f shift-g r` / `ctrl-c f shift-g r` | `ctrl-k b f shift-g r`, `space f shift-g r` / `cmd-k b f shift-g r`, `space f shift-g r` | `ctrl-k b f shift-g r` / `cmd-k b f shift-g r` |
 | `github::SetUp` (`f shift-g u`) | `ctrl-c f shift-g u` / `ctrl-c f shift-g u` | `ctrl-k b f shift-g u`, `space f shift-g u` / `cmd-k b f shift-g u`, `space f shift-g u` | `ctrl-k b f shift-g u` / `cmd-k b f shift-g u` |
 | `github::Status` (`f shift-g s`) | `ctrl-c f shift-g s` / `ctrl-c f shift-g s` | `ctrl-k b f shift-g s`, `space f shift-g s` / `cmd-k b f shift-g s`, `space f shift-g s` | `ctrl-k b f shift-g s` / `cmd-k b f shift-g s` |
@@ -328,6 +330,12 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `roll::Apply` (`f shift-s shift-u`) | `ctrl-c f shift-s shift-u` / `ctrl-c f shift-s shift-u` | `ctrl-k b f shift-s shift-u`, `space f shift-s shift-u` / `cmd-k b f shift-s shift-u`, `space f shift-s shift-u` | `ctrl-k b f shift-s shift-u` / `cmd-k b f shift-s shift-u` |
 | `roll::MarkSafe` (`f shift-s shift-m`) | `ctrl-c f shift-s shift-m` / `ctrl-c f shift-s shift-m` | `ctrl-k b f shift-s shift-m`, `space f shift-s shift-m` / `cmd-k b f shift-s shift-m`, `space f shift-s shift-m` | `ctrl-k b f shift-s shift-m` / `cmd-k b f shift-s shift-m` |
 
+## runners
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `runners::Show` (`f shift-a`) | `ctrl-c f shift-a` / `ctrl-c f shift-a` | `ctrl-k b f shift-a`, `space f shift-a` / `cmd-k b f shift-a`, `space f shift-a` | `ctrl-k b f shift-a` / `cmd-k b f shift-a` |
+
 ## scratch
 
 | Command | Emacs | Vim | VS Code |
@@ -386,6 +394,23 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `task::Think` (`w t`) | `ctrl-c w t` / `ctrl-c w t` | `ctrl-k b w t`, `space w t` / `cmd-k b w t`, `space w t` | `ctrl-k b w t` / `cmd-k b w t` |
 | `task::UnlinkFromLinear` (`w shift-l u`) | `ctrl-c w shift-l u` / `ctrl-c w shift-l u` | `ctrl-k b w shift-l u`, `space w shift-l u` / `cmd-k b w shift-l u`, `space w shift-l u` | `ctrl-k b w shift-l u` / `cmd-k b w shift-l u` |
 | `task::UpdateGroupBranch` (`w g shift-b u`) | `ctrl-c w g shift-b u` / `ctrl-c w g shift-b u` | `ctrl-k b w g shift-b u`, `space w g shift-b u` / `cmd-k b w g shift-b u`, `space w g shift-b u` | `ctrl-k b w g shift-b u` / `cmd-k b w g shift-b u` |
+
+## terminal
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `terminal::ClearCapturedOutput` (`t k`) | `ctrl-c t k` / `ctrl-c t k` | `ctrl-k b t k`, `space t k` / `cmd-k b t k`, `space t k` | `ctrl-k b t k` / `cmd-k b t k` |
+| `terminal::History` (`t h`) | `ctrl-c t h` / `ctrl-c t h` | `ctrl-k b t h`, `space t h` / `cmd-k b t h`, `space t h` | `ctrl-k b t h` / `cmd-k b t h` |
+| `terminal::Open` (`t t`) | `ctrl-c t t` / `ctrl-c t t` | `ctrl-k b t t`, `space t t` / `cmd-k b t t`, `space t t` | `ctrl-k b t t` / `cmd-k b t t` |
+| `terminal::OpenAtHome` (`t ~`) | `ctrl-c t ~` / `ctrl-c t ~` | `ctrl-k b t ~`, `space t ~` / `cmd-k b t ~`, `space t ~` | `ctrl-k b t ~` / `cmd-k b t ~` |
+| `terminal::OpenInDirectory` (`t d`) | `ctrl-c t d` / `ctrl-c t d` | `ctrl-k b t d`, `space t d` / `cmd-k b t d`, `space t d` | `ctrl-k b t d` / `cmd-k b t d` |
+| `terminal::OpenInWorktree` (`t w`) | `ctrl-c t w` / `ctrl-c t w` | `ctrl-k b t w`, `space t w` / `cmd-k b t w`, `space t w` | `ctrl-k b t w` / `cmd-k b t w` |
+| `terminal::OutputToKillRingBoth` (`t b`) | `ctrl-c t b` / `ctrl-c t b` | `ctrl-k b t b`, `space t b` / `cmd-k b t b`, `space t b` | `ctrl-k b t b` / `cmd-k b t b` |
+| `terminal::OutputToKillRingStderr` (`t e`) | `ctrl-c t e` / `ctrl-c t e` | `ctrl-k b t e`, `space t e` / `cmd-k b t e`, `space t e` | `ctrl-k b t e` / `cmd-k b t e` |
+| `terminal::OutputToKillRingStdout` (`t o`) | `ctrl-c t o` / `ctrl-c t o` | `ctrl-k b t o`, `space t o` / `cmd-k b t o`, `space t o` | `ctrl-k b t o` / `cmd-k b t o` |
+| `terminal::OutputToScratchBoth` (`t shift-b`) | `ctrl-c t shift-b` / `ctrl-c t shift-b` | `ctrl-k b t shift-b`, `space t shift-b` / `cmd-k b t shift-b`, `space t shift-b` | `ctrl-k b t shift-b` / `cmd-k b t shift-b` |
+| `terminal::OutputToScratchStderr` (`t shift-e`) | `ctrl-c t shift-e` / `ctrl-c t shift-e` | `ctrl-k b t shift-e`, `space t shift-e` / `cmd-k b t shift-e`, `space t shift-e` | `ctrl-k b t shift-e` / `cmd-k b t shift-e` |
+| `terminal::OutputToScratchStdout` (`t shift-o`) | `ctrl-c t shift-o` / `ctrl-c t shift-o` | `ctrl-k b t shift-o`, `space t shift-o` / `cmd-k b t shift-o`, `space t shift-o` | `ctrl-k b t shift-o` / `cmd-k b t shift-o` |
 
 ## todo
 
@@ -515,6 +540,7 @@ These commands have their own keys in each profile's keymap, not derived from th
 | `FlakyTestsView` | `g` | `checks::FlakyRefresh` |
 | `FlakyTestsView` | `n` | `menu::SelectNext` |
 | `FlakyTestsView` | `p` | `menu::SelectPrevious` |
+| `GithubStatus` | `enter` | `github::ActOnStatusLine` |
 | `GraphEditsView` | `enter` | `menu::Confirm` |
 | `GraphEditsView` | `g` | `graph::RefreshEdits` |
 | `GraphEditsView` | `l` | `graph::ShowEditLanding` |

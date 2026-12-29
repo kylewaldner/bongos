@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::acted::ActedBy;
 use bongos_hosted_model::alerts::{Need, NeedKind, PAUSE_OVER_LIMIT, VERIFY_SUBJECT, format_utc};
 use bongos_hosted_model::dispatch::{Hold, PauseInput};
 use bongos_hosted_model::healing::is_time_limit;
@@ -31,12 +32,46 @@ use bongos_hosted_model::note::{HostedNote, HostedRun};
 use bongos_project_repo_model::authority::RecordKey;
 use bongos_supervision_model::overrun;
 
-use crate::dispatch::{Records, VERIFY_RECORD, VerifyRecord};
+use crate::dispatch::{
+    PASS_RECORD, PAUSE_CLEARED_RECORD, PAUSE_RECORD, PassRecord, PauseCleared, PauseRecord,
+    Records, VERIFY_RECORD, VerifyRecord,
+};
 use crate::evidence::{EVIDENCE_PREFIX, evidence_name};
 use crate::finish::class_word;
 
 /// How many of the newest events of an evidence record a need quotes.
 pub const EVIDENCE_EVENTS: usize = 3;
+
+/// Whether a need tells the window routes for releasing a task and clearing a pause, before the
+/// command line.
+pub const WINDOW_ROUTES: bool = true;
+
+/// The window route that releases a task, when the routes are on (`on`, [`WINDOW_ROUTES`] for a
+/// pass).
+pub fn release_route(on: bool) -> Option<&'static str> {
+    on.then_some("`github: release task` (C-c f G l)")
+}
+
+/// The window route that clears a pause, when the routes are on (`on`, [`WINDOW_ROUTES`] for a
+/// pass).
+pub fn clear_pause_route(on: bool) -> Option<&'static str> {
+    on.then_some("`github: clear pause` (C-c f G p)")
+}
+
+/// The window route that closes a fix item.
+pub const QUEUE_CLOSE_ROUTE: &str = "`queue: close`";
+/// The window route that sets up the hosted files and runs their verify.
+pub const SET_UP_ROUTE: &str = "`github: set up`";
+/// The window route that cancels a run.
+pub const CANCEL_RUN_ROUTE: &str = "`github: cancel run`";
+
+/// `need` with `route` as its window command, when there is one.
+fn routed(need: Need, route: Option<&str>) -> Need {
+    match route {
+        Some(route) => need.with_window(route),
+        None => need,
+    }
+}
 
 /// The command that clears a need a fix item answers: the item is closed once the person acted.
 fn queue_close(item: &str) -> String {
@@ -147,17 +182,51 @@ fn str_field<'a>(table: &'a toml::Table, key: &str) -> Option<&'a str> {
 }
 
 /// A task record released and kept halted: no lane owns it and its state is `halted`.
-struct Halted {
-    task: String,
-    note: Option<HostedNote>,
-    run: Option<HostedRun>,
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldTask {
+    pub task: String,
+    pub note: Option<HostedNote>,
+    pub run: Option<HostedRun>,
+    /// The failure reason of the holding fix item, when one holds the task and is in the read.
+    pub reason: Option<String>,
+    /// When the task halted. Always `None` for now: a task record and an evidence record carry
+    /// no time.
+    pub halted_at: Option<u64>,
+    /// The fix item that holds the task, when one does.
+    pub held_by: Option<String>,
+    /// Whether the holding fix item is in the read and only a person can answer it.
+    pub person_fix: bool,
+    /// Whether the task is held by an item the read does not have (no fix items at all, or none
+    /// of that name), so whether a person must answer is unknown.
+    pub fix_unseen: bool,
+    /// Who released the task, when the record says so.
+    pub released: Option<ActedBy>,
+}
+
+impl HeldTask {
+    /// Whether a person may release the task: no fix item holds it.
+    pub fn may_release(&self) -> bool {
+        self.held_by.is_none()
+    }
 }
 
 /// The halted task records, and whether a task record's body did not parse (it could be a halted
 /// one the read cannot see).
-fn halted_records(records: &Records) -> (Vec<Halted>, bool) {
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HeldRead {
+    /// Sorted by task name.
+    pub tasks: Vec<HeldTask>,
+    /// The released records no lane took yet (no owner, not halted), with the task name, newest
+    /// first.
+    pub released: Vec<(String, ActedBy)>,
+    pub unparsable: bool,
+}
+
+/// The tasks in state `halted` with no lane, sorted by name, judged against `fix_items`.
+pub fn held_tasks(records: &Records, fix_items: Option<&[FixItem]>) -> HeldRead {
     let mut unparsable = false;
-    let mut halted: Vec<Halted> = records
+    let mut released: Vec<(String, ActedBy)> = Vec::new();
+    let mut tasks: Vec<HeldTask> = records
         .iter()
         .filter_map(|(key, stored)| {
             let RecordKey::Task(task) = key else {
@@ -167,24 +236,266 @@ fn halted_records(records: &Records) -> (Vec<Halted>, bool) {
                 unparsable = true;
                 return None;
             };
-            if table.contains_key("lane") || str_field(&table, "state") != Some("halted") {
+            if table.contains_key("lane") {
                 return None;
             }
-            Some(Halted {
+            if str_field(&table, "state") != Some("halted") {
+                if let Some(acted) = released_of(&table) {
+                    released.push((task.clone(), acted));
+                }
+                return None;
+            }
+            let note: Option<HostedNote> = table
+                .get("note")
+                .cloned()
+                .and_then(|note| note.try_into().ok());
+            let held_by = note.as_ref().and_then(|note| note.held_by.clone());
+            let fix = held_by.as_deref().and_then(|name| {
+                fix_items.and_then(|items| items.iter().find(|fix| fix.name == name))
+            });
+            Some(HeldTask {
                 task: task.clone(),
-                note: table
-                    .get("note")
-                    .cloned()
-                    .and_then(|note| note.try_into().ok()),
                 run: table
                     .get("run")
                     .cloned()
                     .and_then(|run| run.try_into().ok()),
+                reason: fix.map(|fix| fix.reason.clone()),
+                halted_at: None,
+                person_fix: fix.is_some_and(|fix| fix.person),
+                fix_unseen: held_by.is_some() && fix.is_none(),
+                released: released_of(&table),
+                held_by,
+                note,
             })
         })
         .collect();
-    halted.sort_by(|a, b| a.task.cmp(&b.task));
-    (halted, unparsable)
+    tasks.sort_by(|a, b| a.task.cmp(&b.task));
+    released.sort_by(|a, b| b.1.at.cmp(&a.1.at).then_with(|| a.0.cmp(&b.0)));
+    HeldRead {
+        tasks,
+        released,
+        unparsable,
+    }
+}
+
+/// What the hosted statuses show of held tasks and the pause, taken from one fresh read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HeldView {
+    /// The held tasks and the released records no lane took yet.
+    pub held: HeldRead,
+    /// The evidence lines of each held task ([`halted_evidence`]), by task, in task order.
+    pub evidence: Vec<(String, Vec<String>)>,
+    /// The recorded pause; `None` with no record or one that does not parse.
+    pub pause: Option<PauseRecord>,
+    /// When a pass first saw this version of the pause, from the pass record.
+    pub pause_seen_at: Option<u64>,
+    /// The last pause cleared before it ended.
+    pub pause_cleared: Option<PauseCleared>,
+}
+
+impl HeldView {
+    /// The view of `records` (task records, `hosted/pause`, `hosted/pause-cleared`, `hosted/pass`
+    /// and the evidence records of the held tasks' runs), judging holds against `fix_items`.
+    pub fn from_records(records: &Records, fix_items: Option<&[FixItem]>) -> Self {
+        let held = held_tasks(records, fix_items);
+        let evidence = held
+            .tasks
+            .iter()
+            .map(|task| (task.task.clone(), halted_evidence(records, task)))
+            .collect();
+        let stored = |name: &str| records.get(&RecordKey::Hosted(name.to_string()));
+        let pause_stored = stored(PAUSE_RECORD);
+        let pause =
+            pause_stored.and_then(|stored| toml::from_str::<PauseRecord>(&stored.body).ok());
+        let pause_seen_at = pause_stored
+            .zip(stored(PASS_RECORD))
+            .and_then(|(pause, pass)| {
+                PassRecord::parse(&pass.body)?
+                    .pause_seen
+                    .filter(|seen| seen.version == pause.version)
+                    .map(|seen| seen.at)
+            });
+        let pause_cleared = stored(PAUSE_CLEARED_RECORD)
+            .and_then(|stored| toml::from_str::<PauseCleared>(&stored.body).ok());
+        Self {
+            held,
+            evidence,
+            pause,
+            pause_seen_at,
+            pause_cleared,
+        }
+    }
+
+    /// The evidence lines of `task`, empty when it is not held.
+    pub fn evidence_of(&self, task: &str) -> &[String] {
+        self.evidence
+            .iter()
+            .find(|(name, _)| name == task)
+            .map_or(&[], |(_, lines)| lines.as_slice())
+    }
+
+    /// The reason a task is held: its holding fix item's failure, else the reason of its evidence.
+    fn reason_of(&self, task: &HeldTask) -> Option<String> {
+        task.reason.clone().or_else(|| {
+            self.evidence_of(&task.task)
+                .iter()
+                .find_map(|line| line.strip_prefix("reason: ").map(str::to_string))
+        })
+    }
+
+    /// The lines of the "pause" section, indented four spaces: when it ends and the minutes
+    /// left, its age against `max_pause_minutes`, its reason; or that none is recorded.
+    pub fn pause_lines(&self, max_pause_minutes: u32, now: u64) -> Vec<String> {
+        let mut lines = Vec::new();
+        match &self.pause {
+            Some(pause) => {
+                let left = pause.until.saturating_sub(now).div_ceil(60);
+                if pause.until > now {
+                    lines.push(format!(
+                        "    ends {}, {left} minutes left",
+                        format_utc(pause.until)
+                    ));
+                } else {
+                    lines.push(format!("    ended {}", format_utc(pause.until)));
+                }
+                let age = pause
+                    .since
+                    .map(|at| (at, "since it was set"))
+                    .or(self
+                        .pause_seen_at
+                        .map(|at| (at, "since a pass first saw it")))
+                    .map(|(at, from)| (now.saturating_sub(at) / 60, from));
+                match age {
+                    Some((minutes, from)) => lines.push(format!(
+                        "    age {minutes} minutes {from}, {} the limit of {max_pause_minutes} minutes",
+                        if minutes > u64::from(max_pause_minutes) {
+                            "past"
+                        } else {
+                            "within"
+                        }
+                    )),
+                    None => lines.push(format!(
+                        "    age not known, limit {max_pause_minutes} minutes"
+                    )),
+                }
+                lines.push(format!(
+                    "    reason: {}",
+                    pause.reason.as_deref().unwrap_or("no reason recorded")
+                ));
+            }
+            None => {
+                lines.push("    no pause recorded".to_string());
+                if let Some(cleared) = &self.pause_cleared {
+                    lines.push(format!(
+                        "    last cleared: the pause until {} ({}), cleared {}",
+                        format_utc(cleared.until),
+                        cleared.reason.as_deref().unwrap_or("no reason recorded"),
+                        cleared.cleared_by.line()
+                    ));
+                }
+            }
+        }
+        lines
+    }
+
+    /// The sections "held", "released" (only with released records) and "pause", each line
+    /// indented four spaces under its heading; `max_pause_minutes` is `timing.max_pause_minutes`
+    /// and `now` the caller's clock.
+    pub fn lines(&self, max_pause_minutes: u32, now: u64) -> Vec<String> {
+        let mut out = vec!["held".to_string()];
+        if self.held.tasks.is_empty() {
+            out.push("    no task is kept halted".to_string());
+        }
+        for task in &self.held.tasks {
+            let (class, attempts) = task.note.as_ref().map_or_else(
+                || ("class unknown".to_string(), "attempts unknown".to_string()),
+                |note| {
+                    (
+                        format!("class {}", class_word(note.class)),
+                        format!("attempts {}", note.attempts),
+                    )
+                },
+            );
+            let reason = self
+                .reason_of(task)
+                .unwrap_or_else(|| "no reason recorded".to_string());
+            let hold = match (&task.held_by, task.fix_unseen) {
+                (Some(item), true) => format!("held by fix {item} (not in the read)"),
+                (Some(item), false) => format!("held by fix {item}"),
+                (None, _) => "may be released".to_string(),
+            };
+            out.push(format!(
+                "    {}: {class}, {attempts}, reason: {reason}, {hold}",
+                task.task
+            ));
+            if let Some(acted) = &task.released {
+                out.push(format!("        released earlier {}", acted.line()));
+            }
+        }
+        if !self.held.released.is_empty() {
+            out.push("released".to_string());
+            for (task, acted) in &self.held.released {
+                out.push(format!("    {task} released {}", acted.line()));
+            }
+        }
+        out.push("pause".to_string());
+        out.extend(self.pause_lines(max_pause_minutes, now));
+        out
+    }
+
+    /// The keys `status --json` appends: `held`, `released`, `pause` and `pause_cleared`.
+    pub fn json(&self, max_pause_minutes: u32, now: u64) -> serde_json::Value {
+        let held: Vec<serde_json::Value> = self
+            .held
+            .tasks
+            .iter()
+            .map(|task| {
+                serde_json::json!({
+                    "task": task.task,
+                    "class": task.note.as_ref().map(|note| class_word(note.class)),
+                    "attempts": task.note.as_ref().map(|note| note.attempts),
+                    "reason": self.reason_of(task),
+                    "held_by": task.held_by,
+                    "may_release": task.may_release(),
+                    "released": task.released,
+                })
+            })
+            .collect();
+        let released: Vec<serde_json::Value> = self
+            .held
+            .released
+            .iter()
+            .map(|(task, acted)| serde_json::json!({ "task": task, "released": acted }))
+            .collect();
+        let pause = self.pause.as_ref().map(|pause| {
+            let age = pause
+                .since
+                .or(self.pause_seen_at)
+                .map(|at| now.saturating_sub(at) / 60);
+            serde_json::json!({
+                "until": pause.until,
+                "minutes_left": pause.until.saturating_sub(now).div_ceil(60),
+                "since": pause.since,
+                "age_minutes": age,
+                "past_limit": age.map(|minutes| minutes > u64::from(max_pause_minutes)),
+                "reason": pause.reason,
+            })
+        });
+        serde_json::json!({
+            "held": held,
+            "released": released,
+            "pause": pause,
+            "pause_cleared": self.pause_cleared,
+        })
+    }
+}
+
+/// The released key of a task record, when it parses.
+fn released_of(table: &toml::Table) -> Option<ActedBy> {
+    table
+        .get("released")
+        .cloned()
+        .and_then(|value| value.try_into().ok())
 }
 
 /// The evidence record of `task` in the read: the one of its recorded run when there is one,
@@ -216,7 +527,7 @@ fn evidence_of(records: &Records, task: &str, run: Option<&HostedRun>) -> Option
 
 /// The evidence of a halted task: the stop's reason, the note's class and attempts, and the
 /// newest events of its evidence record when that record is in the read.
-fn halted_evidence(records: &Records, halted: &Halted) -> Vec<String> {
+fn halted_evidence(records: &Records, halted: &HeldTask) -> Vec<String> {
     let mut lines = Vec::new();
     let evidence = evidence_of(records, &halted.task, halted.run.as_ref());
     if let Some(reason) = evidence
@@ -246,30 +557,26 @@ fn halted_evidence(records: &Records, halted: &Halted) -> Vec<String> {
 /// judged (its holding item is not in the read, or a task record did not parse), so the kind is
 /// not whole.
 fn needs_you(input: &NeedInputs, items: Option<&[FixItem]>, needs: &mut Vec<Need>) -> bool {
-    let (halted_tasks, unparsable) = halted_records(input.records);
-    let mut whole = !unparsable;
-    for halted in halted_tasks {
-        let held_by = halted
-            .note
-            .as_ref()
-            .and_then(|note| note.held_by.as_deref());
-        let (reason, clear) = match held_by {
+    let held = held_tasks(input.records, items);
+    let mut whole = !held.unparsable;
+    for halted in held.tasks {
+        let (reason, clear, route) = match halted.held_by.as_deref() {
             None => (
                 format!(
                     "Task {} is halted on GitHub-hosted lanes and no fix holds it",
                     halted.task
                 ),
                 format!("bongos github release {}", halted.task),
+                release_route(WINDOW_ROUTES),
             ),
             Some(item) => {
                 // Held by an item a person must answer; an item that heals by itself is no need,
                 // and one the read could not see leaves the kind not whole.
-                let Some(fix) = items.and_then(|items| items.iter().find(|fix| fix.name == item))
-                else {
+                if halted.fix_unseen {
                     whole = false;
                     continue;
-                };
-                if !fix.person {
+                }
+                if !halted.person_fix {
                     continue;
                 }
                 (
@@ -278,16 +585,20 @@ fn needs_you(input: &NeedInputs, items: Option<&[FixItem]>, needs: &mut Vec<Need
                         halted.task
                     ),
                     queue_close(item),
+                    Some(QUEUE_CLOSE_ROUTE),
                 )
             }
         };
         let evidence = halted_evidence(input.records, &halted);
-        needs.push(Need::new(
-            NeedKind::NeedsYou,
-            halted.task.clone(),
-            reason,
-            evidence,
-            clear,
+        needs.push(routed(
+            Need::new(
+                NeedKind::NeedsYou,
+                halted.task.clone(),
+                reason,
+                evidence,
+                clear,
+            ),
+            route,
         ));
     }
     whole
@@ -306,16 +617,19 @@ fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>
         if !item.before_tasks.is_empty() {
             evidence.push(format!("holds tasks: {}", item.before_tasks.join(", ")));
         }
-        needs.push(Need::new(
-            NeedKind::RepairExhausted,
-            item.name.clone(),
-            format!(
-                "Fix {} ran out of repair attempts at depth {}",
-                item.name, item.depth
-            ),
-            evidence,
-            queue_close(&item.name),
-        ));
+        needs.push(
+            Need::new(
+                NeedKind::RepairExhausted,
+                item.name.clone(),
+                format!(
+                    "Fix {} ran out of repair attempts at depth {}",
+                    item.name, item.depth
+                ),
+                evidence,
+                queue_close(&item.name),
+            )
+            .with_window(QUEUE_CLOSE_ROUTE),
+        );
     }
 }
 
@@ -330,13 +644,16 @@ fn time_limits(items: &[FixItem], needs: &mut Vec<Need>) {
             Some(name) => format!("job time limit reached: run {name} ({run})"),
             None => format!("job time limit reached: run {run}"),
         };
-        needs.push(Need::new(
-            NeedKind::TimeLimit,
-            item.name.clone(),
-            reason,
-            vec![format!("run: {run}"), format!("stops: {}", item.stops)],
-            queue_close(&item.name),
-        ));
+        needs.push(
+            Need::new(
+                NeedKind::TimeLimit,
+                item.name.clone(),
+                reason,
+                vec![format!("run: {run}"), format!("stops: {}", item.stops)],
+                queue_close(&item.name),
+            )
+            .with_window(QUEUE_CLOSE_ROUTE),
+        );
     }
 }
 
@@ -349,13 +666,16 @@ fn verify(input: &NeedInputs, needs: &mut Vec<Need>) {
             .filter(|check| !check.passed)
             .map(|check| format!("{}: {}", check.name, check.reason))
             .collect();
-        needs.push(Need::new(
-            NeedKind::VerifyFailed,
-            VERIFY_SUBJECT,
-            "The verify run of the hosted files failed",
-            evidence,
-            "bongos github set-up",
-        ));
+        needs.push(
+            Need::new(
+                NeedKind::VerifyFailed,
+                VERIFY_SUBJECT,
+                "The verify run of the hosted files failed",
+                evidence,
+                "bongos github set-up",
+            )
+            .with_window(SET_UP_ROUTE),
+        );
         return;
     }
     // A failed verify is told once, as a failed verify; only a hold with no failure behind it is
@@ -368,13 +688,16 @@ fn verify(input: &NeedInputs, needs: &mut Vec<Need>) {
             None => "no verify record",
             Some(_) => "a hosted file changed since it was verified",
         };
-        needs.push(Need::new(
-            NeedKind::DispatchHeld,
-            VERIFY_SUBJECT,
-            "Dispatch is held: the hosted files have not passed a verify",
-            vec![why.to_string()],
-            "bongos github set-up",
-        ));
+        needs.push(
+            Need::new(
+                NeedKind::DispatchHeld,
+                VERIFY_SUBJECT,
+                "Dispatch is held: the hosted files have not passed a verify",
+                vec![why.to_string()],
+                "bongos github set-up",
+            )
+            .with_window(SET_UP_ROUTE),
+        );
     }
 }
 
@@ -389,7 +712,7 @@ fn pause(input: &NeedInputs, needs: &mut Vec<Need>) {
     let ends_at = input
         .now
         .saturating_add((pause.ends_in_minutes as u64).saturating_mul(60));
-    needs.push(Need::new(
+    let need = Need::new(
         NeedKind::DispatchHeld,
         PAUSE_OVER_LIMIT,
         format!(
@@ -402,7 +725,8 @@ fn pause(input: &NeedInputs, needs: &mut Vec<Need>) {
             format_utc(ends_at)
         )],
         "bongos github clear-pause",
-    ));
+    );
+    needs.push(routed(need, clear_pause_route(WINDOW_ROUTES)));
 }
 
 fn watchers(input: &NeedInputs, needs: &mut Vec<Need>) {
@@ -436,13 +760,16 @@ fn watchers(input: &NeedInputs, needs: &mut Vec<Need>) {
             evidence.push(format!("task: {task}"));
         }
         evidence.extend(lines.iter().map(|line| line.text.clone()));
-        needs.push(Need::new(
-            NeedKind::WatcherAlert,
-            subject,
-            reason,
-            evidence,
-            format!("gh run cancel {}", first.run),
-        ));
+        needs.push(
+            Need::new(
+                NeedKind::WatcherAlert,
+                subject,
+                reason,
+                evidence,
+                format!("gh run cancel {}", first.run),
+            )
+            .with_window(CANCEL_RUN_ROUTE),
+        );
     }
 }
 

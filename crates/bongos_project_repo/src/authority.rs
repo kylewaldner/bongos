@@ -320,6 +320,18 @@ pub struct LedgerAppend {
     pub entry: String,
 }
 
+/// The ledgers of every engine as one read of the remote found them ([`SharedState::read_ledgers`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LedgerRead {
+    /// Each engine with a ledger ref and the entries written since the read's `since`, oldest
+    /// first, sorted by engine.
+    pub engines: Vec<(EngineId, Vec<String>)>,
+    /// When the remote was read, `None` when nothing was read.
+    pub at: Option<UnixSeconds>,
+    /// The committer time of the newest ledger entry seen, `None` when there was none.
+    pub newest_commit: Option<UnixSeconds>,
+}
+
 /// What to write after a fresh read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
@@ -374,6 +386,14 @@ pub trait SharedState: Send + Sync + 'static {
     /// write. Reads only; a state that keeps no ledgers answers none.
     fn ledger_writes(&self) -> Task<Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>> {
         Task::ready(Ok(Vec::new()))
+    }
+
+    /// The entries of every engine's ledger written at or after `since` (committer time), from
+    /// one read of the remote. Reads only and keeps nothing; an entry appended while it reads
+    /// shows in the next read. A state that keeps no ledgers answers an empty read with `at:
+    /// None`.
+    fn read_ledgers(&self, _since: UnixSeconds) -> Task<Result<LedgerRead, StateError>> {
+        Task::ready(Ok(LedgerRead::default()))
     }
 
     /// The keys of every record of `kind` the remote held at the last fetch, in ref order. A

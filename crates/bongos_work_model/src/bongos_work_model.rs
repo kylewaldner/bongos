@@ -23,9 +23,12 @@ pub mod mentions;
 pub mod notes;
 pub mod rollup;
 pub mod rules;
+#[cfg(feature = "gpui")]
+mod selected_task;
 pub mod slug;
 pub mod store;
 mod types;
+pub mod work_ahead;
 pub mod worktree_path;
 
 pub use artifacts::{
@@ -42,6 +45,8 @@ pub use io::{
     serialize_history, serialize_link, serialize_project, serialize_task,
 };
 pub use rules::{DocsHomeKind, effective_docs_home};
+#[cfg(feature = "gpui")]
+pub use selected_task::SelectedTask;
 pub use types::*;
 
 #[cfg(test)]
@@ -103,6 +108,9 @@ mod structure_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod work_ahead_tests;
 
 #[cfg(test)]
 mod worktree_path_tests;

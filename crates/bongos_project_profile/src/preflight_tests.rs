@@ -991,3 +991,70 @@ async fn a_participant_without_a_runner_label_keeps_the_verify_message_for_the_s
         "secret 'DEPLOY_TOKEN' does not resolve (looked in: environment)"
     );
 }
+
+#[test]
+fn an_install_step_resolves_its_own_timeout_else_ten_minutes() {
+    use bongos_project_profile_model::format::RunCommand;
+    let step = |timeout_minutes| RunCommand {
+        script: "scripts/a.sh".to_string(),
+        timeout_minutes,
+        ..RunCommand::default()
+    };
+    assert_eq!(step(None).timeout(), Duration::from_secs(10 * 60));
+    assert_eq!(step(Some(30)).timeout(), Duration::from_secs(30 * 60));
+    // Out of range at runtime: clamped, never unbounded and never zero.
+    assert_eq!(step(Some(0)).timeout(), Duration::from_secs(60));
+    assert_eq!(step(Some(9999)).timeout(), Duration::from_secs(120 * 60));
+}
+
+#[cfg(target_os = "linux")]
+mod command_timeout {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use bongos_project_profile_model::format::RunCommand;
+
+    use crate::preflight::run_install_command;
+
+    fn script(dir: &tempfile::TempDir, name: &str, body: &str) -> PathBuf {
+        let path = dir.path().join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn run(path: PathBuf, dir: &tempfile::TempDir, limit: Duration) -> Result<(), String> {
+        let command = RunCommand {
+            script: "scripts/hang.sh".to_string(),
+            ..RunCommand::default()
+        };
+        futures::executor::block_on(run_install_command(
+            "desk",
+            "hang",
+            command,
+            path,
+            None,
+            dir.path().to_path_buf(),
+            limit,
+        ))
+    }
+
+    #[test]
+    fn a_step_past_its_limit_is_stopped_and_the_failure_names_id_script_and_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let hang = script(&dir, "hang.sh", "exec sleep 600");
+        let failure = run(hang, &dir, Duration::from_secs(1)).unwrap_err();
+        assert_eq!(
+            failure,
+            "install action hang (scripts/hang.sh) did not finish within 1 s and was stopped"
+        );
+    }
+
+    #[test]
+    fn a_step_that_finishes_within_a_generous_limit_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        let quick = script(&dir, "quick.sh", "sleep 1");
+        assert_eq!(run(quick, &dir, Duration::from_secs(120)), Ok(()));
+    }
+}

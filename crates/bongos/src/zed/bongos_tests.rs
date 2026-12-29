@@ -5,7 +5,7 @@ use gpui::TestAppContext;
 use super::tests::init_keymap_test;
 
 /// Namespaces that belonged to Zed's account, cloud, collaboration and hosted AI.
-const REMOVED_NAMESPACES: &[&str] = &[
+pub(crate) const REMOVED_NAMESPACES: &[&str] = &[
     "call",
     "channel",
     "collab",
@@ -26,7 +26,7 @@ const REMOVED_NAMESPACES: &[&str] = &[
 ];
 
 /// Exact names of actions that were deleted.
-const REMOVED_ACTIONS: &[&str] = &[
+pub(crate) const REMOVED_ACTIONS: &[&str] = &[
     "zed::OpenAccountSettings",
     "zed::OpenStatusPage",
     "zed::OpenOnboarding",
@@ -102,7 +102,7 @@ const KEPT_ACTIONS: &[&str] = &[
 
 /// Names removed by the Zed leftovers removal, one slice per removal step. An entry ending in `::` is a
 /// namespace: every action in it is removed. Each step fills only its own slice.
-const REMOVED_BY_ZED_LEFTOVERS: &[&[&str]] = &[
+pub(crate) const REMOVED_BY_ZED_LEFTOVERS: &[&[&str]] = &[
     // Step 3: the three bongos themes.
     // Add names this step removes; an entry ending in `::` is a namespace.
     &[],
@@ -168,6 +168,315 @@ const REMOVED_BY_ZED_LEFTOVERS: &[&[&str]] = &[
     &[],
 ];
 
+/// Names removed by the agent UI removal, one slice per removal step (steps 3 to 12). An entry ending in
+/// `::` is a namespace: every action in it is removed; any other entry is an exact action name. Each
+/// step fills only its own slice. No action may be available, and no default keymap may bind one.
+///
+/// Final contents, once every step is done: the namespaces `agent::`, `assistant::`, `assistant2::`,
+/// `agents_sidebar::`, `context_server::`, `skill_creator::`, and the names `bongos::AcpRegistry`,
+/// `multi_workspace::NextThread`, `multi_workspace::PreviousThread`, `multi_workspace::NewThread`. `review::NextThread` is
+/// unrelated and stays.
+pub(crate) const REMOVED_BY_AGENT_UI: &[&[&str]] = &[
+    // Step 3: the agent panel and its actions.
+    // Add names this step removes (actions).
+    &[
+        "agent::RerunRulesToSkillsMigration",
+        "agent::ManageProfiles",
+        "agent::AddContextServer",
+    ],
+    // Step 4: the agent settings and profiles.
+    // Add names this step removes (actions).
+    &[
+        "skill_creator::",
+        "agent::OpenSkillCreator",
+        "agent::CreateSkillFromUrl",
+    ],
+    // Step 5: the agent servers and context servers.
+    // Add names this step removes (actions).
+    &[
+        "agent::",
+        "assistant::",
+        "assistant2::",
+        "agents_sidebar::",
+        "context_server::",
+        "bongos::AcpRegistry",
+        "multi_workspace::NextThread",
+        "multi_workspace::PreviousThread",
+        "multi_workspace::NewThread",
+    ],
+    // Step 6: the inline assistant.
+    // Add names this step removes (actions).
+    &[],
+    // Step 7: the agents sidebar and thread switching.
+    // Add names this step removes (actions).
+    &[],
+    // Step 8: the agent protocol registry.
+    // Add names this step removes (actions).
+    &[],
+    // Step 9: the agent crates, first batch.
+    // Add names this step removes (actions).
+    &[],
+    // Step 10: the agent crates, second batch.
+    // Add names this step removes (actions).
+    &[],
+    // Step 11: the agent crates, third batch.
+    // Add names this step removes (actions).
+    &[],
+    // Step 12: the last agent dependencies.
+    // Add names this step removes (actions).
+    &[],
+];
+
+/// Crates removed by the agent UI removal, one slice per removal step (steps 3 to 12), each a crate
+/// name. No workspace member path `crates/<name>`, no workspace dependency and no `crates/*/Cargo.toml`
+/// dependency may name it.
+///
+/// Final contents, once every step is done: `agent_ui`, `agent`, `agent_servers`, `acp_thread`,
+/// `agent_settings`, `action_log`, `streaming_diff`, `eval_utils`, `html_to_markdown`,
+/// `context_server`, `prompt_store`, `agent_skills`, `agent-client-protocol`.
+const REMOVED_AGENT_CRATES: &[&[&str]] = &[
+    // Step 3: the agent panel and its actions.
+    // Add names this step removes (crate names).
+    &["agent_ui"],
+    // Step 4: the agent settings and profiles.
+    // Add names this step removes (crate names).
+    &[],
+    // Step 5: the agent servers and context servers.
+    // Add names this step removes (crate names).
+    &[],
+    // Step 6: the inline assistant.
+    // Add names this step removes (crate names).
+    &[
+        "agent",
+        "agent_servers",
+        "acp_thread",
+        "agent_settings",
+        "action_log",
+        "streaming_diff",
+        "eval_utils",
+        "html_to_markdown",
+        "agent-client-protocol",
+    ],
+    // Step 7: the agents sidebar and thread switching.
+    // Add names this step removes (crate names).
+    // (The store and id types of the removed crates are not crates, so a manifest check cannot see them.)
+    &[],
+    // Step 8: the agent protocol registry.
+    // Add names this step removes (crate names).
+    &["context_server"],
+    // Step 9: the agent crates, first batch.
+    // Add names this step removes (crate names).
+    &[],
+    // Step 10: the agent crates, second batch.
+    // Add names this step removes (crate names).
+    &["prompt_store", "agent_skills"],
+    // Step 11: the agent crates, third batch.
+    // Add names this step removes (crate names).
+    &[],
+    // Step 12: the last agent dependencies.
+    // Add names this step removes (crate names).
+    &[],
+];
+
+/// Whether `name` is removed by the entry `removed`: a namespace entry (ending in `::`) matches every
+/// name inside it, any other entry matches the exact name.
+pub(crate) fn removed_name_matches(removed: &str, name: &str) -> bool {
+    if removed.ends_with("::") {
+        name.starts_with(removed)
+    } else {
+        name == removed
+    }
+}
+
+/// The removed names, from every step, that `name` matches.
+pub(crate) fn matching_removed_names(lists: &[&[&'static str]], name: &str) -> Vec<&'static str> {
+    lists
+        .iter()
+        .flat_map(|slice| slice.iter().copied())
+        .filter(|removed| removed_name_matches(removed, name))
+        .collect()
+}
+
+/// The removed names a keymap file binds. The text is searched for quoted names, not split on
+/// quotes, so an escaped quote in a key (`"ctrl-\""`) cannot shift which strings are names: a
+/// namespace entry matches a quote followed by the namespace, an exact entry matches the quoted name.
+fn keymap_text_removed_names(lists: &[&[&'static str]], text: &str) -> Vec<&'static str> {
+    lists
+        .iter()
+        .flat_map(|slice| slice.iter().copied())
+        .filter(|removed| {
+            if removed.ends_with("::") {
+                text.contains(&format!("\"{removed}"))
+            } else {
+                text.contains(&format!("\"{removed}\""))
+            }
+        })
+        .collect()
+}
+
+/// Whether a Cargo manifest names the crate: a dependency line (`name = ...`, `name.workspace = true`)
+/// or a workspace member path (`"crates/name"`).
+fn manifest_names_crate(text: &str, name: &str) -> bool {
+    let member = format!("\"crates/{name}\"");
+    let table = format!("dependencies.{name}]");
+    let rename = format!("package = \"{name}\"");
+    text.lines().map(str::trim).any(|line| {
+        line.contains(&member)
+            || line.contains(&rename)
+            || (line.starts_with('[') && line.ends_with(&table))
+            || line
+                .strip_prefix(name)
+                .and_then(|rest| rest.chars().next())
+                .is_some_and(|next| matches!(next, ' ' | '.' | '='))
+    })
+}
+
+fn removed_crates_named_by(lists: &[&[&'static str]], text: &str) -> Vec<&'static str> {
+    lists
+        .iter()
+        .flat_map(|slice| slice.iter().copied())
+        .filter(|name| manifest_names_crate(text, name))
+        .collect()
+}
+
+fn default_keymap_files() -> Vec<std::path::PathBuf> {
+    fn visit(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(&path, found);
+            } else if path.extension().is_some_and(|ext| ext == "json") {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    visit(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/keymaps"),
+        &mut found,
+    );
+    found
+}
+
+/// The removal guards, over the given lists, return what they find in the real keymaps and manifests.
+fn removal_guard_offenders(actions: &[&[&'static str]], crates: &[&[&'static str]]) -> Vec<String> {
+    let mut offenders = Vec::new();
+    let keymaps = default_keymap_files();
+    assert!(keymaps.len() >= 5, "the keymaps were read");
+    for path in keymaps {
+        let text = std::fs::read_to_string(&path).unwrap();
+        for name in keymap_text_removed_names(actions, &text) {
+            offenders.push(format!("{} binds {name}", path.display()));
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut manifests = vec![root.join("Cargo.toml")];
+    for entry in std::fs::read_dir(root.join("crates")).unwrap() {
+        let manifest = entry.unwrap().path().join("Cargo.toml");
+        if manifest.is_file() {
+            manifests.push(manifest);
+        }
+    }
+    assert!(manifests.len() > 50, "the manifests were read");
+    for manifest in manifests {
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        for name in removed_crates_named_by(crates, &text) {
+            offenders.push(format!("{} names the crate {name}", manifest.display()));
+        }
+    }
+    offenders
+}
+
+/// The agent UI removal guards work on synthetic data (so they are not vacuous), and pass over the
+/// real keymaps and manifests with the lists as they stand.
+#[test]
+fn agent_ui_removal_guards_pass_with_the_current_lists() {
+    // A namespace entry matches inside the namespace only; an exact entry matches that name only.
+    assert!(removed_name_matches("agent::", "agent::ToggleFocus"));
+    assert!(!removed_name_matches("agent::", "agents_sidebar::Toggle"));
+    assert!(!removed_name_matches("agent::", "review_agent::Open"));
+    assert!(removed_name_matches("review::Gone", "review::Gone"));
+    assert!(!removed_name_matches("review::Gone", "review::NextThread"));
+    assert!(!removed_name_matches("review::Gone", "review::GoneToo"));
+
+    let lists: &[&[&str]] = &[&[], &["agent::", "multi_workspace::NextThread"]];
+    let keymap = r#"[{ "bindings": { "a": "agent::Toggle", "b": ["multi_workspace::NextThread"],
+        "c": "review::NextThread", "d": "editor::Copy" } }]"#;
+    assert_eq!(
+        keymap_text_removed_names(lists, keymap),
+        ["agent::", "multi_workspace::NextThread"]
+    );
+    assert!(keymap_text_removed_names(&[&[], &[]], keymap).is_empty());
+
+    // An escaped quote in a key before a name does not hide the name (namespace and exact entries).
+    let escaped = r#"[{ "bindings": { "ctrl-\"": "x", "b": "agent::Toggle",
+        "c": ["multi_workspace::NextThread"], "\"": "editor::Copy" } }]"#;
+    assert_eq!(
+        keymap_text_removed_names(lists, escaped),
+        ["agent::", "multi_workspace::NextThread"]
+    );
+
+    let manifest = "members = [\n  \"crates/agent_ui\",\n]\n[dependencies]\n\
+        agent.workspace = true\nacp_thread = { workspace = true }\nagent_ui_extra = \"1\"\n\
+        [dependencies.agent_servers]\nworkspace = true\n\
+        [dev-dependencies]\nrenamed = { package = \"context_server\", workspace = true }\n";
+    assert!(manifest_names_crate(manifest, "agent_servers"));
+    assert!(manifest_names_crate(manifest, "context_server"));
+    assert!(manifest_names_crate(manifest, "agent_ui"));
+    assert!(manifest_names_crate(manifest, "agent"));
+    assert!(manifest_names_crate(manifest, "acp_thread"));
+    assert!(!manifest_names_crate(manifest, "prompt_store"));
+    assert!(!manifest_names_crate(manifest, "extra"));
+    assert_eq!(
+        removed_crates_named_by(&[&["agent_ui"], &["nothing"]], manifest),
+        ["agent_ui"]
+    );
+
+    // The real lists: nothing listed is still bound or named.
+    assert_eq!(REMOVED_BY_AGENT_UI.len(), 10);
+    assert_eq!(REMOVED_AGENT_CRATES.len(), 10);
+    let offenders = removal_guard_offenders(REMOVED_BY_AGENT_UI, REMOVED_AGENT_CRATES);
+    assert!(offenders.is_empty(), "{offenders:?}");
+
+    // Listing a name that is still present would be found in the real keymaps and manifests.
+    let offenders = removal_guard_offenders(&[&["editor::Copy"]], &[&["gpui"]]);
+    assert!(
+        offenders
+            .iter()
+            .any(|line| line.contains("binds editor::Copy")),
+        "{offenders:?}"
+    );
+    assert!(
+        offenders
+            .iter()
+            .any(|line| line.contains("names the crate gpui")),
+        "{offenders:?}"
+    );
+}
+
+/// The agent registry page and the profiles, context server and rules-to-skills actions are gone:
+/// no action of those names exists, so nothing can open their pages or modals.
+#[gpui::test]
+async fn removed_agent_ui_actions_are_not_available(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        for name in [
+            "agent::ManageProfiles",
+            "agent::AddContextServer",
+            "agent::RerunRulesToSkillsMigration",
+        ] {
+            assert!(
+                cx.build_action(name, None).is_err(),
+                "{name} should not be an action"
+            );
+            assert!(
+                !cx.all_action_names().contains(&name),
+                "{name} is registered"
+            );
+        }
+    });
+}
+
 #[gpui::test]
 async fn available_actions(cx: &mut TestAppContext) {
     init_keymap_test(cx);
@@ -189,6 +498,7 @@ async fn available_actions(cx: &mut TestAppContext) {
                         }
                         None => name == removed,
                     })
+                || !matching_removed_names(REMOVED_BY_AGENT_UI, name).is_empty()
                 || REMOVED_WORDS.iter().any(|word| flat.contains(word))
             {
                 offenders.push(*name);
@@ -677,7 +987,7 @@ const PROMPTS_ACTIONS: [(&str, &str); 13] = [
 ];
 
 /// The `minibuffer` commands, with the palette text of each.
-const MINIBUFFER_ACTIONS: [(&str, &str); 14] = [
+const MINIBUFFER_ACTIONS: [(&str, &str); 15] = [
     ("minibuffer::Cancel", "minibuffer: cancel"),
     ("minibuffer::Confirm", "minibuffer: confirm"),
     ("minibuffer::ConfirmInput", "minibuffer: confirm input"),
@@ -692,6 +1002,7 @@ const MINIBUFFER_ACTIONS: [(&str, &str); 14] = [
     ("minibuffer::HistoryPrev", "minibuffer: history prev"),
     ("minibuffer::HistoryNext", "minibuffer: history next"),
     ("minibuffer::Actions", "minibuffer: actions"),
+    ("minibuffer::ToggleMark", "minibuffer: toggle mark"),
     ("minibuffer::Open", "minibuffer: open"),
     ("minibuffer::Focus", "minibuffer: focus"),
     ("minibuffer::ShowMessages", "minibuffer: show messages"),
@@ -3109,4 +3420,104 @@ async fn isearch_with_default_settings_opens_the_search_bar(cx: &mut TestAppCont
         "C-s opened the strip as well"
     );
     let _ = editor;
+}
+
+/// Asserts that `boxes`, given in drawing order, run left to right without overlapping and lie
+/// inside a window `width` pixels wide.
+fn assert_in_a_row(what: &str, boxes: &[(&str, gpui::Bounds<gpui::Pixels>)], width: gpui::Pixels) {
+    for (name, bounds) in boxes {
+        assert!(
+            bounds.left() >= gpui::px(0.) && bounds.right() <= width,
+            "{what} at {width:?}: {name} {bounds:?} is not inside the window"
+        );
+    }
+    for pair in boxes.windows(2) {
+        let [(left_name, left), (right_name, right)] = pair else {
+            continue;
+        };
+        assert!(
+            left.right() <= right.left(),
+            "{what} at {width:?}: {left_name} {left:?} overlaps or follows {right_name} {right:?}"
+        );
+    }
+}
+
+/// With a Rust buffer open, at 800 and at 1,600 pixels wide, the status bar's slot boxes and the
+/// editor toolbar's left and right groups keep their order, do not overlap and end inside the
+/// window, now that the agent and sidebar items are gone.
+#[gpui::test]
+async fn status_bar_and_toolbar_fit_at_800_and_1600_pixels(cx: &mut TestAppContext) {
+    use gpui::{VisualTestContext, px, size};
+    use serde_json::json;
+    use util::path;
+    use workspace::{MultiWorkspace, StatusSlot};
+
+    let app_state = super::tests::init_test(cx);
+    app_state.languages.add(language::rust_lang());
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            path!("/root"),
+            json!({ "main.rs": "fn main() {\n    println!(\"hello\");\n}\n" }),
+        )
+        .await;
+    cx.update(|cx| {
+        workspace::open_paths(
+            &[path!("/root/main.rs").into()],
+            app_state.clone(),
+            workspace::OpenOptions::default(),
+            cx,
+        )
+    })
+    .await
+    .unwrap();
+    cx.run_until_parked();
+    let multi_workspace = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+    let language = multi_workspace
+        .read_with(cx, |multi_workspace, cx| {
+            let editor = multi_workspace
+                .workspace()
+                .read(cx)
+                .active_item_as::<editor::Editor>(cx)
+                .expect("the Rust buffer is open");
+            editor
+                .read(cx)
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .and_then(|buffer| buffer.read(cx).language().map(|language| language.name()))
+        })
+        .unwrap();
+    assert_eq!(language.as_ref().map(|name| name.as_ref()), Some("Rust"));
+
+    let slot_selectors: Vec<&'static str> = StatusSlot::ALL
+        .iter()
+        .map(|slot| &*Box::leak(format!("status-slot-{}", slot.name()).into_boxed_str()))
+        .collect();
+    let cx = &mut VisualTestContext::from_window(multi_workspace.into(), cx);
+    for width in [px(800.), px(1600.)] {
+        cx.simulate_resize(size(width, px(900.)));
+        cx.run_until_parked();
+
+        let slots: Vec<_> = slot_selectors
+            .iter()
+            .filter_map(|selector| Some((*selector, cx.debug_bounds(selector)?)))
+            .collect();
+        assert!(
+            slots.len() >= 3,
+            "the status bar draws its items at {width:?}: {slots:?}"
+        );
+        assert_in_a_row("the status bar", &slots, width);
+
+        let toolbar: Vec<_> = ["toolbar-left", "toolbar-right"]
+            .into_iter()
+            .filter_map(|selector| Some((selector, cx.debug_bounds(selector)?)))
+            .collect();
+        assert!(
+            toolbar.iter().any(|(name, _)| *name == "toolbar-right"),
+            "the editor toolbar draws its right group at {width:?}: {toolbar:?}"
+        );
+        assert_in_a_row("the editor toolbar", &toolbar, width);
+    }
 }

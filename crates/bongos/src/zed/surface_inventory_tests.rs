@@ -57,6 +57,7 @@ const SURFACES: &[(&str, &str, &str)] = &[
     ("NoteView", "notes-mode", "item-default"),
     ("ProjectView", "project-view-mode", "twice"),
     ("ProjectsList", "projects-list-mode", "twice"),
+    ("RunnersView", "runners-mode", "twice"),
     ("ScratchListView", "scratch-list-mode", "item-default"),
     ("UndoTreePanel", "undo-tree-mode", "item-default"),
     // The surface wrapper: its mode and show rule come from its `SurfaceSpec`.
@@ -430,8 +431,6 @@ fn no_bongos_crate_uses_the_dock_api_in_its_tests() {
 const MOVED_OFF_DOCKS: &[&str] = &[
     "crates/settings_ui/",
     "crates/git_ui/",
-    "crates/agent_ui/src/agent_ui.rs",
-    "crates/agent/src/tool_permissions.rs",
     "crates/editor/src/edit_prediction_tests.rs",
 ];
 

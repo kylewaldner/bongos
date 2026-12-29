@@ -14,6 +14,7 @@ mod authority_commands;
 mod backup_commands;
 mod blockers;
 mod changes;
+pub mod close;
 mod commands;
 mod convert_commands;
 mod detail;
@@ -31,9 +32,12 @@ mod move_commands;
 mod oneoffs;
 mod open;
 mod panel;
+mod project_lookups;
 mod projects;
 mod rebase;
+pub mod recent_records;
 mod registry;
+mod remove_commands;
 mod repositories;
 mod restore_commands;
 mod status;
@@ -69,6 +73,7 @@ pub use bongos_setup_model::RepositoryHealth;
 pub use bongos_work_engine::code_root;
 pub use bongos_work_engine::repositories_engine::RepositorySource;
 pub use changes::CHANGES_INTERVAL;
+pub use close::{ProjectClosedHook, close_paths, close_project_here, set_project_closed};
 pub use commands::{DEFAULT_ACTIVITY, WorkToast, action_types, init_palette, register};
 pub use commands::{ready, set_new_task_todos, show_toast, with_task};
 pub use detail::{
@@ -91,10 +96,12 @@ pub use master_files::{MASTER_SUFFIX, MasterFile, master_file, master_file_at};
 pub use modals::{Check, MINIBUFFER_NAME, Then, ask, ask_checked, pick};
 #[cfg(feature = "test-support")]
 pub use modals::{answer_pick, open_pick};
-pub use oneoffs::{ensure_oneoffs_project_headless, oneoffs_project_top};
+pub use oneoffs::{
+    Closed, close_project, ensure_oneoffs_project_headless, oneoffs_project_top, reopen_project,
+};
 pub use opening::{
-    OpenCheck, OpenedProject, ProjectOpenCheck, ProjectOpenCheckFn, ProjectOpener, ProjectOpening,
-    ProjectServed,
+    OpenCheck, OpenedProject, ProjectClosed, ProjectOpenCheck, ProjectOpenCheckFn, ProjectOpener,
+    ProjectOpening, ProjectServed,
 };
 pub use overview::{
     OldRootTask, RepositoryRow, RootLayer, RootLayerSource, RootLayers, RootProblem, RootSource,
@@ -103,6 +110,7 @@ pub use overview::{
 pub use panel::{
     TaskAtPointProvider, WorkPanel, init_surface, set_task_at_point_provider, task_at_point,
 };
+pub use project_lookups::{TaskOfProject, folders_of_project, task_of_project};
 pub use project_repos::{
     LandingVerdict, LandingWatch, OpenProjectRepos, abandon_proposal, approve_and_watch,
     approve_proposal, project_repo_of, watch_landings,
@@ -123,6 +131,7 @@ pub use registry::{
     NeedsYouRegistry, NeedsYouSource, RowChipsRegistry, RowChipsSource, RunStart,
     observe_view_opened, register_project_repo, register_project_repo_following,
 };
+pub use remove_commands::start as remove_project;
 pub use repositories::{
     add_repository_then, default_kind, find_repository, merge_is_ship, resolve_repository,
 };
@@ -189,6 +198,8 @@ mod blockers_tests;
 #[cfg(test)]
 mod branch_start_tests;
 #[cfg(test)]
+mod close_tests;
+#[cfg(test)]
 mod code_root_tests;
 #[cfg(test)]
 mod command_tests;
@@ -238,6 +249,8 @@ mod rebase_tests;
 mod ref_watch_tests;
 #[cfg(test)]
 mod registry_tests;
+#[cfg(test)]
+mod remove_command_tests;
 #[cfg(test)]
 mod repository_tests;
 #[cfg(test)]

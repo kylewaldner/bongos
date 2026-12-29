@@ -169,3 +169,19 @@ When a view's state has changed in a way that may affect its rendering, it shoul
 While updating an entity (`cx: Context<T>`), it can emit an event using `cx.emit(event)`. Entities register which events they can emit by declaring `impl EventEmitter<EventType> for EntityType {}`.
 
 Other entities can then register a callback to handle these events by doing `cx.subscribe(other_entity, |this, other_entity, event, cx| ...)`. This will return a `Subscription` which deregisters the callback when dropped.  Typically `cx.subscribe` happens when creating a new entity and the subscriptions are stored in a `_subscriptions: Vec<Subscription>` field.
+
+## Hosted platform seam
+
+- A lane kind's platform is `Platform` (`bongos_hosted_model::platform`); tool-dependent shell snippets come from `RunnerShell` (`generate/shell.rs`) only.
+- A variable scope is parsed and matched only through `VariableScope` (`bongos_project_profile_model::scope`).
+- A token is found through `TokenSource` (`bongos_hosted_model::tokens`); the Actions token through `bongos_hosted::tokens`.
+- A checkout repository comes from `Repository::for_plan` (or `new`, `for_warm`) in `bongos_hosted::checkouts`.
+- `script/bongos/hosted-seam-check` enforces this; its token budgets only go down.
+
+# Redaction
+
+- Remove secrets from text only through `bongos_redact::Redactor` (values, patterns, heuristics; a per-caller marker through `with_marker`).
+- Never Debug-print a `SecretValue`.
+- Redact JSON and TOML through `redact_json` and `redact_toml` (`redact_toml_document` for rendered records).
+- `script/bongos/redaction-check` counts the hand-written redaction functions and closures and compares the count with `script/bongos/redaction-budget.txt`.
+- The budget only goes down: a pull request that removes one lowers the number in the same pull request, and a new hand-written scrub or redact function needs the redactor instead.

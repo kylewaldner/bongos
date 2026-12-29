@@ -46,10 +46,6 @@ pub enum OpenRequestKind {
     Extension {
         extension_id: String,
     },
-    InstallSkill {
-        /// Full `SKILL.md` contents embedded in a `bongos://skill` share link.
-        content: String,
-    },
     DockMenuAction {
         index: usize,
     },
@@ -80,10 +76,6 @@ impl std::fmt::Debug for OpenRequestKind {
             Self::Extension { extension_id } => f
                 .debug_struct("Extension")
                 .field("extension_id", extension_id)
-                .finish(),
-            Self::InstallSkill { content } => f
-                .debug_struct("InstallSkill")
-                .field("content_len", &content.len())
                 .finish(),
             Self::DockMenuAction { index } => f
                 .debug_struct("DockMenuAction")
@@ -118,6 +110,12 @@ impl OpenRequest {
     }
 
     pub fn parse(request: RawOpenRequest, _cx: &App) -> Result<Self> {
+        Self::parse_with(request, |url| log::error!("unhandled url: {}", url))
+    }
+
+    /// Parses a request, calling `on_unhandled` with each URL no request kind claims (such as the
+    /// retired `bongos://skill` and `bongos://agent` links).
+    fn parse_with(request: RawOpenRequest, mut on_unhandled: impl FnMut(&str)) -> Result<Self> {
         let mut this = Self::default();
 
         this.diff_paths = request.diff_paths;
@@ -139,8 +137,6 @@ impl OpenRequest {
                 this.kind = Some(OpenRequestKind::Extension {
                     extension_id: extension_id.to_string(),
                 });
-            } else if url.starts_with(agent_skills::SKILL_SHARE_LINK_PREFIX) {
-                this.parse_skill_install_url(&url)?
             } else if url == "bongos://" || url == "bongos://open" || url == "bongos://open/" {
                 this.kind = Some(OpenRequestKind::FocusApp);
             } else if let Some(schema_path) = url.strip_prefix("bongos://schemas/") {
@@ -162,7 +158,7 @@ impl OpenRequest {
                     .with_context(|| format!("invalid notification url: {url}"))?;
                 this.kind = Some(OpenRequestKind::Notification { target });
             } else {
-                log::error!("unhandled url: {}", url);
+                on_unhandled(&url);
             }
         }
 
@@ -173,13 +169,6 @@ impl OpenRequest {
         if let Some(decoded) = urlencoding::decode(file).log_err() {
             self.open_paths.push(decoded.into_owned())
         }
-    }
-
-    fn parse_skill_install_url(&mut self, url: &str) -> Result<()> {
-        // Format: bongos://skill?data=<base64url of SKILL.md contents>
-        let content = agent_skills::decode_skill_share_link(url)?;
-        self.kind = Some(OpenRequestKind::InstallSkill { content });
-        Ok(())
     }
 
     fn parse_git_clone_url(&mut self, clone_path: &str) -> Result<()> {
@@ -1461,49 +1450,41 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_parse_skill_install_url(cx: &mut TestAppContext) {
+    fn test_parse_skill_url_is_an_unknown_request(cx: &mut TestAppContext) {
         let _app_state = init_test(cx);
 
-        let content =
-            "---\nname: my-skill\ndescription: Does a thing.\n---\n\nDo the thing.\n".to_string();
-        let link = agent_skills::encode_skill_share_link(&content);
-
-        let request = cx.update(|cx| {
-            OpenRequest::parse(
+        for url in [
+            "bongos://skill",
+            "bongos://skill?data=ZGVzY3JpcHRpb24",
+            "bongos://skill?data=!!!notbase64",
+        ] {
+            let mut unhandled = Vec::new();
+            let request = OpenRequest::parse_with(
                 RawOpenRequest {
-                    urls: vec![link],
+                    urls: vec![url.into()],
                     ..Default::default()
                 },
-                cx,
+                |unhandled_url| unhandled.push(unhandled_url.to_string()),
             )
-            .unwrap()
-        });
+            .unwrap();
 
-        match request.kind {
-            Some(OpenRequestKind::InstallSkill {
-                content: parsed_content,
-            }) => {
-                assert_eq!(parsed_content, content);
-            }
-            _ => panic!("Expected InstallSkill kind"),
+            assert_eq!(unhandled, [url], "{url} is logged as an unhandled url");
+            assert!(request.kind.is_none(), "{url} opens nothing");
+            assert!(request.open_paths.is_empty());
+
+            // The public entry point logs the same url and does not panic.
+            let request = cx.update(|cx| {
+                OpenRequest::parse(
+                    RawOpenRequest {
+                        urls: vec![url.into()],
+                        ..Default::default()
+                    },
+                    cx,
+                )
+                .unwrap()
+            });
+            assert!(request.kind.is_none());
         }
-    }
-
-    #[gpui::test]
-    fn test_parse_malformed_skill_install_url_errors(cx: &mut TestAppContext) {
-        let _app_state = init_test(cx);
-
-        let result = cx.update(|cx| {
-            OpenRequest::parse(
-                RawOpenRequest {
-                    urls: vec!["bongos://skill?data=!!!notbase64".into()],
-                    ..Default::default()
-                },
-                cx,
-            )
-        });
-
-        assert!(result.is_err());
     }
 
     fn parse_notification(url: &str, cx: &mut TestAppContext) -> Result<OpenRequest> {

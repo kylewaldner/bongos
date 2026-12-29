@@ -83,10 +83,6 @@
   "ui_font_weight": 400,
   // The default font size for text in the UI
   "ui_font_size": 14,
-  // The default font size for agent responses in the agent panel. Falls back to the UI font size if unset.
-  "agent_ui_font_size": null,
-  // The default font size for user messages in the agent panel.
-  "agent_buffer_font_size": 12,
   // The default font size for the commit editor in the git panel and commit modal.
   "git_commit_buffer_font_size": 12,
   // How much to fade out unused code.
@@ -1004,28 +1000,10 @@
     // Default: project_diff
     "entry_primary_click_action": "project_diff",
   },
-  "message_editor": {
-    // Whether to automatically replace emoji shortcodes with emoji characters.
-    // For example: typing `:wave:` gets replaced with `👋`.
-    "auto_replace_emoji_shortcode": true,
-  },
   "agent": {
-    // Whether the inline assistant should use streaming tools, when available
-    "inline_assistant_use_streaming_tools": true,
-    // Whether the agent is enabled.
+    // Whether AI features such as commit message generation are enabled.
     "enabled": true,
-    // Whether to show the agent panel button in the status bar.
-    "button": true,
-    // Where to position the threads sidebar. Can be 'left' or 'right'.
-    "sidebar_side": "left",
-    // Whether to limit the content width in the agent panel. When enabled,
-    // content will be constrained to `max_content_width` and centered when
-    // the panel is wider, for optimal readability.
-    "limit_content_width": true,
-    // Maximum content width in pixels when limit_content_width is enabled.
-    // Content will be centered within the panel.
-    "max_content_width": 850,
-    // The default model to use when creating new threads.
+    // The default model, used when a feature names no model of its own.
     "default_model": {
       // The provider to use.
       "provider": "anthropic",
@@ -1037,16 +1015,10 @@
       "effort": null,
       "speed": null,
     },
-    // Models and settings that are unset by default: each falls back to the default model or to
-    // the built-in behavior.
+    // The model and the extra instructions for generating git commit messages. Unset: the
+    // default model and no extra instructions.
     "commit_message_model": null,
     "commit_message_instructions": null,
-    "inline_assistant_model": null,
-    "subagent_model": null,
-    "thread_summary_model": null,
-    "inline_alternatives": null,
-    // Grants saved from "Allow always" in a sandbox escalation prompt.
-    "sandbox_permissions": null,
     // Additional parameters for language model requests. When making a request to a model, parameters will be taken
     // from the last entry in this list that matches the model's provider and name. In each entry, both provider
     // and model are optional, so that you can specify parameters for either one.
@@ -1069,179 +1041,6 @@
       //   "temperature": 1.0
       // }
     ],
-    // Permission rules for tool actions.
-    //
-    // The "default" setting applies when no tool-specific rules match.
-    // For external agents that define their own permission modes,
-    // "deny" and "confirm" still take precedence — the external agent's
-    // permission system is only used when bongos would allow the action.
-    //
-    // Per-tool regex patterns ("tools" below) match against tool input text
-    // (commands, paths, URLs, etc.). For `copy_path` and `move_path`,
-    // patterns are matched independently against each path (source and
-    // destination).
-    "tool_permissions": {
-      // Global default permission when no tool-specific rules match.
-      // "allow" - Auto-approve without prompting
-      // "deny" - Auto-reject
-      // "confirm" - Always prompt (default)
-      "default": "confirm",
-      // Per-tool permission rules. Regex patterns match against tool input text.
-      // The per-tool "default" also applies to MCP tools.
-      // Each tool can have its own default and regex patterns.
-      "tools": {
-        // "terminal": {
-        //   "default": "confirm",
-        //   "always_confirm": [
-        //     // Destructive git operations
-        //     { "pattern": "git\\s+(reset|clean)\\s+--hard" },
-        //     { "pattern": "git\\s+push\\s+(-f|--force)" },
-        //   ],
-        // },
-        // "edit_file": {
-        //   "default": "confirm",
-        //   "always_deny": [
-        //     // Secrets and credentials
-        //     { "pattern": "\\.env($|\\.)" },
-        //     { "pattern": "secrets?/" },
-        //     { "pattern": "\\.pem$" },
-        //     { "pattern": "\\.key$" },
-        //   ],
-        // },
-      },
-    },
-    // When enabled, agent edits will be displayed in single-file editors for review
-    "single_file_review": false,
-    // Settings for automatic agent context compaction, which summarizes earlier
-    // messages to free up room in the model's context window once it grows too
-    // large.
-    "auto_compact": {
-      // Whether to automatically compact the agent's context near the limit.
-      "enabled": true,
-      // The threshold at which auto-compaction runs. One of:
-      //   - A percentage string ending in "%" (e.g. "90%"), measured against
-      //     the model's context window. Decimals are allowed (e.g. "95.5%").
-      //   - A positive integer: compact after that many tokens have been used
-      //     (e.g. 100000 compacts after 100,000 tokens are used).
-      //   - A negative integer: compact once that many tokens remain in the
-      //     context window (e.g. -20000 compacts once fewer than 20,000 remain).
-      // 0 is not a valid threshold.
-      "threshold": "90%",
-    },
-    // When enabled, show voting thumbs for feedback on agent edits.
-    "enable_feedback": true,
-    "default_profile": "write",
-    "profiles": {
-      "write": {
-        "name": "Write",
-        "enable_all_context_servers": true,
-        "tools": {
-          "copy_path": true,
-          "create_directory": true,
-          "create_thread": true,
-          "delete_path": true,
-          "diagnostics": true,
-          "apply_code_action": true,
-          "edit_file": true,
-          "write_file": true,
-          "fetch": true,
-          "find_path": true,
-          "find_references": true,
-          "get_code_actions": true,
-          "go_to_definition": true,
-          "list_agents_and_models": true,
-          "list_directory": true,
-          "move_path": true,
-          "rename_symbol": true,
-          "read_file": true,
-          "grep": true,
-          "skill": true,
-          "spawn_agent": true,
-          "terminal": true,
-        },
-      },
-      "ask": {
-        "name": "Ask",
-        // We don't know which of the context server tools are safe for the "Ask" profile, so we don't enable them by default.
-        // "enable_all_context_servers": true,
-        "tools": {
-          "create_thread": true,
-          "diagnostics": true,
-          "fetch": true,
-          "list_agents_and_models": true,
-          "list_directory": true,
-          "find_path": true,
-          "find_references": true,
-          "get_code_actions": true,
-          "go_to_definition": true,
-          "read_file": true,
-          "grep": true,
-          "skill": true,
-          "spawn_agent": true,
-        },
-      },
-      "minimal": {
-        "name": "Minimal",
-        "enable_all_context_servers": false,
-        "tools": {},
-      },
-    },
-    // Where to show notifications when the agent has either completed
-    // its response, or else needs confirmation before it can run a
-    // tool action.
-    // "primary_screen" - Show the notification only on your primary screen (default)
-    // "all_screens" - Show these notifications on all screens
-    // "never" - Never show these notifications
-    "notify_when_agent_waiting": "primary_screen",
-    // When to play a sound when the agent has either completed
-    // its response, or needs user input.
-    // "never" - Never play the sound
-    // "when_hidden" - Only play the sound when the agent panel is not visible
-    // "always" - Always play the sound
-    //
-    // Default: never
-    "play_sound_when_agent_done": "never",
-    // Whether to have edit cards in the agent panel expanded, showing a preview of the full diff.
-    //
-    // Default: true
-    "expand_edit_card": true,
-    // Whether to have terminal cards in the agent panel expanded, showing the whole command output.
-    //
-    // Default: true
-    "expand_terminal_card": true,
-    // Command to automatically run when bongos creates a Terminal Thread shell in the agent panel.
-    // The command is sent to the shell as if typed, so it is interpreted by your
-    // configured shell (including on Windows and remote/WSL projects).
-    // Set to "" to disable.
-    //
-    // Example: "terminal_init_command": "claude"
-    "terminal_init_command": "",
-    // How thinking blocks should be displayed by default in the agent panel.
-    //
-    // Default: auto
-    "thinking_display": "auto",
-    // Whether clicking the stop button on a running terminal tool should also cancel the agent's generation.
-    // Note that this only applies to the stop button, not to ctrl+c inside the terminal.
-    //
-    // Default: true
-    "cancel_generation_on_terminal_stop": true,
-    // Whether to always use cmd-enter (or ctrl-enter on Linux or Windows) to send messages in the agent panel.
-    //
-    // Default: false
-    "use_modifier_to_send": false,
-    // Minimum number of lines to display in the agent message editor.
-    //
-    // Default: 4
-    "message_editor_min_lines": 4,
-    // Whether to show turn statistics (elapsed time during generation, final turn duration).
-    //
-    // Default: false
-    "show_turn_stats": false,
-    // Whether to show the merge conflict indicator in the status bar
-    // that offers to resolve conflicts using the agent.
-    //
-    // Default: true
-    "show_merge_conflict_indicator": true,
   },
   // Whether the screen sharing icon is shown in the os status bar.
   "show_call_status_icon": true,
@@ -1816,27 +1615,6 @@
     //         }
     //     }
     "shell": "system",
-    // What working directory to use when launching the terminal.
-    // May take 5 values:
-    // 1. Use the current file's directory, falling back to the project
-    //    directory, then the first project in the workspace.
-    //      "working_directory": "current_file_directory"
-    // 2. Use the current file's project directory. Fallback to the
-    //    first project directory strategy if unsuccessful
-    //      "working_directory": "current_project_directory"
-    // 3. Use the first project in this workspace's directory
-    //      "working_directory": "first_project_directory"
-    // 4. Always use this platform's home directory (if we can find it)
-    //     "working_directory": "always_home"
-    // 5. Always use a specific directory. This value will be shell expanded.
-    //    If this path is not a valid directory the terminal will default to
-    //    this platform's home directory  (if we can find it)
-    //      "working_directory": {
-    //        "always": {
-    //          "directory": "~/zed/projects/"
-    //        }
-    //      }
-    "working_directory": "current_project_directory",
     // Set the cursor blinking behavior in the terminal.
     // May take 3 values:
     //  1. Never blink the cursor, ignoring the terminal mode
@@ -1900,8 +1678,7 @@
     //         },
     "line_height": "standard",
     // Activate the python virtual environment, if one is found, in the
-    // terminal's working directory (as resolved by the working_directory
-    // setting). Set this to "off" to disable this behavior.
+    // terminal's working directory. Set this to "off" to disable this behavior.
     "detect_venv": {
       "on": {
         // Default directories to search for virtual environments, relative
@@ -2024,6 +1801,16 @@
     "path_hyperlink_timeout_ms": 1,
     // Whether to invoke the OS-specific alert sound when the terminal bell (BEL character) is printed.
     "bell": "off",
+    // Whether to inject shell integration into the shells bongos starts. It is what lets the
+    // `terminal: output to ...` commands and `terminal: history` find the last command's output;
+    // turn it off to start shells untouched. A change applies to terminals opened afterwards.
+    "shell_integration": true,
+    // The start directory of `terminal: open at home` only. Unset uses the main shell's HOME
+    // directory. It does not change $HOME.
+    "home_directory": null,
+    // Where a new terminal opens: "bottom", "right_side_column", "left_side_column",
+    // "right_side_full", "left_side_full" or "full_screen".
+    "default_position": "right_side_column",
   },
   "code_actions_on_format": {},
   // Settings related to running tasks.
@@ -2865,6 +2652,18 @@
     "refresh_interval_seconds": 60,
     "max_writes_per_minute": 6,
   },
+  // The active runners chart: the runs of lanes and hosted jobs over time. While `enabled` is
+  // false, nothing here is used. `window_minutes` is how much history the chart shows,
+  // `keep_finished_minutes` how long a finished run stays on it, `skew_tolerance_seconds` the
+  // clock difference to the remote that is ignored, and `fold_finished_groups` whether a group
+  // whose runs have all finished is folded into one row. A project may override the numbers.
+  "runners": {
+    "enabled": true,
+    "window_minutes": 120,
+    "keep_finished_minutes": 30,
+    "skew_tolerance_seconds": 5,
+    "fold_finished_groups": false,
+  },
   // GitHub-hosted lanes: lanes that run as workflow jobs on GitHub. While `enabled` is false,
   // no hosted lane starts and the `github:` commands are hidden. A project's `definitions/github/github.toml` holds the rest.
   // `pr_poll_seconds` is how often the pull requests of hosted lanes are polled and
@@ -3165,6 +2964,9 @@
     // The largest file, in bytes, kept when a lane tree is saved before a reset; larger files
     // are skipped and listed.
     "save_max_file_bytes": 10485760,
+    // Whether a project's [pipeline] table in lanes.toml takes effect. On by default. While it
+    // is off the table is read and ignored.
+    "pipelining": true,
     // How the engine host that runs lanes behaves.
     "host": {
       // Seconds an engine host with no lane running and no client waits before it exits.
@@ -3718,21 +3520,6 @@
   //   "W": "workspace::Save"
   // }
   "command_aliases": {},
-  // Default timeout in seconds for all context server tool calls.
-  // Individual servers can override this in their configuration.
-  // Examples:
-  // "context_servers": {
-  //   "my-stdio-server": {
-  //     "command": "/path/to/server",
-  //     "timeout": 120  // Override: 2 minutes for this server
-  //   },
-  // }
-  // Default: 60
-  "context_server_timeout": 60,
-  // Configures context servers for use by the agent.
-  "context_servers": {},
-  // Configures agent servers available in the agent panel.
-  "agent_servers": {},
   "debugger": {
     "stepping_granularity": "line",
     "save_breakpoints": true,
@@ -3753,7 +3540,6 @@
   //   "Presenting": {
   //     "base": "default",
   //     "settings": {
-  //       "agent_ui_font_size": 20.0,
   //       "buffer_font_size": 20.0,
   //       "theme": "The Inner Light",
   //       "ui_font_size": 20.0

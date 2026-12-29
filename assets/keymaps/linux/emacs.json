@@ -473,7 +473,7 @@
       "ctrl-c f L b": "graph::Rebalance",
       "ctrl-c f L e": "graph::ShowEdits",
       "ctrl-c f L r": "repository::ShowTrees",
-      // GitHub-hosted lanes (C-c f G): requirements, status, sync, set-up, regenerate, switch, cancel.
+      // GitHub-hosted lanes (C-c f G): requirements, status, sync, set-up, regenerate, switch, cancel, release, clear pause.
       "ctrl-c f G r": "github::Requirements",
       "ctrl-c f G s": "github::Status",
       "ctrl-c f G f": "github::Sync",
@@ -481,6 +481,10 @@
       "ctrl-c f G w": "github::RegenerateWorkflows",
       "ctrl-c f G x": "github::Switch",
       "ctrl-c f G c": "github::CancelRun",
+      "ctrl-c f G l": "github::ReleaseTask",
+      "ctrl-c f G p": "github::ClearPause",
+      // Active runners chart (C-c f A): `C-c r` is review's, so the chart sits under `C-c f`.
+      "ctrl-c f A": "runners::Show",
       // Rich markdown (C-c M): the commands act on the active markdown editor.
       "ctrl-c M v": "markdown::ToggleLiveView", // toggle the live view
       "ctrl-c M i": "markdown::InsertBlock", // insert a block
@@ -595,6 +599,19 @@
       "ctrl-c d w": "diagram::OpenPublished", // open the published page in the browser
       "ctrl-c d u": "diagram::Unpublish", // take the published page down
       "ctrl-c d s": "diagram::ToggleSuggestions", // turn the suggestions of diagrams on or off
+      // Terminal (C-c t). No Terminal context binds these, so C-c stays the shell's.
+      "ctrl-c t t": "terminal::Open", // open a shell in the project's repository
+      "ctrl-c t w": "terminal::OpenInWorktree", // open a shell in the task's worktree
+      "ctrl-c t d": "terminal::OpenInDirectory", // open a shell in a directory read in the minibuffer
+      "ctrl-c t ~": "terminal::OpenAtHome", // open a shell in the home directory
+      "ctrl-c t o": "terminal::OutputToKillRingStdout", // the last command's output to the kill ring
+      "ctrl-c t e": "terminal::OutputToKillRingStderr", // the last command's error output to the kill ring
+      "ctrl-c t b": "terminal::OutputToKillRingBoth", // both streams to the kill ring
+      "ctrl-c t O": "terminal::OutputToScratchStdout", // the last command's output to a scratch buffer
+      "ctrl-c t E": "terminal::OutputToScratchStderr", // the last command's error output to a scratch buffer
+      "ctrl-c t B": "terminal::OutputToScratchBoth", // both streams to a scratch buffer
+      "ctrl-c t h": "terminal::History", // pick commands, a stream and a destination
+      "ctrl-c t k": "terminal::ClearCapturedOutput", // forget the captured commands
       "ctrl-g": "emacs::KeyboardQuit", // keyboard-quit
     },
   },

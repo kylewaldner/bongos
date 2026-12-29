@@ -23,7 +23,7 @@ use crate::{
     Candidate, HistoryStore, Outcome, Preview, Session, SessionHandle, SessionView, Source, open,
 };
 
-const HOST: &str = "test_host";
+pub(crate) const HOST: &str = "test_host";
 
 #[derive(Default)]
 struct Log {
@@ -36,7 +36,7 @@ struct Log {
 
 type Shared = Rc<RefCell<Log>>;
 
-fn text_of(value: &Arc<dyn std::any::Any + Send + Sync>) -> String {
+pub(crate) fn text_of(value: &Arc<dyn std::any::Any + Send + Sync>) -> String {
     value.downcast_ref::<String>().cloned().unwrap_or_default()
 }
 
@@ -59,7 +59,7 @@ fn fixed(items: &[&str]) -> Source {
     Source::Fixed(items.iter().map(|item| Candidate::text(*item)).collect())
 }
 
-fn init(cx: &mut TestAppContext, enabled_for: &[&str]) -> Arc<AppState> {
+pub(crate) fn init(cx: &mut TestAppContext, enabled_for: &[&str]) -> Arc<AppState> {
     let app_state = cx.update(|cx| {
         let app_state = AppState::test(cx);
         command_palette_hooks::init(cx);
@@ -80,7 +80,7 @@ fn init(cx: &mut TestAppContext, enabled_for: &[&str]) -> Arc<AppState> {
     app_state
 }
 
-async fn window(
+pub(crate) async fn window(
     cx: &mut TestAppContext,
     enabled_for: &[&str],
 ) -> (Entity<Workspace>, VisualTestContext) {
@@ -99,7 +99,7 @@ async fn window(
     (workspace, cx)
 }
 
-fn open_session(
+pub(crate) fn open_session(
     workspace: &Entity<Workspace>,
     cx: &mut VisualTestContext,
     session: Session,
@@ -111,13 +111,16 @@ fn open_session(
     handle
 }
 
-fn view(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Entity<SessionView>> {
+pub(crate) fn view(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Option<Entity<SessionView>> {
     workspace.read_with(cx, |workspace, cx| {
         workspace.active_modal::<SessionView>(cx)
     })
 }
 
-fn shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+pub(crate) fn shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
     let view = view(workspace, cx).expect("a session is open");
     view.read_with(cx, |view, cx| view.picker.read(cx).delegate.shown_texts())
 }

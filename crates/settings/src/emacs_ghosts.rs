@@ -41,6 +41,7 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "Editor mode=full multibuffer"],
     &["Workspace", "Pane", "Editor mode=full scratch_buffer"],
     &["Workspace", "Pane", "Editor mode=full wait_buffer"],
+    &["Workspace", "Pane", "Editor mode=full GithubStatus"],
     &["Workspace", "Pane", "Markdown"],
     &["Workspace", "Pane", "MarkdownPreview"],
     &["Workspace", "Pane", "ImageViewer"],
@@ -50,6 +51,7 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "Diagnostics"],
     &["Workspace", "Pane", "UndoTree"],
     &["Workspace", "Pane", "InboxView"],
+    &["Workspace", "Pane", "RunnersView", "Editor mode=full"],
     &["Workspace", "Pane", "GitGraph"],
     &[
         "Workspace",
@@ -232,7 +234,6 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "ToolchainSelector"],
     &["Workspace", "RunModal"],
     &["Workspace", "KeybindEditorModal", "Editor mode=single_line"],
-    &["Workspace", "SkillCreator", "Editor mode=single_line"],
     &["Workspace", "ContextServerToolsModal"],
     &[
         "Workspace",
@@ -254,6 +255,10 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
 /// Contexts named in a shipped keymap that are deliberately not modeled, with
 /// the reason.
 pub const UNSHIPPED_CONTEXTS: &[(&str, &str)] = &[
+    (
+        "multi_pick",
+        "added to the view of a minibuffer session that picks several candidates, in the strip and in the dialog; its single M-m row sits on the picker stacks, which are not modeled",
+    ),
     (
         "GitCommit",
         "commit message modal is covered through the CommitEditor stack",

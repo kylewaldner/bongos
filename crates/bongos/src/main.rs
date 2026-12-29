@@ -72,9 +72,9 @@ use workspace::{
     WorkspaceSettings, WorkspaceStore, notifications::NotificationId, restore_multiworkspace,
 };
 use zed::{
-    OpenListener, OpenRequest, RawOpenRequest, app_menus, build_window_options,
-    derive_paths_with_position, edit_prediction_registry, handle_cli_connection,
-    handle_keymap_file_changes, initialize_workspace, open_paths_with_positions,
+    OpenListener, OpenRequest, RawOpenRequest, build_window_options, derive_paths_with_position,
+    edit_prediction_registry, handle_cli_connection, handle_keymap_file_changes,
+    initialize_workspace, open_paths_with_positions,
 };
 
 use crate::zed::{OpenRequestKind, eager_load_active_theme};
@@ -296,6 +296,8 @@ fn main() {
     // `bongos --policy-hook <policy.json>` is a workflow's tool-call hook: it decides one call and
     // exits, before any settings, store or UI, because the agent CLI starts it for every call.
     bongos_unattended_model::hook::run_if_invoked();
+    // `bongos --work-ahead-hook <try dir>` is the same for a leaf a lane works ahead of its parent.
+    bongos_workflow::work_ahead_hook::run_if_invoked();
 
     // If this process was re-executed as a Linux sandbox helper, run that mode
     // without returning. Must run before argument parsing: the wrapped command's
@@ -752,11 +754,8 @@ fn main() {
             cx,
         );
         let work_dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
-        bongos_inbox::init(
-            bongos_inbox::InboxDirs::new(&work_dirs.root),
-            fs.clone(),
-            cx,
-        );
+        let inbox_root = work_dirs.root.clone();
+        bongos_inbox::init(bongos_inbox::InboxDirs::new(&inbox_root), fs.clone(), cx);
         bongos_work::init(fs.clone(), work_dirs, cx);
         bongos_inbox::set_work_tree(
             |cx| bongos_work::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot()),
@@ -794,6 +793,17 @@ fn main() {
             chat_channel_config(),
             cx,
         );
+        // The per-machine records a project removal counts and forgets, beside the chats' (which
+        // `bongos_chat::init` registers).
+        bongos_approvals::project_sources::init(paths::data_dir());
+        bongos_inbox::project_sources::init(
+            bongos_inbox::InboxDirs::new(&inbox_root),
+            bongos_work::task_of_project(cx),
+        );
+        bongos_work::recent_records::init(
+            workspace::WorkspaceDb::global(cx),
+            bongos_work::folders_of_project(bongos_work::locations_path(cx)),
+        );
         bongos_prompts::init(cx);
         bongos_builder::init(
             fs.clone(),
@@ -806,6 +816,7 @@ fn main() {
         bongos_slack::init(cx);
         bongos_slack::bridge_handler::install(&slack_bridge_program(), cx);
         bongos_notion::init(cx);
+        bongos_terminal::init(cx);
         bongos_notion::init_client(cx);
         bongos_workflow::init(cx);
         bongos_checks::init(cx);
@@ -927,7 +938,6 @@ fn main() {
             session.id().to_owned(),
             cx,
         );
-        let is_new_install = matches!(&installation_id, Some(IdType::New(_)));
 
         // We should rename these in the future to `first app open`, `first app open for release channel`, and `app open`
         if let (Some(system_id), Some(installation_id)) = (&system_id, &installation_id) {
@@ -989,6 +999,8 @@ fn main() {
         bongos_checks_ui::init_palette(cx);
         bongos_lanes_ui::init_palette(cx);
         bongos_hosted_ui::init_palette(cx);
+        bongos_hosted_ui::register_openers(cx);
+        bongos_runners::init_palette(cx);
         bongos_scratch::init_palette(cx);
         bongos_notes::init_palette(cx);
         bongos_pools_ui::init_palette(cx);
@@ -1016,21 +1028,10 @@ fn main() {
         copilot_ui::init(&app_state, cx);
         language_model::init(cx);
         language_models::init(app_state.client.clone(), cx);
+        ai_settings::init(cx);
         edit_prediction_ui::init(cx);
         snippet_provider::init(cx);
         edit_prediction_registry::init(app_state.client.clone(), cx);
-        project::AgentRegistryStore::init_global(
-            cx,
-            app_state.fs.clone(),
-            app_state.client.http_client(),
-        );
-        agent_ui::init(
-            app_state.fs.clone(),
-            app_state.languages.clone(),
-            is_new_install,
-            false,
-            cx,
-        );
         zed::watch_user_agents_md(app_state.fs.clone(), cx);
 
         recent_projects::init(cx);
@@ -1097,6 +1098,7 @@ fn main() {
         bongos_buffer_list::init(cx);
         bongos_modes::init(cx);
         bongos_project_view::init(cx);
+        bongos_runners::init(cx);
         bongos_save_flow::init(cx);
         bongos_avy::init(cx);
         bongos_undo_tree::init(cx);
@@ -1171,8 +1173,8 @@ fn main() {
         #[cfg(debug_assertions)]
         watch_languages(fs.clone(), app_state.languages.clone(), cx);
 
-        let menus = app_menus(cx);
-        cx.set_menus(menus);
+        zed::menus::set_menus(cx);
+        zed::menus::init(cx);
 
         initialize_workspace(app_state.clone(), cx);
         cx.on_action({
@@ -1327,21 +1329,6 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
                                 category_filter: None,
                                 id: Some(extension_id),
                             }),
-                            cx,
-                        );
-                    })
-                })
-                .detach_and_log_err(cx);
-            }
-            OpenRequestKind::InstallSkill { content } => {
-                cx.spawn(async move |cx| {
-                    let multi_workspace =
-                        workspace::get_any_active_multi_workspace(app_state, cx.clone()).await?;
-
-                    multi_workspace.update(cx, |_multi_workspace, _window, cx| {
-                        settings_ui::open_skill_creator(
-                            settings_ui::pages::SkillCreatorOpenMode::Install { content },
-                            Some(multi_workspace),
                             cx,
                         );
                     })

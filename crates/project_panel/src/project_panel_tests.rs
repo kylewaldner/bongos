@@ -13,7 +13,11 @@ use project::{FakeFs, ProjectPath};
 use serde_json::json;
 use settings::{ProjectPanelAutoOpenSettings, SettingsStore};
 use smallvec::smallvec;
-use std::path::{Path, PathBuf};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 use util::{path, paths::PathStyle, rel_path::rel_path};
 use workspace::{
     AppState, ItemHandle, MultiWorkspace, Pane, Workspace,
@@ -170,6 +174,57 @@ async fn test_opening_file(cx: &mut gpui::TestAppContext) {
         ]
     );
     ensure_single_file_is_opened(&workspace, "test/second.rs", cx);
+}
+
+#[gpui::test]
+async fn test_open_in_terminal_dispatches_the_selected_directory(cx: &mut gpui::TestAppContext) {
+    init_test_with_editor(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/src"),
+        json!({ "test": { "first.rs": "// First Rust file" } }),
+    )
+    .await;
+
+    let project = Project::test(fs.clone(), [path!("/src").as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |mw, _| mw.workspace().clone())
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let panel = workspace.update_in(cx, ProjectPanel::new);
+    cx.run_until_parked();
+
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    workspace.update_in(cx, |workspace, window, cx| {
+        let opened = opened.clone();
+        workspace.register_action(move |_, action: &workspace::OpenTerminal, _, _| {
+            opened.borrow_mut().push(action.working_directory.clone());
+        });
+        window.focus(&workspace.focus_handle(cx), cx);
+    });
+    cx.run_until_parked();
+
+    toggle_expand_dir(&panel, "src/test", cx);
+    select_path(&panel, "src/test", cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.open_in_terminal(&OpenInTerminal, window, cx)
+    });
+    select_path(&panel, "src/test/first.rs", cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.open_in_terminal(&OpenInTerminal, window, cx)
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        *opened.borrow(),
+        vec![
+            PathBuf::from(path!("/src/test")),
+            PathBuf::from(path!("/src/test"))
+        ],
+        "a directory opens itself and a file opens its parent"
+    );
 }
 
 #[gpui::test]

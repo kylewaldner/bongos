@@ -39,9 +39,8 @@ pub use buffers::{
     clear_title_label_hook, root_label, set_root_label_hook, set_title_label_hook, title_label,
 };
 pub use multi_workspace::{
-    CloseWindowGuard, MoveProjectToNewWindow, MultiWorkspace, MultiWorkspaceEvent, NewThread,
-    NextProject, NextThread, PreviousProject, PreviousThread, ProjectGroup, ProjectGroupKey,
-    SerializedProjectGroupState,
+    CloseWindowGuard, MoveProjectToNewWindow, MultiWorkspace, MultiWorkspaceEvent, NextProject,
+    PreviousProject, ProjectGroup, ProjectGroupKey, SerializedProjectGroupState,
 };
 pub use path_list::{PathList, SerializedPathList};
 pub use remote::{
@@ -458,26 +457,6 @@ actions!(
 pub struct ToggleFileFinder {
     #[serde(default)]
     pub separate_history: bool,
-}
-
-/// Opens a new terminal in the center.
-#[derive(Default, PartialEq, Eq, Clone, Deserialize, JsonSchema, Action)]
-#[action(namespace = workspace)]
-#[serde(deny_unknown_fields)]
-pub struct NewCenterTerminal {
-    /// If true, creates a local terminal even in remote projects.
-    #[serde(default)]
-    pub local: bool,
-}
-
-/// Opens a new terminal.
-#[derive(Default, PartialEq, Eq, Clone, Deserialize, JsonSchema, Action)]
-#[action(namespace = workspace)]
-#[serde(deny_unknown_fields)]
-pub struct NewTerminal {
-    /// If true, creates a local terminal even in remote projects.
-    #[serde(default)]
-    pub local: bool,
 }
 
 actions!(

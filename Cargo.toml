@@ -1,14 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/acp_thread",
-    "crates/action_log",
     "crates/activity_indicator",
-    "crates/agent",
-    "crates/agent_servers",
-    "crates/agent_settings",
-    "crates/agent_skills",
-    "crates/agent_ui",
+    "crates/ai_settings",
     "crates/anthropic",
     "crates/askpass",
     "crates/assets",
@@ -28,7 +22,6 @@ members = [
     "crates/command_palette",
     "crates/command_palette_hooks",
     "crates/component",
-    "crates/context_server",
     "crates/copilot",
     "crates/copilot_chat",
     "crates/credentials_provider",
@@ -50,7 +43,6 @@ members = [
     "crates/encoding_selector",
     "crates/env_var",
     "crates/etw_tracing",
-    "crates/eval_utils",
     "crates/explorer_command_injector",
     "crates/extension",
     "crates/extension_api",
@@ -80,7 +72,6 @@ members = [
     "crates/gpui_web",
     "crates/gpui_wgpu",
     "crates/gpui_windows",
-    "crates/html_to_markdown",
     "crates/http_client",
     "crates/http_client_tls",
     "crates/http_proxy",
@@ -130,7 +121,6 @@ members = [
     "crates/project",
     "crates/project_panel",
     "crates/project_symbols",
-    "crates/prompt_store",
     "crates/proto",
     "crates/recent_projects",
     "crates/refineable",
@@ -156,7 +146,6 @@ members = [
     "crates/snippets_ui",
     "crates/sqlez",
     "crates/sqlez_macros",
-    "crates/streaming_diff",
     "crates/sum_tree",
     "crates/svg_preview",
     "crates/system_specs",
@@ -238,6 +227,8 @@ members = [
     "crates/bongos_query_replace_model",
     "crates/bongos_review",
     "crates/bongos_review_model",
+    "crates/bongos_runners",
+    "crates/bongos_runners_model",
     "crates/bongos_search_backend",
     "crates/bongos_search_face",
     "crates/bongos_scratch_model",
@@ -282,8 +273,11 @@ members = [
     "crates/bongos_project_repo_model",
     "crates/bongos_prompts",
     "crates/bongos_prompts_model",
+    "crates/bongos_redact",
     "crates/bongos_markdown",
     "crates/bongos_markdown_model",
+    "crates/bongos_terminal",
+    "crates/bongos_terminal_capture",
     "crates/bongos_terraform",
     "crates/bongos_undo_tree",
     "crates/bongos_undo_tree_model",
@@ -354,14 +348,8 @@ edition = "2024"
 # Workspace member crates
 #
 
-acp_thread = { path = "crates/acp_thread" }
-action_log = { path = "crates/action_log" }
 activity_indicator = { path = "crates/activity_indicator" }
-agent = { path = "crates/agent" }
-agent_servers = { path = "crates/agent_servers" }
-agent_settings = { path = "crates/agent_settings" }
-agent_skills = { path = "crates/agent_skills" }
-agent_ui = { path = "crates/agent_ui" }
+ai_settings = { path = "crates/ai_settings" }
 anthropic = { path = "crates/anthropic" }
 askpass = { path = "crates/askpass" }
 assets = { path = "crates/assets" }
@@ -381,7 +369,6 @@ command_palette = { path = "crates/command_palette" }
 command_palette_hooks = { path = "crates/command_palette_hooks" }
 component = { path = "crates/component" }
 console = "0.16"
-context_server = { path = "crates/context_server" }
 copilot = { path = "crates/copilot" }
 copilot_chat = { path = "crates/copilot_chat" }
 copilot_ui = { path = "crates/copilot_ui" }
@@ -402,7 +389,6 @@ editor = { path = "crates/editor" }
 encoding_selector = { path = "crates/encoding_selector" }
 env_var = { path = "crates/env_var" }
 etw_tracing = { path = "crates/etw_tracing" }
-eval_utils = { path = "crates/eval_utils" }
 extension = { path = "crates/extension" }
 extension_host = { path = "crates/extension_host" }
 extensions_ui = { path = "crates/extensions_ui" }
@@ -430,7 +416,6 @@ gpui_wgpu = { path = "crates/gpui_wgpu" }
 gpui_windows = { path = "crates/gpui_windows", default-features = false }
 gpui_tokio = { path = "crates/gpui_tokio" }
 gpui_util = { path = "crates/gpui_util" }
-html_to_markdown = { path = "crates/html_to_markdown" }
 http_client = { path = "crates/http_client" }
 http_client_tls = { path = "crates/http_client_tls" }
 http_proxy = { path = "crates/http_proxy" }
@@ -462,7 +447,6 @@ mermaid_render = { path = "crates/mermaid_render" }
 svg_preview = { path = "crates/svg_preview" }
 media = { path = "crates/media" }
 menu = { path = "crates/menu" }
-mime = "0.3.17"
 migrator = { path = "crates/migrator" }
 mistral = { path = "crates/mistral" }
 multi_buffer = { path = "crates/multi_buffer" }
@@ -486,7 +470,6 @@ settings_profile_selector = { path = "crates/settings_profile_selector" }
 project = { path = "crates/project" }
 project_panel = { path = "crates/project_panel" }
 project_symbols = { path = "crates/project_symbols" }
-prompt_store = { path = "crates/prompt_store" }
 proto = { path = "crates/proto" }
 recent_projects = { path = "crates/recent_projects" }
 refineable = { path = "crates/refineable" }
@@ -511,7 +494,6 @@ snippet_provider = { path = "crates/snippet_provider" }
 snippets_ui = { path = "crates/snippets_ui" }
 sqlez = { path = "crates/sqlez" }
 sqlez_macros = { path = "crates/sqlez_macros" }
-streaming_diff = { path = "crates/streaming_diff" }
 sum_tree = { path = "crates/sum_tree" }
 codestral = { path = "crates/codestral" }
 system_specs = { path = "crates/system_specs" }
@@ -600,6 +582,8 @@ bongos_save_flow = { path = "crates/bongos_save_flow" }
 bongos_save_flow_model = { path = "crates/bongos_save_flow_model" }
 bongos_review = { path = "crates/bongos_review" }
 bongos_review_model = { path = "crates/bongos_review_model" }
+bongos_runners = { path = "crates/bongos_runners" }
+bongos_runners_model = { path = "crates/bongos_runners_model" }
 bongos_search_backend = { path = "crates/bongos_search_backend" }
 bongos_search_face = { path = "crates/bongos_search_face" }
 bongos_scratch_model = { path = "crates/bongos_scratch_model" }
@@ -639,8 +623,11 @@ bongos_project_repo = { path = "crates/bongos_project_repo" }
 bongos_project_repo_model = { path = "crates/bongos_project_repo_model" }
 bongos_prompts = { path = "crates/bongos_prompts" }
 bongos_prompts_model = { path = "crates/bongos_prompts_model" }
+bongos_redact = { path = "crates/bongos_redact" }
 bongos_markdown = { path = "crates/bongos_markdown" }
 bongos_markdown_model = { path = "crates/bongos_markdown_model" }
+bongos_terminal = { path = "crates/bongos_terminal" }
+bongos_terminal_capture = { path = "crates/bongos_terminal_capture" }
 bongos_terraform = { path = "crates/bongos_terraform" }
 bongos_undo_tree = { path = "crates/bongos_undo_tree" }
 bongos_undo_tree_model = { path = "crates/bongos_undo_tree_model" }
@@ -695,7 +682,6 @@ accesskit = "0.24.0"
 accesskit_macos = "0.26.0"
 accesskit_unix = "0.21.0"
 accesskit_windows = "0.33.1"
-agent-client-protocol = { version = "=1.0.1", features = ["unstable"] }
 aho-corasick = "1.1"
 alacritty_terminal = { git = "https://github.com/zed-industries/alacritty", rev = "4c129667ce56611becdc82de6e28218c80e2e88f" }
 any_vec = "0.14"
@@ -712,7 +698,6 @@ async-channel = "2.5.0"
 async-compat = "0.2.1"
 async-compression = { version = "0.4", features = ["bzip2", "gzip", "futures-io"] }
 async-fs = "2.1"
-async-io = "2.6.0"
 async-lock = "3.4.2"
 async-pipe = { git = "https://github.com/zed-industries/async-pipe-rs", rev = "82d00a04211cf4e1236029aa03e6b6ce2a74c553" }
 async-recursion = "1.0.0"
@@ -789,10 +774,8 @@ gh-workflow = { git = "https://github.com/zed-industries/gh-workflow", rev = "37
 
 globset = "0.4"
 heapless = "0.9.2"
-handlebars = "4.3"
 heck = "0.5"
 hdrhistogram = "7"
-heed = { version = "0.21.0", features = ["read-txn-no-tls"] }
 hex = "0.4.3"
 human_bytes = "0.4.1"
 html5ever = "0.27.0"
@@ -814,7 +797,6 @@ libc = "0.2"
 libsqlite3-sys = { version = "0.30.1", features = ["bundled"] }
 linkify = "0.10.0"
 log = { version = "0.4.16", features = ["kv_unstable_serde", "serde"] }
-lru = "0.16"
 lsp-types = { git = "https://github.com/zed-industries/lsp-types", rev = "f4dfa89a21ca35cd929b70354b1583fabae325f8" }
 mach2 = "0.5"
 markup5ever_rcdom = "0.3.0"
@@ -876,7 +858,7 @@ pet-fs = { git = "https://github.com/microsoft/python-environment-tools.git", re
 pet-poetry = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "9e61a22af989fe54937bf07c9f9cff1bc53d9056" }
 pet-reporter = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "9e61a22af989fe54937bf07c9f9cff1bc53d9056" }
 pet-virtualenv = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "9e61a22af989fe54937bf07c9f9cff1bc53d9056" }
-portable-pty = "0.9.0"
+polling = "3.8.0"
 postage = { version = "0.5", features = ["futures-traits"] }
 pretty_assertions = { version = "1.3.0", features = ["unstable"] }
 proc-macro2 = "1.0.93"
@@ -923,7 +905,6 @@ schemars = { version = "1.0", features = ["indexmap2"] }
 semver = { version = "1.0", features = ["serde"] }
 serde = { version = "1.0.221", features = ["derive", "rc"] }
 serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
-serde_yaml_ng = "0.10"
 serde_json_lenient = { version = "0.2", features = [
     "preserve_order",
     "raw_value",

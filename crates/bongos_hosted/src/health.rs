@@ -13,6 +13,14 @@
 //!   `unknown_run_grace_minutes` passed since this reader first saw that claim commit (kept in the
 //!   pass record's `claims_seen`), it is reported as unknown for a person.
 //!
+//! A leaf a hosted job worked ahead of its parent is held by its work-ahead record
+//! (`workahead/<leaf>`), not by a task record. Once that job's run completed, one cede rewrites
+//! the record with no `lane`, `run` or `engine` and deletes the job's lane ref, each at the
+//! version read; no task record is touched, so the top-level task's record and owner stay as
+//! they are. When the dead job's lane ref is gone already, the record alone is rewritten the
+//! same way (a plain swap, with no cede). A give-back of a task claim touches no `workahead/`
+//! record.
+//!
 //! A claim held by a PC's engine is never touched. The note's class is `Cancelled` when a
 //! `hosted/cancel-<run id>` record exists, `JobTimeLimit` when the run's conclusion is
 //! `timed_out`, else `RunnerLost`; its tree is the tree of the task's pushed work
@@ -419,11 +427,24 @@ pub fn claimed_run_tasks(records: &Records) -> BTreeMap<String, String> {
 }
 
 fn hosted_claims(records: &Records) -> Vec<HostedClaim<'_>> {
+    hosted_records(records, false)
+}
+
+/// The work-ahead records of `records` a lane of a `hosted-` engine holds, by leaf.
+fn hosted_work_ahead(records: &Records) -> Vec<HostedClaim<'_>> {
+    hosted_records(records, true)
+}
+
+/// The task records (or, with `work_ahead`, the work-ahead records) of `records` a lane of a
+/// `hosted-` engine holds, by task.
+fn hosted_records(records: &Records, work_ahead: bool) -> Vec<HostedClaim<'_>> {
     let mut claims: Vec<HostedClaim> = records
         .iter()
         .filter_map(|(key, stored)| {
-            let RecordKey::Task(task) = key else {
-                return None;
+            let task = match key {
+                RecordKey::Task(task) if !work_ahead => task,
+                RecordKey::WorkAhead(child) if work_ahead => child,
+                _ => return None,
             };
             let table: toml::Table = stored.body.parse().ok()?;
             let lane = str_field(&table, "lane")?.to_string();
@@ -458,7 +479,7 @@ struct HaltedRecord {
 }
 
 /// The released records kept halted with a note that reached `max_attempts`, by task.
-fn halted_records(records: &Records, max_attempts: u32) -> Vec<HaltedRecord> {
+fn halted_records(records: &Records, max_attempts: u32, max_limit_ends: u32) -> Vec<HaltedRecord> {
     let mut halted: Vec<HaltedRecord> = records
         .iter()
         .filter_map(|(key, stored)| {
@@ -470,7 +491,7 @@ fn halted_records(records: &Records, max_attempts: u32) -> Vec<HaltedRecord> {
                 return None;
             }
             let note = note_of(&table)?;
-            note::reached(&note, max_attempts).then(|| HaltedRecord {
+            note::reached(&note, max_attempts, max_limit_ends).then(|| HaltedRecord {
                 task: task.clone(),
                 version: stored.version.clone(),
                 table,
@@ -681,6 +702,198 @@ fn release_settled(
     }
 }
 
+/// Whether a lane record's `table` names its task as a leaf worked ahead of its parent.
+fn works_ahead(table: &toml::Table) -> bool {
+    table
+        .get("work_ahead")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
+/// The released body of the work-ahead record `claim`: its leaf, parent and edge kept, with no
+/// lane, run or engine, so any lane may work the leaf again.
+fn released_work_ahead(claim: &HostedClaim) -> Option<String> {
+    let mut table = claim.table.clone();
+    for key in ["engine", "lane", "runs_on", "run"] {
+        table.remove(key);
+    }
+    toml::to_string(&table).ok()
+}
+
+/// What the give-back of work-ahead records shares with the rest of the step.
+struct AheadPass<'a> {
+    view: &'a mut dyn FnMut(u64, &mut bool) -> RunAnswer,
+    rate_limited: &'a mut bool,
+    live_engines: &'a mut BTreeSet<String>,
+    held_runs: &'a mut BTreeSet<String>,
+    acting: bool,
+    why_not: &'a str,
+}
+
+/// Gives back the work-ahead record of each dead hosted job: a record whose run `run_view`
+/// says completed (at its attempt or a later one) is rewritten with no lane, run or engine, and
+/// the job's lane ref (naming the leaf as worked ahead) is deleted, each at the version read,
+/// in one cede. No task record is read or written, so the top-level task's record and owner are
+/// untouched. A live run leaves the record; a record with no run or an unknown run is left (and
+/// noted) for a person; a dead job's lane ref that is gone or names something else leaves only
+/// the record to rewrite, which one swap does. Answers whether the
+/// remote refused or could not be reached, which ends the step.
+fn give_back_work_ahead(
+    seams: &mut dyn HealthSeams,
+    input: &SeamInput,
+    pass: &mut AheadPass,
+    report: &mut SeamReport,
+) -> bool {
+    let mut dead = Vec::new();
+    for claim in hosted_work_ahead(input.records) {
+        let Some(run) = claim.run.clone() else {
+            report.notes.push(format!(
+                "health: the work-ahead record of {} held by {} names no hosted run: left for a person",
+                claim.task, claim.engine
+            ));
+            continue;
+        };
+        let answer = match run.run_id.parse::<u64>() {
+            Ok(id) => (pass.view)(id, pass.rate_limited),
+            Err(_) => RunAnswer::Unknown(format!("{} is not a run id", run.run_id)),
+        };
+        match answer {
+            RunAnswer::Completed { attempt, .. } if attempt >= run.attempt => {
+                dead.push((claim, run));
+            }
+            RunAnswer::Live => {
+                pass.live_engines.insert(claim.engine.to_string());
+                pass.held_runs.insert(run.run_id.clone());
+            }
+            RunAnswer::Completed { .. } | RunAnswer::NotFound(_) | RunAnswer::Unknown(_) => {
+                pass.held_runs.insert(run.run_id.clone());
+            }
+        }
+    }
+    if dead.is_empty() {
+        return false;
+    }
+    let lane_key = |claim: &HostedClaim| RecordKey::Lane {
+        engine: claim.engine.clone(),
+        lane: claim.lane.clone(),
+    };
+    let missing: Vec<RecordKey> = dead
+        .iter()
+        .map(|(claim, _)| lane_key(claim))
+        .filter(|key| !input.records.contains_key(key))
+        .collect();
+    let lanes = if missing.is_empty() {
+        Records::new()
+    } else {
+        match seams.read_fresh(&missing) {
+            Ok(lanes) => lanes,
+            Err(error) => {
+                report.notes.push(format!(
+                    "health: the shared state could not be read ({error}); every work-ahead record stays"
+                ));
+                return true;
+            }
+        }
+    };
+    for (claim, run) in dead {
+        let key = lane_key(&claim);
+        let names_leaf = |stored: &crate::dispatch::Stored| {
+            stored
+                .body
+                .parse::<toml::Table>()
+                .ok()
+                .is_some_and(|table| {
+                    str_field(&table, "task") == Some(claim.task) && works_ahead(&table)
+                })
+        };
+        let lane = input
+            .records
+            .get(&key)
+            .or_else(|| lanes.get(&key))
+            .filter(|stored| names_leaf(stored));
+        let line = format!(
+            "work-ahead record of {} of {} (run {} attempt {})",
+            claim.task, claim.engine, run.run_id, run.attempt
+        );
+        if !pass.acting {
+            report
+                .notes
+                .push(format!("health: would give back {line} ({})", pass.why_not));
+            continue;
+        }
+        let Some(body) = released_work_ahead(&claim) else {
+            pass.held_runs.insert(run.run_id.clone());
+            report.notes.push(format!(
+                "health: the released work-ahead record of {} cannot be written: left",
+                claim.task
+            ));
+            continue;
+        };
+        let record_key = RecordKey::WorkAhead(claim.task.to_string());
+        let Some(lane) = lane else {
+            // The dead job's lane ref is gone already (or names something else): no lane is left
+            // to delete, so the record alone is rewritten, at the version read. Any engine may
+            // write a work-ahead record; only a lane ref of another engine needs the cede.
+            match seams.rewrite(&record_key, claim.version, &body) {
+                Ok(()) => {
+                    report.gave_back.push(line);
+                    if let Ok(id) = run.run_id.parse::<u64>() {
+                        report.keep_firings.remove(&id);
+                    }
+                }
+                Err(WriteError::Lost(error)) => {
+                    pass.held_runs.insert(run.run_id.clone());
+                    report.notes.push(format!(
+                        "health: the work-ahead record of {} changed since it was read ({error}): left for the next pass",
+                        claim.task
+                    ));
+                }
+                Err(WriteError::Remote(error)) => {
+                    report.notes.push(format!(
+                        "health: the shared state refused or could not be reached ({error}); every claim still held stays"
+                    ));
+                    return true;
+                }
+            }
+            continue;
+        };
+        let writes = vec![
+            CedeWrite {
+                key: record_key,
+                expected: claim.version.to_string(),
+                body: Some(body),
+            },
+            CedeWrite {
+                key,
+                expected: lane.version.clone(),
+                body: None,
+            },
+        ];
+        match seams.cede(writes) {
+            Ok(()) => {
+                report.gave_back.push(line);
+                if let Ok(id) = run.run_id.parse::<u64>() {
+                    report.keep_firings.remove(&id);
+                }
+            }
+            Err(WriteError::Lost(error)) => {
+                pass.held_runs.insert(run.run_id.clone());
+                report.notes.push(format!(
+                    "health: the work-ahead record of {} changed since it was read ({error}): left for the next pass",
+                    claim.task
+                ));
+            }
+            Err(WriteError::Remote(error)) => {
+                report.notes.push(format!(
+                    "health: the shared state refused or could not be reached ({error}); every claim still held stays"
+                ));
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// The health step (see the module documentation).
 pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
     let acting = input.settings.switches.health_actions && !input.report_only;
@@ -845,11 +1058,9 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
             filings.left_for_a_person((healing, at_limit), seams, &mut report, stop, today);
             continue;
         };
-        let names_task = lane
-            .body
-            .parse::<toml::Table>()
-            .ok()
-            .is_some_and(|table| str_field(&table, "task") == Some(claim.task));
+        let names_task = lane.body.parse::<toml::Table>().ok().is_some_and(|table| {
+            str_field(&table, "task") == Some(claim.task) && !works_ahead(&table)
+        });
         if !names_task {
             held_runs.insert(run.run_id.clone());
             let today = format!(
@@ -882,7 +1093,7 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
             .or_else(|| prev.as_ref().map(|prev| prev.tree.clone()))
             .unwrap_or_default();
         let written = note::after(prev.as_ref(), end, &tree);
-        let halted = note::reached(&written, timing.max_attempts);
+        let halted = note::reached(&written, timing.max_attempts, timing.max_limit_ends);
         // With self-healing on, the stop is filed before the cede, which then writes the kept
         // halted record held by the item: a crash between the two leaves the claim, and the next
         // pass folds into the same item and cedes.
@@ -1003,6 +1214,20 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         }
     }
 
+    // The work-ahead records of dead hosted jobs: each is given back with its lane ref in one
+    // cede, touching no task record.
+    if !remote_error {
+        let mut ahead = AheadPass {
+            view: &mut view,
+            rate_limited: &mut rate_limited,
+            live_engines: &mut live_engines,
+            held_runs: &mut held_runs,
+            acting,
+            why_not,
+        };
+        remote_error = give_back_work_ahead(seams, input, &mut ahead, &mut report);
+    }
+
     // The needs-you items, after the cedes: of the tasks halted now and of every kept halted
     // record of the read, each written once.
     // With self-healing on, a kept halted record is held by a fix-queue item instead: one held
@@ -1014,7 +1239,7 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         _ => BTreeSet::new(),
     };
     let mut kept: Vec<(String, HostedNote)> = Vec::new();
-    for record in halted_records(input.records, timing.max_attempts) {
+    for record in halted_records(input.records, timing.max_attempts, timing.max_limit_ends) {
         if !healing || remote_error {
             kept.push((record.task, record.note));
             continue;

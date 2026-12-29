@@ -25,8 +25,8 @@ use crate::changes::ChangeState;
 use crate::create::{MAIN_BRANCH, ProjectRepo};
 use crate::git::{CommitId, Identity, TreeRef};
 use crate::landing::{
-    InFlight, LANDING_IN_FLIGHT_KEY, LandingRecord, MASTER_IS_SPLIT, REF_MOVE_BACKOFF, RefMove,
-    RepoEvent, backoff,
+    InFlight, LANDING_IN_FLIGHT_KEY, LandingRecord, MASTER_IS_SPLIT, ProbePoint, REF_MOVE_BACKOFF,
+    RefMove, RepoEvent, backoff,
 };
 use crate::landing_queue::{Holder, LandingLock, LockRefused};
 use crate::loader::load_definition_tree;
@@ -36,6 +36,8 @@ use crate::working_copies::WorkingCopy;
 pub(crate) const MASTER_SPLIT_KEY: &str = "master_split";
 pub(crate) const OUTSIDE_CHANGE_KEY: &str = "outside_change";
 pub(crate) const PUSH_FAILURE_KEY: &str = "push_failure";
+/// How many times [`ProjectRepo::check_master`] reads again while landings move the state.
+const MASTER_CHECK_ATTEMPTS: usize = 8;
 
 /// The refusal of `project: revert` for anything that is not a landing.
 pub const NOT_A_LANDING: &str =
@@ -337,12 +339,51 @@ impl ProjectRepo {
     /// queue step calls it. Only a caller holding the lock (or one that can take it) completes
     /// a landing left in flight.
     pub(crate) async fn check_master_as(&self, holder: Option<&str>) -> Result<MasterStatus> {
+        // A landing beside this check moves the state (its verified commit and marker), then
+        // `main`, then clears the marker. A check that read `main` on one side of such a step and
+        // the state on the other would see a split, a rewrite or an outside commit that is not
+        // there: it decides again from fresh reads. The last attempt answers what it saw.
+        for _ in 1..MASTER_CHECK_ATTEMPTS {
+            if let Some(status) = self.check_master_once(holder, false).await? {
+                return Ok(status);
+            }
+        }
+        self.check_master_once(holder, true)
+            .await?
+            .context("the last check of master answers what it saw")
+    }
+
+    /// The landing state `main` is compared with: the marker of a landing in flight and the
+    /// verified commit.
+    fn master_snapshot(&self) -> Result<(Option<InFlight>, Option<String>)> {
+        Ok((
+            self.in_flight()?,
+            self.verified_commit()?.map(|commit| commit.0),
+        ))
+    }
+
+    /// One attempt of [`Self::check_master_as`]. `None` when a landing moved the state while it
+    /// read, unless `last`.
+    async fn check_master_once(
+        &self,
+        holder: Option<&str>,
+        last: bool,
+    ) -> Result<Option<MasterStatus>> {
         if let Some(split) = self.split_master()? {
-            return Ok(MasterStatus::Split(split));
+            return Ok(Some(MasterStatus::Split(split)));
         }
         let repository = &self.location.repository;
+        // `main` read between two equal snapshots is the `main` of that state: the verified
+        // commit only moves forward, so no landing began or ended in between.
+        let before = self.master_snapshot()?;
         let mut main = self.git.rev_parse(repository, MAIN_BRANCH).await?;
-        if let Some(in_flight) = self.in_flight()? {
+        self.probe(ProbePoint::MasterReadMain, holder.unwrap_or_default())
+            .await;
+        let mut snapshot = self.master_snapshot()?;
+        if snapshot != before && !last {
+            return Ok(None);
+        }
+        if let Some(in_flight) = snapshot.0.clone() {
             if main != in_flight.old && main != in_flight.commit {
                 let writer = self.writer_or_error()?;
                 let split = self
@@ -354,32 +395,47 @@ impl ProjectRepo {
                         &in_flight.old,
                     )
                     .await?;
-                return Ok(MasterStatus::Split(split));
+                return Ok(Some(MasterStatus::Split(split)));
             }
             match self.complete_left_in_flight(&in_flight, holder).await? {
-                None | Some(Recovery::Nothing) => return Ok(MasterStatus::InFlight),
-                Some(Recovery::Split(split)) => return Ok(MasterStatus::Split(split)),
-                Some(Recovery::Completed { commit }) => main = commit,
+                None | Some(Recovery::Nothing) => return Ok(Some(MasterStatus::InFlight)),
+                Some(Recovery::Split(split)) => return Ok(Some(MasterStatus::Split(split))),
+                Some(Recovery::Completed { commit }) => {
+                    main = commit;
+                    snapshot = self.master_snapshot()?;
+                }
             }
         }
         // Before anything landed, master is bongos' first commit.
-        let recorded = self.verified_commit()?.map(|commit| commit.0);
-        let verified = self.shown_commit().await?.0;
+        let recorded = snapshot.1.clone();
+        let verified = match &recorded {
+            Some(commit) => commit.clone(),
+            None => self.shown_commit().await?.0,
+        };
         if main == verified {
             if self.outside_change()?.is_some()
                 && let Ok(writer) = self.writer_or_error()
             {
                 writer.transact(|tx| tx.delete_meta(OUTSIDE_CHANGE_KEY))?;
             }
-            return Ok(MasterStatus::Clean);
+            return Ok(Some(MasterStatus::Clean));
         }
+        // What refuses a landing is decided only on a state no landing moved meanwhile.
+        let moved =
+            |repo: &Self| -> Result<bool> { Ok(!last && repo.master_snapshot()? != snapshot) };
         if !self.git.is_ancestor(repository, &verified, &main).await {
-            return Ok(MasterStatus::Rewritten { main, verified });
+            if moved(self)? {
+                return Ok(None);
+            }
+            return Ok(Some(MasterStatus::Rewritten { main, verified }));
         }
         if let Some(known) = self.outside_change()?
             && known.commit == main
         {
-            return Ok(MasterStatus::Outside(known));
+            if moved(self)? {
+                return Ok(None);
+            }
+            return Ok(Some(MasterStatus::Outside(known)));
         }
         let problems: Vec<String> = self
             .schema_problems_at(&main)
@@ -404,10 +460,15 @@ impl ProjectRepo {
                 Ok(true)
             })?;
             if !written {
-                return Box::pin(self.check_master_as(holder)).await;
+                if !last {
+                    return Ok(None);
+                }
+                return Box::pin(self.check_master_as(holder)).await.map(Some);
             }
+        } else if moved(self)? {
+            return Ok(None);
         }
-        Ok(MasterStatus::Outside(outside))
+        Ok(Some(MasterStatus::Outside(outside)))
     }
 
     /// When the state has no verified commit yet and this machine's `main` names a remote

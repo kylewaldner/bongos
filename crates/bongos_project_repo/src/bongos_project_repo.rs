@@ -43,6 +43,10 @@ mod quick_edit;
 mod record_checks;
 mod registries;
 mod release;
+mod remove;
+mod remove_checks;
+mod remove_exec;
+mod remove_paths;
 mod restore;
 pub mod router;
 mod script_check;
@@ -75,11 +79,11 @@ pub use authority::{
     AUTHORITY_NAMESPACE, AfterRefresh, AfterRefreshHooks, AuthorityDropped, AuthorityDroppedHooks,
     AuthorityFactory, AuthorityOpen, AuthoritySystem, AuthoritySystems, BackupMode, Decision,
     EngineEnvironment, FetchedMain, Fresh, HandoffBundle, HandoffSide, LOCAL_RECORD_PREFIX,
-    LandingRoute, LedgerAppend, LocalAuthority, MergedRequest, Missing, REMOTE_REFS_BACKUP_OFF,
-    RecordWrite, RefreshReport, RemoteLanding, RemoteLock, RemoteLockGuard, RemoteMain,
-    RemoteRestore, RequestToSend, RetryWaiter, SOURCE_FACTS_KEY, SentRequest, SharedLocks,
-    SharedState, SharedWrites, StateError, SwapOutcome, Swapped, Versioned, WeakProjectRepo,
-    local_record_key, swap_with_retry,
+    LandingRoute, LedgerAppend, LedgerRead, LocalAuthority, MergedRequest, Missing,
+    REMOTE_REFS_BACKUP_OFF, RecordWrite, RefreshReport, RemoteLanding, RemoteLock, RemoteLockGuard,
+    RemoteMain, RemoteRestore, RequestToSend, RetryWaiter, SOURCE_FACTS_KEY, SentRequest,
+    SharedLocks, SharedState, SharedWrites, StateError, SwapOutcome, Swapped, Versioned,
+    WeakProjectRepo, local_record_key, swap_with_retry,
 };
 pub use authority_settings::{
     AuthoritySettings, DEFAULT_FRESH_SECONDS, DEFAULT_MAX_WRITES_PER_MINUTE,
@@ -175,7 +179,17 @@ pub use record_checks::{
     RECORD_APPENDS_NAMESPACE, RECORD_CHANGED, RECORD_CONFINED_CHECK, RECORD_UNCHANGED_CHECK,
     RECORDS_BY_APPEND_CHECK, RecordAppend,
 };
-pub use registries::{ActivitySource, ActivitySources, StateExporter, StateExporters};
+pub use registries::{
+    ActivitySource, ActivitySources, MachineRecordSource, MachineRecordSources, StateExporter,
+    StateExporters, remove_files,
+};
+pub use remove::{
+    LostItem, LostKind, Part, PartAction, PartKind, Refusal, RemovalInProgress, RemovePlan,
+    RemoveReport, RemoveRequest, fingerprint, human_size, render_listing, render_report,
+};
+pub use remove_checks::{LiveWriter, PlanError, RemoveFacts, plan_removal};
+pub use remove_exec::{CHANGED_SINCE_LISTING, execute_removal};
+pub use remove_paths::{is_within, resolve as resolve_path};
 pub use restore::{
     FORMAT_KIND, FORMAT_VERSION, MissingRunRecord, MissingWorktree, NamespaceChange,
     REMOTE_STATE_REF, REPLACED_DIR, RUN_RECORD_MISSING, RestoreCandidate, RestoreCandidates,
@@ -274,7 +288,17 @@ mod quick_edit_tests;
 #[cfg(test)]
 mod record_checks_tests;
 #[cfg(test)]
+mod redact_table_tests;
+#[cfg(test)]
 mod release_tests;
+#[cfg(test)]
+mod remove_checks_tests;
+#[cfg(test)]
+mod remove_exec_tests;
+#[cfg(test)]
+mod remove_paths_tests;
+#[cfg(test)]
+mod remove_tests;
 #[cfg(test)]
 mod restore_tests;
 #[cfg(test)]

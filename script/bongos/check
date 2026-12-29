@@ -134,6 +134,17 @@ no_direct_repositories() {
   python3 "$here/no-direct-repositories-check" "$BONGOS_ROOT/crates"
 }
 run_check "no direct work.repositories reads" no_direct_repositories
+run_check "redaction check self-test" python3 "$here/fixtures/redaction_check_test.py"
+
+# Hand-written redaction functions are counted against a budget that only goes down; text goes through bongos_redact::Redactor.
+one_redaction_service() {
+  python3 "$here/redaction-check" "$BONGOS_ROOT/crates"
+}
+run_check "one redaction service" one_redaction_service
+
+run_check "hosted seam self-test" python3 "$here/fixtures/hosted_seam_test.py"
+
+run_check "hosted seam" python3 "$here/hosted-seam-check"
 
 run_check "install-headless self-test" python3 "$here/fixtures/install_headless_test.py"
 

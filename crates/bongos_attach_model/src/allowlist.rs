@@ -17,7 +17,7 @@ pub const ALLOWED: &[&str] = &[
     "pane::SplitDown",
     "pane::SplitRight",
     "project_panel::Toggle",
-    "terminal::Toggle",
+    "terminal::Open",
     "workspace::ActivateNextPane",
     "workspace::Open",
 ];
@@ -337,17 +337,17 @@ mod tests {
         let registered: Vec<&str> = ALLOWED
             .iter()
             .copied()
-            .filter(|name| *name != "terminal::Toggle")
+            .filter(|name| *name != "terminal::Open")
             .chain(["editor::Paste", "approvals::Approve"])
             .collect();
         let names = runnable(registered.iter().copied());
         assert_eq!(names.len(), ALLOWED.len() - 1);
-        assert!(!names.contains(&"terminal::Toggle"));
+        assert!(!names.contains(&"terminal::Open"));
         assert!(!names.contains(&"editor::Paste"));
         assert!(!names.contains(&"approvals::Approve"));
         assert_eq!(
-            check_runnable("terminal::Toggle", registered.iter().copied()),
-            Err(refusal("terminal::Toggle"))
+            check_runnable("terminal::Open", registered.iter().copied()),
+            Err(refusal("terminal::Open"))
         );
         assert_eq!(
             check_runnable("editor::Paste", registered.iter().copied()),

@@ -42,6 +42,10 @@ fn zed_prompt_renderer(
             _level: level,
             message: cx.new(|cx| Markdown::new(SharedString::new(message), None, None, cx)),
             actions: actions.iter().map(|a| a.label().to_string()).collect(),
+            cancel_action_id: actions
+                .iter()
+                .position(|a| a.is_cancel())
+                .or_else(|| actions.iter().position(|a| a.label() == "Cancel")),
             focus: cx.focus_handle(),
             active_action_id: 0,
             detail: detail
@@ -57,6 +61,9 @@ pub struct ZedPromptRenderer {
     _level: PromptLevel,
     message: Entity<Markdown>,
     actions: Vec<String>,
+    /// The button Escape answers: the one marked as the cancel button, else one labeled
+    /// "Cancel".
+    cancel_action_id: Option<usize>,
     focus: FocusHandle,
     active_action_id: usize,
     detail: Option<Entity<Markdown>>,
@@ -68,7 +75,7 @@ impl ZedPromptRenderer {
     }
 
     fn cancel(&mut self, _: &menu::Cancel, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ix) = self.actions.iter().position(|a| a == "Cancel") {
+        if let Some(ix) = self.cancel_action_id {
             cx.emit(PromptResponse(ix));
         }
     }

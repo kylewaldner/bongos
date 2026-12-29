@@ -16,8 +16,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use bongos_forge::{CallOptions, Forge, ForgeError, GhForge, PrState, RepoRef, Token};
-use bongos_hosted_model::generate::{ACTIONS_API_ENV, GITHUB_TOKEN_ENV};
+use bongos_forge::{CallOptions, Forge, ForgeError, GhForge, PrState, RepoRef};
 use bongos_project_repo::GithubLanesSettings;
 use bongos_work_model::commands::{Context, Outcome, set_result};
 use bongos_work_model::groups::branch_group_of;
@@ -255,24 +254,30 @@ pub fn record(verdict: Verdict) -> impl Fn(&WorkTree, &Context) -> Outcome + Sen
             urls: Vec::new(),
             extra: Extra::new(),
         };
-        // A leaf of a branch group whose pull request merged landed on the group's branch.
-        if verdict.state == ResultState::Merged
-            && let Some(commit) = &verdict.merge_commit
-            && let Some(task) = tree.task_by_id(&verdict.task)
-            && let Some(group) = branch_group_of(task, tree)
-            && let Some(branch) = group
-                .file
-                .as_ref()
-                .and_then(|file| file.group_branch.as_ref())
-        {
-            result.set_landed(Some(Landed {
-                into: branch.name.clone(),
-                commit: commit.clone(),
-                at: ctx.at,
-            }));
-        }
+        result.set_landed(landed_of(&verdict, tree, ctx.at));
         set_result(tree, ctx, &verdict.task, result)
     }
+}
+
+/// Where `verdict`'s task landed, at `at`: a leaf of a branch group whose pull request merged
+/// landed on the group's branch at its merge commit; `None` otherwise.
+pub fn landed_of(
+    verdict: &Verdict,
+    tree: &WorkTree,
+    at: bongos_work_model::Timestamp,
+) -> Option<Landed> {
+    if verdict.state != ResultState::Merged {
+        return None;
+    }
+    let commit = verdict.merge_commit.as_ref()?;
+    let task = tree.task_by_id(&verdict.task)?;
+    let group = branch_group_of(task, tree)?;
+    let branch = group.file.as_ref()?.group_branch.as_ref()?;
+    Some(Landed {
+        into: branch.name.clone(),
+        commit: commit.clone(),
+        at,
+    })
 }
 
 /// Lays `verdicts` over `tree` in memory, as [`record`] would write them: each task whose result
@@ -347,14 +352,14 @@ impl Provider {
     /// The `gh` command line: the token of a workflow run (the actions token, else the job's own)
     /// when there is one, else `gh`'s own sign-in.
     pub fn gh() -> Self {
-        let call = [ACTIONS_API_ENV, GITHUB_TOKEN_ENV]
-            .iter()
-            .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
-            .map(|token| CallOptions::with_token(Token::new(token)))
-            .unwrap_or_default();
+        Self::gh_with(&|name| std::env::var(name).ok())
+    }
+
+    /// [`Self::gh`] with its token read through `lookup` instead of the process's environment.
+    pub fn gh_with(lookup: &dyn Fn(&str) -> Option<String>) -> Self {
         Self {
             forge: Arc::new(GhForge::new()),
-            call,
+            call: bongos_hosted::tokens::actions_options(lookup),
             signed_in: Arc::new(gh_signed_in),
         }
     }

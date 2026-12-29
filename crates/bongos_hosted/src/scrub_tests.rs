@@ -218,3 +218,28 @@ fn for_alerts_the_plans_secrets_and_the_alert_token_read_secret() {
     );
     assert_eq!(scrub.text("a b"), "a b");
 }
+
+#[test]
+fn a_document_scrubs_repository_names_and_split_secrets_inside_its_strings() {
+    let scrub = Scrub::new(["hunter2"], ["owner/app"], Some("owner/host"));
+    let document = "id = \"run-7\"\nnote = \"cloned owner/app with hunter\\u0032\"\n";
+    let scrubbed = scrub.document(document);
+    assert_eq!(
+        scrubbed,
+        "id = \"run-7\"\nnote = \"cloned <repository 1> with <secret>\"\n"
+    );
+    assert!(toml::from_str::<toml::Table>(&scrubbed).is_ok());
+    // Nothing to scrub: the document stays as written.
+    assert_eq!(Scrub::default().document("a = \"\\q\""), "a = \"\\q\"");
+}
+
+#[test]
+fn debug_of_a_scrub_never_shows_a_secret_value() {
+    let scrub = Scrub::new(["hunter2-needle"], ["owner/app"], Some("owner/host"));
+    let shown = format!("{scrub:?}");
+    assert!(shown.contains("Redactor { values: 1,"), "{shown}");
+    assert!(
+        !shown.contains("hunter2") && !shown.contains("needle"),
+        "{shown}"
+    );
+}

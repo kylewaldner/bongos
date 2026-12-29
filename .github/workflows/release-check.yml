@@ -21,7 +21,9 @@
 # first release is v0.1.0; only the owner changes the major number, by making a tag). The tag is made with this
 # workflow's GITHUB_TOKEN, whose events start no workflow run; and every tag made here has a nonzero minor or patch
 # number, so it never matches release.yml's tag filter (v[0-9]+.0.0, a major tag made by hand) either. A
-# failed or no-verdict check publishes nothing; its tarball stays a 14-day artifact.
+# failed or no-verdict check publishes nothing; its tarball stays a 14-day artifact. With the runner switch
+# macos_gates_publish on, the `macos-gate` job between the two waits for the macOS release check
+# (release-check-macos.yml) of the same commit, and only its pass lets the publish job run.
 # The decisions and the records are the coordination repository's autopilot/runner/release_job.py (cloned to
 # $RUNNER_TEMP/coord, outside the workspace). With the runner switch release_is_authority off (its default) the job
 # only writes one outcome row: it files nothing and writes no shared record.
@@ -85,6 +87,8 @@ jobs:
     # the final step's decision; empty when an older release_job.py wrote none (then nothing is published)
     outputs:
       publish: ${{ steps.final.outputs.publish }}
+      # true when the runner switch macos_gates_publish is on: the publish waits for the macos-gate job
+      macos_gate: ${{ steps.final.outputs.macos_gate }}
       version: ${{ steps.final.outputs.version }}
       notes_b64: ${{ steps.final.outputs.notes_b64 }}
     env:
@@ -437,12 +441,89 @@ jobs:
           df -h /
           exit "$rc"
 
+  # With the runner switch macos_gates_publish on (the release job's macos_gate output), a passing check is published only
+  # after the macOS release check (release-check-macos.yml) of the SAME commit passed every stage: this job waits for that
+  # check's row (the release job's notes step started its run of this commit) and says ok only for a pass. A failed or
+  # no-verdict macOS run, or none within the wait, publishes nothing. It holds this workflow's concurrency group while it
+  # waits, so no other release check publishes meanwhile. Read-only: it never writes to this repository.
+  macos-gate:
+    name: wait for the macOS release check
+    needs: release
+    if: needs.release.outputs.publish == 'true' && needs.release.outputs.macos_gate == 'true' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    outputs:
+      ok: ${{ steps.gate.outputs.ok }}
+    env:
+      BONGOS_RUNNER_MODE: '1'
+      AUTOPILOT_RUNNER_ACTOR: run ${{ github.run_id }}
+    steps:
+      - name: Refuse a re-run and export the settings
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [ "$RUN_ATTEMPT" != 1 ]; then
+            echo "::error::run attempt $RUN_ATTEMPT: re-runs are refused; start a new run instead"
+            exit 1
+          fi
+          if [ -n "${ANTHROPIC_API_KEY+set}" ]; then
+            echo "::error::ANTHROPIC_API_KEY is set; no pipeline job ever has it"
+            exit 1
+          fi
+          python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
+          case "$IN_SHA" in
+            *[!0-9a-f]*|'') echo "::error::sha must be a full lowercase commit sha"; exit 1 ;;
+          esac
+          if [ "${#IN_SHA}" != 40 ]; then echo "::error::sha must be a full commit sha"; exit 1; fi
+          put() {
+            case "$2" in
+              *[!A-Za-z0-9._/@\ -]*) echo "::error::$1 has a character that is not allowed"; exit 1 ;;
+            esac
+            printf '%s=%s\n' "$1" "$2" >> "$GITHUB_ENV"
+          }
+          put AUTOPILOT_COORD_REF "$IN_COORD_REF"
+          put AUTOPILOT_COORD_BASE "$IN_COORD_BASE"
+          put AUTOPILOT_APP_BASE "$IN_APP_BASE"
+          put AUTOPILOT_STATE_PREFIX "$IN_STATE_PREFIX"
+          put AUTOPILOT_PRIVATE "$RUNNER_TEMP/coord"
+          put AUTOPILOT_LOGS "$RUNNER_TEMP/gate-logs"
+          put RELEASE_SHA "$IN_SHA"
+
+      # The same commands as the release job's step of the same name.
+      - name: Clone the coordination repository
+        env:
+          GH_TOKEN: ${{ secrets.COORD_TOKEN }}
+          COORD_REPO: ${{ secrets.COORD_REPO }}
+        run: |
+          set -euo pipefail
+          git config --global credential.https://github.com.helper ''
+          git config --global --add credential.https://github.com.helper '!gh auth git-credential'
+          git config --global user.name 'bongos runner'
+          git config --global user.email 'runner@users.noreply.github.com'
+          rm -rf "$AUTOPILOT_PRIVATE"
+          git clone --quiet --branch "$AUTOPILOT_COORD_REF" "https://github.com/$COORD_REPO.git" "$AUTOPILOT_PRIVATE"
+          test -f "$AUTOPILOT_PRIVATE/autopilot/runner/release_job.py"
+          git -C "$AUTOPILOT_PRIVATE" log -1 --format='pipeline code at %h'
+
+      - name: Wait for the macOS release check of this commit
+        id: gate
+        timeout-minutes: 335
+        env:
+          GH_TOKEN: ${{ secrets.COORD_TOKEN }}
+          COORD_REPO: ${{ secrets.COORD_REPO }}
+        run: python3 "$AUTOPILOT_PRIVATE/autopilot/runner/release_job.py" macos-gate
+
   # A GitHub release of the build that passed: the tarball and the headless archive of this run (never rebuilt), tagged
   # with the version the check computed. Only this job can write to the repository; it runs nothing from the checked commit.
+  # With macos_gate it also needs the macos-gate job's ok (a skipped or failed gate job has no ok: nothing is published).
   publish:
     name: publish the release
-    needs: release
-    if: needs.release.outputs.publish == 'true' && github.run_attempt == 1 && (inputs.state_prefix || '') == ''
+    needs: [release, macos-gate]
+    if: >-
+      !cancelled() && needs.release.result == 'success' && needs.release.outputs.publish == 'true'
+      && (needs.release.outputs.macos_gate != 'true' || needs.macos-gate.outputs.ok == 'true')
+      && github.run_attempt == 1 && (inputs.state_prefix || '') == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

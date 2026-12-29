@@ -8,6 +8,7 @@ pub mod branch_sync;
 pub mod changes_engine;
 pub mod code_root;
 pub mod engine;
+pub mod forward_merge;
 pub mod group_branch;
 pub mod group_forward;
 pub mod group_landing;
@@ -53,8 +54,8 @@ pub use code_root::code_root;
 pub use engine::KVP_NAMESPACE;
 pub use oneoffs_engine::{ensure_oneoffs_project_headless, oneoffs_project_top};
 pub use opening::{
-    OpenCheck, OpenedProject, ProjectOpenCheck, ProjectOpenCheckFn, ProjectOpener, ProjectOpening,
-    ProjectServed,
+    OpenCheck, OpenedProject, ProjectClosed, ProjectOpenCheck, ProjectOpenCheckFn, ProjectOpener,
+    ProjectOpening, ProjectServed,
 };
 pub use project_repos::{
     LandingVerdict, LandingWatch, OpenProjectRepos, project_repo_of, watch_landings,

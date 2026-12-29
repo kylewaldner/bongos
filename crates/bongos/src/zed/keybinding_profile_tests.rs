@@ -408,8 +408,8 @@ fn leader_keys(macos: bool) -> Vec<String> {
 }
 
 /// The bongos command rows among some bindings of an Emacs keymap: two or more keys starting with
-/// `ctrl-c`, an action that is not `null`, `emacs::` or `terminal::`, in a context without
-/// `Terminal`.
+/// `ctrl-c`, an action that is not `null`, `emacs::` or `terminal::` (bar the terminal commands),
+/// in a context without `Terminal`.
 pub(super) fn command_rows(bindings: Vec<KeyBinding>) -> Vec<KeyBinding> {
     bindings
         .into_iter()
@@ -420,7 +420,8 @@ pub(super) fn command_rows(bindings: Vec<KeyBinding>) -> Vec<KeyBinding> {
                 && keys[0] == "ctrl-c"
                 && !gpui::is_no_action(binding.action())
                 && !name.starts_with("emacs::")
-                && !name.starts_with("terminal::")
+                && (!name.starts_with("terminal::")
+                    || settings::TERMINAL_COMMAND_ACTIONS.contains(&name))
                 && !context_of(binding).contains("Terminal")
         })
         .collect()
@@ -522,7 +523,8 @@ async fn every_emacs_command_row_has_exactly_one_vscode_leader_row(cx: &mut Test
             let name = binding.action().name();
             assert!(
                 (name == JUST_ONE_SPACE || !name.starts_with("emacs::"))
-                    && !name.starts_with("terminal::"),
+                    && (!name.starts_with("terminal::")
+                        || settings::TERMINAL_COMMAND_ACTIONS.contains(&name)),
                 "macos={macos}: {name}"
             );
             assert!(

@@ -259,3 +259,47 @@ fn a_hosted_run_shows_its_system_and_url(cx: &mut TestAppContext) {
     assert_eq!(a.run_url.as_deref(), Some("https://example.test/runs/42"));
     assert_eq!((b.system.clone(), b.run_url.clone()), (None, None));
 }
+
+#[derive(
+    Clone,
+    Debug,
+    Default,
+    PartialEq,
+    gpui::private::serde::Deserialize,
+    gpui::private::schemars::JsonSchema,
+    gpui::Action,
+)]
+#[action(namespace = github)]
+#[serde(crate = "gpui::private::serde")]
+#[schemars(crate = "gpui::private::schemars")]
+struct ShowEvidenceFor {
+    run: String,
+}
+
+#[gpui::test]
+fn a_hosted_run_has_a_show_evidence_entry_and_a_local_one_has_none(cx: &mut TestAppContext) {
+    let world = two_task_world();
+    let engine = engine_of(&world, cx);
+    let first = start_task(&engine, &world, LEAF, cx);
+    let infos =
+        bongos_workflow::runs_panel::HostedRunInfos([(first, ("github".to_string(), None))].into());
+    let rows = infos.apply(rows_of(&engine));
+    cx.update(|cx| {
+        command_palette_hooks::init(cx);
+        let action =
+            crate::runs_panel::evidence_action(&rows[0], cx).expect("a hosted run has an entry");
+        assert_eq!(
+            action.as_any().downcast_ref::<ShowEvidenceFor>(),
+            Some(&ShowEvidenceFor {
+                run: rows[0].run.to_string()
+            }),
+            "the entry names the selected run"
+        );
+        let local = rows_of(&engine).remove(0);
+        assert!(crate::runs_panel::evidence_action(&local, cx).is_none());
+        command_palette_hooks::CommandPaletteFilter::update_global(cx, |filter, _| {
+            filter.hide_namespace("github");
+        });
+        assert!(crate::runs_panel::evidence_action(&rows[0], cx).is_none());
+    });
+}

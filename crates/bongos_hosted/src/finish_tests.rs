@@ -5,6 +5,7 @@
 use bongos_hosted_model::healing::{Ending, Filed, StopFacts, StopSource};
 use bongos_hosted_model::note::{EndClass, HostedNote, HostedRun, RunEnd, after};
 
+use crate::dispatch::PauseRecord;
 use crate::finish::{
     Caller, GaveBack, GiveBackError, GiveBackRequest, GiveBackSeams, Held, JobOutcome, Release,
     give_back, mark_end,
@@ -12,6 +13,8 @@ use crate::finish::{
 
 const TASK: &str = "t1";
 const TREE: &str = "tree-a";
+/// The give-back's time.
+const NOW: u64 = 900;
 
 pub(crate) fn run(id: &str, attempt: u32) -> HostedRun {
     HostedRun {
@@ -78,6 +81,8 @@ pub(crate) struct Fake {
     /// The task branches the code remote has, with the snapshot pushed before each.
     pushed: Vec<String>,
     pub(crate) pause: Option<u64>,
+    /// The last pause record written.
+    pause_written: Option<PauseRecord>,
     /// The provider's class of a run's end; `None` when it cannot be read.
     run_class: Option<EndClass>,
     succeeded: bool,
@@ -113,6 +118,9 @@ pub(crate) struct Fake {
     /// The lane releases its claim kept halted right after the give-back read it, before the
     /// give-back's own release (the lane's stop racing the job's end).
     lane_releases_after_read: bool,
+    /// The leaf the lane works ahead of its parent, with the run that took its record; its record
+    /// is cleared (`None`) by the release.
+    ahead: Option<(String, HostedRun)>,
 }
 
 impl Fake {
@@ -162,6 +170,25 @@ impl GiveBackSeams for Fake {
             record.note = None;
         }
         Ok(held)
+    }
+
+    fn held_ahead(&mut self) -> Result<Option<Held>, String> {
+        let Some((leaf, run)) = self.ahead.clone() else {
+            return Ok(None);
+        };
+        self.calls.push("held ahead".to_string());
+        Ok(Some(Held {
+            task: leaf,
+            this_run: Some(&run) == self.this_run.as_ref(),
+            run: Some(run),
+            succeeded: false,
+        }))
+    }
+
+    fn release_ahead(&mut self, leaf: &str) -> Result<bool, String> {
+        self.calls.push(format!("release ahead {leaf}"));
+        self.writes.push(format!("release ahead {leaf}"));
+        Ok(self.ahead.take().is_some())
     }
 
     fn push(&mut self, task: &str) -> Result<(), String> {
@@ -254,6 +281,7 @@ impl GiveBackSeams for Fake {
                     cancels: 0,
                     held_by: None,
                     ending: None,
+                    limit_ends: 0,
                 });
                 note.held_by = Some(item.clone());
                 note.ending = Some(Ending::FixQueued { item });
@@ -286,12 +314,14 @@ impl GiveBackSeams for Fake {
         Ok(true)
     }
 
-    fn write_pause(&mut self, until: u64) -> Result<bool, String> {
+    fn write_pause(&mut self, pause: PauseRecord) -> Result<bool, String> {
+        let until = pause.until;
         if self.pause.is_some_and(|pause| pause >= until) {
             return Ok(false);
         }
         self.calls.push(format!("pause {until}"));
         self.pause = Some(until);
+        self.pause_written = Some(pause);
         self.writes.push("pause".to_string());
         Ok(true)
     }
@@ -338,6 +368,7 @@ impl GiveBackSeams for Fake {
             cancels: 0,
             held_by: None,
             ending: None,
+            limit_ends: 0,
         });
         note.held_by = Some(item.to_string());
         note.ending = Some(Ending::FixQueued {
@@ -353,6 +384,7 @@ fn request(caller: Caller, outcome: JobOutcome) -> GiveBackRequest {
         caller,
         outcome,
         pause_until: None,
+        now: NOW,
     }
 }
 
@@ -487,6 +519,71 @@ fn finish_the_fan_waited_word_round_trips() {
     assert_eq!(crate::finish::parse_class(word), Some(EndClass::FanWaited));
 }
 
+// A lane that works the leaf c1 ahead of its parent holds no task record: its end pushes the leaf's
+// branch (with the parent's merged tip) and only then releases the work-ahead record.
+#[test]
+fn finish_pushes_a_worked_ahead_leafs_branch_before_releasing_its_record() {
+    let mut fake = Fake {
+        this_run: Some(run("7", 1)),
+        ahead: Some(("c1".to_string(), run("7", 1))),
+        ..Fake::default()
+    };
+
+    let done = give_back(&mut fake, &request(Caller::End, ended(EndClass::Cancelled))).unwrap();
+
+    assert_eq!(done.pushed, ["c1"]);
+    assert_eq!(done.released_ahead.as_deref(), Some("c1"));
+    assert!(done.released.is_none(), "no task claim is released");
+    assert_eq!(fake.pushed, ["c1"]);
+    assert!(index(&fake, "push c1") < index(&fake, "release ahead c1"));
+    assert!(fake.ahead.is_none());
+}
+
+// A failed push keeps the work-ahead record held, as it keeps a task claim.
+#[test]
+fn finish_a_failed_push_of_a_worked_ahead_leaf_keeps_its_record() {
+    let mut fake = Fake {
+        this_run: Some(run("7", 1)),
+        ahead: Some(("c1".to_string(), run("7", 1))),
+        push_fails: true,
+        ..Fake::default()
+    };
+
+    let error = give_back(&mut fake, &request(Caller::End, ended(EndClass::Cancelled)));
+
+    assert!(
+        matches!(error, Err(GiveBackError::Push { .. })),
+        "{error:?}"
+    );
+    assert!(fake.ahead.is_some());
+    assert!(fake.writes.is_empty());
+}
+
+// A job's start gives back only another run's work-ahead record; its own run's stays.
+#[test]
+fn finish_a_start_keeps_a_work_ahead_record_of_its_own_run() {
+    let mut fake = Fake {
+        this_run: Some(run("7", 1)),
+        ahead: Some(("c1".to_string(), run("7", 1))),
+        ..Fake::default()
+    };
+    give_back(
+        &mut fake,
+        &request(Caller::Start, JobOutcome::Ended(EndClass::RunnerLost)),
+    )
+    .unwrap();
+    assert!(fake.ahead.is_some());
+
+    fake.this_run = Some(run("8", 1));
+    let done = give_back(
+        &mut fake,
+        &request(Caller::Start, JobOutcome::Ended(EndClass::RunnerLost)),
+    )
+    .unwrap();
+    assert_eq!(done.pushed, ["c1"]);
+    assert!(fake.ahead.is_none());
+}
+
 #[test]
 fn finish_a_usage_limit_writes_the_pause_and_does_not_count() {
     let mut fake = Fake::holding(run("7", 1), run("7", 1));
@@ -497,6 +594,14 @@ fn finish_a_usage_limit_writes_the_pause_and_does_not_count() {
     let done = give_back(&mut fake, &request).unwrap();
     assert_eq!(fake.pause, Some(1_000));
     assert_eq!(done.paused, Some(1_000));
+    assert_eq!(
+        fake.pause_written,
+        Some(PauseRecord {
+            until: 1_000,
+            reason: Some("usage limit reached by run 7 of task t1".to_string()),
+            since: Some(NOW),
+        })
+    );
     let note = fake.record.unwrap().note.unwrap();
     assert_eq!(note.class, EndClass::UsageLimit);
     assert_eq!(note.attempts, 0, "a usage limit is not a try");

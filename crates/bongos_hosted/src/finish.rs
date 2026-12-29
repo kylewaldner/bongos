@@ -45,6 +45,8 @@
 use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
 use bongos_hosted_model::note::{EndClass, HostedRun, RunEnd};
 
+use crate::dispatch::PauseRecord;
+
 /// Who runs the give-back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Caller {
@@ -121,6 +123,8 @@ pub struct GiveBackRequest {
     pub outcome: JobOutcome,
     /// When a usage limit resets, in unix seconds.
     pub pause_until: Option<u64>,
+    /// The time of the give-back, in unix seconds: when a pause it writes was set.
+    pub now: u64,
 }
 
 /// The claim the engine's lane holds on the remote.
@@ -155,6 +159,17 @@ pub trait GiveBackSeams {
     fn local_tasks(&mut self) -> Vec<String>;
     /// The claim the engine's lane holds on the remote (a fresh read).
     fn held(&mut self) -> Result<Option<Held>, String>;
+    /// The leaf the engine's lane works ahead of its parent on the remote (its lane ref names the
+    /// leaf as worked ahead, and the leaf's work-ahead record names the lane), a fresh read. Its
+    /// `task` is the leaf. By default none.
+    fn held_ahead(&mut self) -> Result<Option<Held>, String> {
+        Ok(None)
+    }
+    /// Releases the work-ahead record the lane holds on `leaf`, with the lane's ref, in one
+    /// swap; whether a record was written. By default nothing is written.
+    fn release_ahead(&mut self, _leaf: &str) -> Result<bool, String> {
+        Ok(false)
+    }
     /// Pushes `task`'s work: a last snapshot of its worktree, then its task branch.
     fn push(&mut self, task: &str) -> Result<(), String>;
     /// Writes the final evidence record of the lane's live or just-ended run of `task`
@@ -180,9 +195,9 @@ pub trait GiveBackSeams {
     /// version read; whether a record was deleted (none to delete, or a job with no run identity,
     /// is `false`).
     fn delete_cancel(&mut self) -> Result<bool, String>;
-    /// Writes `hosted/pause` until `until` unless one until then or later is there; whether it
-    /// wrote.
-    fn write_pause(&mut self, until: u64) -> Result<bool, String>;
+    /// Writes `pause` as `hosted/pause` unless one until then or later is there, keeping the
+    /// `since` of a pause it extends; whether it wrote.
+    fn write_pause(&mut self, pause: PauseRecord) -> Result<bool, String>;
     /// Refreshes the engine's shared state: its inbox items and ledger rows.
     fn refresh(&mut self) -> Result<(), String>;
     /// Dispatches the dispatcher workflow.
@@ -233,6 +248,8 @@ pub struct GaveBack {
     pub changed: Vec<String>,
     /// The task whose claim was released, and how.
     pub released: Option<(String, Release)>,
+    /// The leaf whose work-ahead record was released.
+    pub released_ahead: Option<String>,
     /// The pause written, until when.
     pub paused: Option<u64>,
     /// Whether the cancel record this give-back honored was deleted.
@@ -266,6 +283,9 @@ impl GaveBack {
         });
         if let Some(until) = self.paused {
             parts.push(format!("paused lane starts until {until}"));
+        }
+        if self.released_ahead.is_some() {
+            parts.push("released the work-ahead record".to_string());
         }
         if self.cancel_deleted {
             parts.push("deleted the cancel record".to_string());
@@ -419,6 +439,8 @@ pub fn mark_end(seams: &mut dyn GiveBackSeams, class: EndClass) -> Result<Option
         caller: Caller::End,
         outcome: JobOutcome::Ended(class),
         pause_until: None,
+        // No pause is written here, so the time is never read.
+        now: 0,
     };
     let Some(held) = seams.held()? else {
         return Ok(None);
@@ -447,6 +469,19 @@ fn delete_cancel_retrying(seams: &mut dyn GiveBackSeams) -> Result<bool, String>
     }
 }
 
+/// Why a usage limit paused the lanes: the run and task of the claim the job held, as far as
+/// they are known.
+fn pause_reason(held: Option<&Held>) -> String {
+    let mut reason = "usage limit reached".to_string();
+    if let Some(held) = held {
+        if let Some(run) = &held.run {
+            reason.push_str(&format!(" by run {}", run.run_id));
+        }
+        reason.push_str(&format!(" of task {}", held.task));
+    }
+    reason
+}
+
 /// The give-back (see the module documentation).
 pub fn give_back(
     seams: &mut dyn GiveBackSeams,
@@ -457,6 +492,11 @@ pub fn give_back(
     // A start gives back only another run's claim: one of its own run is the job's to keep.
     let held =
         held.map(|held| held.filter(|held| request.caller != Caller::Start || !held.this_run));
+    // A leaf the lane works ahead of its parent is given back the same way: its branch carries
+    // the forward merges of the parent's tip, which must reach `origin` before the record goes.
+    let ahead = seams
+        .held_ahead()
+        .map(|ahead| ahead.filter(|ahead| request.caller != Caller::Start || !ahead.this_run));
 
     // 1. Push, before anything is released.
     let mut tasks = if request.caller == Caller::Start {
@@ -468,6 +508,11 @@ pub fn give_back(
         && !tasks.contains(&held.task)
     {
         tasks.push(held.task.clone());
+    }
+    if let Ok(Some(ahead)) = &ahead
+        && !tasks.contains(&ahead.task)
+    {
+        tasks.push(ahead.task.clone());
     }
     for task in tasks {
         seams.push(&task).map_err(|error| GiveBackError::Push {
@@ -502,7 +547,16 @@ pub fn give_back(
     }
 
     // 2. Release.
+    let ahead = ahead.map_err(GiveBackError::Remote)?;
+    if let Some(ahead) = ahead
+        && seams
+            .release_ahead(&ahead.task)
+            .map_err(GiveBackError::Remote)?
+    {
+        done.released_ahead = Some(ahead.task);
+    }
     let held = held.map_err(GiveBackError::Remote)?;
+    let reason = pause_reason(held.as_ref());
     if let Some(held) = held {
         let release = release_of(request, &held, seams, &mut done.notes);
         seams.set_class(&held.task, release.clone());
@@ -541,7 +595,12 @@ pub fn give_back(
     {
         match request.pause_until {
             Some(until) => {
-                if seams.write_pause(until).map_err(GiveBackError::Remote)? {
+                let pause = PauseRecord {
+                    until,
+                    reason: Some(reason),
+                    since: Some(request.now),
+                };
+                if seams.write_pause(pause).map_err(GiveBackError::Remote)? {
                     done.paused = Some(until);
                 }
             }

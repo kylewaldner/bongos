@@ -356,6 +356,8 @@ pub(crate) struct BackupEngine {
     pub(crate) branch_lock: futures::lock::Mutex<()>,
     /// One push at a time; never held by a snapshot.
     pub(crate) push_lock: futures::lock::Mutex<()>,
+    /// Held for the whole of a beat of the backup timer, so a close can wait out the one running.
+    tick_lock: futures::lock::Mutex<()>,
     pub(crate) stopped: AtomicBool,
     /// Set while the writer is released to another process ([`ProjectRepo::release_writer`]):
     /// the timer is stopped then only until a take-back.
@@ -373,6 +375,7 @@ impl Default for BackupEngine {
             overrides: Mutex::new(None),
             branch_lock: futures::lock::Mutex::new(()),
             push_lock: futures::lock::Mutex::new(()),
+            tick_lock: futures::lock::Mutex::new(()),
             stopped: AtomicBool::new(false),
             released: AtomicBool::new(false),
             push_timeout: Mutex::new(None),
@@ -461,6 +464,12 @@ impl ProjectRepo {
     pub fn stop_backups(&self) {
         self.engine.backup.released.store(false, Ordering::SeqCst);
         self.engine.backup.stopped.store(true, Ordering::SeqCst);
+    }
+
+    /// Resolves once no beat of the backup timer is running. After [`Self::stop_backups`] none
+    /// starts again, so a close awaits this before it releases the writer.
+    pub async fn backup_tick_finished(&self) {
+        drop(self.engine.backup.tick_lock.lock().await);
     }
 
     pub fn backups_stopped(&self) -> bool {
@@ -864,6 +873,10 @@ impl ProjectRepo {
     /// failure is recorded and the rest still runs. Under an authority system that backs
     /// nothing up, only the copy of run records and the pruning of replaced states run.
     pub async fn backup_tick(&self, now: DateTime<Utc>) {
+        if self.backups_stopped() {
+            return;
+        }
+        let _ticking = self.engine.backup.tick_lock.lock().await;
         if self.backups_stopped() {
             return;
         }

@@ -4,6 +4,7 @@
 //! name the kind. Both name the line of each problem.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bongos_lanes_model::validate_lane_table;
 use bongos_lanes_model::{
@@ -87,7 +88,10 @@ fn is_lane_table(path: &Path) -> bool {
 /// The names a table refers to that only master can resolve (workflows, task ids). The folder
 /// validator sees one file alone, so it takes them as known; what it judges is the table itself.
 fn names_taken_as_known(table: &LaneTable) -> ValidationContext {
-    let mut context = ValidationContext::default();
+    let mut context = ValidationContext {
+        pipelining: PIPELINING.load(Ordering::Relaxed),
+        ..ValidationContext::default()
+    };
     for rule in &table.rules {
         for located in [&rule.workflow, &rule.refresh].into_iter().flatten() {
             context.workflow_names.insert(located.value.clone());
@@ -104,6 +108,15 @@ fn names_taken_as_known(table: &LaneTable) -> ValidationContext {
         }
     }
     context
+}
+
+/// The user setting `lanes.pipelining`, as the validators see it: they run without settings access.
+static PIPELINING: AtomicBool = AtomicBool::new(false);
+
+/// Records the user setting `lanes.pipelining` for the validators, which say that a `[pipeline]`
+/// table is ignored while it is off.
+pub fn set_pipelining(on: bool) {
+    PIPELINING.store(on, Ordering::Relaxed);
 }
 
 static LANE_TABLE_FIELDS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -205,18 +218,19 @@ pub fn prompt_lane_diagnostics(
     let folder = hook_folder(definition);
     // The lane table's own warnings (a hosted kind that sets `count`) show beside the errors and
     // do not fail the validation.
-    let mut out: Vec<Diagnostic> = bongos_lanes_model::lane_table_warnings(&table)
-        .into_iter()
-        .map(|warning| Diagnostic {
-            node: None,
-            line: 1,
-            severity: Severity::Warning,
-            message: format!(
-                "{LANES_FOLDER}/{LANES_FILE} line {}: {}",
-                warning.line, warning.message
-            ),
-        })
-        .collect();
+    let mut out: Vec<Diagnostic> =
+        bongos_lanes_model::lane_table_warnings_in(&table, &names_taken_as_known(&table))
+            .into_iter()
+            .map(|warning| Diagnostic {
+                node: None,
+                line: 1,
+                severity: Severity::Warning,
+                message: format!(
+                    "{LANES_FOLDER}/{LANES_FILE} line {}: {}",
+                    warning.line, warning.message
+                ),
+            })
+            .collect();
     for node in &definition.nodes {
         for file in [&node.prompt, &node.script].into_iter().flatten() {
             // A file that cannot be read is reported by the definition's own validation.

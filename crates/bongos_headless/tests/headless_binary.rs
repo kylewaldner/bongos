@@ -13,8 +13,9 @@ const HANG_GUARD: Duration = Duration::from_secs(180);
 
 use bongos_engine_cli::lanes_cli::WORDS;
 
-const REENTRY_FLAGS: [&str; 7] = [
+const REENTRY_FLAGS: [&str; 8] = [
     "--policy-hook",
+    "--work-ahead-hook",
     "--zed-linux-sandbox-bridge",
     "--askpass",
     "--chat-report",
@@ -160,6 +161,18 @@ fn headless_policy_hook_decides_the_call() {
         "{}",
         ran.stderr
     );
+}
+
+#[test]
+fn headless_work_ahead_hook_answers_nothing() {
+    let home = tempfile::tempdir().expect("a temporary home");
+    let try_dir = home.path().to_str().expect("a UTF-8 temporary path");
+    let args = ["--work-ahead-hook", try_dir];
+    let ran = run(&args, home.path());
+    assert_not_usage(&ran, &args);
+    assert_eq!(ran.status.code(), Some(0), "{}", ran.stderr);
+    assert_eq!(ran.stdout, "");
+    assert_eq!(ran.stderr, "");
 }
 
 #[cfg(unix)]
@@ -497,6 +510,21 @@ fn project_hand_over_still_reaches_the_lanes_words() {
     assert!(!ran.stderr.contains("project check"), "{}", ran.stderr);
     assert!(!ran.stderr.contains("unknown command"), "{}", ran.stderr);
     assert!(ran.stderr.contains(HAND_OVER_REFUSAL), "{}", ran.stderr);
+}
+
+#[test]
+fn project_remove_with_no_record_says_none_and_exits_one() {
+    let home = tempfile::tempdir().expect("a temporary home");
+    let ran = run(&["project", "remove", "project-1", "--yes"], home.path());
+    assert_eq!(ran.status.code(), Some(1), "{}", ran.stderr);
+    assert!(
+        ran.stderr
+            .contains("no project project-1; projects on this machine: none"),
+        "{}",
+        ran.stderr
+    );
+    let usage = run(&["project", "remove"], home.path());
+    assert_eq!(usage.status.code(), Some(2), "{}", usage.stderr);
 }
 
 /// What the lanes' words say in a home with no project set up.

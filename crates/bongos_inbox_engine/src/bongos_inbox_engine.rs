@@ -22,6 +22,7 @@
 
 pub mod exporter;
 mod inbox_settings;
+pub mod project_sources;
 pub mod remote;
 pub mod targets;
 
@@ -900,5 +901,7 @@ fn scan(
     }
 }
 
+#[cfg(test)]
+mod project_sources_tests;
 #[cfg(test)]
 mod tests;

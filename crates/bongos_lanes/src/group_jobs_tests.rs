@@ -663,6 +663,7 @@ impl PickExtension for QueuePull {
             run_id: None,
             unattended: None,
             exemptions: Vec::new(),
+            work_ahead: None,
         })
     }
 }
@@ -757,6 +758,7 @@ fn held_claim(item: &str) -> String {
             cancels: 0,
             held_by: Some(item.to_string()),
             ending: None,
+            limit_ends: 0,
         }),
         ..TaskClaim::default()
     };

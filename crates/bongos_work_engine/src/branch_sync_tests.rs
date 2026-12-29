@@ -238,6 +238,35 @@ fn a_stacked_task_is_cut_from_its_fetched_parent() {
 }
 
 #[test]
+fn a_task_worked_ahead_of_its_parent_fetches_the_parents_pushed_branch() {
+    let fixture = Fixture::new();
+    let parent = fixture.commit_on(&fixture.first, "parent work");
+    fixture.set_remote("p1", &parent);
+    assert_eq!(fixture.local_tip("p1"), None, "the checkout has no p1 yet");
+
+    // A leaf worked ahead of its parent is started with the parent's branch as its base.
+    let cut = smol::block_on(prepare_start(
+        &fixture.target(),
+        "t1",
+        "main",
+        Some("p1"),
+        BaseSource::Any,
+    ))
+    .unwrap();
+
+    assert_eq!(
+        cut,
+        Cut::Fresh {
+            sha: Some(parent.clone())
+        }
+    );
+    assert_eq!(
+        tip(&fixture.checkout, "refs/remotes/origin/p1"),
+        Some(parent)
+    );
+}
+
+#[test]
 fn a_pushed_branch_is_continued() {
     let fixture = Fixture::new();
     let pushed = fixture.commit_on(&fixture.first, "work of another engine");
@@ -1092,7 +1121,10 @@ impl bongos_hosted::finish::GiveBackSeams for GuardedSeams {
     fn delete_cancel(&mut self) -> Result<bool, String> {
         Ok(false)
     }
-    fn write_pause(&mut self, _until: u64) -> Result<bool, String> {
+    fn write_pause(
+        &mut self,
+        _pause: bongos_hosted::dispatch::PauseRecord,
+    ) -> Result<bool, String> {
         Ok(false)
     }
     fn refresh(&mut self) -> Result<(), String> {
@@ -1137,6 +1169,7 @@ fn a_give_back_whose_snapshot_holds_a_written_document_fails_with_the_claim_held
         caller: Caller::End,
         outcome: JobOutcome::AtRest,
         pause_until: None,
+        now: 0,
     };
 
     let error = bongos_hosted::finish::give_back(&mut seams, &request).unwrap_err();

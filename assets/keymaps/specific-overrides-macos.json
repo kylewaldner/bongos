@@ -72,6 +72,14 @@
       "alt-o": "minibuffer::Actions",
     },
   },
+  // A session that picks several candidates (`multi_pick` on its view) marks the selected row with
+  // M-m; every other minibuffer keeps M-m as back-to-indentation.
+  {
+    "context": "multi_pick > Editor",
+    "bindings": {
+      "alt-m": "minibuffer::ToggleMark",
+    },
+  },
   // The quick project search session (the `ProjectSearchQuick` context of its session).
   {
     "context": "ProjectSearchQuick > Editor",
@@ -270,6 +278,37 @@
     },
   },
   {
+    "context": "RunnersView > Editor",
+    "bindings": {
+      "n": "runners::NextRow",
+      "p": "runners::PreviousRow",
+      "N": "runners::NextGroup",
+      "P": "runners::PreviousGroup",
+      "alt-n": "runners::NextGroup",
+      "alt-p": "runners::PreviousGroup",
+      "<": "runners::FirstRow",
+      ">": "runners::LastRow",
+      "tab": "runners::ToggleGroup",
+      "shift-tab": "runners::CycleGroups",
+      "+": "runners::ZoomIn",
+      "-": "runners::ZoomOut",
+      "[": "runners::ScrollBack",
+      "]": "runners::ScrollForward",
+      ".": "runners::FollowNow",
+      "q": "runners::Bury",
+    },
+  },
+  {
+    "context": "RunnersView > Editor",
+    "bindings": {
+      "enter": "runners::OpenRun",
+      "t": "runners::JumpToTask",
+      "b": "runners::OpenInBrowser",
+      "k": "runners::CancelRun",
+      "g": "runners::Refresh",
+    },
+  },
+  {
     "context": "major_mode == work-mode",
     "bindings": {
       "tab": "work::ToggleRow",
@@ -325,6 +364,12 @@
     "bindings": {
       "enter": "menu::Confirm",
       "g": "repository::RefreshTrees",
+    },
+  },
+  {
+    "context": "GithubStatus",
+    "bindings": {
+      "enter": "github::ActOnStatusLine",
     },
   },
   {
