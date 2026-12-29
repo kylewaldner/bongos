@@ -10,15 +10,14 @@ use anyhow::{Result, anyhow};
 use bongos_buffers_core::live::{self, BufferKind};
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
 use bongos_minibuffer::ReadKeyView;
+use bongos_test_window::{FakeItem, SaveOutcome};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, IntoElement, Render, SharedString, Task, TestAppContext, Window,
-    WindowHandle,
+    AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Entity, Focusable, SharedString,
+    Task, TestAppContext, Window, WindowHandle,
 };
 use project::Project;
 use workspace::{
-    AppState, MinibufferRouting, MultiWorkspace, Pane, SplitDirection, Workspace,
-    item::{Item, ItemHandle, SaveOptions},
+    AppState, MinibufferRouting, MultiWorkspace, Pane, SplitDirection, Workspace, item::ItemHandle,
 };
 
 use crate::actions::KillBuffer;
@@ -28,7 +27,7 @@ use crate::kill::modified_question;
 struct State {
     name: &'static str,
     rule: ShowRule,
-    modified: Cell<bool>,
+    modified: Rc<Cell<bool>>,
     live: Option<&'static str>,
     saves: Cell<usize>,
     kills: Cell<usize>,
@@ -42,60 +41,6 @@ struct State {
 }
 
 struct TestKind(Rc<State>);
-
-struct TestView {
-    focus_handle: FocusHandle,
-    state: Rc<State>,
-}
-
-impl EventEmitter<()> for TestView {}
-
-impl Focusable for TestView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl Render for TestView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
-}
-
-impl Item for TestView {
-    type Event = ();
-
-    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
-        self.state.name.into()
-    }
-
-    fn is_dirty(&self, _: &App) -> bool {
-        self.state.modified.get()
-    }
-
-    fn can_save(&self, _: &App) -> bool {
-        true
-    }
-
-    fn save(
-        &mut self,
-        _: SaveOptions,
-        _: Entity<Project>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<()>> {
-        if self.state.fail_save.get() {
-            return Task::ready(Err(anyhow!("the disk is full")));
-        }
-        self.state.saves.set(self.state.saves.get() + 1);
-        if let Some(id) = self.state.vanish.get() {
-            live::remove(id, cx);
-        } else if !self.state.leave_modified.get() {
-            self.state.modified.set(false);
-        }
-        Task::ready(Ok(()))
-    }
-}
 
 impl BufferKind for TestKind {
     fn kind_name(&self) -> &'static str {
@@ -121,9 +66,24 @@ impl BufferKind for TestKind {
         cx: &mut App,
     ) -> Option<Box<dyn ItemHandle>> {
         let state = self.0.clone();
-        Some(Box::new(cx.new(|cx| TestView {
-            focus_handle: cx.focus_handle(),
-            state,
+        Some(Box::new(cx.new(|cx| {
+            let dirty = state.modified.clone();
+            FakeItem::new(state.name, cx)
+                .dirty_cell(dirty)
+                .on_save_with(move |cx| {
+                    if state.fail_save.get() {
+                        return SaveOutcome::Fails("the disk is full".to_string());
+                    }
+                    state.saves.set(state.saves.get() + 1);
+                    if let Some(id) = state.vanish.get() {
+                        live::remove(id, cx);
+                        SaveOutcome::LeavesDirty
+                    } else if state.leave_modified.get() {
+                        SaveOutcome::LeavesDirty
+                    } else {
+                        SaveOutcome::Saved
+                    }
+                })
         })))
     }
 
@@ -158,7 +118,7 @@ fn state(name: &'static str) -> Rc<State> {
     Rc::new(State {
         name,
         rule: ShowRule::Twice,
-        modified: Cell::new(false),
+        modified: Rc::default(),
         live: None,
         saves: Cell::new(0),
         kills: Cell::new(0),
