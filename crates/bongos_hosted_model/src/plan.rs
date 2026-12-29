@@ -22,6 +22,7 @@ use std::fmt;
 use bongos_lanes_model::{LaneKind, LaneTable};
 use bongos_project_profile_model::Profile;
 use bongos_project_profile_model::format::{CacheBudget, CacheSave};
+use bongos_project_profile_model::scope::{Target, VariableScope};
 use bongos_project_repo_model::{DeclaredRepository, GateRule, declared_repositories, gate_rules};
 use bongos_work_model::ProjectFile;
 
@@ -126,8 +127,8 @@ pub enum SecretHome {
 pub struct SecretReceiver {
     pub kind: String,
     pub profile: String,
-    /// The variable's scope (`all`, `kind:<name>`, `lane:<name>`).
-    pub scope: String,
+    /// The variable's scope (`all`, `kind:<name>`, `lane:<name>`); it reaches the kind.
+    pub scope: VariableScope,
     /// The environment variable the node sees it as.
     pub variable: String,
 }
@@ -748,29 +749,12 @@ fn release_pin(project: &ProjectFile) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The kind a `lane:` scope's lane name belongs to: `<kind>-<index>` or `<kind>-{lane_index}`.
-fn lane_name_kind(name: &str) -> &str {
-    match name.rsplit_once('-') {
-        Some((kind, index))
-            if index == "{lane_index}"
-                || (!index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())) =>
-        {
-            kind
-        }
-        _ => name,
-    }
-}
-
-fn scope_reaches(scope: &str, kind: &str) -> bool {
-    if scope == "all" {
-        return true;
-    }
-    if let Some(named) = scope.strip_prefix("kind:") {
-        return named == kind;
-    }
+/// The scope a variable reaches `kind` by, or `None` when its scope is no scope or misses it.
+fn scope_reaching(scope: &str, kind: &str) -> Option<VariableScope> {
     scope
-        .strip_prefix("lane:")
-        .is_some_and(|lane| lane_name_kind(lane) == kind)
+        .parse::<VariableScope>()
+        .ok()
+        .filter(|scope| scope.reaches(Target::Kind(kind)))
 }
 
 /// The nodes that receive each secret: the hosted kinds on a profile, by the profile's variables.
@@ -784,17 +768,17 @@ fn receivers_by_secret(
             let Some(secret) = variable.secret.as_deref() else {
                 continue;
             };
-            for kind in kinds
+            for (kind, scope) in kinds
                 .iter()
                 .filter(|kind| kind.profiles.contains(&profile.name))
-                .filter(|kind| scope_reaches(&variable.scope, &kind.name))
+                .filter_map(|kind| Some((kind, scope_reaching(&variable.scope, &kind.name)?)))
             {
                 out.entry(secret.to_string())
                     .or_default()
                     .push(SecretReceiver {
                         kind: kind.name.clone(),
                         profile: profile.name.clone(),
-                        scope: variable.scope.clone(),
+                        scope,
                         variable: variable.name.clone(),
                     });
             }
@@ -1341,7 +1325,7 @@ mod tests {
             vec![SecretReceiver {
                 kind: "implement".into(),
                 profile: "ci".into(),
-                scope: "kind:implement".into(),
+                scope: VariableScope::Kind("implement".into()),
                 variable: "GH_TOKEN".into(),
             }]
         );
@@ -1414,6 +1398,61 @@ mod tests {
         assert_eq!(plan.caches[0].name, "npm");
         assert!(plan.caches[0].saved_by.is_empty());
         assert_eq!(plan.caches[0].kinds, ["implement", "finish"]);
+    }
+
+    #[test]
+    fn d5_scopes_reach_kind_implement_as_before() {
+        use bongos_project_profile_model::format::Variable;
+        use bongos_project_profile_model::scope::LanePattern;
+        let lane = |pattern: &str| Some(VariableScope::Lane(LanePattern::new(pattern)));
+        // (scope, the receiver's scope when it reaches `implement`)
+        let rows = [
+            ("lane:implement", lane("implement")),
+            ("lane:implement-3", lane("implement-3")),
+            ("lane:implement-0", lane("implement-0")),
+            ("lane:implement-007", lane("implement-007")),
+            ("kind:", None),
+            ("lane:", None),
+            ("timer:", None),
+            ("timer:nightly", None),
+            ("bogus", None),
+            ("All", None),
+            (" all", None),
+            (
+                "lane:implement-{lane_index}",
+                lane("implement-{lane_index}"),
+            ),
+        ];
+        let mut fixture = host_is_project();
+        fixture.profiles[0].variable = rows
+            .iter()
+            .enumerate()
+            .map(|(index, (scope, _))| Variable {
+                scope: scope.to_string(),
+                name: format!("VAR_{index}"),
+                secret: Some("APP_TOKEN".into()),
+                ..Variable::default()
+            })
+            .collect();
+        let plan = fixture.build().unwrap();
+        let expected: Vec<SecretReceiver> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (_, reached))| {
+                Some(SecretReceiver {
+                    kind: "implement".into(),
+                    profile: "ci".into(),
+                    scope: reached.clone()?,
+                    variable: format!("VAR_{index}"),
+                })
+            })
+            .collect();
+        let receivers = &secret(&plan, "APP_TOKEN").receivers;
+        assert_eq!(receivers, &expected);
+        for receiver in receivers {
+            let index: usize = receiver.variable["VAR_".len()..].parse().unwrap();
+            assert_eq!(receiver.scope.to_string(), rows[index].0);
+        }
     }
 
     #[test]
