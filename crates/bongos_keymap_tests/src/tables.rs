@@ -7,6 +7,7 @@ pub mod buffers_model;
 pub mod builder;
 pub mod chat;
 pub mod diagram;
+pub mod emacs;
 pub mod graph;
 pub mod inbox;
 pub mod isearch;
