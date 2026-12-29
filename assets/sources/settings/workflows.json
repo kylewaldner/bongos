@@ -1,0 +1,110 @@
+{
+  "workflows": {
+    // Whether workflows are on. It is on by default, and enabling starts nothing by
+    // itself: no run starts, no process starts and nothing is written under `runs/` until
+    // you run a workflow. While it is off, bongos starts no run, loads no definition, and
+    // every workflow command is hidden and only says "Workflows are off
+    // (workflows.enabled)".
+    "enabled": true,
+    // The directory that holds run and branch worktrees. Null means
+    // `<repo>/.bongos-worktrees/.runs/`.
+    "worktrees_dir": null,
+    // The least free space, in MB, on the disk holding the run worktrees for a run to
+    // start.
+    "min_free_disk_mb": 2048,
+    // Days after which `workflow: clear finished` offers to remove the worktrees and
+    // branches of succeeded and cancelled runs.
+    "keep_finished_days": 14,
+    // Runs executing at once; the rest wait Queued, in start order.
+    "max_concurrent_runs": 3,
+    // Agent sessions plus programs executing at once across all runs. Null means twice
+    // `max_concurrent_runs`.
+    "max_concurrent_sessions": null,
+    // Fan-out branches of one run executing at once.
+    "max_parallel_branches": 3,
+    // The widest per-item fan-out when a route sets no `width`.
+    "fan_out_width": 8,
+    // Automatic retries of a node that sets none.
+    "retries": 2,
+    // Minutes between the runs of a polling node whose `polls` sets no
+    // `interval_minutes`.
+    "poll_interval_minutes": 5,
+    // Days after which a polling node whose `polls` sets no `give_up_days` fails "wait
+    // timed out".
+    "wait_give_up_days": 7,
+    // Whether a workflow may write documents into the project repository and push queue
+    // items. While false, every such write is refused "project writes are off".
+    "project_writes": true,
+    // Whether a workflow may append to and read the project's record logs. While false, every
+    // record append and read is refused "records are off (workflows.records)". On by default.
+    "records": true,
+    // The most bytes one record entry may hold. A value outside 1024 to 1048576 is clamped
+    // into that range.
+    "record_limit_bytes": 65536,
+    // Whether a spread fan-out may name side nodes (`fan_out.beside`) that run beside its
+    // branches. On by default.
+    "fan_beside": true,
+    // Whether a node may declare `files`, the files it collects from a fan-out's branches. On by
+    // default.
+    "branch_files": true,
+    // The most a single run may cost, in US dollars. Null means no cap; a value at or
+    // below 0 also means no cap.
+    "run_max_cost_usd": null,
+    // Passes of a loop whose route sets no `max_passes`.
+    "loop_bound": 5,
+    // The directory that holds workflow definitions. Null means `~/.bongos/workflows`.
+    "definitions_dir": null,
+    // MCP servers that agent nodes never get, by name.
+    "mcp_exclude": [],
+    // The caps an agent node falls back to when neither it nor its definition sets one.
+    "agents": {
+      // Turns an agent node may take when it sets no `max_turns`.
+      "max_turns": 40,
+      // Dollars an agent node may spend when it sets no `max_cost_usd`.
+      "max_cost_usd": 5.0,
+      // Minutes an agent node may run when it sets no `max_minutes`.
+      "max_minutes": 30,
+      // Settings for Claude agent nodes.
+      "claude": {
+        // The model a Claude node uses when it sets none.
+        "model": "sonnet",
+      },
+    },
+    // The most a definition may declare; a definition above a ceiling is invalid.
+    "ceilings": {
+      // The most turns a node may declare.
+      "max_turns": 200,
+      // The most dollars a node may declare.
+      "max_cost_usd": 25.0,
+      // The most minutes a node may declare.
+      "max_minutes": 240,
+      // The most passes a loop may declare.
+      "max_passes": 20,
+      // The most retries a node may declare.
+      "retries": 5,
+      // The most minutes a program node may declare.
+      "program_max_minutes": 120,
+      // The most minutes a spread node may declare.
+      "spread_max_minutes": 360,
+      // Whether a node may declare the bypassPermissions mode.
+      "allow_bypass_permissions": false,
+    },
+    // How program nodes run.
+    "programs": {
+      // Whether a program node may use the network.
+      "allow_network": true,
+      // The Python interpreter, 3.8 or newer. Null looks up `python3`, then `python`, on
+      // `PATH`.
+      "python": null,
+      // Minutes a program node may run when it sets no `max_minutes`.
+      "max_minutes": 10,
+      // MB of output (stdout and stderr together) a program may print; past it the output
+      // is dropped and the node fails "output cap hit".
+      "max_output_mb": 10,
+      // What a program node does when no OS sandbox is available: "ask" asks a person to
+      // approve the run once, "refuse" never runs it, "allow" runs it unsandboxed without
+      // asking. The default is "ask". A project can only tighten this.
+      "unsandboxed": "ask",
+    },
+  },
+}

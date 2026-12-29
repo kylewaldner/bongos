@@ -1,0 +1,10 @@
+{
+  "shell_environment": {
+    // Use the PATH and environment of your login shell (run as a login shell in your home
+    // directory). Off keeps the environment bongos was started with.
+    "inherit": true,
+    // Folders put on PATH ahead of the shell's, in this order; a missing folder is skipped.
+    // `~` stands for your home directory.
+    "extra_paths": [],
+  },
+}

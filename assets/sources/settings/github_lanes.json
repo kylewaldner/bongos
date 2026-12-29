@@ -1,0 +1,41 @@
+{
+  // GitHub-hosted lanes: lanes that run as workflow jobs on GitHub. While `enabled` is false,
+  // no hosted lane starts and the `github:` commands are hidden. A project's `definitions/github/github.toml` holds the rest.
+  // `pr_poll_seconds` is how often the pull requests of hosted lanes are polled and
+  // `status_refresh_seconds` how often their status is refreshed.
+  "github_lanes": {
+    "enabled": true,
+    "pr_poll_seconds": 120,
+    "status_refresh_seconds": 60,
+    // Whether a hosted lane may fan its work out over several hosted jobs.
+    "fan_out": true,
+    // Whether hosted jobs are shared out by a budget of the account's concurrent jobs.
+    "job_budget": true,
+    // Whether the checks and programs of a hosted lane, alone or mixed in one fan, fan out over
+    // several hosted jobs.
+    "fan_out_checks": true,
+    // Whether hosted runs report their progress.
+    "run_reporting": true,
+    // Whether a hosted project keeps a warm setup.
+    "warm_setup": true,
+    // Whether hosted runs apply the cache limits. On by default.
+    "cache_limits": true,
+    // The headless setup of a hosted project. It names no repository or owner.
+    "setup": {
+      // Whether the setup runs without a window.
+      "headless": true,
+      // How many times a call to the forge is tried before the setup gives up.
+      "api_attempts": 3,
+      // Seconds one call to the forge may take.
+      "api_timeout_seconds": 30,
+      // Seconds the setup waits for the generated files to appear in the repository.
+      "files_wait_seconds": 600,
+      // Seconds the setup waits for the verification run to finish.
+      "verify_wait_seconds": 600,
+      // Seconds between two polls while the setup waits.
+      "poll_seconds": 10,
+      // Seconds the setup waits for the handoff statement.
+      "handoff_statement_seconds": 900,
+    },
+  },
+}
