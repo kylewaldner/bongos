@@ -3,11 +3,11 @@
 
 use std::any::TypeId;
 
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::FeatureGate;
 #[cfg(test)]
 use gpui::Global;
 use gpui::{App, Context};
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use workspace::Toast;
 use workspace::Workspace;
 use workspace::notifications::NotificationId;
@@ -119,33 +119,29 @@ pub fn unattended_action_types() -> Vec<TypeId> {
     vec![TypeId::of::<workflow::ToolPolicy>()]
 }
 
-/// Hides the workflow actions from the command palette while `workflows.enabled` is false and
-/// shows them while it is true; those of unattended runs also need `unattended_runs.enabled`.
-/// Call after `command_palette_hooks::init` and [`bongos_workflow::init`].
-pub fn init_palette(cx: &mut App) {
-    crate::install_hooks(cx);
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+/// The palette gate of the workflow actions: shown while `workflows.enabled` is true, those of
+/// unattended runs also needing `workflows.env_waits`.
+pub(crate) fn palette_gate() -> FeatureGate {
+    FeatureGate::new("workflows", action_types(), workflows_enabled)
+        .group(unattended_action_types(), unattended_enabled)
 }
 
-fn sync_palette(cx: &mut App) {
+fn workflows_enabled(cx: &App) -> bool {
+    WorkflowsSettings::get_global(cx).enabled
+}
+
+fn unattended_enabled(cx: &App) -> bool {
     let settings = WorkflowsSettings::get_global(cx);
-    let enabled = settings.enabled;
-    let unattended = enabled && settings.env_waits;
-    let types = action_types();
-    let unattended_types = unattended_action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-        if unattended {
-            filter.show_action_types(&unattended_types);
-        } else {
-            filter.hide_action_types(&unattended_types);
-        }
-    });
+    settings.enabled && settings.env_waits
+}
+
+/// Hides the workflow actions from the command palette while `workflows.enabled` is false and
+/// shows them while it is true; those of unattended runs also need `unattended_runs.enabled`.
+/// Call after `command_palette_hooks::init` and [`bongos_workflow::init`]; calling it again does
+/// nothing more than install the view hooks that are missing.
+pub fn init_palette(cx: &mut App) {
+    crate::install_hooks(cx);
+    palette_gate().install(cx);
 }
 
 /// A toast of the workflow commands.
