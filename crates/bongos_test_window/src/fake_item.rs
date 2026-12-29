@@ -34,6 +34,8 @@ impl std::fmt::Debug for SaveOutcome {
     }
 }
 
+type SaveWith = Rc<dyn Fn(&mut Context<FakeItem>) -> Task<anyhow::Result<()>>>;
+
 /// A workspace item with settable answers and counters tests can read through shared handles.
 pub struct FakeItem {
     title: SharedString,
@@ -42,6 +44,8 @@ pub struct FakeItem {
     can_split: bool,
     buffer_kind: ItemBufferKind,
     on_save: SaveOutcome,
+    save_with: Option<SaveWith>,
+    point: usize,
     focus_handle: FocusHandle,
     closed: Rc<Cell<usize>>,
     deactivated: Rc<Cell<usize>>,
@@ -57,6 +61,8 @@ impl FakeItem {
             can_split: false,
             buffer_kind: ItemBufferKind::None,
             on_save: SaveOutcome::Saved,
+            save_with: None,
+            point: 0,
             focus_handle: cx.focus_handle(),
             closed: Rc::default(),
             deactivated: Rc::default(),
@@ -86,6 +92,31 @@ impl FakeItem {
     pub fn dirty_cell(mut self, cell: Rc<Cell<bool>>) -> Self {
         self.dirty = cell;
         self
+    }
+
+    /// Replaces the save with a task of the test's own, for a save that waits on something: the
+    /// counter still counts the run, and `save` decides the result and whether the item stays
+    /// dirty (through [`FakeItem::dirty_cell`]). It takes the place of [`FakeItem::on_save`].
+    pub fn save_with(
+        mut self,
+        save: impl Fn(&mut Context<FakeItem>) -> Task<anyhow::Result<()>> + 'static,
+    ) -> Self {
+        self.save_with = Some(Rc::new(save));
+        self
+    }
+
+    /// Makes the item dirty or clean after it exists.
+    pub fn set_dirty(&mut self, dirty: bool) {
+        self.dirty.set(dirty);
+    }
+
+    /// A position in the item that stays with it, for tests of a view being kept and shown again.
+    pub fn point(&self) -> usize {
+        self.point
+    }
+
+    pub fn set_point(&mut self, point: usize) {
+        self.point = point;
     }
 
     pub fn can_split(mut self, can_split: bool) -> Self {
@@ -193,6 +224,9 @@ impl Item for FakeItem {
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<()>> {
         self.saved.set(self.saved.get() + 1);
+        if let Some(save) = self.save_with.clone() {
+            return save(cx);
+        }
         let mut outcome = self.on_save.clone();
         while let SaveOutcome::Decided(decide) = outcome {
             outcome = decide(cx);

@@ -196,3 +196,51 @@ async fn test_window_a_fake_item_decides_each_save_when_it_runs(cx: &mut TestApp
     assert!(!item.read_with(&world.cx, |item, cx| item.is_dirty(cx)));
     assert_eq!(calls.get(), 3);
 }
+
+#[gpui::test]
+async fn test_window_a_fake_item_runs_a_custom_save(cx: &mut TestAppContext) {
+    let mut world = app_with_window(cx, Options::default()).await;
+    let shared = Rc::new(Cell::new(true));
+    let fails = Rc::new(Cell::new(true));
+    let item = world.cx.update(|_, cx| {
+        let (clean, fails) = (shared.clone(), fails.clone());
+        FakeItem::new("fake", cx)
+            .dirty_cell(shared.clone())
+            .save_with(move |cx| {
+                if fails.get() {
+                    return gpui::Task::ready(Err(anyhow::anyhow!("the disk is full")));
+                }
+                let clean = clean.clone();
+                cx.spawn(async move |_, _| {
+                    clean.set(false);
+                    Ok(())
+                })
+            })
+    });
+    let saved = item.saved();
+    let entity = world.cx.new(|_| item);
+    assert!(entity.read_with(&world.cx, |item, cx| item.is_dirty(cx)));
+
+    let error = save(&mut world, &entity).await.unwrap_err();
+    assert_eq!(error.to_string(), "the disk is full");
+    assert!(entity.read_with(&world.cx, |item, cx| item.is_dirty(cx)));
+
+    fails.set(false);
+    save(&mut world, &entity).await.unwrap();
+    assert!(!entity.read_with(&world.cx, |item, cx| item.is_dirty(cx)));
+    assert_eq!(saved.get(), 2);
+}
+
+#[gpui::test]
+async fn test_window_a_fake_item_keeps_its_point_and_can_be_made_dirty(cx: &mut TestAppContext) {
+    let mut world = app_with_window(cx, Options::default()).await;
+    let item = world.cx.update(|_, cx| FakeItem::new("fake", cx));
+    let entity = world.cx.new(|_| item);
+    assert_eq!(entity.read_with(&world.cx, |item, _| item.point()), 0);
+    entity.update(&mut world.cx, |item, _| {
+        item.set_point(7);
+        item.set_dirty(true);
+    });
+    assert_eq!(entity.read_with(&world.cx, |item, _| item.point()), 7);
+    assert!(entity.read_with(&world.cx, |item, cx| item.is_dirty(cx)));
+}
