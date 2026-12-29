@@ -19,11 +19,10 @@
 
 use std::{
     collections::HashMap,
-    fmt,
+    fmt, fs,
     future::Future,
-    pin::Pin,
-    fs,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -353,8 +352,8 @@ pub fn version_lock_path(server_dir: &Path, version: &str) -> Result<PathBuf> {
 pub(crate) mod tests {
     use super::*;
     use bongos_core::time::FakeClock;
-    use futures::executor::block_on;
     use futures::FutureExt as _;
+    use futures::executor::block_on;
     use gpui::TestAppContext;
     use std::sync::atomic::AtomicUsize;
 
@@ -557,7 +556,9 @@ pub(crate) mod tests {
         // An old build wrote nothing or `"<pid>\n"`; either reads the same through core.
         assert_eq!(std::fs::read(&path).unwrap(), b"");
         std::fs::write(&path, b"4242\n").unwrap();
-        let file = LockFile::open(&path, LockOptions::default()).unwrap().unwrap();
+        let file = LockFile::open(&path, LockOptions::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(file.holder_pid(), Some(4242));
         assert!(registry.try_acquire(&path).unwrap().is_some());
         assert!(path.exists());
