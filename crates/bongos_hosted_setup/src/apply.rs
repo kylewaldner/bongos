@@ -47,8 +47,8 @@ use bongos_hosted::set_up::{
     Choices, Outcome, Proposal, Report, SetUpInput, Writes, apply, apply_regenerate,
 };
 use bongos_hosted::setup_listing::existing_workflows;
-use bongos_hosted::verify_wait::{RealClock, VerifyKind, new_nonce};
-use bongos_hosted_model::requirements::{Kind, Presence, Requirement};
+use bongos_hosted::verify_wait::{RealClock, new_nonce};
+use bongos_hosted_model::requirements::{Presence, Requirement};
 use bongos_hosted_model::setup::ExitClass;
 use bongos_lanes::read_modes::{location, read_only_repo};
 use bongos_project_repo::{ApprovalPolicy, ProjectRepo};
@@ -63,9 +63,8 @@ use crate::plan::{
     ListWorkflows, PlanRequest, PlanVerb, compute_plan, failing_requirements, fallback_scrub,
     input_scrub, read_input,
 };
-use crate::set_up::{SetUpVerify, run_verify};
+use crate::set_up::{PolicyInput, SetUpVerify, finish, verify_after_apply};
 use crate::switch::read_verify_records;
-use crate::verify::exit_class;
 
 /// What apply says when the statement it makes now is not the signed one.
 pub const STALE: &str = "the project or a repository changed since the plan; run the command again";
@@ -159,7 +158,7 @@ pub(crate) fn mode_line(mode: ProofMode, approver: &str) -> String {
     acquired.line(approver)
 }
 
-fn requirement_line(requirement: &Requirement) -> String {
+pub(crate) fn requirement_line(requirement: &Requirement) -> String {
     match &requirement.presence {
         Presence::Unknown { reason } => format!(
             "requirement not known: {} ({}): {reason}",
@@ -172,7 +171,7 @@ fn requirement_line(requirement: &Requirement) -> String {
     }
 }
 
-fn is_pending(report: &Report) -> bool {
+pub(crate) fn is_pending(report: &Report) -> bool {
     report
         .steps
         .iter()
@@ -289,75 +288,21 @@ pub fn apply_plan_with(
         request.limits,
         request.clock,
     );
-    // A workflow file the open pull request carries is there once it merges.
-    let waits_for_pr =
-        |requirement: &Requirement| open_pr && requirement.kind == Kind::WorkflowFile;
-    let mut requirements_fail = failing
-        .iter()
-        .any(|r| matches!(r.presence, Presence::Missing) && !waits_for_pr(r));
-    let mut requirements_wait = false;
-    let verified = match verify {
-        Some(verify)
-            if request.verb == PlanVerb::SetUp && !report.has_failures() && !requirements_fail =>
-        {
-            let outcome = run_verify(
-                request.forge,
-                &input.call,
-                &plan.proposal.host,
-                &plan.proposal.files,
-                open_pr,
-                &input.offline(),
-                verify,
-            );
-            lines.extend(outcome.lines);
-            Some(outcome.kind)
-        }
-        // A failure wins over pending: no time is spent waiting for a verify of a set up that
-        // did not finish.
-        Some(_) if request.verb == PlanVerb::SetUp => {
-            lines.push(crate::set_up::skipped_line());
-            None
-        }
-        _ => None,
-    };
-    for requirement in failing {
-        match (&requirement.presence, verified) {
-            // The verify of this very child (or a record of the files now) answered it.
-            (_, Some(VerifyKind::Verified { passed: true }))
-                if requirement.kind == Kind::Verify =>
-            {
-                continue;
-            }
-            // The line "verify: FAILED" already says it.
-            (_, Some(VerifyKind::Verified { passed: false }))
-                if requirement.kind == Kind::Verify =>
-            {
-                requirements_fail = true;
-                continue;
-            }
-            (Presence::Missing, _) if waits_for_pr(&requirement) => requirements_wait = true,
-            (Presence::Missing, _) => requirements_fail = true,
-            // Not checkable now (the verify has not answered, or the forge cannot tell): it
-            // waits, it does not fail.
-            _ => requirements_wait = true,
-        }
-        let line = requirement_line(&requirement);
-        if !lines.contains(&line) {
-            lines.push(line);
-        }
-    }
-    let verify_class = verified.map(exit_class);
-
-    let code = if report.has_failures()
-        || requirements_fail
-        || verify_class == Some(ExitClass::Refused)
-    {
-        ExitClass::Refused
-    } else if requirements_wait || is_pending(&report) || verify_class == Some(ExitClass::Pending) {
-        ExitClass::Pending
-    } else {
-        ExitClass::Done
-    };
+    let offline = input.offline();
+    let step = verify_after_apply(
+        request.forge,
+        &input.call,
+        &plan.proposal,
+        &PolicyInput {
+            report: &report,
+            open_pr,
+            requirements: &failing,
+            offline: &offline,
+        },
+        verify.filter(|_| request.verb == PlanVerb::SetUp),
+    );
+    let (added, code) = finish(&report, failing, open_pr, &step, &lines);
+    lines.extend(added);
     ApplyOutput {
         stdout: lines.iter().map(|line| scrub.text(line)).collect(),
         stderr: Vec::new(),
