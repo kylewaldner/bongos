@@ -1,0 +1,8 @@
+{
+  "server": {
+    // Whether bongos keeps running after its last window closes. On by default.
+    "enabled": true,
+    // Whether a tray icon shows while the server runs without a window.
+    "tray": true,
+  },
+}
