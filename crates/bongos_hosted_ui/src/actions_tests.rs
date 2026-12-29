@@ -98,7 +98,7 @@ async fn the_actions_are_hidden_while_the_setting_is_off_and_shown_while_it_is_o
     }
 }
 
-async fn workspace_with_actions(
+pub(crate) async fn workspace_with_actions(
     cx: &mut TestAppContext,
 ) -> (gpui::Entity<Workspace>, &mut VisualTestContext) {
     let app_state = cx.update(AppState::test);
@@ -147,7 +147,7 @@ async fn dispatching_an_action_while_the_setting_is_off_shows_the_off_toast(
 }
 
 /// Lists a project repository with no state as open, under `id`.
-fn open_project(id: &str, cx: &mut TestAppContext) -> tempfile::TempDir {
+pub(crate) fn open_project(id: &str, cx: &mut TestAppContext) -> tempfile::TempDir {
     use bongos_project_repo::{Git, LoadedProject, Location, ProjectRepo};
     let temp = tempfile::TempDir::new().unwrap();
     let folder = std::fs::canonicalize(temp.path()).unwrap().join(id);
@@ -220,7 +220,7 @@ fn two_live_runs() -> std::sync::Arc<bongos_forge::FakeForge> {
     forge
 }
 
-fn only_repo(cx: &mut TestAppContext) -> bongos_project_repo::ProjectRepo {
+pub(crate) fn only_repo(cx: &mut TestAppContext) -> bongos_project_repo::ProjectRepo {
     cx.update(|cx| bongos_work::OpenProjectRepos::listed(cx)[0].repo().clone())
 }
 
