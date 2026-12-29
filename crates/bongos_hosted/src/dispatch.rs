@@ -1385,7 +1385,7 @@ pub fn run_pass(
     // The starts, each with the firing the plan consumed for it (the first start of the trigger
     // kind when the plan fired one).
     // Under the fair plan a firing goes with the start its pick names.
-    let mut fired = planned.fired.iter();
+    let mut fired = planned.fired.iter().peekable();
     let starts: Vec<StartEntry> = planned
         .starts
         .iter()
