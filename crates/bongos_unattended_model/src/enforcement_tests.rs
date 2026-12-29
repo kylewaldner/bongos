@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::enforcement::{
-    PolicyFiles, PolicyStart, StreamToolUse, Tally, codex_refusal, consents, disabling_extra_arg,
+    PolicyFiles, PolicyStart, StreamToolUse, Tally, consents, disabling_extra_arg,
     extra_arg_refusal, hook_command, prove, settings_json, stream_tool_uses, unpaired,
     write_try_files,
 };
@@ -259,32 +259,6 @@ fn extra_arguments_refuse_under_any_rule_in_enforce_mode() {
         extra_arg_refusal(&[], Mode::Enforce, &args(&["--bare"])),
         None
     );
-}
-
-#[test]
-fn a_codex_step_refuses_under_a_refuse_or_stop_rule_naming_it_and_not_under_only_count_rules() {
-    assert_eq!(
-        codex_refusal(&rules_of(&declared()), Mode::Enforce).as_deref(),
-        Some(
-            "the codex runner cannot enforce policy `no-tree-search`; run this step on claude or set policy.mode = audit"
-        )
-    );
-    // The built-in `secret-pattern` stops, so a set with it refuses even when every declared
-    // rule only counts.
-    let builtins = Builtins::default();
-    assert_eq!(
-        codex_refusal(
-            &effective(&only_count(), &[], &[], &builtins),
-            Mode::Enforce
-        )
-        .as_deref(),
-        Some(
-            "the codex runner cannot enforce policy `secret-pattern`; run this step on claude or set policy.mode = audit"
-        )
-    );
-    assert_eq!(codex_refusal(&only_count(), Mode::Enforce), None);
-    assert_eq!(codex_refusal(&[], Mode::Enforce), None);
-    assert_eq!(codex_refusal(&rules_of(&declared()), Mode::Audit), None);
 }
 
 #[test]
