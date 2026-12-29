@@ -1740,3 +1740,6 @@ async fn refresh_current_revert_makes_pass_fresh_again(cx: &mut TestAppContext) 
         row_text(&world, cx, "docs")
     );
 }
+
+struct ScratchAuthority;
+impl AuthoritySystem for ScratchAuthority {}
