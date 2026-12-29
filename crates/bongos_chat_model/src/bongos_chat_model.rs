@@ -12,7 +12,6 @@ mod adapter;
 mod capture;
 pub mod channel;
 mod claude;
-mod codex;
 mod digest;
 mod error;
 mod facts;
@@ -24,16 +23,14 @@ mod shipped;
 mod types;
 
 pub use adapter::{
-    AgentAdapter, CHANNEL_SOCKET_ENV, CHANNEL_TOKEN_ENV, Capabilities, CaptureQuery, ChannelOff,
-    ChannelPlan, ENV_NAMES, Fallback, GeneratedFiles, HiddenFlag, LaunchKind, LaunchPlan,
-    LaunchSpec, Login, Shape, VersionRow, VersionTable, adapter_for, plan_channel,
-    version_at_least,
+    CHANNEL_SOCKET_ENV, CHANNEL_TOKEN_ENV, Capabilities, CaptureQuery, ChannelOff, ChannelPlan,
+    ENV_NAMES, Fallback, GeneratedFiles, HiddenFlag, LaunchKind, LaunchPlan, LaunchSpec, Login,
+    Shape, VersionRow, VersionTable, plan_channel, version_at_least,
 };
 pub use claude::{
     BELL_KEY, BELL_VALUE, ClaudeAdapter, HOOK_REPORT_MODE, HOOKS, REPORT_HOOK_EVENTS,
     REPORT_HOOK_TIMEOUT_SECS, VERSION_TABLE, project_dirs, project_slug, project_slug_known,
 };
-pub use codex::{CODEX_TABLE, CodexAdapter, CodexTable};
 pub use digest::{DIGEST_PREFIX, context_digest};
 pub use error::{Error, ErrorKind, Result};
 pub use facts::TaskFacts;
@@ -62,9 +59,6 @@ mod adapter_tests;
 
 #[cfg(test)]
 mod claude_tests;
-
-#[cfg(test)]
-mod codex_tests;
 
 #[cfg(test)]
 mod digest_tests;

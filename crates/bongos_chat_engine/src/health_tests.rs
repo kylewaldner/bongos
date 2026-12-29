@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bongos_chat_model::{Agent, AgentAdapter as _, Capabilities, ClaudeAdapter};
+use bongos_chat_model::{Agent, Capabilities, ClaudeAdapter};
 use bongos_shell_env::{EnvStatus, ShellEnvState, ShellEnvironment};
 use gpui::{AppContext as _, Entity, TestAppContext, UpdateGlobal as _};
 use settings::{ChatAgentContent, Settings as _, SettingsStore};

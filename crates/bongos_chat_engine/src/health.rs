@@ -16,7 +16,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use bongos_chat_model::{Agent, Capabilities, ClaudeAdapter, Login, adapter_for};
+use bongos_chat_model::{Agent, Capabilities, ClaudeAdapter, Login};
 use bongos_shell_env::{EnvStatus, ShellEnvEvent, ShellEnvironment};
 use futures::future::{Either, select};
 use gpui::{App, AppContext as _, BackgroundExecutor, Entity, EventEmitter, Global, Task};
@@ -350,7 +350,7 @@ async fn probe_agent(
                 Probe::Done { text, .. } => text,
                 _ => String::new(),
             };
-            let caps = adapter_for(agent, &command).capabilities_from_help(&version, &help);
+            let caps = ClaudeAdapter::new(&command).capabilities_from_help(&version, &help);
             // An unreadable help is not cached, so the next round reads it again.
             if !help.trim().is_empty() {
                 learned = Some((key, caps.clone()));
@@ -369,13 +369,11 @@ async fn probe_agent(
         caps.version().to_string()
     };
 
-    // The adapter is not `Send`: it is built again after each await instead of held across it.
-    let login_args = adapter_for(agent, &command).login_probe(&caps);
+    let adapter = ClaudeAdapter::new(&command);
+    let login_args = adapter.login_probe(&caps);
     let login = match login_args {
         Some(args) => match run_probe(&program, &args, &env, &executor, timeout).await {
-            Probe::Done { status, text } => {
-                Some(adapter_for(agent, &command).parse_login(&text, status))
-            }
+            Probe::Done { status, text } => Some(adapter.parse_login(&text, status)),
             _ => None,
         },
         None => None,
