@@ -55,4 +55,5 @@ gpui = { workspace = true, features = ["test-support"] }
 release_channel.workspace = true
 semver.workspace = true
 settings = { workspace = true, features = ["test-support"] }
+bongos_test_support.workspace = true
 tempfile.workspace = true

@@ -111,22 +111,21 @@ pub(crate) fn land(repo: &ProjectRepo, copy: &WorkingCopy, author: &Author) -> L
     .unwrap()
 }
 
+thread_local! {
+    // The isolated git environment of this thread's tests; the repository itself is never used.
+    static ISOLATION: bongos_test_support::git::TempRepo = bongos_test_support::git::TempRepo::new();
+}
+
 /// Runs the system `git` in `directory` with no global or system configuration and a pinned
 /// author, committer and date, so commits never depend on the machine or the clock. Returns its
 /// trimmed standard output and panics when git fails.
 pub(crate) fn git_in(directory: &std::path::Path, args: &[&str]) -> String {
     let mut command = util::command::new_command("git");
-    command
-        .current_dir(directory)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "Test Author")
-        .env("GIT_AUTHOR_EMAIL", "author@example.com")
-        .env("GIT_AUTHOR_DATE", "2026-01-01T10:00:00Z")
-        .env("GIT_COMMITTER_NAME", "Test Committer")
-        .env("GIT_COMMITTER_EMAIL", "committer@example.com")
-        .env("GIT_COMMITTER_DATE", "2026-01-01T10:00:00Z");
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        command.env_remove(name);
+    }
+    ISOLATION.with(|isolation| command.envs(isolation.env()));
+    command.current_dir(directory).args(args);
     let output = block_on(command.output()).unwrap();
     assert!(
         output.status.success(),
