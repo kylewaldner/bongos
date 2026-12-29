@@ -839,7 +839,7 @@ impl WorkflowEngine {
     /// The routing table landed for the project of each run, read at every refresh through the
     /// app's [`crate::model_routing::RoutingSeam`]; empty while none is set.
     fn routing_of_runs(&self, cx: &App) -> BTreeMap<RunId, crate::model_routing::LandedRouting> {
-        if !cx.has_global::<crate::model_routing::RoutingSeam>() {
+        if !crate::model_routing::RoutingSeam::is_set(cx) {
             return BTreeMap::new();
         }
         let projects = self
