@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use bongos_forge::RepoRef;
 use bongos_hosted::set_up::Writes;
 use bongos_hosted_model::generate::{FileTarget, GeneratedFile};
+use bongos_hosted_model::tokens::TokenRef;
 use smol::process::Command;
 
 use crate::git_writes::GitWrites;
@@ -244,7 +245,7 @@ fn a_failure_never_shows_the_token() {
     assert!(!token.is_empty());
     let remote = remote();
     let mut writes = writes(&remote, false);
-    writes.tokens = vec![(repo(), name.to_string())];
+    writes.tokens = vec![(repo(), TokenRef::new(name))];
     writes.remote_base = remote
         .base
         .join(format!("missing-{token}"))
@@ -257,4 +258,33 @@ fn a_failure_never_shows_the_token() {
     assert!(error.starts_with("git clone:"), "{error}");
     assert!(error.contains("<redacted>"), "{error}");
     assert!(!error.contains(&token), "{error}");
+}
+
+#[test]
+fn a_token_is_found_by_its_ref_and_an_empty_one_is_none() {
+    let empty = RepoRef::parse("o/empty").unwrap();
+    let unknown = RepoRef::parse("o/unknown").unwrap();
+    let writes = GitWrites {
+        remote_base: String::new(),
+        project: None,
+        tokens: vec![
+            (repo(), TokenRef::new("APP_TOKEN")),
+            (empty.clone(), TokenRef::new("EMPTY_TOKEN")),
+        ],
+        headless: PathBuf::from("headless"),
+        envs: Vec::new(),
+    };
+    let lookup = |name: &str| -> Option<std::ffi::OsString> {
+        match name {
+            "APP_TOKEN" => Some("secret".into()),
+            "EMPTY_TOKEN" => Some("".into()),
+            _ => None,
+        }
+    };
+    assert_eq!(
+        writes.token_of_with(&repo(), &lookup),
+        Some(("APP_TOKEN".to_string(), "secret".into()))
+    );
+    assert_eq!(writes.token_of_with(&empty, &lookup), None);
+    assert_eq!(writes.token_of_with(&unknown, &lookup), None);
 }

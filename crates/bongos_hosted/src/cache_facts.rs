@@ -53,14 +53,9 @@ pub fn cache_facts_with(
     env: &dyn Fn(&str) -> Option<String>,
     tools: Option<(&dyn ToolRunner, &dyn ToolClock)>,
 ) -> Vec<CacheFactRow> {
-    let secrets: Vec<String> = request
-        .warm
-        .as_ref()
-        .ok()
-        .and_then(|repository| env(&repository.token))
-        .into_iter()
-        .chain(env(bongos_hosted_model::generate::ACTIONS_API_ENV))
-        .chain(env(bongos_hosted_model::generate::GITHUB_TOKEN_ENV))
+    let secrets: Vec<String> = cache_words::redacted_vars(request)
+        .iter()
+        .filter_map(|var| env(var.as_str()))
         .filter(|value| !value.is_empty())
         .collect();
     let scrub = |text: String| {

@@ -1049,6 +1049,49 @@ fn a_cache_cap_or_toolchain_key_on_a_cache_that_is_not_keyed_is_refused() {
     assert!(problems(&old).iter().all(|p| p.warning));
 }
 
+#[test]
+fn d5_scopes_get_the_variable_and_set_variable_messages_as_before() {
+    // (scope, valid for a variable, valid for set_variable, values read in the lane token scope)
+    let rows = [
+        ("lane:implement", true, true, true),
+        ("lane:implement-3", true, true, true),
+        ("lane:implement-0", true, true, true),
+        ("lane:implement-007", true, true, true),
+        ("kind:", false, true, false),
+        ("lane:", false, true, true),
+        ("timer:", false, true, false),
+        ("timer:nightly", true, true, false),
+        ("bogus", false, false, false),
+        ("All", false, false, false),
+        (" all", false, false, false),
+        ("lane:implement-{lane_index}", true, true, true),
+    ];
+    for (scope, variable_ok, set_variable_ok, lane_tokens) in rows {
+        let text = with(&format!(
+            "[[variable]]\nscope = {scope:?}\nname = \"D5\"\nvalue = \"{{lane}}\"\n\
+             [[install]]\nid = \"d5\"\nset_variable = {scope:?}"
+        ));
+        let reasons: Vec<String> = problems(&text)
+            .into_iter()
+            .filter(|problem| !problem.warning)
+            .map(|problem| problem.reason)
+            .collect();
+        let mut expected = Vec::new();
+        if !variable_ok {
+            expected.push(format!(
+                "scope `{scope}` is not all, kind:<kind>, lane:<lane> or timer:<name>"
+            ));
+        }
+        if !lane_tokens {
+            expected.push("token `{lane}` is not available here".to_string());
+        }
+        if !set_variable_ok {
+            expected.push(format!("set_variable scope `{scope}` is not a scope"));
+        }
+        assert_eq!(reasons, expected, "{scope:?}");
+    }
+}
+
 fn timeout_step(extra: &str) -> String {
     with(&format!(
         "[[install]]\nid = \"slow\"\nrun_command = {{ script = \"scripts/slow.sh\"{extra} }}"
