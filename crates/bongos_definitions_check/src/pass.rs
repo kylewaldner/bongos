@@ -22,7 +22,7 @@ use bongos_project_repo::{
     CheckSettings, DefinitionRuleSet, OwnedTreeFiles, RuleContext, TreeFiles,
     entry_problems_in_tree,
 };
-use bongos_project_repo_model::Problem;
+use bongos_project_repo_model::{MachineDependence, Problem};
 use bongos_project_repo_model::checks::{
     SCHEMA_CHECK, approval_policy_problems, landing_declaration_problems, layout_problems,
 };
@@ -164,10 +164,10 @@ struct Found<'a> {
 impl Found<'_> {
     /// A `rule` problem that names a workflow the shipped and project workflows do not resolve:
     /// a machine problem, dropped when the profile and user layers (`facts`) hold the name.
-    fn unresolved(&mut self, facts: &MachineFacts, rule: &str, mut problem: Problem) {
+    fn unresolved(&mut self, facts: &MachineFacts, rule: &str, name: &str, mut problem: Problem) {
         match &facts.workflow_layers {
             Some(layers) => {
-                if unresolved_name(&problem.reason).is_some_and(|name| layers.contains(name)) {
+                if layers.contains(name) {
                     return;
                 }
             }
@@ -261,24 +261,16 @@ fn tree_checks(
         found.ran.insert(PROFILE_LAYER);
     }
     for check in rules.tree_checks() {
-        for problem in check.problems(view, rules) {
-            if problem.machine_dependent {
-                found.unresolved(facts, &check.name, problem.problem);
-            } else {
-                found.problem(Group::Definitions, &check.name, &problem.problem);
+        for diagnostic in check.diagnostics(view, rules) {
+            let problem = diagnostic.to_problem();
+            match &diagnostic.machine {
+                Some(MachineDependence::Workflow(name)) => {
+                    found.unresolved(facts, &check.name, name, problem);
+                }
+                None => found.problem(Group::Definitions, &check.name, &problem),
             }
         }
     }
-}
-
-/// The workflow name in a `references` problem "... names workflow <name>, which does not exist"
-/// or a `pool-references` one "... workflow `<name>` does not resolve in ...".
-fn unresolved_name(reason: &str) -> Option<&str> {
-    if let Some(name) = bongos_pools::unresolved_workflow(reason) {
-        return Some(name);
-    }
-    let (_, rest) = reason.rsplit_once("names workflow ")?;
-    rest.strip_suffix(", which does not exist")
 }
 
 /// Whether a workflow `name` resolves in the shipped or the project workflows of `tree`.
@@ -562,18 +554,15 @@ fn pool_references(
         };
         let label = bongos_workflow_model::hook_folder(&definition);
         let file = format!("{DEFINITIONS_DIR}/{WORKFLOWS_DIR}/{dir}/{DEFINITION_FILE}");
-        for diagnostic in all
-            .iter()
-            .filter(|problem| problem.file == label)
-            .map(|problem| bongos_workflow_model::Diagnostic {
+        for found_problem in all.iter().filter(|problem| problem.file == label) {
+            let diagnostic = bongos_workflow_model::Diagnostic {
                 node: None,
-                line: problem.line,
+                line: found_problem.line,
                 severity: Severity::Error,
-                message: problem.message.clone(),
-            })
-        {
+                message: found_problem.message.clone(),
+            };
             let line = u32::try_from(diagnostic.line).ok();
-            if bongos_pools::unresolved_workflow(&diagnostic.message).is_some() {
+            if let Some(name) = &found_problem.unresolved {
                 let reason = match line {
                     Some(line) => format!("line {line}: {}", diagnostic.message),
                     None => diagnostic.message,
@@ -582,7 +571,7 @@ fn pool_references(
                     path: format!("{WORKFLOWS_DIR}/{dir}/{DEFINITION_FILE}"),
                     reason,
                 };
-                found.unresolved(facts, WORKFLOW_RULE, problem);
+                found.unresolved(facts, WORKFLOW_RULE, name, problem);
             } else {
                 found.push(
                     Group::Definitions,

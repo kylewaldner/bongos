@@ -907,3 +907,100 @@ fn a_name_resolver_says_whether_a_workflow_outside_the_project_exists() {
     assert!(lines(&with(true)).is_empty());
     assert_eq!(lines(&with(false)).len(), 1);
 }
+
+/// The tree check over a lane table whose pulls entry names the workflow `no such`.
+fn pulls_tree() -> bongos_project_repo::OwnedTreeFiles {
+    let lanes = lane_table("pulls = [{ queue = \"tasked\", workflow = \"no such\" }]\n");
+    bongos_project_repo::OwnedTreeFiles::from_files(
+        [
+            (
+                "project.toml",
+                "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n".to_string(),
+            ),
+            ("pools/pools.toml", POOLS.to_string()),
+            ("queues/queues.toml", QUEUES.to_string()),
+            ("lanes/lanes.toml", lanes),
+        ]
+        .map(|(path, text)| (path.to_string(), text.into_bytes())),
+    )
+}
+
+fn pools_rules(
+    resolver: Option<bongos_project_repo::WorkflowResolver>,
+) -> bongos_project_repo::DefinitionRuleSet {
+    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, RuleContext};
+
+    let mut context = RuleContext::new(CheckSettings::empty().with("pools.enabled", true.into()));
+    if let Some(resolver) = resolver {
+        context = context.with_workflow_resolver(resolver);
+    }
+    let mut set = DefinitionRuleSet::new(context.clone());
+    crate::contribute(&mut set, &context);
+    set
+}
+
+#[test]
+fn an_unresolved_workflow_names_itself_in_the_problem_and_the_finding() {
+    let problems = reference_problems(&ReferenceInputs {
+        lanes: lane_table("pulls = [{ queue = \"tasked\", workflow = \"no such\" }]\n"),
+        other_workflows: Some(BTreeMap::new()),
+        ..base()
+    });
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].unresolved.as_deref(), Some("no such"));
+    assert_eq!(
+        problems[0].to_string(),
+        "lanes/lanes.toml line 4: workflow `no such` does not resolve in the project, user or shipped workflows"
+    );
+    let triggers = reference_problems(&ReferenceInputs {
+        triggers: "schema = 1\n[[trigger]]\nname = \"t\"\non = { manual = true }\naction = { workflow = \"gone\" }\n"
+            .to_string(),
+        other_workflows: Some(BTreeMap::new()),
+        ..base()
+    });
+    let unresolved: Vec<_> = triggers
+        .iter()
+        .filter_map(|problem| problem.unresolved.as_deref())
+        .collect();
+    assert_eq!(unresolved, ["gone"]);
+    // Every other problem names no workflow.
+    assert!(
+        reference_problems(&ReferenceInputs {
+            lanes: lane_table("[kind.binding]\npools = [\"jobz\"]\n"),
+            ..base()
+        })
+        .iter()
+        .all(|problem| problem.unresolved.is_none())
+    );
+}
+
+#[test]
+fn the_tree_check_marks_an_unresolved_workflow_machine_dependent_only_when_a_resolver_misses_it() {
+    use bongos_project_repo_model::MachineDependence;
+
+    let files = pulls_tree();
+    // A resolver that knows no name: the workflow may be in this machine's layers.
+    let missing = pools_rules(Some(std::sync::Arc::new(|_: &str| false)));
+    let found = missing.tree_diagnostics(&files.view());
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].machine,
+        Some(MachineDependence::Workflow("no such".to_string()))
+    );
+    assert_eq!(found[0].rule, crate::POOL_REFERENCES);
+    assert_eq!(found[0].span, None);
+    assert_eq!(found[0].file, "lanes/lanes.toml line 4");
+    // The text is what the landing check prints.
+    let landing = crate::reference_outcome(
+        &files.view(),
+        crate::OtherWorkflows::Resolver(crate::NameResolver::new(|_| false)),
+    );
+    assert_eq!(
+        bongos_project_repo::outcome_problems(crate::POOL_REFERENCES, &landing),
+        missing.tree_problems(&files.view())
+    );
+    // A resolver that knows it, or none at all: nothing is flagged.
+    let knows = pools_rules(Some(std::sync::Arc::new(|name: &str| name == "no such")));
+    assert!(knows.tree_diagnostics(&files.view()).is_empty());
+    assert!(pools_rules(None).tree_diagnostics(&files.view()).is_empty());
+}
