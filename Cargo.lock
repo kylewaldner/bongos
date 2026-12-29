@@ -2988,6 +2988,7 @@ name = "bongos_lanes"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_chat_engine",
  "bongos_checks",
  "bongos_confine",
  "bongos_definitions_check_model",
