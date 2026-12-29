@@ -314,7 +314,10 @@ fn resolve_reads_an_edited_context_from_disk_every_time() {
 fn resolve_without_a_context_file_gives_an_empty_context() {
     let root = seeded();
     fs::remove_file(root.path().join("plan").join("context.md")).unwrap();
-    assert_eq!(resolve_in(&root, "plan", Agent::Claude).unwrap().context, "");
+    assert_eq!(
+        resolve_in(&root, "plan", Agent::Claude).unwrap().context,
+        ""
+    );
 }
 
 #[test]
