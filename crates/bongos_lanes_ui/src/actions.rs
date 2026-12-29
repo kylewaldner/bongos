@@ -221,6 +221,10 @@ fn toggle_pipelining_action(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    if !LanesSettings::get_global(cx).enabled {
+        show_toast(workspace, OFF_MESSAGE, cx);
+        return;
+    }
     let repos = bongos_work::OpenProjectRepos::global(cx).list();
     let [project] = repos.as_slice() else {
         show_toast(workspace, ONE_PROJECT_MESSAGE, cx);

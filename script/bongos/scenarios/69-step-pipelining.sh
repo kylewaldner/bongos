@@ -28,7 +28,7 @@
 #      so, and the Lanes view shows the marker (a screenshot).
 #   4. Landing: `task: complete` on Alpha. Bravo's `work_ahead_parent` clears, its history says it
 #      is based on main, its record is gone, and the fake `gh` is asked to retarget its pull request
-#      (12) to main. Charlie, which waited until Alpha was done, is then worked ahead of Bravo.
+#      (12) to main. Charlie, refused while Bravo was in review but still worked ahead of Alpha, is then worked ahead of Bravo.
 # The scenario leaves the app and the host stopped and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
@@ -200,6 +200,16 @@ for (entry,) in db.execute("select entry_toml from history where task_id = ?", (
     if sys.argv[3] in entry:
         sys.exit(0)
 sys.exit(1)
+PY
+}
+
+# todo_is_done <task id> <todo id>: the todo is done in the state store.
+todo_is_done() {
+  python3 -I - "$STATE_DB" "$1" "$2" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+row = db.execute("select state from todos where task_id = ? and todo_id = ?", (sys.argv[2], sys.argv[3])).fetchone()
+sys.exit(0 if row and row[0] == "done" else 1)
 PY
 }
 
@@ -733,6 +743,19 @@ say "smoke: Delta cancelled; Echo's record is parent-changed and its history say
 # ---------------------------------------------------------------------------------------------
 step "Landing: Alpha is done; Bravo's pull request is retargeted to main and work_ahead_parent clears; Charlie goes"
 [ "$(state_field "$BRAVO_ID" work_ahead_parent)" = "$ALPHA_ID" ] || fail "Bravo lost work_ahead_parent before Alpha was done"
+# Bravo is now in review itself, yet still worked ahead of Alpha: Charlie must keep waiting, and for
+# that reason, not for want of a chance to start.
+bravo_in_review() { todo_is_done "$BRAVO_ID" "$BRAVO_IMPL"; }
+poll 90 "Bravo to be in review" bravo_in_review || fail "Bravo never reached review"
+sleep 3
+dry_run_json || fail "dry-run: $(cat "$CLI_ERR")"
+dry_waits "$CHARLIE_ID" || fail "Charlie is not waiting while Bravo is in review: $(cat "$CLI_OUT")"
+LINE=$(dry_ahead_line "$CHARLIE_ID") || fail "the dry run has no work-ahead line for Charlie while Bravo is in review: $(cat "$CLI_OUT")"
+case "$LINE" in
+  *workaheadused*|*grandparentnotcomplete*) ;;
+  *) fail "Charlie is not refused for a parent that works ahead of Alpha: $LINE" ;;
+esac
+[ "$(runs_of "$CHARLIE_ID")" = 0 ] || fail "Charlie ran while Alpha was not done"
 focus_center
 palette "task: complete"
 choose "Stack / Alpha"

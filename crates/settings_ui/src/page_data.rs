@@ -86,7 +86,16 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
             bongos_linear::sync::token_is_set(cx),
             bongos_notion::token_is_set(cx),
             confinement_switches(cx),
-            bongos_pools::effective_settings(cx),
+            bongos_pools::effective_settings(cx).map(|mut effective| {
+                effective.pipelining_ignored = !cx
+                    .global::<settings::SettingsStore>()
+                    .merged_settings()
+                    .lanes
+                    .as_ref()
+                    .and_then(|lanes| lanes.pipelining)
+                    .unwrap_or(true);
+                effective
+            }),
             bongos_supervision::settings_rows::settings_rows(cx),
         ),
         project_repository_page(),
@@ -1121,13 +1130,19 @@ fn work_page_with(
             )];
         };
         let on = effective.pipeline;
+        let ignored = if effective.pipelining_ignored {
+            " The user setting lanes.pipelining is off, so the table is ignored and no task works ahead."
+        } else {
+            ""
+        };
         vec![SettingsPageItem::ActionLink(ActionLink {
             title: "Step pipelining".into(),
             description: Some(
                 format!(
-                    "Project {}: a child task works ahead while its parent is in review. It is {}; the switch writes [pipeline] enabled in the project's lanes.toml as your own change.",
+                    "Project {}: a child task works ahead while its parent is in review. The table says {}; the switch writes [pipeline] enabled in the project's lanes.toml as your own change.{}",
                     effective.project,
-                    if on { "on" } else { "off" }
+                    if on { "on" } else { "off" },
+                    ignored
                 )
                 .into(),
             ),
@@ -13703,7 +13718,7 @@ mod pools_page_tests {
             })
         };
         let (description, button) = switch(&page).expect("the switch is listed");
-        assert!(description.contains("Project p") && description.contains("It is off"));
+        assert!(description.contains("Project p") && description.contains("The table says off"));
         assert_eq!(button, "Turn On");
         let on = bongos_pools::EffectiveLines {
             pipeline: true,
@@ -13711,6 +13726,12 @@ mod pools_page_tests {
         };
         let page = work_page(false, false, (false, true), Some(on));
         assert_eq!(switch(&page).unwrap().1, "Turn Off");
+        let ignored = bongos_pools::EffectiveLines {
+            pipelining_ignored: true,
+            ..Default::default()
+        };
+        let page = work_page(false, false, (false, true), Some(ignored));
+        assert!(switch(&page).unwrap().0.contains("lanes.pipelining is off"));
         let page = work_page(false, false, (false, true), None);
         assert!(switch(&page).is_none());
     }
@@ -13725,6 +13746,7 @@ mod pools_page_tests {
             queues: vec!["fixes: 3 attempts (user setting queues.max_attempts)".to_string()],
             triggers: Vec::new(),
             pipeline: false,
+            pipelining_ignored: false,
         };
         let page = work_page(false, false, (false, true), Some(effective));
         let headers = headers(&page);
