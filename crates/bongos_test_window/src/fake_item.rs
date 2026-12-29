@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use anyhow::anyhow;
+use bongos_buffers_model::ModeName;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Task, Window, div,
@@ -46,6 +47,8 @@ pub struct FakeItem {
     on_save: SaveOutcome,
     save_with: Option<SaveWith>,
     point: usize,
+    major_mode: Option<ModeName>,
+    minor_modes: Vec<ModeName>,
     focus_handle: FocusHandle,
     closed: Rc<Cell<usize>>,
     deactivated: Rc<Cell<usize>>,
@@ -63,6 +66,8 @@ impl FakeItem {
             on_save: SaveOutcome::Saved,
             save_with: None,
             point: 0,
+            major_mode: None,
+            minor_modes: Vec::new(),
             focus_handle: cx.focus_handle(),
             closed: Rc::default(),
             deactivated: Rc::default(),
@@ -117,6 +122,13 @@ impl FakeItem {
 
     pub fn set_point(&mut self, point: usize) {
         self.point = point;
+    }
+
+    /// The major and minor modes the item reports, as an Emacs buffer would.
+    pub fn modes(mut self, major: &str, minors: &[&str]) -> Self {
+        self.major_mode = Some(ModeName::new(major));
+        self.minor_modes = minors.iter().map(|name| ModeName::new(*name)).collect();
+        self
     }
 
     pub fn can_split(mut self, can_split: bool) -> Self {
@@ -194,6 +206,14 @@ impl Item for FakeItem {
 
     fn active_project_path(&self, _: &App) -> Option<ProjectPath> {
         self.project_path.clone()
+    }
+
+    fn major_mode(&self, _: &App) -> Option<ModeName> {
+        self.major_mode.clone()
+    }
+
+    fn minor_modes(&self, _: &App) -> Vec<ModeName> {
+        self.minor_modes.clone()
     }
 
     fn can_split(&self) -> bool {
