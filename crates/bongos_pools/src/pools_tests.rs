@@ -2,13 +2,13 @@ use std::path::Path;
 use std::time::Duration;
 
 use bongos_checks::CheckPoolsRegistry;
-use bongos_lanes::{LaneTableFields, validate_folder_accepting};
+use bongos_lanes::validate_folder_accepting;
 use bongos_project_repo::{CheckSettings, DefinitionRuleSet};
 use gpui::{BorrowAppContext as _, TestAppContext};
 use settings::{Settings as _, SettingsStore};
 
 use crate::{
-    HooksSettings, LANE_TABLE_KEYS, PoolsSettings, QueuesSettings, TriggersSettings, is_registered,
+    HooksSettings, LANE_TABLE, LANE_TABLE_KEYS, PoolsSettings, QueuesSettings, TriggersSettings, is_registered,
     pools_for_checks, validate_pools_folder, validate_queues_folder, validate_triggers_folder,
     workflow_reference_diagnostics,
 };
@@ -106,14 +106,17 @@ fn nothing_is_registered_or_judged_while_disabled(cx: &mut TestAppContext) {
         );
         assert!(pools_for_checks(cx).is_none());
     });
-    assert!(LaneTableFields::registered().is_empty());
-    assert!(validate_pools_folder(Path::new("pools/pools.toml"), BAD_POOLS).is_empty());
+    cx.update(|cx| {
+        bongos_lanes::register(cx);
+        let rules = bongos_project_repo::installed_rules(cx);
+        let refused = rules.folder_file_problems("lanes/lanes.toml", PULLS_TABLE.as_bytes());
+        assert_eq!(refused.len(), 2, "{refused:?}");
+    });
     let refused = bongos_lanes::validate_folder(Path::new("lanes/lanes.toml"), PULLS_TABLE);
     assert_eq!(refused.len(), 2, "{refused:?}");
 }
 
-// The rules are built from settings values alone: `ENABLED`, which the gated validators read, is
-// never set here.
+// The rules are built from settings values alone, no process state.
 #[test]
 fn contributing_gives_the_pools_folders_only_while_pools_enabled_is_on_in_the_settings() {
     let contributed = |enabled: bool| {
@@ -161,12 +164,16 @@ fn enabling_registers_the_folders_and_the_lane_table_keys(cx: &mut TestAppContex
             "waiting for `jobs` (release check holds it exclusive, queued 03:00)"
         );
     });
-    let mut registered = LaneTableFields::registered();
-    registered.sort();
-    let mut expected = LANE_TABLE_KEYS.map(String::from).to_vec();
-    expected.sort();
-    assert_eq!(registered, expected);
-    assert!(bongos_lanes::validate_folder(Path::new("lanes/lanes.toml"), PULLS_TABLE).is_empty());
+    cx.update(|cx| {
+        bongos_lanes::register(cx);
+        let rules = bongos_project_repo::installed_rules(cx);
+        assert_eq!(
+            rules.accepted_keys(LANE_TABLE),
+            LANE_TABLE_KEYS.map(String::from).to_vec()
+        );
+        let problems = rules.folder_file_problems("lanes/lanes.toml", PULLS_TABLE.as_bytes());
+        assert!(problems.is_empty(), "{problems:?}");
+    });
 
     let problems = validate_pools_folder(Path::new("pools/pools.toml"), BAD_POOLS);
     assert_eq!(problems.len(), 1, "{problems:?}");
@@ -194,8 +201,11 @@ fn enabling_registers_the_folders_and_the_lane_table_keys(cx: &mut TestAppContex
     );
 
     set_enabled(cx, false);
-    assert!(LaneTableFields::registered().is_empty());
-    assert!(validate_pools_folder(Path::new("pools/pools.toml"), BAD_POOLS).is_empty());
+    cx.update(|cx| {
+        let rules = bongos_project_repo::installed_rules(cx);
+        assert!(rules.accepted_keys(LANE_TABLE).is_empty());
+        assert!(!rules.has_check(crate::POOL_REFERENCES));
+    });
 }
 
 // The app registers the group jobs right after the pools; with `pools.enabled` turned on only
@@ -426,4 +436,67 @@ fn rule_sets_built_with_pools_on_and_off_give_their_own_needs_results() {
         assert!(found(&on).is_empty());
         assert_eq!(found(&off), [bongos_workflow::NEEDS_NOT_AVAILABLE]);
     }
+}
+
+const LANE_KEYS_TABLE: &str = "schema = 1\n\n[[kind]]\nname = \"build\"\npulls = [{ queue = \"fixes\" }]\n[kind.binding]\npools = [\"jobs\"]\nhooks = { before_job = \"setup\" }\n";
+
+/// A rule set of the lanes and pools contributors over settings with `pools.enabled` as given.
+fn lane_rules(enabled: bool) -> DefinitionRuleSet {
+    let context = bongos_project_repo::RuleContext::new(
+        CheckSettings::shipped().with("pools.enabled", enabled.into()),
+    );
+    let mut set = DefinitionRuleSet::new(context.clone());
+    bongos_lanes::contribute(&mut set, &context);
+    crate::contribute(&mut set, &context);
+    set
+}
+
+#[test]
+fn rule_sets_with_pools_on_and_off_judge_the_lane_keys_side_by_side() {
+    let on = lane_rules(true);
+    let off = lane_rules(false);
+    let table = "lanes/lanes.toml";
+    let on_problems = on.folder_file_problems(table, LANE_KEYS_TABLE.as_bytes());
+    assert!(on_problems.is_empty(), "{on_problems:?}");
+    let reasons: Vec<String> = off
+        .folder_file_problems(table, LANE_KEYS_TABLE.as_bytes())
+        .into_iter()
+        .map(|problem| problem.reason)
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "line 5: pulls are not available yet".to_string(),
+            "line 7: unknown key \"pools\" in [kind.binding]".to_string(),
+            "line 8: unknown key \"hooks\" in [kind.binding]".to_string(),
+        ]
+    );
+    // Asked again, in the other order: neither set holds the other's answer.
+    assert!(
+        on.folder_file_problems(table, LANE_KEYS_TABLE.as_bytes())
+            .is_empty()
+    );
+    assert_eq!(on.accepted_keys(LANE_TABLE), LANE_TABLE_KEYS.to_vec());
+    assert!(off.accepted_keys(LANE_TABLE).is_empty());
+    assert!(on.has_check(crate::POOL_REFERENCES));
+    assert!(!off.has_check(crate::POOL_REFERENCES));
+}
+
+#[test]
+fn with_no_contributor_declaring_the_lanes_validator_refuses_the_keys() {
+    let context = bongos_project_repo::RuleContext::new(CheckSettings::shipped());
+    let mut set = DefinitionRuleSet::new(context.clone());
+    bongos_lanes::contribute(&mut set, &context);
+    let reasons: Vec<String> = set
+        .folder_file_problems("lanes/lanes.toml", PULLS_TABLE.as_bytes())
+        .into_iter()
+        .map(|problem| problem.reason)
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "line 5: pulls are not available yet".to_string(),
+            "line 7: unknown key \"pools\" in [kind.binding]".to_string(),
+        ]
+    );
 }
