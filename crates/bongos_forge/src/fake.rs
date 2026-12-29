@@ -8,8 +8,8 @@ use std::{
 use crate::{
     ActionsPermissions, BranchRule, CacheEntry, CacheUsage, CallOptions, EnvironmentInfo,
     FileContent, Forge, ForgeError, IssueInfo, IssueRequest, IssueState, JobInfo, PrInfo,
-    PrRequest, RepoInfo, RepoRef, RunInfo, SecretScope, SelectedActions, TokenScope, TreeBlob,
-    WorkflowInfo, truncated_tree_error,
+    PrRequest, PrState, RepoInfo, RepoRef, RunInfo, SecretScope, SelectedActions, TokenScope,
+    TreeBlob, WorkflowInfo, WorkflowState, truncated_tree_error,
 };
 
 /// One recorded call. Secret values are never recorded: the text `<redacted>` stands in their
@@ -45,11 +45,96 @@ impl<T> Default for Script<T> {
 }
 
 impl<T: Clone> Script<T> {
-    fn next(&mut self, method: &str) -> Result<T, ForgeError> {
-        self.queue
-            .pop_front()
-            .or_else(|| self.default.clone())
+    /// The front of the queue, if any.
+    fn take_queued(&mut self) -> Option<Result<T, ForgeError>> {
+        self.queue.pop_front()
+    }
+
+    /// The default answer, or the `unscripted <method>` error.
+    fn fallback(&self, method: &str) -> Result<T, ForgeError> {
+        self.default
+            .clone()
             .unwrap_or_else(|| Err(ForgeError::Other(format!("unscripted {method}"))))
+    }
+
+    fn next(&mut self, method: &str) -> Result<T, ForgeError> {
+        self.take_queued().unwrap_or_else(|| self.fallback(method))
+    }
+}
+
+/// A deterministic 40-digit fake sha derived from `text` (not a real git hash).
+fn fake_sha(text: &str) -> String {
+    let hash = |seed: u64| {
+        text.bytes().fold(seed, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    };
+    let first = hash(0xcbf2_9ce4_8422_2325);
+    let second = hash(0x8422_2325_cbf2_9ce4);
+    format!("{first:016x}{second:016x}{:08x}", (first ^ second) as u32)
+}
+
+/// What one seeded repository holds in the store of [`FakeForge`].
+struct RepoStore {
+    /// The default branch and settings `repo_view` answers.
+    info: RepoInfo,
+    /// File text by ref, then path.
+    files: BTreeMap<String, BTreeMap<String, String>>,
+    prs: Vec<PrInfo>,
+    /// Environments by name, with their wait timer.
+    environments: BTreeMap<String, Option<u32>>,
+    repo_secrets: BTreeSet<String>,
+    environment_secrets: BTreeMap<String, BTreeSet<String>>,
+    organization_secrets: BTreeSet<String>,
+    workflows: BTreeMap<String, WorkflowState>,
+}
+
+impl RepoStore {
+    fn new() -> Self {
+        Self {
+            info: RepoInfo {
+                default_branch: "main".into(),
+                visibility: "public".into(),
+                private: false,
+                allow_merge_commit: true,
+                allow_squash_merge: true,
+                allow_rebase_merge: true,
+            },
+            files: BTreeMap::new(),
+            prs: Vec::new(),
+            environments: BTreeMap::new(),
+            repo_secrets: BTreeSet::new(),
+            environment_secrets: BTreeMap::new(),
+            organization_secrets: BTreeSet::new(),
+            workflows: BTreeMap::new(),
+        }
+    }
+
+    fn files_at(&self, git_ref: &str) -> impl Iterator<Item = (&String, &String)> {
+        self.files.get(git_ref).into_iter().flatten()
+    }
+
+    /// The entries `GhForge::list_dir` returns for a folder: the full paths of the files and
+    /// subfolders directly in it, sorted. `None` when no file lies under the folder.
+    fn list_dir(&self, path: &str) -> Option<Vec<String>> {
+        let folder = path.trim_matches('/');
+        let prefix = if folder.is_empty() {
+            String::new()
+        } else {
+            format!("{folder}/")
+        };
+        let mut entries = BTreeSet::new();
+        for (file, _) in self.files_at(&self.info.default_branch) {
+            let Some(rest) = file.strip_prefix(&prefix) else {
+                continue;
+            };
+            let entry = match rest.split_once('/') {
+                Some((subfolder, _)) => format!("{prefix}{subfolder}"),
+                None => file.clone(),
+            };
+            entries.insert(entry);
+        }
+        (!entries.is_empty()).then(|| entries.into_iter().collect())
     }
 }
 
@@ -64,6 +149,8 @@ struct IssueHost {
 
 #[derive(Default)]
 struct Inner {
+    /// The store, by repository; a repository in it is seeded.
+    stores: BTreeMap<String, RepoStore>,
     /// The in-memory issue host, by repository.
     hosts: BTreeMap<String, IssueHost>,
     /// Failures for the next issue calls (any issue method, label or probe call), oldest first.
@@ -101,6 +188,7 @@ struct Inner {
     selected_actions: Script<SelectedActions>,
     caches: Vec<CacheEntry>,
     tree: Script<Vec<TreeBlob>>,
+    list_dir: Script<Option<Vec<String>>>,
     /// Whether `tree` answers as the provider does for a tree too large to list.
     tree_truncated: bool,
     /// Entries per page of `caches_list`; `None` means 100, like the provider.
@@ -228,6 +316,12 @@ scripting!(
         SelectedActions
     ),
     (tree, push_tree, default_tree, Vec<TreeBlob>),
+    (
+        list_dir,
+        push_list_dir,
+        default_list_dir,
+        Option<Vec<String>>
+    ),
 );
 
 /// `set_*` answers every later call of the method with the given value (the method's default
@@ -394,6 +488,136 @@ impl FakeForge {
             .unwrap_or_default()
     }
 
+    /// Marks `repo` as seeded: an empty store with default branch `main` and public settings
+    /// that allow every merge method. Methods with a store answer use it for a seeded
+    /// repository (after an injected failure and the method's queue). Seeding twice changes
+    /// nothing.
+    pub fn seed(&self, repo: &RepoRef) {
+        self.lock().store(repo);
+    }
+
+    /// Puts a file at `git_ref` and `path`, replacing any earlier one; its sha is a fake one
+    /// derived from `text`. Seeds the repository.
+    pub fn put_file(&self, repo: &RepoRef, git_ref: &str, path: &str, text: &str) {
+        self.lock()
+            .store(repo)
+            .files
+            .entry(git_ref.to_string())
+            .or_default()
+            .insert(path.to_string(), text.to_string());
+    }
+
+    /// Removes the file at `git_ref` and `path`, if present. Seeds the repository.
+    pub fn remove_file(&self, repo: &RepoRef, git_ref: &str, path: &str) {
+        if let Some(files) = self.lock().store(repo).files.get_mut(git_ref) {
+            files.remove(path);
+        }
+    }
+
+    /// The stored file at `git_ref` and `path`, read straight from the store (no call is
+    /// recorded, no failure or queue applies).
+    pub fn file(&self, repo: &RepoRef, git_ref: &str, path: &str) -> Option<FileContent> {
+        let inner = self.lock();
+        let text = inner
+            .stores
+            .get(repo.as_str())?
+            .files
+            .get(git_ref)?
+            .get(path)?;
+        Some(FileContent {
+            text: text.clone(),
+            sha: fake_sha(text),
+        })
+    }
+
+    /// Sets the default branch `repo_view` answers and `list_dir` reads. Seeds the repository.
+    pub fn set_default_branch(&self, repo: &RepoRef, branch: &str) {
+        self.lock().store(repo).info.default_branch = branch.to_string();
+    }
+
+    /// Merges the stored pull request `number`: it becomes `Merged`, gets a fake merge commit,
+    /// and the files of its head ref are copied onto its base ref (head files overwrite base
+    /// paths; files only on the base stay). Records no call and applies no failure. Fails with
+    /// `NotFound` for an unseeded repository or an unknown number, and with `Other` when the
+    /// pull request is not open.
+    pub fn merge_pr(&self, repo: &RepoRef, number: u64) -> Result<PrInfo, ForgeError> {
+        let mut inner = self.lock();
+        let store = inner
+            .stores
+            .get_mut(repo.as_str())
+            .ok_or(ForgeError::NotFound)?;
+        let index = store
+            .prs
+            .iter()
+            .position(|pr| pr.number == number)
+            .ok_or(ForgeError::NotFound)?;
+        let pr = store.prs[index].clone();
+        if pr.state != PrState::Open {
+            return Err(ForgeError::Other(format!(
+                "pull request {number} is not open"
+            )));
+        }
+        let head_files = store
+            .files
+            .get(&pr.head_branch)
+            .cloned()
+            .unwrap_or_default();
+        store
+            .files
+            .entry(pr.base_branch.clone())
+            .or_default()
+            .extend(head_files);
+        let merged = PrInfo {
+            state: PrState::Merged,
+            merge_commit: Some(fake_sha(&format!("merge {repo} {number}"))),
+            ..pr
+        };
+        store.prs[index] = merged.clone();
+        Ok(merged)
+    }
+
+    /// Adds an environment with its wait timer in minutes. Seeds the repository.
+    pub fn put_environment(&self, repo: &RepoRef, name: &str, wait_timer: Option<u32>) {
+        self.lock()
+            .store(repo)
+            .environments
+            .insert(name.to_string(), wait_timer);
+    }
+
+    /// Adds a repository secret name. Seeds the repository.
+    pub fn put_repo_secret(&self, repo: &RepoRef, name: &str) {
+        self.lock()
+            .store(repo)
+            .repo_secrets
+            .insert(name.to_string());
+    }
+
+    /// Adds a secret name to an environment. Seeds the repository.
+    pub fn put_environment_secret(&self, repo: &RepoRef, environment: &str, name: &str) {
+        self.lock()
+            .store(repo)
+            .environment_secrets
+            .entry(environment.to_string())
+            .or_default()
+            .insert(name.to_string());
+    }
+
+    /// Adds an organization secret name the repository can use. Seeds the repository.
+    pub fn put_organization_secret(&self, repo: &RepoRef, name: &str) {
+        self.lock()
+            .store(repo)
+            .organization_secrets
+            .insert(name.to_string());
+    }
+
+    /// Sets the enabled state of a workflow (named as the calls name it). Seeds the repository.
+    pub fn set_workflow_state(&self, repo: &RepoRef, workflow: &str, state: WorkflowState) {
+        self.lock()
+            .store(repo)
+            .workflows
+            .insert(workflow.to_string(), state);
+    }
+
     /// Records an issue-host call and takes the next injected failure, if any.
     fn issue_call(
         &self,
@@ -445,7 +669,24 @@ impl FakeForge {
     }
 }
 
+/// Answers in order: an injected failure, the method's queue, the store (when `$store` gives
+/// `Some`), the method's default, then `unscripted <method>`.
 macro_rules! answer {
+    ($self:ident, $opts:ident, $field:ident, $name:literal, $args:expr, $inner:ident => $store:expr) => {{
+        let mut guard = $self.lock();
+        Self::record(&mut guard, $name, $opts, $args);
+        if let Some(error) = Self::count_call(&mut guard, $name) {
+            return Err(error);
+        }
+        if let Some(queued) = guard.$field.take_queued() {
+            return queued;
+        }
+        let $inner: &mut Inner = &mut guard;
+        if let Some(stored) = $store {
+            return stored;
+        }
+        guard.$field.fallback($name)
+    }};
     ($self:ident, $opts:ident, $field:ident, $name:literal, $args:expr) => {{
         let mut inner = $self.lock();
         Self::record(&mut inner, $name, $opts, $args);
@@ -454,6 +695,24 @@ macro_rules! answer {
         }
         inner.$field.next($name)
     }};
+}
+
+impl Inner {
+    /// The store of `repo`, seeding it when it is not.
+    fn store(&mut self, repo: &RepoRef) -> &mut RepoStore {
+        self.stores
+            .entry(repo.to_string())
+            .or_insert_with(RepoStore::new)
+    }
+
+    /// Runs `answer` on the store of `repo` when it is seeded.
+    fn stored<T>(
+        &mut self,
+        repo: &RepoRef,
+        answer: impl FnOnce(&mut RepoStore) -> Result<T, ForgeError>,
+    ) -> Option<Result<T, ForgeError>> {
+        self.stores.get_mut(repo.as_str()).map(answer)
+    }
 }
 
 fn v<const N: usize>(items: [String; N]) -> Vec<String> {
@@ -477,7 +736,20 @@ impl Forge for FakeForge {
                 request.head.clone(),
                 request.base.clone(),
                 request.title.clone()
-            ])
+            ]),
+            inner => inner.stored(repo, |store| {
+                let number = store.prs.len() as u64 + 1;
+                let info = PrInfo {
+                    number,
+                    url: format!("https://github.com/{repo}/pull/{number}"),
+                    state: PrState::Open,
+                    head_branch: request.head.clone(),
+                    base_branch: request.base.clone(),
+                    merge_commit: None,
+                };
+                store.prs.push(info.clone());
+                Ok(info)
+            })
         )
     }
 
@@ -492,7 +764,15 @@ impl Forge for FakeForge {
             opts,
             pr_find,
             "pr_find",
-            v([repo.to_string(), head_branch.into()])
+            v([repo.to_string(), head_branch.into()]),
+            inner => inner.stored(repo, |store| {
+                Ok(store
+                    .prs
+                    .iter()
+                    .rev()
+                    .find(|pr| pr.head_branch == head_branch)
+                    .cloned())
+            })
         )
     }
 
@@ -507,7 +787,15 @@ impl Forge for FakeForge {
             opts,
             pr_view,
             "pr_view",
-            v([repo.to_string(), number.to_string()])
+            v([repo.to_string(), number.to_string()]),
+            inner => inner.stored(repo, |store| {
+                store
+                    .prs
+                    .iter()
+                    .find(|pr| pr.number == number)
+                    .cloned()
+                    .ok_or(ForgeError::NotFound)
+            })
         )
     }
 
@@ -535,7 +823,13 @@ impl Forge for FakeForge {
             opts,
             workflow_enable,
             "workflow_enable",
-            v([repo.to_string(), workflow.into()])
+            v([repo.to_string(), workflow.into()]),
+            inner => inner.stored(repo, |store| {
+                store
+                    .workflows
+                    .insert(workflow.to_string(), WorkflowState::Enabled);
+                Ok(())
+            })
         )
     }
 
@@ -550,7 +844,13 @@ impl Forge for FakeForge {
             opts,
             workflow_disable,
             "workflow_disable",
-            v([repo.to_string(), workflow.into()])
+            v([repo.to_string(), workflow.into()]),
+            inner => inner.stored(repo, |store| {
+                store
+                    .workflows
+                    .insert(workflow.to_string(), WorkflowState::Disabled);
+                Ok(())
+            })
         )
     }
 
@@ -565,7 +865,18 @@ impl Forge for FakeForge {
             opts,
             workflow_view,
             "workflow_view",
-            v([repo.to_string(), workflow.into()])
+            v([repo.to_string(), workflow.into()]),
+            inner => inner.stored(repo, |store| {
+                Ok(WorkflowInfo {
+                    id: u64::from_str_radix(&fake_sha(workflow)[..12], 16).unwrap_or_default(),
+                    path: workflow.to_string(),
+                    state: store
+                        .workflows
+                        .get(workflow)
+                        .copied()
+                        .unwrap_or(WorkflowState::Enabled),
+                })
+            })
         )
     }
 
@@ -640,7 +951,7 @@ impl Forge for FakeForge {
         repo: &RepoRef,
         scope: &SecretScope,
     ) -> Result<Vec<String>, ForgeError> {
-        let scope = match scope {
+        let scope_text = match scope {
             SecretScope::Repository => "repository".to_string(),
             SecretScope::Environment(name) => format!("environment:{name}"),
         };
@@ -649,7 +960,17 @@ impl Forge for FakeForge {
             opts,
             secret_names,
             "secret_names",
-            v([repo.to_string(), scope])
+            v([repo.to_string(), scope_text]),
+            inner => inner.stored(repo, |store| {
+                Ok(match scope {
+                    SecretScope::Repository => store.repo_secrets.iter().cloned().collect(),
+                    SecretScope::Environment(name) => store
+                        .environment_secrets
+                        .get(name)
+                        .map(|names| names.iter().cloned().collect())
+                        .unwrap_or_default(),
+                })
+            })
         )
     }
 
@@ -671,12 +992,27 @@ impl Forge for FakeForge {
                 environment.into(),
                 name.into(),
                 "<redacted>".into()
-            ])
+            ]),
+            inner => inner.stored(repo, |store| {
+                store
+                    .environment_secrets
+                    .entry(environment.to_string())
+                    .or_default()
+                    .insert(name.to_string());
+                Ok(())
+            })
         )
     }
 
     fn repo_view(&self, opts: &CallOptions, repo: &RepoRef) -> Result<RepoInfo, ForgeError> {
-        answer!(self, opts, repo_view, "repo_view", v([repo.to_string()]))
+        answer!(
+            self,
+            opts,
+            repo_view,
+            "repo_view",
+            v([repo.to_string()]),
+            inner => inner.stored(repo, |store| Ok(store.info.clone()))
+        )
     }
 
     fn owner_is_user(&self, opts: &CallOptions, owner: &str) -> Result<bool, ForgeError> {
@@ -701,7 +1037,18 @@ impl Forge for FakeForge {
             opts,
             file_view,
             "file_view",
-            v([repo.to_string(), path.into(), git_ref.into()])
+            v([repo.to_string(), path.into(), git_ref.into()]),
+            inner => inner.stored(repo, |store| {
+                store
+                    .files
+                    .get(git_ref)
+                    .and_then(|files| files.get(path))
+                    .map(|text| FileContent {
+                        text: text.clone(),
+                        sha: fake_sha(text),
+                    })
+                    .ok_or(ForgeError::NotFound)
+            })
         )
     }
 
@@ -716,7 +1063,19 @@ impl Forge for FakeForge {
             opts,
             environment_view,
             "environment_view",
-            v([repo.to_string(), environment.into()])
+            v([repo.to_string(), environment.into()]),
+            inner => inner.stored(repo, |store| {
+                Ok(match store.environments.get(environment) {
+                    Some(wait_timer) => EnvironmentInfo {
+                        exists: true,
+                        wait_timer: *wait_timer,
+                    },
+                    None => EnvironmentInfo {
+                        exists: false,
+                        wait_timer: None,
+                    },
+                })
+            })
         )
     }
 
@@ -731,7 +1090,14 @@ impl Forge for FakeForge {
             opts,
             environment_secret_names,
             "environment_secret_names",
-            v([repo.to_string(), environment.into()])
+            v([repo.to_string(), environment.into()]),
+            inner => inner.stored(repo, |store| {
+                Ok(store
+                    .environment_secrets
+                    .get(environment)
+                    .map(|names| names.iter().cloned().collect())
+                    .unwrap_or_default())
+            })
         )
     }
 
@@ -745,7 +1111,10 @@ impl Forge for FakeForge {
             opts,
             organization_secret_names,
             "repo_organization_secret_names",
-            v([repo.to_string()])
+            v([repo.to_string()]),
+            inner => inner.stored(repo, |store| {
+                Ok(store.organization_secrets.iter().cloned().collect())
+            })
         )
     }
 
@@ -1026,6 +1395,22 @@ impl Forge for FakeForge {
         })
     }
 
+    fn list_dir(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        path: &str,
+    ) -> Result<Option<Vec<String>>, ForgeError> {
+        answer!(
+            self,
+            opts,
+            list_dir,
+            "list_dir",
+            v([repo.to_string(), path.into()]),
+            inner => inner.stored(repo, |store| Ok(store.list_dir(path)))
+        )
+    }
+
     fn tree(
         &self,
         opts: &CallOptions,
@@ -1045,7 +1430,22 @@ impl Forge for FakeForge {
         if inner.tree_truncated {
             return Err(truncated_tree_error(repo, git_ref));
         }
-        inner.tree.next("tree")
+        if let Some(queued) = inner.tree.take_queued() {
+            return queued;
+        }
+        let stored = inner.stored(repo, |store| {
+            Ok(store
+                .files_at(git_ref)
+                .map(|(path, text)| TreeBlob {
+                    path: path.clone(),
+                    sha: fake_sha(text),
+                })
+                .collect())
+        });
+        match stored {
+            Some(answer) => answer,
+            None => inner.tree.fallback("tree"),
+        }
     }
 
     fn label_ensure(
