@@ -154,7 +154,6 @@ impl Default for WorkflowsSettings {
             agent_confinement: AgentConfinementSettings {
                 agent_steps: false,
                 claude_state_paths: vec!["~/.claude".to_string()],
-                codex_state_paths: vec!["~/.codex".to_string()],
             },
             env_waits: true,
             project_writes: true,
@@ -248,7 +247,6 @@ impl Settings for WorkflowsSettings {
             agent_confinement: AgentConfinementSettings {
                 agent_steps: confinement.agent_steps.unwrap_or(false),
                 claude_state_paths: state_paths.claude.unwrap_or_default(),
-                codex_state_paths: state_paths.codex.unwrap_or_default(),
             },
             agents: AgentDefaults {
                 model: agents
@@ -429,6 +427,28 @@ mod spread_ceiling_tests {
     #[test]
     fn record_limit_bytes_override_applies() {
         assert_eq!(with_record_limit(Some(8192)).record_limit_bytes, 8192);
+    }
+
+    #[test]
+    fn test_a_stray_codex_key_in_user_settings_is_ignored() {
+        let mut content =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let user = SettingsContent::parse_json_with_comments(
+            r#"{
+                "chats": { "agents": { "codex": { "command": "codex", "extra_args": [] } } },
+                "confinement": { "agent_state_paths": {
+                    "codex": ["/x/codex"],
+                    "claude": ["/x/claude"]
+                } }
+            }"#,
+        )
+        .unwrap();
+        settings::merge_from::MergeFrom::merge_from(&mut content, &user);
+        let loaded = WorkflowsSettings::from_settings(&content);
+        assert_eq!(
+            loaded.agent_confinement.claude_state_paths,
+            vec!["/x/claude".to_string()]
+        );
     }
 
     #[test]
