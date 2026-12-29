@@ -3,8 +3,7 @@
 //! - Where a try's policy files are ([`PolicyFiles`]): `policy.json`, which the hook reads, the
 //!   CLI settings file holding the `PreToolUse` hook, and `policy.jsonl`, the hook's log.
 //! - What refuses a start (fail closed): an extra argument that turns hooks off
-//!   ([`disabling_extra_arg`]) under any rule, and a runner that cannot run the hook under a rule
-//!   that refuses, asks or stops ([`codex_blocker`]); built-in rules count for both.
+//!   ([`disabling_extra_arg`]) under any rule; built-in rules count too.
 //! - The proof at node end ([`prove`]): every `tool_use` of the try's `stream.jsonl` that ran
 //!   (any `tool_result` but the CLI's pre-hook rejection answers it, or it has no id to tell)
 //!   pairs with a line of `policy.jsonl`, by
@@ -148,34 +147,6 @@ pub fn extra_arg_refusal(rules: &[Rule], mode: Mode, extra_args: &[String]) -> O
     }
     let rule = named_rule(rules, |_| true)?;
     disabling_extra_arg(extra_args).map(|flag| extra_arg_message(flag, &rule.id))
-}
-
-/// The rule a runner with no hook cannot enforce: one that refuses, asks once or stops, built-in
-/// rules among them (the first declared one, else the first built-in one). A `count` rule is
-/// only not observable there.
-pub fn codex_blocker(rules: &[Rule]) -> Option<&Rule> {
-    named_rule(rules, |rule| rule.action != Action::Count)
-}
-
-/// Why a Codex step refuses to start in `enforce` mode under rule `id`.
-pub fn codex_message(id: &str) -> String {
-    format!(
-        "the codex runner cannot enforce policy `{id}`; run this step on claude or set policy.mode = audit"
-    )
-}
-
-/// What is said of a declared `count` rule of a Codex step, which does not refuse it.
-pub fn not_observable_message(id: &str) -> String {
-    format!("policy `{id}` is not observable on codex")
-}
-
-/// The refusal of a Codex step: `Some` in `enforce` mode when a rule (built-in `secret-pattern`
-/// among them) refuses, asks once or stops.
-pub fn codex_refusal(rules: &[Rule], mode: Mode) -> Option<String> {
-    if mode != Mode::Enforce {
-        return None;
-    }
-    codex_blocker(rules).map(|rule| codex_message(&rule.id))
 }
 
 /// Whether a person's answer to an `ask_once` question allows the rule for the run: it starts
