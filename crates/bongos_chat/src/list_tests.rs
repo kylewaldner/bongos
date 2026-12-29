@@ -650,6 +650,33 @@ async fn test_a_missing_skill_and_a_fallback_are_labels_of_a_running_chat(cx: &m
     assert!(lines.contains("missing skill: no-such-skill"), "{lines}");
 }
 
+#[gpui::test]
+async fn test_a_retired_codex_file_is_a_label_and_launch_is_unchanged(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let (workspace, cx) = command_window(&h, cx).await;
+    let list = list(&workspace, cx);
+    let plain = h.start(Agent::Claude, cx).await;
+    wait_indexed(&h, &[&plain], cx).await;
+    let lines = listing(&list, cx).open[0].lines.join("\n");
+    assert!(!lines.contains("retired file"), "{lines}");
+
+    write(
+        &h.types_root.join("implement/codex.toml"),
+        "model = \"x\"\n",
+    );
+    let id = h.start(Agent::Claude, cx).await;
+    wait_indexed(&h, &[&id], cx).await;
+    let listing = listing(&list, cx);
+    let row = listing
+        .open
+        .iter()
+        .find(|row| row.id == id)
+        .expect("the row of the new chat");
+    let lines = row.lines.join("\n");
+    assert!(lines.contains("retired file: codex.toml"), "{lines}");
+    assert!(lines.contains("agent: claude"), "{lines}");
+}
+
 #[test]
 fn test_the_dump_view_file_holds_the_text() {
     let dir = tempfile::tempdir().unwrap();
