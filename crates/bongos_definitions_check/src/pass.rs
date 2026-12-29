@@ -11,12 +11,13 @@ use bongos_definitions_check_model::{
     CheckProblem, DEFAULT_MACHINE_NOT_RUN, DEFAULT_NOT_CHECKED, DefinitionFiles, Group, Report,
     split_line,
 };
+use bongos_graph::validate_hook::GRAPH_PROJECTS_HOOK;
 use bongos_hosted::offline::{OfflineInput, Origin, RULES, named_refusals};
 use bongos_hosted::set_up::Refusal;
 use bongos_hosted_model::generate::GenerateOptions;
 use bongos_hosted_model::plan::PlanError;
 use bongos_lanes::github_host::{PlanBuildError, PlanSettings, plan_from_files};
-use bongos_pools::{NameResolver, OtherWorkflows};
+use bongos_pools::{NameResolver, OtherWorkflows, POOL_REFERENCES_HOOK};
 use bongos_project_repo::{
     CheckSettings, DefinitionRuleSet, OwnedTreeFiles, RuleContext, TreeFiles,
     entry_problems_in_tree,
@@ -60,14 +61,26 @@ pub fn check(files: &DefinitionFiles, facts: &MachineFacts, settings: &CheckSett
             .map(|(path, bytes)| (path.clone(), bytes.clone())),
     );
     let view = owned.view();
-    let mut rules = rule_set(&RuleContext::new(settings.clone()));
-    // The open projects are this machine's: the hook runs below only with the facts.
-    let projects_hook = rules.remove_fn_hook(bongos_graph::validate_hook::check_projects);
-    // The pools hook reads the workflow folders the engine set in this process, from disk: it
-    // runs below with the resolver of these files instead.
-    let pools_hook = rules.remove_fn_hook(bongos_pools::workflow_reference_diagnostics);
     let resolver = resolver(&tree);
-    rules.set_workflow_resolver(resolver.clone());
+    // The context holds what the pass has of this machine: the tree's resolver, and the open
+    // projects as a fixed list when the facts give them. It gives no workflow layers: nothing
+    // is read from this machine's disk.
+    let mut context = RuleContext::new(settings.clone()).with_workflow_resolver(resolver.clone());
+    if let Some(open) = &facts.open_projects {
+        context = context.with_open_projects(fixed_open_projects(open));
+    }
+    let rules = rule_set(&context);
+    // The open projects and the pools references are judged by machine checks below, with the
+    // facts and the resolver of these files, not by the definitions' validation.
+    let machine_hooks = [GRAPH_PROJECTS_HOOK, POOL_REFERENCES_HOOK];
+    let mut definition_rules = rules.clone();
+    for name in machine_hooks {
+        definition_rules.remove_hook(name);
+    }
+    debug_assert_eq!(
+        definition_rules.hooks().len(),
+        rules.hooks_except(&machine_hooks).len()
+    );
 
     let mut found = Found {
         tree: &tree,
@@ -77,10 +90,21 @@ pub fn check(files: &DefinitionFiles, facts: &MachineFacts, settings: &CheckSett
     check_one(&view, &rules, &mut found);
     tree_checks(&view, &rules, facts, &mut found);
     let hooks = Hooks {
-        projects: projects_hook,
-        pools: pools_hook.then_some(resolver),
+        projects: rules.hook(GRAPH_PROJECTS_HOOK).cloned(),
+        pools: rules
+            .hook(POOL_REFERENCES_HOOK)
+            .is_some()
+            .then_some(resolver),
     };
-    workflows(&view, &tree, &rules, facts, settings, hooks, &mut found);
+    workflows(
+        &view,
+        &tree,
+        &definition_rules,
+        facts,
+        settings,
+        hooks,
+        &mut found,
+    );
     protected(&view, &tree, facts, &mut found);
     hosted(&tree, settings, &mut found);
 
@@ -98,10 +122,22 @@ pub fn check(files: &DefinitionFiles, facts: &MachineFacts, settings: &CheckSett
 
 /// The validation hooks the pass runs itself rather than through the rule set.
 struct Hooks {
-    /// Whether the graph's open-projects hook was in the rule set.
-    projects: bool,
+    /// The graph's open-projects hook, when it was in the rule set.
+    projects: Option<bongos_workflow_model::NamedHook>,
     /// The resolver the pools reference hook runs with, when that hook was in the rule set.
     pools: Option<bongos_project_repo::WorkflowResolver>,
+}
+
+/// The open projects `open`, `(id, title)`, as a provider that always gives that list.
+fn fixed_open_projects(open: &[(String, String)]) -> bongos_project_repo::OpenProjects {
+    let list: Vec<bongos_project_repo::OpenProject> = open
+        .iter()
+        .map(|(id, title)| bongos_project_repo::OpenProject {
+            id: id.clone(),
+            title: title.clone(),
+        })
+        .collect();
+    Arc::new(move || list.clone())
 }
 
 /// The files under `definitions/`, by path relative to it, each read once.
@@ -481,15 +517,14 @@ fn workflows(
     if let Some(resolver) = &hooks.pools {
         pool_references(view, &source, resolver, facts, found);
     }
-    if let (true, Some(open)) = (hooks.projects, &facts.open_projects) {
+    if let Some(hook) = &hooks.projects {
         found.ran.insert(OPEN_PROJECTS);
         for (dir, text) in workflow_files(&source) {
             let Ok(definition) = bongos_workflow_model::parse(&text) else {
                 continue;
             };
             let file = format!("{DEFINITIONS_DIR}/{WORKFLOWS_DIR}/{dir}/{DEFINITION_FILE}");
-            for diagnostic in bongos_graph::validate_hook::check_projects_against(&definition, open)
-            {
+            for diagnostic in hook.run(&definition, &source) {
                 let line = u32::try_from(diagnostic.line).ok();
                 found.push(
                     Group::Machine,
