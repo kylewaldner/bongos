@@ -5692,7 +5692,9 @@ pub(crate) async fn runner_checks(
         .background_spawn(async move {
             match sandbox_probe() {
                 None => Ok("a node sandbox starts on this runner".to_string()),
-                Some(why) => Err(format!("the node sandbox does not start on this runner: {why}")),
+                Some(why) => Err(format!(
+                    "the node sandbox does not start on this runner: {why}"
+                )),
             }
         })
         .await;

@@ -966,7 +966,9 @@ fn map_linux_status(status: linux_bubblewrap::LauncherStatus) -> SandboxError {
     match status {
         linux_bubblewrap::LauncherStatus::BwrapNotFound => SandboxError::BwrapNotFound,
         linux_bubblewrap::LauncherStatus::SetuidRejected => SandboxError::BwrapSetuidRejected,
-        linux_bubblewrap::LauncherStatus::SandboxProbeFailed(detail) => SandboxError::SandboxProbeFailed(detail),
+        linux_bubblewrap::LauncherStatus::SandboxProbeFailed(detail) => {
+            SandboxError::SandboxProbeFailed(detail)
+        }
     }
 }
 

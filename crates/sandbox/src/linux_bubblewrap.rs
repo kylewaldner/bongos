@@ -85,8 +85,7 @@ impl LauncherStatus {
         match self {
             LauncherStatus::BwrapNotFound => "`bwrap` was not found on PATH".to_string(),
             LauncherStatus::SetuidRejected => {
-                "the only available `bwrap` is setuid-root, which bongos refuses to run"
-                    .to_string()
+                "the only available `bwrap` is setuid-root, which bongos refuses to run".to_string()
             }
             LauncherStatus::SandboxProbeFailed(detail) => format!(
                 "`bwrap` is present but failed to create a sandbox (unprivileged user \
@@ -176,7 +175,11 @@ fn probe_bwrap(bwrap: &Path, bwrap_args: &[String]) -> std::result::Result<(), S
     Err(if stderr.is_empty() {
         format!("{} exited with {}", bwrap.display(), output.status)
     } else {
-        format!("{} exited with {}: {stderr}", bwrap.display(), output.status)
+        format!(
+            "{} exited with {}: {stderr}",
+            bwrap.display(),
+            output.status
+        )
     })
 }
 
@@ -739,7 +742,11 @@ mod tests {
 
     #[test]
     fn test_missing_bwrap_names_path() {
-        assert!(LauncherStatus::BwrapNotFound.describe().contains("not found on PATH"));
+        assert!(
+            LauncherStatus::BwrapNotFound
+                .describe()
+                .contains("not found on PATH")
+        );
         assert!(
             crate::SandboxError::BwrapNotFound
                 .to_string()
