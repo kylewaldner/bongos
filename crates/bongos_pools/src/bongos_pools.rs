@@ -549,17 +549,20 @@ fn declaration_problems(
 }
 
 /// The validator of the `pools` folder: `pools/pools.toml`; guard scripts are not judged here.
-pub fn validate_pools_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
+#[cfg(test)]
+pub(crate) fn validate_pools_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
     declaration_problems(path, text, POOLS_FILE, bongos_pools_model::validate_pools)
 }
 
 /// The validator of the `queues` folder: `queues/queues.toml`.
-pub fn validate_queues_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
+#[cfg(test)]
+pub(crate) fn validate_queues_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
     declaration_problems(path, text, QUEUES_FILE, bongos_pools_model::validate_queues)
 }
 
 /// The validator of the `triggers` folder: `triggers/triggers.toml`.
-pub fn validate_triggers_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
+#[cfg(test)]
+pub(crate) fn validate_triggers_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
     declaration_problems(
         path,
         text,

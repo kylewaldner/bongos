@@ -712,7 +712,7 @@ fn the_file_list_form_of_the_schema_check_equals_the_tree_form() {
         "notes".to_string(),
         crate::FolderValidator::from_problems(refuse_bad),
     ));
-    let from_tree = schema_check(&tree, &registry);
+    let from_tree = schema_check(&tree, &registry, &registry.definition_rule_set());
     let from_files = schema_check_files(
         tree.paths(),
         tree.files.clone(),

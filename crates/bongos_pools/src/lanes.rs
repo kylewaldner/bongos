@@ -1,9 +1,10 @@
 //! Lane job pools: the lane table keys this feature reads, and the job hook that holds a
 //! lane binding's `pools` for the whole of each job.
 //!
-//! - The keys `kind.pulls`, `kind.binding.pools` and `kind.binding.hooks` are accepted by the lane
-//!   table while `pools.enabled` is on (the pools contributor declares them with `extends`). Their values are read with
-//!   [`lane_fields`] from `lanes/lanes.toml` at the job's definition commit. Only `pools` acts
+//! - The keys `kind.pulls`, `kind.binding.pools` and `kind.binding.hooks` are accepted by the
+//!   lane table while `pools.enabled` is on (the pools contributor declares them with
+//!   `extends`). Their values are read with [`lane_fields`] from `lanes/lanes.toml` at the
+//!   job's definition commit. Only `pools` acts
 //!   here; `hooks` run through [`crate::hooks`], plugged in with [`JobPools::set_after_grant`],
 //!   [`JobPools::set_job_end`] and [`JobPools::set_tree_created`], and `pulls` is read by
 //!   [`crate::queues::QueuePulls`] in the picks.

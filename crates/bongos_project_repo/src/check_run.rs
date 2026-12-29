@@ -179,6 +179,7 @@ impl CheckRun {
         BuiltinInput {
             facts: &self.facts,
             registry: &self.registry,
+            rules: &self.rules,
             live: &self.live,
             change_id: &self.change_id,
             meta: &self.meta,

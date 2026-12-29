@@ -212,6 +212,7 @@ fn landing_outcome(name: &str, fixture: &Fixture, registry: &CheckRegistry) -> C
         &BuiltinInput {
             facts: &facts,
             registry,
+            rules: &registry.definition_rule_set(),
             live: &live,
             change_id: "change",
             meta: &meta,

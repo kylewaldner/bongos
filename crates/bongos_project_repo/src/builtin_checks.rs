@@ -344,6 +344,8 @@ pub(crate) fn staged_moves(ops: &[StateOp]) -> Vec<StagedTodoMove> {
 pub(crate) struct BuiltinInput<'a> {
     pub(crate) facts: &'a ChangeFacts,
     pub(crate) registry: &'a CheckRegistry,
+    /// The definition rules of the landing, with the keys contributors extend files with.
+    pub(crate) rules: &'a DefinitionRuleSet,
     pub(crate) live: &'a LiveFacts,
     pub(crate) change_id: &'a str,
     pub(crate) meta: &'a ChangeMeta,
@@ -403,15 +405,19 @@ pub fn schema_check_files<'a>(
 }
 
 /// Check 1 over a tree: its layout and definitions, the project's `[[landing.checks]]`
-/// entries, and the files of the registered folders. The rule set is the registry's, and the
-/// problems are those of [`schema_check_files`] with the project's declarations between the
+/// entries, and the files of the registered folders. `rules` is the landing's installed rule
+/// set (it carries the keys contributors extend files with, which the registry's does not), and
+/// the problems are those of [`schema_check_files`] with the project's declarations between the
 /// definitions' and the folders'.
-pub(crate) fn schema_check(tree: &TreeFacts, registry: &CheckRegistry) -> Vec<Problem> {
-    let rules = registry.definition_rule_set();
+pub(crate) fn schema_check(
+    tree: &TreeFacts,
+    registry: &CheckRegistry,
+    rules: &DefinitionRuleSet,
+) -> Vec<Problem> {
     let mut problems = layout_and_definition_problems(
         tree.paths(),
         tree.files.clone(),
-        &rules,
+        rules,
         &rules.stamp_paths(),
     );
     if let Ok(definitions) = &tree.definitions
@@ -425,7 +431,7 @@ pub(crate) fn schema_check(tree: &TreeFacts, registry: &CheckRegistry) -> Vec<Pr
             registry,
         ));
     }
-    problems.extend(folder_problems(&tree.folder_files, &rules));
+    problems.extend(folder_problems(&tree.folder_files, rules));
     problems
 }
 
@@ -540,7 +546,7 @@ pub(crate) fn run_builtin(name: &str, input: &BuiltinInput) -> CheckOutcome {
     let parsed = facts.new.definitions.as_ref();
     match name {
         SCHEMA_CHECK => {
-            let problems = schema_check(&facts.new, input.registry);
+            let problems = schema_check(&facts.new, input.registry, input.rules);
             let list: Vec<String> = problems.iter().map(ToString::to_string).collect();
             CheckOutcome::from_refusals(if list.is_empty() {
                 Vec::new()
