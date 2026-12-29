@@ -252,7 +252,7 @@ pub(crate) async fn run_install_command(
         Ran::CouldNotStart(error) => format!("{} could not start: {error}", command.script),
         Ran::TimedOut { .. } => {
             let secs = timeout.as_secs();
-            let limit = if secs % 60 == 0 {
+            let limit = if secs.is_multiple_of(60) {
                 format!("{} min", secs / 60)
             } else {
                 format!("{secs} s")
