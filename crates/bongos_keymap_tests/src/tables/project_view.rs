@@ -193,6 +193,21 @@ fn rows() -> Vec<Row> {
 }
 
 #[gpui::test]
+fn every_project_action_is_in_the_namespace_list(cx: &mut TestAppContext) {
+    harness::init(cx);
+    cx.update(|cx| {
+        for name in cx.all_action_names() {
+            if name.starts_with("project_view::") || name.starts_with("projects_list::") {
+                assert!(
+                    OWN_ACTIONS.contains(name),
+                    "{name} is missing from OWN_ACTIONS"
+                );
+            }
+        }
+    });
+}
+
+#[gpui::test]
 fn the_project_view_keys_hold(cx: &mut TestAppContext) {
     harness::init(cx);
     let rows = rows();

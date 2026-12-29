@@ -155,6 +155,21 @@ fn rows() -> Vec<Row> {
 }
 
 #[gpui::test]
+fn every_buffer_list_action_is_in_the_namespace_list(cx: &mut TestAppContext) {
+    harness::init(cx);
+    cx.update(|cx| {
+        for name in cx.all_action_names() {
+            if name.starts_with("buffer_list::") {
+                assert!(
+                    BUFFER_LIST_ACTIONS.contains(name),
+                    "{name} is missing from BUFFER_LIST_ACTIONS"
+                );
+            }
+        }
+    });
+}
+
+#[gpui::test]
 fn the_buffer_list_keys_hold(cx: &mut TestAppContext) {
     harness::init(cx);
     let rows = rows();
