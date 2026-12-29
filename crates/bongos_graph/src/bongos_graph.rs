@@ -53,8 +53,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ::settings::Settings as _;
 use bongos_lanes::{JobRepositories, SummarySections};
 use bongos_project_repo::{
-    ApprovalHooks, CheckSettings, DefinitionFolders, DefinitionRuleSet, LandingChecks,
-    StateExporters, outcome_problems,
+    ApprovalHooks, Contributor, DefinitionFolders, DefinitionRuleSet, LandingChecks, RuleContext,
+    StateExporters, install_contributor, outcome_problems,
 };
 use bongos_work_engine::registry_engine::NeedsYouRegistry;
 use bongos_work_engine::start_hooks::TaskStartHooks;
@@ -81,12 +81,18 @@ pub fn is_on() -> bool {
 /// The setting that turns graph edits on.
 const GRAPH_EDITS_ENABLED_KEY: &str = "graph_edits.enabled";
 
+/// The rules of graph edits as an installable contributor.
+pub const RULES: Contributor = Contributor {
+    name: "graph",
+    contribute,
+};
+
 /// Adds the rebalancer check of workflow validation, the check of a `projects` scope (while
-/// `graph_edits.enabled` is on in `settings`), the names of the landing checks this crate registers and the `rebalance` amending check
-/// with its stamp path to `set`, whatever `settings` say: they are registered in every app.
-pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
+/// `graph_edits.enabled` is on in the context's settings), the names of the landing checks this crate registers and the `rebalance` amending check
+/// with its stamp path to `set`, whatever the settings say: they are registered in every app.
+pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
     set.add_fn_hook(validate_hook::check_rebalancer);
-    if settings.bool_at(GRAPH_EDITS_ENABLED_KEY, false) {
+    if context.settings().bool_at(GRAPH_EDITS_ENABLED_KEY, false) {
         set.add_fn_hook(validate_hook::check_projects);
     }
     set.add_check_name(review_checks::GRAPH_REVIEW_CHECK);
@@ -223,9 +229,7 @@ fn register_rebalancer(cx: &mut App) {
         bongos_work_engine::project_repos::OpenProjectRepos::global(cx),
         cx,
     );
-    let mut rules = DefinitionRuleSet::default();
-    rules.add_fn_hook(validate_hook::check_rebalancer);
-    DefinitionFolders::register_all(&rules, cx);
+    install_contributor(RULES, cx);
 }
 
 /// The names of this machine's `work.repositories`, following the settings.

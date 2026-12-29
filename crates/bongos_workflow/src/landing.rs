@@ -8,8 +8,11 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use bongos_project_repo::{CheckInput, CheckKinds, CheckOutcome, CheckPhase, LandingCheck};
-use bongos_project_repo::{CheckSettings, DefinitionRuleSet, LandingChecks, WorkflowResolver};
+use bongos_project_repo::{CheckInput, CheckOutcome, CheckPhase, LandingCheck};
+use bongos_project_repo::{
+    Contributor, DefinitionRuleSet, LandingChecks, RuleContext, WorkflowResolver,
+    install_contributor,
+};
 use bongos_project_repo_model::ChangeSummary;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, WORKFLOWS_DIR};
 use bongos_workflow_model::layers::DEFINITION_FILE;
@@ -34,14 +37,20 @@ const MAX_WORKFLOW_NAME: usize = 80;
 /// ([`bongos_project_repo::ProjectRepo::use_registered_checks`] copies what is registered then).
 pub fn register(cx: &mut App) {
     LandingChecks::register(Arc::new(WorkflowValid), cx);
-    CheckKinds::register(WORKFLOW_KIND, parse_workflow, cx);
+    install_contributor(RULES, cx);
     LandingChecks::register_workflow_resolver(workflow_resolver(), cx);
 }
 
+/// Check 5 and the `workflow` check kind as an installable contributor.
+pub const RULES: Contributor = Contributor {
+    name: "workflow-landing",
+    contribute,
+};
+
 /// Adds check 5's name, the `workflow` check kind and a resolver over the shipped workflows to
-/// `set`, whatever `settings` say. The user and profile layers are on this machine's disk and are
+/// `set`, whatever the settings say. The user and profile layers are on this machine's disk and are
 /// not in the set; with no shipped folder set ([`set_resolver_dirs`]) no resolver is added.
-pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
+pub fn contribute(set: &mut DefinitionRuleSet, _context: &RuleContext) {
     contribute_over(set, resolver_dirs().and_then(|dirs| dirs.shipped));
 }
 

@@ -119,7 +119,7 @@ fn contributing_gives_the_pools_folders_only_while_pools_enabled_is_on_in_the_se
     let contributed = |enabled: bool| {
         let settings = CheckSettings::shipped().with("pools.enabled", enabled.into());
         let mut set = DefinitionRuleSet::default();
-        crate::contribute(&mut set, &settings);
+        crate::contribute(&mut set, &bongos_project_repo::RuleContext::new(settings));
         set
     };
     let off = contributed(false);

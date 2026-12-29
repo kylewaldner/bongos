@@ -10,7 +10,7 @@ mod rules;
 pub use load::{LOAD_RULE, LoadError, load_checkout};
 pub use machine::MachineFacts;
 pub use pass::{WORKFLOW_RULE, check};
-pub use rules::rule_set;
+pub use rules::{CONTRIBUTORS, rule_set};
 
 #[cfg(test)]
 mod git_load_tests;
