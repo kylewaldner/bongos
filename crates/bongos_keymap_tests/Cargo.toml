@@ -64,6 +64,7 @@ bongos_undo_tree.workspace = true
 bongos_window.workspace = true
 bongos_work.workspace = true
 bongos_workflow_ui.workspace = true
+collections.workspace = true
 command_palette_hooks.workspace = true
 copilot.workspace = true
 csv_preview.workspace = true
