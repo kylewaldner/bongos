@@ -325,7 +325,7 @@ impl ProjectRepo {
         let repo = ProjectRepo::new(location.clone(), git.clone())
             .with_state(StateHandle::Writer(writer.clone()));
         if let Some(checks) = request.checks {
-            *repo.engine.registered.lock() = checks;
+            *repo.engine.registered.lock() = crate::landing_checks::Registered::of(checks);
         }
         let problems: Vec<String> = repo
             .schema_problems_at(&main)

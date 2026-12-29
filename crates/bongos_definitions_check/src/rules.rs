@@ -24,7 +24,9 @@ pub fn rule_set(settings: &CheckSettings) -> DefinitionRuleSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bongos_project_repo::{DefinitionFolders, registered_checks};
+    use bongos_project_repo::{
+        Contributor, DefinitionFolders, InstalledRules, RuleContext, registered_checks,
+    };
     use gpui::TestAppContext;
     use settings::SettingsStore;
 
@@ -99,6 +101,78 @@ mod tests {
         assert_ne!(snapshot(&extra), snapshot(&built));
         assert!(extra.has_folder("only-in-init"));
         assert!(!built.has_folder("only-in-init"));
+    }
+
+    /// Every owning crate's `contribute`, as installed contributors in [`rule_set`]'s order.
+    fn contributors() -> Vec<Contributor> {
+        fn contributor(
+            name: &'static str,
+            contribute: fn(&mut DefinitionRuleSet, &RuleContext),
+        ) -> Contributor {
+            Contributor { name, contribute }
+        }
+        vec![
+            contributor("project-repo", |set, context| {
+                contribute_builtins(set, context.settings())
+            }),
+            contributor("checks", |set, context| {
+                bongos_checks::contribute(set, context.settings())
+            }),
+            contributor("checks-landing", |set, context| {
+                bongos_checks::landing::contribute(set, context.settings())
+            }),
+            contributor("lanes", |set, context| {
+                bongos_lanes::contribute(set, context.settings())
+            }),
+            contributor("pools", |set, context| {
+                bongos_pools::contribute(set, context.settings())
+            }),
+            contributor("unattended", |set, context| {
+                bongos_unattended::contribute(set, context.settings())
+            }),
+            contributor("project-profile", |set, context| {
+                bongos_project_profile::contribute(set, context.settings())
+            }),
+            contributor("supervision", |set, context| {
+                bongos_supervision::contribute(set, context.settings())
+            }),
+            contributor("graph", |set, context| {
+                bongos_graph::contribute(set, context.settings())
+            }),
+            contributor("workflow", |set, context| {
+                bongos_workflow::landing::contribute(set, context.settings())
+            }),
+        ]
+    }
+
+    fn installed(settings: CheckSettings) -> InstalledRules {
+        let mut rules = InstalledRules::new(settings);
+        for contributor in contributors() {
+            rules.install(contributor);
+        }
+        rules
+    }
+
+    /// Pools turned on and then off again give the rules of a start with pools off.
+    #[test]
+    fn pools_on_then_off_give_the_rules_of_a_start_with_pools_off() {
+        let off = CheckSettings::shipped().with("pools.enabled", false.into());
+        let on = CheckSettings::shipped().with("pools.enabled", true.into());
+        let fresh = installed(off.clone());
+        let mut toggled = installed(off.clone());
+        assert!(toggled.rebuild_with(Ok(on.clone())));
+        let while_on = toggled.set();
+        assert!(while_on.has_folder("pools"));
+        assert_ne!(while_on.snapshot(), fresh.set().snapshot());
+        assert!(toggled.rebuild_with(Ok(off.clone())));
+        assert_eq!(*toggled.set(), *fresh.set());
+        assert_eq!(toggled.set().snapshot(), fresh.set().snapshot());
+        // Each equals the rules the definitions check applies with no app.
+        assert_eq!(fresh.set().snapshot(), rule_set(&off).snapshot());
+        assert_eq!(while_on.snapshot(), rule_set(&on).snapshot());
+        for folder in ["pools", "queues", "triggers"] {
+            assert!(!toggled.set().has_folder(folder), "{folder} is off");
+        }
     }
 
     #[test]

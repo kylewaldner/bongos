@@ -94,7 +94,7 @@ pub(crate) fn register(workspace: &mut Workspace) {
                 }
             };
             let context = WorkflowsSettings::get_global(cx).validation_context();
-            let rules = bongos_project_repo::registered_checks(cx).definition_rule_set();
+            let rules = bongos_project_repo::installed_rules(cx);
             run(
                 workspace,
                 window,

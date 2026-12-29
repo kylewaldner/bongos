@@ -37,23 +37,26 @@ impl CheckSettings {
     /// shipped `default.json` (a key the store does not hold keeps its shipped value). With no
     /// settings store, the shipped settings.
     pub fn live(cx: &gpui::App) -> Self {
+        Self::try_live(cx).unwrap_or_else(|error| {
+            log::error!("{error:#}");
+            Self::shipped()
+        })
+    }
+
+    /// [`Self::live`], or why the settings store's merged settings could not be read.
+    pub fn try_live(cx: &gpui::App) -> anyhow::Result<Self> {
         let shipped = Self::shipped();
         let Some(store) = cx.try_global::<::settings::SettingsStore>() else {
-            return shipped;
+            return Ok(shipped);
         };
-        let merged = match serde_json::to_value(store.merged_settings()) {
-            Ok(merged) => merged,
-            Err(error) => {
-                log::error!("the merged settings do not serialize: {error}");
-                return shipped;
-            }
-        };
+        let merged = serde_json::to_value(store.merged_settings())
+            .map_err(|error| anyhow::anyhow!("the merged settings do not serialize: {error}"))?;
         let mut base = (*shipped.base).clone();
         lay_over(&mut base, merged);
-        Self {
+        Ok(Self {
             base: Arc::new(base),
             overrides: BTreeMap::new(),
-        }
+        })
     }
 
     /// A document with no keys: every reader gives its default.
