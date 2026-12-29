@@ -12,7 +12,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use bongos_work_model::files::write_atomic;
+use bongos_core::fs::{FileMode, WriteOptions, write_atomic_with_options};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -131,7 +131,14 @@ impl Snapshot {
                 path: path.to_path_buf(),
                 source,
             })?;
-        write_atomic(path, text.as_bytes()).map_err(|source| SnapshotError::Write {
+        write_atomic_with_options(
+            path,
+            text.as_bytes(),
+            WriteOptions {
+                mode: FileMode::KeepOrUmask,
+            },
+        )
+        .map_err(|source| SnapshotError::Write {
             path: path.to_path_buf(),
             source,
         })
