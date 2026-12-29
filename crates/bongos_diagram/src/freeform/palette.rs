@@ -21,9 +21,6 @@ pub struct State {
     visible: Option<bool>,
 }
 
-/// Registers this part at start-up.
-pub fn register(_cx: &mut App) {}
-
 /// Adds this part's actions and listeners to the root `div` of a freeform tab.
 pub fn bind(root: Div, cx: &Context<DiagramView>) -> Div {
     root.on_action(cx.listener(|this, _: &TogglePalette, _, cx| toggle(this, cx)))

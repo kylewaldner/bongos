@@ -469,9 +469,6 @@ fn read_listing(access: &Access, slug: &str) -> Result<DiagramListing, AgentErro
     Ok(build(slug, &diagram, &facts))
 }
 
-/// Registers this part of diagrams; nothing to register: the api is called, not dispatched.
-pub fn register(_cx: &mut App) {}
-
 #[cfg(test)]
 #[path = "agent_api_tests.rs"]
 mod tests;

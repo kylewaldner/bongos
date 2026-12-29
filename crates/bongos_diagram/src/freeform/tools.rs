@@ -5,7 +5,7 @@
 //! The group tool is the `Group` action's with nothing selected; the action itself lives in
 //! [`groups`](super::groups), which wraps a selection.
 
-use gpui::{AnyElement, App, Context, Div, MouseDownEvent};
+use gpui::{AnyElement, Context, Div, MouseDownEvent};
 
 use crate::actions::{ArrowTool, BoxTool, NoteTool, SelectTool, TextTool};
 use crate::view::DiagramView;
@@ -52,9 +52,6 @@ pub struct State {
     active: Tool,
     space_held: bool,
 }
-
-/// Registers this part at start-up.
-pub fn register(_cx: &mut App) {}
 
 /// Adds this part's actions and listeners to the root `div` of a freeform tab.
 pub fn bind(root: Div, cx: &Context<DiagramView>) -> Div {
