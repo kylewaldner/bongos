@@ -1,0 +1,451 @@
+//! The engine's parts, in the one order each kind of process starts them. A part is one engine
+//! crate's start or one named wiring call. The window ([`EngineRole::Window`], the app) and the
+//! engine host ([`EngineRole::Host`], `bongos --engine-host` and `bongos-headless`) both start
+//! their engine through [`init`], each with its own [`order`].
+//!
+//! The core of a process (its database, settings, shell environment, network and the [`Fs`]
+//! global) is set up by each binary before [`init`]. What a window starts between two parts (its
+//! views, its languages, the crates a headless binary never links) runs in the `between` hook,
+//! which is called after each part.
+
+use std::sync::Arc;
+
+use bongos_work::WorkDirs;
+use fs::Fs;
+use gpui::{App, Global};
+use settings::Settings as _;
+
+/// The kind of process an engine starts in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineRole {
+    /// The app, with its windows.
+    Window,
+    /// A process with no window that hosts a project's engine.
+    Host,
+}
+
+/// Which kinds of process start a part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartRole {
+    Both,
+    Window,
+    Host,
+}
+
+/// One part of the engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Part {
+    /// Watches the approvals of the open projects.
+    ApprovalsWatch,
+    /// The inbox's engine. A window starts it through its inbox crate (`bongos_inbox::init`
+    /// starts the engine itself, with its views); a host starts the engine alone.
+    InboxEngine,
+    /// Work: the window's work crate (with its views) or the engine's.
+    Work,
+    Workflow,
+    /// The MCP server: a window serves its agents, a host the nodes it launches.
+    Mcp,
+    Checks,
+    Lanes,
+    /// Notifications. A window also echoes them in its minibuffer, words presence by its focus and
+    /// meets what an engine host forwards to it.
+    Notify,
+    /// Only a host forwards its notifications to the windows attached to it, and words presence
+    /// by how many there are.
+    NotifyHost,
+    /// Only a headless engine sets up a hosted child.
+    HostedSetup,
+    Graph,
+    Pools,
+    GroupJobs,
+    /// Only a window installs what its group branch commands run on.
+    WorkSeams,
+    /// Only a window makes the `land-group` built-in choose each leaf's checks from its project.
+    LandingGroup,
+    ProjectProfile,
+    /// Only a runner (a host) caches the facts of its machine.
+    CacheFacts,
+    ProjectCheck,
+    Unattended,
+    Supervision,
+    /// The supervision writer, told whether it runs in a window.
+    SupervisionWriter,
+    EngineHost,
+    Authority,
+    /// Only a window attaches to or serves a project's host, before its projects open.
+    WindowHosting,
+    /// Only a window signs person approvals (none when started attachable, as an agent may drive
+    /// it).
+    ApprovalSigner,
+    /// Only a window keeps the group records where its row chips read them.
+    RecordsSink,
+}
+
+impl Part {
+    /// Which kinds of process start this part.
+    pub fn role(self) -> PartRole {
+        match self {
+            Part::NotifyHost | Part::HostedSetup | Part::CacheFacts => PartRole::Host,
+            Part::WorkSeams
+            | Part::LandingGroup
+            | Part::WindowHosting
+            | Part::ApprovalSigner
+            | Part::RecordsSink => PartRole::Window,
+            Part::ApprovalsWatch
+            | Part::InboxEngine
+            | Part::Work
+            | Part::Workflow
+            | Part::Mcp
+            | Part::Checks
+            | Part::Lanes
+            | Part::Notify
+            | Part::Graph
+            | Part::Pools
+            | Part::GroupJobs
+            | Part::ProjectProfile
+            | Part::ProjectCheck
+            | Part::Unattended
+            | Part::Supervision
+            | Part::SupervisionWriter
+            | Part::EngineHost
+            | Part::Authority => PartRole::Both,
+        }
+    }
+}
+
+const WINDOW_ORDER: &[Part] = &[
+    Part::ApprovalsWatch,
+    Part::ApprovalSigner,
+    Part::WindowHosting,
+    Part::InboxEngine,
+    Part::Work,
+    Part::Workflow,
+    Part::Checks,
+    Part::Lanes,
+    Part::Notify,
+    Part::Authority,
+    Part::Mcp,
+    Part::Graph,
+    Part::Pools,
+    Part::GroupJobs,
+    Part::WorkSeams,
+    Part::LandingGroup,
+    Part::RecordsSink,
+    Part::ProjectProfile,
+    Part::Unattended,
+    Part::Supervision,
+    Part::ProjectCheck,
+    Part::SupervisionWriter,
+    Part::EngineHost,
+];
+
+const HOST_ORDER: &[Part] = &[
+    Part::ApprovalsWatch,
+    Part::InboxEngine,
+    Part::Work,
+    Part::Workflow,
+    Part::Mcp,
+    Part::Checks,
+    Part::Lanes,
+    Part::Notify,
+    Part::NotifyHost,
+    Part::HostedSetup,
+    Part::Graph,
+    Part::Pools,
+    Part::GroupJobs,
+    Part::ProjectProfile,
+    Part::CacheFacts,
+    Part::ProjectCheck,
+    Part::Unattended,
+    Part::Supervision,
+    Part::SupervisionWriter,
+    Part::EngineHost,
+    Part::Authority,
+];
+
+/// The parts `role` starts, in order.
+pub fn order(role: EngineRole) -> &'static [Part] {
+    match role {
+        EngineRole::Window => WINDOW_ORDER,
+        EngineRole::Host => HOST_ORDER,
+    }
+}
+
+/// What the parts of an engine start from.
+pub struct EngineInputs {
+    pub fs: Arc<dyn Fs>,
+    pub work_dirs: WorkDirs,
+    pub mcp: bongos_mcp::McpDirs,
+    pub role: RoleInputs,
+}
+
+/// What only one kind of process gives its parts.
+pub enum RoleInputs {
+    Window(WindowInputs),
+    Host(HostInputs),
+}
+
+impl RoleInputs {
+    fn role(&self) -> EngineRole {
+        match self {
+            RoleInputs::Window(_) => EngineRole::Window,
+            RoleInputs::Host(_) => EngineRole::Host,
+        }
+    }
+}
+
+/// The window's halves of its parts that live in crates a headless binary never links, made by
+/// the app and called at their part's place.
+pub struct WindowInputs {
+    /// Whether the app was started attachable: then it signs no person approvals.
+    pub attached: bool,
+    /// The inbox with its views (`bongos_inbox::init`), for [`Part::InboxEngine`].
+    pub inbox_view: Box<dyn FnOnce(bongos_inbox_engine::InboxDirs, Arc<dyn Fs>, &mut App)>,
+    /// Work with its views (`bongos_work::init`), for [`Part::Work`].
+    pub work_view: Box<dyn FnOnce(Arc<dyn Fs>, WorkDirs, &mut App)>,
+    /// Installs the group branch commands' production seams, for [`Part::WorkSeams`].
+    pub production_seams: Box<dyn FnOnce(&mut App)>,
+    /// Sets where the group records go for the row chips (the cache lives in work's view crate),
+    /// for [`Part::RecordsSink`].
+    pub records_sink: Box<dyn FnOnce(&mut App)>,
+    /// Echoes a notification line in the active window, for [`Part::Notify`].
+    pub echo: Box<dyn Fn(&str, &mut App)>,
+}
+
+/// What only a host gives its parts: nothing yet.
+pub struct HostInputs;
+
+/// The parts this process started, in the order they started.
+#[derive(Default)]
+struct StartedParts(Vec<Part>);
+
+impl Global for StartedParts {}
+
+/// The parts this process started, in the order they started; empty before [`init`].
+pub fn started(cx: &App) -> &[Part] {
+    cx.try_global::<StartedParts>()
+        .map_or(&[], |started| started.0.as_slice())
+}
+
+/// Starts the parts of the engine in the order of the role `inputs` are for, calling `between`
+/// after each.
+pub fn init(inputs: EngineInputs, between: &mut dyn FnMut(Part, &mut App), cx: &mut App) {
+    let role = inputs.role.role();
+    let mut bodies = Bodies::new(inputs);
+    run(
+        order(role),
+        &mut |part, cx| bodies.start(part, cx),
+        between,
+        cx,
+    );
+}
+
+/// Records and starts each of `parts` in turn, calling `between` after each.
+pub(crate) fn run(
+    parts: &[Part],
+    start: &mut dyn FnMut(Part, &mut App),
+    between: &mut dyn FnMut(Part, &mut App),
+    cx: &mut App,
+) {
+    for &part in parts {
+        cx.default_global::<StartedParts>().0.push(part);
+        start(part, cx);
+        between(part, cx);
+    }
+}
+
+/// The inputs of the parts not started yet.
+struct Bodies {
+    fs: Arc<dyn Fs>,
+    work_dirs: Option<WorkDirs>,
+    mcp: Option<bongos_mcp::McpDirs>,
+    window: Option<WindowParts>,
+}
+
+/// The window's inputs, each taken by the part that uses it.
+struct WindowParts {
+    attached: bool,
+    inbox_view: Option<Box<dyn FnOnce(bongos_inbox_engine::InboxDirs, Arc<dyn Fs>, &mut App)>>,
+    work_view: Option<Box<dyn FnOnce(Arc<dyn Fs>, WorkDirs, &mut App)>>,
+    production_seams: Option<Box<dyn FnOnce(&mut App)>>,
+    records_sink: Option<Box<dyn FnOnce(&mut App)>>,
+    echo: Option<Box<dyn Fn(&str, &mut App)>>,
+}
+
+impl Bodies {
+    fn new(inputs: EngineInputs) -> Self {
+        let EngineInputs {
+            fs,
+            work_dirs,
+            mcp,
+            role,
+        } = inputs;
+        let window = match role {
+            RoleInputs::Window(window) => Some(WindowParts {
+                attached: window.attached,
+                inbox_view: Some(window.inbox_view),
+                work_view: Some(window.work_view),
+                production_seams: Some(window.production_seams),
+                records_sink: Some(window.records_sink),
+                echo: Some(window.echo),
+            }),
+            RoleInputs::Host(HostInputs) => None,
+        };
+        Self {
+            fs,
+            work_dirs: Some(work_dirs),
+            mcp: Some(mcp),
+            window,
+        }
+    }
+
+    fn is_window(&self) -> bool {
+        self.window.is_some()
+    }
+
+    /// The window's inputs; only a window part or a window half asks for them.
+    fn window(&mut self, part: Part) -> &mut WindowParts {
+        match self.window.as_mut() {
+            Some(window) => window,
+            None => panic!("{part:?} has a window body, and this is not a window"),
+        }
+    }
+
+    fn start(&mut self, part: Part, cx: &mut App) {
+        match part {
+            Part::ApprovalsWatch => bongos_approvals::watch(cx),
+            Part::ApprovalSigner => {
+                if self.window(part).attached {
+                    bongos_approvals::window::init_attached(cx);
+                } else {
+                    bongos_approvals::window::init_window(cx);
+                }
+            }
+            Part::WindowHosting => bongos_engine_host::install_window(window_hosting(cx), cx),
+            Part::InboxEngine => {
+                let root = &self
+                    .work_dirs
+                    .as_ref()
+                    .expect("the inbox starts before work")
+                    .root;
+                let dirs = bongos_inbox_engine::InboxDirs::new(root);
+                if self.is_window() {
+                    let fs = self.fs.clone();
+                    let view = self
+                        .window(part)
+                        .inbox_view
+                        .take()
+                        .expect("one inbox start");
+                    view(dirs, fs, cx);
+                } else {
+                    // The headless engine runs the refreshes of a remote authority's cache, which
+                    // deliver the remote inbox items into this maildir.
+                    bongos_inbox_engine::init_engine(dirs);
+                }
+            }
+            Part::Work => {
+                let dirs = self.work_dirs.take().expect("one work start");
+                let fs = self.fs.clone();
+                if self.is_window() {
+                    let view = self.window(part).work_view.take().expect("one work start");
+                    view(fs, dirs, cx);
+                } else {
+                    bongos_work::init(fs, dirs, cx);
+                }
+            }
+            Part::Workflow => bongos_workflow::init(cx),
+            Part::Mcp => {
+                let dirs = self.mcp.take().expect("one MCP start");
+                if self.is_window() {
+                    bongos_mcp::init(dirs, cx);
+                } else {
+                    // The nodes this host launches reach its own MCP server (`mcp-<host pid>.sock`),
+                    // so their outcome reports go to the engine that runs them.
+                    bongos_mcp::init_headless(dirs, cx);
+                }
+            }
+            Part::Checks => bongos_checks::init(cx),
+            Part::Lanes => bongos_lanes::init(cx),
+            Part::Notify => {
+                bongos_notify::init(cx);
+                if self.is_window() {
+                    let echo = self.window(part).echo.take().expect("one notify start");
+                    bongos_notify::set_echo(cx, echo);
+                    bongos_notify::set_presence_provider(
+                        cx,
+                        Box::new(|cx| bongos_notify::Presence::Window {
+                            focused: cx.active_window().is_some(),
+                        }),
+                    );
+                    // What an engine host forwards to this window meets the window's own focus
+                    // rule here.
+                    bongos_engine_host::HostNotifications::observe_received(cx, |event, cx| {
+                        bongos_notify::receive_forwarded(event, cx)
+                    });
+                }
+            }
+            Part::NotifyHost => {
+                bongos_notify::set_presence_provider(
+                    cx,
+                    Box::new(|cx| bongos_notify::Presence::Host {
+                        window_clients: bongos_engine_host::WriterHosts::notifications(cx)
+                            .iter()
+                            .map(bongos_engine_host::HostNotifications::window_clients)
+                            .sum(),
+                    }),
+                );
+                bongos_notify::set_forwarder(
+                    cx,
+                    Box::new(|event, cx| {
+                        for notifications in bongos_engine_host::WriterHosts::notifications(cx) {
+                            notifications.broadcast(event.clone());
+                        }
+                    }),
+                );
+            }
+            Part::HostedSetup => bongos_hosted_setup::init(cx),
+            Part::Graph => bongos_graph::init(cx),
+            Part::Pools => bongos_pools::init(cx),
+            Part::GroupJobs => bongos_lanes::group_jobs::init(cx),
+            Part::WorkSeams => {
+                let seams = self
+                    .window(part)
+                    .production_seams
+                    .take()
+                    .expect("one seams start");
+                seams(cx);
+            }
+            Part::LandingGroup => bongos_checks::landing_group::install(cx),
+            Part::RecordsSink => {
+                let sink = self.window(part).records_sink.take().expect("one sink");
+                sink(cx);
+            }
+            Part::ProjectProfile => bongos_project_profile::init(cx),
+            Part::CacheFacts => crate::cache_facts::init(cx),
+            Part::ProjectCheck => crate::project_check::init(cx),
+            Part::Unattended => bongos_unattended::init(cx),
+            Part::Supervision => bongos_supervision::init(cx),
+            Part::SupervisionWriter => bongos_supervision::init_writer(self.is_window(), cx),
+            Part::EngineHost => bongos_engine_host::init(cx),
+            Part::Authority => bongos_authority::init(cx),
+        }
+    }
+}
+
+/// How a window attaches to or serves a project's host: the first process to open a project holds
+/// its writer (and serves its socket while lanes are on), a later one attaches to it.
+fn window_hosting(cx: &App) -> bongos_engine_host::WindowHosting {
+    bongos_engine_host::WindowHosting {
+        bongos_version: release_channel::AppVersion::global(cx).to_string(),
+        log: paths::log_file().clone(),
+        hosts_dir: bongos_engine_host::default_hosts_dir(),
+        lanes_enabled: std::rc::Rc::new(|cx| bongos_lanes::LanesSettings::get_global(cx).enabled),
+        handover_times: std::rc::Rc::new(|cx| {
+            let host = &bongos_lanes::LanesSettings::get_global(cx).host;
+            bongos_engine_host::HandoverTimes {
+                start_timeout: host.start_timeout,
+                handover_timeout: host.handover_timeout,
+            }
+        }),
+    }
+}

@@ -21,6 +21,8 @@ bongos_confine globals=0 static_registries=1
 bongos_diagram globals=14 static_registries=0
 bongos_emacs globals=18 static_registries=0
 bongos_engine_host globals=12 static_registries=0
+# StartedParts: the engine parts a process started, for later requires checks; it replaces nothing yet.
+bongos_engine_start globals=1 static_registries=0
 bongos_extensions globals=3 static_registries=0
 bongos_graph globals=1 static_registries=0
 bongos_hosted_ui globals=1 static_registries=0

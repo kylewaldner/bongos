@@ -502,10 +502,10 @@ fn only_a_window_start_sets_up_a_signer() {
     assert_eq!(
         census(&sources, init),
         vec![
-            ("bongos/src/main.rs".to_string(), 1),
             ("bongos_approvals/src/window.rs".to_string(), 1),
+            ("bongos_engine_start/src/engine_parts.rs".to_string(), 1),
         ],
-        "the window start is defined once and called once, by the app's start"
+        "the window start is defined once and called once, by the window's engine parts"
     );
     assert_eq!(
         census(&sources, set),
