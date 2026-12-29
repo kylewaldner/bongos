@@ -360,7 +360,7 @@ pub fn moved_tests(name: &str) -> usize {
 /// `KeyFor` row once per distinct `(binding count, action)`, and a `Registered` row makes none.
 pub fn census_count(cx: &TestAppContext, rows: &[Row]) -> usize {
     let mut sizes: Vec<(Loaded, usize)> = Vec::new();
-    let mut forward: HashSet<(usize, &str, &[&str])> = HashSet::new();
+    let mut forward: HashSet<(usize, String, String)> = HashSet::new();
     let mut reverse: HashSet<(usize, &str)> = HashSet::new();
     for row in rows {
         for loaded in row.load.expand() {
@@ -378,7 +378,11 @@ pub fn census_count(cx: &TestAppContext, rows: &[Row]) -> usize {
                     reverse.insert((size, action));
                 }
                 _ => {
-                    forward.insert((size, row.keys, row.contexts));
+                    forward.insert((
+                        size,
+                        normalize_keys(row.keys),
+                        format!("{:?}", stack(row.contexts)),
+                    ));
                 }
             }
         }
@@ -696,6 +700,30 @@ mod tests {
             census_count(cx, &[kill, key_for("emacs::YankRectangle")]),
             2
         );
+    }
+
+    #[gpui::test]
+    fn two_spellings_of_the_same_query_count_once(cx: &mut TestAppContext) {
+        init(cx);
+        let load = Load::Files(LINUX_EMACS_FILES);
+        let row = Row {
+            keys: "shift-cmd-x",
+            ..pending_row(load, "ctrl-x")
+        };
+        let respelled = Row {
+            keys: "cmd-shift-x",
+            ..row
+        };
+        assert_eq!(census_count(cx, &[row, respelled]), 1);
+        let spaced = Row {
+            contexts: &["Editor   mode  =  full"],
+            ..row
+        };
+        let tight = Row {
+            contexts: &["Editor mode=full"],
+            ..row
+        };
+        assert_eq!(census_count(cx, &[spaced, tight]), 1);
     }
 
     #[gpui::test]
