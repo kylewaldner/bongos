@@ -43,6 +43,7 @@ use bongos_checks_model::verdict::{
     MAX_PARTS, NoVerdictReason, ScopeAnswer, Verdict, combine, parse_plan_answer,
     parse_scope_answer, union_failing,
 };
+use bongos_core::cancel::CancelToken;
 use bongos_project_repo::{StateTx, StateWriter};
 use bongos_workflow::RunId;
 use bongos_workflow_model::NodeKey;
@@ -56,7 +57,7 @@ use crate::evidence_store::{evidence_prefix, scan_records_in, store_record, task
 use crate::pin::Pin;
 use crate::pools::{CheckClock, CheckPools, Holder, PoolLease, PoolRequest, WaitStatus};
 use crate::process::{
-    self, PartConfinement, PartOutcome, PartScope, PartSpec, PartStart, ProcessRole, StopHandle,
+    self, PartConfinement, PartOutcome, PartScope, PartSpec, PartStart, ProcessRole,
     kill_orphan_parts, run_part,
 };
 use crate::settings::TaskChecksSettings;
@@ -147,7 +148,7 @@ pub struct CheckRun {
     pub clean: bool,
     pub settings: TaskChecksSettings,
     pub writer: Arc<StateWriter>,
-    pub stop: StopHandle,
+    pub stop: CancelToken,
     pub now: Now,
     pub on_changed: Option<OnChanged>,
     /// The project, named in every pool request.
@@ -197,7 +198,8 @@ impl CheckRun {
             let Verdict::NoVerdict(reason) = &record.verdict else {
                 return Ok(record);
             };
-            if *reason == NoVerdictReason::Cancelled || rerun >= reruns || self.stop.is_stopped() {
+            if *reason == NoVerdictReason::Cancelled || rerun >= reruns || self.stop.is_cancelled()
+            {
                 return Ok(record);
             }
             rerun += 1;
@@ -218,7 +220,7 @@ impl CheckRun {
     /// Sleeps `duration` on the run's clock; false when the run was stopped first.
     async fn pause(&self, duration: Duration) -> bool {
         let mut sleep = self.clock.sleep(duration);
-        let mut stopped = pin!(self.stop.stopped());
+        let mut stopped = pin!(self.stop.cancelled());
         std::future::poll_fn(|cx| {
             if stopped.as_mut().poll(cx).is_ready() {
                 return Poll::Ready(false);
@@ -344,7 +346,7 @@ impl CheckRun {
         // False once the run must start no further part; the running ones still end.
         let mut starting = true;
         loop {
-            if self.stop.is_stopped() || (stops_early && has_fail(&lock(&shared))) {
+            if self.stop.is_cancelled() || (stops_early && has_fail(&lock(&shared))) {
                 starting = false;
             }
             if starting
@@ -353,7 +355,7 @@ impl CheckRun {
             {
                 match self.wait_for_pools(n, total).await {
                     // A stop seen with the grant: the lease drops and no process starts.
-                    Waited::Granted(_) if self.stop.is_stopped() => starting = false,
+                    Waited::Granted(_) if self.stop.is_cancelled() => starting = false,
                     Waited::Granted(lease) => {
                         running.push(Box::pin(self.run_one(n, total, lease, &shared, part_scope)));
                     }
@@ -386,7 +388,7 @@ impl CheckRun {
                     // The other parts' processes run on threads of their own and would outlive
                     // their leases if the futures were dropped: stop them and let each end.
                     starting = false;
-                    self.stop.stop();
+                    self.stop.cancel();
                     first_error.get_or_insert(error);
                 }
             }
@@ -436,7 +438,7 @@ impl CheckRun {
         }
         let limit = Duration::from_secs(u64::from(self.settings.pool_wait_limit_hours) * 3600);
         let mut limit_reached = self.clock.sleep(limit);
-        let mut stopped = pin!(self.stop.stopped());
+        let mut stopped = pin!(self.stop.cancelled());
         enum End {
             Ready(Result<PoolLease, String>),
             Limit,
@@ -646,7 +648,7 @@ impl CheckRun {
             .count();
         let mut verdict = combine(&verdicts);
         if (verdict.is_pass() || verdicts.is_empty()) && passed < total as usize {
-            let reason = if self.stop.is_stopped() {
+            let reason = if self.stop.is_cancelled() {
                 NoVerdictReason::Cancelled
             } else {
                 NoVerdictReason::Interrupted

@@ -1,12 +1,13 @@
 //! Cross-process advisory locks on files, shared by every task in one process.
 //!
-//! `flock` belongs to an open file description, so two handles on one lock file in one process
-//! exclude each other and can deadlock that process. The registry therefore owns at most one open
-//! `File` per lock path. A caller first takes the registry's async mutex for the path (tasks of one
-//! process queue there, never on the file), then the file lock with `File::try_lock`, retried
-//! after an async timer (10 ms doubling to 250 ms). Nothing calls the blocking `File::lock`, so no
-//! executor thread ever waits on another process. Dropping the guard unlocks the file, then frees
-//! the mutex.
+//! `flock` belongs to an open file description, and `bongos_core`'s `try_lock` opens a new one on
+//! every attempt, so two attempts on one lock file in one process exclude each other and can
+//! deadlock that process. The registry therefore lets at most one task per path attempt the file
+//! lock at a time (it keeps one `LockFile` per path, opened once). A caller first takes the registry's async mutex for the path (tasks of one
+//! process queue there, never on the file), then the file lock with `bongos_core::lock`'s
+//! `try_lock`, retried after an async timer (10 ms doubling to 250 ms). Nothing calls the blocking
+//! `lock_blocking`, so no executor thread ever waits on another process. Dropping the guard
+//! unlocks the file, then frees the mutex.
 //!
 //! Two kinds of lock exist:
 //! - the state lock, `<install_root>/manifest/.lock`, held only for short local reads and writes of
@@ -19,9 +20,10 @@
 
 use std::{
     collections::HashMap,
-    fmt,
-    fs::{self, File, OpenOptions, TryLockError},
+    fmt, fs,
+    future::Future,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -30,9 +32,12 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
+use bongos_core::{
+    lock::{LockFile, LockGuard as FileGuard, LockOptions},
+    time::{AsyncClock, Clock, Timestamp},
+};
 use futures::{
-    FutureExt as _,
-    future::{BoxFuture, Either, select},
+    future::{Either, select},
     lock::{Mutex as AsyncMutex, OwnedMutexGuard},
 };
 
@@ -49,18 +54,29 @@ const FIRST_BACKOFF: Duration = Duration::from_millis(10);
 const MAX_BACKOFF: Duration = Duration::from_millis(250);
 
 /// Time for the lock waits: the app passes its background executor, so tests run on fake time.
-pub trait LockClock: Send + Sync + 'static {
-    fn now(&self) -> Instant;
-    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()>;
-}
+pub use bongos_core::time::AsyncClock as LockClock;
 
-impl LockClock for gpui::BackgroundExecutor {
-    fn now(&self) -> Instant {
-        gpui::BackgroundExecutor::now(self)
+/// `bongos_core`'s clock traits for the GPUI background executor, which core cannot name.
+struct ExecutorClock(gpui::BackgroundExecutor);
+
+impl Clock for ExecutorClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_system_time(std::time::SystemTime::now())
     }
 
-    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
-        self.timer(duration).boxed()
+    fn monotonic(&self) -> Instant {
+        self.0.now()
+    }
+
+    /// Blocks the calling thread. The registry never calls it; it only uses `timer`.
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}
+
+impl AsyncClock for ExecutorClock {
+    fn timer(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(self.0.timer(duration))
     }
 }
 
@@ -98,32 +114,25 @@ impl fmt::Display for LockWaitCancelled {
 
 impl std::error::Error for LockWaitCancelled {}
 
-/// The lock file, opened once and kept open for the life of the registry.
+/// The path's `LockFile`, opened once and kept for the life of the registry; each `try_lock` on
+/// it opens its own file description.
 #[derive(Default)]
 struct Slot {
-    file: Option<File>,
+    file: Option<LockFile>,
 }
 
 /// A held lock: the path's async mutex and the file lock. Dropping it unlocks the file first, then
 /// frees the mutex.
 pub struct LockGuard {
     path: PathBuf,
-    slot: OwnedMutexGuard<Slot>,
+    // Declared before the slot: the file lock is released first, then the mutex is freed.
+    _file_lock: FileGuard,
+    _slot: OwnedMutexGuard<Slot>,
 }
 
 impl LockGuard {
     pub fn path(&self) -> &Path {
         &self.path
-    }
-}
-
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        if let Some(file) = &self.slot.file
-            && let Err(error) = file.unlock()
-        {
-            log::error!("unlocking {}: {error}", self.path.display());
-        }
     }
 }
 
@@ -141,13 +150,19 @@ impl gpui::Global for GlobalLockRegistry {}
 
 /// The process-wide lock registry. The app creates one; a test creates one per simulated process.
 pub struct LockRegistry {
-    clock: Arc<dyn LockClock>,
+    clock: Arc<dyn AsyncClock>,
     state_limit: Duration,
     slots: Mutex<HashMap<PathBuf, Arc<AsyncMutex<Slot>>>>,
 }
 
 impl LockRegistry {
-    pub fn new(clock: Arc<dyn LockClock>) -> Self {
+    /// A registry that waits on `executor`'s timers.
+    pub fn new(executor: Arc<gpui::BackgroundExecutor>) -> Self {
+        Self::with_clock(Arc::new(ExecutorClock((*executor).clone())))
+    }
+
+    /// A registry that waits on `clock`.
+    pub fn with_clock(clock: Arc<dyn AsyncClock>) -> Self {
         Self {
             clock,
             state_limit: STATE_LOCK_LIMIT,
@@ -203,7 +218,11 @@ impl LockRegistry {
         let Some(mut slot) = slot.try_lock_owned() else {
             return Ok(None);
         };
-        Ok(try_lock_file(&key, &mut slot)?.then(|| LockGuard { path: key, slot }))
+        Ok(try_lock_file(&key, &mut slot)?.map(|file_lock| LockGuard {
+            path: key,
+            _file_lock: file_lock,
+            _slot: slot,
+        }))
     }
 
     /// Takes the lock at `path`. The wait fails with `LockTimedOut` after `limit`, or with
@@ -214,7 +233,7 @@ impl LockRegistry {
         limit: Option<Duration>,
         cancel: Option<&AtomicBool>,
     ) -> Result<LockGuard> {
-        let deadline = limit.map(|limit| self.clock.now() + limit);
+        let deadline = limit.map(|limit| self.clock.monotonic() + limit);
         let (key, slot) = self.slot(path)?;
         let mut backoff = FIRST_BACKOFF;
 
@@ -227,7 +246,7 @@ impl LockRegistry {
                 loop {
                     self.check_cancel(&key, cancel)?;
                     let wait = self.next_wait(&key, deadline, limit, backoff)?;
-                    match select(turn, self.clock.sleep(wait)).await {
+                    match select(turn, self.clock.timer(wait)).await {
                         Either::Left((slot, _)) => break slot,
                         Either::Right((_, pending)) => turn = pending,
                     }
@@ -238,11 +257,15 @@ impl LockRegistry {
 
         loop {
             self.check_cancel(&key, cancel)?;
-            if try_lock_file(&key, &mut slot)? {
-                return Ok(LockGuard { path: key, slot });
+            if let Some(file_lock) = try_lock_file(&key, &mut slot)? {
+                return Ok(LockGuard {
+                    path: key,
+                    _file_lock: file_lock,
+                    _slot: slot,
+                });
             }
             let wait = self.next_wait(&key, deadline, limit, backoff)?;
-            self.clock.sleep(wait).await;
+            self.clock.timer(wait).await;
             backoff = (backoff * 2).min(MAX_BACKOFF);
         }
     }
@@ -268,7 +291,7 @@ impl LockRegistry {
         let Some(deadline) = deadline else {
             return Ok(backoff);
         };
-        let now = self.clock.now();
+        let now = self.clock.monotonic();
         if now >= deadline {
             return Err(LockTimedOut {
                 path: path.to_path_buf(),
@@ -300,28 +323,19 @@ impl LockRegistry {
     }
 }
 
-/// One `try_lock` on the slot's file, opening it the first time. `false` means another process
+/// One `try_lock` on the slot's file, opening it the first time. `None` means another process
 /// (or another registry) holds it.
-fn try_lock_file(path: &Path, slot: &mut Slot) -> Result<bool> {
+fn try_lock_file(path: &Path, slot: &mut Slot) -> Result<Option<FileGuard>> {
     let file = match &mut slot.file {
         Some(file) => file,
         empty => empty.insert(
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(path)
-                .with_context(|| format!("opening {}", path.display()))?,
+            LockFile::open(path, LockOptions::default().mode(0o666))
+                .with_context(|| format!("opening {}", path.display()))?
+                .with_context(|| format!("{} vanished while opening", path.display()))?,
         ),
     };
-    match file.try_lock() {
-        Ok(()) => Ok(true),
-        Err(TryLockError::WouldBlock) => Ok(false),
-        Err(TryLockError::Error(error)) => {
-            Err(error).with_context(|| format!("locking {}", path.display()))
-        }
-    }
+    file.try_lock()
+        .with_context(|| format!("locking {}", path.display()))
 }
 
 /// `<install_root>/manifest/.lock`.
@@ -340,22 +354,34 @@ pub fn version_lock_path(server_dir: &Path, version: &str) -> Result<PathBuf> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use bongos_core::time::FakeClock;
+    use futures::FutureExt as _;
     use futures::executor::block_on;
     use gpui::TestAppContext;
     use std::sync::atomic::AtomicUsize;
 
-    /// Real time, for tests that run on plain threads. A sleep blocks the thread, then yields once,
+    /// Real time, for tests that run on plain threads. A timer blocks the thread, then yields once,
     /// so other futures joined on the same thread (another task of this "process") get polled.
     pub(crate) struct ThreadClock;
 
-    impl LockClock for ThreadClock {
-        fn now(&self) -> Instant {
+    impl Clock for ThreadClock {
+        fn now(&self) -> Timestamp {
+            Timestamp::from_system_time(std::time::SystemTime::now())
+        }
+
+        fn monotonic(&self) -> Instant {
             Instant::now()
         }
 
-        fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
+        fn sleep(&self, duration: Duration) {
+            std::thread::sleep(duration);
+        }
+    }
+
+    impl AsyncClock for ThreadClock {
+        fn timer(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
             let mut slept = false;
-            futures::future::poll_fn(move |cx| {
+            Box::pin(futures::future::poll_fn(move |cx| {
                 if slept {
                     return std::task::Poll::Ready(());
                 }
@@ -363,13 +389,12 @@ pub(crate) mod tests {
                 slept = true;
                 cx.waker().wake_by_ref();
                 std::task::Poll::Pending
-            })
-            .boxed()
+            }))
         }
     }
 
     pub(crate) fn thread_registry() -> Arc<LockRegistry> {
-        Arc::new(LockRegistry::new(Arc::new(ThreadClock)))
+        Arc::new(LockRegistry::with_clock(Arc::new(ThreadClock)))
     }
 
     fn fake_time_registry(cx: &TestAppContext) -> Arc<LockRegistry> {
@@ -505,6 +530,41 @@ pub(crate) mod tests {
         let path = version_lock_path(&server_dir, "263.1.0").unwrap();
         let (_, slot) = this_process.slot(&path).unwrap();
         assert!(slot.try_lock_owned().is_some());
+    }
+
+    #[test]
+    fn test_backoff_doubles_from_10_ms_to_250_ms_until_the_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let clock = FakeClock::new();
+        let waiter = LockRegistry::with_clock(Arc::new(clock.clone()))
+            .with_state_limit(Duration::from_secs(2));
+        let _held = block_on(thread_registry().state_lock(root.path())).unwrap();
+
+        let error = block_on(waiter.state_lock(root.path())).unwrap_err();
+        assert!(error.downcast_ref::<LockTimedOut>().is_some(), "{error:#}");
+        let sleeps = clock.sleeps();
+        let millis: Vec<u128> = sleeps.iter().map(Duration::as_millis).collect();
+        assert_eq!(millis[..7], [10, 20, 40, 80, 160, 250, 250]);
+        assert!(sleeps.iter().all(|sleep| *sleep <= MAX_BACKOFF));
+        assert_eq!(clock.elapsed(), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn test_lock_file_is_kept_and_holds_the_old_format_after_release() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = thread_registry();
+        let path = state_lock_path(root.path());
+        drop(block_on(registry.state_lock(root.path())).unwrap());
+        assert!(path.exists());
+        // An old build wrote nothing or `"<pid>\n"`; either reads the same through core.
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        std::fs::write(&path, b"4242\n").unwrap();
+        let file = LockFile::open(&path, LockOptions::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(file.holder_pid(), Some(4242));
+        assert!(registry.try_acquire(&path).unwrap().is_some());
+        assert!(path.exists());
     }
 
     #[test]

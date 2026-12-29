@@ -16,7 +16,7 @@ doctest = false
 test-support = []
 
 [dependencies]
-bongos_work_model.workspace = true
+bongos_core.workspace = true
 futures.workspace = true
 hex.workspace = true
 pulldown-cmark.workspace = true

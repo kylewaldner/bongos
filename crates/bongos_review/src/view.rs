@@ -188,22 +188,11 @@ fn short_sha(oid: &str) -> String {
 
 /// `then` as an age at `now`: "just now", "3 minutes ago", "2 days ago".
 pub fn format_age(then: SystemTime, now: SystemTime) -> String {
-    let seconds = now.duration_since(then).unwrap_or_default().as_secs();
-    let (count, unit) = if seconds < 60 {
-        return "just now".to_string();
-    } else if seconds < 3600 {
-        (seconds / 60, "minute")
-    } else if seconds < 86_400 {
-        (seconds / 3600, "hour")
-    } else if seconds < 30 * 86_400 {
-        (seconds / 86_400, "day")
-    } else if seconds < 365 * 86_400 {
-        (seconds / (30 * 86_400), "month")
-    } else {
-        (seconds / (365 * 86_400), "year")
-    };
-    let plural = if count == 1 { "" } else { "s" };
-    format!("{count} {unit}{plural} ago")
+    bongos_core::time::format_age(
+        bongos_core::time::Timestamp::from_system_time(then),
+        bongos_core::time::Timestamp::from_system_time(now),
+        bongos_core::time::AgeStyle::Words,
+    )
 }
 
 fn layout_name(layout: ReviewLayout) -> &'static str {

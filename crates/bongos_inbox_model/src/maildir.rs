@@ -20,6 +20,7 @@
 
 use crate::format::{self, Item, Unreadable};
 use crate::name::{self, Flags, ParsedName, SEEN};
+use bongos_core::lock::{LockFile, LockGuard, LockOptions};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
@@ -319,12 +320,14 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 /// Takes the advisory lock on the file `path` names, held until the returned
-/// handle drops. Best effort: `None` when the file cannot be opened (read
-/// only) or the file system has no locks.
-fn lock_file(path: &Path) -> Option<File> {
-    let file = File::open(path).ok()?;
-    file.lock().ok()?;
-    Some(file)
+/// handle drops. The file is opened read-only, so a message that is not
+/// writable is still locked. Best effort: `None` when the file cannot be
+/// opened or the file system has no locks.
+fn lock_file(path: &Path) -> Option<LockGuard> {
+    LockFile::open(path, LockOptions::default().read_only(true))
+        .ok()??
+        .lock_blocking()
+        .ok()
 }
 
 /// Finishes an interrupted move whose destination `kept` already names the

@@ -10,13 +10,14 @@
 //! for the holder to bind it (the app and a command line launch can start at the same moment). No
 //! socket by then is an error, never a second instance.
 
-use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Read as _};
-use std::os::fd::AsRawFd as _;
-use std::os::unix::fs::{DirBuilderExt as _, FileExt as _, MetadataExt as _, OpenOptionsExt as _};
+use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::time::{Duration, Instant};
+
+use bongos_core::lock::{LockFile, LockGuard, LockOptions};
 
 use crate::location::InstanceLocation;
 
@@ -69,7 +70,7 @@ impl Clock for RealClock {
 pub struct InstanceGuard {
     socket: UnixDatagram,
     socket_path: std::path::PathBuf,
-    _lock: File,
+    _lock: LockGuard,
 }
 
 impl InstanceGuard {
@@ -113,16 +114,9 @@ pub enum Presence {
 /// instance is taken.
 pub fn claim(location: &InstanceLocation, clock: &dyn Clock) -> io::Result<Claim> {
     create_dir(&location.dir)?;
-    let mut lock = open_lock(&location.lock)?;
     let deadline = clock.now() + CONNECT_DEADLINE;
     loop {
-        if try_lock(&lock)? {
-            // A lock on a file no longer at the path (removed or replaced after it was opened)
-            // guards nothing: open whatever is there now and take that one's lock instead.
-            if !is_at(&lock, &location.lock)? {
-                lock = open_lock(&location.lock)?;
-                continue;
-            }
+        if let Some(lock) = try_lock_current(&location.lock)? {
             // A lock file removed while its holder lives lets a newcomer lock a fresh file, so a
             // socket that answers is a live instance: hand off to it rather than replace it.
             let live = UnixDatagram::unbound()?;
@@ -131,7 +125,7 @@ pub fn claim(location: &InstanceLocation, clock: &dyn Clock) -> io::Result<Claim
             }
             // Before the bind, so any process that reaches the socket reads this holder's pid
             // and never a crashed holder's.
-            write_pid(&lock)?;
+            lock.write_pid()?;
             let socket = bind(&location.socket)?;
             return Ok(Claim::Primary(InstanceGuard {
                 socket,
@@ -169,17 +163,11 @@ pub fn claim(location: &InstanceLocation, clock: &dyn Clock) -> io::Result<Claim
 /// Whether another process is the instance at `location`. A socket file left by a crash, with no
 /// lock holder, is [`Presence::Absent`].
 pub fn probe(location: &InstanceLocation) -> io::Result<Presence> {
-    let lock = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&location.lock)
-    {
-        Ok(lock) => lock,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Presence::Absent),
-        Err(error) => return Err(error),
+    let Some(lock) = open_lock(&location.lock, true)? else {
+        return Ok(Presence::Absent);
     };
-    // Closing `lock` frees the lock taken here.
-    Ok(if try_lock(&lock)? {
+    // Dropping the guard frees the lock taken here.
+    Ok(if lock.try_lock()?.is_some() {
         Presence::Absent
     } else {
         Presence::Running
@@ -191,21 +179,8 @@ pub fn probe(location: &InstanceLocation) -> io::Result<Presence> {
 /// [`Presence::Running`]: a crashed holder's pid stays in the file until the next instance
 /// overwrites it.
 pub fn holder_pid(location: &InstanceLocation) -> Option<i32> {
-    let mut text = String::new();
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&location.lock)
-        .ok()?
-        .read_to_string(&mut text)
-        .ok()?;
-    text.trim().parse::<i32>().ok().filter(|pid| *pid > 0)
-}
-
-/// Replaces the content of the held lock file with this process's pid.
-fn write_pid(lock: &File) -> io::Result<()> {
-    lock.set_len(0)?;
-    lock.write_all_at(format!("{}\n", std::process::id()).as_bytes(), 0)
+    let lock = open_lock(&location.lock, true).ok()??;
+    i32::try_from(lock.holder_pid()?).ok()
 }
 
 fn create_dir(dir: &Path) -> io::Result<()> {
@@ -215,23 +190,34 @@ fn create_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
-fn open_lock(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
+fn open_lock(path: &Path, existing_only: bool) -> io::Result<Option<LockFile>> {
+    LockFile::open(path, LockOptions::default().existing_only(existing_only))
 }
 
-/// Whether `file` is still the file at `path` (same device and inode). `false` when `path` is gone.
-fn is_at(file: &File, path: &Path) -> io::Result<bool> {
-    let open = file.metadata()?;
+/// Takes the lock of the file at `path`, creating it if missing. `None` when another open file
+/// holds it. A lock on a file no longer at the path (removed or replaced after it was opened)
+/// guards nothing, so the lock only counts when the path held one same file (device and inode)
+/// before the open and after the lock.
+fn try_lock_current(path: &Path) -> io::Result<Option<LockGuard>> {
+    loop {
+        let before = identity(path)?;
+        let Some(lock) = open_lock(path, false)? else {
+            return Ok(None);
+        };
+        let Some(guard) = lock.try_lock()? else {
+            return Ok(None);
+        };
+        if before.is_some() && before == identity(path)? {
+            return Ok(Some(guard));
+        }
+    }
+}
+
+/// The device and inode of what is at `path`, `None` when it is gone.
+fn identity(path: &Path) -> io::Result<Option<(u64, u64)>> {
     match fs::symlink_metadata(path) {
-        Ok(current) => Ok(open.dev() == current.dev() && open.ino() == current.ino()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Ok(metadata) => Ok(Some((metadata.dev(), metadata.ino()))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -245,37 +231,12 @@ fn bind(path: &Path) -> io::Result<UnixDatagram> {
     UnixDatagram::bind(path)
 }
 
-/// Takes the exclusive lock without blocking. `false` when another open file holds it.
-fn try_lock(file: &File) -> io::Result<bool> {
-    let locked = retry_on_eintr(|| {
-        // SAFETY: the descriptor belongs to `file`, which outlives the call.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    });
-    match locked {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
-fn retry_on_eintr<T>(mut call: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    loop {
-        match call() {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            result => return result,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::location::LocationInputs;
     use std::cell::Cell;
+    use std::fs::File;
     use std::os::unix::fs::FileTypeExt as _;
     use std::sync::{Arc, Barrier, Condvar, Mutex};
 
@@ -349,10 +310,13 @@ mod tests {
     }
 
     /// Holds the lock from an open file of its own, as another process would, without binding.
-    fn hold_lock(path: &Path) -> File {
-        let file = OpenOptions::new().read(true).open(path).unwrap();
-        assert!(try_lock(&file).unwrap());
-        file
+    fn hold_lock(path: &Path) -> LockGuard {
+        open_lock(path, true)
+            .unwrap()
+            .unwrap()
+            .try_lock()
+            .unwrap()
+            .unwrap()
     }
 
     fn assert_answers(guard: &InstanceGuard, client: &UnixDatagram) {
@@ -378,19 +342,6 @@ mod tests {
         let client = UnixDatagram::unbound().unwrap();
         client.connect(&location.socket).unwrap();
         assert_answers(&guard, &client);
-
-        // An interrupted flock is retried rather than reported.
-        let calls = Cell::new(0);
-        let result = retry_on_eintr(|| {
-            calls.set(calls.get() + 1);
-            if calls.get() < 3 {
-                Err(io::Error::from(io::ErrorKind::Interrupted))
-            } else {
-                Ok(7)
-            }
-        });
-        assert_eq!(result.unwrap(), 7);
-        assert_eq!(calls.get(), 3);
     }
 
     #[test]
@@ -509,14 +460,6 @@ mod tests {
         fs::remove_file(&location.lock).unwrap();
         let client = secondary(claim(&location, &StepClock::default()));
         assert_answers(&guard, &client);
-
-        // A lock on a file that was removed, or replaced by another, guards nothing.
-        let open = File::open(&location.lock).unwrap();
-        assert!(is_at(&open, &location.lock).unwrap());
-        fs::remove_file(&location.lock).unwrap();
-        assert!(!is_at(&open, &location.lock).unwrap());
-        File::create(&location.lock).unwrap();
-        assert!(!is_at(&open, &location.lock).unwrap());
     }
 
     #[test]
@@ -566,6 +509,28 @@ mod tests {
         let _client = secondary(claim(&location, &StepClock::default()));
         assert_eq!(holder_pid(&location), Some(own_pid()));
         drop(guard);
+    }
+
+    #[test]
+    fn retained_lock_file_of_a_released_holder_keeps_its_pid_and_can_be_claimed() {
+        let root = tempfile::tempdir().unwrap();
+        let location = location(root.path());
+        drop(primary(claim(&location, &StepClock::default())));
+        // The kernel freed the lock; the file stays with the last holder's pid, as old builds left it.
+        assert!(location.lock.exists());
+        assert_eq!(probe(&location).unwrap(), Presence::Absent);
+        assert_eq!(holder_pid(&location), Some(own_pid()));
+        assert_eq!(
+            fs::read(&location.lock).unwrap(),
+            format!("{}\n", own_pid()).into_bytes()
+        );
+        // A pid written by hand in the old format is read, and the next holder rewrites it whole.
+        fs::write(&location.lock, b"4242\n").unwrap();
+        assert_eq!(holder_pid(&location), Some(4242));
+        let guard = primary(claim(&location, &StepClock::default()));
+        assert_eq!(holder_pid(&location), Some(own_pid()));
+        drop(guard);
+        assert!(location.lock.exists());
     }
 
     #[test]

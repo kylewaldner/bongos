@@ -220,6 +220,7 @@ bongos_definition_reader = { path = "crates/bongos_definition_reader" }
 bongos_definitions_check = { path = "crates/bongos_definitions_check" }
 bongos_definitions_check_model = { path = "crates/bongos_definitions_check_model" }
 bongos_confine = { path = "crates/bongos_confine" }
+bongos_core = { path = "crates/bongos_core" }
 bongos_diagram = { path = "crates/bongos_diagram" }
 bongos_diagram_model = { path = "crates/bongos_diagram_model" }
 bongos_diagram_share = { path = "crates/bongos_diagram_share" }

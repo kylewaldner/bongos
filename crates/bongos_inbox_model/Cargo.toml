@@ -13,6 +13,7 @@ path = "src/bongos_inbox_model.rs"
 doctest = false
 
 [dependencies]
+bongos_core.workspace = true
 chrono.workspace = true
 libc.workspace = true
 log.workspace = true

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use bongos_core::time::SystemClock;
 use bongos_notify_model::{BURST_WINDOW, Burst, CommandRunner, Decision, Dedupe, Policy, decide};
 pub use bongos_notify_model::{
     Clock, Event, Notification, NotificationSink, Presence, Source, Target, Undelivered, run_key,
@@ -36,19 +37,12 @@ actions!(
     ]
 );
 
-/// The time since this clock was made, from the system's monotonic clock.
-struct MonotonicClock(Instant);
-
-impl Clock for MonotonicClock {
-    fn now(&self) -> Duration {
-        self.0.elapsed()
-    }
-}
-
 /// The notifier of this process: what was seen, the open bursts and their timers, and the sink.
 /// Its state lives on the main thread; dropping it drops the pending timers.
 pub struct Notifier {
     clock: Arc<dyn Clock>,
+    /// The clock's monotonic instant when the notifier was set up.
+    start: Instant,
     sink: Arc<dyn NotificationSink>,
     dedupe: Dedupe,
     burst: Burst,
@@ -59,6 +53,13 @@ pub struct Notifier {
 }
 
 impl Global for Notifier {}
+
+impl Notifier {
+    /// The time since the notifier was set up, on the clock's monotonic instants.
+    fn elapsed(&self) -> Duration {
+        self.clock.monotonic().saturating_duration_since(self.start)
+    }
+}
 
 struct PresenceProvider(Box<dyn Fn(&App) -> Presence>);
 
@@ -151,7 +152,7 @@ pub fn init(cx: &mut App) {
     let runner = sinks::process_runner();
     let on_click = click_channel(runner, cx);
     init_with(
-        Arc::new(MonotonicClock(Instant::now())),
+        Arc::new(SystemClock::new()),
         sinks::default_sink(on_click),
         cx,
     );
@@ -238,6 +239,7 @@ fn toggle(cx: &mut App) {
 pub fn init_with(clock: Arc<dyn Clock>, sink: Arc<dyn NotificationSink>, cx: &mut App) {
     register_actions(cx);
     cx.set_global(Notifier {
+        start: clock.monotonic(),
         clock,
         sink,
         dedupe: Dedupe::new(),
@@ -313,7 +315,7 @@ fn accept(event: Event, cx: &mut App) {
         return;
     }
     cx.update_global::<Notifier, _>(|notifier, cx| {
-        let now = notifier.clock.now();
+        let now = notifier.elapsed();
         if !notifier.dedupe.check(&event.key, now) {
             return;
         }
@@ -345,7 +347,7 @@ fn flush(source: Source, cx: &mut App) {
         if let Some(timer) = notifier.timers.remove(&source) {
             timer.detach();
         }
-        let now = notifier.clock.now();
+        let now = notifier.elapsed();
         let due = notifier.burst.due(now, policy.sound);
         for closed in &due {
             notifier.timers.remove(&closed.source());
