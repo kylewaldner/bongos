@@ -95,9 +95,11 @@ const CHECKS_WITH_KEYS: &[&str] = &[
 /// The trees a checks node may run on.
 const CHECKS_TREES: &[&str] = &["tip", "base"];
 
+/// The message for a definition that names the retired `codex` agent kind.
+pub const RETIRED_AGENT_TEXT: &str = "the codex agent kind was retired; use claude";
+
 /// The permission modes an agent node may declare: the modes Claude Code accepts (checked on
-/// 2.1.322, where `manual` replaced `default`) and `default`, which stays accepted and means
-/// workspace-write on Codex.
+/// 2.1.322, where `manual` replaced `default`) and `default`, which stays accepted.
 pub const PERMISSION_MODES: &[&str] = &[
     "acceptEdits",
     "auto",
@@ -551,6 +553,22 @@ impl<'a> Validator<'a> {
             }
         }
 
+        // A `[defaults]` naming the retired agent kind is reported once on its own when every
+        // agent node overrides it; a node that inherits it reports the problem itself.
+        if definition.defaults.retired_agent
+            && !definition.nodes.iter().any(|node| {
+                node.kind.value == NodeKind::Agent
+                    && node.settings.agent.is_none()
+                    && !node.settings.retired_agent
+            })
+        {
+            self.error(
+                None,
+                definition.defaults.lines.agent.unwrap_or(1),
+                format!("defaults: {RETIRED_AGENT_TEXT}"),
+            );
+        }
+
         if definition.instances == Some(0) {
             self.error(
                 None,
@@ -817,6 +835,20 @@ impl<'a> Validator<'a> {
         let own = &node.settings;
         let ceilings = &context.ceilings;
 
+        if own.retired_agent {
+            self.error(
+                Some(name),
+                own.lines.agent.unwrap_or(node.line),
+                RETIRED_AGENT_TEXT,
+            );
+        } else if own.agent.is_none() && defaults.retired_agent {
+            self.error(
+                Some(name),
+                defaults.lines.agent.unwrap_or(node.line),
+                RETIRED_AGENT_TEXT,
+            );
+        }
+
         if let Some((mode, line, inherited)) = pick(
             own.permission_mode.as_ref(),
             own.lines.permission_mode,
@@ -894,24 +926,6 @@ impl<'a> Validator<'a> {
         }
 
         let agent = own.agent.or(defaults.agent).unwrap_or(AgentKind::Claude);
-        // Codex's strict output schema has no `oneOf` and wants every nested property required,
-        // which the schema of a graph_edits field cannot be made into without changing what it
-        // accepts; such a node uses the claude agent kind.
-        if agent == AgentKind::Codex {
-            for field in &node.output {
-                if field.field_type == FieldType::GraphEdits {
-                    self.error(
-                        Some(name),
-                        field.line,
-                        format!(
-                            "output {} is graph_edits, which the codex agent kind cannot return; \
-                             use agent = \"claude\" for this node",
-                            field.name
-                        ),
-                    );
-                }
-            }
-        }
         let (tools, lines) = match &own.allowed_tools {
             Some(tools) => (tools, &own.lines.allowed_tools),
             None => match &defaults.allowed_tools {
@@ -993,16 +1007,6 @@ impl<'a> Validator<'a> {
     ) {
         let source = from_defaults(inherited);
         let Some(rest) = tool.strip_prefix("mcp__") else {
-            if agent == AgentKind::Codex && tool.starts_with("Bash(") {
-                self.warning(
-                    Some(node),
-                    line,
-                    format!(
-                        "'{tool}'{source}: codex does not limit commands by pattern, so this \
-                         entry has no effect on a codex node"
-                    ),
-                );
-            }
             return;
         };
         let (server, tool_name) = rest.split_once("__").unwrap_or((rest, ""));
@@ -1042,13 +1046,6 @@ impl<'a> Validator<'a> {
                     "MCP server '{server}'{source} is not installed for {cli}; install it with \
                      `{cli} mcp add`, or remove it from allowed_tools"
                 ),
-            );
-        }
-        if agent == AgentKind::Codex && tool_name != "*" {
-            self.error(
-                Some(node),
-                line,
-                format!("'{tool}'{source}: codex limits MCP by server; use mcp__{server}__*"),
             );
         }
     }
