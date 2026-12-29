@@ -25,7 +25,7 @@ use bongos_diagram_model::{Node, NodeMeta, NodeRole, NodeType};
 use bongos_work::WriteError;
 use bongos_work_model::commands::Context as WorkContext;
 use gpui::{
-    AnyElement, App, Context, Div, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Task, Window, div,
+    AnyElement, Context, Div, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Task, Window, div,
     prelude::*, px,
 };
 use theme::ActiveTheme as _;
@@ -83,9 +83,6 @@ impl Default for State {
         }
     }
 }
-
-/// Registers this part at start-up.
-pub fn register(_cx: &mut App) {}
 
 /// Adds this part's actions and listeners to the root `div` of a freeform tab.
 pub fn bind(root: Div, _cx: &Context<DiagramView>) -> Div {
