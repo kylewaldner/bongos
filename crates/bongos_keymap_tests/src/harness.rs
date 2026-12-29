@@ -127,6 +127,8 @@ pub enum Expect {
     First(&'static str),
     /// The keys wait for more keys, whatever else they resolve to.
     Pending,
+    /// The keys resolve to nothing and wait for more keys.
+    PendingAlone,
     /// The deepest binding runs this action and the keys also wait for more.
     FirstAndPending(&'static str),
     /// The deepest binding, if any, runs none of these actions.
@@ -238,11 +240,12 @@ fn problem(keymap: &Keymap, row: &Row, cx: &TestAppContext) -> Option<String> {
             let first = names.first().copied();
             let holds = match expect {
                 Expect::First(action) => first == Some(action) && !pending,
+                Expect::Only(action) => names == [action] && !pending,
                 Expect::Pending => pending,
+                Expect::PendingAlone => names.is_empty() && pending,
                 Expect::FirstAndPending(action) => first == Some(action) && pending,
                 Expect::NotFirst(actions) => first.is_none_or(|first| !actions.contains(&first)),
                 Expect::NoneOf(actions) => names.iter().all(|name| !actions.contains(name)),
-                Expect::Only(action) => names == [action] && !pending,
                 Expect::Unbound => names.is_empty() && !pending,
                 Expect::Contains(action) => names.contains(&action),
                 Expect::KeyFor { .. } | Expect::Registered(_) => unreachable!(),
@@ -557,6 +560,29 @@ mod tests {
             },
         ];
         assert_eq!(try_check(cx, "holds", &rows), Ok(8));
+    }
+
+    #[gpui::test]
+    fn only_and_pending_alone_hold_exactly(cx: &mut TestAppContext) {
+        init(cx);
+        let load = Load::Files(LINUX_EMACS_FILES);
+        let row = |keys, expect| Row {
+            load,
+            contexts: EDITOR,
+            keys,
+            expect,
+        };
+        let rows = [
+            row("ctrl-x r k", Expect::Only("emacs::KillRectangle")),
+            row("ctrl-x r", Expect::PendingAlone),
+        ];
+        assert_eq!(try_check(cx, "exact", &rows), Ok(2));
+        let rows = [
+            row("ctrl-x r", Expect::Only("emacs::KillRectangle")),
+            row("ctrl-x r k", Expect::PendingAlone),
+        ];
+        let report = try_check(cx, "exact", &rows).unwrap_err();
+        assert!(report.starts_with("exact: 2 failing rows\n"), "{report}");
     }
 
     #[gpui::test]

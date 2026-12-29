@@ -55,6 +55,7 @@ supervision_keymap_tests = 42
 supervision_view_keymap_tests = 10
 symbol_keymap_tests = 723
 undo_tree_keymap_tests = 13
+undo_tree_keymap_tests_moved = 1
 window_keymap_tests = 104
 work_keymap_tests = 375
 work_keymap_tests_moved = 1
