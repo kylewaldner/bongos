@@ -525,3 +525,79 @@ fn with_no_contributor_declaring_the_lanes_validator_refuses_the_keys() {
         ]
     );
 }
+
+/// What the `pools`, `queues` and `triggers` folder validators print, byte for byte, and the line
+/// each finding carries as its span.
+#[test]
+fn the_declaration_folder_validators_print_the_text_they_always_did() {
+    let check = |validate: fn(&Path, &str) -> Vec<bongos_project_repo_model::Problem>,
+                 path: &str,
+                 text: &str| {
+        validate(Path::new(path), text)
+            .iter()
+            .map(|problem| format!("{}|{}", problem.path, problem.reason))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        check(validate_pools_folder, "pools/pools.toml", BAD_POOLS),
+        ["pools/pools.toml|line 2: slots pool `jobs` needs a size of at least 1"]
+    );
+    let queue = "schema = 1\n[[queue]]\nname = \"q\"\nitem = { t = { type = \"text\" } }\ntask_field = \"t\"\n";
+    let trigger = "schema = 1\n[[trigger]]\nname = \"t\"\non = { task_done = \"x\" }\naction = { workflow = \"w\", base = \"main\" }\n";
+    let expected =
+        |validate: fn(&str, &str) -> Vec<bongos_pools_model::Problem>, file: &str, text: &str| {
+            validate(file, text)
+                .iter()
+                .map(|problem| {
+                    format!(
+                        "{}|line {}: {}",
+                        problem.file, problem.line, problem.message
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+    let queues = check(validate_queues_folder, "queues/queues.toml", queue);
+    assert_eq!(queues.len(), 1);
+    assert_eq!(
+        queues,
+        expected(
+            bongos_pools_model::validate_queues,
+            "queues/queues.toml",
+            queue
+        )
+    );
+    let triggers = check(validate_triggers_folder, "triggers/triggers.toml", trigger);
+    assert_eq!(triggers.len(), 1);
+    assert_eq!(
+        triggers,
+        expected(
+            bongos_pools_model::validate_triggers,
+            "triggers/triggers.toml",
+            trigger
+        )
+    );
+
+    let mut on = DefinitionRuleSet::default();
+    crate::contribute(
+        &mut on,
+        &bongos_project_repo::RuleContext::new(
+            CheckSettings::shipped().with("pools.enabled", true.into()),
+        ),
+    );
+    let (_, pools) = on
+        .folders()
+        .iter()
+        .find(|(name, _)| name == crate::POOLS_FOLDER)
+        .unwrap();
+    let found = (pools.validate)(Path::new("pools/pools.toml"), BAD_POOLS, &on);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].span.map(|span| span.line), Some(2));
+    assert_eq!(
+        found[0].message,
+        "slots pool `jobs` needs a size of at least 1"
+    );
+    assert!(
+        (pools.validate)(Path::new("pools/other.toml"), BAD_POOLS, &on).is_empty(),
+        "only the declaration file is judged"
+    );
+}
