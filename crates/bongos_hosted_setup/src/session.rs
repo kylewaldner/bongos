@@ -29,12 +29,31 @@ pub struct Proposed {
     pub listing: SetupListing,
 }
 
+/// Why there is nothing to propose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProposeError {
+    /// Set up refuses the input.
+    Refused(Refusal),
+    /// A repository could not be read, so the listing is not known.
+    Read(String),
+}
+
+impl std::fmt::Display for ProposeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProposeError::Refused(refusal) => write!(f, "{refusal}"),
+            ProposeError::Read(reason) => {
+                write!(f, "the repositories could not be read: {reason}")
+            }
+        }
+    }
+}
+
 /// The proposal and the listing of a set up, the same reads the plan makes. Writes nothing. A
-/// failed read of a repository is reported as [`Refusal::UnknownRepository`] carrying the reason.
-pub fn propose(input: &SetUpInput, forge: &dyn Forge) -> Result<Proposed, Refusal> {
-    let proposal = propose_proposal(input)?;
-    let (listing, _digests) =
-        set_up_reads(&proposal, input, forge).map_err(Refusal::UnknownRepository)?;
+/// failed read of a repository is [`ProposeError::Read`] carrying the reason.
+pub fn propose(input: &SetUpInput, forge: &dyn Forge) -> Result<Proposed, ProposeError> {
+    let proposal = propose_proposal(input).map_err(ProposeError::Refused)?;
+    let (listing, _digests) = set_up_reads(&proposal, input, forge).map_err(ProposeError::Read)?;
     Ok(Proposed { proposal, listing })
 }
 
@@ -95,7 +114,7 @@ pub fn pull_request_line(report: &Report) -> Option<String> {
 }
 
 /// The lines a verify step prints.
-fn verify_lines(step: &VerifyStep) -> Vec<String> {
+pub fn verify_lines(step: &VerifyStep) -> Vec<String> {
     match step {
         VerifyStep::Ran(outcome) => outcome.lines.clone(),
         VerifyStep::Skipped => vec![skipped_line()],
