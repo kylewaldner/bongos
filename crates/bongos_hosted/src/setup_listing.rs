@@ -4,7 +4,7 @@
 //! be read is listed as a failed read, never as unchanged.
 
 use bongos_forge::{CallOptions, Forge, RepoRef};
-use bongos_hosted_model::generate::FileTarget;
+use bongos_hosted_model::generate::{FileTarget, WORKFLOWS_DIR};
 use bongos_hosted_model::setup::{FileChange, PlannedWrite, SetupListing, Target};
 
 use crate::set_up::{
@@ -61,6 +61,20 @@ pub fn listing(proposal: &Proposal, forge: &dyn Forge, call: &CallOptions) -> Se
         })
         .collect();
     SetupListing { writes }
+}
+
+/// The bongos workflow files `repo` holds now (their full paths in the repository), read with the
+/// token of `call`. A repository with no workflows folder holds none; a repository that cannot be
+/// read, or any other failure, is an error and never an empty list.
+pub fn existing_workflows(
+    forge: &dyn Forge,
+    call: &CallOptions,
+    repo: &RepoRef,
+) -> Result<Vec<String>, String> {
+    forge
+        .list_dir(call, repo, WORKFLOWS_DIR)
+        .map(Option::unwrap_or_default)
+        .map_err(|error| format!("listing {WORKFLOWS_DIR} of {repo}: {error}"))
 }
 
 /// The listing of a regeneration plan, so the regenerate window and the setup show one wording.
