@@ -2995,6 +2995,8 @@ dependencies = [
  "bongos_window",
  "bongos_work",
  "bongos_workflow_ui",
+ "collections",
+ "command_palette_hooks",
  "copilot",
  "csv_preview",
  "debugger_tools",
