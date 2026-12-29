@@ -1,0 +1,8 @@
+schema = 1
+name = "loose"
+start = "work"
+
+[nodes.work]
+kind = "agent"
+prompt = "work.md"
+routes = [{ to = "nowhere" }]

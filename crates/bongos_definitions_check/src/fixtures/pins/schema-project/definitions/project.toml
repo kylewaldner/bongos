@@ -1,0 +1,13 @@
+schema = 1
+id = "project-1"
+title = "Invoicing"
+
+[landing]
+bogus = 1
+
+[[landing.checks]]
+name = "mystery"
+kind = "nope"
+
+[approval]
+policy = "maybe"

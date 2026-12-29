@@ -1,0 +1,6 @@
+schema = 1
+bogus = true
+
+[[pool]]
+name = "jobs"
+kind = "weird"

@@ -1,0 +1,3 @@
+mcp_servers.claude: github
+mcp_servers.codex: github
+mcp_exclude: github

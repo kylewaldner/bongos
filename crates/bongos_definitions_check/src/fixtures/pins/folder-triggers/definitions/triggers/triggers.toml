@@ -1,0 +1,5 @@
+schema = 1
+[[trigger]]
+name = "t"
+on = { timer = { every = "1d" } }
+action = { push = { queue = "fixes", fields = { a = "run.task" } } }

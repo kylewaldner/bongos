@@ -1,0 +1,65 @@
+{
+  "schema": "definitions-check 1",
+  "checkout": "",
+  "clean": false,
+  "problems": [
+    {
+      "file": "definitions/workflows/broken/workflow.toml",
+      "line": 2,
+      "rule": "workflow",
+      "message": "invalid string\nexpected `\"`, `'`",
+      "group": "definitions"
+    },
+    {
+      "file": "definitions/workflows/loose/workflow.toml",
+      "line": 3,
+      "rule": "workflow",
+      "message": "no success end; add an end with kind = \"success\"",
+      "group": "definitions"
+    },
+    {
+      "file": "definitions/workflows/loose/workflow.toml",
+      "line": 5,
+      "rule": "workflow",
+      "message": "node work: node 'work' cannot reach any end",
+      "group": "definitions"
+    },
+    {
+      "file": "definitions/workflows/loose/workflow.toml",
+      "line": 8,
+      "rule": "workflow",
+      "message": "node work: route names unknown node or end 'nowhere'",
+      "group": "definitions"
+    }
+  ],
+  "counts": {
+    "definitions": 4,
+    "machine": 0,
+    "hosted_offline": 0
+  },
+  "machine_checks": {
+    "ran": [],
+    "not_run": [
+      "mcp-servers",
+      "spread-limit",
+      "profile-layer",
+      "installed-profiles",
+      "protected-locations",
+      "repositories-valid",
+      "agent-clis",
+      "mcp-exclude",
+      "program-interpreters",
+      "open-projects"
+    ]
+  },
+  "not_checked": [
+    "token reach",
+    "secrets",
+    "repository settings",
+    "workflow files on the host",
+    "project repository remote",
+    "change-relative landing checks",
+    "usage-dependent start rules",
+    "files outside definitions/"
+  ]
+}
