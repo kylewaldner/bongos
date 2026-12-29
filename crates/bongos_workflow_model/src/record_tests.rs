@@ -1843,7 +1843,16 @@ fn work_ahead_events_round_trip_and_leave_the_state_alone() {
         assert_eq!(parsed, event);
     }
     let plan = key("plan");
-    let without = replay(&[Event::Created, started(&plan, 1)]);
     let with = replay(&[Event::Created, full, started(&plan, 1), bare, notice]);
-    assert_eq!(format!("{with:?}"), format!("{without:?}"));
+    assert_eq!(with.forward_merges.len(), 2);
+    assert_eq!(with.forward_merges[0].parent, "t-parent");
+    assert_eq!(with.forward_merges[0].conflicts, ["src/b.rs"]);
+    assert_eq!(
+        with.work_ahead_notices,
+        [(3, "2026-01-02T03:04:05Z".to_string())]
+    );
+    assert!(
+        with.running.contains_key(&plan),
+        "the merges leave the run alone"
+    );
 }
