@@ -818,6 +818,33 @@ fn job_lane_view_reads_the_status_document() {
 }
 
 #[test]
+fn job_with_unit_minutes_stops_new_work_earlier() {
+    // job_minutes 330 puts the deadline at 310 minutes; a 120 minute unit must start by 190.
+    let doc = json!({ "timing": {
+        "job_minutes": 330, "stop_new_work_minutes": 210, "unit_minutes": 120
+    } });
+    assert_eq!(
+        JobTiming::from_status(&doc).stop_new_work,
+        Duration::from_secs(190 * 60)
+    );
+    // A unit that fits before stop_new_work_minutes changes nothing; 0 is off.
+    let short = json!({ "timing": {
+        "job_minutes": 330, "stop_new_work_minutes": 210, "unit_minutes": 60
+    } });
+    assert_eq!(
+        JobTiming::from_status(&short).stop_new_work,
+        Duration::from_secs(210 * 60)
+    );
+    let off = json!({ "timing": {
+        "job_minutes": 330, "stop_new_work_minutes": 210, "unit_minutes": 0
+    } });
+    assert_eq!(
+        JobTiming::from_status(&off).stop_new_work,
+        Duration::from_secs(210 * 60)
+    );
+}
+
+#[test]
 fn job_timing_reads_the_status_document_with_defaults() {
     let timing = JobTiming::from_status(&json!({
         "timing": { "idle_exit_seconds": 5, "stop_new_work_minutes": 2 }

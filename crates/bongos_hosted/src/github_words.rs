@@ -567,6 +567,8 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
                 "job_minutes": hosted.timing.job_minutes,
                 "stop_new_work_minutes": hosted.timing.stop_new_work_minutes,
                 "idle_exit_seconds": hosted.timing.idle_exit_seconds,
+                "unit_minutes": hosted.timing.unit_minutes,
+                "max_limit_ends": hosted.timing.max_limit_ends,
             },
             "self_healing": {
                 "enabled": hosted.self_healing.enabled,

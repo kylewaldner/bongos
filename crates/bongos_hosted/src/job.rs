@@ -131,16 +131,21 @@ impl JobTiming {
                 .as_u64()
                 .map_or(u64::from(default), |value| value)
         };
+        let deadline_minutes = number("job_minutes", defaults.job_minutes)
+            .saturating_sub(DEADLINE_MARGIN_MINUTES)
+            .max(1);
+        let mut stop_new_work_minutes =
+            number("stop_new_work_minutes", defaults.stop_new_work_minutes);
+        let unit_minutes = number("unit_minutes", defaults.unit_minutes);
+        if unit_minutes > 0 {
+            // A unit started later than this could not finish before the job is cut.
+            stop_new_work_minutes =
+                stop_new_work_minutes.min(deadline_minutes.saturating_sub(unit_minutes));
+        }
         Self {
             idle_exit: Duration::from_secs(number("idle_exit_seconds", defaults.idle_exit_seconds)),
-            stop_new_work: Duration::from_secs(
-                60 * number("stop_new_work_minutes", defaults.stop_new_work_minutes),
-            ),
-            deadline: Duration::from_secs(
-                60 * number("job_minutes", defaults.job_minutes)
-                    .saturating_sub(DEADLINE_MARGIN_MINUTES)
-                    .max(1),
-            ),
+            stop_new_work: Duration::from_secs(60 * stop_new_work_minutes),
+            deadline: Duration::from_secs(60 * deadline_minutes),
             heal_wait: Duration::from_secs(
                 60 * doc["self_healing"]["heal_wait_minutes"]
                     .as_u64()
