@@ -3,8 +3,7 @@ use tempfile::TempDir;
 
 use crate::definition::{FieldType, ItemType, Node, Outcome, OutputField, parse};
 use crate::schema::{
-    CheckError, OutputSchema, TypedValue, check, document, format_errors, json_schema,
-    validate,
+    CheckError, OutputSchema, TypedValue, check, document, format_errors, json_schema, validate,
 };
 
 /// The output fields of one node declared with `spec`.
