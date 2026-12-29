@@ -20,8 +20,8 @@ use crate::lifecycle::agent_of;
 
 /// The runner name of Claude Code in a routing table.
 pub const CLAUDE_RUNNER: &str = "claude";
-/// The runner name of Codex in a routing table.
-pub const CODEX_RUNNER: &str = "codex";
+/// The runner names of retired runtimes; a route naming one fails its try.
+pub const RETIRED_RUNNERS: &[&str] = &["codex"];
 
 /// A routing table as read at one commit of a project.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -68,17 +68,13 @@ impl RoutingSeam {
 pub fn runner_name(agent: AgentKind) -> &'static str {
     match agent {
         AgentKind::Claude => CLAUDE_RUNNER,
-        AgentKind::Codex => CODEX_RUNNER,
+        AgentKind::Codex => RETIRED_RUNNERS[0],
     }
 }
 
-/// The agent a routed runner name stands for; `None` for a name that is neither.
+/// The agent a routed runner name stands for; `None` for any other name.
 pub fn agent_named(runner: &str) -> Option<AgentKind> {
-    match runner {
-        CLAUDE_RUNNER => Some(AgentKind::Claude),
-        CODEX_RUNNER => Some(AgentKind::Codex),
-        _ => None,
-    }
+    (runner == CLAUDE_RUNNER).then_some(AgentKind::Claude)
 }
 
 /// The nodes of `definition` that declare a step kind.

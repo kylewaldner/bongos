@@ -351,36 +351,25 @@ impl Runner for AppRunner {
                 format!("the definition has no node '{}'", node.key.node),
             ));
         };
+        let retired = || {
+            fail(
+                FailureReason::AgentNotInstalledOrLoggedOut,
+                bongos_workflow_model::RETIRED_AGENT_TEXT.to_string(),
+            )
+        };
+        if definition_node.kind.value == DefinitionKind::Agent
+            && node.routed.as_ref().is_some_and(|routed| {
+                crate::model_routing::RETIRED_RUNNERS.contains(&routed.route.runner.as_str())
+            })
+        {
+            return Err(retired());
+        }
         match definition_node.kind.value {
             DefinitionKind::Agent => match routed_agent(&node, definition_node) {
                 AgentKind::Claude => {
                     Self::run_in(&mut self.kinds.agent, &node, &self.bindings, &self.inputs)
                 }
-                AgentKind::Codex => {
-                    // The Codex runner has no hook: a rule it cannot enforce refuses the start
-                    // first, whether the node names Codex or a route sent it there.
-                    let binding = node.binding.or_else(|| self.bindings.get(node.run));
-                    if let Some(binding) = binding {
-                        let snapshot = self.inputs.snapshot();
-                        let policy = crate::tool_policy::step_policy_with(
-                            &node,
-                            binding,
-                            &snapshot.policy,
-                            &snapshot.extra_policy,
-                            Some(crate::model_routing::CODEX_RUNNER),
-                        )?;
-                        if let Some(failure) = policy
-                            .as_ref()
-                            .and_then(|policy| crate::tool_policy::codex_refusal(&node, policy))
-                        {
-                            return Err(failure);
-                        }
-                    }
-                    Err(fail(
-                        FailureReason::AgentNotInstalledOrLoggedOut,
-                        "Codex nodes are not supported yet".to_string(),
-                    ))
-                }
+                AgentKind::Codex => Err(retired()),
             },
             DefinitionKind::Program => match &definition_node.use_node {
                 Some(name) => Err(fail(
