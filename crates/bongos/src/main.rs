@@ -1,6 +1,7 @@
 // Disable command line from opening on release mode
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod git_credential_mode;
 mod zed;
 
 #[cfg(test)]
@@ -298,6 +299,9 @@ fn main() {
     bongos_unattended_model::hook::run_if_invoked();
     // `bongos --work-ahead-hook <try dir>` is the same for a leaf a lane works ahead of its parent.
     bongos_workflow::work_ahead_hook::run_if_invoked();
+    // `bongos --git-credential <NAME> get` is git's credential helper for the hosted setup's push;
+    // it answers from the variable and exits, before argument parsing would reject the flag.
+    git_credential_mode::run_if_invoked();
 
     // If this process was re-executed as a Linux sandbox helper, run that mode
     // without returning. Must run before argument parsing: the wrapped command's

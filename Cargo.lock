@@ -1592,6 +1592,7 @@ dependencies = [
  "bongos_confine",
  "bongos_diagram",
  "bongos_emacs",
+ "bongos_engine_cli",
  "bongos_engine_host",
  "bongos_engine_start",
  "bongos_extensions",

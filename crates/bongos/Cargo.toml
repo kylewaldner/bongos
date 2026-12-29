@@ -156,6 +156,7 @@ bongos_checks_ui.workspace = true
 bongos_diagram.workspace = true
 bongos_review.workspace = true
 bongos_emacs.workspace = true
+bongos_engine_cli.workspace = true
 bongos_engine_host.workspace = true
 bongos_engine_start.workspace = true
 bongos_extensions.workspace = true
