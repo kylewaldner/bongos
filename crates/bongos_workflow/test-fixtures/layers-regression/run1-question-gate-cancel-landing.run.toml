@@ -1,0 +1,30 @@
+schema = 1
+id = "<RUN-1>"
+workflow = "regression"
+layer = "profile"
+task_id = "leaf-id"
+created = "<TIME>"
+started_by = "person"
+inputs = []
+
+[subject]
+kind = "task"
+id = "leaf-id"
+
+[unattended]
+value = false
+source = "start"
+
+[todo]
+index = 1
+name = "implement"
+
+[[attempts]]
+n = 1
+created = "<TIME>"
+definition_hash = "fnv1a64:5d123cfeaa62080c"
+worktree = "<ROOT>/runs/login-<RUN-1>-1/run"
+branch = "task/login-run-1"
+git_dir = "<ROOT>/runs/login-<RUN-1>-1/git"
+loop_bound = 5
+bongos_version = "<VERSION>"

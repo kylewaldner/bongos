@@ -1,0 +1,17 @@
+{"event":"Created"}
+{"event":"NodeStarted","key":{"node":"work","pass":1},"try":1,"pid":4004,"pid_start_time":0}
+{"event":"Paused"}
+{"event":"GraphEditsStaged","key":{"node":"work","pass":1},"try":1}
+{"event":"NodeFinished","key":{"node":"work","pass":1},"try":1,"result":{"edits":{"ops":[]},"summary":"done"},"cost_usd":0.0,"elapsed_ms":0,"session_id":"sess-work-0001"}
+{"event":"Resumed"}
+{"event":"NodeStarted","key":{"node":"review","pass":1},"try":1,"pid":4005,"pid_start_time":0}
+{"event":"NodeFinished","key":{"node":"review","pass":1},"try":1,"result":{"summary":"ok"},"cost_usd":0.0,"elapsed_ms":0}
+{"event":"GateOpened","key":{"node":"review","pass":1},"question":"Good?"}
+{"event":"GateClosed","key":{"node":"review","pass":1},"by":"person"}
+{"event":"NodeStarted","key":{"node":"check","pass":1},"try":1,"pid":4006,"pid_start_time":0}
+{"event":"NodeFinished","key":{"node":"check","pass":1},"try":1,"result":{"summary":"ok"},"cost_usd":0.0,"elapsed_ms":0}
+{"event":"Ending"}
+{"event":"GateOpened","key":{"node":"@merge","pass":1},"question":"Merge the run into the task branch?"}
+{"event":"GateClosed","key":{"node":"@merge","pass":1},"by":"person"}
+{"event":"BranchMerged","join":"@merge","branch":[],"sha":"abc123"}
+{"event":"Ended","state":"succeeded"}

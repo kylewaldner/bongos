@@ -221,6 +221,8 @@ mod hosted_documents_source_tests;
 #[cfg(test)]
 mod instances_tests;
 #[cfg(test)]
+mod layers_regression_tests;
+#[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod mcp_tests;
