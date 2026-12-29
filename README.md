@@ -2064,7 +2064,8 @@ repository holds the profiles; nothing about a machine is in the app. A project 
   `{trigger}`, `{project_name}`, `{xdg_config_home}` and the slots of a timer.
 - **Install actions.** Six kinds: `make_directory`, `make_link`, `set_variable` (writes an
   environment file for a scope, never a secret value), `install_timer`, `run_command` (a script from
-  the profile's folder, with `skip_if` and `undo` scripts) and `write_file` (from a template). An
+  the profile's folder, with `skip_if` and `undo` scripts; on a runner a command is stopped after
+  10 minutes unless its `timeout_minutes` says 1 to 120) and `write_file` (from a template). An
   install shows every line, command, path and variable name first, runs only after you confirm, and
   records what it made. Uninstall reverses only what the record says bongos made, lists what it
   keeps and what it cannot reverse, and refuses while the project's lanes run. What you confirmed is
