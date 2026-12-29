@@ -812,7 +812,7 @@ fn a_parse_error_sets_the_load_line() {
     let resolved = Resolved {
         name: "flow".to_string(),
         layer: Layer::Profile,
-        dir: dir.clone(),
+        dir,
         overrides: Vec::new(),
     };
     let check = |resolved: &Resolved| {
