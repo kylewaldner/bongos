@@ -9,9 +9,7 @@ use settings::{
 };
 use std::path::PathBuf;
 
-use super::keybinding_profile_tests::{
-    EDITOR, PROMPTS_EDITOR, WORKSPACE, context_of, first, keys_of, resolve, stack,
-};
+use super::keybinding_profile_tests::{EDITOR, PROMPTS_EDITOR, WORKSPACE, first, resolve, stack};
 use super::keymap_test_helpers::{load, mac_emacs, normalize_keys, row, rows};
 use super::tests::init_keymap_test;
 
