@@ -1545,6 +1545,17 @@ fn the_claude_agent_kind_is_unchanged() {
     assert!(!definition.defaults.retired_agent);
 }
 
+#[test]
+fn a_claude_node_can_return_graph_edits() {
+    let field = "output = { edits = { type = \"graph_edits\" } }";
+    let claude = mutate(
+        IMPLEMENT_ROUTES,
+        &format!("{field}\nagent = \"claude\"\nroutes = [{{ to = \"test\" }}]"),
+    );
+    let claude = format!("{claude}\n[graph_edits]\nscope = \"own-subtree\"\n");
+    assert_no_errors(&claude);
+}
+
 fn with_failure_reasons(table: &str) -> String {
     format!("{VALID}\n[failure_reasons]\n{table}\n")
 }
