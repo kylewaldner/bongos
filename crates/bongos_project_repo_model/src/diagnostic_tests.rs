@@ -59,7 +59,7 @@ fn differing_only_in_unprinted_fields_dedups() {
         column: Some(5),
     });
     let d = a.clone().machine_dependent_on("wf");
-    let mut items = vec![b, c, d, a.clone()];
+    let mut items = vec![b, c, d, a];
     Diagnostic::sort_and_dedup(&mut items);
     assert_eq!(items.len(), 1);
 }
@@ -68,7 +68,7 @@ fn differing_only_in_unprinted_fields_dedups() {
 fn differing_in_printed_fields_does_not_dedup() {
     let base = full("f", 1, "r", "m");
     let mut items = vec![
-        base.clone(),
+        base,
         full("g", 1, "r", "m"),
         full("f", 2, "r", "m"),
         full("f", 1, "s", "m"),
