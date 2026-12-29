@@ -51,7 +51,7 @@ use bongos_hosted::set_up::{
 use bongos_hosted::setup_listing::regenerate_listing;
 use bongos_hosted::verify_wait::new_nonce;
 use bongos_hosted_model::generate::{
-    DISPATCH_FILE, FileTarget, GenerateOptions, TIMER_FILE, WORKFLOWS_DIR, is_edited,
+    DISPATCH_FILE, FileTarget, GenerateOptions, TIMER_FILE, WORKFLOWS_DIR, bodies_match, is_edited,
 };
 use bongos_hosted_model::requirements::{Kind, Presence, Requirement, TIMER_ENVIRONMENT};
 use bongos_hosted_model::setup::{FileChange as ListedChange, PlannedWrite, SetupListing, Target};
@@ -312,7 +312,7 @@ fn set_up_reads(
         };
         let change = match &current {
             None => ListedChange::New,
-            Some(text) if *text == file.content => ListedChange::Unchanged,
+            Some(text) if bodies_match(text, &file.content) => ListedChange::Unchanged,
             Some(text) if is_edited(text) => ListedChange::EditedByHand,
             Some(_) => ListedChange::Changed,
         };

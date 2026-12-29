@@ -53,7 +53,8 @@ use self::dispatch::*;
 use self::fan::*;
 use self::header::*;
 pub use self::header::{
-    content_hash, fan_safety_steps, header_hash, is_edited, safety_steps, warm_safety_steps,
+    bodies_match, content_hash, fan_safety_steps, header_hash, is_edited, safety_steps,
+    warm_safety_steps,
 };
 use self::lane::*;
 pub use self::shell::*;
