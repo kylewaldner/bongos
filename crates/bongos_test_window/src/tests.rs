@@ -96,3 +96,11 @@ async fn test_window_a_fake_item_counts_its_close(cx: &mut TestAppContext) {
     paint(&mut world.cx);
     assert_eq!(closed.get(), 1);
 }
+
+#[gpui::test]
+async fn test_window_the_root_exists_without_files(cx: &mut TestAppContext) {
+    use fs::Fs as _;
+
+    let world = app_with_window(cx, Options::default()).await;
+    assert!(world.fs.is_dir(std::path::Path::new("/root")).await);
+}
