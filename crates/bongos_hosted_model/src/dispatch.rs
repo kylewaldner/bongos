@@ -118,6 +118,23 @@ pub struct RecentStart {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Firing {
     pub id: String,
+    /// The hosted kind the firing runs in; none for the trigger kind.
+    pub kind: Option<String>,
+}
+
+impl Firing {
+    /// A firing of the trigger kind.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            kind: None,
+        }
+    }
+
+    /// The kind the firing runs in: its own, else `trigger_kind`.
+    pub fn kind_or<'a>(&'a self, trigger_kind: &'a str) -> &'a str {
+        self.kind.as_deref().unwrap_or(trigger_kind)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -374,7 +391,10 @@ pub fn plan(input: &PlanInput) -> Plan {
 
     // A pending firing takes one slot of the trigger kind first.
     if let (Some(trigger), Some(firing)) = (&input.trigger_kind, input.firings.first())
-        && let Some(kind) = input.kinds.iter().find(|k| &k.name == trigger)
+        && let Some(kind) = input
+            .kinds
+            .iter()
+            .find(|k| k.name == firing.kind_or(trigger))
         && occupied.len() + (fan_jobs as usize) < input.total_cap as usize
         && let Some(slot) = lowest_free(&occupied, kind)
     {
@@ -474,7 +494,10 @@ fn plan_fair(
     // The first pending firing is a finish of the trigger kind, as the plan without `fair`
     // starts one firing a pass.
     if let (Some(trigger), Some(firing)) = (&input.trigger_kind, input.firings.first())
-        && let Some(index) = input.kinds.iter().position(|k| &k.name == trigger)
+        && let Some(index) = input
+            .kinds
+            .iter()
+            .position(|k| k.name == firing.kind_or(trigger))
     {
         units.push((
             fair_key(fair, WorkClass::Finish, false, None, &firing.id),
@@ -986,10 +1009,50 @@ mod tests {
         let mut i = input(vec![kind("feature", 1, 1), kind("trigger", 1, 0)]);
         i.total_cap = 1;
         i.trigger_kind = Some("trigger".into());
-        i.firings.push(Firing { id: "f1".into() });
+        i.firings.push(Firing::new("f1"));
         let p = plan(&i);
         assert_eq!(starts(&p), vec![pair("trigger", 1)]);
-        assert_eq!(p.fired, vec![Firing { id: "f1".into() }]);
+        assert_eq!(p.fired, vec![Firing::new("f1")]);
+    }
+
+    fn firing_of(id: &str, kind: Option<&str>) -> Firing {
+        Firing {
+            id: id.into(),
+            kind: kind.map(String::from),
+        }
+    }
+
+    fn firing_input(firing: Firing) -> PlanInput {
+        let mut i = input(vec![kind("feature", 1, 0), kind("trigger", 1, 0)]);
+        i.trigger_kind = Some("trigger".into());
+        i.firings.push(firing);
+        i
+    }
+
+    #[test]
+    fn dispatch_a_firing_of_the_trigger_kind_plans_as_one_with_no_kind() {
+        let bare = plan(&firing_input(Firing::new("f1")));
+        let named = plan(&firing_input(firing_of("f1", Some("trigger"))));
+        assert_eq!(starts(&bare), vec![pair("trigger", 1)]);
+        assert_eq!(starts(&named), starts(&bare));
+        assert_eq!(named.fired.len(), 1);
+        assert_eq!(named.fired[0].id, "f1");
+    }
+
+    #[test]
+    fn dispatch_a_firing_naming_another_kind_takes_that_kinds_slot() {
+        let p = plan(&firing_input(firing_of("f1", Some("feature"))));
+        assert_eq!(starts(&p), vec![pair("feature", 1)]);
+    }
+
+    #[test]
+    fn dispatch_a_start_of_the_firings_kind_carries_the_firing() {
+        let firing = firing_of("f1", Some("feature"));
+        let p = plan(&firing_input(firing.clone()));
+        assert_eq!(p.fired, vec![firing.clone()]);
+        assert_eq!(firing.kind_or("trigger"), "feature");
+        assert_eq!(Firing::new("f2").kind_or("trigger"), "trigger");
+        assert_eq!(p.starts[0].kind, "feature");
     }
 
     #[test]
@@ -1210,7 +1273,7 @@ mod tests {
             fair_kind("trigger", 1, Vec::new()),
         ]);
         i.trigger_kind = Some("trigger".into());
-        i.firings.push(Firing { id: "f1".into() });
+        i.firings.push(Firing::new("f1"));
         i.fair = Some(fair(3, 0));
         let p = plan(&i);
         assert_eq!(
@@ -1221,7 +1284,7 @@ mod tests {
         for (start, pick) in p.starts.iter().zip(&p.picks) {
             assert_eq!((&start.kind, start.slot), (&pick.kind, pick.slot));
         }
-        assert_eq!(p.fired, vec![Firing { id: "f1".into() }]);
+        assert_eq!(p.fired, vec![Firing::new("f1")]);
         assert_eq!(
             p.waits,
             vec![fair_wait(
