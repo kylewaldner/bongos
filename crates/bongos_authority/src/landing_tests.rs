@@ -28,7 +28,6 @@ use crate::cache::CacheClock;
 use crate::connection::BudgetWaiter;
 use crate::github::{GithubAuthority, GithubOptions};
 use crate::landing::{LANDING_LOCK, LandingTimer, RemoteTasks};
-use crate::locks::LockClock;
 use crate::store::{RecordFile, write_record_commit};
 
 const HANDOFF: u64 = 1;
@@ -60,10 +59,16 @@ impl CacheClock for FixedClock {
     }
 }
 
-impl LockClock for FixedClock {
-    fn now(&self) -> UnixSeconds {
-        self.0.load(Ordering::SeqCst)
+impl bongos_core::time::Clock for FixedClock {
+    fn now(&self) -> bongos_core::time::Timestamp {
+        bongos_core::time::Timestamp::from_unix_seconds(self.0.load(Ordering::SeqCst) as i64)
     }
+
+    fn monotonic(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
+
+    fn sleep(&self, _duration: Duration) {}
 }
 
 /// The waits for the shared lock: either the queue limit runs out at once (`expired`), or it
