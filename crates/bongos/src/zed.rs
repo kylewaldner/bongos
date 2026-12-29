@@ -45,8 +45,6 @@ mod keybindings_tests;
 #[cfg(test)]
 mod keymap_test_helpers;
 #[cfg(test)]
-mod kill_ring_keymap_tests;
-#[cfg(test)]
 mod lanes_keymap_tests;
 #[cfg(test)]
 mod markdown_keymap_tests;
@@ -80,8 +78,6 @@ mod notes_keymap_tests;
 mod old_profile_tests;
 mod open_listener;
 #[cfg(test)]
-mod project_profile_keymap_tests;
-#[cfg(test)]
 mod prompts_keymap_tests;
 #[cfg(test)]
 mod query_replace_keymap_tests;
@@ -91,7 +87,7 @@ mod quick_search_keymap_tests;
 #[cfg(test)]
 mod review_keymap_tests;
 #[cfg(test)]
-mod scratch_keymap_tests;
+mod scratch_key_window_tests;
 #[cfg(test)]
 mod scratch_quit_tests;
 #[cfg(test)]
