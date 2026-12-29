@@ -18,7 +18,8 @@ use bongos_hosted_model::plan::PlanError;
 use bongos_lanes::github_host::{PlanBuildError, PlanSettings, plan_from_files};
 use bongos_pools::{NameResolver, OtherWorkflows};
 use bongos_project_repo::{
-    CheckSettings, DefinitionRuleSet, OwnedTreeFiles, TreeFiles, entry_problems_in_tree,
+    CheckSettings, DefinitionRuleSet, OwnedTreeFiles, RuleContext, TreeFiles,
+    entry_problems_in_tree,
 };
 use bongos_project_repo_model::Problem;
 use bongos_project_repo_model::checks::{
@@ -59,7 +60,7 @@ pub fn check(files: &DefinitionFiles, facts: &MachineFacts, settings: &CheckSett
             .map(|(path, bytes)| (path.clone(), bytes.clone())),
     );
     let view = owned.view();
-    let mut rules = rule_set(settings);
+    let mut rules = rule_set(&RuleContext::new(settings.clone()));
     // The open projects are this machine's: the hook runs below only with the facts.
     let projects_hook = rules.remove_fn_hook(bongos_graph::validate_hook::check_projects);
     // The pools hook reads the workflow folders the engine set in this process, from disk: it

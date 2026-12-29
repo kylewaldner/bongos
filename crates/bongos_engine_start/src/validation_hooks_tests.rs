@@ -77,10 +77,11 @@ fn write(root: &Path, files: &BTreeMap<String, String>) {
 /// The rule set the crates contribute with `settings`.
 fn contributed(settings: &CheckSettings) -> DefinitionRuleSet {
     let mut set = DefinitionRuleSet::default();
-    bongos_lanes::contribute(&mut set, settings);
-    bongos_unattended::policy::contribute(&mut set, &RuleContext::new(settings.clone()));
-    bongos_pools::contribute(&mut set, settings);
-    bongos_graph::contribute(&mut set, settings);
+    let context = RuleContext::new(settings.clone());
+    bongos_lanes::contribute(&mut set, &context);
+    bongos_unattended::policy::contribute(&mut set, &context);
+    bongos_pools::contribute(&mut set, &context);
+    bongos_graph::contribute(&mut set, &context);
     set
 }
 
@@ -211,7 +212,7 @@ fn a_rule_set_without_a_crates_hook_omits_its_diagnostics() {
     assert!(full.iter().all(|(_, found)| !found.is_empty()));
 
     let mut lanes_only = DefinitionRuleSet::default();
-    bongos_lanes::contribute(&mut lanes_only, &CheckSettings::empty());
+    bongos_lanes::contribute(&mut lanes_only, &RuleContext::new(CheckSettings::empty()));
     let lanes = reports(&lanes_only, &memory);
     let found = |reports: &[(String, Vec<String>)], name: &str| {
         reports
@@ -238,7 +239,7 @@ fn the_pools_hook_runs_with_the_enabled_flag_off_when_the_settings_turn_pools_on
     // nothing in this process turns pools on in the app, so that flag stays off.
     let on = CheckSettings::empty().with("pools.enabled", true.into());
     let mut set = DefinitionRuleSet::default();
-    bongos_pools::contribute(&mut set, &on);
+    bongos_pools::contribute(&mut set, &RuleContext::new(on));
     let files = files();
     let found = set.hook_diagnostics(&definition(&files, "implement"), &Memory(files.clone()));
     assert_eq!(
@@ -246,6 +247,6 @@ fn the_pools_hook_runs_with_the_enabled_flag_off_when_the_settings_turn_pools_on
         ["pool `jobs` is not declared in pools/pools.toml"]
     );
     let mut off = DefinitionRuleSet::default();
-    bongos_pools::contribute(&mut off, &CheckSettings::empty());
+    bongos_pools::contribute(&mut off, &RuleContext::new(CheckSettings::empty()));
     assert!(off.hooks().is_empty());
 }

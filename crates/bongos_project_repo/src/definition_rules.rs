@@ -135,7 +135,9 @@ impl DefinitionRuleSet {
             .iter()
             .map(|path| path.as_str().to_string())
             .collect();
-        self.amending.push((name.to_string(), paths));
+        if !self.amending.iter().any(|(held, _)| held == name) {
+            self.amending.push((name.to_string(), paths));
+        }
     }
 
     /// The amending checks' names, in the order they were added.
@@ -358,7 +360,11 @@ impl DefinitionRuleSet {
         for name in &other.check_names {
             self.add_check_name(name);
         }
-        self.amending.extend(other.amending.iter().cloned());
+        for (name, paths) in &other.amending {
+            if !self.amending.iter().any(|(held, _)| held == name) {
+                self.amending.push((name.clone(), paths.clone()));
+            }
+        }
         if other.workflows.is_some() {
             self.workflows = other.workflows.clone();
         }

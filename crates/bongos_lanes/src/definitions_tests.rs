@@ -117,7 +117,10 @@ fn hook_on_disk(
 /// A rule set holding what lanes contribute.
 fn rules() -> bongos_project_repo::DefinitionRuleSet {
     let mut set = bongos_project_repo::DefinitionRuleSet::default();
-    crate::definitions::contribute(&mut set, &bongos_project_repo::CheckSettings::empty());
+    crate::definitions::contribute(
+        &mut set,
+        &bongos_project_repo::RuleContext::new(bongos_project_repo::CheckSettings::empty()),
+    );
     set
 }
 

@@ -865,7 +865,9 @@ fn the_rule_set_judges_the_references_of_a_tree_as_pool_references_does() {
     let mut on = DefinitionRuleSet::default();
     contribute(
         &mut on,
-        &CheckSettings::empty().with("pools.enabled", true.into()),
+        &bongos_project_repo::RuleContext::new(
+            CheckSettings::empty().with("pools.enabled", true.into()),
+        ),
     );
     let found = on.tree_problems(&files.view());
     let line = line_of(&lanes, "\"jobz\"");
@@ -884,7 +886,10 @@ fn the_rule_set_judges_the_references_of_a_tree_as_pool_references_does() {
     assert_eq!(outcome_problems(POOL_REFERENCES, &landing), found);
 
     let mut off = DefinitionRuleSet::default();
-    contribute(&mut off, &CheckSettings::empty());
+    contribute(
+        &mut off,
+        &bongos_project_repo::RuleContext::new(CheckSettings::empty()),
+    );
     assert!(off.tree_checks().is_empty());
 }
 

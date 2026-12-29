@@ -76,8 +76,8 @@ mod tests {
         let context = RuleContext::new(settings.clone());
         let mut set = DefinitionRuleSet::default();
         bongos_checks::contribute(&mut set, &context);
-        bongos_graph::contribute(&mut set, &settings);
-        bongos_pools::contribute(&mut set, &settings);
+        bongos_graph::contribute(&mut set, &context);
+        bongos_pools::contribute(&mut set, &context);
         bongos_project_profile::contribute(&mut set, &context);
         bongos_supervision::contribute(&mut set, &context);
 

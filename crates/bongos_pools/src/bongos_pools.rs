@@ -86,8 +86,9 @@ use bongos_checks::flaky_seams::FlakyQueueRegistry;
 use bongos_engine_host::{HostBusySources, WriterParticipants};
 use bongos_lanes::{PickExtensions, WaitTextFormatters};
 use bongos_project_repo::{
-    CheckInput, CheckOutcome, CheckPhase, CheckSettings, DefinitionFolders, DefinitionRuleSet,
-    LandingCheck, LandingChecks, LiveSources, OwnedTreeFiles, TreeFiles, problems_of,
+    CheckInput, CheckOutcome, CheckPhase, Contributor, DefinitionFolders, DefinitionRuleSet,
+    LandingCheck, LandingChecks, LiveSources, OwnedTreeFiles, RuleContext, TreeFiles,
+    install_contributor, problems_of,
 };
 use bongos_project_repo_model::Problem as FolderProblem;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
@@ -230,6 +231,8 @@ pub fn init(cx: &mut App) {
     TriggersSettings::register(cx);
     HooksSettings::register(cx);
     cx.set_global(Registration::default());
+    // Installed whatever `pools.enabled` says: the contributor reads the setting itself.
+    install_contributor(RULES, cx);
     // The handlers refuse while `pools.enabled` is off, so they are served from the start.
     host_commands::register(cx);
     read_modes::register(cx);
@@ -267,12 +270,6 @@ fn sync_registration(cx: &mut App) {
         return;
     }
     cx.default_global::<Registration>().registered = true;
-    let mut rules = DefinitionRuleSet::default();
-    contribute(
-        &mut rules,
-        &CheckSettings::empty().with(ENABLED_KEY, enabled.into()),
-    );
-    DefinitionFolders::register_all(&rules, cx);
     LandingChecks::register(Arc::new(PoolReferences), cx);
     let goals = TaskGoals::default();
     let checks = PoolsForChecks::new();
@@ -595,16 +592,22 @@ pub fn validate_triggers_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
     )
 }
 
+/// The folders and checks of pools as an installable contributor.
+pub const RULES: Contributor = Contributor {
+    name: "pools",
+    contribute,
+};
+
 /// The setting that turns pools, and with them their folders, on.
 const ENABLED_KEY: &str = "pools.enabled";
 
 /// Adds the `pools`, `queues` and `triggers` folders, the name of the `pool-references` check and
 /// that check over the files of a tree (with the workflow resolver of the rule set it runs in) to
-/// `set` while `pools.enabled` is on in `settings`. The tree check reads no process state; a
+/// `set` while `pools.enabled` is on in the context's settings. The tree check reads no process state; a
 /// workflow name that rule set's resolver does not resolve may be in this machine's profile or
 /// user layer, so its problem is machine dependent.
-pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
-    if !settings.bool_at(ENABLED_KEY, false) {
+pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
+    if !context.settings().bool_at(ENABLED_KEY, false) {
         return;
     }
     set.add_check_name(POOL_REFERENCES);
