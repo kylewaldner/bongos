@@ -98,6 +98,25 @@ async fn test_window_a_fake_item_counts_its_close(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_window_without_paint_draws_fewer_frames(cx: &mut TestAppContext) {
+    let mut unpainted = app_with_window(cx, Options::default().paint(false)).await;
+    let before = unpainted.cx.update(|window, _| window.draw_count());
+    paint(&mut unpainted.cx);
+    let after = unpainted.cx.update(|window, _| window.draw_count());
+    assert!(
+        after > before,
+        "painting draws a frame: {before} then {after}"
+    );
+
+    let mut painted = app_with_window(cx, Options::default()).await;
+    let again = painted.cx.update(|window, _| window.draw_count());
+    assert!(
+        again > before,
+        "the default paints: {again} against {before}"
+    );
+}
+
+#[gpui::test]
 async fn test_window_the_root_exists_without_files(cx: &mut TestAppContext) {
     use fs::Fs as _;
 

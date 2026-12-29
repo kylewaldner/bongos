@@ -4870,6 +4870,7 @@ dependencies = [
  "bongos_buffers_model",
  "bongos_emacs",
  "bongos_minibuffer",
+ "bongos_test_window",
  "editor",
  "fs",
  "gpui",
