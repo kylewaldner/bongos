@@ -28,9 +28,9 @@
 //! ([`RUNNER_STARTS_TASK`]) is not idle: its work is about to begin. The dispatcher's own
 //! "nothing left" (`lanes.exit_when_idle`) is not used.
 //!
-//! The job's log holds the driver's phases and the lane's state words only: no task id, goal,
-//! run or answer text of the host reaches it. What the host said when a step failed goes to the
-//! host's detail file through [`JobHost::record`].
+//! The job's log holds the driver's phases and the lane's state words, plus a scrubbed, bounded
+//! tail of the text of a step that failed. The full text of a failed step goes to the host's
+//! detail file through [`JobHost::record`].
 //!
 //! Exit codes: [`EXIT_AT_REST`] when the lane came to rest, [`EXIT_FAILED`] when the lane halted
 //! or a step after the lanes started failed, [`EXIT_NOT_READY`] when the host, the give-back, the
@@ -164,7 +164,8 @@ pub struct Fired {
 }
 
 /// What the driver asks of the engine host. Every method returns the host's answer text, or the
-/// text of what went wrong; the driver never writes either to the job's log.
+/// text of what went wrong; the driver writes neither to the job's log, except a scrubbed bounded
+/// tail of the text of a failed step ([`JobHost::scrub`]).
 pub trait JobHost {
     /// Starts the engine host of the checkout and returns once it serves.
     fn start(&mut self) -> Result<(), String>;
@@ -231,8 +232,8 @@ pub trait JobHost {
     fn stop_lanes(&mut self) -> Result<String, String>;
     /// Stops the engine host at its job boundary.
     fn stop_host(&mut self) -> Result<String, String>;
-    /// Keeps `text` (what the host said about `step`) in the host's detail file, out of the
-    /// job's log.
+    /// Keeps `text` (what the host said about `step`) in the host's detail file in full. The job's
+    /// log carries only a scrubbed, bounded tail of a failed step's text.
     fn record(&mut self, step: &str, text: &str);
 }
 
@@ -380,6 +381,12 @@ fn log_failure_tail(host: &dyn JobHost, step: &str, text: &str, log: &mut dyn Fn
     let mut start = tail.len().saturating_sub(FAILURE_TAIL_BYTES);
     while !tail.is_char_boundary(start) {
         start += 1;
+    }
+    // A cut that lands mid-line drops the partial first line, unless it is the only line.
+    if start > 0 && tail.as_bytes()[start - 1] != b'\n' {
+        if let Some(next) = tail[start..].find('\n') {
+            start += next + 1;
+        }
     }
     for line in tail[start..].lines().filter(|line| !line.trim().is_empty()) {
         log(&format!("github job: {step}: {line}"));

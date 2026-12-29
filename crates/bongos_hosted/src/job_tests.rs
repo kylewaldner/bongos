@@ -365,6 +365,8 @@ impl JobHost for FakeHost {
     }
 
     fn scrub(&self, text: &str) -> String {
+        // The fake models a host whose scrub also knows the task text and id (the real host
+        // scrubs only secrets and private names); tests of secrets assert on `secrets` alone.
         let mut secrets = self.secrets.clone();
         secrets.push(TASK_TEXT.to_string());
         secrets.push(TASK_ID.to_string());
@@ -615,7 +617,6 @@ fn run_with_firing(host: &mut FakeHost) -> Vec<String> {
 }
 
 fn assert_clean(log: &[String]) {
-    assert_no_task_text(log);
     for line in log {
         assert!(!line.contains(TOKEN), "a secret in the job log: {line}");
     }
@@ -668,13 +669,32 @@ fn job_log_bounds_the_failure_tail() {
 }
 
 #[test]
+fn job_log_bounds_the_failure_tail_in_bytes() {
+    // Twenty lines of 300 bytes: more than the byte cap, so the cap cuts the tail.
+    let detail: String = (0..20)
+        .map(|n| format!("\nlong {n:02} {}", "x".repeat(300)))
+        .collect();
+    let mut host = failing_host("prepare", detail);
+    let (_, log) = run(&mut host, &FakeClock::new());
+    let prefix = "github job: prepare: ";
+    let tail: Vec<&String> = log.iter().filter(|l| l.starts_with(prefix)).collect();
+    assert!(tail.iter().any(|l| l.contains("long 19 ")), "{log:#?}");
+    assert!(!tail.iter().any(|l| l.contains("long 00 ")), "{log:#?}");
+    let bytes: usize = tail.iter().map(|l| l.len() - prefix.len()).sum();
+    assert!(bytes <= 4096, "{bytes} tail bytes");
+}
+
+#[test]
 fn job_log_never_shows_part_of_a_secret_at_the_cut() {
     let detail = format!("\n{}{TOKEN}{}", "a".repeat(1000), "b".repeat(4096 - 5));
     let mut host = failing_host("prepare", detail);
     let (_, log) = run(&mut host, &FakeClock::new());
     assert!(log.iter().any(|l| l.contains("bbbb")), "{log:#?}");
     for line in &log {
-        assert!(!line.contains("ken123"), "part of a secret: {line}");
+        for from in 0..=TOKEN.len() - 3 {
+            let fragment = &TOKEN[from..];
+            assert!(!line.contains(fragment), "part of a secret: {line}");
+        }
     }
 }
 
