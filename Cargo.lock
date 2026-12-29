@@ -3904,6 +3904,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_buffers_model",
+ "bongos_core",
  "bongos_emacs",
  "bongos_minibuffer",
  "bongos_review_model",
@@ -4353,6 +4354,7 @@ name = "bongos_slack_engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_core",
  "bongos_slack_model",
  "bongos_work_engine",
  "bongos_workflow",
@@ -4430,6 +4432,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_confine",
+ "bongos_core",
  "bongos_engine_host",
  "bongos_hosted_model",
  "bongos_inbox_model",

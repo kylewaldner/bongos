@@ -1001,3 +1001,53 @@ fn the_host_reads_run_state_and_never_writes_it() {
         );
     }
 }
+
+#[test]
+fn two_concurrent_atomic_writes_of_one_file_both_succeed_and_leave_one_whole_payload() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("snapshot.json");
+    let first = "a".repeat(64 * 1024);
+    let second = "b".repeat(64 * 1024);
+    std::thread::scope(|scope| {
+        for payload in [&first, &second] {
+            let path = &path;
+            scope.spawn(move || {
+                for _ in 0..20 {
+                    crate::watcher_host::write_atomic(path, payload.as_bytes()).unwrap();
+                }
+            });
+        }
+    });
+    let content = std::fs::read_to_string(&path).unwrap();
+    assert!(content == first || content == second);
+    let names: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["snapshot.json".to_string()]);
+}
+
+#[test]
+fn an_atomic_write_into_a_missing_directory_creates_it() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("one").join("two").join("snapshot.json");
+    crate::watcher_host::write_atomic(&path, b"{}").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_atomic_write_gives_a_new_file_the_mode_file_create_gives_and_keeps_an_existing_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = TempDir::new().unwrap();
+    let mode_of = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode();
+    let reference = dir.path().join("reference");
+    std::fs::File::create(&reference).unwrap();
+    let path = dir.path().join("snapshot.json");
+    crate::watcher_host::write_atomic(&path, b"1").unwrap();
+    assert_eq!(mode_of(&path), mode_of(&reference));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    crate::watcher_host::write_atomic(&path, b"2").unwrap();
+    assert_eq!(mode_of(&path), 0o100640);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "2");
+}

@@ -1086,3 +1086,15 @@ async fn the_diff_against_trunk_lists_the_files_against_the_default_branch(
         "the same base asks for nothing"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_store_write_gives_a_new_file_the_mode_file_create_gives() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = TempDir::new().unwrap();
+    let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode();
+    let reference = dir.path().join("reference");
+    std::fs::File::create(&reference).unwrap();
+    crate::store::write_atomic(dir.path(), "data.json", b"{}").unwrap();
+    assert_eq!(mode_of(&dir.path().join("data.json")), mode_of(&reference));
+}
