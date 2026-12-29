@@ -21,16 +21,16 @@ const RIGHT: &str = "gamma";
 
 type Log = Rc<RefCell<Vec<Outcome>>>;
 
-struct Fixture<'a> {
+struct Fixture {
     workspace: Entity<Workspace>,
     left: Entity<Editor>,
     right: Entity<Editor>,
-    cx: &'a mut VisualTestContext,
+    cx: VisualTestContext,
 }
 
 /// Two editors side by side, focus and cursor at the start of the left one.
-async fn fixture(cx: &mut TestAppContext) -> Fixture<'_> {
-    let (workspace, cx) = setup(cx).await;
+async fn fixture(cx: &mut TestAppContext) -> Fixture {
+    let (workspace, mut cx) = setup(cx).await;
     let (left, right) = cx.update(|window, cx| {
         let center = split_center(&workspace, 2, window, cx);
         let left = add_text_editor(&workspace, &center[0], &left_text(), window, cx);
@@ -39,7 +39,7 @@ async fn fixture(cx: &mut TestAppContext) -> Fixture<'_> {
         window.focus(&left.focus_handle(cx), cx);
         (left, right)
     });
-    paint(cx);
+    paint(&mut cx);
     Fixture {
         workspace,
         left,
@@ -48,7 +48,7 @@ async fn fixture(cx: &mut TestAppContext) -> Fixture<'_> {
     }
 }
 
-impl Fixture<'_> {
+impl Fixture {
     /// Starts a jump of `mode` from the left editor, recording its outcome.
     fn start(&mut self, mode: Mode) -> Log {
         let log = Log::default();
@@ -208,7 +208,7 @@ async fn typing_a_label_jumps_to_its_candidate(cx: &mut TestAppContext) {
     let outcomes = log.borrow().clone();
     assert_eq!(outcomes.len(), 1);
     // The nearest match is the "a" closing "alpha", on the cursor's line.
-    let (editor, offset) = position(&outcomes[0], f.cx);
+    let (editor, offset) = position(&outcomes[0], &mut f.cx);
     assert_eq!(editor, f.left);
     assert_eq!(offset, 4);
     // The session itself moves nothing; the jump is the caller's.
@@ -235,7 +235,7 @@ async fn ctrl_g_escape_and_other_keys_cancel_and_change_nothing(cx: &mut TestApp
             editor.set_scroll_position(gpui::point(0., 0.), window, cx)
         });
     });
-    paint(f.cx);
+    paint(&mut f.cx);
     let before = f.state();
 
     for key in ["ctrl-g", "escape", "ctrl-f", "ctrl-d"] {
@@ -251,7 +251,7 @@ async fn ctrl_g_escape_and_other_keys_cancel_and_change_nothing(cx: &mut TestApp
         f.keys("a enter");
         assert!(f.label_count() > 0);
         f.keys(key);
-        paint(f.cx);
+        paint(&mut f.cx);
         f.assert_cancelled(&log);
         assert_eq!(f.state(), before, "{key} with labels");
 
@@ -385,7 +385,8 @@ async fn a_new_start_clears_the_labels_of_the_first(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn no_visible_editor_starts_nothing(cx: &mut TestAppContext) {
-    let (workspace, cx) = setup(cx).await;
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
     let called = Rc::new(RefCell::new(false));
     let flag = called.clone();
     cx.update(|window, cx| {
@@ -428,7 +429,8 @@ async fn line_mode_jumps_by_label_and_reports_no_lines_after_start_returns(
 
     // One line, and the cursor is on it: no candidate. The outcome is reported once `start`
     // has returned, never inside the workspace update.
-    let (workspace, cx) = setup(cx).await;
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
     let editor = cx.update(|window, cx| {
         let center = split_center(&workspace, 1, window, cx);
         let editor = add_text_editor(&workspace, &center[0], "only", window, cx);
@@ -489,7 +491,8 @@ async fn the_query_is_echoed(cx: &mut TestAppContext) {
 async fn a_jump_in_another_window_is_independent(cx: &mut TestAppContext) {
     let mut other_app = cx.clone();
     let mut f = fixture(cx).await;
-    let (other, other_cx) = setup(&mut other_app).await;
+    let (other, mut other_cx) = setup(&mut other_app).await;
+    let other_cx = &mut other_cx;
     let other_editor = other_cx.update(|window, cx| {
         let center = split_center(&other, 1, window, cx);
         let editor = add_text_editor(&other, &center[0], "alpha beta", window, cx);

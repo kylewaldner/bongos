@@ -1914,6 +1914,7 @@ dependencies = [
  "bongos_avy_model",
  "bongos_emacs",
  "bongos_minibuffer",
+ "bongos_test_window",
  "bongos_window",
  "editor",
  "gpui",
