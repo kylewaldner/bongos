@@ -257,6 +257,29 @@ pub fn build_env(
     env.into_iter().collect()
 }
 
+/// [`build_env`] for a build in `clone`: when the environment uses sccache (`RUSTC_WRAPPER`
+/// names it, or any `SCCACHE_*` variable is set) and sets no `SCCACHE_BASEDIRS`, that is
+/// `clone`, so sccache keys hold paths relative to the tree and the warm clone shares them with
+/// trees elsewhere. `SCCACHE_BASEDIRS` needs a recent sccache (0.12+, unverified on runners).
+pub fn build_env_in(
+    base: &[(String, String)],
+    warm_env: &BTreeMap<String, String>,
+    secrets: &[String],
+    clone: &Path,
+) -> Vec<(String, String)> {
+    let mut env: BTreeMap<String, String> =
+        build_env(base, warm_env, secrets).into_iter().collect();
+    let uses_sccache = env
+        .get("RUSTC_WRAPPER")
+        .is_some_and(|wrapper| wrapper.contains("sccache"))
+        || env.keys().any(|name| name.starts_with("SCCACHE_"));
+    if uses_sccache {
+        env.entry("SCCACHE_BASEDIRS".to_string())
+            .or_insert_with(|| clone.display().to_string());
+    }
+    env.into_iter().collect()
+}
+
 /// The keys of every keyed cache of `request` from the blob shas of one tree by path, computed
 /// as `cache-key` computes them from the provider's tree.
 pub fn keys_from_blobs(
@@ -525,7 +548,7 @@ pub(crate) async fn build_with(
         .try_clone()
         .map_err(|error| format!("opening {}: {error}", log_path.display()))?;
     blank_credential_helper(&clone).await?;
-    let env = build_env(base, &run.env, &request.secrets);
+    let env = build_env_in(base, &run.env, &request.secrets, &clone);
     let mut command = util::command::new_command("/bin/sh");
     command
         .env_clear()
@@ -886,7 +909,7 @@ pub(crate) async fn install_with(
         &folder.display().to_string(),
         &values,
     ));
-    let env = build_env(base, &env_extra, &request.secrets);
+    let env = build_env_in(base, &env_extra, &request.secrets, &clone);
 
     if std::fs::symlink_metadata(clone.join(".git")).is_ok_and(|metadata| metadata.is_dir()) {
         blank_credential_helper(&clone).await?;

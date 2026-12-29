@@ -753,6 +753,48 @@ fn a_lane_run_adds_its_variables_and_edits_and_no_edit_changes_the_node_names() 
     assert!(edits_only.writable_dirs().is_empty());
 }
 
+fn env_with_edits(edits: Vec<EnvEdit>) -> (BTreeMap<String, String>, String) {
+    let root = TempDir::new().unwrap();
+    let mut node = node(&definition(), "triage", root.path(), 1);
+    let base = base_env(root.path());
+    node.env = edits;
+    let env = launch_env(&base, "run-1", &key("triage"), &node);
+    let worktree = env["BONGOS_WORKTREE"].clone();
+    (env, worktree)
+}
+
+fn set(name: &str, value: &str) -> EnvEdit {
+    EnvEdit::Set {
+        name: name.to_string(),
+        value: value.to_string(),
+    }
+}
+
+#[test]
+fn sccache_use_makes_the_node_env_hash_paths_relative_to_the_tree() {
+    let (env, worktree) = env_with_edits(vec![set("RUSTC_WRAPPER", "sccache")]);
+    assert_eq!(env["SCCACHE_BASEDIRS"], worktree);
+    let (env, worktree) = env_with_edits(vec![set("SCCACHE_DIR", "/cache")]);
+    assert_eq!(env["SCCACHE_BASEDIRS"], worktree);
+}
+
+#[test]
+fn a_set_sccache_basedirs_wins_in_the_node_env() {
+    let (env, _) = env_with_edits(vec![
+        set("RUSTC_WRAPPER", "/usr/bin/sccache"),
+        set("SCCACHE_BASEDIRS", "/mine"),
+    ]);
+    assert_eq!(env["SCCACHE_BASEDIRS"], "/mine");
+}
+
+#[test]
+fn no_sccache_means_no_sccache_basedirs_in_the_node_env() {
+    let (env, _) = env_with_edits(vec![set("RUSTC_WRAPPER", "other-wrapper")]);
+    assert!(!env.contains_key("SCCACHE_BASEDIRS"));
+    let (env, _) = env_with_edits(Vec::new());
+    assert!(!env.contains_key("SCCACHE_BASEDIRS"));
+}
+
 #[test]
 fn a_confined_try_points_the_cli_config_at_home_dot_claude() {
     let home = "/job/home";
