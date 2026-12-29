@@ -37,6 +37,7 @@ fn the_declared_repositories_carry_the_plans_token_names() {
         token: token.to_string(),
         read_token: read_token.map(str::to_string),
         is_host: false,
+        tokens: Vec::new(),
     };
     let plan = HostedPlan {
         repositories: vec![
@@ -62,6 +63,22 @@ fn the_declared_repositories_carry_the_plans_token_names() {
             ("actions-host", Some("HOST_TOKEN"), None),
             ("app", Some("APP_TOKEN"), Some("APP_READ_TOKEN")),
         ]
+    );
+}
+
+#[test]
+fn the_declared_repositories_carry_every_named_token_of_the_plan() {
+    let fixture = bongos_hosted_model::plan::fixtures::named_tokens();
+    let plan = fixture.build().unwrap();
+    let declared = declared(&plan);
+    assert_eq!(
+        declared,
+        bongos_project_repo_model::declared_repositories(&fixture.project)
+    );
+    assert_eq!(declared[0].token.as_deref(), Some("APP_WORK_TOKEN"));
+    assert_eq!(
+        declared[0].token_secrets(),
+        ["APP_WORK_TOKEN", "APP_SHIP_TOKEN"]
     );
 }
 

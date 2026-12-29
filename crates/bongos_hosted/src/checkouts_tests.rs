@@ -865,6 +865,7 @@ fn plan_repository(token: &str) -> PlanRepository {
         token: token.into(),
         read_token: Some("APP_READ_TOKEN".into()),
         is_host: false,
+        tokens: Vec::new(),
     }
 }
 
