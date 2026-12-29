@@ -41,7 +41,7 @@ pub use settings::LinearSettings;
 
 /// Registers the `linear` settings and creates the sync, the refresh triggers, the row chips and
 /// the subtickets watcher with its needs-you source, the status watcher (started, and a
-/// cancel Kyle approved), the stacked-leaf notices and the context extension of the chats. Call before [`init_palette`], and after `bongos_work::init`, whose store
+/// cancel Kyle approved), the stacked-leaf notices and the context extension of the chats. Installs the palette gate ([`init_palette`]). Call after `bongos_work::init`, whose store
 /// and focus the triggers and the watchers attach to.
 pub fn init(cx: &mut App) {
     LinearSettings::register(cx);
@@ -52,6 +52,7 @@ pub fn init(cx: &mut App) {
     status::install(cx);
     stacks::install(cx);
     conventions::install(cx);
+    init_palette(cx);
 }
 
 /// Installs the client that talks to Linear over the application's HTTP client. Call once the
