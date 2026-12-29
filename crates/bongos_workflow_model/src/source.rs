@@ -37,7 +37,9 @@ impl NamedHook {
     }
 
     /// A hook named by the type of `hook`: the path of a function item, so one function always
-    /// gives the same name and two functions never share one.
+    /// gives the same name and two functions never share one. Pass a function item only: two
+    /// closures of one function, or two bare `fn` pointers, share a name; use [`Self::new`]
+    /// with an explicit name for those.
     pub fn from_fn<F>(hook: F) -> Self
     where
         F: Fn(&Definition, &dyn DefinitionSource) -> Vec<Diagnostic> + Send + Sync + 'static,
