@@ -373,12 +373,7 @@ const FAILURE_TAIL_BYTES: usize = 4096;
 
 /// Logs the tail of a failed step's text, scrubbed by the host before the cut so the cut cannot
 /// split a secret, one line per `log` call prefixed with the step.
-fn log_failure_tail(
-    host: &dyn JobHost,
-    step: &str,
-    text: &str,
-    log: &mut dyn FnMut(&str),
-) {
+fn log_failure_tail(host: &dyn JobHost, step: &str, text: &str, log: &mut dyn FnMut(&str)) {
     let scrubbed = host.scrub(text);
     let lines: Vec<&str> = scrubbed.lines().collect();
     let tail = lines[lines.len().saturating_sub(FAILURE_TAIL_LINES)..].join("\n");

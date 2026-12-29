@@ -623,7 +623,13 @@ fn assert_clean(log: &[String]) {
 
 #[test]
 fn job_log_carries_the_scrubbed_cause_of_a_failed_step() {
-    for step in ["give-back", "prepare", "preflight", "lanes start", "fire nightly-7"] {
+    for step in [
+        "give-back",
+        "prepare",
+        "preflight",
+        "lanes start",
+        "fire nightly-7",
+    ] {
         let mut host = failing_host(
             step,
             format!("\ntoken {TOKEN} in use\ninstall step exited 1"),
@@ -634,7 +640,8 @@ fn job_log_carries_the_scrubbed_cause_of_a_failed_step() {
             run(&mut host, &FakeClock::new()).1
         };
         assert!(
-            log.iter().any(|line| line.contains("install step exited 1")),
+            log.iter()
+                .any(|line| line.contains("install step exited 1")),
             "{step}: the cause is missing: {log:#?}"
         );
         assert_clean(&log);
@@ -644,7 +651,9 @@ fn job_log_carries_the_scrubbed_cause_of_a_failed_step() {
 #[test]
 fn job_log_bounds_the_failure_tail() {
     for step in ["give-back", "prepare", "preflight", "lanes start"] {
-        let detail: String = (0..100).map(|n| format!("\nline {n} of the failure")).collect();
+        let detail: String = (0..100)
+            .map(|n| format!("\nline {n} of the failure"))
+            .collect();
         let mut host = failing_host(step, detail);
         let (_, log) = run(&mut host, &FakeClock::new());
         let prefix = format!("github job: {step}: ");
