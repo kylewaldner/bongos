@@ -2412,6 +2412,7 @@ mod held_by_fix {
             cancels: 1,
             held_by: None,
             ending: None,
+            limit_ends: 0,
         }
     }
 

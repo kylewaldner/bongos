@@ -77,6 +77,14 @@ pub struct HostedNote {
     /// How the stop that this note belongs to was ended, once it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ending: Option<Ending>,
+    /// The job-time-limit ends that made progress (the tree changed since the note before),
+    /// kept across tree changes until an end of another kind; 0 when none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub limit_ends: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// How one run ended, as [`after`] reads it.
@@ -121,11 +129,12 @@ pub fn after(prev: Option<&HostedNote>, end: RunEnd, tree: &str) -> HostedNote {
         cancels,
         held_by: None,
         ending: None,
+        limit_ends: 0,
     }
 }
 
 /// Whether the task of `note` has had `max_attempts` tries or more.
-pub fn reached(note: &HostedNote, max_attempts: u32) -> bool {
+pub fn reached(note: &HostedNote, max_attempts: u32, max_limit_ends: u32) -> bool {
     note.attempts >= max_attempts
 }
 
@@ -185,12 +194,74 @@ mod tests {
                 cancels: 0,
                 held_by: Some("fixes#3".to_string()),
                 ending: Some(ending),
+                limit_ends: 2,
             };
             let json = serde_json::to_string(&note).unwrap();
             assert_eq!(serde_json::from_str::<HostedNote>(&json).unwrap(), note);
             let text = toml::to_string(&note).unwrap();
             assert_eq!(toml::from_str::<HostedNote>(&text).unwrap(), note);
         }
+    }
+
+    fn note_at(tree: &str) -> HostedNote {
+        after(None, end(EndClass::RunnerLost), tree)
+    }
+
+    #[test]
+    fn a_time_limit_end_that_made_progress_does_not_count_as_a_try() {
+        let first = after(Some(&note_at("tree-a")), end(EndClass::JobTimeLimit), "tree-b");
+        assert_eq!((first.attempts, first.cancels, first.limit_ends), (0, 0, 1));
+        let second = after(Some(&first), end(EndClass::JobTimeLimit), "tree-c");
+        assert_eq!((second.attempts, second.limit_ends), (0, 2));
+        assert!(!reached_with(&second, 3, 3));
+    }
+
+    fn reached_with(note: &HostedNote, max_attempts: u32, max_limit_ends: u32) -> bool {
+        reached(note, max_attempts, max_limit_ends)
+    }
+
+    #[test]
+    fn time_limit_ends_without_progress_still_reach_the_stop() {
+        let mut note = after(None, end(EndClass::JobTimeLimit), "tree-a");
+        assert_eq!((note.attempts, note.limit_ends), (1, 0));
+        for _ in 0..2 {
+            note = after(Some(&note), end(EndClass::JobTimeLimit), "tree-a");
+        }
+        assert_eq!(note.attempts, 3);
+        assert!(reached_with(&note, 3, 6));
+    }
+
+    #[test]
+    fn the_limit_ends_bound_is_reached_at_max_limit_ends() {
+        let mut note = note_at("tree-0");
+        for step in 1..=3 {
+            note = after(Some(&note), end(EndClass::JobTimeLimit), &format!("tree-{step}"));
+            assert_eq!(reached_with(&note, 3, 3), step == 3, "after end {step}");
+        }
+        assert_eq!((note.attempts, note.limit_ends), (0, 3));
+    }
+
+    #[test]
+    fn other_ends_carry_limit_ends_on_one_tree_and_reset_them_on_a_new_tree() {
+        let limited = after(Some(&note_at("tree-a")), end(EndClass::JobTimeLimit), "tree-b");
+        let lost = after(Some(&limited), end(EndClass::RunnerLost), "tree-b");
+        assert_eq!((lost.attempts, lost.limit_ends), (1, 1));
+        let moved = after(Some(&lost), end(EndClass::RunnerLost), "tree-c");
+        assert_eq!((moved.attempts, moved.limit_ends), (1, 0));
+    }
+
+    #[test]
+    fn a_note_without_limit_ends_round_trips_and_one_with_it_keeps_it() {
+        let note: HostedNote = serde_json::from_str(OLD_JSON).unwrap();
+        assert_eq!(note.limit_ends, 0);
+        assert_eq!(serde_json::to_string(&note).unwrap(), OLD_JSON);
+        let with = HostedNote {
+            limit_ends: 4,
+            ..note
+        };
+        let json = serde_json::to_string(&with).unwrap();
+        assert!(json.contains("\"limit_ends\":4"), "{json}");
+        assert_eq!(serde_json::from_str::<HostedNote>(&json).unwrap(), with);
     }
 
     #[test]
@@ -200,8 +271,8 @@ mod tests {
         let third = after(Some(&second), end(EndClass::JobTimeLimit), "tree-a");
         assert_eq!([first.attempts, second.attempts, third.attempts], [1, 2, 3]);
         assert_eq!(third.class, EndClass::JobTimeLimit);
-        assert!(!reached(&second, 3));
-        assert!(reached(&third, 3));
+        assert!(!reached(&second, 3, 6));
+        assert!(reached(&third, 3, 6));
     }
 
     #[test]
