@@ -18,6 +18,7 @@ use bongos_hosted::checkouts::credential_helper;
 use bongos_hosted::requirements::repo_ref_of_url;
 use bongos_hosted::set_up::{Proposal, Writes};
 use bongos_hosted_model::generate::GeneratedFile;
+use bongos_redact::{Redactor, SecretValue};
 use smol::process::Command;
 
 /// Where repositories live when none is injected.
@@ -280,9 +281,12 @@ fn check_path(path: &str) -> Result<(), String> {
     }
 }
 
-fn redact(text: &str, token: &Option<(String, OsString)>) -> String {
+pub(crate) fn redact(text: &str, token: &Option<(String, OsString)>) -> String {
     match token.as_ref().and_then(|(_, value)| value.to_str()) {
-        Some(value) => text.replace(value, "<redacted>"),
+        Some(value) => Redactor::new([SecretValue::new(value)])
+            .with_marker("<redacted>")
+            .redact_str(text)
+            .into_owned(),
         None => text.to_string(),
     }
 }

@@ -258,3 +258,30 @@ fn a_failure_never_shows_the_token() {
     assert!(error.contains("<redacted>"), "{error}");
     assert!(!error.contains(&token), "{error}");
 }
+
+#[test]
+fn the_shared_token_rows_are_hidden_in_a_git_failure() {
+    use bongos_redact::cases::{CASES, Kind};
+    use bongos_redact::check::assert_hidden;
+
+    let mut ran = 0;
+    for case in CASES
+        .iter()
+        .filter(|case| case.kind == Kind::Values && case.name.starts_with("token-git-writes-"))
+    {
+        let [value] = case.values else {
+            panic!("case {}: expected one value", case.name);
+        };
+        let token = Some((repo().to_string(), (*value).into()));
+        let output = crate::git_writes::redact(case.text, &token);
+        assert_hidden(case, &output);
+        assert_eq!(
+            output,
+            case.text.replace(value, "<redacted>"),
+            "case {}",
+            case.name
+        );
+        ran += 1;
+    }
+    assert!(ran > 0);
+}
