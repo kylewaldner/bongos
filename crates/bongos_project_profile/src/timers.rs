@@ -16,12 +16,9 @@ use bongos_project_profile_model::confirmation::sha256_hex;
 use bongos_project_profile_model::format::Timer;
 use bongos_project_profile_model::manifest::{TimerRecord, is_variable_name};
 use bongos_project_profile_model::scheduler::{Adapter, Slot, shipped};
-use gpui::App;
 use regex::Regex;
 
 use crate::engine_only::EngineOnlySecrets;
-
-pub fn init(_cx: &mut App) {}
 
 /// What a scheduler command did.
 #[derive(Clone, Debug, PartialEq, Eq)]
