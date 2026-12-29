@@ -141,6 +141,8 @@ const TIMING_KEYS: &[&str] = &[
     "idle_exit_seconds",
     "max_pause_minutes",
     "max_attempts",
+    "max_limit_ends",
+    "unit_minutes",
 ];
 
 /// A problem with a line (1-based; 1 when the file gives none).
@@ -267,6 +269,12 @@ pub struct Timing {
     pub idle_exit_seconds: u32,
     pub max_pause_minutes: u32,
     pub max_attempts: u32,
+    /// How many job-time-limit ends that made progress a task may have in a row before it is
+    /// kept halted.
+    pub max_limit_ends: u32,
+    /// The expected minutes one unit of work takes; 0 turns the bound off. A lane starts no
+    /// unit later than this many minutes before the job is cut.
+    pub unit_minutes: u32,
 }
 
 impl Default for Timing {
@@ -285,6 +293,8 @@ impl Default for Timing {
             idle_exit_seconds: 120,
             max_pause_minutes: 360,
             max_attempts: 3,
+            max_limit_ends: 6,
+            unit_minutes: 0,
         }
     }
 }
@@ -892,6 +902,8 @@ impl HostedSettings {
                 ("idle_exit_seconds", &mut timing.idle_exit_seconds),
                 ("max_pause_minutes", &mut timing.max_pause_minutes),
                 ("max_attempts", &mut timing.max_attempts),
+                ("max_limit_ends", &mut timing.max_limit_ends),
+                ("unit_minutes", &mut timing.unit_minutes),
             ] {
                 if let Some(item) = table.get(key) {
                     let path = format!("timing.{key}");
@@ -1166,6 +1178,7 @@ impl HostedSettings {
             ("idle_exit_seconds", timing.idle_exit_seconds),
             ("max_pause_minutes", timing.max_pause_minutes),
             ("max_attempts", timing.max_attempts),
+            ("max_limit_ends", timing.max_limit_ends),
         ] {
             if value == 0 {
                 problem(
@@ -1189,6 +1202,16 @@ impl HostedSettings {
                 format!(
                     "stop_new_work_minutes ({}) must be below job_minutes ({})",
                     timing.stop_new_work_minutes, timing.job_minutes
+                ),
+            );
+        }
+
+        if timing.unit_minutes > 0 && timing.unit_minutes >= timing.job_minutes.saturating_sub(20) {
+            problem(
+                &["timing.unit_minutes"],
+                format!(
+                    "unit_minutes ({}) must be below job_minutes ({}) minus 20",
+                    timing.unit_minutes, timing.job_minutes
                 ),
             );
         }
@@ -1410,6 +1433,8 @@ queued_grace_minutes = 30
 idle_exit_seconds = 120
 max_pause_minutes = 360
 max_attempts = 3
+max_limit_ends = 6
+unit_minutes = 0
 "#;
 
     fn errors(text: &str) -> Vec<Diagnostic> {

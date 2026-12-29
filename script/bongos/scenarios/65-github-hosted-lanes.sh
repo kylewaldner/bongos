@@ -315,7 +315,22 @@ refresh_interval_seconds = 5
 # The remote is a local bare repository: GitHub's six pushes a minute would hold each job's ledger
 # rows and its end's give-back behind whole minutes of the write budget.
 max_writes_per_minute = 600
+
+# The runner's tools (the fake agent CLI, and for the verify job a sandbox that starts) are not on
+# PATH when a job starts: this install step puts them there, as a real profile installs its tools.
+[[install]]
+id = "runner-tools"
+run_command = { script = "scripts/install-runner-tools.sh" }
 TOML
+  mkdir -p "$SEED/definitions/profiles/runner/scripts"
+  cat >"$SEED/definitions/profiles/runner/scripts/install-runner-tools.sh" <<'SH'
+#!/bin/sh
+# Copies the tools in $BONGOS_SMOKE_RUNNER_TOOLS into $BONGOS_SMOKE_RUNNER_BIN, a directory on the
+# job's PATH; a job that names none installs nothing.
+[ -n "$BONGOS_SMOKE_RUNNER_TOOLS" ] || exit 0
+cp "$BONGOS_SMOKE_RUNNER_TOOLS"/* "$BONGOS_SMOKE_RUNNER_BIN"/
+SH
+  chmod +x "$SEED/definitions/profiles/runner/scripts/install-runner-tools.sh"
   cat >"$SEED/definitions/workflows/fake-job/workflow.toml" <<'TOML'
 schema = 1
 name = "fake job"
@@ -559,8 +574,15 @@ SH
 # The runner's node sandbox starts (the smoke sandbox has none of its own).
 printf '#!/bin/sh\nexit 0\n' >"$FAKE_RUNNER_DIR/bwrap"
 chmod +x "$FAKE_RUNNER_DIR/claude" "$FAKE_RUNNER_DIR/bwrap"
+# Each verify job starts with an empty tools directory on its PATH; the profile's install step
+# copies the fake claude and bwrap into it, so the sandbox and agent checks pass only when they
+# run after the install.
 verify_job() {
-  env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_TWO" PATH="$FAKE_RUNNER_DIR:$FAKE_GH_DIR:$PATH" \
+  local bin="$RUN/runner-bin-65-$1"
+  rm -rf "$bin"
+  mkdir -p "$bin"
+  env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_TWO" PATH="$bin:$FAKE_GH_DIR:$PATH" \
+    BONGOS_SMOKE_RUNNER_TOOLS="$FAKE_RUNNER_DIR" BONGOS_SMOKE_RUNNER_BIN="$bin" \
     BONGOS_ENGINE_ID=hosted-verify BONGOS_RUNNER_LABEL="$LABEL" \
     GITHUB_REPOSITORY="$SLUG" DEFAULT_BRANCH=main FAKE_GH_LOG="$FAKE_GH_LOG" \
     DEMO_TOKEN="$DEMO_TOKEN_VALUE" PROJECT_TOKEN="$PROJECT_TOKEN_VALUE" \
@@ -1180,9 +1202,11 @@ SHIP_ERR="$RUN/job-65-ship.err"
 HOME_SHIP="$RUN/home5-65"
 mkdir -p "$HOME_SHIP"
 cp "$HOME_TWO/.gitconfig" "$HOME_SHIP/.gitconfig"
-# The agent CLI of the workflow's defaults (no agent node runs: CI is green at once).
+# The agent CLI of the workflow's defaults (no agent node runs: CI is green at once), which the
+# profile's install step copies into the job's empty tools directory on its PATH.
 FAKE_CLAUDE_DIR="$RUN/fake-claude-65"
-mkdir -p "$FAKE_CLAUDE_DIR"
+SHIP_BIN="$RUN/runner-bin-65-ship"
+mkdir -p "$FAKE_CLAUDE_DIR" "$SHIP_BIN"
 cp "$FAKE_RUNNER_DIR/claude" "$FAKE_CLAUDE_DIR/claude"
 # The ship task, of the kind the lane kind's `ship` rule gives to ship PR, landed as a person's commit.
 git -C "$EDIT" fetch -q origin "$PROJECT_BRANCH"
@@ -1209,7 +1233,8 @@ fresh_gh_log
 rm -rf "$FAKE_GH_LOG.prs"
 git clone -q "$BARE" "$SHIP_CHECKOUT"
 SHIP_REAL=$(cd "$SHIP_CHECKOUT" && pwd -P)
-env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_SHIP" PATH="$FAKE_CLAUDE_DIR:$FAKE_GH_DIR:$PATH" \
+env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_SHIP" PATH="$SHIP_BIN:$FAKE_GH_DIR:$PATH" \
+  BONGOS_SMOKE_RUNNER_TOOLS="$FAKE_CLAUDE_DIR" BONGOS_SMOKE_RUNNER_BIN="$SHIP_BIN" \
   BONGOS_ENGINE_ID="$ENGINE_ID" BONGOS_RUNNER_LABEL="$LABEL" FAKE_GH_LOG="$FAKE_GH_LOG" \
   BONGOS_HOSTED_RUN_ID=6520 BONGOS_HOSTED_RUN_ATTEMPT=1 BONGOS_HOSTED_RUN_URL=https://example.invalid/runs/6520 \
   DEMO_TOKEN="$DEMO_TOKEN_VALUE" PROJECT_TOKEN="$PROJECT_TOKEN_VALUE" \

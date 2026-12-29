@@ -47,20 +47,25 @@ pub use promise_text::{Platform, Promise, SandboxAvailability, promise, switch_o
 /// brief `bwrap` probe, so call it off a hot path.
 pub fn sandbox_availability() -> SandboxAvailability {
     static AVAILABILITY: std::sync::OnceLock<SandboxAvailability> = std::sync::OnceLock::new();
-    *AVAILABILITY.get_or_init(|| {
-        let policy = SandboxPolicy {
-            fs: SandboxFsPolicy::Restricted {
-                writable_paths: vec![std::env::temp_dir()],
-            },
-            network: SandboxNetPolicy::Unrestricted,
-            git: GitSandboxPolicy::default(),
-            read_only_masks: Vec::new(),
-        };
-        match sandbox::Sandbox::can_create(&policy, None) {
-            Ok(()) => SandboxAvailability::Available,
-            Err(_) => SandboxAvailability::Unavailable,
-        }
-    })
+    *AVAILABILITY.get_or_init(sandbox_availability_now)
+}
+
+/// Whether the platform's sandbox can run here now, probed afresh on every call (a hosted job
+/// asks after its install steps, which may have installed the sandbox). Runs the same brief probe
+/// as [`sandbox_availability`].
+pub fn sandbox_availability_now() -> SandboxAvailability {
+    let policy = SandboxPolicy {
+        fs: SandboxFsPolicy::Restricted {
+            writable_paths: vec![std::env::temp_dir()],
+        },
+        network: SandboxNetPolicy::Unrestricted,
+        git: GitSandboxPolicy::default(),
+        read_only_masks: Vec::new(),
+    };
+    match sandbox::Sandbox::can_create(&policy, None) {
+        Ok(()) => SandboxAvailability::Available,
+        Err(_) => SandboxAvailability::Unavailable,
+    }
 }
 
 /// The rule a refused write broke, quoted in every refusal bongos reports.
