@@ -925,18 +925,20 @@ fn alerts_of(loaded: &Loaded) -> Option<(String, Option<&AlertsRecord>)> {
     Some((repository, record))
 }
 
+fn core_age(now: u64, then: u64, style: bongos_core::time::AgeStyle) -> String {
+    let timestamp = |seconds: u64| {
+        bongos_core::time::Timestamp::from_unix_seconds(i64::try_from(seconds).unwrap_or(i64::MAX))
+    };
+    bongos_core::time::format_age(timestamp(then), timestamp(now), style)
+}
+
 fn minutes_ago(now: u64, at: u64) -> String {
-    format!("{} min ago", now.saturating_sub(at) / 60)
+    core_age(now, at, bongos_core::time::AgeStyle::Minutes)
 }
 
 /// How long an issue has been open: whole hours, or minutes under an hour.
 fn open_for(now: u64, opened_at: u64) -> String {
-    let seconds = now.saturating_sub(opened_at);
-    if seconds >= 3600 {
-        format!("{} h", seconds / 3600)
-    } else {
-        format!("{} min", seconds / 60)
-    }
+    core_age(now, opened_at, bongos_core::time::AgeStyle::HoursOrMinutes)
 }
 
 fn alert_line(issue: &OpenIssue, now: u64) -> String {

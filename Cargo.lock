@@ -2807,6 +2807,7 @@ name = "bongos_hosted_ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_core",
  "bongos_forge",
  "bongos_hosted",
  "bongos_hosted_model",
@@ -3783,6 +3784,7 @@ dependencies = [
 name = "bongos_project_repo_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "bongos_forge",
  "bongos_work_model",
  "chrono",
