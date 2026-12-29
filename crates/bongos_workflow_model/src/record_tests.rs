@@ -1806,7 +1806,7 @@ fn the_width_event_round_trips_with_and_without_over() {
 }
 
 #[test]
-fn work_ahead_events_round_trip_and_leave_the_state_alone() {
+fn work_ahead_events_round_trip_and_touch_only_their_own_state_fields() {
     let full = Event::ForwardMerged {
         parent: "t-parent".to_string(),
         commits: 2,
@@ -1851,8 +1851,9 @@ fn work_ahead_events_round_trip_and_leave_the_state_alone() {
         with.work_ahead_notices,
         [(3, "2026-01-02T03:04:05Z".to_string())]
     );
-    assert!(
-        with.running.contains_key(&plan),
-        "the merges leave the run alone"
-    );
+    let without = replay(&[Event::Created, started(&plan, 1)]);
+    let mut cleared = with;
+    cleared.forward_merges.clear();
+    cleared.work_ahead_notices.clear();
+    assert_eq!(cleared, without, "the events touch only their own fields");
 }
