@@ -541,62 +541,6 @@ fn the_app_runner_proves_a_try_only_from_the_record_of_its_start_with_the_hook()
     );
 }
 
-fn codex_flow() -> Definition {
-    parse(&FLOW.replace("[nodes.work]\n", "[nodes.work]\nagent = \"codex\"\n")).unwrap()
-}
-
-#[test]
-fn a_codex_step_with_a_refuse_rule_refuses_to_start_naming_it() {
-    let world = world(SEARCH_POLICY);
-    let definition = codex_flow();
-    let key = key();
-    let state = RunState::default();
-    let failure = app_runner(&world)
-        .start_node(start(&definition, &key, &state, &world.binding, None))
-        .unwrap_err();
-    assert_eq!(failure.reason, FailureReason::PolicyUnenforced);
-    assert_eq!(
-        failure.detail,
-        "the codex runner cannot enforce policy `no-tree-search`; run this step on claude or set policy.mode = audit"
-    );
-}
-
-#[test]
-fn a_codex_step_with_only_a_count_rule_is_refused_for_the_built_in_rules() {
-    // The built-in rules refuse (`nested-agent`) and stop (`secret-pattern`), which a runner
-    // with no hook cannot do; the first is named.
-    let world = world(COUNT_POLICY);
-    let definition = codex_flow();
-    let key = key();
-    let state = RunState::default();
-    let failure = app_runner(&world)
-        .start_node(start(&definition, &key, &state, &world.binding, None))
-        .unwrap_err();
-    assert_eq!(failure.reason, FailureReason::PolicyUnenforced);
-    assert_eq!(
-        failure.detail,
-        "the codex runner cannot enforce policy `nested-agent`; run this step on claude or set policy.mode = audit"
-    );
-}
-
-#[test]
-fn a_codex_step_in_audit_mode_is_not_refused_by_the_policy() {
-    let world = world(SEARCH_POLICY);
-    let definition = codex_flow();
-    let key = key();
-    let state = RunState::default();
-    let audit = PolicyInputs {
-        mode: Some(Mode::Audit),
-        ..world.inputs()
-    };
-    let failure = app_runner_under(&world, audit)
-        .start_node(start(&definition, &key, &state, &world.binding, None))
-        .unwrap_err();
-    // It goes on to the runner itself, which has no Codex support yet.
-    assert_eq!(failure.reason, FailureReason::AgentNotInstalledOrLoggedOut);
-    assert_eq!(failure.detail, "Codex nodes are not supported yet");
-}
-
 #[test]
 fn a_claude_step_routed_to_codex_is_judged_by_the_codex_runner() {
     let world = world(SEARCH_POLICY);

@@ -639,6 +639,8 @@ impl Risk {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
     pub agent: Option<AgentKind>,
+    /// The definition names the retired `codex` agent kind; `agent` stays `None`.
+    pub retired_agent: bool,
     pub model: Option<String>,
     pub permission_mode: Option<String>,
     pub allowed_tools: Option<Vec<String>>,
@@ -1019,9 +1021,18 @@ fn default_true() -> bool {
     true
 }
 
+/// The `agent` key as written: `claude`, or the retired `codex` (parsed so validation can say so).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RawAgent {
+    Claude,
+    #[serde(rename = "codex")]
+    Retired,
+}
+
 #[derive(Default, Deserialize)]
 struct RawSettings {
-    agent: Option<Spanned<AgentKind>>,
+    agent: Option<Spanned<RawAgent>>,
     model: Option<Spanned<String>>,
     permission_mode: Option<Spanned<String>>,
     allowed_tools: Option<Vec<Spanned<String>>>,
@@ -1042,7 +1053,12 @@ impl RawSettings {
                 None => (None, None),
             }
         }
-        let (agent, agent_line) = split(self.agent, lines);
+        let (raw_agent, agent_line) = split(self.agent, lines);
+        let agent = match raw_agent {
+            Some(RawAgent::Claude) => Some(AgentKind::Claude),
+            Some(RawAgent::Retired) | None => None,
+        };
+        let retired_agent = raw_agent == Some(RawAgent::Retired);
         let (model, model_line) = split(self.model, lines);
         let (permission_mode, permission_mode_line) = split(self.permission_mode, lines);
         let (max_turns, max_turns_line) = split(self.max_turns, lines);
@@ -1060,6 +1076,7 @@ impl RawSettings {
             .map(|tools| tools.into_iter().map(Spanned::into_inner).collect());
         Settings {
             agent,
+            retired_agent,
             model,
             permission_mode,
             allowed_tools,
@@ -1107,7 +1124,7 @@ struct RawNode {
     step_kind: Option<Spanned<StepKind>>,
     risk: Option<Spanned<Risk>>,
     files: Option<Spanned<RawFiles>>,
-    agent: Option<Spanned<AgentKind>>,
+    agent: Option<Spanned<RawAgent>>,
     model: Option<Spanned<String>>,
     permission_mode: Option<Spanned<String>>,
     allowed_tools: Option<Vec<Spanned<String>>>,

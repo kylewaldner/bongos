@@ -3,20 +3,16 @@
 //! The servers a node may use are never named by the definition: they are whatever the agent CLI
 //! has configured. [`discover`] asks the CLI (`<cli> mcp list`, parsed for names) and, when the CLI
 //! has no `mcp` command, does not answer, or answers with text that is not a list, reads the CLI's
-//! own configuration files instead (`~/.claude.json` and the project's `.mcp.json` for Claude,
-//! `~/.codex/config.toml` for Codex). [`McpCache`] keeps an answer for [`CACHE_TTL`].
+//! own configuration files instead (`~/.claude.json` and the project's `.mcp.json`). Codex has no
+//! servers: its arms answer the empty set. [`McpCache`] keeps an answer for [`CACHE_TTL`].
 //!
 //! Formats, as checked or assumed (see the module tests and their fixtures):
 //! - Claude Code 2.1.322 (recorded): one line per server, `<name>: <command or url> [(HTTP|SSE)] -
 //!   <status mark> <status text>`, after a `Checking MCP server health…` line and a blank line;
 //!   `No MCP servers configured. Use `claude mcp add` to add a server.` when there are none.
-//! - Codex (assumed, not installed here): one table per transport with a header row starting at
-//!   `Name`, one row per server whose first column is the name, and `No MCP servers configured
-//!   yet.` when there are none.
 //!
 //! [`check_start`] is the start-time check: an allowed server that is not installed or is excluded
-//! by `workflows.mcp_exclude` refuses the start naming it, and on Codex a single-tool entry is
-//! refused too (it limits MCP by server only). [`validation_servers`] gives validation the same
+//! by `workflows.mcp_exclude` refuses the start naming it. [`validation_servers`] gives validation the same
 //! sets.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,14 +49,12 @@ pub struct Discovery {
     pub source: Source,
 }
 
-/// Where discovery looks: the directory the CLI runs in (project servers) and the two homes.
+/// Where discovery looks: the directory the CLI runs in (project servers) and the home.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Location {
     pub cwd: PathBuf,
     /// The home directory holding `.claude.json`.
     pub home: PathBuf,
-    /// The Codex home (`<home>/.codex`).
-    pub codex_home: PathBuf,
 }
 
 impl Location {
@@ -68,7 +62,6 @@ impl Location {
         let home = home.into();
         Self {
             cwd: cwd.into(),
-            codex_home: home.join(".codex"),
             home,
         }
     }
@@ -119,7 +112,7 @@ pub fn parse_list(cli: AgentKind, text: &str) -> Option<BTreeSet<String>> {
     }
     let servers = match cli {
         AgentKind::Claude => parse_claude_list(text),
-        AgentKind::Codex => parse_codex_list(text),
+        AgentKind::Codex => BTreeSet::new(),
     };
     (!servers.is_empty()).then_some(servers)
 }
@@ -145,28 +138,10 @@ fn parse_claude_list(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Codex rows follow a header row whose first column is `Name`; a blank line ends the table.
-fn parse_codex_list(text: &str) -> BTreeSet<String> {
-    let mut servers = BTreeSet::new();
-    let mut in_table = false;
-    for line in text.lines() {
-        let first = line.split_whitespace().next();
-        match first {
-            None => in_table = false,
-            Some("Name") => in_table = true,
-            Some(name) if in_table && is_name(name) => {
-                servers.insert(name.to_string());
-            }
-            Some(_) => {}
-        }
-    }
-    servers
-}
-
 fn read_config(cli: AgentKind, location: &Location) -> BTreeSet<String> {
     match cli {
         AgentKind::Claude => claude_config(location),
-        AgentKind::Codex => codex_config(&location.codex_home),
+        AgentKind::Codex => BTreeSet::new(),
     }
 }
 
@@ -191,27 +166,6 @@ fn claude_config(location: &Location) -> BTreeSet<String> {
         take(file.as_ref().and_then(|file| file.get("mcpServers")));
     }
     servers
-}
-
-/// The tables under `[mcp_servers]` of `<codex home>/config.toml`.
-fn codex_config(codex_home: &Path) -> BTreeSet<String> {
-    let Ok(text) = fs::read_to_string(codex_home.join("config.toml")) else {
-        return BTreeSet::new();
-    };
-    let Ok(config) = text.parse::<toml::Table>() else {
-        return BTreeSet::new();
-    };
-    config
-        .get("mcp_servers")
-        .and_then(|servers| servers.as_table())
-        .map(|servers| {
-            servers
-                .keys()
-                .filter(|name| is_name(name))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 fn read_json(path: &Path) -> Option<serde_json::Value> {
@@ -372,7 +326,7 @@ pub fn allowed_servers(allowed_tools: &[String]) -> Vec<(String, String)> {
 /// The start-time check of a node's MCP tools against the servers discovered for its agent
 /// (`installed`, before exclusion) and `workflows.mcp_exclude`. Refuses with `mcp server
 /// unavailable`, naming the first server that is not installed or is excluded, a bare server
-/// name, or on Codex a single-tool entry.
+/// name.
 pub fn check_start(
     agent: AgentKind,
     key: Option<&NodeKey>,
@@ -433,44 +387,6 @@ pub fn check_start_with_seam(
                  add`, or remove it from allowed_tools"
             )));
         }
-        if agent == AgentKind::Codex && tool != "*" {
-            return Err(refuse(format!(
-                "'mcp__{server}__{tool}': codex limits MCP by server; use mcp__{server}__*"
-            )));
-        }
     }
     Ok(())
-}
-
-/// `-c` overrides that disable servers on Codex: every server of `installed` that no allowed
-/// entry names, and every excluded server that is installed, even when it is named. A name that is not a plain TOML
-/// key is quoted.
-pub fn codex_disable_args(
-    installed: &BTreeSet<String>,
-    allowed_tools: &[String],
-    exclude: &[String],
-) -> Vec<String> {
-    let allowed: BTreeSet<String> = allowed_servers(allowed_tools)
-        .into_iter()
-        .map(|(server, _)| server)
-        .collect();
-    let mut disabled: BTreeSet<&String> = installed
-        .iter()
-        .filter(|server| !allowed.contains(*server))
-        .collect();
-    disabled.extend(exclude.iter().filter(|server| installed.contains(*server)));
-    disabled
-        .into_iter()
-        .flat_map(|server| {
-            let key = if server
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-            {
-                server.clone()
-            } else {
-                format!("\"{}\"", server.replace('\\', "\\\\").replace('"', "\\\""))
-            };
-            ["-c".to_string(), format!("mcp_servers.{key}.enabled=false")]
-        })
-        .collect()
 }

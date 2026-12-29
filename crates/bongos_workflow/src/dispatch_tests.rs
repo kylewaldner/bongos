@@ -34,12 +34,6 @@ start = "claude"
 [nodes.claude]
 kind = "agent"
 output = { summary = { type = "text" } }
-routes = [{ to = "codex" }]
-
-[nodes.codex]
-kind = "agent"
-agent = "codex"
-output = { summary = { type = "text" } }
 routes = [{ to = "script" }]
 
 [nodes.script]
@@ -306,18 +300,11 @@ fn kinds_not_plugged_in_fail_agent_and_program_nodes() {
 }
 
 #[test]
-fn builtin_and_codex_nodes_fail_with_their_own_text() {
+fn a_builtin_node_fails_with_its_own_text() {
     let definition = definition(MIXED);
     let mut runner = AppRunner::default();
     let builtin = start(&mut runner, &definition, "shipped").unwrap_err();
     assert_eq!(builtin.detail, "built-in `ghost` is not registered");
-    let codex = start(&mut runner, &definition, "codex").unwrap_err();
-    assert_eq!(codex.reason, FailureReason::AgentNotInstalledOrLoggedOut);
-    assert!(
-        codex.detail.contains("not supported yet"),
-        "{}",
-        codex.detail
-    );
 }
 
 #[test]
@@ -341,8 +328,6 @@ fn a_plugged_in_kind_gets_the_start_with_its_binding_and_polls_and_stops_fan_out
     runner.bind("run", binding(temp.path(), "mixed"));
     assert_eq!(start(&mut runner, &definition, "claude").unwrap().pid, 7);
     assert_eq!(start(&mut runner, &definition, "script").unwrap().pid, 7);
-    // The program node's sibling kinds are not touched by a codex node.
-    assert!(start(&mut runner, &definition, "codex").is_err());
 
     assert_eq!(runner.poll().len(), 2);
     runner.stop(&[("run".to_string(), NodeKey::new("claude", 1))]);
