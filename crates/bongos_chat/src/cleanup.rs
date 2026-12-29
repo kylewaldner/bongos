@@ -5,11 +5,11 @@
 //! - the record says `prompted = false` (read fresh, after every write queued before), and
 //! - the runtime saw no keyboard input and no send while it ran, and
 //! - the CLI stored no conversation for it: for Claude Code, no transcript file for its session id
-//!   under `~/.claude/projects/`; for Codex, no session id was captured and none can be found now.
+//!   under `~/.claude/projects/`. Codex is retired: its records are always kept.
 //!
 //! When any of these is unknown (an unknown agent, a Claude chat without a session id, a CLI
 //! storage directory that is not there or cannot be read, a CLI whose storage the environment
-//! moved with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`) the record is kept: when unsure, keep.
+//! moved with `CLAUDE_CONFIG_DIR`) the record is kept: when unsure, keep.
 //!
 //! A new Claude chat whose channel went live in this run answers the last question from its
 //! reports instead (design D11): no `prompt_submitted` and no `turn_done` report means the CLI stored
@@ -24,8 +24,6 @@ use bongos_chat_model::{Agent, ChatRecord, project_dirs};
 
 /// The variable that moves Claude Code's storage away from `~/.claude`.
 const CLAUDE_CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
-/// The variable that moves Codex's storage away from `~/.codex`.
-const CODEX_HOME: &str = "CODEX_HOME";
 
 /// What the cleanup does with a chat that ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,7 +45,7 @@ pub enum KeepReason {
     UnknownAgent,
     /// A Claude chat with no session id: its transcript cannot be looked up.
     SessionUnknown,
-    /// The CLI stored a conversation (a Claude transcript, a Codex session).
+    /// The CLI stored a conversation (a Claude transcript).
     ConversationStored,
     /// The CLI's storage directory is not there or could not be read.
     CannotCheck,
@@ -57,25 +55,15 @@ pub enum KeepReason {
 
 /// The verdict on `record`, which ended. `saw_input` is whether the runtime saw keyboard input or
 /// a send; `live_session` the session id the runtime knew; `home` where the CLIs keep their files;
-/// `env` the environment the CLIs run in (a CLI whose storage it moves cannot be checked);
-/// `find_codex_session` looks once more for a Codex session id in Codex's own files.
+/// `env` the environment the CLIs run in (a CLI whose storage it moves cannot be checked).
 pub fn cleanup_verdict(
     record: &ChatRecord,
     saw_input: bool,
     live_session: Option<&str>,
     home: &Path,
     env: &BTreeMap<String, String>,
-    find_codex_session: impl FnOnce() -> Option<String>,
 ) -> Cleanup {
-    cleanup_verdict_with_reports(
-        record,
-        saw_input,
-        None,
-        live_session,
-        home,
-        env,
-        find_codex_session,
-    )
+    cleanup_verdict_with_reports(record, saw_input, None, live_session, home, env)
 }
 
 /// [`cleanup_verdict`] for a chat whose channel may answer: `prompt_reported` is `Some` only for a
@@ -88,7 +76,6 @@ pub fn cleanup_verdict_with_reports(
     live_session: Option<&str>,
     home: &Path,
     env: &BTreeMap<String, String>,
-    find_codex_session: impl FnOnce() -> Option<String>,
 ) -> Cleanup {
     if record.prompted {
         return Cleanup::Keep(KeepReason::Prompted);
@@ -114,22 +101,8 @@ pub fn cleanup_verdict_with_reports(
                 None => Cleanup::Keep(KeepReason::CannotCheck),
             }
         }
-        Some(Agent::Codex) => {
-            if session.is_some() {
-                return Cleanup::Keep(KeepReason::ConversationStored);
-            }
-            if env.contains_key(CODEX_HOME) {
-                return Cleanup::Keep(KeepReason::CannotCheck);
-            }
-            note_storage_read(home);
-            if !home.join(".codex").join("sessions").is_dir() {
-                return Cleanup::Keep(KeepReason::CannotCheck);
-            }
-            match find_codex_session() {
-                Some(_) => Cleanup::Keep(KeepReason::ConversationStored),
-                None => Cleanup::Delete,
-            }
-        }
+        // Codex is retired: its chats are never deleted, and nothing under the home is read.
+        Some(Agent::Codex) => Cleanup::Keep(KeepReason::UnknownAgent),
     }
 }
 

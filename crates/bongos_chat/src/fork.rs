@@ -9,7 +9,7 @@
 //!   artifacts, never the source's.
 //! - The new record has `parent = <source id>` and `fork = "native"` or `"handoff"`.
 //!
-//! The fork is native when the CLI has the command (Claude `--fork-session`, Codex `fork`) and the
+//! The fork is native when the CLI has the command (Claude `--fork-session`) and the
 //! source's session id is known. Otherwise it is a handoff: a fresh session whose instructions
 //! carry a note naming the source (name, type, agent and the path of its transcript when the
 //! agent's own files hold it), never anything of the source's artifacts. A handoff is always
@@ -21,12 +21,10 @@
 //! While `chats.enabled` is false nothing here runs; the commands only say so. The new chat is
 //! shown in the Chats dock without moving focus.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use bongos_chat_model::{
-    CODEX_TABLE, Capabilities, ChatRecord, Fork, HandoffParent, LaunchKind, adapter_for,
-    read_record, resolve,
+    Capabilities, ChatRecord, Fork, HandoffParent, LaunchKind, adapter_for, read_record, resolve,
 };
 use bongos_work::{pick, with_task};
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
@@ -48,9 +46,6 @@ use crate::{
     ChatHealth, ChatRuntime, ChatsSettings, HealthState, LaunchRequest, SendError, fix_not_probed,
     task_facts,
 };
-
-/// How deep under Codex's sessions directory its session files are (`YYYY/MM/DD`).
-const CODEX_SESSION_DEPTH: usize = 3;
 
 /// Where a fork goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -348,41 +343,13 @@ fn fork_chat_now(
 }
 
 /// The path of the source's own conversation file, when the agent's files hold it. Claude keeps it
-/// under `~/.claude/projects/` by directory and session id, Codex under its sessions directory.
+/// under `~/.claude/projects/` by directory and session id; no other agent has one.
 fn parent_transcript(home: &Path, source: &ChatRecord) -> Option<PathBuf> {
     let session = source.session_id.as_deref()?;
     match source.known_agent()? {
         bongos_chat_model::Agent::Claude => claude_transcript(home, &source.cwd, session)??.into(),
-        bongos_chat_model::Agent::Codex => {
-            let mut root = home.to_path_buf();
-            root.extend(CODEX_TABLE.sessions_dir);
-            find_rollout(&root, session, CODEX_SESSION_DEPTH)
-        }
+        bongos_chat_model::Agent::Codex => None,
     }
-}
-
-/// The Codex session file `rollout-<time>-<session>.jsonl` under `dir`, looking `depth` levels
-/// down.
-fn find_rollout(dir: &Path, session: &str, depth: usize) -> Option<PathBuf> {
-    let suffix = format!("-{session}.jsonl");
-    for entry in fs::read_dir(dir).ok()?.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if depth > 0
-                && let Some(found) = find_rollout(&path, session, depth - 1)
-            {
-                return Some(found);
-            }
-            continue;
-        }
-        let named = path.file_name().and_then(|name| name.to_str());
-        if named.is_some_and(|name| {
-            name.starts_with(CODEX_TABLE.rollout_prefix) && name.ends_with(&suffix)
-        }) {
-            return Some(path);
-        }
-    }
-    None
 }
 
 /// Registers `chat: fork`, `chat: fork to task` and `chat: fork to task as` on `workspace`.
