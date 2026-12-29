@@ -45,6 +45,8 @@ mod controls_tests;
 #[cfg(test)]
 mod list_tests;
 #[cfg(test)]
+mod palette_gate_tests;
+#[cfg(test)]
 mod pickers_tests;
 #[cfg(test)]
 mod save_tests;

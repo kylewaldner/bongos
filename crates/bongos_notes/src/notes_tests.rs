@@ -76,6 +76,18 @@ fn notes_settings_are_on_by_default(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn init_installs_the_palette_gate_once(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        crate::init_palette(cx);
+        let gates = command_palette_hooks::installed_gates(cx);
+        let ours: Vec<_> = gates.iter().filter(|(id, _)| *id == "notes").collect();
+        assert_eq!(ours.len(), 1, "one gate after init and init_palette");
+        assert_eq!(ours[0].1, action_types());
+    });
+}
+
+#[gpui::test]
 fn notes_actions_are_shown_while_on_and_hidden_while_off(cx: &mut TestAppContext) {
     init(cx);
     assert_eq!(NAMES.len(), action_types().len(), "every action is listed");

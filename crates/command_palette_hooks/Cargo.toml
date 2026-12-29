@@ -16,4 +16,11 @@ doctest = false
 collections.workspace = true
 derive_more.workspace = true
 gpui.workspace = true
+settings.workspace = true
 workspace.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+workspace = { workspace = true, features = ["test-support"] }

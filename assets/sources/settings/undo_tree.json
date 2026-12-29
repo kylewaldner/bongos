@@ -1,0 +1,9 @@
+{
+  // Settings for the undo tree: a view of a buffer's undo history as a tree.
+  "undo_tree": {
+    // The most nodes the undo tree keeps. Values below 100 count as 100.
+    "node_limit": 10000,
+    // How edits are grouped into undo states: "emacs" or "zed".
+    "grouping": "emacs",
+  },
+}

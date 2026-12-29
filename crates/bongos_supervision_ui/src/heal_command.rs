@@ -14,10 +14,10 @@ use std::any::TypeId;
 use bongos_engine_host::{EngineAccess, EngineAccesses};
 use bongos_supervision::SupervisionSettings;
 use bongos_supervision_model::heal::HealNow;
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::{FeatureGate, register_gated_action};
 use gpui::{App, Context, Window, actions};
 use serde_json::Value;
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
@@ -54,34 +54,37 @@ pub fn action_types() -> Vec<TypeId> {
     ]
 }
 
-/// Hides the actions from the command palette while `supervision.enabled` is false and shows
-/// them while it is true. Call after `command_palette_hooks::init` and `bongos_supervision::init`.
-pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+/// The palette gate of the supervision actions: the `heal:`, `supervision:`, `overrun:` and
+/// `roll:` actions, shown while `supervision.enabled` is true.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("supervision", action_types(), enabled)
+        .group(crate::supervision_commands::action_types(), enabled)
+        .group(crate::overrun_command::action_types(), enabled)
+        .group(crate::roll_command::action_types(), enabled)
 }
 
-fn sync_palette(cx: &mut App) {
-    let on = enabled(cx);
-    let mut types = action_types();
-    types.extend(crate::supervision_commands::action_types());
-    types.extend(crate::overrun_command::action_types());
-    types.extend(crate::roll_command::action_types());
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if on {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// Hides the actions from the command palette while `supervision.enabled` is false and shows
+/// them while it is true. Call after `command_palette_hooks::init` and `bongos_supervision::init`;
+/// calling it again does nothing.
+pub fn init_palette(cx: &mut App) {
+    palette_gate().install(cx);
+}
+
+/// Hooks the supervision actions into the command palette; [`init_palette`] does it.
+pub fn init(cx: &mut App) {
+    init_palette(cx);
 }
 
 /// Registers the actions on a workspace.
 pub fn register(workspace: &mut Workspace) {
-    workspace.register_action(toggle_action);
-    workspace.register_action(pause_action);
-    workspace.register_action(resume_action);
-    workspace.register_action(now_action);
+    register_gated_action::<Toggle>(workspace, enabled, show_off_toast, toggle_action);
+    register_gated_action::<Pause>(workspace, enabled, show_off_toast, pause_action);
+    register_gated_action::<Resume>(workspace, enabled, show_off_toast, resume_action);
+    register_gated_action::<Now>(workspace, enabled, show_off_toast, now_action);
+}
+
+fn show_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    show_toast(workspace, OFF_MESSAGE, cx);
 }
 
 fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {
@@ -121,10 +124,6 @@ fn run_in_front(
     workspace: &mut Workspace,
     cx: &mut Context<Workspace>,
 ) -> Option<(EngineAccess, String)> {
-    if !enabled(cx) {
-        show_toast(workspace, OFF_MESSAGE, cx);
-        return None;
-    }
     let target = bongos_workflow_ui::run_view::active_run(workspace, cx).and_then(|run| {
         let index = bongos_workflow::live_run_index()?;
         let project = index
@@ -178,10 +177,6 @@ fn now_action(
 }
 
 fn only_project(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Option<EngineAccess> {
-    if !enabled(cx) {
-        show_toast(workspace, OFF_MESSAGE, cx);
-        return None;
-    }
     let access = EngineAccesses::only(cx);
     if access.is_none() {
         show_toast(

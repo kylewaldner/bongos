@@ -1,0 +1,11 @@
+{
+  // Installing language extensions from git. While `enabled` is false, the `extensions:`
+  // commands are hidden and only say that language extensions are off.
+  "language_extensions": {
+    "enabled": true,
+    // Offer to install an extension when a file of an unknown language is opened.
+    "offer": true,
+    // Languages never offered an extension.
+    "never_offer": [],
+  },
+}

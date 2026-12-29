@@ -18,12 +18,15 @@ use gpui::App;
 /// [`bongos_graph::init`].
 pub fn init(cx: &mut App) {
     repos_chip::install(cx);
+    init_palette(cx);
 }
 
 #[cfg(test)]
 mod edits_view_tests;
 #[cfg(test)]
 mod graph_dump_tests;
+#[cfg(test)]
+mod palette_gate_tests;
 #[cfg(test)]
 mod repos_chip_tests;
 #[cfg(test)]

@@ -2670,6 +2670,7 @@ dependencies = [
  "gpui",
  "menu",
  "paths",
+ "project",
  "serde_json",
  "settings",
  "tempfile",
@@ -5850,6 +5851,8 @@ dependencies = [
  "collections",
  "derive_more",
  "gpui",
+ "project",
+ "settings",
  "workspace",
 ]
 
