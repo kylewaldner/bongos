@@ -113,6 +113,8 @@ pub(crate) struct CheckRun {
     pub(crate) change_id: String,
     pub(crate) facts: ChangeFacts,
     pub(crate) registry: CheckRegistry,
+    /// The definition rules every check of the run reads, read with `registry`.
+    pub(crate) rules: std::sync::Arc<crate::DefinitionRuleSet>,
     pub(crate) plan: CheckPlan,
     pub(crate) live: LiveFacts,
     pub(crate) project: ProjectFile,
@@ -148,7 +150,7 @@ impl CheckRun {
             master_root: master_root.path(),
             summary: &self.facts.summary,
             meta: &self.meta,
-            hooks: &self.registry.hooks,
+            rules: &self.rules,
             live: &self.live,
             timer: self.timer.clone(),
             changed: &self.facts.changed,
@@ -205,7 +207,7 @@ impl ProjectRepo {
         author: &Author,
         extra: Option<std::sync::Arc<dyn bongos_project_repo_model::checks::LiveSource>>,
     ) -> Result<CheckRun> {
-        let registry = self.check_registry();
+        let (registry, rules) = self.check_registry_and_rules();
         let folders: Vec<String> = registry
             .folders
             .iter()
@@ -269,6 +271,7 @@ impl ProjectRepo {
             change_id: change_id.to_string(),
             facts,
             registry,
+            rules,
             plan,
             live,
             project,

@@ -343,6 +343,29 @@ impl DefinitionRuleSet {
             .collect()
     }
 
+    /// Adds every rule of `other` after this set's own (its context is not read): a kind or
+    /// workflow resolver of `other` wins, and a hook whose name is here already is not added.
+    pub fn add_rules_of(&mut self, other: &DefinitionRuleSet) {
+        self.folders.extend(other.folders.iter().cloned());
+        self.kinds.extend(
+            other
+                .kinds
+                .iter()
+                .map(|(name, parse)| (name.clone(), *parse)),
+        );
+        self.check_names.extend(other.check_names.iter().cloned());
+        self.amending.extend(other.amending.iter().cloned());
+        if other.workflows.is_some() {
+            self.workflows = other.workflows.clone();
+        }
+        self.tree_checks.extend(other.tree_checks.iter().cloned());
+        for hook in &other.hooks {
+            add_named(&mut self.hooks, hook.clone());
+        }
+        self.extends.extend(other.extends.iter().cloned());
+        self.node_keys.extend(other.node_keys.iter().cloned());
+    }
+
     /// What the set holds, as plain values.
     pub fn snapshot(&self) -> RuleSetSnapshot {
         RuleSetSnapshot {

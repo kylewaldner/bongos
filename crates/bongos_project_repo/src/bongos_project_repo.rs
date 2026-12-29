@@ -196,7 +196,10 @@ pub use restore::{
     REMOTE_STATE_REF, REPLACED_DIR, RUN_RECORD_MISSING, RestoreCandidate, RestoreCandidates,
     RestoreOutcome, RestorePreview, RestoreSource, SourceKind, WORKTREE_MISSING, WithheldNote,
 };
-pub use rules::{Contributor, OpenProject, OpenProjects, RuleContext};
+pub use rules::{
+    Contributor, InstalledRules, LEGACY_CONTRIBUTOR, OpenProject, OpenProjects, RuleContext,
+    install_contributor, installed_rules, set_open_projects, set_workflow_layers,
+};
 pub use script_check::ScriptCheck;
 pub use settings::ProjectRepositorySettings;
 pub use sink::{LocalSink, PersonClaim, RefusingSink, RepoCommand, RepoReply, StateSink};
@@ -219,12 +222,16 @@ pub use working_copies::{
     AbandonRefused, WorkingCopy, clean_name, fresh_name, generated_name, protect_files,
 };
 
-/// Registers the settings of project repositories.
+/// Registers the settings of project repositories, and rebuilds the installed definition rules
+/// whenever the settings they read change.
 pub fn init(cx: &mut gpui::App) {
     use ::settings::Settings as _;
     ProjectRepositorySettings::register(cx);
     AuthoritySettings::register(cx);
     GithubLanesSettings::register(cx);
+    rules::refresh_settings(cx);
+    cx.observe_global::<::settings::SettingsStore>(rules::refresh_settings)
+        .detach();
 }
 
 #[cfg(test)]
@@ -259,6 +266,8 @@ mod git_tests;
 mod grants_tests;
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod installed_rules_tests;
 #[cfg(test)]
 mod integrity_tests;
 #[cfg(test)]
