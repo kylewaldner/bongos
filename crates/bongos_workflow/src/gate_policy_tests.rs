@@ -66,7 +66,7 @@ routes = [{ to = "done" }]
 kind = "success"
 "#;
 
-const RUN: &str = "01890a5d-ac96-774b-bcce-b30200000001";
+pub(crate) const RUN: &str = "01890a5d-ac96-774b-bcce-b30200000001";
 const HASH: &str = "hash-of-the-attempt";
 
 fn spec(root: &Path, text: &str) -> RunSpec {
@@ -508,7 +508,7 @@ fn an_engine_gate_asks() {
 }
 
 /// A project whose state store holds `project` as its verified definitions, for run [`RUN`].
-fn verified_project(
+pub(crate) fn verified_project(
     root: &Path,
     project: &str,
 ) -> (RunProjects, Arc<bongos_project_repo::StateWriter>) {
@@ -535,7 +535,7 @@ fn verified_project(
     (projects, writer)
 }
 
-fn set_verified(writer: &bongos_project_repo::StateWriter, project: &str) {
+pub(crate) fn set_verified(writer: &bongos_project_repo::StateWriter, project: &str) {
     let project: ProjectFile = toml::from_str(project).unwrap();
     writer.set_definitions(Arc::new(DefinitionTree {
         project: Some(project),
