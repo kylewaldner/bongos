@@ -13,7 +13,6 @@ use bongos_project_repo::{
     Contributor, DefinitionRuleSet, FolderValidator, RuleContext, install_contributor,
 };
 use bongos_project_repo_model::Diagnostic as FolderDiagnostic;
-use bongos_project_repo_model::Problem;
 use bongos_project_repo_model::layout::LANES_TABLE_FILE;
 use bongos_workflow_model::{
     Definition, DefinitionSource, Diagnostic, Severity, hook_folder, source::utf8,
@@ -109,7 +108,7 @@ pub(crate) fn hosted_diagnostics(path: &Path, text: &str) -> Vec<FolderDiagnosti
 
 /// The problems of one file of the `github` folder, as [`github_diagnostics`] gives them.
 #[cfg(test)]
-pub fn validate_github_folder(path: &Path, text: &str) -> Vec<Problem> {
+pub fn validate_github_folder(path: &Path, text: &str) -> Vec<bongos_project_repo_model::Problem> {
     github_diagnostics(path, text)
         .iter()
         .map(FolderDiagnostic::to_problem)
@@ -150,24 +149,11 @@ fn names_taken_as_known(table: &LaneTable) -> ValidationContext {
     context
 }
 
-/// The problems of one file of the `lanes` folder: `path` is relative to `definitions/`. Only
-/// `lanes/lanes.toml` is read; each problem names its line. No key other features define is
-/// accepted: a rule set's validator accepts the keys its contributors declared with
-/// `DefinitionRuleSet::extends` (see [`contribute`]).
-pub fn validate_folder(path: &Path, text: &str) -> Vec<Problem> {
-    validate_folder_accepting(path, text, &[])
-}
-
-/// [`validate_folder`] with the lane table keys `accepted` (key paths such as `kind.pulls`).
-pub fn validate_folder_accepting(path: &Path, text: &str, accepted: &[&str]) -> Vec<Problem> {
-    lanes_diagnostics(path, text, accepted)
-        .iter()
-        .map(FolderDiagnostic::to_problem)
-        .collect()
-}
-
-/// The findings of one file of the `lanes` folder, each with its line, for the lane table keys
-/// `accepted`.
+/// The findings of one file of the `lanes` folder: `path` is relative to `definitions/`. Only
+/// `lanes/lanes.toml` is read; each finding names its line. A rule set's validator accepts the
+/// keys its contributors declared with `DefinitionRuleSet::extends` (see [`contribute`]); no key
+/// other features define is accepted otherwise.
+/// `accepted` are the lane table keys to take (key paths such as `kind.pulls`).
 pub fn lanes_diagnostics(path: &Path, text: &str, accepted: &[&str]) -> Vec<FolderDiagnostic> {
     if !is_lane_table(path) {
         return Vec::new();

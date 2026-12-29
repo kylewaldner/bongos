@@ -58,7 +58,7 @@ pub fn contribute(set: &mut DefinitionRuleSet, _context: &RuleContext) {
     });
 }
 
-/// [`validate_folder`], and the errors of the flaky test registry (`checks/flaky.toml`) with
+/// [`folder_diagnostics`], and the errors of the flaky test registry (`checks/flaky.toml`) with
 /// their lines, so a registry that does not parse never reaches master.
 pub fn validate_folder_with_registry(path: &Path, text: &str) -> Vec<Problem> {
     to_problems(folder_diagnostics_with_registry(path, text))
@@ -114,14 +114,10 @@ pub(crate) fn diagnostic(finding: &Finding) -> Diagnostic {
     }
 }
 
-/// The problems of one file of the `checks` folder: `path` is relative to `definitions/`. Only
+/// The findings for one file of the `checks` folder: `path` is relative to `definitions/`. Only
 /// the named sets are read; scripts and other files are not this folder's to judge, and a script a
-/// set names is looked for by `checks-valid` in the tasks that use it.
-pub fn validate_folder(path: &Path, text: &str) -> Vec<Problem> {
-    to_problems(folder_diagnostics(path, text))
-}
-
-/// The findings [`validate_folder`] prints, with the line of each as its span where the text allows.
+/// set names is looked for by `checks-valid` in the tasks that use it. Each finding has its line
+/// as its span where the text allows.
 pub fn folder_diagnostics(path: &Path, text: &str) -> Vec<Diagnostic> {
     if !is_set_file(path) {
         return Vec::new();

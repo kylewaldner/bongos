@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bongos_graph_model::rebalance::{RebalanceSettings, analyze};
-use bongos_lanes::{LANES_FOLDER, accept_graph_now, stamp_at, validate_folder};
+use bongos_lanes::{LANES_FOLDER, accept_graph_now, lanes_diagnostics, stamp_at};
 use bongos_lanes_model::{StampFile, parse};
 use bongos_project_repo::{CheckInput, CheckOutcome, CheckPhase, LandingCheck, MAIN_BRANCH};
 use bongos_workflow::graph_edits::RUN_END_LANDING;
@@ -96,9 +96,15 @@ fn world_with(
     files.extend(extra.iter().map(|(path, text)| (*path, text.as_str())));
     let mut world = World::with_files(cx, approval, &files);
     world.runtime.hold_success(true);
-    world
-        .repo
-        .add_definition_folder(LANES_FOLDER, validate_folder);
+    world.repo.add_definition_rules(|rules| {
+        rules.add_folder_validator(
+            LANES_FOLDER,
+            bongos_project_repo::FolderValidator::new(
+                std::any::type_name_of_val(&lanes_diagnostics),
+                |path, text, _| lanes_diagnostics(path, text, &[]),
+            ),
+        );
+    });
     let starts = Arc::new(AtomicUsize::new(0));
     let rows = world.repo.clone();
     world.repo.add_amending_check(Arc::new(

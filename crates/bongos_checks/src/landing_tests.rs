@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::{
-    ApprovalHook as _, ApprovalInput, ApprovalOpinion, CheckOutcome, LandMode, LandRequest,
-    LandingResult, LiveFacts, LiveSource, ProjectRepo,
+    ApprovalHook as _, ApprovalInput, ApprovalOpinion, CheckOutcome, FolderValidator, LandMode,
+    LandRequest, LandingResult, LiveFacts, LiveSource, ProjectRepo,
 };
 use bongos_project_repo_model::{ChangeMeta, ChangeSummary, DefinitionTree};
 use futures::channel::oneshot;
@@ -112,10 +112,18 @@ fn world_with(
     cx.executor().allow_parking();
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
-    repo.add_definition_folder(crate::CHECKS_FOLDER, crate::validate_folder);
     // Master gets the declaration and the script through a landing of its own, which checks the
     // declaration but runs nothing of it (master declared no landing check yet).
-    repo.add_check_kind(crate::LANDING_KIND, parse_landing_check);
+    repo.add_definition_rules(|rules| {
+        rules.add_folder_validator(
+            crate::CHECKS_FOLDER,
+            FolderValidator::new(
+                std::any::type_name_of_val(&crate::definitions::folder_diagnostics),
+                |path, text, _| crate::definitions::folder_diagnostics(path, text),
+            ),
+        );
+        rules.add_kind(crate::LANDING_KIND, parse_landing_check);
+    });
     let author = person();
     let copy = new_copy(&repo, "first-setup-0000", &author);
     write_definition(
