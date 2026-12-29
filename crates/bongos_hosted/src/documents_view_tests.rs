@@ -311,3 +311,29 @@ fn hosted_read_tree_reads_the_blobs_under_a_prefix_and_nothing_else() {
     let directory = smol::block_on(documents.read_file(&head, "definitions/records")).unwrap();
     assert!(directory.is_none());
 }
+
+#[test]
+fn the_shared_token_rows_are_hidden_in_the_documents_view() {
+    use bongos_redact::cases::{CASES, Kind};
+    use bongos_redact::check::assert_hidden;
+
+    let fixture = Fixture::new();
+    let documents = fixture.documents("file:///unused.git", &[]);
+    let mut ran = 0;
+    for case in CASES
+        .iter()
+        .filter(|case| case.kind == Kind::Values && case.name.starts_with("token-documents-"))
+    {
+        assert_eq!(case.values, [TOKEN], "case {}", case.name);
+        let output = documents.redact(case.text);
+        assert_hidden(case, &output);
+        assert_eq!(
+            output,
+            case.text.replace(TOKEN, "<redacted>"),
+            "case {}",
+            case.name
+        );
+        ran += 1;
+    }
+    assert!(ran > 0);
+}

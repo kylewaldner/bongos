@@ -753,10 +753,10 @@ pub(crate) fn redact_token(
         .ok()
         .and_then(|repository| env(&repository.token))
         .filter(|value| !value.is_empty());
-    match secret {
-        Some(secret) => text.replace(secret.as_str(), "<redacted>"),
-        None => text,
-    }
+    bongos_redact::Redactor::new(secret.map(bongos_redact::SecretValue::new))
+        .with_marker("<redacted>")
+        .redact_str(&text)
+        .into_owned()
 }
 
 /// A delimiter for the multi-line values of the output file, random so no value can end it.
@@ -855,12 +855,10 @@ pub fn run_cache_key_with(
         .ok()
         .and_then(|repository| env(&repository.token))
         .filter(|value| !value.is_empty());
+    let redactor = bongos_redact::Redactor::new(secret.map(bongos_redact::SecretValue::new))
+        .with_marker("<redacted>");
     let mut say = |line: String| {
-        let line = match &secret {
-            Some(secret) => line.replace(secret.as_str(), "<redacted>"),
-            None => line,
-        };
-        log(&line);
+        log(&redactor.redact_str(&line));
     };
     let profile = &request.profile;
     let outcomes = keys_from_forge_with(forge, request, env, tools.as_ref());
@@ -1034,12 +1032,11 @@ fn redacting<'a>(
         .filter_map(|var| env(var.as_str()))
         .collect();
     secrets.retain(|value| !value.is_empty());
+    let redactor =
+        bongos_redact::Redactor::new(secrets.into_iter().map(bongos_redact::SecretValue::new))
+            .with_marker("<redacted>");
     move |line: String| {
-        let mut line = format!("{prefix}: {line}");
-        for secret in &secrets {
-            line = line.replace(secret.as_str(), "<redacted>");
-        }
-        log(&line);
+        log(&redactor.redact_str(&format!("{prefix}: {line}")));
     }
 }
 
