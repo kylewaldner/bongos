@@ -12,8 +12,10 @@
 //!
 //! A task in a branch-owning group (a `task.group_branch.name` input) lands by the group's mode:
 //! `direct` pushes and opens nothing (output `pr` empty, `target` `direct`); `pull-request` opens
-//! the pull request against the group branch (`target` `group`). Outside a group the output is
-//! `pr` alone.
+//! the pull request against the group branch (`target` `group`), except that a worked-ahead child
+//! targets its parent's branch until the parent lands (read from the task's current record, so a
+//! landed parent no longer counts); the output is still `target` `group`. Outside a group the
+//! output is `pr` alone.
 //!
 //! A run on the branch-owning group itself is published only by a node marked as its finish
 //! (`with.group_finish = true`, which `ship group` sets after its `group-finish-guard`); any other
@@ -259,7 +261,17 @@ impl PublishNode {
         };
         // The task's own facts: a declared input of the source wins, else the task itself, so a
         // definition that declares no `task.*` input still publishes the right pull request.
-        let task = task_file(binding);
+        let task = task_file(binding).map(|mut file| {
+            // The setup's copy was taken when the run began; the parent may have landed since,
+            // which clears `work_ahead_parent` and resets `base` on disk.
+            if let Some(source) = &binding.setup.task_source
+                && let Ok(current) = bongos_work_model::io::read_task(&source.task_toml)
+            {
+                file.work_ahead_parent = current.work_ahead_parent;
+                file.base = current.base;
+            }
+            file
+        });
         let input = |source: &str| {
             binding
                 .inputs
