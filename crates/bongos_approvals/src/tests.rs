@@ -429,3 +429,20 @@ fn a_leftover_enforce_setting_is_ignored_with_a_warning(cx: &mut gpui::TestAppCo
         assert!(!crate::warn_about_ignored_enforce(&user.content));
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn rewriting_a_world_readable_file_leaves_it_private() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("approvers.toml");
+    std::fs::write(&path, b"old").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    crate::write_atomically(&path, b"new").unwrap();
+
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+}
