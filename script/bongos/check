@@ -149,4 +149,8 @@ headless_excluded() {
 }
 run_check "headless graph" headless_excluded
 
+run_check "test-support self-test" python3 "$here/fixtures/test_support_check_test.py"
+
+run_check "test-support guard" "$here/test-support-check"
+
 SUMMARY="all checks ok"
