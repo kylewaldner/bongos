@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 
 use bongos_definitions_check_model::{DefinitionFiles, render_json, render_text};
 use bongos_project_repo::{
-    CheckSettings, OwnedTreeFiles, entry_problems_in_tree, schema_check_files,
+    CheckSettings, OwnedTreeFiles, RuleContext, entry_problems_in_tree, schema_check_files,
 };
 use bongos_project_repo_model::checks::{
     SizeLimits, approval_policy_problems, landing_declaration_problems,
@@ -115,7 +115,7 @@ fn landing_text(files: &DefinitionFiles, settings: &CheckSettings) -> String {
         Some((relative.to_string(), files.read(path)?.to_vec()))
     }));
     let view = owned.view();
-    let rules = rule_set(settings);
+    let rules = rule_set(&RuleContext::new(settings.clone()));
     let stamps = rules.stamp_paths();
     let mut problems = schema_check_files(
         view.paths.iter().map(String::as_str),

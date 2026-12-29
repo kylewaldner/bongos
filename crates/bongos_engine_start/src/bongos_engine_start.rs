@@ -73,11 +73,11 @@ mod tests {
             .with("pools.enabled", true.into())
             .with("project_profile.enabled", true.into())
             .with("supervision.enabled", true.into());
-        let context = RuleContext::new(settings.clone());
+        let context = RuleContext::new(settings);
         let mut set = DefinitionRuleSet::default();
         bongos_checks::contribute(&mut set, &context);
-        bongos_graph::contribute(&mut set, &settings);
-        bongos_pools::contribute(&mut set, &settings);
+        bongos_graph::contribute(&mut set, &context);
+        bongos_pools::contribute(&mut set, &context);
         bongos_project_profile::contribute(&mut set, &context);
         bongos_supervision::contribute(&mut set, &context);
 

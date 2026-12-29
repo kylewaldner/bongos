@@ -9,7 +9,7 @@ use bongos_lanes_model::validate_lane_table;
 use bongos_lanes_model::{
     LaneTable, ValidationContext, parse, parse_accepting, prompt_lane_problems,
 };
-use bongos_project_repo::{CheckSettings, DefinitionFolders, DefinitionRuleSet};
+use bongos_project_repo::{Contributor, DefinitionRuleSet, RuleContext, install_contributor};
 use bongos_project_repo_model::Problem;
 use bongos_workflow_model::{
     Definition, DefinitionSource, Diagnostic, Severity, hook_folder, source::utf8,
@@ -30,15 +30,19 @@ pub const GITHUB_FILE: &str = "github.toml";
 /// validation ([`contribute`] adds both). The `github` folder is registered whatever `github_lanes.enabled` says, so a
 /// project's hosted settings are validated (and protected) on every machine.
 pub fn register(cx: &mut App) {
-    let mut rules = DefinitionRuleSet::default();
-    contribute(&mut rules, &CheckSettings::empty());
-    DefinitionFolders::register_all(&rules, cx);
+    install_contributor(RULES, cx);
 }
 
-/// Adds the folders lanes own to `set`, whatever `settings` say: `lanes`, `github` (the hosted
+/// The folders and the prompt check of lanes as an installable contributor.
+pub const RULES: Contributor = Contributor {
+    name: "lanes",
+    contribute,
+};
+
+/// Adds the folders lanes own to `set`, whatever the context's settings say: `lanes`, `github` (the hosted
 /// lanes' settings, which two validators read) and the hosted settings' own validator of the
 /// `github` folder, and the prompt check of workflow validation.
-pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
+pub fn contribute(set: &mut DefinitionRuleSet, _context: &RuleContext) {
     set.add_fn_hook(prompt_lane_diagnostics);
     set.add_folder(LANES_FOLDER, validate_folder);
     set.add_folder(GITHUB_FOLDER, validate_github_folder);

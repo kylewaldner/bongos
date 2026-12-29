@@ -421,7 +421,10 @@ fn the_rule_set_judges_the_graph_tables_of_a_tree_as_graph_settings_does() {
         )
     };
     let mut set = DefinitionRuleSet::default();
-    crate::contribute(&mut set, &CheckSettings::empty());
+    crate::contribute(
+        &mut set,
+        &bongos_project_repo::RuleContext::new(CheckSettings::empty()),
+    );
     assert_eq!(
         set.tree_checks()
             .iter()

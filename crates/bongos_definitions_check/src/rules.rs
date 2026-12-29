@@ -1,24 +1,31 @@
 //! The rule set of the definitions check: what the app registers for check 1 and the landing
 //! checks, built with no app from the owning crates' `contribute` functions.
 
-use bongos_project_repo::{BUILTIN_RULES, CheckSettings, DefinitionRuleSet, RuleContext};
+use bongos_project_repo::{BUILTIN_RULES, Contributor, DefinitionRuleSet, RuleContext};
 
-/// The rules the definitions check applies with `settings`: the built-in checks of the project
-/// repository and everything the owning crates contribute. It reads only `settings`, never an
+/// Every contributor the app installs, in the order the `init`s install them: the one list the
+/// rule set is built from and the app's installed contributors are compared with.
+pub const CONTRIBUTORS: &[Contributor] = &[
+    BUILTIN_RULES,
+    bongos_checks::RULES,
+    bongos_checks::landing::RULES,
+    bongos_lanes::RULES,
+    bongos_pools::RULES,
+    bongos_unattended::RULES,
+    bongos_project_profile::RULES,
+    bongos_supervision::RULES,
+    bongos_graph::RULES,
+    bongos_workflow::landing::RULES,
+];
+
+/// The rules the definitions check applies under `context`: the built-in checks of the project
+/// repository and everything the owning crates contribute. It reads only `context`, never an
 /// `init` that ran in the process, so a process with no app holds the same rules as the app.
-pub fn rule_set(settings: &CheckSettings) -> DefinitionRuleSet {
-    let mut set = DefinitionRuleSet::default();
-    let context = RuleContext::new(settings.clone());
-    (BUILTIN_RULES.contribute)(&mut set, &context);
-    (bongos_checks::RULES.contribute)(&mut set, &context);
-    (bongos_checks::landing::RULES.contribute)(&mut set, &context);
-    bongos_lanes::contribute(&mut set, settings);
-    bongos_pools::contribute(&mut set, settings);
-    (bongos_unattended::RULES.contribute)(&mut set, &context);
-    (bongos_project_profile::RULES.contribute)(&mut set, &context);
-    (bongos_supervision::RULES.contribute)(&mut set, &context);
-    bongos_graph::contribute(&mut set, settings);
-    bongos_workflow::landing::contribute(&mut set, settings);
+pub fn rule_set(context: &RuleContext) -> DefinitionRuleSet {
+    let mut set = DefinitionRuleSet::new(context.clone());
+    for contributor in CONTRIBUTORS {
+        (contributor.contribute)(&mut set, context);
+    }
     set
 }
 
@@ -26,9 +33,12 @@ pub fn rule_set(settings: &CheckSettings) -> DefinitionRuleSet {
 mod tests {
     use super::*;
     use bongos_project_repo::{
-        Contributor, DefinitionFolders, InstalledRules, RuleContext, installed_rules,
-        registered_checks,
+        CheckSettings, DefinitionFolders, InstalledRules, installed_rules, registered_checks,
     };
+
+    fn rule_set(settings: &CheckSettings) -> DefinitionRuleSet {
+        super::rule_set(&RuleContext::new(settings.clone()))
+    }
     use gpui::TestAppContext;
     use settings::SettingsStore;
 
@@ -86,22 +96,18 @@ mod tests {
         })
     }
 
-    /// An app that ran the `init`s installed the contributor of each switched crate.
+    /// An app that ran every crate's `init` installed exactly the contributors of
+    /// [`CONTRIBUTORS`], by name.
     #[gpui::test]
-    fn the_inits_install_the_contributors_of_the_switched_crates(cx: &mut TestAppContext) {
+    fn the_inits_install_exactly_the_contributors(cx: &mut TestAppContext) {
         registered(cx);
-        let names: Vec<&str> =
+        let mut installed: Vec<&str> =
             cx.update(|cx| cx.global::<InstalledRules>().contributor_names().collect());
-        for name in [
-            bongos_project_repo::BUILTIN_RULES.name,
-            bongos_checks::RULES.name,
-            bongos_checks::landing::RULES.name,
-            bongos_unattended::RULES.name,
-            bongos_project_profile::RULES.name,
-            bongos_supervision::RULES.name,
-        ] {
-            assert!(names.contains(&name), "{name} is installed: {names:?}");
-        }
+        installed.retain(|name| *name != bongos_project_repo::LEGACY_CONTRIBUTOR);
+        installed.sort_unstable();
+        let mut listed: Vec<&str> = CONTRIBUTORS.iter().map(|c| c.name).collect();
+        listed.sort_unstable();
+        assert_eq!(installed, listed);
     }
 
     #[gpui::test]
@@ -123,40 +129,10 @@ mod tests {
         assert!(!built.has_folder("only-in-init"));
     }
 
-    /// Every owning crate's `contribute`, as installed contributors in [`rule_set`]'s order.
-    fn contributors() -> Vec<Contributor> {
-        fn contributor(
-            name: &'static str,
-            contribute: fn(&mut DefinitionRuleSet, &RuleContext),
-        ) -> Contributor {
-            Contributor { name, contribute }
-        }
-        vec![
-            BUILTIN_RULES,
-            bongos_checks::RULES,
-            bongos_checks::landing::RULES,
-            contributor("lanes", |set, context| {
-                bongos_lanes::contribute(set, context.settings())
-            }),
-            contributor("pools", |set, context| {
-                bongos_pools::contribute(set, context.settings())
-            }),
-            bongos_unattended::RULES,
-            bongos_project_profile::RULES,
-            bongos_supervision::RULES,
-            contributor("graph", |set, context| {
-                bongos_graph::contribute(set, context.settings())
-            }),
-            contributor("workflow", |set, context| {
-                bongos_workflow::landing::contribute(set, context.settings())
-            }),
-        ]
-    }
-
     fn installed(settings: CheckSettings) -> InstalledRules {
         let mut rules = InstalledRules::new(settings);
-        for contributor in contributors() {
-            rules.install(contributor);
+        for contributor in CONTRIBUTORS {
+            rules.install(*contributor);
         }
         rules
     }
