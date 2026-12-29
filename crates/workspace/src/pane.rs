@@ -9349,6 +9349,61 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_split_action_works_on_empty_pane_with_split_button_hidden(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        set_tab_bar_buttons(cx, None, Some(false));
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        assert_item_labels(&pane, [], cx);
+        assert!(!pane.read_with(cx, |pane, _| pane.show_split_button()));
+        pane.update_in(cx, |pane, window, cx| {
+            window.focus(&pane.focus_handle(cx), cx)
+        });
+        cx.dispatch_action(SplitRight::default());
+        cx.run_until_parked();
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| workspace.panes().len()),
+            2
+        );
+    }
+
+    #[gpui::test]
+    async fn test_bad_settings_keep_split_button_hidden_and_split_action_working(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        set_tab_bar_buttons(cx, None, Some(false));
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        add_labeled_item(&pane, "A", false, cx);
+        assert!(!pane.read_with(cx, |pane, _| pane.show_split_button()));
+
+        // Malformed JSON is rejected, so the last good value stays in effect.
+        let _ = cx.update_global(|store: &mut SettingsStore, cx| {
+            store.set_user_settings("{ \"tab_bar\": { \"show_split_button\": ", cx)
+        });
+        cx.run_until_parked();
+        assert!(!pane.read_with(cx, |pane, _| pane.show_split_button()));
+        assert!(tab_bar_buttons_width(&pane, cx).is_some());
+        assert!(!pane.read_with(cx, |pane, _| pane.show_split_button()));
+
+        cx.dispatch_action(SplitRight::default());
+        cx.run_until_parked();
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| workspace.panes().len()),
+            2
+        );
+    }
+
+    #[gpui::test]
     async fn test_drag_tab_to_edge_splits_with_split_button_hidden(cx: &mut TestAppContext) {
         init_test(cx);
         set_tab_bar_buttons(cx, None, Some(false));
