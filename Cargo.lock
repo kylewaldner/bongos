@@ -4680,6 +4680,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_test_window"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "breadcrumbs",
+ "editor",
+ "fs",
+ "gpui",
+ "project",
+ "settings",
+ "theme",
+ "theme_settings",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "bongos_unattended"
 version = "0.1.0"
 dependencies = [
