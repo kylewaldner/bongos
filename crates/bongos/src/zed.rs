@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod app_action_stand_in_tests;
 mod app_menus;
 #[cfg(test)]
 mod attach_allowlist_tests;
