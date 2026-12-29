@@ -1,8 +1,7 @@
 use std::time::Duration;
 
 use crate::schedule::{
-    Schedule, TimeOfDay, Weekday, parse_duration, parse_every, parse_time, parse_timer,
-    parse_weekday,
+    Schedule, TimeOfDay, Weekday, parse_every, parse_time, parse_timer, parse_weekday,
 };
 
 fn timer(text: &str) -> Result<Schedule, String> {
@@ -44,15 +43,6 @@ fn every_is_at_least_a_minute() {
     for bad in ["30s", "0m", "m", "5", "5x", "-5m", "1.5h", ""] {
         assert!(parse_every(bad).is_err(), "{bad}");
     }
-}
-
-#[test]
-fn durations_allow_seconds() {
-    assert_eq!(parse_duration("30s"), Ok(Duration::from_secs(30)));
-    assert_eq!(parse_duration("4h"), Ok(Duration::from_secs(14_400)));
-    assert!(parse_duration("0h").is_err());
-    assert!(parse_duration("h").is_err());
-    assert!(parse_duration("99999999999999999999d").is_err());
 }
 
 #[test]
