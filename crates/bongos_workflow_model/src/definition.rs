@@ -588,7 +588,6 @@ pub enum InputType {
 #[serde(rename_all = "lowercase")]
 pub enum AgentKind {
     Claude,
-    Codex,
 }
 
 /// What a step does, which model routing reads (`step_kind`).

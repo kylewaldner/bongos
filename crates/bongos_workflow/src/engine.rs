@@ -4116,10 +4116,6 @@ fn merge_request(context: &SettleContext) -> Option<MergeRequest> {
     })
 }
 
-/// Why a Codex node cannot start in this build.
-pub(crate) const CODEX_UNSUPPORTED: &str =
-    "Codex nodes need Codex support, which is not in this build";
-
 /// The start checks of the app: 04's agent health, the program interpreter lookup and the MCP
 /// servers the background discovery found (`None`, which skips the check, for a CLI that was
 /// never discovered or whose discovery timed out).
@@ -4197,9 +4193,6 @@ impl AppChecks {
 
 impl StartChecks for AppChecks {
     fn agent(&self, kind: AgentKind) -> Result<(), String> {
-        if kind == AgentKind::Codex {
-            return Err(CODEX_UNSUPPORTED.to_string());
-        }
         self.agents.get(&kind).cloned().unwrap_or(Ok(()))
     }
 

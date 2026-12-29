@@ -881,10 +881,6 @@ fn the_usage_gate_holds_only_the_nodes_of_the_runner_the_record_is_for(_cx: &mut
         UsageGate::answer(&bench.coordinator, &work(), &node, AgentKind::Claude),
         NodeGo::Wait(failure) if failure.reason == FailureReason::UsageLimit
     ));
-    assert_eq!(
-        UsageGate::answer(&bench.coordinator, &work(), &node, AgentKind::Codex),
-        NodeGo::Go
-    );
 }
 
 // A note takes the record's write lock, not the prober lock a probe holds for its whole call, so
