@@ -9,7 +9,6 @@
     // Paths each agent CLI must write to keep its session and login; ~ is the job's HOME.
     "agent_state_paths": {
       "claude": ["~/.claude"],
-      "codex": ["~/.codex"],
     },
   },
 }
