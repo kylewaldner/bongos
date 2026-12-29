@@ -6,12 +6,14 @@
 //! never reaches another. No method returns the value of a secret.
 
 mod classify;
+#[cfg(any(test, feature = "test-support"))]
 mod fake;
 mod gh;
 mod types;
 
 pub use classify::{ForgeError, classify};
-pub use fake::{FakeForge, ForgeCall};
+#[cfg(any(test, feature = "test-support"))]
+pub use fake::{FakeForge, ForgeCall, RecordedCall};
 pub use gh::{
     GhForge, actions_permissions_args, branch_required_checks_args, branch_rules_args,
     cache_delete_args, cache_usage_args, caches_list_args, environment_create_args,
