@@ -432,6 +432,7 @@ pub struct Pane {
     >,
     render_tab_bar: Rc<dyn Fn(&mut Pane, &mut Window, &mut Context<Pane>) -> AnyElement>,
     show_tab_bar_buttons: bool,
+    show_split_button: bool,
     max_tabs: Option<NonZeroUsize>,
     use_max_tabs: bool,
     _subscriptions: Vec<Subscription>,
@@ -624,6 +625,7 @@ impl Pane {
             render_tab_bar_buttons: Rc::new(default_render_tab_bar_buttons),
             render_tab_bar: Rc::new(Self::render_tab_bar),
             show_tab_bar_buttons: TabBarSettings::get_global(cx).show_tab_bar_buttons,
+            show_split_button: TabBarSettings::get_global(cx).show_split_button,
             display_nav_history_buttons: Some(
                 TabBarSettings::get_global(cx).show_nav_history_buttons,
             ),
@@ -825,6 +827,7 @@ impl Pane {
         }
 
         self.show_tab_bar_buttons = tab_bar_settings.show_tab_bar_buttons;
+        self.show_split_button = tab_bar_settings.show_split_button;
 
         if !PreviewTabsSettings::get_global(cx).enabled {
             self.preview_item_id = None;
@@ -4257,6 +4260,10 @@ impl Pane {
             .collect()
     }
 
+    pub fn show_split_button(&self) -> bool {
+        self.show_split_button
+    }
+
     pub fn drag_split_direction(&self) -> Option<SplitDirection> {
         self.drag_split_direction
     }
@@ -4282,6 +4289,7 @@ fn default_render_tab_bar_buttons(
     // Ideally we would return a vec of elements here to pass directly to the [TabBar]'s
     // `end_slot`, but due to needing a view here that isn't possible.
     let right_children = h_flex()
+        .debug_selector(|| "pane-tab-bar-buttons".into())
         // Instead we need to replicate the spacing from the [TabBar]'s `end_slot` here.
         .gap(DynamicSpacing::Base04.rems(cx))
         .child(
@@ -4308,34 +4316,36 @@ fn default_render_tab_bar_buttons(
                     }))
                 }),
         )
-        .child(
-            PopoverMenu::new("pane-tab-bar-split")
-                .trigger_with_tooltip(
-                    IconButton::new("split", IconName::Split)
-                        .icon_size(IconSize::Small)
-                        .disabled(!can_clone && !can_split_move),
-                    Tooltip::text("Split Pane"),
-                )
-                .anchor(Anchor::TopRight)
-                .with_handle(pane.split_item_context_menu_handle.clone())
-                .menu(move |window, cx| {
-                    ContextMenu::build(window, cx, |menu, _, _| {
-                        let mode = SplitMode::MovePane;
-                        if can_split_move {
-                            menu.action("Split Right", SplitRight { mode }.boxed_clone())
-                                .action("Split Left", SplitLeft { mode }.boxed_clone())
-                                .action("Split Up", SplitUp { mode }.boxed_clone())
-                                .action("Split Down", SplitDown { mode }.boxed_clone())
-                        } else {
-                            menu.action("Split Right", SplitRight::default().boxed_clone())
-                                .action("Split Left", SplitLeft::default().boxed_clone())
-                                .action("Split Up", SplitUp::default().boxed_clone())
-                                .action("Split Down", SplitDown::default().boxed_clone())
-                        }
-                    })
-                    .into()
-                }),
-        )
+        .when(pane.show_split_button(), |this| {
+            this.child(
+                PopoverMenu::new("pane-tab-bar-split")
+                    .trigger_with_tooltip(
+                        IconButton::new("split", IconName::Split)
+                            .icon_size(IconSize::Small)
+                            .disabled(!can_clone && !can_split_move),
+                        Tooltip::text("Split Pane"),
+                    )
+                    .anchor(Anchor::TopRight)
+                    .with_handle(pane.split_item_context_menu_handle.clone())
+                    .menu(move |window, cx| {
+                        ContextMenu::build(window, cx, |menu, _, _| {
+                            let mode = SplitMode::MovePane;
+                            if can_split_move {
+                                menu.action("Split Right", SplitRight { mode }.boxed_clone())
+                                    .action("Split Left", SplitLeft { mode }.boxed_clone())
+                                    .action("Split Up", SplitUp { mode }.boxed_clone())
+                                    .action("Split Down", SplitDown { mode }.boxed_clone())
+                            } else {
+                                menu.action("Split Right", SplitRight::default().boxed_clone())
+                                    .action("Split Left", SplitLeft::default().boxed_clone())
+                                    .action("Split Up", SplitUp::default().boxed_clone())
+                                    .action("Split Down", SplitDown::default().boxed_clone())
+                            }
+                        })
+                        .into()
+                    }),
+            )
+        })
         .child({
             let zoomed = pane.is_zoomed();
             IconButton::new("toggle_zoom", IconName::Maximize)
@@ -9231,6 +9241,111 @@ mod tests {
             // Like the registry, keep every item alive: closing hides without a prompt.
             crate::buffers::set_hide_hook(|_, _| true, cx);
         });
+    }
+
+    fn set_tab_bar_buttons(
+        cx: &mut TestAppContext,
+        show_tab_bar_buttons: Option<bool>,
+        show_split_button: Option<bool>,
+    ) {
+        cx.update_global(|store: &mut SettingsStore, cx| {
+            store.update_user_settings(cx, |settings| {
+                let tab_bar = settings.tab_bar.get_or_insert_default();
+                tab_bar.show_tab_bar_buttons = show_tab_bar_buttons;
+                tab_bar.show_split_button = show_split_button;
+            });
+        });
+    }
+
+    /// Focuses the pane, redraws, and returns the width of its tab bar buttons
+    /// (None when the buttons are not rendered).
+    fn tab_bar_buttons_width(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Option<Pixels> {
+        pane.update_in(cx, |pane, window, cx| {
+            window.focus(&pane.focus_handle(cx), cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.debug_bounds("pane-tab-bar-buttons")
+            .map(|bounds| bounds.size.width)
+    }
+
+    async fn two_panes(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Workspace>,
+        Entity<Pane>,
+        Entity<Pane>,
+        &mut VisualTestContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let first = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        add_labeled_item(&first, "A", false, cx);
+        let second = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.split_pane(first.clone(), SplitDirection::Right, window, cx)
+        });
+        add_labeled_item(&second, "B", false, cx);
+        (workspace, first, second, cx)
+    }
+
+    #[gpui::test]
+    async fn test_split_button_default_shown_then_hidden_and_restored(cx: &mut TestAppContext) {
+        let (_workspace, first, second, cx) = two_panes(cx).await;
+        let shown_first = tab_bar_buttons_width(&first, cx).unwrap();
+        let shown_second = tab_bar_buttons_width(&second, cx).unwrap();
+        assert!(first.read_with(cx, |pane, _| pane.show_split_button()));
+
+        set_tab_bar_buttons(cx, None, Some(false));
+        let hidden_first = tab_bar_buttons_width(&first, cx).unwrap();
+        let hidden_second = tab_bar_buttons_width(&second, cx).unwrap();
+        assert!(!first.read_with(cx, |pane, _| pane.show_split_button()));
+        assert!(!second.read_with(cx, |pane, _| pane.show_split_button()));
+        assert!(hidden_first < shown_first);
+        assert!(hidden_second < shown_second);
+        // Three buttons with two gaps become two buttons with one gap, so no
+        // gap is left behind: width = 2 * button + gap, removed = button + gap.
+        let removed = shown_first - hidden_first;
+        let button = hidden_first - removed;
+        assert!(button > px(0.) && removed >= button);
+        assert!(removed - button <= button);
+
+        set_tab_bar_buttons(cx, None, Some(true));
+        assert_eq!(tab_bar_buttons_width(&first, cx), Some(shown_first));
+        assert_eq!(tab_bar_buttons_width(&second, cx), Some(shown_second));
+    }
+
+    #[gpui::test]
+    async fn test_tab_bar_buttons_hidden_hides_split_button_regardless(cx: &mut TestAppContext) {
+        let (_workspace, first, _second, cx) = two_panes(cx).await;
+        set_tab_bar_buttons(cx, Some(false), Some(true));
+        assert_eq!(tab_bar_buttons_width(&first, cx), None);
+        set_tab_bar_buttons(cx, Some(false), Some(false));
+        assert_eq!(tab_bar_buttons_width(&first, cx), None);
+    }
+
+    #[gpui::test]
+    async fn test_split_action_works_with_split_button_hidden(cx: &mut TestAppContext) {
+        init_test(cx);
+        set_tab_bar_buttons(cx, None, Some(false));
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        add_labeled_item(&pane, "A", false, cx);
+        pane.update_in(cx, |pane, window, cx| {
+            window.focus(&pane.focus_handle(cx), cx)
+        });
+        cx.dispatch_action(SplitRight::default());
+        cx.run_until_parked();
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| workspace.panes().len()),
+            2
+        );
     }
 
     fn set_max_tabs(cx: &mut TestAppContext, value: Option<usize>) {
