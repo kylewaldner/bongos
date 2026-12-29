@@ -11,6 +11,18 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(os.path.dirname(HERE), "test-support-check")
 
+CEILINGS = """excluded_crates = ["bongos_lanes"]
+[ceilings]
+keymap_test_files = 44
+app_state_test = 167
+multi_workspace_test_new = 202
+load_themes_just_base = 109
+fake_authority_system = 4
+fake_task_source = 0
+fake_flaky_queue = 0
+fake_registry_repo = 0
+"""
+
 IMPL = "impl AuthoritySystem for Fake {}\n"
 
 
@@ -20,6 +32,10 @@ class TestSupportCheckTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = tmp.name
         os.makedirs(os.path.join(self.root, "crates"))
+        # Fixed ceilings, so the tests do not move when the real ones are lowered.
+        self.ceilings = os.path.join(self.root, "ceilings.toml")
+        with open(self.ceilings, "w") as handle:
+            handle.write(CEILINGS)
 
     def write(self, rel, text):
         path = os.path.join(self.root, rel)
@@ -29,7 +45,7 @@ class TestSupportCheckTest(unittest.TestCase):
 
     def run_check(self):
         result = subprocess.run(
-            [sys.executable, "-B", SCRIPT, "--root", self.root],
+            [sys.executable, "-B", SCRIPT, "--root", self.root, "--ceilings", self.ceilings],
             capture_output=True,
             text=True,
         )
@@ -48,7 +64,7 @@ class TestSupportCheckTest(unittest.TestCase):
         return out
 
     def test_empty_tree_sits_below_every_ceiling(self):
-        # The real ceilings file is used, so an empty tree is below the nonzero ceilings.
+        # An empty tree is below the nonzero ceilings.
         out = self.passes()
         self.assertIn("lower the ceiling to 0 for app_state_test", out)
 
