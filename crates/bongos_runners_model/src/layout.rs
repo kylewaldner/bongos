@@ -5,6 +5,9 @@
 //! list line per run.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Duration;
+
+use bongos_core::time::{DurationStyle, format_duration};
 
 use crate::model::{ChartRun, RowKey};
 use crate::state::{ColorRole, RunState, RunSystem};
@@ -488,12 +491,10 @@ fn render_axis(geometry: &Geometry, view: &ViewState) -> Line {
 }
 
 pub(crate) fn format_age(milliseconds: i64) -> String {
-    let minutes = milliseconds.max(0) / MS_PER_MINUTE;
-    match minutes {
-        0..60 => format!("{minutes}m"),
-        60..1440 => format!("{}h", minutes / 60),
-        _ => format!("{}d", minutes / 1440),
-    }
+    format_duration(
+        Duration::from_millis(milliseconds.max(0).unsigned_abs()),
+        DurationStyle::Coarse,
+    )
 }
 
 fn render_list(groups: &[Group<'_>], now: i64, width: usize) -> Page {
@@ -605,6 +606,18 @@ mod tests {
     const WIDTH: usize = 102;
     const CHART: usize = 60;
     const CHART_COLUMN: usize = 42;
+
+    #[test]
+    fn format_age_writes_the_largest_whole_unit() {
+        assert_eq!(format_age(0), "0m");
+        assert_eq!(format_age(-5 * MINUTE), "0m");
+        assert_eq!(format_age(MINUTE - 1), "0m");
+        assert_eq!(format_age(59 * MINUTE), "59m");
+        assert_eq!(format_age(60 * MINUTE), "1h");
+        assert_eq!(format_age(1439 * MINUTE), "23h");
+        assert_eq!(format_age(1440 * MINUTE), "1d");
+        assert_eq!(format_age(3 * 1440 * MINUTE + 59 * MINUTE), "3d");
+    }
 
     fn run(
         id: &str,
