@@ -842,6 +842,10 @@ impl WaitNode {
             }
         }
         if condition.uses_gh() {
+            // The node's chosen token of the task repository, read in place of its default; a
+            // token the run does not hold fails the node before any pass starts.
+            let tokens = crate::token_policy::node_edits_for(binding, start.definition, &key.node)
+                .map_err(|refusal| refusal.failure(key))?;
             let declared = crate::repo_access::declared();
             let access =
                 crate::repo_access::task_access(&declared, &binding.setup.repositories, &|| {
@@ -851,6 +855,7 @@ impl WaitNode {
                 &mut env,
                 &declared,
                 access.as_ref(),
+                &tokens.chosen,
                 &*self.vars,
             );
         }

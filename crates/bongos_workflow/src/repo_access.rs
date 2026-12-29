@@ -199,16 +199,29 @@ pub fn add_credential_config(env: &mut BTreeMap<String, String>, credential: &Gi
     add_git_config(env, "credential.helper", &credential.helper);
 }
 
+/// `access` with the secret `chosen` names for its repository in place of the declared default.
+fn with_chosen(access: RepoAccess, chosen: &BTreeMap<String, String>) -> RepoAccess {
+    match chosen.get(&access.name) {
+        Some(secret) => RepoAccess {
+            token: secret.clone(),
+            ..access
+        },
+        None => access,
+    }
+}
+
 /// The credential of a node of a run with `repositories` and `edits`, from the declared
-/// repositories, with the engine's own executable answering git. `origin_configured` tells
-/// whether the task repository configures `remote.origin.url` itself.
+/// repositories, with the engine's own executable answering git. The token is the secret
+/// `chosen` names for the task repository (the node's chosen token), else the declared default.
+/// `origin_configured` tells whether the task repository configures `remote.origin.url` itself.
 pub fn credential_for(
     repositories: &[String],
     edits: &[EnvEdit],
+    chosen: &BTreeMap<String, String>,
     remote: &dyn Fn() -> Option<String>,
     origin_configured: &dyn Fn() -> bool,
 ) -> Option<GitCredential> {
-    let access = task_access(&declared(), repositories, remote)?;
+    let access = with_chosen(task_access(&declared(), repositories, remote)?, chosen);
     let headless = std::env::current_exe().ok()?;
     let credential = git_credential(&access, edits, &headless)?;
     Some(GitCredential {
@@ -221,11 +234,14 @@ pub fn credential_for(
 /// environment held: the value of the variable `access.token` names, read with `vars`. With no
 /// declared token anywhere (`declared` empty) `env` is left as it is. When repositories with
 /// tokens are declared but none is the task's (`access` is `None`), the writer's tokens are
-/// removed and none is given. A token that is not set gives no `GH_TOKEN`.
+/// removed and none is given. A token that is not set gives no `GH_TOKEN`. The secret `chosen`
+/// names for the task repository (the node's chosen token) is read in place of the declared
+/// default.
 pub fn use_repository_token(
     env: &mut BTreeMap<String, String>,
     declared: &[RepoAccess],
     access: Option<&RepoAccess>,
+    chosen: &BTreeMap<String, String>,
     vars: &dyn Fn(&str) -> Option<String>,
 ) {
     if declared.is_empty() && access.is_none() {
@@ -234,6 +250,7 @@ pub fn use_repository_token(
     env.remove("GH_TOKEN");
     env.remove("GITHUB_TOKEN");
     if let Some(token) = access
+        .map(|access| with_chosen(access.clone(), chosen))
         .and_then(|access| vars(&access.token))
         .filter(|token| !token.is_empty())
     {
