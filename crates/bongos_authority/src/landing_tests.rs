@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use bongos_core::time::{FakeClock, Timestamp};
 use bongos_project_repo::{
     Adoption, ApprovalHook, ApprovalInput, ApprovalOpinion, AuthorityOpen, AuthoritySettings,
     AuthoritySystem as _, AutomaticRule, ChangeState, CheckInput, CheckOutcome, CheckPhase,
@@ -24,7 +25,6 @@ use gpui::{BackgroundExecutor, Task, TestAppContext};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
-use crate::cache::CacheClock;
 use crate::connection::BudgetWaiter;
 use crate::github::{GithubAuthority, GithubOptions};
 use crate::landing::{LANDING_LOCK, LandingTimer, RemoteTasks};
@@ -49,26 +49,6 @@ impl BudgetWaiter for NoWait {
     fn wait(&self, _duration: Duration) -> Task<()> {
         Task::ready(())
     }
-}
-
-pub(crate) struct FixedClock(pub(crate) AtomicU64);
-
-impl CacheClock for FixedClock {
-    fn now(&self) -> UnixSeconds {
-        self.0.load(Ordering::SeqCst)
-    }
-}
-
-impl bongos_core::time::Clock for FixedClock {
-    fn now(&self) -> bongos_core::time::Timestamp {
-        bongos_core::time::Timestamp::from_unix_seconds(self.0.load(Ordering::SeqCst) as i64)
-    }
-
-    fn monotonic(&self) -> std::time::Instant {
-        std::time::Instant::now()
-    }
-
-    fn sleep(&self, _duration: Duration) {}
 }
 
 /// The waits for the shared lock: either the queue limit runs out at once (`expired`), or it
@@ -375,7 +355,9 @@ impl Engine {
             queue_limit: QUEUE_LIMIT,
             ..LandOptions::default()
         });
-        let clock = Arc::new(FixedClock(AtomicU64::new(START)));
+        let clock = Arc::new(FakeClock::starting_at(Timestamp::from_unix_seconds(
+            START as i64,
+        )));
         let engine = EngineId::new(name).unwrap();
         let system = GithubAuthority::open(
             AuthorityOpen {

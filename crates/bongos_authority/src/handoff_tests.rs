@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bongos_approvals_model::{
@@ -22,6 +22,7 @@ use gpui::TestAppContext;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
+use bongos_core::time::{FakeClock, Timestamp};
 use bongos_project_repo::{StateExporter, StateRead, StateTx};
 use util::rel_path::{RelPath, RelPathBuf};
 
@@ -30,7 +31,7 @@ use crate::handoff::{
     HandoffOutcome, HandoffRefused, HandoffRequest, HandoffStep, InFlight, LocalState,
     LocalStateSource, hand_over_to_github, handoff_message, with_authority,
 };
-use crate::landing_tests::{ApproveAll, FixedClock, NoWait, fixture_definitions, now};
+use crate::landing_tests::{ApproveAll, NoWait, fixture_definitions, now};
 use crate::store::{RecordFile, write_record_commit};
 
 /// Fixture time, in seconds since the epoch; tests move the lock clock by offsets from it.
@@ -304,7 +305,7 @@ pub(crate) struct Local {
     state: Arc<FakeState>,
     source: Arc<CountingSource>,
     reopened: Arc<AtomicUsize>,
-    pub(crate) clock: Arc<FixedClock>,
+    pub(crate) clock: Arc<FakeClock>,
 }
 
 impl Local {
@@ -358,7 +359,9 @@ impl Local {
             state: Arc::default(),
             source: Arc::default(),
             reopened: Arc::default(),
-            clock: Arc::new(FixedClock(AtomicU64::new(START))),
+            clock: Arc::new(FakeClock::starting_at(Timestamp::from_unix_seconds(
+                START as i64,
+            ))),
         }
     }
 
@@ -633,7 +636,7 @@ async fn another_engines_lock_is_refused_showing_holder(cx: &mut TestAppContext)
         }
     );
     // Seen again 90 s later by this engine's clock.
-    local.clock.0.fetch_add(90, Ordering::SeqCst);
+    local.clock.advance(Duration::from_secs(90));
     let refused = refusal(
         local
             .hand_over(local.config(&remote, cx))
