@@ -486,12 +486,18 @@ fn regenerate(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
     };
     let repo = project.repo().clone();
     let settings = bongos_lanes::github_host::plan_settings(cx);
+    let seam = Seam::current(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let for_plan = repo.clone();
+        let reader = seam.proposal.clone();
+        let forge = seam.forge.clone();
+        let call = (seam.call)();
+        let for_forge = forge.clone();
+        let for_call = call.clone();
         let planned = cx
             .background_spawn(async move {
-                let proposal = crate::set_up::proposal_for(&for_plan, settings)?;
-                let plan = crate::regenerate::plan_for(&proposal)?;
+                let proposal = reader(&for_plan, settings)?;
+                let plan = crate::regenerate::plan_for(&proposal, &*for_forge, &for_call)?;
                 Ok::<_, String>((proposal, plan))
             })
             .await;
@@ -553,7 +559,8 @@ fn regenerate(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         }
         let text = cx
             .background_spawn(async move {
-                let report = crate::regenerate::apply_chosen(&proposal, &plan, &choices);
+                let report =
+                    crate::regenerate::apply_chosen(&proposal, &plan, &choices, &*forge, &call);
                 crate::regenerate::report_text(&plan, &report, &crate::set_up::scrub_for(&proposal))
             })
             .await;

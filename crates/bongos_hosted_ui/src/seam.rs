@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
-use bongos_forge::{Forge, GhForge};
+use bongos_forge::{CallOptions, Forge, GhForge};
 use bongos_hosted::set_up::Proposal;
-use bongos_lanes::github_host::PlanSettings;
+use bongos_lanes::github_host::{PlanSettings, actions_call};
 use bongos_project_repo::ProjectRepo;
 use gpui::{App, Global};
 
@@ -26,9 +26,13 @@ pub type SourceFactory =
 pub type TargetReader =
     Arc<dyn Fn(&ProjectRepo, &CancelRead, &LiveRun) -> Result<CancelTarget, String> + Send + Sync>;
 
+/// The options of a forge call (the token the commands use), read when a command runs.
+pub type CallReader = Arc<dyn Fn() -> CallOptions + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Seam {
     pub forge: Arc<dyn Forge>,
+    pub call: CallReader,
     pub proposal: ProposalReader,
     pub target: TargetReader,
     pub source: SourceFactory,
@@ -38,6 +42,7 @@ impl Default for Seam {
     fn default() -> Self {
         Self {
             forge: Arc::new(GhForge::new()),
+            call: Arc::new(actions_call),
             proposal: Arc::new(crate::set_up::proposal_for),
             target: Arc::new(crate::cancel::read_target),
             source: Arc::new(|repo, settings, forge| {
