@@ -886,7 +886,7 @@ fn unclaimed_firings(records: &Records) -> Vec<Firing> {
             };
             let id = name.strip_prefix(FIRING_PREFIX)?;
             let table: toml::Table = stored.body.parse().ok()?;
-            (!table.contains_key("claimed")).then(|| Firing { id: id.to_string() })
+            (!table.contains_key("claimed")).then(|| Firing::new(id))
         })
         .collect();
     firings.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1340,7 +1340,7 @@ pub fn run_pass(
             let mut firings = unclaimed_firings(&records);
             for id in &report.seams.firings {
                 if !firings.iter().any(|firing| firing.id == *id) {
-                    firings.push(Firing { id: id.clone() });
+                    firings.push(Firing::new(id.clone()));
                 }
             }
             // A firing a still-pending start carries is already dispatched; its job will claim it.
@@ -1403,8 +1403,10 @@ pub fn run_pass(
                         .find(|firing| &firing.id == id)
                         .map(|firing| firing.id.clone())
                 })
-            } else if Some(&start.kind) == settings.trigger_kind.as_ref() {
-                fired.next().map(|firing| firing.id.clone())
+            } else if let Some(trigger) = settings.trigger_kind.as_deref() {
+                fired
+                    .next_if(|firing| firing.kind_or(trigger) == start.kind)
+                    .map(|firing| firing.id.clone())
             } else {
                 None
             };
