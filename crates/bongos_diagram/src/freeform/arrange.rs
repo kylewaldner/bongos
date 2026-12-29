@@ -48,9 +48,6 @@ pub struct State {
     notice: Option<String>,
 }
 
-/// Registers this part at start-up.
-pub fn register(_cx: &mut App) {}
-
 /// Adds this part's actions and listeners to the root `div` of a freeform tab.
 pub fn bind(root: Div, cx: &Context<DiagramView>) -> Div {
     use gpui::InteractiveElement as _;

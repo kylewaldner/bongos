@@ -166,6 +166,14 @@ run_check "hosted seam" python3 "$here/hosted-seam-check"
 run_check "shared core helpers" python3 "$here/core-helpers-check" "$BONGOS_ROOT"
 run_check "core-helpers-check self-test" python3 "$here/fixtures/core_helpers_check_test.py"
 
+run_check "retired code self-test" python3 "$here/fixtures/retired_code_test.py"
+
+# Claude is the one agent runtime: no Codex variants or runner, and no empty exported placeholder in a bongos crate.
+no_retired_code() {
+  python3 "$here/retired-code-check" "$BONGOS_ROOT/crates"
+}
+run_check "no retired runtime or empty stubs" no_retired_code
+
 run_check "install-headless self-test" python3 "$here/fixtures/install_headless_test.py"
 
 run_check "headless-verify self-test" python3 "$here/fixtures/headless_verify_test.py"

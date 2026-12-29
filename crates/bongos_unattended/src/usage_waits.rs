@@ -567,7 +567,6 @@ pub fn apply_outcome(
 pub fn runner_of(agent: AgentKind) -> &'static str {
     match agent {
         AgentKind::Claude => RUNNER_NAME,
-        AgentKind::Codex => "codex",
     }
 }
 

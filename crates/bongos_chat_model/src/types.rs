@@ -85,6 +85,9 @@ pub struct ResolvedType {
     pub skills: Vec<ResolvedSkill>,
     /// The listed skills that were not found. A missing skill never stops a launch.
     pub missing_skills: Vec<String>,
+    /// Names of `codex.toml` and `codex.md` present in the type directory, in that order. Found
+    /// by name only and never read; the Claude files are still used.
+    pub retired_files: Vec<String>,
 }
 
 /// Parses the text of a `type.toml`. `path` is only named in errors.
@@ -193,7 +196,14 @@ pub fn resolve(
         }
     }
 
+    let retired_files = ["codex.toml", "codex.md"]
+        .into_iter()
+        .filter(|name| dir.join(name).is_file())
+        .map(str::to_string)
+        .collect();
+
     Ok(ResolvedType {
+        retired_files,
         name: chat_type.to_string(),
         dir,
         config,

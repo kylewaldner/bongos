@@ -94,23 +94,8 @@ pub struct State {
 /// Registers every part of freeform diagrams.
 pub fn register(cx: &mut App) {
     commit::register(cx);
-    select::register(cx);
-    tools::register(cx);
-    palette::register(cx);
-    title_edit::register(cx);
-    pointer::register(cx);
-    keyflow::register(cx);
-    arrows::register(cx);
-    kinds::register(cx);
-    groups::register(cx);
-    arrange::register(cx);
     clipboard::register(cx);
     undo::register(cx);
-    sticky::register(cx);
-    lifecycle::register(cx);
-    outline_file::register(cx);
-    handoff::register(cx);
-    export::register(cx);
 }
 
 /// Adds the listeners of every part to the root `div` of a freeform tab.
@@ -154,7 +139,6 @@ pub fn overlays(view: &DiagramView, cx: &Context<DiagramView>) -> Vec<AnyElement
         groups::overlay(view, cx),
         arrange::overlay(view, cx),
         clipboard::overlay(view, cx),
-        undo::overlay(view, cx),
         sticky::overlay(view, cx),
         lifecycle::overlay(view, cx),
         outline_file::overlay(view, cx),

@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 
 use bongos_diagram_model::draft::{DEFAULT_MAX_BOXES, parse_draft, validate};
 use bongos_diagram_model::{CodeBinding, Diagram, Edge, Node};
-use gpui::App;
 
 use crate::layout_run::{self, RANKSEP};
 use crate::store::disk::diagrams_dir;
@@ -303,9 +302,6 @@ fn place_below(proposed: Diagram, base: &Diagram) -> (Vec<Node>, Vec<Edge>) {
         .collect();
     (nodes, edges)
 }
-
-/// Registers this part of diagrams; nothing to register: the tab and the store call this module.
-pub fn register(_cx: &mut App) {}
 
 #[cfg(test)]
 #[path = "proposals_tests.rs"]

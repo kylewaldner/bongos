@@ -23,7 +23,6 @@
     // The agent CLIs: the program to run and arguments added to every launch.
     "agents": {
       "claude": { "command": "claude", "extra_args": [] },
-      "codex": { "command": "codex", "extra_args": [] },
     },
   },
 }
