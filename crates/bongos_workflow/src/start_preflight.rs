@@ -12,7 +12,9 @@
 use std::sync::Arc;
 
 use bongos_workflow_model::record::RunToml;
-use gpui::{App, Global, Task};
+use gpui::{App, Task};
+
+use crate::extensions::EngineExtensions;
 
 /// The id of the project a run belongs to: its repository's id, else its slug when no repository is open.
 pub type ProjectId = String;
@@ -24,29 +26,26 @@ pub trait StartPreflight {
     fn check(&self, project: &ProjectId, run: &RunToml, cx: &mut App) -> Task<Result<(), String>>;
 }
 
-/// The registered checks, in registration order.
-#[derive(Default)]
-pub struct StartPreflights(Vec<Arc<dyn StartPreflight>>);
-
-impl Global for StartPreflights {}
+/// The registered checks, in registration order, held by
+/// [`EngineExtensions::start_preflights`].
+pub struct StartPreflights;
 
 impl StartPreflights {
     pub fn register(check: Arc<dyn StartPreflight>, cx: &mut App) {
-        cx.default_global::<Self>().0.push(check);
+        EngineExtensions::update(cx, |extensions| extensions.start_preflights.push(check));
     }
 
     /// Whether any check is registered.
     pub fn any(cx: &App) -> bool {
-        cx.try_global::<Self>()
-            .is_some_and(|checks| !checks.0.is_empty())
+        EngineExtensions::try_read(cx)
+            .is_some_and(|extensions| !extensions.start_preflights.is_empty())
     }
 
     /// Every registered check on `run`; resolves to the first refusal, else `Ok`.
     pub fn check(project: &ProjectId, run: &RunToml, cx: &mut App) -> Task<Result<(), String>> {
-        let checks = cx
-            .try_global::<Self>()
-            .map(|checks| checks.0.clone())
-            .unwrap_or_default();
+        let checks = EngineExtensions::try_read(cx)
+            .map(|extensions| extensions.start_preflights.snapshot())
+            .unwrap_or_else(|| Arc::from(Vec::new()));
         let tasks: Vec<_> = checks
             .iter()
             .map(|check| check.check(project, run, cx))

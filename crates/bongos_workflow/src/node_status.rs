@@ -12,7 +12,9 @@ use std::rc::Rc;
 
 use bongos_workflow_model::definition::NodeKind;
 use bongos_workflow_model::{Definition, NodeKey};
-use gpui::{App, Global};
+use gpui::App;
+
+use crate::extensions::EngineExtensions;
 
 /// What a running node is doing now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,27 +31,22 @@ pub trait NodeStatusSource: 'static {
 
 /// The registered [`NodeStatusSource`]s, by the `use` name of their program nodes, the one that
 /// answers for keys of any node whose graph edits are landing, and the one that answers
-/// for keys waiting for their admission.
-#[derive(Default, Clone)]
-pub struct NodeStatusSources {
-    by_use: BTreeMap<String, Rc<dyn NodeStatusSource>>,
-    waiting: Option<Rc<dyn NodeStatusSource>>,
-    landing: Option<Rc<dyn NodeStatusSource>>,
-}
-
-impl Global for NodeStatusSources {}
+/// for keys waiting for their admission, held by [`EngineExtensions::node_status_sources`],
+/// [`EngineExtensions::node_status_graph_edits`] and [`EngineExtensions::node_status_waiting`].
+pub struct NodeStatusSources;
 
 impl NodeStatusSources {
     /// Registers `source` for program nodes with `use = use_name`, for the life of the app.
     pub fn register(use_name: impl Into<String>, source: Rc<dyn NodeStatusSource>, cx: &mut App) {
-        cx.default_global::<Self>()
-            .by_use
-            .insert(use_name.into(), source);
+        let use_name: String = use_name.into();
+        EngineExtensions::update(cx, |extensions| {
+            extensions.node_status_sources.insert(use_name, source)
+        });
     }
 
     /// Registers `source` for the keys waiting for their admission, for the life of the app.
     pub fn register_waiting(source: Rc<dyn NodeStatusSource>, cx: &mut App) {
-        cx.default_global::<Self>().waiting = Some(source);
+        EngineExtensions::update(cx, |extensions| extensions.node_status_waiting.set(source));
     }
 
     /// The status of each of `keys` (the run's keys waiting for their admission) that has one.
@@ -58,9 +55,8 @@ impl NodeStatusSources {
         keys: impl IntoIterator<Item = &'a NodeKey>,
         cx: &App,
     ) -> BTreeMap<NodeKey, NodeStatus> {
-        let Some(source) = cx
-            .try_global::<Self>()
-            .and_then(|sources| sources.waiting.clone())
+        let Some(source) = EngineExtensions::try_read(cx)
+            .and_then(|extensions| extensions.node_status_waiting.get())
         else {
             return BTreeMap::new();
         };
@@ -85,7 +81,9 @@ impl NodeStatusSources {
             return None;
         }
         let use_name = &node.use_node.as_ref()?.value;
-        let source = cx.try_global::<Self>()?.by_use.get(use_name)?.clone();
+        let source = EngineExtensions::try_read(cx)?
+            .node_status_sources
+            .get(use_name)?;
         source.status(run_id, key, cx)
     }
 
@@ -106,7 +104,9 @@ impl NodeStatusSources {
     /// Registers `source` for the keys of any node whose graph edits are landing, for the life of
     /// the app.
     pub fn register_graph_edits(source: Rc<dyn NodeStatusSource>, cx: &mut App) {
-        cx.default_global::<Self>().landing = Some(source);
+        EngineExtensions::update(cx, |extensions| {
+            extensions.node_status_graph_edits.set(source)
+        });
     }
 
     /// The status of each of `keys` (the run's keys whose graph edits are landing): the graph
@@ -116,9 +116,8 @@ impl NodeStatusSources {
         keys: impl IntoIterator<Item = &'a NodeKey>,
         cx: &App,
     ) -> BTreeMap<NodeKey, NodeStatus> {
-        let source = cx
-            .try_global::<Self>()
-            .and_then(|sources| sources.landing.clone());
+        let source = EngineExtensions::try_read(cx)
+            .and_then(|extensions| extensions.node_status_graph_edits.get());
         keys.into_iter()
             .map(|key| {
                 let status = source

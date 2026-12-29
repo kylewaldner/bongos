@@ -10,8 +10,9 @@
 use std::path::Path;
 use std::rc::Rc;
 
-use gpui::{App, Global, Task};
+use gpui::{App, Task};
 
+use crate::extensions::EngineExtensions;
 use crate::lifecycle::RunId;
 
 /// Called after a successful run completed its task's todo, before the run ends.
@@ -27,16 +28,14 @@ pub trait CompletionHook: 'static {
     ) -> Task<()>;
 }
 
-/// The registered [`CompletionHook`]s, in registration order.
-#[derive(Default)]
-pub struct CompletionHooks(Vec<Rc<dyn CompletionHook>>);
-
-impl Global for CompletionHooks {}
+/// The registered [`CompletionHook`]s, in registration order, held by
+/// [`EngineExtensions::completion_hooks`].
+pub struct CompletionHooks;
 
 impl CompletionHooks {
     /// Adds `hook` for the life of the app.
     pub fn register(hook: Rc<dyn CompletionHook>, cx: &mut App) {
-        cx.default_global::<Self>().0.push(hook);
+        EngineExtensions::update(cx, |extensions| extensions.completion_hooks.push(hook));
     }
 
     /// Calls every hook and resolves once all of their tasks have. With none registered it
@@ -47,13 +46,12 @@ impl CompletionHooks {
         worktree: &Path,
         cx: &mut App,
     ) -> Task<()> {
-        let hooks: Vec<Rc<dyn CompletionHook>> = cx
-            .try_global::<Self>()
-            .map(|hooks| hooks.0.clone())
-            .unwrap_or_default();
-        if hooks.is_empty() {
+        let Some(hooks) = EngineExtensions::try_read(cx)
+            .map(|extensions| extensions.completion_hooks.snapshot())
+            .filter(|hooks| !hooks.is_empty())
+        else {
             return Task::ready(());
-        }
+        };
         let tasks: Vec<Task<()>> = hooks
             .iter()
             .map(|hook| hook.after_complete(task_id, run_id, worktree, cx))

@@ -28,10 +28,11 @@ use std::rc::Rc;
 use bongos_workflow_model::{
     Event, Failure, FailureReason, JudgeVerdict, NodeKey, RunState, VerifyOutcome, VerifyPhase,
 };
-use gpui::{App, AppContext as _, AsyncApp, Global, Task};
+use gpui::{App, AppContext as _, AsyncApp, Task};
 
 use crate::WorkflowEngine;
 use crate::env_waits::EnvironmentProbes;
+use crate::extensions::EngineExtensions;
 use crate::lifecycle::RunId;
 use crate::runtime::{ProcessOutput, ProcessRequest, Settlement};
 
@@ -88,49 +89,43 @@ pub trait RunJudge: 'static {
 pub type PassObserver = Rc<dyn Fn(&RunRef, &mut App)>;
 
 /// The registered [`RunEndCheck`]s, in registration order, the judge and the observers of
-/// passes.
-#[derive(Default)]
-pub struct RunEndChecks {
-    checks: Vec<Rc<dyn RunEndCheck>>,
-    judge: Option<Rc<dyn RunJudge>>,
-    passed: Vec<PassObserver>,
-}
-
-impl Global for RunEndChecks {}
+/// passes, held by [`EngineExtensions::run_end_checks`], [`EngineExtensions::run_judge`] and
+/// [`EngineExtensions::run_end_observers`].
+pub struct RunEndChecks;
 
 impl RunEndChecks {
     /// Adds `check` for the life of the app.
     pub fn register(check: Rc<dyn RunEndCheck>, cx: &mut App) {
-        cx.default_global::<Self>().checks.push(check);
+        EngineExtensions::update(cx, |extensions| extensions.run_end_checks.push(check));
     }
 
     /// Adds `observer`, told of every run whose success end passed its checks.
     pub fn observe_passed(observer: PassObserver, cx: &mut App) {
-        cx.default_global::<Self>().passed.push(observer);
+        EngineExtensions::update(cx, |extensions| extensions.run_end_observers.push(observer));
     }
 
     /// Sets the judge, which runs after every check before the advance passed, for the life of
     /// the app.
     pub fn set_judge(judge: Rc<dyn RunJudge>, cx: &mut App) {
-        cx.default_global::<Self>().judge = Some(judge);
+        EngineExtensions::update(cx, |extensions| extensions.run_judge.set(judge));
     }
 
     /// The judge, when one is set.
     pub fn judge(cx: &App) -> Option<Rc<dyn RunJudge>> {
-        cx.try_global::<Self>()
-            .and_then(|checks| checks.judge.clone())
+        EngineExtensions::try_read(cx).and_then(|extensions| extensions.run_judge.get())
     }
 
     /// Whether any check or a judge is registered.
     pub fn any(cx: &App) -> bool {
-        cx.try_global::<Self>()
-            .is_some_and(|checks| !checks.checks.is_empty() || checks.judge.is_some())
+        EngineExtensions::try_read(cx).is_some_and(|extensions| {
+            !extensions.run_end_checks.is_empty() || extensions.run_judge.get().is_some()
+        })
     }
 
     /// Every check, in registration order.
     pub fn all(cx: &App) -> Vec<Rc<dyn RunEndCheck>> {
-        cx.try_global::<Self>()
-            .map(|checks| checks.checks.clone())
+        EngineExtensions::try_read(cx)
+            .map(|extensions| extensions.run_end_checks.snapshot().to_vec())
             .unwrap_or_default()
     }
 
@@ -143,8 +138,8 @@ impl RunEndChecks {
     }
 
     fn observers(cx: &App) -> Vec<PassObserver> {
-        cx.try_global::<Self>()
-            .map(|checks| checks.passed.clone())
+        EngineExtensions::try_read(cx)
+            .map(|extensions| extensions.run_end_observers.snapshot().to_vec())
             .unwrap_or_default()
     }
 }
