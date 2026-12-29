@@ -144,6 +144,7 @@ pub fn init_in(
     buffer::register_mode(cx);
     buffer::register_restorer(cx);
     list_view::register_list_surface(cx);
+    init_palette(cx);
     let Some(store) = store else {
         return;
     };
@@ -240,5 +241,7 @@ mod runtime_tests;
 #[cfg(test)]
 mod send_tests;
 
+#[cfg(test)]
+mod palette_gate_tests;
 #[cfg(test)]
 mod palette_tests;

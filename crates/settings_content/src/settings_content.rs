@@ -2180,6 +2180,11 @@ pub struct LanesSettingsContent {
     ///
     /// Default: 10485760
     pub save_max_file_bytes: Option<u64>,
+    /// Whether a project's `[pipeline]` table in `lanes.toml` takes effect. While it is off the
+    /// table is read and ignored.
+    ///
+    /// Default: true
+    pub pipelining: Option<bool>,
     /// How the engine host that runs lanes behaves.
     pub host: Option<LanesHostSettingsContent>,
 }

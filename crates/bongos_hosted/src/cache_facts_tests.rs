@@ -169,3 +169,44 @@ fn cache_facts_do_not_run_toolchain_commands_and_say_the_key_is_not_known() {
     let again = cache_facts_with(forge.as_ref(), &request, Some(&workflow()), &env(), None);
     assert_eq!(again, rows);
 }
+
+/// The text of the unavailable row when the tree read fails with `text`, the credentials being
+/// `values` (the repository token, then the Actions token).
+fn unavailable_text(values: &[&str], text: &str) -> String {
+    let vars: BTreeMap<&str, &str> = ["APP_TOKEN", "GITHUB_TOKEN"]
+        .into_iter()
+        .zip(values.iter().copied())
+        .collect();
+    let env = move |name: &str| vars.get(name).map(|value| value.to_string());
+    let forge = forge(&[("crates/a.rs", "sha-a")]);
+    forge.fail_once("tree", ForgeError::Other(text.to_string()));
+    let rows = cache_facts(forge.as_ref(), &request(), Some(&workflow()), &env);
+    let FactResult::Unavailable(text) = &rows[0].result else {
+        panic!("{rows:?}");
+    };
+    text.clone()
+}
+
+#[test]
+fn cache_facts_hide_a_credential_that_holds_another_in_either_order() {
+    for values in [["abc", "abcdef"], ["abcdef", "abc"]] {
+        let text = unavailable_text(&values, "boom with xabcdefx");
+        assert!(text.contains("x<redacted>x"), "{text}");
+        assert!(!text.contains("def"), "{text}");
+    }
+}
+
+#[test]
+fn cache_facts_hide_the_token_rows_of_the_shared_table() {
+    let mut ran = 0;
+    for case in bongos_redact::cases::CASES
+        .iter()
+        .filter(|case| case.kind == bongos_redact::cases::Kind::Values)
+        .filter(|case| case.name.starts_with("token-") && case.values.len() <= 2)
+    {
+        let text = unavailable_text(case.values, case.text);
+        bongos_redact::check::assert_hidden(case, &text);
+        ran += 1;
+    }
+    assert!(ran > 0);
+}

@@ -56,6 +56,7 @@ fn ctx() -> ValidationContext {
             .map(String::from)
             .collect(),
         task_ids: ["0193", "0194"].into_iter().map(String::from).collect(),
+        pipelining: false,
     }
 }
 

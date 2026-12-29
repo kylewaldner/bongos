@@ -81,6 +81,8 @@ mod grant_tests;
 #[cfg(test)]
 mod holder_tests;
 #[cfg(test)]
+mod item_scrub_redactor_tests;
+#[cfg(test)]
 mod item_scrub_tests;
 #[cfg(test)]
 mod links_prop_tests;

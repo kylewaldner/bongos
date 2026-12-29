@@ -1362,3 +1362,47 @@ fn cache_fit_a_zero_quota_deletes_nothing_and_the_cap_alone_answers() {
     assert!(deletes(&forge).is_empty());
     assert!(lines.iter().any(|line| line.contains("the quota is 0")));
 }
+
+/// The log of a budget run whose usage read fails with `text`, the credentials of the job being
+/// `values` (the repository token, the Actions token, the API token).
+fn budget_log_of(values: &[&str], text: &str) -> String {
+    let mut job = actions_job();
+    for (name, value) in ["APP_TOKEN", "GITHUB_TOKEN", "ACTIONS_API_TOKEN"]
+        .iter()
+        .zip(values)
+    {
+        job.vars.insert(name.to_string(), value.to_string());
+    }
+    let forge = FakeForge::new();
+    forge.fail_once("cache_usage", ForgeError::Other(text.to_string()));
+    let (_, lines) = budget(
+        &job,
+        &forge,
+        &budgeted([CacheBudget::First, CacheBudget::Last]),
+    );
+    lines.join("\n")
+}
+
+#[test]
+fn the_cache_log_hides_a_credential_that_holds_another_in_either_order() {
+    for values in [["abc", "abcdef"], ["abcdef", "abc"]] {
+        let log = budget_log_of(&values, "boom with xabcdefx");
+        assert!(log.contains("boom with x<redacted>x"), "{log}");
+        assert!(!log.contains("def"), "{log}");
+    }
+}
+
+#[test]
+fn the_cache_log_hides_the_token_rows_of_the_shared_table() {
+    let mut ran = 0;
+    for case in bongos_redact::cases::CASES
+        .iter()
+        .filter(|case| case.kind == bongos_redact::cases::Kind::Values)
+        .filter(|case| case.name.starts_with("token-") && case.values.len() <= 3)
+    {
+        let log = budget_log_of(case.values, case.text);
+        bongos_redact::check::assert_hidden(case, &log);
+        ran += 1;
+    }
+    assert!(ran > 0);
+}

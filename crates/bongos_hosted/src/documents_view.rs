@@ -26,6 +26,7 @@ use std::{
 use bongos_confine::safe_git::SafeGit;
 use bongos_project_repo_model::documents::TaskFolder;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, DOCUMENTS_DIR};
+use bongos_redact::{Redactor, SecretValue};
 use bongos_workflow_model::FailureReason;
 
 use crate::checkouts::{REPOSITORIES_DIR, classify_git_failure, credential_helper};
@@ -180,10 +181,13 @@ impl ProjectDocuments {
         &self.git_dir
     }
 
-    fn redact(&self, text: &str) -> String {
+    pub(crate) fn redact(&self, text: &str) -> String {
         let text = match self.token.as_ref().and_then(|token| token.to_str()) {
-            Some(token) => text.replace(token, "<redacted>"),
-            None => text.to_string(),
+            Some(token) if !token.is_empty() => Redactor::new([SecretValue::new(token)])
+                .with_marker("<redacted>")
+                .redact_str(text)
+                .into_owned(),
+            _ => text.to_string(),
         };
         match &self.scrub {
             Some(scrub) => scrub.text(&text),

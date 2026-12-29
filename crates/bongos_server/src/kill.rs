@@ -1,8 +1,8 @@
 //! Killing a buffer: [`Kill`] is `buffer::KillBuffer`, so there is one kill path.
 
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::FeatureGate;
 use gpui::{App, Window, actions};
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use workspace::Workspace;
 
 use crate::ServerSettings;
@@ -21,21 +21,16 @@ pub(crate) fn init(cx: &mut App) {
         workspace.register_action(|_, _: &Kill, window, cx| kill(window, cx));
     })
     .detach();
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+    palette_gate().install(cx);
 }
 
 /// Shows [`Kill`] in the command palette only while the server is on.
-fn sync_palette(cx: &mut App) {
-    let enabled = ServerSettings::get_global(cx).enabled;
-    let types = [std::any::TypeId::of::<Kill>()];
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+pub(crate) fn palette_gate() -> FeatureGate {
+    FeatureGate::new(
+        "server.enabled:kill",
+        vec![std::any::TypeId::of::<Kill>()],
+        |cx| ServerSettings::get_global(cx).enabled,
+    )
 }
 
 fn kill(window: &mut Window, cx: &mut App) {

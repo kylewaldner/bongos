@@ -16,7 +16,7 @@ use crate::cache_words::{
 use crate::checkouts::REPOSITORIES_DIR;
 use crate::warm_job::{
     BASE_VARIABLES, PROJECT_DIR_ENV, Phase, WARM_PROCESS, WarmRequest, WarmRun, answer_of,
-    build_env, parse_args, run_answer_with, warm_request,
+    build_env, build_env_in, parse_args, run_answer_with, warm_request,
 };
 
 const TOKEN: &str = "tok-5d1f0a-warm-secret-value";
@@ -454,6 +454,39 @@ fn the_build_environment_holds_the_base_and_warm_env_but_no_secret() {
     let env = build_env(&base, &BTreeMap::new(), &["HOME".to_string()]);
     assert!(env.iter().all(|(name, _)| name != "HOME"), "{env:?}");
     assert!(!BASE_VARIABLES.iter().any(|name| name.starts_with("GIT_")));
+}
+
+fn clone_env(warm: &[(&str, &str)]) -> BTreeMap<String, String> {
+    let warm_env: BTreeMap<String, String> = warm
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    build_env_in(&[], &warm_env, &[], Path::new("/state/repositories/app"))
+        .into_iter()
+        .collect()
+}
+
+#[test]
+fn sccache_use_makes_the_build_env_hash_paths_relative_to_the_clone() {
+    let env = clone_env(&[("RUSTC_WRAPPER", "sccache")]);
+    assert_eq!(env["SCCACHE_BASEDIRS"], "/state/repositories/app");
+    let env = clone_env(&[("SCCACHE_DIR", "/cache")]);
+    assert_eq!(env["SCCACHE_BASEDIRS"], "/state/repositories/app");
+}
+
+#[test]
+fn a_set_sccache_basedirs_wins_in_the_build_env() {
+    let env = clone_env(&[
+        ("RUSTC_WRAPPER", "/usr/bin/sccache"),
+        ("SCCACHE_BASEDIRS", "/mine"),
+    ]);
+    assert_eq!(env["SCCACHE_BASEDIRS"], "/mine");
+}
+
+#[test]
+fn no_sccache_means_no_sccache_basedirs_in_the_build_env() {
+    assert!(!clone_env(&[("RUSTC_WRAPPER", "other")]).contains_key("SCCACHE_BASEDIRS"));
+    assert!(!clone_env(&[]).contains_key("SCCACHE_BASEDIRS"));
 }
 
 #[test]
@@ -906,4 +939,54 @@ fn a_profile_with_no_install_steps_succeeds_and_says_so() {
     let (code, log) = runner.run(&[]);
     assert_eq!(code, 0, "{log}");
     assert!(log.contains("no install steps"), "{log}");
+}
+
+#[test]
+fn the_job_log_hides_a_secret_that_holds_another_in_either_order() {
+    for values in [["abc", "abcdef"], ["abcdef", "abc"]] {
+        let fixture = Fixture::new(FILES);
+        // The clone fails on a missing path, which git repeats in its message.
+        let mut request = request("file:///nowhere/xabcdefx.git", two_caches(), "true");
+        request.secrets = vec!["FIRST_SECRET".to_string(), "SECOND_SECRET".to_string()];
+        let vars = fixture.env(&[("FIRST_SECRET", values[0]), ("SECOND_SECRET", values[1])]);
+        let (code, log) = fixture.run(Phase::Checkout, &request, &vars);
+        assert_eq!(code, 1, "{log}");
+        assert!(log.contains("checkout failed"), "{log}");
+        assert!(log.contains("x<redacted>x"), "{log}");
+        // The fixture's random directory name is not part of what is checked.
+        let log = log.replace(&fixture.base.display().to_string(), "<base>");
+        assert!(!log.contains("def"), "{log}");
+    }
+}
+
+#[test]
+fn the_job_log_hides_the_token_rows_of_the_shared_table() {
+    let mut ran = 0;
+    for case in bongos_redact::cases::CASES
+        .iter()
+        .filter(|case| case.kind == bongos_redact::cases::Kind::Values)
+        .filter(|case| case.name.starts_with("token-") && case.values.len() <= 2)
+        .filter(|case| !case.hidden.is_empty())
+    {
+        let fixture = Fixture::new(FILES);
+        // The clone fails on a missing path, which git repeats in its message.
+        let url = format!("file:///nowhere/x{}x.git", case.values[0]);
+        let mut request = request(&url, two_caches(), "true");
+        request.secrets = vec!["FIRST_SECRET".to_string(), "SECOND_SECRET".to_string()];
+        let extra: Vec<(&str, &str)> = ["FIRST_SECRET", "SECOND_SECRET"]
+            .into_iter()
+            .zip(case.values.iter().copied())
+            .collect();
+        let vars = fixture.env(&extra);
+        let (code, log) = fixture.run(Phase::Checkout, &request, &vars);
+        assert_eq!(code, 1, "case {}", case.name);
+        assert!(log.contains("x<redacted>x"), "case {}: {log}", case.name);
+        // The fixture's random directory name is not part of what is checked; the table's kept
+        // strings are text of the case, not of git's message.
+        let log = log.replace(&fixture.base.display().to_string(), "<base>");
+        let hidden_only = bongos_redact::cases::Case { kept: &[], ..*case };
+        bongos_redact::check::assert_hidden(&hidden_only, &log);
+        ran += 1;
+    }
+    assert!(ran > 0);
 }

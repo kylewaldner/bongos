@@ -59,6 +59,7 @@ pub fn init(cx: &mut gpui::App) {
     strip::init(cx);
     entry::init(cx);
     pr_picker::init(cx);
+    init_palette(cx);
 }
 
 #[cfg(test)]
@@ -85,6 +86,8 @@ mod note_blocks_tests;
 mod notes_file_tests;
 #[cfg(test)]
 mod objects_tests;
+#[cfg(test)]
+mod palette_gate_tests;
 #[cfg(test)]
 mod post_note_tests;
 #[cfg(test)]

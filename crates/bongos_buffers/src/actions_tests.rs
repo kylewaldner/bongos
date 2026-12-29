@@ -107,6 +107,20 @@ async fn no_kill_scratch_action_exists(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn init_installs_the_palette_gate_once(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        let gates = command_palette_hooks::installed_gates(cx);
+        let ours: Vec<_> = gates
+            .iter()
+            .filter(|(id, _)| *id == "scratch-buffers")
+            .collect();
+        assert_eq!(ours.len(), 1, "one gate after init");
+        assert_eq!(ours[0].1, action_types());
+    });
+}
+
+#[gpui::test]
 async fn the_scratch_actions_are_hidden_while_off_and_shown_while_on(cx: &mut TestAppContext) {
     init(cx);
     assert_eq!(action_types().len(), NAMES.len());

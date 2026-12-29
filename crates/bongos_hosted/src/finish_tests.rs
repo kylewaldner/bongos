@@ -118,6 +118,9 @@ pub(crate) struct Fake {
     /// The lane releases its claim kept halted right after the give-back read it, before the
     /// give-back's own release (the lane's stop racing the job's end).
     lane_releases_after_read: bool,
+    /// The leaf the lane works ahead of its parent, with the run that took its record; its record
+    /// is cleared (`None`) by the release.
+    ahead: Option<(String, HostedRun)>,
 }
 
 impl Fake {
@@ -167,6 +170,25 @@ impl GiveBackSeams for Fake {
             record.note = None;
         }
         Ok(held)
+    }
+
+    fn held_ahead(&mut self) -> Result<Option<Held>, String> {
+        let Some((leaf, run)) = self.ahead.clone() else {
+            return Ok(None);
+        };
+        self.calls.push("held ahead".to_string());
+        Ok(Some(Held {
+            task: leaf,
+            this_run: Some(&run) == self.this_run.as_ref(),
+            run: Some(run),
+            succeeded: false,
+        }))
+    }
+
+    fn release_ahead(&mut self, leaf: &str) -> Result<bool, String> {
+        self.calls.push(format!("release ahead {leaf}"));
+        self.writes.push(format!("release ahead {leaf}"));
+        Ok(self.ahead.take().is_some())
     }
 
     fn push(&mut self, task: &str) -> Result<(), String> {
@@ -259,6 +281,7 @@ impl GiveBackSeams for Fake {
                     cancels: 0,
                     held_by: None,
                     ending: None,
+                    limit_ends: 0,
                 });
                 note.held_by = Some(item.clone());
                 note.ending = Some(Ending::FixQueued { item });
@@ -345,6 +368,7 @@ impl GiveBackSeams for Fake {
             cancels: 0,
             held_by: None,
             ending: None,
+            limit_ends: 0,
         });
         note.held_by = Some(item.to_string());
         note.ending = Some(Ending::FixQueued {
@@ -493,6 +517,71 @@ fn finish_the_fan_waited_word_round_trips() {
     let word = crate::finish::class_word(EndClass::FanWaited);
     assert_eq!(word, "fan-waited");
     assert_eq!(crate::finish::parse_class(word), Some(EndClass::FanWaited));
+}
+
+// A lane that works the leaf c1 ahead of its parent holds no task record: its end pushes the leaf's
+// branch (with the parent's merged tip) and only then releases the work-ahead record.
+#[test]
+fn finish_pushes_a_worked_ahead_leafs_branch_before_releasing_its_record() {
+    let mut fake = Fake {
+        this_run: Some(run("7", 1)),
+        ahead: Some(("c1".to_string(), run("7", 1))),
+        ..Fake::default()
+    };
+
+    let done = give_back(&mut fake, &request(Caller::End, ended(EndClass::Cancelled))).unwrap();
+
+    assert_eq!(done.pushed, ["c1"]);
+    assert_eq!(done.released_ahead.as_deref(), Some("c1"));
+    assert!(done.released.is_none(), "no task claim is released");
+    assert_eq!(fake.pushed, ["c1"]);
+    assert!(index(&fake, "push c1") < index(&fake, "release ahead c1"));
+    assert!(fake.ahead.is_none());
+}
+
+// A failed push keeps the work-ahead record held, as it keeps a task claim.
+#[test]
+fn finish_a_failed_push_of_a_worked_ahead_leaf_keeps_its_record() {
+    let mut fake = Fake {
+        this_run: Some(run("7", 1)),
+        ahead: Some(("c1".to_string(), run("7", 1))),
+        push_fails: true,
+        ..Fake::default()
+    };
+
+    let error = give_back(&mut fake, &request(Caller::End, ended(EndClass::Cancelled)));
+
+    assert!(
+        matches!(error, Err(GiveBackError::Push { .. })),
+        "{error:?}"
+    );
+    assert!(fake.ahead.is_some());
+    assert!(fake.writes.is_empty());
+}
+
+// A job's start gives back only another run's work-ahead record; its own run's stays.
+#[test]
+fn finish_a_start_keeps_a_work_ahead_record_of_its_own_run() {
+    let mut fake = Fake {
+        this_run: Some(run("7", 1)),
+        ahead: Some(("c1".to_string(), run("7", 1))),
+        ..Fake::default()
+    };
+    give_back(
+        &mut fake,
+        &request(Caller::Start, JobOutcome::Ended(EndClass::RunnerLost)),
+    )
+    .unwrap();
+    assert!(fake.ahead.is_some());
+
+    fake.this_run = Some(run("8", 1));
+    let done = give_back(
+        &mut fake,
+        &request(Caller::Start, JobOutcome::Ended(EndClass::RunnerLost)),
+    )
+    .unwrap();
+    assert_eq!(done.pushed, ["c1"]);
+    assert!(fake.ahead.is_none());
 }
 
 #[test]

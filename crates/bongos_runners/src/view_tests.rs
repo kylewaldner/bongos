@@ -210,6 +210,7 @@ pub(crate) fn fixture(kind: &str, task: &str) -> Rc<FakeRunners> {
                 ready: 2,
                 critical_path: 0,
                 parallel: 0,
+                work_ahead: Vec::new(),
             },
             caps: vec![CapUsage {
                 name: "total".to_string(),
@@ -240,6 +241,7 @@ fn empty_fixture() -> Rc<FakeRunners> {
                 ready: 0,
                 critical_path: 0,
                 parallel: 0,
+                work_ahead: Vec::new(),
             },
             caps: Vec::new(),
             senders: RefCell::new(Vec::new()),
@@ -274,7 +276,6 @@ pub(crate) async fn setup(enabled: bool, cx: &mut TestAppContext) -> World {
         WorkSettings::register(cx);
         ProjectRepositorySettings::register(cx);
         TaskGroupsSettings::register(cx);
-        crate::init(cx);
         cx.bind_keys([
             KeyBinding::new("ctrl-u", UniversalArgument, Some("Editor")),
             KeyBinding::new("f9", Show, None),
@@ -286,7 +287,7 @@ pub(crate) async fn setup(enabled: bool, cx: &mut TestAppContext) -> World {
             });
         });
         // After the settings, so the palette starts from them (the default is on).
-        crate::init_palette(cx);
+        crate::init(cx);
         set_clock(
             |cx| Clock::with_base(NOW, Some(0), cx.background_executor().clone()),
             cx,

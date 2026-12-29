@@ -154,12 +154,14 @@ fn a_waiting_row_shows_its_state_its_checks_and_its_move_note() {
             tree: "t".to_string(),
             stamp: "s".to_string(),
             outcome: CheckOutcome::Pass,
+            ran_on: None,
         },
         CheckResult {
             check: "tests".to_string(),
             tree: "t".to_string(),
             stamp: "s".to_string(),
             outcome: CheckOutcome::fail("2 broke"),
+            ran_on: None,
         },
     ];
     change.move_note = Some("move m1 needs you".to_string());
@@ -184,6 +186,7 @@ fn a_check_result_with_an_output_file_shows_its_path_in_place() {
                 message: "2 broke".to_string(),
                 output: Some("/files/landing/checks/r1/part-1.log".into()),
             },
+            ran_on: None,
         },
         CheckResult {
             check: "slow".to_string(),
@@ -193,6 +196,7 @@ fn a_check_result_with_an_output_file_shows_its_path_in_place() {
                 reason: "time budget reached".to_string(),
                 output: Some("/files/landing/checks/r2/part-1.log".into()),
             },
+            ran_on: None,
         },
     ];
     let line = LandingView::build(&listing(vec![change]), start(), 14).lines()[1].clone();

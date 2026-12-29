@@ -15,6 +15,8 @@ mod view;
 #[cfg(test)]
 mod navigation_tests;
 #[cfg(test)]
+mod palette_gate_tests;
+#[cfg(test)]
 mod row_actions_tests;
 #[cfg(test)]
 mod tick_tests;
@@ -40,9 +42,8 @@ use std::any::TypeId;
 use std::rc::Rc;
 
 use bongos_emacs::prefix_arg::{self, Meaning};
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::{FeatureGate, register_gated_action};
 use gpui::{Action as _, App, Context, Window, actions};
-use settings::SettingsStore;
 use util::ResultExt as _;
 use workspace::Workspace;
 
@@ -143,29 +144,27 @@ pub fn init(cx: &mut App) {
         prefix_arg::declare(cx, name, Meaning::Ignored);
     }
     cx.observe_new(|workspace: &mut Workspace, _, _| {
-        workspace.register_action(show);
+        register_gated_action::<Show>(workspace, runners_enabled, show_off, show);
         workspace.register_action(navigation::bury);
     })
     .detach();
+    init_palette(cx);
+}
+
+/// The palette gate of the `runners` actions: shown while `runners.enabled` is true.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("runners", action_types(), runners_enabled)
 }
 
 /// Hides the `runners` actions from the command palette while `runners.enabled` is false and
-/// shows them while it is true. Call after `command_palette_hooks::init`.
+/// shows them while it is true. Call after `command_palette_hooks::init` and once the settings
+/// are loaded; calling it again does nothing.
 pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+    palette_gate().install(cx);
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = RunnersSettings::enabled(cx);
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+fn runners_enabled(cx: &App) -> bool {
+    RunnersSettings::enabled(cx)
 }
 
 fn register_mode(cx: &mut App) {
@@ -191,13 +190,15 @@ fn current_project(workspace: &Workspace, window: &Window, cx: &App) -> Option<S
     bongos_project_view::current_project(workspace, window, cx)
 }
 
+/// `runners: show` while `runners.enabled` is false: takes the prefix argument and says so.
+fn show_off(_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    prefix_arg::take(window, cx);
+    bongos_minibuffer::message(window, cx, OFF_MESSAGE);
+}
+
 /// `runners: show`.
 fn show(workspace: &mut Workspace, _: &Show, window: &mut Window, cx: &mut Context<Workspace>) {
     let asked = prefix_arg::take(window, cx).is_some();
-    if !RunnersSettings::enabled(cx) {
-        bongos_minibuffer::message(window, cx, OFF_MESSAGE);
-        return;
-    }
     let current = if asked {
         None
     } else {

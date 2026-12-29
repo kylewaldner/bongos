@@ -23,7 +23,7 @@ use anyhow::Result;
 use bongos_minibuffer::ReadKey;
 use bongos_server_model::WaitOutcome;
 use collections::HashSet;
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::FeatureGate;
 use editor::{Addon, Editor};
 use futures::channel::oneshot;
 use gpui::{
@@ -31,7 +31,7 @@ use gpui::{
     EntityId, Global, KeyContext, Task, WeakEntity, Window, actions,
 };
 use language::Buffer;
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use workspace::{MinibufferMessageKind, MinibufferRouting, MultiWorkspace, SaveIntent, Workspace};
 
 use crate::ServerSettings;
@@ -142,24 +142,19 @@ pub(crate) fn init(cx: &mut App) {
             .register_action(|workspace, _: &Abort, window, cx| abort(workspace, window, cx));
     })
     .detach();
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+    palette_gate().install(cx);
 }
 
 /// Shows [`Finish`] and [`Abort`] in the command palette only while the server is on.
-fn sync_palette(cx: &mut App) {
-    let enabled = ServerSettings::get_global(cx).enabled;
-    let types = [
-        std::any::TypeId::of::<Finish>(),
-        std::any::TypeId::of::<Abort>(),
-    ];
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+pub(crate) fn palette_gate() -> FeatureGate {
+    FeatureGate::new(
+        "server.enabled:wait",
+        vec![
+            std::any::TypeId::of::<Finish>(),
+            std::any::TypeId::of::<Abort>(),
+        ],
+        |cx| ServerSettings::get_global(cx).enabled,
+    )
 }
 
 impl WaitRegistry {

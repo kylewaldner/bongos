@@ -54,27 +54,52 @@ impl PolicyFiles {
 /// The hook command of a settings file: `<program> --policy-hook <policy.json>`, each part
 /// quoted for the shell the CLI runs it with.
 pub fn hook_command(program: &Path, policy: &Path) -> String {
-    let quote = |path: &Path| {
-        let text = path.to_string_lossy();
-        shlex::try_quote(&text)
-            .map(|quoted| quoted.into_owned())
-            .unwrap_or_else(|_| format!("'{}'", text.replace('\'', "'\\''")))
-    };
-    format!("{} {HOOK_FLAG} {}", quote(program), quote(policy))
+    format!(
+        "{} {HOOK_FLAG} {}",
+        shell_quote(program),
+        shell_quote(policy)
+    )
 }
 
-/// The CLI settings that run `command` before every tool call (matcher `*`), with
-/// `disableAllHooks` set false so a user or project setting cannot turn the hook off.
-pub fn settings_json(command: &str) -> Value {
-    json!({
-        "disableAllHooks": false,
-        "hooks": {
-            "PreToolUse": [{
-                "matcher": "*",
-                "hooks": [{ "type": "command", "command": command }],
-            }],
-        },
-    })
+fn shell_quote(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    shlex::try_quote(&text)
+        .map(|quoted| quoted.into_owned())
+        .unwrap_or_else(|_| format!("'{}'", text.replace('\'', "'\\''")))
+}
+
+/// The flag of the work-ahead hook mode: `bongos --work-ahead-hook <try dir>`.
+pub const WORK_AHEAD_HOOK_FLAG: &str = "--work-ahead-hook";
+
+/// The work-ahead hook command of a settings file: `<program> --work-ahead-hook <try dir>`, each
+/// part quoted for the shell the CLI runs it with.
+pub fn work_ahead_command(program: &Path, try_dir: &Path) -> String {
+    format!(
+        "{} {WORK_AHEAD_HOOK_FLAG} {}",
+        shell_quote(program),
+        shell_quote(try_dir)
+    )
+}
+
+/// The CLI settings that run the policy command before every tool call (matcher `*`) and the
+/// work-ahead command before every tool call and when the agent stops, with `disableAllHooks`
+/// set false so a user or project setting cannot turn the hooks off. A `None` leaves its entries
+/// out; with no work-ahead command the file is the policy's alone.
+pub fn settings_json(policy: Option<&str>, work_ahead: Option<&str>) -> Value {
+    let entry = |command: &str| json!({ "type": "command", "command": command });
+    let mut pre_tool_use = Vec::new();
+    if let Some(command) = policy {
+        pre_tool_use.push(json!({ "matcher": "*", "hooks": [entry(command)] }));
+    }
+    if let Some(command) = work_ahead {
+        pre_tool_use.push(json!({ "matcher": "*", "hooks": [entry(command)] }));
+    }
+    let mut hooks = serde_json::Map::new();
+    hooks.insert("PreToolUse".to_string(), Value::Array(pre_tool_use));
+    if let Some(command) = work_ahead {
+        hooks.insert("Stop".to_string(), json!([{ "hooks": [entry(command)] }]));
+    }
+    json!({ "disableAllHooks": false, "hooks": hooks })
 }
 
 /// Writes the policy files of a try: `file` at [`PolicyFiles::location`] (its log set to the try
@@ -87,6 +112,18 @@ pub fn write_try_files(
     program: &Path,
     settings: &Path,
 ) -> std::io::Result<PolicyStart> {
+    write_policy_files(try_dir, file, program, None, settings)
+}
+
+/// [`write_try_files`], the settings file also holding the work-ahead hook entries when
+/// `work_ahead` names the program that runs them.
+pub fn write_policy_files(
+    try_dir: &Path,
+    file: &PolicyFile,
+    program: &Path,
+    work_ahead: Option<&Path>,
+    settings: &Path,
+) -> std::io::Result<PolicyStart> {
     let location = PolicyFiles::location(try_dir);
     if let Some(parent) = location.parent() {
         std::fs::create_dir_all(parent)?;
@@ -96,7 +133,9 @@ pub fn write_try_files(
     file.log = Some(log.clone());
     let policy = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
     std::fs::write(&location, &policy)?;
-    let text = serde_json::to_string_pretty(&settings_json(&hook_command(program, &location)))
+    let command = hook_command(program, &location);
+    let work_ahead = work_ahead.map(|program| work_ahead_command(program, try_dir));
+    let text = serde_json::to_string_pretty(&settings_json(Some(&command), work_ahead.as_deref()))
         .map_err(std::io::Error::other)?;
     std::fs::write(settings, text)?;
     Ok(PolicyStart {
@@ -104,6 +143,19 @@ pub fn write_try_files(
         log,
         policy,
     })
+}
+
+/// Writes the CLI settings file of a try with no policy: only the work-ahead hook entries, run by
+/// `program`.
+pub fn write_work_ahead_settings(
+    try_dir: &Path,
+    program: &Path,
+    settings: &Path,
+) -> std::io::Result<()> {
+    let command = work_ahead_command(program, try_dir);
+    let text = serde_json::to_string_pretty(&settings_json(None, Some(&command)))
+        .map_err(std::io::Error::other)?;
+    std::fs::write(settings, text)
 }
 
 /// The rules a project, workflow or node declared, in order.

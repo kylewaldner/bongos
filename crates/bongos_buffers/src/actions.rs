@@ -5,9 +5,9 @@
 use std::any::TypeId;
 
 use bongos_emacs::prefix_arg::{Meaning, declare};
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::FeatureGate;
 use gpui::{App, actions};
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use workspace::Workspace;
 
 use crate::{ScratchBuffersSettings, commands, kill};
@@ -67,20 +67,17 @@ pub fn init(cx: &mut App) {
     declare(cx, KILL_BUFFER, Meaning::Ignored);
     cx.observe_new(|workspace: &mut Workspace, _, _| register(workspace))
         .detach();
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+    palette_gate().install(cx);
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = ScratchBuffersSettings::get_global(cx).enabled;
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// The palette gate of the scratch actions: shown while `scratch_buffers.enabled` is true and
+/// hidden while it is false.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("scratch-buffers", action_types(), scratch_buffers_enabled)
+}
+
+fn scratch_buffers_enabled(cx: &App) -> bool {
+    ScratchBuffersSettings::get_global(cx).enabled
 }
 
 fn register(workspace: &mut Workspace) {

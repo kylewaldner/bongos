@@ -9,9 +9,9 @@ use bongos_hosted::github_words::AUTHORITY_REFUSAL;
 use bongos_lanes::github_host::GITHUB_OFF;
 use bongos_lanes_ui::{open_text_buffer, open_text_buffer_with};
 use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::FeatureGate;
 use gpui::{App, AppContext as _, Context, Task, Window};
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
@@ -119,25 +119,19 @@ pub(crate) fn enabled(cx: &App) -> bool {
     GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.enabled)
 }
 
-/// Hides the actions from the command palette while `github_lanes.enabled` is false and shows
-/// them while it is true. Call after `command_palette_hooks::init` and after the settings are
-/// registered.
-pub fn init_palette(cx: &mut App) {
-    crate::graph_mark::register_section(cx);
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+/// The palette gate of the actions: shown while `github_lanes.enabled` is true; missing settings
+/// keep them hidden.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("github_lanes", action_types(), enabled)
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = enabled(cx);
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// Registers the settings section of the graph mark, then hides the actions from the command
+/// palette while `github_lanes.enabled` is false and shows them while it is true. Call after
+/// `command_palette_hooks::init` and after the settings are registered; calling it again does
+/// nothing to the palette.
+pub fn init(cx: &mut App) {
+    crate::graph_mark::register_section(cx);
+    palette_gate().install(cx);
 }
 
 /// The open project repositories, each with its project id.

@@ -512,6 +512,55 @@ fn prepare_clone_failure_names_the_clone_and_redacts_the_token() {
     assert!(!logged.contains(TOKEN), "{logged}");
 }
 
+/// The single-value token rows of the shared table: the repository token is the one value.
+fn token_rows() -> impl Iterator<Item = &'static bongos_redact::cases::Case> {
+    bongos_redact::cases::CASES
+        .iter()
+        .filter(|case| case.kind == bongos_redact::cases::Kind::Values)
+        .filter(|case| case.name.starts_with("token-") && case.values.len() == 1)
+}
+
+#[test]
+fn redact_token_hides_the_token_rows_of_the_shared_table() {
+    let request = request(true);
+    let mut ran = 0;
+    for case in token_rows() {
+        let env = |name: &str| (name == "APP_TOKEN").then(|| case.values[0].to_string());
+        let logged = redact_token(&request, &env, case.text.to_string());
+        bongos_redact::check::assert_hidden(case, &logged);
+        ran += 1;
+    }
+    assert!(ran > 0);
+}
+
+#[test]
+fn cache_key_log_hides_the_token_rows_of_the_shared_table() {
+    let mut ran = 0;
+    for case in token_rows() {
+        let forge = forge();
+        forge.fail_once(
+            "tree",
+            bongos_forge::ForgeError::Other(case.text.to_string()),
+        );
+        let mut lines = Vec::new();
+        let code = run_cache_key_with(
+            forge.as_ref(),
+            &request(false),
+            &|name| (name == "APP_TOKEN").then(|| case.values[0].to_string()),
+            &FakeRunner::new(&[]),
+            &FakeClock::new(),
+            DELIMITER,
+            &mut |line| lines.push(line.to_string()),
+        );
+        assert_eq!(code, 0);
+        let log = lines.join("\n");
+        assert!(log.contains("is empty: the tree of"), "{}", case.name);
+        bongos_redact::check::assert_hidden(case, &log);
+        ran += 1;
+    }
+    assert!(ran > 0);
+}
+
 #[test]
 fn prepare_clone_runs_nothing_without_toolchain_commands() {
     let mut request = request(false);

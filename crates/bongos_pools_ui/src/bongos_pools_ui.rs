@@ -36,11 +36,14 @@ pub fn init(cx: &mut App) {
         },
         cx,
     );
+    init_palette(cx);
 }
 
 #[cfg(test)]
 mod actions_tests;
 #[cfg(test)]
 mod lanes_sections_tests;
+#[cfg(test)]
+mod palette_gate_tests;
 #[cfg(test)]
 mod queue_view_tests;

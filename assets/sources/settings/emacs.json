@@ -1,0 +1,21 @@
+{
+  // Settings of the Emacs mode.
+  "emacs": {
+    // The cursor shape: "auto" is a block while `base_keymap` is "Emacs" and `cursor_shape`
+    // otherwise; "emacs" is always a block; "modern" is always a bar.
+    "cursor_style": "auto",
+    // Whether typing over an active region replaces the selected text. While false and
+    // `base_keymap` is "Emacs", typing inserts at point and keeps the selected text.
+    "delete_selection": false,
+    // Whether the kill ring is saved and restored at launch. Text marked secret and entries
+    // larger than 1 MiB are never saved. Turning it off deletes the saved ring.
+    "save_kill_ring": true,
+    // Whether copies and pastes in the terminal use the kill ring. While false, a terminal copy
+    // or a program's clipboard write leaves the ring alone.
+    "terminal_uses_kill_ring": false,
+    // Time in milliseconds Avy jump waits after the last typed character before it shows the labels.
+    "avy_timeout": 500,
+    // Which key acts as Meta on macOS while `base_keymap` is "Emacs": "command" (the default) or "option".
+    "macos_meta_key": "command"
+  },
+}

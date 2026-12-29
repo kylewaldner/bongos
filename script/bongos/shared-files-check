@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Fails when a shared file grows a second owner again.
+
+Usage: shared-files-check <repository root>
+Standard library only; reads the tree and `git ls-files` (offline).
+
+  (a) A hand-written palette sync (`fn sync_palette`, `fn say_off`) outside crates/command_palette_hooks
+      is a copy of FeatureGate. PALETTE_COPIES is the number allowed; a lower count prints the number to record.
+  (b) The importer's `settings_content()` ends its top-level literal with `..Default::default()`, so a
+      new settings key never needs an edit there.
+  (c) The root Cargo.toml `members` holds "crates/*" and no "crates/<name>" entry the glob covers.
+  (d) Every git-tracked folder under crates/ has a Cargo.toml (a leftover folder without one stops cargo).
+"""
+import os
+import re
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+
+PALETTE_COPIES = 0
+PALETTE_HOME = "crates/command_palette_hooks/"
+PALETTE_FN = re.compile(r"\bfn\s+(?:sync_palette|say_off)\b")
+HINT = "use command_palette_hooks::FeatureGate (CLAUDE.md, Where a feature's shared pieces go)"
+
+
+def rust_files(root):
+    crates = os.path.join(root, "crates")
+    for base, dirs, files in os.walk(crates):
+        dirs[:] = [d for d in dirs if d not in ("target", ".git")]
+        for name in files:
+            if name.endswith(".rs"):
+                path = os.path.join(base, name)
+                yield os.path.relpath(path, root).replace(os.sep, "/"), path
+
+
+def read(path):
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        return handle.read()
+
+
+def blank_comments(text):
+    """Blanks `//` comments, keeping offsets."""
+    return re.sub(r"//[^\n]*", lambda m: " " * len(m.group(0)), text)
+
+
+def palette_copies(root):
+    found = []
+    for rel, path in rust_files(root):
+        if rel.startswith(PALETTE_HOME):
+            continue
+        text = blank_comments(read(path))
+        for match in PALETTE_FN.finditer(text):
+            found.append((rel, text.count("\n", 0, match.start()) + 1))
+    return sorted(found)
+
+
+def matching_brace(text, open_at):
+    depth = 0
+    for at in range(open_at, len(text)):
+        if text[at] == "{":
+            depth += 1
+        elif text[at] == "}":
+            depth -= 1
+            if depth == 0:
+                return at
+    return None
+
+
+def importer_literals(root):
+    """(rel, ends_with_default) for each `fn settings_content` body's top-level SettingsContent literal."""
+    found = []
+    for rel, path in rust_files(root):
+        text = blank_comments(read(path))
+        for match in re.finditer(r"\bfn\s+settings_content\s*\([^)]*\)[^{;]*\{", text):
+            body_end = matching_brace(text, match.end() - 1)
+            if body_end is None:
+                continue
+            body = text[match.end():body_end]
+            literal = re.search(r"\bSettingsContent\s*\{", body)
+            if literal is None:
+                found.append((rel, False))
+                continue
+            close = matching_brace(body, literal.end() - 1)
+            inner = body[literal.end():close] if close is not None else ""
+            found.append((rel, re.search(r"\.\.\s*Default::default\(\)\s*,?\s*$", inner) is not None))
+    return found
+
+
+def members(root):
+    text = read(os.path.join(root, "Cargo.toml"))
+    match = re.search(r"^members\s*=\s*\[(.*?)\]", text, re.S | re.M)
+    if match is None:
+        return None
+    return re.findall(r'"([^"]*)"', blank_toml_comments(match.group(1)))
+
+
+def blank_toml_comments(text):
+    return re.sub(r"#[^\n]*", "", text)
+
+
+def tracked_crate_dirs(root):
+    out = subprocess.run(["git", "-C", root, "ls-files", "-z", "--", "crates"], check=True, capture_output=True, text=True).stdout
+    dirs = {}
+    for rel in filter(None, out.split("\0")):
+        parts = rel.split("/")
+        if len(parts) >= 3:
+            dirs.setdefault(parts[1], set()).add("/".join(parts[2:]))
+    return dirs
+
+
+def problems(root):
+    errors = []
+    notes = []
+    copies = palette_copies(root)
+    for rel, line in copies:
+        print(f"{rel}:{line}: a palette sync of its own")
+    if len(copies) > PALETTE_COPIES:
+        errors.append(f"{len(copies)} palette sync functions outside command_palette_hooks, {PALETTE_COPIES} allowed: {HINT}")
+    elif len(copies) < PALETTE_COPIES:
+        notes.append(f"shared-files-check: only {len(copies)} palette sync functions remain; set PALETTE_COPIES = {len(copies)}")
+
+    literals = importer_literals(root)
+    if not literals:
+        errors.append("no fn settings_content() found under crates/")
+    for rel, ok in literals:
+        if not ok:
+            errors.append(f"{rel}: the literal in settings_content() must end with ..Default::default()")
+
+    listed = members(root)
+    if listed is None:
+        errors.append("Cargo.toml has no workspace members list")
+    else:
+        if "crates/*" not in listed:
+            errors.append('Cargo.toml members lacks "crates/*"')
+        for entry in listed:
+            if re.fullmatch(r"crates/[^/*]+", entry):
+                errors.append(f'Cargo.toml members lists "{entry}", which "crates/*" already covers')
+
+    for name, files in sorted(tracked_crate_dirs(root).items()):
+        if "Cargo.toml" not in files:
+            errors.append(f"crates/{name} is tracked but has no Cargo.toml")
+    return errors, notes
+
+
+def main(argv):
+    if len(argv) != 2:
+        print("usage: shared-files-check <repository root>", file=sys.stderr)
+        return 2
+    errors, notes = problems(argv[1])
+    for note in notes:
+        print(note)
+    for error in errors:
+        print(f"bongos: {error}")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

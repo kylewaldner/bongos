@@ -1305,10 +1305,13 @@ struct HostGiveBack {
     remote: RemoteAuthority,
     lane: bongos_lanes_model::LaneId,
     held: Result<Option<Held>, String>,
+    /// The leaf the lane works ahead of its parent, as `held` is read.
+    ahead: Result<Option<Held>, String>,
     local: Vec<String>,
     targets: BTreeMap<String, PushTarget>,
     kept: BTreeMap<String, crate::remote_claims::KeptState>,
     max_attempts: u32,
+    max_limit_ends: u32,
     waiter: crate::remote_claims::ExecutorWaiter,
     forge: GhForge,
     call: CallOptions,
@@ -1431,6 +1434,22 @@ impl GiveBackSeams for HostGiveBack {
         self.held.clone()
     }
 
+    fn held_ahead(&mut self) -> Result<Option<Held>, String> {
+        self.ahead.clone()
+    }
+
+    fn release_ahead(&mut self, leaf: &str) -> Result<bool, String> {
+        smol::block_on(crate::remote_claims::release_work_ahead(
+            self.remote.state.as_ref(),
+            &self.remote.engine,
+            &self.lane,
+            &bongos_lanes_model::TaskId::new(leaf.to_string()),
+            self.remote.retry,
+            &self.waiter,
+        ))
+        .map_err(|error| error.to_string())
+    }
+
     fn push(&mut self, task: &str) -> Result<(), String> {
         // A task with no branch in a repository with a URL has nothing to push.
         let Some(push) = self.targets.get(task) else {
@@ -1498,6 +1517,7 @@ impl GiveBackSeams for HostGiveBack {
                         end,
                         tree,
                         max_attempts: self.max_attempts,
+                        max_limit_ends: self.max_limit_ends,
                     },
                 );
             }
@@ -1713,10 +1733,12 @@ pub(crate) fn give_back_over(
         remote,
         lane,
         held,
+        ahead: Ok(None),
         local: Vec::new(),
         targets: BTreeMap::new(),
         kept,
         max_attempts: 3,
+        max_limit_ends: 6,
         waiter,
         forge: GhForge::new(),
         call: actions_call(),
@@ -1758,10 +1780,12 @@ pub(crate) fn record_changed_over(
         remote,
         lane: bongos_lanes_model::LaneId::parse("build-1").expect("a lane id"),
         held: Ok(None),
+        ahead: Ok(None),
         local: Vec::new(),
         targets: BTreeMap::from([(task.to_string(), push)]),
         kept: BTreeMap::new(),
         max_attempts: 3,
+        max_limit_ends: 6,
         waiter,
         forge: GhForge::new(),
         call: actions_call(),
@@ -1855,9 +1879,32 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             .get(&lane)
             .and_then(|record| record.job.as_ref())
             .map(|job| job.run_id.clone());
+        // The leaf the lane works ahead of its parent, if any: its branch is pushed and its
+        // record released as a task claim is.
+        let ahead =
+            crate::remote_claims::lane_holding_ahead(remote.state.as_ref(), &remote.engine, &lane)
+                .await
+                .map_err(|error| error.to_string())
+                .map(|ahead| {
+                    ahead.map(|(leaf, claim)| {
+                        let this_run =
+                            runner.is_none() || run.is_none() || claim.run.as_ref() == run.as_ref();
+                        Held {
+                            task: leaf.0,
+                            run: claim.run,
+                            this_run,
+                            succeeded: false,
+                        }
+                    })
+                });
         let mut tasks = local.clone();
         if let Ok(Some(held)) = &held {
             tasks.push(held.task.clone());
+        }
+        if let Ok(Some(ahead)) = &ahead
+            && !tasks.contains(&ahead.task)
+        {
+            tasks.push(ahead.task.clone());
         }
         let settings = hosted_settings_shown(&repo, job_budget_async(&cx))
             .await
@@ -1979,10 +2026,12 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             remote,
             lane,
             held,
+            ahead,
             local,
             targets,
             kept,
             max_attempts: settings.timing.max_attempts,
+            max_limit_ends: settings.timing.max_limit_ends,
             waiter: crate::remote_claims::ExecutorWaiter::new(executor),
             forge: GhForge::new(),
             call: actions_call(),
@@ -2168,14 +2217,20 @@ fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Valu
             .with_context(|| format!("{} is not a hosted engine; name --kind", remote.engine))?;
         let lane = bongos_lanes_model::LaneId::parse(&format!("{kind}-1"))
             .with_context(|| format!("{kind} is not a lane kind"))?;
-        let job_run = match local_state {
-            Some(Ok(read)) => read
-                .state
-                .lanes
-                .get(&lane)
-                .and_then(|record| record.job.as_ref())
-                .map(|job| job.run_id.clone()),
-            _ => None,
+        let (job_run, work_ahead) = match local_state {
+            Some(Ok(read)) => (
+                read.state
+                    .lanes
+                    .get(&lane)
+                    .and_then(|record| record.job.as_ref())
+                    .map(|job| job.run_id.clone()),
+                // The leaf the lane works ahead of its parent, for the Lanes view's marker.
+                read.work_ahead
+                    .values()
+                    .find(|record| record.lane.as_ref() == Some(&lane))
+                    .map(bongos_lanes_model::WorkAheadMark::of),
+            ),
+            _ => (None, None),
         };
         let observed = job_run
             .and_then(|run| cx.update(|cx| crate::hosted_progress::observe(&project, &run, cx)));
@@ -2196,6 +2251,7 @@ fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Valu
                 let mut progress = build_progress(&input);
                 // The fans the run placed in hosted jobs, as the placement last saw them.
                 progress.fans = cx.update(|cx| crate::fan_seam::fans_of(&run, cx));
+                progress.work_ahead = work_ahead;
                 Some(progress)
             }
             None => None,
@@ -4380,6 +4436,7 @@ pub(crate) fn hosted_explain(
     kinds: Vec<String>,
     switches: bongos_hosted_model::Switches,
     queues: HostedQueues,
+    pipelining: bool,
 ) -> impl Fn(&Records) -> BTreeMap<String, Vec<WorkItem>> + Send + 'static {
     use bongos_lanes_model::{HostedPick, OwnerState, PickOutcome, TaskId, WaitReason, explain};
     move |records| {
@@ -4392,7 +4449,19 @@ pub(crate) fn hosted_explain(
         let mut claimed = BTreeMap::new();
         let mut holders = BTreeMap::new();
         let mut parked = BTreeSet::new();
+        // The leaves a lane of some engine works ahead of their parent, by their records.
+        let mut ahead_held = BTreeMap::new();
         for (key, stored) in records {
+            if let RecordKey::WorkAhead(child) = key
+                && let Ok(ahead) =
+                    toml::from_str::<crate::remote_claims::WorkAheadClaim>(&stored.body)
+                && ahead.lane.is_some()
+                && let Some(engine) = ahead.engine.clone()
+            {
+                let child = TaskId::new(child.clone());
+                ahead_held.insert(child.clone(), ahead.held_elsewhere(&child, &engine));
+                continue;
+            }
             let RecordKey::Task(id) = key else {
                 continue;
             };
@@ -4473,6 +4542,8 @@ pub(crate) fn hosted_explain(
                 );
                 options.claimed_elsewhere = claimed.clone();
                 options.holds.extend(fixes.holds.clone());
+                options.pipelining = pipelining;
+                options.work_ahead_held = ahead_held.clone();
                 options.hosted = Some(HostedPick {
                     two_lanes: switches.two_lanes,
                     stacking: switches.stacking,
@@ -4712,6 +4783,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 found: merged_found.clone(),
             },
         };
+        let pipelining = cx.update(|cx| crate::dispatcher::pipelining_setting(cx));
         let view_settings = loaded.hosted.clone();
         let view_kinds = kinds.clone();
         // The queues whose fixes' links the plan follows: none while `queues.links` is off.
@@ -4744,6 +4816,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             kinds.clone(),
             loaded.hosted.switches,
             queues.clone(),
+            pipelining,
         );
         let options = PassOptions {
             engine: remote.engine.as_str().to_string(),
@@ -5663,8 +5736,8 @@ impl RunnerChecks for RanChecks {
 
 /// The sandbox probe the verify job runs: a fresh one, as the profile's install steps may have
 /// installed the sandbox since this process first asked.
-pub(crate) const VERIFY_SANDBOX_PROBE: fn() -> bongos_confine::SandboxAvailability =
-    bongos_confine::sandbox_availability_now;
+pub(crate) const VERIFY_SANDBOX_PROBE: fn() -> Option<String> =
+    bongos_confine::sandbox_unavailable_reason_now;
 
 /// The runner checks of the verify job on this runner, for `project`. The profile check runs
 /// first, as its install steps may install what the others look for; then the node sandbox (by
@@ -5672,7 +5745,7 @@ pub(crate) const VERIFY_SANDBOX_PROBE: fn() -> bongos_confine::SandboxAvailabili
 pub(crate) async fn runner_checks(
     project: &str,
     repositories: Vec<Repository>,
-    sandbox_probe: impl FnOnce() -> bongos_confine::SandboxAvailability + Send + 'static,
+    sandbox_probe: impl FnOnce() -> Option<String> + Send + 'static,
     cx: &mut gpui::AsyncApp,
 ) -> Result<RanChecks> {
     let profile = match cx.update(|cx| {
@@ -5686,10 +5759,10 @@ pub(crate) async fn runner_checks(
     let sandbox = cx
         .background_spawn(async move {
             match sandbox_probe() {
-                bongos_confine::SandboxAvailability::Available => {
-                    Ok("a node sandbox starts on this runner".to_string())
-                }
-                _ => Err("the node sandbox does not start on this runner".to_string()),
+                None => Ok("a node sandbox starts on this runner".to_string()),
+                Some(why) => Err(format!(
+                    "the node sandbox does not start on this runner: {why}"
+                )),
             }
         })
         .await;

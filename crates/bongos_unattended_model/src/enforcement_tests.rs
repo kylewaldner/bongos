@@ -11,7 +11,7 @@ use tempfile::TempDir;
 use crate::enforcement::{
     PolicyFiles, PolicyStart, StreamToolUse, Tally, consents, disabling_extra_arg,
     extra_arg_refusal, hook_command, prove, settings_json, stream_tool_uses, unpaired,
-    write_try_files,
+    work_ahead_command, write_try_files,
 };
 use crate::hook::{self, LogLine};
 use crate::policy::{
@@ -185,7 +185,8 @@ fn the_try_files_hold_the_hook_of_the_try_and_its_log() {
         serde_json::from_str(&std::fs::read_to_string(dir.path().join(SETTINGS)).unwrap()).unwrap();
     let location = PolicyFiles::location(dir.path());
     let command = hook_command(Path::new("/opt/bongos dir/bongos"), &location);
-    assert_eq!(settings, settings_json(&command));
+    assert_eq!(settings, settings_json(Some(&command), None));
+    assert!(settings["hooks"].get("Stop").is_none());
     assert_eq!(settings["hooks"]["PreToolUse"][0]["matcher"], "*");
     assert_eq!(settings["disableAllHooks"], false);
     assert!(
@@ -196,6 +197,48 @@ fn the_try_files_hold_the_hook_of_the_try_and_its_log() {
         serde_json::from_str(&std::fs::read_to_string(&location).unwrap()).unwrap();
     assert_eq!(file.log, Some(PolicyFiles::log(dir.path())));
     assert_eq!(file.rules, rules_of(&declared()));
+}
+
+#[test]
+fn a_policy_only_settings_file_has_the_shape_it_always_had() {
+    let text = serde_json::to_string_pretty(&settings_json(Some("policy-cmd"), None)).unwrap();
+    let before = serde_json::to_string_pretty(&json!({
+        "disableAllHooks": false,
+        "hooks": {
+            "PreToolUse": [{
+                "matcher": "*",
+                "hooks": [{ "type": "command", "command": "policy-cmd" }],
+            }],
+        },
+    }))
+    .unwrap();
+    assert_eq!(text, before);
+    assert!(!text.contains("Stop"));
+}
+
+#[test]
+fn work_ahead_entries_run_before_each_call_and_at_the_stop() {
+    let command = work_ahead_command(Path::new("/opt/bongos dir/bongos"), Path::new("/t/try 1"));
+    assert_eq!(
+        command,
+        "'/opt/bongos dir/bongos' --work-ahead-hook '/t/try 1'"
+    );
+    let alone = settings_json(None, Some(&command));
+    assert_eq!(alone["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
+    assert_eq!(alone["hooks"]["PreToolUse"][0]["matcher"], "*");
+    assert_eq!(alone["hooks"]["Stop"][0]["hooks"][0]["command"], command);
+    assert_eq!(alone["disableAllHooks"], false);
+
+    let both = settings_json(Some("policy-cmd"), Some(&command));
+    assert_eq!(
+        both["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "policy-cmd"
+    );
+    assert_eq!(
+        both["hooks"]["PreToolUse"][1]["hooks"][0]["command"],
+        command
+    );
+    assert_eq!(both["hooks"]["Stop"], alone["hooks"]["Stop"]);
 }
 
 #[test]

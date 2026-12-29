@@ -319,6 +319,7 @@ pub(crate) fn land_options(settings: &ProjectRepositorySettings) -> LandOptions 
             image_limit_bytes: settings.image_limit_bytes,
         },
         secret_patterns: settings.secret_patterns.clone(),
+        judgment_survives_unrelated: settings.judgment_survives_unrelated,
         ..LandOptions::default()
     }
 }

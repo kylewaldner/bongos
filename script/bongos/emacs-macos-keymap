@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Generate assets/keymaps/macos/emacs.json from the Linux keymap and an override table (standard library only).
+
+assets/keymaps/macos/emacs.json is the output. It is the Linux file, assets/keymaps/linux/emacs.json, with the
+edits of assets/sources/keymaps/emacs-macos-overrides.json applied. The table is
+{"edits": [...]}; each edit has a "why" (the reason, shown in every error) and exactly one operation,
+anchored on a line of the Linux file:
+
+  "anchor": the exact text of one Linux line (line ending ignored, the whole line must match)
+  "occurrence": 1-based; required when the anchor text matches more than one line
+  "replace": [lines]        replace the anchor line (an empty list deletes it)
+  "insert_before": [lines]  insert the lines before the anchor line
+  "insert_after": [lines]   insert the lines after the anchor line
+  "delete_through": "text"  delete from the anchor line through the first line at or after it equal to text
+
+Anchors resolve against the unedited Linux lines. Edits must not overlap. An anchor that matches nothing, an
+ambiguous anchor without "occurrence", or overlapping edits is an error naming the edit's "why". Nothing is
+parsed as JSON in the Linux file, so comments and formatting survive; the line ending and the final newline of the
+Linux file are kept. There are no modifier rules.
+
+Usage:
+  script/bongos/emacs-macos-keymap            write the macOS file (one whole-text write, only when it changes)
+  script/bongos/emacs-macos-keymap --check    write nothing; exit 1 with a diff when the macOS file is stale
+  --root DIR                                  repository root (default: two levels above this script)
+
+On any error the script exits 1 with a message and writes nothing.
+"""
+import argparse
+import difflib
+import json
+import os
+import sys
+
+LINUX_REL = os.path.join("assets", "keymaps", "linux", "emacs.json")
+MACOS_REL = os.path.join("assets", "keymaps", "macos", "emacs.json")
+TABLE_REL = os.path.join("assets", "sources", "keymaps", "emacs-macos-overrides.json")
+OPS = ("replace", "insert_before", "insert_after", "delete_through")
+
+
+class KeymapError(Exception):
+    pass
+
+
+def body(line):
+    return line.rstrip("\r\n")
+
+
+def ending(line):
+    return line[len(body(line)):]
+
+
+def read_text(path):
+    with open(path, "rb") as f:
+        return f.read().decode("utf-8")
+
+
+def newline_of(lines):
+    for line in lines:
+        e = ending(line)
+        if e:
+            return e
+    return "\n"
+
+
+def load_table(root):
+    path = os.path.join(root, TABLE_REL)
+    if not os.path.isfile(path):
+        raise KeymapError(f"the override table is missing: {TABLE_REL} ({path})")
+    try:
+        table = json.loads(read_text(path))
+    except ValueError as e:
+        raise KeymapError(f"{TABLE_REL}: not valid JSON: {e}")
+    edits = table.get("edits") if isinstance(table, dict) else None
+    if not isinstance(edits, list):
+        raise KeymapError(f'{TABLE_REL}: expected {{"edits": [...]}}')
+    return edits
+
+
+def resolve(edit, n, lines):
+    """(start, end, op, payload) with inclusive line indexes into the unedited lines."""
+    if not isinstance(edit, dict):
+        raise KeymapError(f"edit {n}: not an object")
+    why = edit.get("why")
+    if not isinstance(why, str) or not why:
+        raise KeymapError(f"edit {n}: missing \"why\"")
+    ops = [o for o in OPS if o in edit]
+    if len(ops) != 1:
+        raise KeymapError(f"edit {n} ({why}): exactly one of {', '.join(OPS)} is required")
+    op = ops[0]
+    anchor = edit.get("anchor")
+    if not isinstance(anchor, str):
+        raise KeymapError(f"edit {n} ({why}): missing \"anchor\"")
+    hits = [i for i, line in enumerate(lines) if body(line) == anchor]
+    if not hits:
+        raise KeymapError(f"edit {n} ({why}): the anchor matches no line of {LINUX_REL}: {anchor!r}")
+    occ = edit.get("occurrence")
+    if occ is None:
+        if len(hits) > 1:
+            raise KeymapError(f"edit {n} ({why}): the anchor matches {len(hits)} lines; add \"occurrence\": {anchor!r}")
+        start = hits[0]
+    else:
+        if not isinstance(occ, int) or isinstance(occ, bool) or not 1 <= occ <= len(hits):
+            raise KeymapError(f"edit {n} ({why}): \"occurrence\" {occ!r} is not between 1 and {len(hits)}")
+        start = hits[occ - 1]
+    payload = edit[op]
+    if op == "delete_through":
+        if not isinstance(payload, str):
+            raise KeymapError(f"edit {n} ({why}): \"delete_through\" is the text of the end line")
+        end = next((i for i in range(start, len(lines)) if body(lines[i]) == payload), None)
+        if end is None:
+            raise KeymapError(f"edit {n} ({why}): no line {payload!r} at or after the anchor")
+        return start, end, op, payload
+    if not isinstance(payload, list) or not all(isinstance(x, str) for x in payload):
+        raise KeymapError(f"edit {n} ({why}): \"{op}\" is a list of lines")
+    return start, start, op, payload
+
+
+def generate(root):
+    """(Linux text, generated text)."""
+    original = read_text(os.path.join(root, LINUX_REL))
+    lines = original.splitlines(keepends=True)
+    newline = newline_of(lines)
+    no_final_newline = bool(lines) and not ending(lines[-1])
+    if no_final_newline:
+        lines[-1] += newline
+    edits = load_table(root)
+    resolved = [resolve(e, n, lines) + (e["why"],) for n, e in enumerate(edits, 1)]
+    claimed = {}
+    for n, (s, e, _op, _p, why) in enumerate(resolved, 1):
+        for i in range(s, e + 1):
+            if i in claimed:
+                raise KeymapError(f"edit {n} ({why}) overlaps edit {claimed[i][0]} ({claimed[i][1]}) at line {i + 1} of {LINUX_REL}")
+            claimed[i] = (n, why)
+    before, after, start_at = {}, {}, {}
+    for s, e, op, payload, _why in resolved:
+        if op == "insert_before":
+            before[s] = payload
+        elif op == "insert_after":
+            after[s] = payload
+        else:
+            start_at[s] = (e, op, payload)
+    out = []
+    i = 0
+    while i < len(lines):
+        out.extend(x + newline for x in before.get(i, []))
+        if i in start_at:
+            e, op, payload = start_at[i]
+            if op == "replace":
+                out.extend(x + newline for x in payload)
+            out.extend(x + newline for x in after.get(e, []))
+            i = e + 1
+            continue
+        out.append(lines[i])
+        out.extend(x + newline for x in after.get(i, []))
+        i += 1
+    text = "".join(out)
+    if no_final_newline and text.endswith(newline):
+        text = text[: -len(newline)]
+    return original, text
+
+
+def write_whole(path, text):
+    """One whole-text write into the existing file, which keeps its inode and mode."""
+    data = text.encode("utf-8")
+    with open(path, "r+b") as f:
+        f.seek(0)
+        f.write(data)
+        f.truncate()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Generate the macOS Emacs keymap from the Linux one.")
+    parser.add_argument("--check", action="store_true", help="write nothing; exit 1 with a diff when the macOS file is stale")
+    parser.add_argument("--root", help="repository root")
+    args = parser.parse_args(argv)
+    root = args.root or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    target = os.path.join(root, MACOS_REL)
+    try:
+        _linux, text = generate(root)
+        try:
+            current = read_text(target)
+        except FileNotFoundError:
+            current = None
+        if args.check:
+            if text == current:
+                return 0
+            sys.stdout.writelines(
+                difflib.unified_diff(
+                    (current or "").splitlines(keepends=True),
+                    text.splitlines(keepends=True),
+                    fromfile=MACOS_REL,
+                    tofile=MACOS_REL + " (generated)",
+                )
+            )
+            print()
+            print(f"emacs-macos-keymap: {MACOS_REL} differs from the Linux keymap plus its overrides.")
+            print("run script/bongos/emacs-macos-keymap")
+            return 1
+        if text != current:
+            if current is None:
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with open(target, "wb") as f:
+                    f.write(text.encode("utf-8"))
+                os.chmod(target, 0o755)
+            else:
+                write_whole(target, text)
+            print(f"emacs-macos-keymap: wrote {MACOS_REL}")
+        return 0
+    except (KeymapError, OSError, UnicodeDecodeError) as e:
+        print(f"emacs-macos-keymap: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
