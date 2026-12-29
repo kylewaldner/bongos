@@ -7,6 +7,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
+use bongos_definition_reader::{KeyVerdict, LineIndex, Reader, SpanMessage};
 use serde::Deserialize;
 use toml::Spanned;
 
@@ -65,12 +66,7 @@ pub fn is_runner_label(label: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// A value with the line it was written on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Located<T> {
-    pub line: usize,
-    pub value: T,
-}
+pub use bongos_definition_reader::Located;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
@@ -90,6 +86,15 @@ impl std::error::Error for ParseError {}
 pub struct Diagnostic {
     pub line: usize,
     pub message: String,
+}
+
+impl From<SpanMessage> for Diagnostic {
+    fn from(message: SpanMessage) -> Self {
+        Self {
+            line: message.line,
+            message: message.message,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -422,40 +427,27 @@ struct RawExempt {
     tasks: Vec<Spanned<String>>,
 }
 
-struct LineIndex {
-    newlines: Vec<usize>,
+trait LocatedExt {
+    fn located<T>(&self, spanned: Spanned<T>) -> Located<T>;
 }
 
-impl LineIndex {
-    fn new(text: &str) -> Self {
-        let newlines = text
-            .bytes()
-            .enumerate()
-            .filter_map(|(offset, byte)| (byte == b'\n').then_some(offset))
-            .collect();
-        Self { newlines }
-    }
-
-    fn line(&self, offset: usize) -> usize {
-        self.newlines.partition_point(|&newline| newline < offset) + 1
-    }
-
-    fn line_of<T>(&self, spanned: &Spanned<T>) -> usize {
-        self.line(spanned.span().start)
-    }
-
+impl LocatedExt for LineIndex {
     fn located<T>(&self, spanned: Spanned<T>) -> Located<T> {
         Located {
             line: self.line_of(&spanned),
             value: spanned.into_inner(),
         }
     }
+}
 
-    fn error(&self, span: Option<Range<usize>>, message: impl Into<String>) -> ParseError {
-        ParseError {
-            line: span.map_or(1, |span| self.line(span.start)),
-            message: message.into(),
-        }
+fn parse_error(
+    lines: &LineIndex,
+    span: Option<Range<usize>>,
+    message: impl Into<String>,
+) -> ParseError {
+    ParseError {
+        line: lines.of(span),
+        message: message.into(),
     }
 }
 
@@ -471,10 +463,11 @@ pub fn parse(text: &str) -> Result<LaneTable, ParseError> {
 pub fn parse_accepting(text: &str, accepted: &[&str]) -> Result<LaneTable, ParseError> {
     let lines = LineIndex::new(text);
     let raw: RawTable =
-        toml::from_str(text).map_err(|error| lines.error(error.span(), error.message()))?;
+        toml::from_str(text).map_err(|error| parse_error(&lines, error.span(), error.message()))?;
 
     if raw.schema.get_ref() != &SCHEMA_VERSION {
-        return Err(lines.error(
+        return Err(parse_error(
+            &lines,
             Some(raw.schema.span()),
             format!(
                 "unsupported schema {}; this version reads schema {SCHEMA_VERSION}",
@@ -484,7 +477,7 @@ pub fn parse_accepting(text: &str, accepted: &[&str]) -> Result<LaneTable, Parse
     }
 
     let mut diagnostics = Vec::new();
-    collect_unknown_keys(text, &lines, accepted, &mut diagnostics)?;
+    collect_unknown_keys(text, accepted, &mut diagnostics)?;
 
     let owner = match raw.owner {
         None => OwnerMode::Top,
@@ -848,12 +841,12 @@ impl Seam<'_> {
 
 fn collect_unknown_keys(
     text: &str,
-    lines: &LineIndex,
     accepted: &[&str],
     out: &mut Vec<Diagnostic>,
 ) -> Result<(), ParseError> {
+    let mut reader = Reader::new(text);
     let document = toml_edit::ImDocument::parse(text)
-        .map_err(|error| lines.error(error.span(), error.message()))?;
+        .map_err(|error| parse_error(&reader.index, error.span(), error.message()))?;
     let root = document.as_table();
     let plain = Seam {
         path: None,
@@ -862,6 +855,7 @@ fn collect_unknown_keys(
     };
 
     check_keys(
+        &mut reader,
         root,
         TOP_LEVEL_KEYS,
         "the lane table",
@@ -869,8 +863,6 @@ fn collect_unknown_keys(
             names_not_available: true,
             ..plain
         },
-        lines,
-        out,
     );
 
     for kind in children(root, "kind") {
@@ -879,9 +871,9 @@ fn collect_unknown_keys(
             names_not_available: true,
             accepted,
         };
-        check_keys(kind, KIND_KEYS, "[[kind]]", kind_seam, lines, out);
+        check_keys(&mut reader, kind, KIND_KEYS, "[[kind]]", kind_seam);
         for ahead in children(kind, "ahead") {
-            check_keys(ahead, AHEAD_KEYS, "ahead", plain, lines, out);
+            check_keys(&mut reader, ahead, AHEAD_KEYS, "ahead", plain);
         }
         for binding in children(kind, "binding") {
             let binding_seam = Seam {
@@ -890,17 +882,16 @@ fn collect_unknown_keys(
                 accepted,
             };
             check_keys(
+                &mut reader,
                 binding,
                 BINDING_KEYS,
                 "[kind.binding]",
                 binding_seam,
-                lines,
-                out,
             );
             for tree in children(binding, "trees") {
-                check_keys(tree, TREE_KEYS, "a tree", plain, lines, out);
+                check_keys(&mut reader, tree, TREE_KEYS, "a tree", plain);
                 for base in children(tree, "base_tree") {
-                    check_keys(base, BASE_TREE_KEYS, "base_tree", plain, lines, out);
+                    check_keys(&mut reader, base, BASE_TREE_KEYS, "base_tree", plain);
                 }
             }
         }
@@ -908,46 +899,39 @@ fn collect_unknown_keys(
     if let Some(rules) = root.get("rules").and_then(toml_edit::Item::as_table_like) {
         for (_, item) in rules.iter() {
             for rule in tables_in(item) {
-                check_keys(rule, RULE_KEYS, "a rule", plain, lines, out);
+                check_keys(&mut reader, rule, RULE_KEYS, "a rule", plain);
             }
         }
     }
     for pin in children(root, "pin") {
-        check_keys(pin, PIN_KEYS, "[[pin]]", plain, lines, out);
+        check_keys(&mut reader, pin, PIN_KEYS, "[[pin]]", plain);
     }
     for exempt in children(root, "exempt") {
-        check_keys(exempt, EXEMPT_KEYS, "[[exempt]]", plain, lines, out);
+        check_keys(&mut reader, exempt, EXEMPT_KEYS, "[[exempt]]", plain);
     }
     for locations in children(root, "locations") {
-        check_keys(locations, LOCATIONS_KEYS, "[locations]", plain, lines, out);
+        check_keys(&mut reader, locations, LOCATIONS_KEYS, "[locations]", plain);
     }
+    out.extend(reader.messages.into_iter().map(Diagnostic::from));
     Ok(())
 }
 
 fn check_keys(
+    reader: &mut Reader,
     table: &dyn toml_edit::TableLike,
     known: &[&str],
     place: &str,
     seam: Seam,
-    lines: &LineIndex,
-    out: &mut Vec<Diagnostic>,
 ) {
-    for (key, item) in table.iter() {
+    reader.check_keys_with(table, place, |key| {
         if known.contains(&key) || seam.accepts(key) {
-            continue;
-        }
-        let span = table
-            .get_key_value(key)
-            .and_then(|(key, _)| key.span())
-            .or_else(|| item.span());
-        let line = span.map_or(1, |span| lines.line(span.start));
-        let message = if seam.names_not_available && NOT_AVAILABLE_KEYS.contains(&key) {
-            format!("{key} are not available yet")
+            KeyVerdict::Known
+        } else if seam.names_not_available && NOT_AVAILABLE_KEYS.contains(&key) {
+            KeyVerdict::Custom(format!("{key} are not available yet"))
         } else {
-            format!("unknown key \"{key}\" in {place}")
-        };
-        out.push(Diagnostic { line, message });
-    }
+            KeyVerdict::Unknown
+        }
+    });
 }
 
 /// Returns the lane instance (`<kind>-<digits>` for a declared kind) that `text` names, if any.

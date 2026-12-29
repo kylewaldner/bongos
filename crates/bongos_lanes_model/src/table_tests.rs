@@ -159,6 +159,18 @@ fn not_available_fields_are_refused_by_name() {
 }
 
 #[test]
+fn not_available_message_and_line_hold_per_level() {
+    let text = "schema = 1\n[[kind]]\nname = \"a\"\n\nhooks = []\n[kind.binding]\npools = []\n";
+    assert_eq!(
+        problems(text),
+        [
+            (5, "hooks are not available yet".to_string()),
+            (7, "unknown key \"pools\" in [kind.binding]".to_string()),
+        ]
+    );
+}
+
+#[test]
 fn registered_fields_are_accepted_and_kept_raw() {
     let text = "schema = 1\n[[kind]]\nname = \"a\"\npulls = [{ queue = \"q\" }]\n[kind.binding]\npools = [\"jobs\"]\n[kind.binding.hooks]\nbefore_job = { run = \"x\" }\n";
     let accepted = ["kind.pulls", "kind.binding.pools", "kind.binding.hooks"];

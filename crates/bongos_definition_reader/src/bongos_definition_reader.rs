@@ -37,7 +37,7 @@ impl LineIndex {
 }
 
 /// A value with the line it was written on.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Located<T> {
     pub line: usize,
     pub value: T,
