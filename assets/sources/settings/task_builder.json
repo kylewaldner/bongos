@@ -1,0 +1,17 @@
+{
+  "task_builder": {
+    // Whether the task builder is on. It gives each new task a plan todo and adds the
+    // plan, propose and apply commands. While it is off, every task builder command is hidden
+    // and `task: new` creates tasks as before. The `Proposal` language, which saves
+    // `*.proposal.txt` files exactly as typed, applies either way.
+    "enabled": true,
+    // Whether a valid proposal written by a chat applies on its own. A project can
+    // override it for itself.
+    "auto_apply": true,
+    // The number of todos on a task after which the builder suggests splitting it.
+    "todo_warning": 8,
+    // What to do with a proposal a chat wrote as a text file: "accept" reads it, shows it and
+    // waits for you to apply it; "refuse" (the default) rejects it with an error.
+    "chat_text_proposals": "refuse",
+  },
+}
