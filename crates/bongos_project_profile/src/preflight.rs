@@ -139,9 +139,6 @@ impl RunnerPlan {
     }
 }
 
-/// The longest one install command of a runner may take before it is stopped.
-const INSTALL_STEP_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-
 /// One install action a runner participant runs before its verify.
 #[derive(Clone)]
 pub struct RunnerInstall {
@@ -214,48 +211,65 @@ impl RunnerInstaller for RealRunnerInstaller {
             (None, Some(checkout)) if checkout.is_dir() => checkout.clone(),
             (None, _) => copy.dir().to_path_buf(),
         };
-        let continue_on_failure = command.continue_on_failure;
+        let timeout = command.timeout();
         let project = step.project;
-        async move {
-            if let Some(check) = skip_if {
-                let ran = run_confirmed(check, Vec::new(), cwd.clone(), INSTALL_STEP_TIMEOUT).await;
-                if matches!(ran, Ran::Exited { success: true, .. }) {
-                    log::info!("project profile: {project}: install action {id} is satisfied");
-                    return Ok(());
-                }
-            }
-            let ran = run_confirmed(program, command.args, cwd, INSTALL_STEP_TIMEOUT).await;
-            let failure = match ran {
-                Ran::Exited { success: true, .. } => return Ok(()),
-                Ran::Exited {
-                    code, first_line, ..
-                } => {
-                    let code = code.map_or("a signal".to_string(), |code| format!("{code}"));
-                    match first_line {
-                        Some(line) => format!("{} exited with {code}: {line}", command.script),
-                        None => format!("{} exited with {code}", command.script),
-                    }
-                }
-                Ran::CouldNotStart(error) => {
-                    format!("{} could not start: {error}", command.script)
-                }
-                Ran::TimedOut { .. } => format!(
-                    "{} did not finish within {} s and was stopped",
-                    command.script,
-                    INSTALL_STEP_TIMEOUT.as_secs()
-                ),
-            };
-            if continue_on_failure {
-                log::warn!(
-                    "project profile: {project}: install action {id}: {failure}; it continues on \
-                     failure"
-                );
-                return Ok(());
-            }
-            Err(failure)
-        }
+        async move { run_install_command(&project, &id, command, program, skip_if, cwd, timeout).await }
         .boxed()
     }
+}
+
+/// Runs one install command: its `skip_if` first (satisfied when it exits 0), then `program`,
+/// each stopped after `timeout`. `Err` carries why it failed (`Ok` when it fails on a step that
+/// continues on failure).
+pub(crate) async fn run_install_command(
+    project: &str,
+    id: &str,
+    command: bongos_project_profile_model::format::RunCommand,
+    program: PathBuf,
+    skip_if: Option<PathBuf>,
+    cwd: PathBuf,
+    timeout: Duration,
+) -> Result<(), String> {
+    if let Some(check) = skip_if {
+        let ran = run_confirmed(check, Vec::new(), cwd.clone(), timeout).await;
+        if matches!(ran, Ran::Exited { success: true, .. }) {
+            log::info!("project profile: {project}: install action {id} is satisfied");
+            return Ok(());
+        }
+    }
+    let ran = run_confirmed(program, command.args.clone(), cwd, timeout).await;
+    let failure = match ran {
+        Ran::Exited { success: true, .. } => return Ok(()),
+        Ran::Exited {
+            code, first_line, ..
+        } => {
+            let code = code.map_or("a signal".to_string(), |code| format!("{code}"));
+            match first_line {
+                Some(line) => format!("{} exited with {code}: {line}", command.script),
+                None => format!("{} exited with {code}", command.script),
+            }
+        }
+        Ran::CouldNotStart(error) => format!("{} could not start: {error}", command.script),
+        Ran::TimedOut { .. } => {
+            let secs = timeout.as_secs();
+            let limit = if secs % 60 == 0 {
+                format!("{} min", secs / 60)
+            } else {
+                format!("{secs} s")
+            };
+            format!(
+                "install action {id} ({}) did not finish within {limit} and was stopped",
+                command.script
+            )
+        }
+    };
+    if command.continue_on_failure {
+        log::warn!(
+            "project profile: {project}: install action {id}: {failure}; it continues on failure"
+        );
+        return Ok(());
+    }
+    Err(failure)
 }
 
 /// The requirement a failed install action of a runner is reported under: `install:<id>`.

@@ -583,6 +583,27 @@ pub struct RunCommand {
     pub undo: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continue_on_failure: bool,
+    /// Minutes the command (and its `skip_if`) may run before it is stopped; 1 to
+    /// [`MAX_INSTALL_STEP_TIMEOUT_MINUTES`], default [`DEFAULT_INSTALL_STEP_TIMEOUT_MINUTES`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_minutes: Option<u32>,
+}
+
+/// How long an install step's command may run when it sets no `timeout_minutes`.
+pub const DEFAULT_INSTALL_STEP_TIMEOUT_MINUTES: u32 = 10;
+/// The most `timeout_minutes` an install step may ask for.
+pub const MAX_INSTALL_STEP_TIMEOUT_MINUTES: u32 = 120;
+
+impl RunCommand {
+    /// How long the command may run: its `timeout_minutes`, else the default; a value outside
+    /// 1 to the maximum (validation refuses it) is clamped into range.
+    pub fn timeout(&self) -> std::time::Duration {
+        let minutes = self
+            .timeout_minutes
+            .unwrap_or(DEFAULT_INSTALL_STEP_TIMEOUT_MINUTES)
+            .clamp(1, MAX_INSTALL_STEP_TIMEOUT_MINUTES);
+        std::time::Duration::from_secs(u64::from(minutes) * 60)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
