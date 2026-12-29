@@ -9,9 +9,13 @@
 //! Only starts the preflight holds reach the policy: a lane's, a trigger's, a landing check's and
 //! the dispatcher's runs are checked by their own source and never ask it.
 
+use std::sync::Arc;
+
 use bongos_workflow_model::Failure;
 use bongos_workflow_model::record::RunToml;
-use gpui::{App, Global};
+use gpui::App;
+
+use crate::extensions::EngineExtensions;
 
 /// What a refused start becomes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,23 +31,23 @@ pub enum OnRefusal {
 /// the engine itself.
 pub type RefusalChoice = fn(&RunToml, &Failure, &App) -> OnRefusal;
 
-/// The policy of the app; with none set a refused start ends.
-#[derive(Default)]
-pub struct StartRefusalPolicy(Option<RefusalChoice>);
-
-impl Global for StartRefusalPolicy {}
+/// The policy of the app, held by [`EngineExtensions::start_refusal`]; with none set a refused
+/// start ends.
+pub struct StartRefusalPolicy;
 
 impl StartRefusalPolicy {
     /// Chooses with `choice` from now on; a later one replaces it.
     pub fn set(choice: RefusalChoice, cx: &mut App) {
-        cx.set_global(Self(Some(choice)));
+        EngineExtensions::update(cx, |extensions| {
+            extensions.start_refusal.set(Arc::new(choice))
+        });
     }
 
     /// What becomes of `run`, refused with `failure`: [`OnRefusal::End`] with no policy set.
     pub fn choose(run: &RunToml, failure: &Failure, cx: &App) -> OnRefusal {
-        cx.try_global::<Self>()
-            .and_then(|policy| policy.0)
-            .map_or(OnRefusal::End, |choice| choice(run, failure, cx))
+        EngineExtensions::try_read(cx)
+            .and_then(|extensions| extensions.start_refusal.get())
+            .map_or(OnRefusal::End, |choice| (*choice)(run, failure, cx))
     }
 }
 

@@ -234,8 +234,8 @@ fn with_the_setting_off_or_no_policy_a_refused_start_ends_as_before(cx: &mut Tes
         assert_eq!(runs_made(&world), 0);
         // The next settings test sets the policy afresh.
         cx.update(|cx| {
-            cx.set_global(StartRefusalPolicy::default());
             crate::EngineExtensions::update(cx, |extensions| {
+                extensions.start_refusal.take();
                 extensions.start_preflights = bongos_registry::Registry::new();
             });
         });

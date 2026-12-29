@@ -18,6 +18,8 @@ use bongos_workflow_model::definition::NodeKind;
 use bongos_workflow_model::record::StartedBy;
 use bongos_workflow_model::{Definition, Failure, FailureReason, NodeKey, RunState};
 
+use crate::extensions::EngineExtensions;
+
 use crate::runtime::{NodeStart, RunBinding};
 
 /// What the runner reads from the app for the tool-call policy.
@@ -123,32 +125,30 @@ pub trait ExtraRuleSource {
     }
 }
 
-/// The registered [`ExtraRuleSource`]s, a gpui global.
-#[derive(Clone, Default)]
-pub struct ExtraPolicyRules(Vec<std::rc::Rc<dyn ExtraRuleSource>>);
-
-impl gpui::Global for ExtraPolicyRules {}
+/// The registered [`ExtraRuleSource`]s, in registration order, held by
+/// [`EngineExtensions::extra_policy_rules`].
+pub struct ExtraPolicyRules;
 
 impl ExtraPolicyRules {
     /// Adds `source` to the sources every step's policy reads.
     pub fn register(source: std::rc::Rc<dyn ExtraRuleSource>, cx: &mut gpui::App) {
-        cx.default_global::<Self>().0.push(source);
+        EngineExtensions::update(cx, |extensions| extensions.extra_policy_rules.push(source));
     }
 
     /// Whether any source is registered.
     pub fn any(cx: &gpui::App) -> bool {
-        cx.try_global::<Self>()
-            .is_some_and(|sources| !sources.0.is_empty())
+        EngineExtensions::try_read(cx)
+            .is_some_and(|extensions| !extensions.extra_policy_rules.is_empty())
     }
 
     /// What the sources add to `run`, whose agent nodes are `nodes`: the rules of each node that
     /// gets any, and the forced mode when a source forces `enforce`.
     pub fn of_run(run: &PolicyRun, nodes: &[String], cx: &gpui::App) -> ExtraRunPolicy {
         let mut extra = ExtraRunPolicy::default();
-        let Some(sources) = cx.try_global::<Self>() else {
+        let Some(extensions) = EngineExtensions::try_read(cx) else {
             return extra;
         };
-        for source in &sources.0 {
+        for source in extensions.extra_policy_rules.snapshot().iter() {
             let (mode, added) = source.of_run(run, nodes, cx);
             if mode == Some(Mode::Enforce) {
                 extra.forced_mode = Some(Mode::Enforce);
@@ -176,8 +176,6 @@ pub struct TestModeRules {
     rules: Vec<Rule>,
 }
 
-impl gpui::Global for TestModeRules {}
-
 impl TestModeRules {
     /// The `source` the rules show with.
     pub const SOURCE: &str = "test mode";
@@ -198,8 +196,12 @@ impl TestModeRules {
         cx: &mut gpui::App,
     ) -> Result<(), Vec<bongos_unattended_model::policy::Problem>> {
         let rules = Self::parse(text)?;
-        let first = !cx.has_global::<Self>();
-        cx.set_global(Self { rules });
+        let first = EngineExtensions::update(cx, |extensions| {
+            extensions
+                .test_mode_rules
+                .set(std::sync::Arc::new(Self { rules }))
+                .is_none()
+        });
         if first {
             ExtraPolicyRules::register(std::rc::Rc::new(TestModeSource), cx);
         }
@@ -208,7 +210,8 @@ impl TestModeRules {
 
     /// The test-mode rules; none while unset.
     pub fn rules(cx: &gpui::App) -> Vec<Rule> {
-        cx.try_global::<Self>()
+        EngineExtensions::try_read(cx)
+            .and_then(|extensions| extensions.test_mode_rules.get())
             .map(|rules| rules.rules.clone())
             .unwrap_or_default()
     }
@@ -396,24 +399,23 @@ pub struct PolicyTry {
 /// as the lines of a `policy.jsonl`.
 pub type FinishedRefusals = BTreeMap<String, Vec<LogLine>>;
 
-type RefusalReader = std::rc::Rc<dyn Fn(&str, &gpui::App) -> FinishedRefusals>;
-
 /// Reads the refusals of a run's finished tries from the ledger; set by the unattended runs. Unset,
-/// or for a run the ledger does not know, the buffer reads every try's `policy.jsonl`.
-#[derive(Clone)]
-pub struct LedgerRefusals(RefusalReader);
-
-impl gpui::Global for LedgerRefusals {}
+/// or for a run the ledger does not know, the buffer reads every try's `policy.jsonl`. Held by
+/// [`EngineExtensions::ledger_refusals`].
+pub struct LedgerRefusals;
 
 impl LedgerRefusals {
     pub fn set(read: impl Fn(&str, &gpui::App) -> FinishedRefusals + 'static, cx: &mut gpui::App) {
-        cx.set_global(Self(std::rc::Rc::new(read)));
+        EngineExtensions::update(cx, |extensions| {
+            extensions.ledger_refusals.set(std::rc::Rc::new(read))
+        });
     }
 
     /// The finished refusals of `run`; empty when nothing is set.
     pub fn read(run: &str, cx: &gpui::App) -> FinishedRefusals {
-        cx.try_global::<Self>()
-            .map(|seam| (seam.0)(run, cx))
+        EngineExtensions::try_read(cx)
+            .and_then(|extensions| extensions.ledger_refusals.get())
+            .map(|read| read(run, cx))
             .unwrap_or_default()
     }
 }
