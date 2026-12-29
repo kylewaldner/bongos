@@ -573,3 +573,35 @@ fn check_sets_are_a_warning_until_names_are_set() {
         Vec::<String>::new()
     );
 }
+
+// Result pins for the cycle search: the path is the depth-first walk from the edge's target in
+// the order the edges were added, closed on the target; a dead end is left out of it.
+#[test]
+fn the_cycle_path_follows_the_first_edge_that_reaches_the_closing_task() {
+    // hub -> [dead, p, q], p -> leaf, q -> leaf; `leaf after hub` closes the loop through p.
+    let body = format!(
+        "{}{}{}{}{}",
+        new_leaf("dead", ""),
+        new_leaf("hub", "    after dead\n    after p\n    after q\n"),
+        new_leaf("p", "    after leaf\n"),
+        new_leaf("q", "    after leaf\n"),
+        new_leaf("leaf", "    after hub\n"),
+    );
+    assert_eq!(
+        check(&body, &empty_tree()),
+        vec!["19 error: cycle: 'leaf after hub' closes hub -> p -> leaf -> hub"]
+    );
+    // The same walk with the second route first: q is reached first.
+    let body = format!(
+        "{}{}{}{}{}",
+        new_leaf("dead", ""),
+        new_leaf("hub", "    after dead\n    after q\n    after p\n"),
+        new_leaf("p", "    after leaf\n"),
+        new_leaf("q", "    after leaf\n"),
+        new_leaf("leaf", "    after hub\n"),
+    );
+    assert_eq!(
+        check(&body, &empty_tree()),
+        vec!["19 error: cycle: 'leaf after hub' closes hub -> q -> leaf -> hub"]
+    );
+}

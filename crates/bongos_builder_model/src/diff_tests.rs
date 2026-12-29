@@ -1559,3 +1559,109 @@ fn creation_roles_are_not_added_to_todos_of_an_existing_leaf() {
     let rolled = one_leaf("rolled", Some(TodoRole::ProducesBranch));
     assert!(run(&rolled, &bare_text("rolled")).is_empty());
 }
+
+// Result pins for the differ's cycle search (`closes_cycle`) and its todo matching (`lcs`).
+
+#[test]
+fn a_kept_edge_on_a_live_task_closes_the_cycle_a_new_edge_would_make() {
+    // engine is live, so its edges to dead and mid stay although the proposal leaves them out;
+    // `schema after engine` would close engine -> mid -> schema -> engine (dead is a dead end).
+    let tree = tree(group(
+        "billing",
+        "proration",
+        vec![
+            leaf("dead", "dead", Kind::PrShip),
+            leaf("schema", "schema", Kind::PrShip),
+            after(
+                leaf("mid", "mid", Kind::PrShip),
+                "schema",
+                UnblockPoint::Merged,
+            ),
+            after(
+                after(
+                    leaf("engine", "engine", Kind::PrShip),
+                    "dead",
+                    UnblockPoint::Merged,
+                ),
+                "mid",
+                UnblockPoint::Merged,
+            ),
+        ],
+    ));
+    let mut live = LiveSet::default();
+    live.add_run(id_of("engine"));
+    let text = doc(
+        "billing",
+        "task billing: proration | id id-billing\n  task dead: dead | id id-dead\n  task schema: \
+         schema | id id-schema\n    after engine\n  task mid: mid | id id-mid\n    after schema\n  \
+         task engine: engine | id id-engine\n",
+    );
+    let diff = run_with(&tree, &text, &live, &Choices::default());
+    assert_eq!(
+        kept(&diff, &tree),
+        [
+            "schema: edge 'schema after engine' not added: it would close a cycle: engine -> mid -> schema -> engine",
+            "engine: edge 'engine after dead' not removed: has a running run",
+            "engine: edge 'engine after mid' not removed: has a running run",
+        ]
+    );
+    assert_eq!(changes(&diff, &tree), Vec::<String>::new());
+}
+
+/// The todo operations and final todo names of `work` when a proposal lists `lines` over a leaf
+/// whose open todos on disk are `open`.
+fn todo_match(open: &[&str], lines: &[&str]) -> (Vec<String>, Vec<String>) {
+    let tree = tree(group(
+        "billing",
+        "proration",
+        vec![leaf_with(
+            "work",
+            "the work",
+            Kind::PrShip,
+            open.iter()
+                .map(|name| todo(name, None, TodoState::Open))
+                .collect(),
+        )],
+    ));
+    let todos: String = lines.iter().map(|name| format!("    todo {name}\n")).collect();
+    let text = doc(
+        "billing",
+        &format!(
+            "task billing: proration | id id-billing\n  task work: the work | id id-work\n    result r\n{todos}"
+        ),
+    );
+    let diff = run(&tree, &text);
+    let ops = changes(&diff, &tree)
+        .into_iter()
+        .filter(|change| change.starts_with("todos"))
+        .collect();
+    let names = todo_list(&diff, "work", &tree)
+        .map(|todos| todos.into_iter().map(|todo| todo.name).collect())
+        .unwrap_or_default();
+    (ops, names)
+}
+
+#[test]
+fn todo_matching_pins_the_lcs_pairs_including_the_tie_cases() {
+    // Proposal lines [y, x, x] against the open todo [x]: the plain table matches the first x.
+    let (ops, names) = todo_match(&["x"], &["y", "x", "x"]);
+    assert_eq!(
+        ops,
+        ["todos work [Add { name: \"y\", index: 0, after_frozen: None }, Add { name: \"x\", index: 2, after_frozen: None }]"]
+    );
+    assert_eq!(names, ["y", "x", "x"]);
+    // Lines [x, x] against [x]: the first x matches.
+    let (ops, names) = todo_match(&["x"], &["x", "x"]);
+    assert_eq!(
+        ops,
+        ["todos work [Add { name: \"x\", index: 1, after_frozen: None }]"]
+    );
+    assert_eq!(names, ["x", "x"]);
+    // A longer common subsequence: lines [b, a, b] against [a, b] pair a with line 1, b with line 2.
+    let (ops, names) = todo_match(&["a", "b"], &["b", "a", "b"]);
+    assert_eq!(
+        ops,
+        ["todos work [Add { name: \"b\", index: 0, after_frozen: None }]"]
+    );
+    assert_eq!(names, ["b", "a", "b"]);
+}
