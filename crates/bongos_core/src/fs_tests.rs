@@ -6,8 +6,9 @@ use std::sync::Barrier;
 use tempfile::TempDir;
 
 use crate::fs::{
-    FileMode, WriteOptions, write_atomic, write_atomic_checked, write_atomic_checked_with_options,
-    write_atomic_with, write_atomic_with_options, write_if_absent,
+    FileMode, WriteOptions, create_atomic, write_atomic, write_atomic_checked,
+    write_atomic_checked_with_options, write_atomic_with, write_atomic_with_options,
+    write_if_absent,
 };
 
 fn names_in(directory: &Path) -> Vec<String> {
@@ -292,6 +293,18 @@ mod modes {
     }
 
     #[test]
+    fn keep_or_umask_does_not_copy_the_mode_of_a_symlink_target() {
+        let directory = TempDir::new().unwrap();
+        let expected = umask_mode(directory.path());
+        let pointed_at = existing(directory.path(), 0o4755);
+        let path = directory.path().join("link.toml");
+        std::os::unix::fs::symlink(&pointed_at, &path).unwrap();
+        write_atomic_with_options(&path, b"new", options(FileMode::KeepOrUmask)).unwrap();
+        assert_eq!(mode_of(&path), expected);
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+
+    #[test]
     fn always_private_makes_a_new_file_private() {
         let directory = TempDir::new().unwrap();
         let path = directory.path().join("task.toml");
@@ -357,4 +370,68 @@ fn write_if_absent_creates_directories_and_never_overwrites() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "first");
     assert!(!write_if_absent(&path, "second").unwrap());
     assert_eq!(fs::read_to_string(&path).unwrap(), "first");
+}
+
+#[test]
+fn create_atomic_creates_once_and_leaves_the_content_and_no_temp_files() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("marker");
+    assert!(create_atomic(&path, b"first").unwrap());
+    assert!(!create_atomic(&path, b"second").unwrap());
+    assert_eq!(fs::read(&path).unwrap(), b"first");
+    assert_eq!(names_in(directory.path()), ["marker"]);
+}
+
+#[test]
+fn create_atomic_does_not_create_the_parent_directory() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("missing").join("marker");
+    create_atomic(&path, b"x").unwrap_err();
+    assert!(!directory.path().join("missing").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn create_atomic_does_not_replace_a_symlink() {
+    let directory = TempDir::new().unwrap();
+    let target = directory.path().join("target");
+    let path = directory.path().join("marker");
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    assert!(!create_atomic(&path, b"x").unwrap());
+    assert!(!target.exists());
+}
+
+#[test]
+fn create_atomic_concurrent_callers_yield_exactly_one_creator() {
+    const THREADS: usize = 8;
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("marker");
+    let barrier = Barrier::new(THREADS);
+    let created: Vec<(usize, bool)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..THREADS)
+            .map(|index| {
+                let (path, barrier) = (&path, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    let content = format!("owner {index}");
+                    (index, create_atomic(path, content.as_bytes()).unwrap())
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect()
+    });
+    let winners: Vec<usize> = created
+        .iter()
+        .filter(|(_, c)| *c)
+        .map(|(i, _)| *i)
+        .collect();
+    assert_eq!(winners.len(), 1);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("owner {}", winners[0])
+    );
+    assert_eq!(names_in(directory.path()), ["marker"]);
 }

@@ -2256,6 +2256,7 @@ name = "bongos_confine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_core",
  "futures 0.3.32",
  "git",
  "gpui",
@@ -18550,6 +18551,7 @@ dependencies = [
  "anyhow",
  "async-fs",
  "async_zip",
+ "bongos_core",
  "collections",
  "command-fds",
  "dirs",
