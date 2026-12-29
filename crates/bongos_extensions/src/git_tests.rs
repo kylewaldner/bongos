@@ -11,6 +11,7 @@ use super::*;
 struct Sandbox {
     temp: TempDir,
     env: Vec<(OsString, OsString)>,
+    _isolation: bongos_test_support::git::TempRepo,
 }
 
 impl Sandbox {
@@ -18,25 +19,20 @@ impl Sandbox {
         let temp = TempDir::new().unwrap();
         let home = temp.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
+        let isolation = bongos_test_support::git::TempRepo::new();
         let env = [
             ("HOME", home.as_os_str().to_owned()),
             ("XDG_CONFIG_HOME", home.join(".config").into_os_string()),
-            ("GIT_CONFIG_GLOBAL", OsString::from("/dev/null")),
-            ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
-            ("GIT_AUTHOR_NAME", OsString::from("Test")),
-            ("GIT_AUTHOR_EMAIL", OsString::from("test@example.invalid")),
-            ("GIT_COMMITTER_NAME", OsString::from("Test")),
-            (
-                "GIT_COMMITTER_EMAIL",
-                OsString::from("test@example.invalid"),
-            ),
-            ("GIT_AUTHOR_DATE", OsString::from("1700000000 +0000")),
-            ("GIT_COMMITTER_DATE", OsString::from("1700000000 +0000")),
         ]
         .into_iter()
         .map(|(k, v)| (OsString::from(k), v))
+        .chain(isolation.env().map(|(k, v)| (OsString::from(k), v)))
         .collect();
-        Self { temp, env }
+        Self {
+            temp,
+            env,
+            _isolation: isolation,
+        }
     }
 
     fn runner(&self) -> RealGit {

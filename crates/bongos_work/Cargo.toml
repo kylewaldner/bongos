@@ -72,6 +72,7 @@ fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
+bongos_test_support.workspace = true
 tempfile.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
