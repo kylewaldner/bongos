@@ -23,13 +23,14 @@ use crate::flaky_close::{
 };
 use crate::flaky_file::Filer;
 use crate::flaky_guard::{diff, proven, read_facts};
-use crate::flaky_seams::{FlakyItemState, FlakyQueue, ItemRef, Sighting};
+use crate::flaky_seams::{FlakyItemState, FlakyQueue as _, Sighting};
 use crate::flaky_state::{
     ChangeKind, ClosingRow, ClosingSource, SliceOf, WatchRow, get_closing, get_proof, get_watch,
     put_closing,
 };
 use crate::flaky_writer::{LandOutcome, RegistryRepo};
 use crate::run::Now;
+use crate::test_support::fakes::{FakeQueue, FileStyle};
 use crate::test_support::{record, writer};
 
 const PROJECT: &str = "project-1";
@@ -66,88 +67,35 @@ fn signature() -> String {
 
 // The fake fix queue.
 
-struct FakeItem {
-    id: String,
-    signature: String,
-    state: FlakyItemState,
-    attempts: u32,
+/// A queue as the closer sees it: filing reopens the item of the sighting rather than folding
+/// the sighting into it.
+fn empty_queue() -> FakeQueue {
+    FakeQueue::default().file_style(FileStyle::Reopen)
 }
 
-#[derive(Default)]
-struct QueueState {
-    items: Vec<FakeItem>,
-    /// The closes that took, each with its reason.
-    closes: Vec<(String, String)>,
-    /// The counted reopens that took, each with its reason.
-    reopens: Vec<(String, String)>,
-    /// How many of the next closes fail.
-    close_failures: u32,
-    /// The notes written, each with its item.
-    notes: Vec<(String, String)>,
-    /// How many of the next notes fail.
-    note_failures: u32,
+/// A queue holding `fixes#1` of the test's signature in `state`.
+fn queue_with(state: FlakyItemState) -> FakeQueue {
+    empty_queue().with_item(&signature(), state)
 }
 
-#[derive(Clone, Default)]
-struct FakeQueue(Rc<RefCell<QueueState>>);
-
-impl FakeQueue {
-    /// A queue holding `fixes#1` of the test's signature in `state`.
-    fn with_item(state: FlakyItemState) -> Self {
-        let queue = FakeQueue::default();
-        queue.0.borrow_mut().items.push(FakeItem {
-            id: ITEM.to_string(),
-            signature: signature(),
-            state,
-            attempts: 0,
-        });
-        queue
-    }
-
-    fn reference(item: &FakeItem) -> ItemRef {
-        ItemRef {
-            queue: QUEUE.to_string(),
-            id: item.id.clone(),
-            state: item.state,
-            attempts: item.attempts,
-            sightings: 0,
-        }
-    }
-
+/// What the tests ask of the queue's `fixes#1`.
+trait ItemOne {
     /// The state and attempts of `fixes#1`.
+    fn item_now(&self) -> (FlakyItemState, u32);
+    fn set_state(&self, to: FlakyItemState);
+    /// A new sighting of the test, as filing makes it: a `Done` item reopens with an attempt.
+    fn sight(&self);
+}
+
+impl ItemOne for FakeQueue {
     fn item_now(&self) -> (FlakyItemState, u32) {
-        let state = self.0.borrow();
-        let item = state.items.iter().find(|item| item.id == ITEM).unwrap();
-        (item.state, item.attempts)
+        self.item_state(ITEM)
     }
 
     fn set_state(&self, to: FlakyItemState) {
-        let mut state = self.0.borrow_mut();
-        let item = state.items.iter_mut().find(|item| item.id == ITEM).unwrap();
-        item.state = to;
+        self.set_item_state(ITEM, to);
     }
 
-    fn closes(&self) -> Vec<(String, String)> {
-        self.0.borrow().closes.clone()
-    }
-
-    fn reopens(&self) -> Vec<(String, String)> {
-        self.0.borrow().reopens.clone()
-    }
-
-    fn notes(&self) -> Vec<(String, String)> {
-        self.0.borrow().notes.clone()
-    }
-
-    fn fail_notes(&self, count: u32) {
-        self.0.borrow_mut().note_failures = count;
-    }
-
-    fn fail_closes(&self, count: u32) {
-        self.0.borrow_mut().close_failures = count;
-    }
-
-    /// A new sighting of the test, as filing makes it: a `Done` item reopens with an attempt.
     fn sight(&self) {
         let sighting = Sighting {
             check: CHECK.to_string(),
@@ -162,89 +110,6 @@ impl FakeQueue {
         };
         drop(self.file(QUEUE, &sighting));
     }
-}
-
-impl FlakyQueue for FakeQueue {
-    fn file(&self, _queue: &str, sighting: &Sighting) -> Task<Result<ItemRef, String>> {
-        let mut state = self.0.borrow_mut();
-        let item = state
-            .items
-            .iter_mut()
-            .find(|item| item.signature == sighting.signature)
-            .expect("the item of the sighting");
-        if item.state == FlakyItemState::Done {
-            item.state = FlakyItemState::Open;
-            item.attempts += 1;
-        }
-        Task::ready(Ok(FakeQueue::reference(item)))
-    }
-
-    fn item(&self, _queue: &str, id: &str) -> Task<Result<ItemRef, String>> {
-        let state = self.0.borrow();
-        Task::ready(Ok(state
-            .items
-            .iter()
-            .find(|item| item.id == id)
-            .map(FakeQueue::reference)
-            .unwrap_or(ItemRef {
-                queue: QUEUE.to_string(),
-                id: id.to_string(),
-                state: FlakyItemState::Missing,
-                attempts: 0,
-                sightings: 0,
-            })))
-    }
-
-    fn reopen_counted(&self, _queue: &str, id: &str, why: &str) -> Task<Result<ItemRef, String>> {
-        let mut state = self.0.borrow_mut();
-        let item = state.items.iter_mut().find(|item| item.id == id).unwrap();
-        if item.state != FlakyItemState::Done {
-            return Task::ready(Err(format!("{id} is not done")));
-        }
-        item.state = FlakyItemState::Open;
-        item.attempts += 1;
-        let reference = FakeQueue::reference(item);
-        state.reopens.push((id.to_string(), why.to_string()));
-        Task::ready(Ok(reference))
-    }
-
-    fn close(&self, _queue: &str, id: &str, why: &str) -> Task<Result<ItemRef, String>> {
-        let mut state = self.0.borrow_mut();
-        if state.close_failures > 0 {
-            state.close_failures -= 1;
-            return Task::ready(Err("the queue is busy".to_string()));
-        }
-        let item = state.items.iter_mut().find(|item| item.id == id).unwrap();
-        item.state = FlakyItemState::Closed;
-        let reference = FakeQueue::reference(item);
-        state.closes.push((id.to_string(), why.to_string()));
-        Task::ready(Ok(reference))
-    }
-
-    fn note(&self, _queue: &str, id: &str, note: &str) -> Task<Result<ItemRef, String>> {
-        let mut state = self.0.borrow_mut();
-        if state.note_failures > 0 {
-            state.note_failures -= 1;
-            return Task::ready(Err("the queue is busy".to_string()));
-        }
-        let item = state.items.iter().find(|item| item.id == id).unwrap();
-        let reference = FakeQueue::reference(item);
-        state.notes.push((id.to_string(), note.to_string()));
-        Task::ready(Ok(reference))
-    }
-
-    fn done_items(&self, queue: &str) -> Task<Result<Vec<(ItemRef, String)>, String>> {
-        assert_eq!(queue, QUEUE);
-        let state = self.0.borrow();
-        Task::ready(Ok(state
-            .items
-            .iter()
-            .filter(|item| item.state == FlakyItemState::Done)
-            .map(|item| (FakeQueue::reference(item), item.signature.clone()))
-            .collect()))
-    }
-
-    fn changed(&self, _callback: Box<dyn Fn(&mut App)>) {}
 }
 
 // The fake repository: each landing runs the landing guard's proof check against the watched
@@ -634,7 +499,7 @@ fn engine_without_sighting(repo: &FakeRepo, queue: &FakeQueue) -> Fixture {
 fn fixture() -> Fixture {
     engine(
         &FakeRepo::new(&registered()),
-        &FakeQueue::with_item(FlakyItemState::Done),
+        &queue_with(FlakyItemState::Done),
     )
 }
 
@@ -801,10 +666,7 @@ async fn a_reopen_right_after_the_landing_leaves_the_item_open(cx: &mut TestAppC
 async fn a_crash_after_the_landing_closes_the_item_on_the_next_pass(cx: &mut TestAppContext) {
     // What a crash between the landing and the close leaves: the closing record, the entry gone,
     // the item still done.
-    let fixture = engine(
-        &FakeRepo::new(EMPTY),
-        &FakeQueue::with_item(FlakyItemState::Done),
-    );
+    let fixture = engine(&FakeRepo::new(EMPTY), &queue_with(FlakyItemState::Done));
     fixture.write_closing(0);
 
     let ended = fixture.pass(&mut cx.to_async()).await;
@@ -888,7 +750,7 @@ async fn a_failed_close_is_retried_on_the_next_pass_from_the_closing_record(
     cx: &mut TestAppContext,
 ) {
     let fixture = fixture();
-    fixture.queue.fail_closes(1);
+    fixture.queue.close_failures(1);
 
     let first = fixture.pass(&mut cx.to_async()).await;
 
@@ -960,7 +822,7 @@ async fn a_task_that_is_gone_leaves_the_item_done_with_its_note(cx: &mut TestApp
 async fn a_note_that_failed_to_write_is_written_by_the_next_pass(cx: &mut TestAppContext) {
     let fixture = fixture();
     fixture.repeats.answer_target(Some(RepeatError::Gone));
-    fixture.queue.fail_notes(1);
+    fixture.queue.note_failures(1);
 
     let first = fixture.pass(&mut cx.to_async()).await;
 
@@ -980,9 +842,9 @@ async fn a_note_that_failed_to_write_is_written_by_the_next_pass(cx: &mut TestAp
 async fn no_evidence_of_a_sighting_leaves_the_item_done_with_its_note(cx: &mut TestAppContext) {
     let unknown = engine_without_sighting(
         &FakeRepo::new(&registered()),
-        &FakeQueue::with_item(FlakyItemState::Done),
+        &queue_with(FlakyItemState::Done),
     );
-    unknown.queue.fail_notes(1);
+    unknown.queue.note_failures(1);
 
     // The note failed to write: nothing is remembered, and the item is not touched.
     let ended = unknown.pass(&mut cx.to_async()).await;
@@ -1048,27 +910,18 @@ async fn a_repeat_with_no_verdict_stops_without_reopening_or_closing(cx: &mut Te
 
 #[gpui::test]
 async fn no_done_item_or_no_registry_does_nothing(cx: &mut TestAppContext) {
-    for queue in [
-        FakeQueue::default(),
-        FakeQueue::with_item(FlakyItemState::Open),
-    ] {
+    for queue in [empty_queue(), queue_with(FlakyItemState::Open)] {
         let fixture = engine(&FakeRepo::new(&registered()), &queue);
         assert!(fixture.pass(&mut cx.to_async()).await.is_empty());
         assert_eq!(fixture.repeats.runs(), 0);
         assert_eq!(fixture.repo.landed(), 0);
     }
     // A done item whose test has no entry is not the closer's.
-    let unregistered = engine(
-        &FakeRepo::new(EMPTY),
-        &FakeQueue::with_item(FlakyItemState::Done),
-    );
+    let unregistered = engine(&FakeRepo::new(EMPTY), &queue_with(FlakyItemState::Done));
     assert!(unregistered.pass(&mut cx.to_async()).await.is_empty());
     assert_eq!(unregistered.repeats.runs(), 0);
     // No registry at master.
-    let none = engine(
-        &FakeRepo::default(),
-        &FakeQueue::with_item(FlakyItemState::Done),
-    );
+    let none = engine(&FakeRepo::default(), &queue_with(FlakyItemState::Done));
     assert!(none.pass(&mut cx.to_async()).await.is_empty());
     assert_eq!(none.repeats.runs(), 0);
     assert!(none.queue.closes().is_empty());
@@ -1158,7 +1011,7 @@ async fn the_closer_skips_a_project_run_sighting_and_verifies_on_the_task_sighti
 async fn only_project_run_sightings_leave_the_item_done_with_no_evidence(cx: &mut TestAppContext) {
     let fixture = engine_without_sighting(
         &FakeRepo::new(&registered()),
-        &FakeQueue::with_item(FlakyItemState::Done),
+        &queue_with(FlakyItemState::Done),
     );
     fixture
         .state
@@ -1294,7 +1147,7 @@ fn project_fixture(cx: &mut TestAppContext, on: bool) -> Fixture {
     project_close(cx, on);
     let fixture = engine_without_sighting(
         &FakeRepo::new(&registered()),
-        &FakeQueue::with_item(FlakyItemState::Done),
+        &queue_with(FlakyItemState::Done),
     );
     fixture.store(&slice_sighting());
     fixture
