@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Assemble assets/settings/default.json from per-section sources (standard library only).
+
+assets/settings/default.json is both the inherited base and the output. Each source
+assets/sources/settings/<key>.json holds one top-level section of default.json, wrapped so that it
+is valid JSON with comments:
+
+    {
+      // the comment lines directly above the key
+      "key": {
+        ...
+      },
+    }
+
+That is a line "{", the exact lines of the section, then a line "}".
+
+A section (its span) is found by scanning lines; nothing is parsed into JSON, so comments, key order
+and formatting survive, and the output is byte-identical when nothing changed. A top-level key is a
+line "  \"key\": ..." at two-space indent. The span runs from the contiguous "//" comment lines
+directly above the key line (a blank line ends the comment block, so a comment separated from the
+key by a blank line is not part of the span) through the closing line:
+  - when the key line opens an object or array ("{" or "[" at its end), the first later line that is
+    exactly "  }" or "  ]" with an optional trailing comma (JSON strings cannot hold a newline, and
+    nested lines are indented deeper, so this line is the close);
+  - otherwise the key line itself (a one-line value such as "  \"linux\": {},").
+A span with no closing line before the next top-level key or the end of the file is an error.
+
+Assembling replaces each sourced key's span in default.json with the source's inner lines, verbatim
+(they carry their own trailing comma, as extracted), except that the trailing comma of the closing
+line follows the closing line it replaces, so a section keeps its place's comma and a second run
+changes nothing. A source key missing from default.json is new:
+new keys go, in file-name order, right after the span of the sourced key that sits latest in the
+file (after the last top-level key of the file when no sourced key is present yet). Comma rule for
+new keys: each new key's closing line ends with a comma when the anchor span's closing line did; when
+the anchor's closing line had no comma (it was the final key), a comma is added to it and every new
+key but the last gets one. Line endings follow default.json.
+
+Usage:
+  script/bongos/assemble-settings            write default.json (one whole-file write, only when it changes)
+  script/bongos/assemble-settings --check    write nothing; exit 1 with a diff when default.json is stale
+  script/bongos/assemble-settings --extract KEY
+                                             write assets/sources/settings/KEY.json from default.json
+  --root DIR                                 repository root (default: two levels above this script)
+
+No sources folder (or an empty one) means no sources: the output equals the input. On any error the
+script exits 1 with a message and writes nothing.
+
+Known limitation: deleting a source does not remove its span from default.json; delete the span by
+hand as well.
+"""
+import argparse
+import difflib
+import os
+import re
+import sys
+import tempfile
+
+DEFAULT_REL = os.path.join("assets", "settings", "default.json")
+SOURCES_REL = os.path.join("assets", "sources", "settings")
+KEY_LINE = re.compile(r'^  "((?:[^"\\]|\\.)*)"\s*:')
+CLOSE_LINE = re.compile(r"^  [}\]],?$")
+
+
+class AssembleError(Exception):
+    pass
+
+
+def body(line):
+    """The line without its line ending."""
+    return line.rstrip("\r\n")
+
+
+def ending(line):
+    return line[len(body(line)):]
+
+
+def top_keys(lines):
+    """(index, key) for every top-level key line."""
+    out = []
+    for i, line in enumerate(lines):
+        m = KEY_LINE.match(body(line))
+        if m:
+            out.append((i, m.group(1)))
+    return out
+
+
+def span_at(lines, key_index, where):
+    """(start, end) inclusive line indexes of the span whose key line is at key_index."""
+    start = key_index
+    while start > 0 and body(lines[start - 1]).strip().startswith("//"):
+        start -= 1
+    text = body(lines[key_index])
+    value = text.rstrip()
+    if value.endswith(","):
+        value = value[:-1].rstrip()
+    if not (value.endswith("{") or value.endswith("[")):
+        return start, key_index
+    for j in range(key_index + 1, len(lines)):
+        b = body(lines[j])
+        if CLOSE_LINE.match(b):
+            return start, j
+        if KEY_LINE.match(b):
+            break
+    key = KEY_LINE.match(text).group(1)
+    raise AssembleError(f"{where}: the section {key!r} has no closing line at two-space indent")
+
+
+def find_span(lines, key, where):
+    hits = [i for i, k in top_keys(lines) if k == key]
+    if not hits:
+        return None
+    if len(hits) > 1:
+        raise AssembleError(f"{where}: the top-level key {key!r} appears {len(hits)} times, so its section is ambiguous")
+    return span_at(lines, hits[0], where)
+
+
+def read_text(path):
+    with open(path, "rb") as f:
+        return f.read().decode("utf-8")
+
+
+def newline_of(lines):
+    for line in lines:
+        e = ending(line)
+        if e:
+            return e
+    return "\n"
+
+
+def read_source(path, key, newline):
+    """The inner lines of a source, with default.json's line ending."""
+    where = os.path.join(SOURCES_REL, key + ".json")
+    lines = read_text(path).splitlines(keepends=True)
+    while lines and not body(lines[-1]).strip():
+        lines.pop()
+    if len(lines) < 3 or body(lines[0]) != "{" or body(lines[-1]) != "}":
+        raise AssembleError(f"{where}: a source is a line '{{', the lines of one section, then a line '}}'")
+    inner = [body(l) + newline for l in lines[1:-1]]
+    keys = top_keys(inner)
+    if not keys:
+        raise AssembleError(f"{where}: no top-level key at two-space indent")
+    if len(keys) > 1:
+        names = ", ".join(k for _, k in keys)
+        raise AssembleError(f"{where}: more than one top-level key ({names}); a source holds one section")
+    index, found = keys[0]
+    if found != key:
+        raise AssembleError(f"{where}: the key {found!r} does not match the file name (expected {key!r})")
+    start, end = span_at(inner, index, where)
+    if start != 0 or end != len(inner) - 1:
+        raise AssembleError(f"{where}: lines outside the section of {key!r} (only comment lines directly above the key, then the section)")
+    return inner
+
+
+def source_keys(root):
+    folder = os.path.join(root, SOURCES_REL)
+    if not os.path.isdir(folder):
+        return []
+    return sorted(n[: -len(".json")] for n in os.listdir(folder) if n.endswith(".json"))
+
+
+def has_comma(line):
+    return body(line).rstrip().endswith(",")
+
+
+def with_comma(line, comma, newline):
+    """The line with (or without) a trailing comma; unchanged when it already agrees."""
+    if has_comma(line) == comma:
+        return line
+    b = body(line).rstrip()
+    if b.endswith(","):
+        b = b[:-1]
+    return b + ("," if comma else "") + (ending(line) or newline)
+
+
+def assemble(root):
+    """(original text, assembled text, list of sourced keys)."""
+    default_path = os.path.join(root, DEFAULT_REL)
+    original = read_text(default_path)
+    lines = original.splitlines(keepends=True)
+    newline = newline_of(lines)
+    keys = source_keys(root)
+    sources = {k: read_source(os.path.join(root, SOURCES_REL, k + ".json"), k, newline) for k in keys}
+    spans = {}
+    new_keys = []
+    for k in keys:
+        s = find_span(lines, k, DEFAULT_REL)
+        if s is None:
+            new_keys.append(k)
+        else:
+            spans[k] = s
+    anchor_end = None
+    if new_keys:
+        if spans:
+            anchor_end = max(e for _, e in spans.values())
+        else:
+            all_keys = top_keys(lines)
+            if not all_keys:
+                raise AssembleError(f"{DEFAULT_REL}: no top-level key to place new sections after")
+            anchor_end = span_at(lines, all_keys[-1][0], DEFAULT_REL)[1]
+    out = []
+    i = 0
+    by_start = {s: (k, e) for k, (s, e) in spans.items()}
+    while i < len(lines):
+        if i in by_start:
+            k, e = by_start[i]
+            block = list(sources[k])
+            block[-1] = with_comma(block[-1], has_comma(lines[e]), newline)
+            i = e + 1
+            end_line = block[-1] if anchor_end == e else None
+        else:
+            block = [lines[i]]
+            end_line = lines[i] if anchor_end == i else None
+            i += 1
+        if end_line is not None:
+            had_comma = has_comma(end_line)
+            if not had_comma:
+                block[-1] = with_comma(block[-1], True, newline)
+            out.extend(block)
+            for n, k in enumerate(new_keys):
+                last = n == len(new_keys) - 1
+                inner = list(sources[k])
+                inner[-1] = with_comma(inner[-1], had_comma or not last, newline)
+                out.extend(inner)
+        else:
+            out.extend(block)
+    return original, "".join(out), keys, spans, sources
+
+
+def write_whole(path, text):
+    mode = os.stat(path).st_mode & 0o7777
+    folder = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".assemble-settings-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(text.encode("utf-8"))
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def stale_keys(original, spans, sources, keys):
+    lines = original.splitlines(keepends=True)
+    stale = [k for k, (s, e) in sorted(spans.items(), key=lambda kv: kv[1][0]) if lines[s : e + 1] != sources[k]]
+    stale += [k for k in keys if k not in spans]
+    return stale
+
+
+def extract(root, key):
+    default_path = os.path.join(root, DEFAULT_REL)
+    lines = read_text(default_path).splitlines(keepends=True)
+    newline = newline_of(lines)
+    s = find_span(lines, key, DEFAULT_REL)
+    if s is None:
+        raise AssembleError(f"{DEFAULT_REL}: no top-level key {key!r}")
+    start, end = s
+    section = [body(l) + newline for l in lines[start : end + 1]]
+    folder = os.path.join(root, SOURCES_REL)
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, key + ".json")
+    with open(path, "wb") as f:
+        f.write(("{" + newline + "".join(section) + "}" + newline).encode("utf-8"))
+    print(f"assemble-settings: wrote {os.path.join(SOURCES_REL, key + '.json')}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Assemble assets/settings/default.json from assets/sources/settings.")
+    parser.add_argument("--check", action="store_true", help="write nothing; exit 1 when default.json is stale")
+    parser.add_argument("--extract", metavar="KEY", help="write the source of KEY from default.json")
+    parser.add_argument("--root", help="repository root")
+    args = parser.parse_args(argv)
+    root = args.root or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    try:
+        if args.extract:
+            extract(root, args.extract)
+            return 0
+        original, assembled, keys, spans, sources = assemble(root)
+        if args.check:
+            if assembled == original:
+                return 0
+            sys.stdout.writelines(
+                difflib.unified_diff(
+                    original.splitlines(keepends=True),
+                    assembled.splitlines(keepends=True),
+                    fromfile=DEFAULT_REL,
+                    tofile=DEFAULT_REL + " (assembled)",
+                )
+            )
+            if not assembled.endswith("\n"):
+                print()
+            print(f"assemble-settings: {DEFAULT_REL} differs from its sources.")
+            for k in stale_keys(original, spans, sources, keys) or ["<key>"]:
+                print(f"edit {SOURCES_REL}/{k}.json, then run script/bongos/assemble-settings")
+            return 1
+        if assembled != original:
+            write_whole(os.path.join(root, DEFAULT_REL), assembled)
+            print(f"assemble-settings: wrote {DEFAULT_REL}")
+        return 0
+    except (AssembleError, OSError, UnicodeDecodeError) as e:
+        print(f"assemble-settings: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

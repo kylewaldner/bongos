@@ -15,7 +15,7 @@ pub mod status_item;
 use std::any::TypeId;
 
 use bongos_minibuffer::message;
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::FeatureGate;
 use gpui::{App, Global, TaskExt as _, WeakEntity};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -168,6 +168,7 @@ fn handle(
 /// Registers the settings and the handlers of the six actions on every workspace.
 pub fn init(cx: &mut App) {
     LanguageExtensionsSettings::register(cx);
+    init_palette(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         macro_rules! register {
             ($($action:ident),*) => {$(
@@ -192,8 +193,14 @@ pub fn init(cx: &mut App) {
 /// Hides the actions from the command palette while `language_extensions.enabled` is false and
 /// shows them while it is true. Call after `command_palette_hooks::init` and [`init`].
 pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+    palette_gate().install(cx);
+}
+
+/// The palette gate of the extensions actions: shown while `language_extensions.enabled` is true.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("language_extensions", action_types(), |cx| {
+        LanguageExtensionsSettings::get_global(cx).enabled
+    })
 }
 
 /// Repairs what a crash left in the extensions directory, once, as soon as
@@ -220,19 +227,9 @@ fn reconcile_once_enabled(cx: &mut App) {
         .detach_and_log_err(cx);
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = LanguageExtensionsSettings::get_global(cx).enabled;
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
-}
-
 #[cfg(test)]
 mod commands_tests;
+#[cfg(test)]
+mod palette_gate_tests;
 #[cfg(test)]
 mod tests;

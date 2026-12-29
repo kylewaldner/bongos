@@ -66,6 +66,7 @@ pub fn init(cx: &mut App) {
         declare(cx, name, Meaning::Ignored);
     }
     register_parts(cx);
+    init_palette(cx);
 }
 
 fn register_parts(cx: &mut App) {
@@ -91,3 +92,6 @@ fn register_parts(cx: &mut App) {
     freeform::register(cx);
     suggest::init(cx);
 }
+
+#[cfg(test)]
+mod palette_gate_tests;

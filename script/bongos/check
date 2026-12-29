@@ -63,11 +63,19 @@ run_check strings-self-test "$here/check-strings" --self-test
 
 run_check strings "$here/check-strings"
 
+run_check "emacs macOS keymap self-test" python3 "$here/fixtures/emacs_macos_keymap_test.py"
+
+run_check "emacs macOS keymap" python3 "$here/emacs-macos-keymap" --check
+
 run_check licenses "$BONGOS_ROOT/script/check-licenses"
 
 run_check license-fields "$here/check-license-fields"
 
 run_check notice "$here/check-notice"
+
+run_check "settings sections self-test" python3 "$here/fixtures/assemble_settings_test.py"
+
+run_check "settings sections" python3 "$here/assemble-settings" --check
 
 run_check icons "$here/check-icons"
 
@@ -141,6 +149,14 @@ one_redaction_service() {
   python3 "$here/redaction-check" "$BONGOS_ROOT/crates"
 }
 run_check "one redaction service" one_redaction_service
+
+run_check "shared files self-test" python3 "$here/fixtures/shared_files_check_test.py"
+
+# One owner for each shared file: no palette sync copies, the importer's literal tail, the workspace glob.
+shared_files() {
+  python3 "$here/shared-files-check" "$BONGOS_ROOT"
+}
+run_check "shared files" shared_files
 
 run_check "hosted seam self-test" python3 "$here/fixtures/hosted_seam_test.py"
 

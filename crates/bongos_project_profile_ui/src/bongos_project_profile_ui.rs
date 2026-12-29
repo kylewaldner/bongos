@@ -23,6 +23,7 @@ pub use actions::{
 pub fn init(cx: &mut App) {
     actions::init(cx);
     view::init(cx);
+    init_palette(cx);
 }
 
 #[cfg(test)]

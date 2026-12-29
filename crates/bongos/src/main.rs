@@ -985,32 +985,11 @@ fn main() {
             cx.background_executor().clone(),
         );
         command_palette::init(cx);
-        bongos_work::init_palette(cx);
-        bongos_inbox::init_palette(cx);
-        bongos_chat::init_palette(cx);
-        bongos_prompts::init_palette(cx);
-        bongos_builder::init_palette(cx);
-        bongos_extensions::init_palette(cx);
         bongos_extensions::init_reconcile(cx);
-        bongos_linear::init_palette(cx);
-        bongos_slack::init_palette(cx);
-        bongos_notion::init_palette(cx);
         bongos_workflow_ui::init(cx);
-        bongos_checks_ui::init_palette(cx);
-        bongos_lanes_ui::init_palette(cx);
-        bongos_hosted_ui::init_palette(cx);
+        bongos_hosted_ui::init(cx);
         bongos_hosted_ui::register_openers(cx);
-        bongos_runners::init_palette(cx);
-        bongos_scratch::init_palette(cx);
-        bongos_notes::init_palette(cx);
-        bongos_pools_ui::init_palette(cx);
-        bongos_graph_ui::init_palette(cx);
-        bongos_project_profile_ui::init_palette(cx);
-        bongos_unattended_ui::init_palette(cx);
-        bongos_supervision_ui::init_palette(cx);
-        bongos_emacs::init_palette(cx);
-        bongos_review::init_palette(cx);
-        bongos_diagram::init_palette(cx);
+        bongos_supervision_ui::heal_command::init(cx);
         let copilot_chat_configuration = copilot_chat::CopilotChatConfiguration {
             enterprise_uri: language::language_settings::all_language_settings(None, cx)
                 .edit_predictions

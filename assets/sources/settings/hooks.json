@@ -1,0 +1,8 @@
+{
+  "hooks": {
+    // Seconds a lane job hook may run when it sets no `timeout`.
+    "timeout_seconds": 900,
+    // Kilobytes of a hook's output kept at its end.
+    "output_tail_kb": 16,
+  },
+}
