@@ -5,11 +5,11 @@
 
 use std::any::TypeId;
 
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::{FeatureGate, register_gated_action};
 #[cfg(test)]
 use gpui::Global;
-use gpui::{App, Context, actions};
-use settings::{Settings as _, SettingsStore};
+use gpui::{App, Context, Window, actions};
+use settings::Settings as _;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
@@ -56,52 +56,50 @@ pub fn action_types() -> Vec<TypeId> {
 }
 
 pub(crate) fn init(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
     cx.observe_new(|workspace: &mut Workspace, _, _| register(workspace))
         .detach();
+    init_palette(cx);
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = SetupSettings::get_global(cx).enabled;
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// The palette gate of the setup actions: shown while `setup.enabled` is true.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("setup", action_types(), setup_enabled)
+}
+
+/// Hides the setup actions from the command palette while `setup.enabled` is false and shows them
+/// while it is true.
+pub(crate) fn init_palette(cx: &mut App) {
+    palette_gate().install(cx);
+}
+
+fn setup_enabled(cx: &App) -> bool {
+    SetupSettings::get_global(cx).enabled
 }
 
 pub(crate) fn register(workspace: &mut Workspace) {
-    workspace.register_action(|workspace, _: &setup::RunFirstRunSetup, window, cx| {
-        if say_off(workspace, cx) {
-            return;
-        }
-        crate::flow::show(workspace, window, cx);
-    });
-    workspace.register_action(
-        |workspace, _: &zed_actions::settings::OpenGeneral, window, cx| {
-            if say_off(workspace, cx) {
-                return;
-            }
+    register_gated_action::<setup::RunFirstRunSetup>(
+        workspace,
+        setup_enabled,
+        say_off,
+        |workspace, _, window, cx| crate::flow::show(workspace, window, cx),
+    );
+    register_gated_action::<zed_actions::settings::OpenGeneral>(
+        workspace,
+        setup_enabled,
+        say_off,
+        |workspace, _, window, cx| {
             crate::repository_notes::refresh(cx);
             bongos_settings_editor::open_section(workspace, GENERAL_SECTION, window, cx);
         },
     );
 }
 
-/// Shows the off toast and returns true while `setup.enabled` is false.
-fn say_off(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> bool {
-    if SetupSettings::get_global(cx).enabled {
-        return false;
-    }
+/// Shows the off toast while `setup.enabled` is false.
+fn say_off(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     #[cfg(test)]
     cx.set_global(LastToast(OFF_MESSAGE.to_string()));
     workspace.show_toast(
         Toast::new(NotificationId::unique::<SetupToast>(), OFF_MESSAGE),
         cx,
     );
-    true
 }

@@ -9,9 +9,9 @@
 
 use std::any::TypeId;
 
-use command_palette_hooks::CommandPaletteFilter;
-use gpui::{Action, App, Context, Window};
-use settings::{Settings as _, SettingsStore};
+use command_palette_hooks::{FeatureGate, register_gated_action};
+use gpui::{App, Context, Window};
+use settings::Settings as _;
 use workspace::Toast;
 use workspace::Workspace;
 use workspace::notifications::NotificationId;
@@ -113,23 +113,19 @@ pub fn action_types() -> Vec<TypeId> {
     types
 }
 
-/// Hides the builder's actions from the command palette while `task_builder.enabled` is false and
-/// shows them while it is true. Call after `command_palette_hooks::init` and [`crate::init`].
-pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+/// The palette gate of the builder's actions: shown while `task_builder.enabled` is true.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("task_builder", action_types(), builder_enabled)
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = TaskBuilderSettings::get_global(cx).enabled;
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// Hides the builder's actions from the command palette while `task_builder.enabled` is false and
+/// shows them while it is true. [`crate::init`] calls it; calling it again does nothing.
+pub fn init_palette(cx: &mut App) {
+    palette_gate().install(cx);
+}
+
+fn builder_enabled(cx: &App) -> bool {
+    TaskBuilderSettings::get_global(cx).enabled
 }
 
 /// A toast of the builder's commands.
@@ -154,37 +150,47 @@ pub(crate) fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Co
     );
 }
 
-/// Registers the handler of `A`: the off toast while `task_builder.enabled` is false, `run` while
-/// it is true.
-fn register_with<A: Action>(
-    workspace: &mut Workspace,
-    run: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
-) {
-    workspace.register_action(move |workspace, _: &A, window: &mut Window, cx| {
-        if TaskBuilderSettings::get_global(cx).enabled {
-            run(workspace, window, cx);
-        } else {
-            show_toast(workspace, OFF_MESSAGE.to_string(), cx);
-        }
-    });
+fn show_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+}
+
+/// Registers the handler of `$action`: the off toast while `task_builder.enabled` is false,
+/// `$run` while it is true.
+macro_rules! register_with {
+    ($workspace:expr, $action:ty, $run:path) => {
+        register_gated_action::<$action>(
+            $workspace,
+            builder_enabled,
+            show_off_toast,
+            |workspace, _, window, cx| $run(workspace, window, cx),
+        )
+    };
 }
 
 /// Registers the handlers of the builder's actions on `workspace`.
 pub fn register(workspace: &mut Workspace) {
-    register_with::<task::Plan>(workspace, plan::plan);
-    register_with::<task::Propose>(workspace, propose::propose);
-    register_with::<task::ShowProposal>(workspace, view::show_proposal);
-    register_with::<task::EditProposal>(workspace, choose::edit_proposal);
-    register_with::<task::ApplyProposal>(workspace, apply::apply_proposal);
-    register_with::<task::RejectProposal>(workspace, apply::reject_proposal);
-    register_with::<task::NewWithoutPlan>(workspace, plan::new_without_plan);
-    register_with::<task::ToggleAutoApply>(workspace, auto_apply::toggle_auto_apply);
-    register_with::<proposal::Descend>(workspace, view::descend_active);
-    register_with::<proposal::Up>(workspace, view::up_active);
-    register_with::<builder::AcceptEdgeOffer>(workspace, preview_view::accept_edge_offer);
+    register_with!(workspace, task::Plan, plan::plan);
+    register_with!(workspace, task::Propose, propose::propose);
+    register_with!(workspace, task::ShowProposal, view::show_proposal);
+    register_with!(workspace, task::EditProposal, choose::edit_proposal);
+    register_with!(workspace, task::ApplyProposal, apply::apply_proposal);
+    register_with!(workspace, task::RejectProposal, apply::reject_proposal);
+    register_with!(workspace, task::NewWithoutPlan, plan::new_without_plan);
+    register_with!(
+        workspace,
+        task::ToggleAutoApply,
+        auto_apply::toggle_auto_apply
+    );
+    register_with!(workspace, proposal::Descend, view::descend_active);
+    register_with!(workspace, proposal::Up, view::up_active);
+    register_with!(
+        workspace,
+        builder::AcceptEdgeOffer,
+        preview_view::accept_edge_offer
+    );
     #[cfg(debug_assertions)]
     {
-        register_with::<proposal::DumpView>(workspace, dump::dump_view);
-        register_with::<proposal::DumpPreview>(workspace, dump::dump_preview);
+        register_with!(workspace, proposal::DumpView, dump::dump_view);
+        register_with!(workspace, proposal::DumpPreview, dump::dump_preview);
     }
 }
