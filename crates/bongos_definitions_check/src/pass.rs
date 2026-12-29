@@ -8,8 +8,7 @@ use std::io;
 use std::sync::{Arc, OnceLock};
 
 use bongos_definitions_check_model::{
-    CheckProblem, DEFAULT_MACHINE_NOT_RUN, DEFAULT_NOT_CHECKED, DefinitionFiles, Group, Report,
-    split_line,
+    DEFAULT_MACHINE_NOT_RUN, DEFAULT_NOT_CHECKED, DefinitionFiles, Diagnostic, Group, Report,
 };
 use bongos_graph::validate_hook::GRAPH_PROJECTS_HOOK;
 use bongos_hosted::offline::{OfflineInput, Origin, RULES, named_refusals};
@@ -22,11 +21,11 @@ use bongos_project_repo::{
     CheckSettings, DefinitionRuleSet, OwnedTreeFiles, RuleContext, TreeFiles,
     entry_problems_in_tree,
 };
+use bongos_project_repo_model::MachineDependence;
 use bongos_project_repo_model::checks::{
     SCHEMA_CHECK, approval_policy_problems, landing_declaration_problems, layout_problems,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE, WORKFLOWS_DIR};
-use bongos_project_repo_model::{MachineDependence, Problem};
 use bongos_workflow::definitions::{Report as WorkflowReport, validate_project_definitions_from};
 use bongos_workflow_model::definition::AgentKind;
 use bongos_workflow_model::layers::DEFINITION_FILE;
@@ -156,7 +155,7 @@ fn read_tree(files: &DefinitionFiles) -> BTreeMap<String, Vec<u8>> {
 /// The problems found so far, with the files they may name.
 struct Found<'a> {
     tree: &'a BTreeMap<String, Vec<u8>>,
-    problems: Vec<CheckProblem>,
+    problems: Vec<(Group, Diagnostic)>,
     /// The machine checks that ran.
     ran: BTreeSet<&'static str>,
 }
@@ -164,53 +163,47 @@ struct Found<'a> {
 impl Found<'_> {
     /// A `rule` problem that names a workflow the shipped and project workflows do not resolve:
     /// a machine problem, dropped when the profile and user layers (`facts`) hold the name.
-    fn unresolved(&mut self, facts: &MachineFacts, rule: &str, name: &str, mut problem: Problem) {
+    fn unresolved(
+        &mut self,
+        facts: &MachineFacts,
+        rule: &str,
+        name: &str,
+        mut diagnostic: Diagnostic,
+    ) {
         match &facts.workflow_layers {
             Some(layers) => {
                 if layers.contains(name) {
                     return;
                 }
             }
-            None => problem.reason = format!("{} ({LAYERS_NOT_READ})", problem.reason),
+            None => diagnostic.message = format!("{} ({LAYERS_NOT_READ})", diagnostic.message),
         }
-        self.problem(Group::Machine, rule, &problem);
+        self.problem(Group::Machine, rule, diagnostic);
     }
 
-    fn push(&mut self, group: Group, rule: &str, file: String, line: Option<u32>, message: String) {
-        self.problems.push(CheckProblem {
-            file,
-            line,
-            rule: rule.to_string(),
-            message,
-            group,
-        });
+    /// `diagnostic` under `rule`, its file relative to `definitions/` as it is.
+    fn push(&mut self, group: Group, rule: &str, mut diagnostic: Diagnostic) {
+        diagnostic.rule = rule.to_string();
+        self.problems.push((group, diagnostic));
     }
 
-    /// `problem` (a path relative to `definitions/` and a reason that may start `line N: `).
-    /// A path that names no file of the tree (a task id, say) stays in the message.
-    /// A path may end ` line N` (as `pool-references` names its lines) instead.
-    fn problem(&mut self, group: Group, rule: &str, problem: &Problem) {
-        let (mut line, reason) = split_line(&problem.reason);
-        let mut path = problem
-            .path
+    /// `diagnostic` under `rule`, with a file relative to `definitions/` (a leading
+    /// `definitions/` is dropped). A file that names no file of the tree (a task id, say) moves
+    /// into the message, and the problem is on the folder.
+    fn problem(&mut self, group: Group, rule: &str, mut diagnostic: Diagnostic) {
+        let path = diagnostic
+            .file
             .strip_prefix(&format!("{DEFINITIONS_DIR}/"))
-            .unwrap_or(&problem.path);
-        if let Some((file, number)) = path.rsplit_once(" line ")
-            && let Ok(number) = number.parse::<u32>()
-            && line.is_none()
-        {
-            path = file;
-            line = Some(number);
-        }
-        let is_file = path.contains('/') || self.tree.contains_key(path);
-        let (file, message) = if path.is_empty() {
-            (DEFINITIONS_DIR.to_string(), reason)
-        } else if is_file {
-            (format!("{DEFINITIONS_DIR}/{path}"), reason)
+            .unwrap_or(&diagnostic.file)
+            .to_string();
+        let is_file = path.contains('/') || self.tree.contains_key(&path);
+        if !path.is_empty() && !is_file {
+            diagnostic.message = format!("{path}: {}", diagnostic.message);
+            diagnostic.file = String::new();
         } else {
-            (DEFINITIONS_DIR.to_string(), format!("{path}: {reason}"))
-        };
-        self.push(group, rule, file, line, message);
+            diagnostic.file = path;
+        }
+        self.push(group, rule, diagnostic);
     }
 }
 
@@ -238,12 +231,16 @@ fn check_one(view: &TreeFiles, rules: &DefinitionRuleSet, found: &mut Found) {
         Err(parse) => problems.extend(parse),
     }
     for problem in &problems {
-        found.problem(Group::Definitions, SCHEMA_CHECK, problem);
+        found.problem(
+            Group::Definitions,
+            SCHEMA_CHECK,
+            Diagnostic::from_problem(problem),
+        );
     }
     for (path, bytes) in view.folder_files {
         let folder = path.split('/').next().unwrap_or(path);
-        for problem in rules.folder_file_problems(path, bytes) {
-            found.problem(Group::Definitions, folder, &problem);
+        for diagnostic in rules.folder_file_diagnostics(path, bytes) {
+            found.problem(Group::Definitions, folder, diagnostic);
         }
     }
 }
@@ -262,12 +259,11 @@ fn tree_checks(
     }
     for check in rules.tree_checks() {
         for diagnostic in check.diagnostics(view, rules) {
-            let problem = diagnostic.to_problem();
-            match &diagnostic.machine {
+            match diagnostic.machine.clone() {
                 Some(MachineDependence::Workflow(name)) => {
-                    found.unresolved(facts, &check.name, name, problem);
+                    found.unresolved(facts, &check.name, &name, diagnostic);
                 }
-                None => found.problem(Group::Definitions, &check.name, &problem),
+                None => found.problem(Group::Definitions, &check.name, diagnostic),
             }
         }
     }
@@ -409,31 +405,65 @@ fn named_servers(tree: &BTreeMap<String, Vec<u8>>) -> BTreeMap<AgentKind, BTreeS
         .collect()
 }
 
-/// A workflow error: its file, line and message.
+/// A workflow error: its file (relative to `definitions/`), line and message.
 type WorkflowError = (String, Option<u32>, String);
 
-/// The errors of `report` (warnings are not problems), each on its `workflow.toml`.
+/// The problem of the workflow error `error`.
+fn workflow_problem((file, line, message): WorkflowError) -> Diagnostic {
+    let diagnostic = Diagnostic::new(file, message);
+    match line {
+        Some(line) => diagnostic.at(line),
+        None => diagnostic,
+    }
+}
+
+/// The problem a workflow validation hook's `diagnostic` is, on the workflow file `file`
+/// (relative to `definitions/`): its line, and its node before its message.
+fn hook_problem(file: &str, diagnostic: &bongos_workflow_model::Diagnostic) -> Diagnostic {
+    let message = match &diagnostic.node {
+        Some(node) => format!("node {node}: {}", diagnostic.message),
+        None => diagnostic.message.clone(),
+    };
+    workflow_problem((
+        file.to_string(),
+        u32::try_from(diagnostic.line).ok(),
+        message,
+    ))
+}
+
+/// The errors of `report` (warnings are not problems), each on its `workflow.toml`. A parse
+/// error is on the line the parse names.
 fn workflow_errors(report: &WorkflowReport) -> Vec<WorkflowError> {
     let mut errors = Vec::new();
     for definition in &report.definitions {
         let file = format!(
-            "{DEFINITIONS_DIR}/{WORKFLOWS_DIR}/{}/{DEFINITION_FILE}",
+            "{WORKFLOWS_DIR}/{}/{DEFINITION_FILE}",
             definition.dir.to_string_lossy()
         );
         if let Some(error) = &definition.load_error {
-            let (line, message) = split_line(error);
+            let (line, message) = match definition.load_line {
+                Some(line) => (
+                    u32::try_from(line).ok(),
+                    error
+                        .strip_prefix(&format!("line {line}:"))
+                        .unwrap_or(error)
+                        .trim()
+                        .to_string(),
+                ),
+                None => (None, error.clone()),
+            };
             errors.push((file.clone(), line, message));
         }
         for diagnostic in &definition.diagnostics {
             if diagnostic.severity != Severity::Error {
                 continue;
             }
-            let message = match &diagnostic.node {
-                Some(node) => format!("node {node}: {}", diagnostic.message),
-                None => diagnostic.message.clone(),
-            };
-            let line = u32::try_from(diagnostic.line).ok();
-            errors.push((file.clone(), line, message));
+            let problem = hook_problem(&file, diagnostic);
+            errors.push((
+                file.clone(),
+                problem.span.map(|span| span.line),
+                problem.message,
+            ));
         }
     }
     errors
@@ -460,11 +490,7 @@ fn workflows(
         let context = context.clone().with_machine(machine);
         match validate_project_definitions_from(&source, None, &context, rules) {
             Ok(report) => workflow_errors(&report),
-            Err(error) => vec![(
-                format!("{DEFINITIONS_DIR}/{WORKFLOWS_DIR}"),
-                None,
-                error.to_string(),
-            )],
+            Err(error) => vec![(WORKFLOWS_DIR.to_string(), None, error.to_string())],
         }
     };
     let missing_none = named_servers(tree);
@@ -477,8 +503,7 @@ fn workflows(
         found.ran.insert(rule);
         for error in validate(machine) {
             if known.insert(error.clone()) {
-                let (file, line, message) = error;
-                found.push(Group::Machine, rule, file, line, message);
+                found.push(Group::Machine, rule, workflow_problem(error));
             }
         }
     };
@@ -503,8 +528,8 @@ fn workflows(
         };
         machine(SPREAD_LIMIT, limited, found);
     }
-    for (file, line, message) in definitions {
-        found.push(Group::Definitions, WORKFLOW_RULE, file, line, message);
+    for error in definitions {
+        found.push(Group::Definitions, WORKFLOW_RULE, workflow_problem(error));
     }
     if let Some(resolver) = &hooks.pools {
         pool_references(view, &source, resolver, facts, found);
@@ -515,15 +540,16 @@ fn workflows(
             let Ok(definition) = bongos_workflow_model::parse(&text) else {
                 continue;
             };
-            let file = format!("{DEFINITIONS_DIR}/{WORKFLOWS_DIR}/{dir}/{DEFINITION_FILE}");
+            let file = format!("{WORKFLOWS_DIR}/{dir}/{DEFINITION_FILE}");
             for diagnostic in hook.run(&definition, &source) {
-                let line = u32::try_from(diagnostic.line).ok();
+                let diagnostic = bongos_workflow_model::Diagnostic {
+                    node: None,
+                    ..diagnostic
+                };
                 found.push(
                     Group::Machine,
                     OPEN_PROJECTS,
-                    file.clone(),
-                    line,
-                    diagnostic.message,
+                    hook_problem(&file, &diagnostic),
                 );
             }
         }
@@ -553,7 +579,7 @@ fn pool_references(
             continue;
         };
         let label = bongos_workflow_model::hook_folder(&definition);
-        let file = format!("{DEFINITIONS_DIR}/{WORKFLOWS_DIR}/{dir}/{DEFINITION_FILE}");
+        let file = format!("{WORKFLOWS_DIR}/{dir}/{DEFINITION_FILE}");
         for found_problem in all.iter().filter(|problem| problem.file == label) {
             let diagnostic = bongos_workflow_model::Diagnostic {
                 node: None,
@@ -561,25 +587,11 @@ fn pool_references(
                 severity: Severity::Error,
                 message: found_problem.message.clone(),
             };
-            let line = u32::try_from(diagnostic.line).ok();
+            let problem = hook_problem(&file, &diagnostic);
             if let Some(name) = &found_problem.unresolved {
-                let reason = match line {
-                    Some(line) => format!("line {line}: {}", diagnostic.message),
-                    None => diagnostic.message,
-                };
-                let problem = Problem {
-                    path: format!("{WORKFLOWS_DIR}/{dir}/{DEFINITION_FILE}"),
-                    reason,
-                };
                 found.unresolved(facts, WORKFLOW_RULE, name, problem);
             } else {
-                found.push(
-                    Group::Definitions,
-                    WORKFLOW_RULE,
-                    file.clone(),
-                    line,
-                    diagnostic.message,
-                );
+                found.push(Group::Definitions, WORKFLOW_RULE, problem);
             }
         }
     }
@@ -602,7 +614,7 @@ fn protected(
     for refusal in
         bongos_project_profile::landing::protected_refusals(&profiles, &changed, locations)
     {
-        found.problem(Group::Machine, PROTECTED_LOCATIONS, &refusal.to_problem());
+        found.problem(Group::Machine, PROTECTED_LOCATIONS, refusal);
     }
 }
 
@@ -646,9 +658,13 @@ fn hosted(tree: &BTreeMap<String, Vec<u8>>, settings: &CheckSettings, found: &mu
         origin: Origin::NotGiven,
     };
     for (rule, refusal) in named_refusals(RULES, &input) {
-        let file = format!("{DEFINITIONS_DIR}/{}", refusal_file(tree, &refusal));
-        found.push(Group::HostedOffline, rule, file, None, refusal.to_string());
+        found.push(Group::HostedOffline, rule, plan_problem(tree, &refusal));
     }
+}
+
+/// The problem a hosted refusal of the plan is: on the file it is about, with its text.
+fn plan_problem(tree: &BTreeMap<String, Vec<u8>>, refusal: &Refusal) -> Diagnostic {
+    Diagnostic::new(refusal_file(tree, refusal), refusal.to_string())
 }
 
 /// The hosted settings, relative to `definitions/`.

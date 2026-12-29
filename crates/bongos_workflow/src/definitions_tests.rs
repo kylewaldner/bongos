@@ -797,3 +797,41 @@ fn check_parsed_in_reports_one_rule_for_one_files_mistake() {
     assert_eq!(found.line, 7);
     assert_eq!(found.message, "files: node 'only' is not in a fan branch");
 }
+
+/// A parse error names its line as a field and in its text; a file that cannot be read has no line.
+#[test]
+fn a_parse_error_sets_the_load_line() {
+    let root = TempDir::new().unwrap();
+    let dir = root.path().join("flow");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(DEFINITION_FILE),
+        "schema = 1\nname = \"flow\"\nstart = \n",
+    )
+    .unwrap();
+    let resolved = Resolved {
+        name: "flow".to_string(),
+        layer: Layer::Profile,
+        dir: dir.clone(),
+        overrides: Vec::new(),
+    };
+    let check = |resolved: &Resolved| {
+        crate::definitions::check_parsed_in(resolved, ValidationContext::default(), |_, _| {}).0
+    };
+    let report = check(&resolved);
+    assert_eq!(report.load_line, Some(3));
+    let error = report.load_error.expect("a parse error");
+    assert!(error.starts_with("line 3: "), "{error}");
+
+    let missing = Resolved {
+        dir: root.path().join("missing"),
+        ..resolved
+    };
+    let report = check(&missing);
+    assert_eq!(report.load_line, None);
+    assert!(
+        report
+            .load_error
+            .is_some_and(|error| error.starts_with("cannot read ")),
+    );
+}

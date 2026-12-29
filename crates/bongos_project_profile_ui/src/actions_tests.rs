@@ -466,11 +466,15 @@ async fn the_check_view_lists_the_problems_of_the_command_with_their_rows(cx: &m
     assert_eq!(text, bongos_definitions_check_model::render_text(&report));
     assert_eq!(rows.len(), report.problems.len());
     let lines: Vec<&str> = text.lines().collect();
-    for ((row, file, line), problem) in rows.iter().zip(&report.problems) {
-        assert_eq!(file, &dir.path().join(&problem.file));
-        assert_eq!(*line, problem.line.map_or(1, |line| line as usize));
+    for ((row, file, line), (_, problem)) in rows.iter().zip(&report.problems) {
+        let problem_file = bongos_definitions_check_model::shown_file(problem);
+        assert_eq!(file, &dir.path().join(&problem_file));
+        assert_eq!(
+            *line,
+            bongos_definitions_check_model::shown_line(problem).map_or(1, |line| line as usize)
+        );
         let shown = lines[*row as usize];
-        assert!(shown.starts_with(&problem.file), "{shown}");
+        assert!(shown.starts_with(&problem_file), "{shown}");
         assert!(shown.ends_with(&problem.message), "{shown}");
     }
 
