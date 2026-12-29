@@ -5,7 +5,7 @@ use gpui::{AppContext as _, TestAppContext, px, size};
 use settings::SettingsStore;
 use workspace::{CloseActiveItem, SaveIntent};
 
-use crate::{FakeItem, Options, SaveOutcome, app_with_window, open, paint};
+use crate::{FakeItem, Options, app_with_window, open, paint};
 
 #[gpui::test]
 async fn test_window_files_appear_in_the_project_and_open_in_an_editor(cx: &mut TestAppContext) {
@@ -71,7 +71,6 @@ async fn test_window_a_fake_item_counts_its_close(cx: &mut TestAppContext) {
         .cx
         .update(|_, cx| FakeItem::new("fake", cx).dirty(false));
     let closed = item.closed();
-    let deactivated = item.deactivated();
     let entity = world.cx.new(|_| item);
     world
         .workspace
@@ -96,6 +95,4 @@ async fn test_window_a_fake_item_counts_its_close(cx: &mut TestAppContext) {
     task.await.unwrap();
     paint(&mut world.cx);
     assert_eq!(closed.get(), 1);
-    let _ = deactivated;
-    let _ = SaveOutcome::default();
 }
