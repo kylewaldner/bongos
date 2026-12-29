@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use bongos_core::paths::expand_home;
 use settings::{RegisterSetting, Settings, SettingsContent};
 use settings_content::ShellEnvironmentSettingsContent;
 
@@ -42,13 +43,3 @@ impl Settings for ShellEnvSettings {
     }
 }
 
-/// `~` or `~/...` under `home`; any other path as written.
-fn expand_home(folder: &str, home: &Path) -> PathBuf {
-    if folder == "~" {
-        return home.to_path_buf();
-    }
-    match folder.strip_prefix("~/") {
-        Some(rest) => home.join(rest),
-        None => PathBuf::from(folder),
-    }
-}
