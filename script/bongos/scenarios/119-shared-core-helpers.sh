@@ -36,6 +36,7 @@ WORK_119="$RUN/core-119"
 SEED="$WORK_119/seed"
 BARE="$WORK_119/remote/core-sample.git"
 RECORD="$HOME/.local/state/bongos/project-repositories.toml"
+NOTE="$HOME/note-119.txt"
 NOTE_TEXT="text saved by the core helpers scenario"
 GIT_ID=(-c user.name=bongos -c user.email=bongos@example.invalid)
 BONGOS_CLI=${BONGOS_CLI:-$(dirname "$BONGOS_BIN")/cli}
@@ -149,7 +150,8 @@ cat >"$SETTINGS_FILE" <<'JSON'
   "project_repository": { "enabled": true }
 }
 JSON
-launch_drawn
+printf 'a note the editor holds focus in\n' >"$NOTE"
+launch_drawn "$NOTE"
 focus_center
 act keys ctrl+c w g a
 act type_text "$BARE"
@@ -160,7 +162,8 @@ STATE=$(project_field state)
 PROJECT_ID=$(project_field id)
 [ -n "$STATE" ] && [ -n "$PROJECT_ID" ] || fail "the project is not registered: $(cat "$RECORD" 2>/dev/null)"
 HOST_FILE="$STATE/host.json"
-launch_drawn
+launch_drawn "$RUN/project/Main.kt"
+focus_center
 poll 60 "host.json in $STATE" host_file_there || fail "the app wrote no host.json in $STATE: $(ls -A "$STATE" 2>&1)"
 say "smoke: project $PROJECT_ID is served by pid $APP_PID"
 
