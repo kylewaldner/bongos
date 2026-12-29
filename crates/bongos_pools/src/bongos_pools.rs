@@ -78,7 +78,6 @@ pub mod wait_graph_source;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::settings::{Settings as _, SettingsStore};
 use bongos_checks::CheckPoolsRegistry;
@@ -186,14 +185,6 @@ pub use triggers_exporter::{TRIGGERS_EXPORT_NAMESPACE, TRIGGERS_STATE_FILE, Trig
 /// The name of the landing check over the references between folders.
 pub const POOL_REFERENCES: &str = "pool-references";
 
-/// Whether `pools.enabled` is on now. The folder validators and the validation hook are plain
-/// functions with no app, so they read it here.
-static ENABLED: AtomicBool = AtomicBool::new(false);
-
-fn enabled() -> bool {
-    ENABLED.load(Ordering::SeqCst)
-}
-
 /// What this process registered.
 #[derive(Default)]
 struct Registration {
@@ -253,14 +244,12 @@ pub fn is_registered(cx: &App) -> bool {
 
 fn sync_registration(cx: &mut App) {
     let enabled = PoolsSettings::get_global(cx).enabled;
-    ENABLED.store(enabled, Ordering::SeqCst);
     // The reference check of `workflow: validate` follows the setting through the registry.
     if enabled {
         DefinitionFolders::register_hook(workflow_reference_diagnostics, cx);
     } else {
         DefinitionFolders::unregister_hook(workflow_reference_diagnostics, cx);
     }
-    lanes::sync_keys(enabled);
     if enabled {
         step_push::follow_project_writes(cx);
     } else if bongos_workflow::project_writes::queue_push_sink(cx).is_some() {
@@ -538,21 +527,9 @@ pub fn pools_for_checks(cx: &App) -> Option<Rc<PoolsForChecks>> {
         .and_then(|registration| registration.checks.clone())
 }
 
-/// The problems of the declaration file `file` when `path` (relative to `definitions/`) is it.
-fn validate_declarations(
-    path: &Path,
-    text: &str,
-    file: &str,
-    validate: fn(&str, &str) -> Vec<bongos_pools_model::Problem>,
-) -> Vec<FolderProblem> {
-    if !enabled() {
-        return Vec::new();
-    }
-    declaration_problems(path, text, file, validate)
-}
-
-/// [`validate_declarations`] with no look at whether pools are on: the folders contributed to a
-/// rule set are there only while `pools.enabled` is on in the settings that built it.
+/// The problems of the declaration file `file` when `path` (relative to `definitions/`) is it. The
+/// folders contributed to a rule set are there only while `pools.enabled` is on in the settings
+/// that built it.
 fn declaration_problems(
     path: &Path,
     text: &str,
@@ -573,17 +550,17 @@ fn declaration_problems(
 
 /// The validator of the `pools` folder: `pools/pools.toml`; guard scripts are not judged here.
 pub fn validate_pools_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
-    validate_declarations(path, text, POOLS_FILE, bongos_pools_model::validate_pools)
+    declaration_problems(path, text, POOLS_FILE, bongos_pools_model::validate_pools)
 }
 
 /// The validator of the `queues` folder: `queues/queues.toml`.
 pub fn validate_queues_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
-    validate_declarations(path, text, QUEUES_FILE, bongos_pools_model::validate_queues)
+    declaration_problems(path, text, QUEUES_FILE, bongos_pools_model::validate_queues)
 }
 
 /// The validator of the `triggers` folder: `triggers/triggers.toml`.
 pub fn validate_triggers_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
-    validate_declarations(
+    declaration_problems(
         path,
         text,
         TRIGGERS_FILE,
@@ -611,6 +588,7 @@ pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
     }
     set.node_key("needs", Arc::new(validate_node_needs));
     set.add_check_name(POOL_REFERENCES);
+    set.extends(LANE_TABLE, &LANE_TABLE_KEYS);
     set.add_fn_hook(workflow_reference_diagnostics);
     set.add_tree_check(POOL_REFERENCES, |files, rules| {
         let rules = rules.clone();
@@ -667,8 +645,9 @@ impl LandingCheck for PoolReferences {
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
         let definitions = input.root.join(DEFINITIONS_DIR);
         let other_layers = bongos_workflow::landing::resolver_dirs();
+        let on = input.rules.has_check(POOL_REFERENCES);
         async move {
-            if !enabled() {
+            if !on {
                 return CheckOutcome::Pass;
             }
             let files = OwnedTreeFiles::read(&definitions);

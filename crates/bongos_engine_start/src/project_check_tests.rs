@@ -283,9 +283,18 @@ fn machine_and_hosted_problems_never_refuse() {
         .iter()
         .find(|problem| problem.group == Group::Machine)
         .expect("a machine problem");
-    // The fixture also has definitions problems, so it is refused, and only for those.
+    // The fixture also has definitions problems (of `pool-references`: it has no lane tree), so it
+    // is refused, and only for those: the lane table accepts `pulls` while pools are on.
     assert!(
         report.count(Group::Definitions) > 0,
+        "{:?}",
+        report.problems
+    );
+    assert!(
+        report
+            .problems
+            .iter()
+            .all(|problem| problem.rule != "lanes"),
         "{:?}",
         report.problems
     );

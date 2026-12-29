@@ -1,19 +1,10 @@
 {
   "schema": "definitions-check 1",
   "checkout": "",
-  "clean": false,
-  "problems": [
-    {
-      "file": "definitions/lanes/lanes.toml",
-      "line": 7,
-      "rule": "lanes",
-# false problem: removed by the lane keys change
-      "message": "unknown key \"pools\" in [kind.binding]",
-      "group": "definitions"
-    }
-  ],
+  "clean": true,
+  "problems": [],
   "counts": {
-    "definitions": 1,
+    "definitions": 0,
     "machine": 0,
     "hosted_offline": 0
   },

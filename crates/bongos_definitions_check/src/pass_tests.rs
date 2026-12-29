@@ -530,18 +530,14 @@ fn a_profile_workflow_named_by_a_lane_rule_is_only_a_machine_problem() {
         problem.message
     );
     assert_eq!(report.count(Group::Machine), 1, "{}", shown(&report));
-    // The lane table's own complaint about pulls is the definitions' only problem.
+    // The lane table accepts `pulls` while pools are on: the definitions have no problem.
     let definitions: Vec<CheckProblem> = report
         .problems
         .iter()
         .filter(|problem| problem.group == Group::Definitions)
         .cloned()
         .collect();
-    assert!(
-        definitions.iter().all(|problem| problem.rule == "lanes"),
-        "{}",
-        shown(&report)
-    );
+    assert!(definitions.is_empty(), "{}", shown(&report));
 
     let layers = MachineFacts {
         workflow_layers: Some(BTreeSet::from(["my-flow".to_string()])),
@@ -625,4 +621,70 @@ fn the_engines_workflow_folders_do_not_change_the_pass() {
     bongos_workflow::landing::set_resolver_dirs(previous);
     assert_eq!(before, during);
     one(&during, "pool-references", "my-flow");
+}
+
+const LANE_KEYS: &str = "schema = 1\n\n[[kind]]\nname = \"build\"\ncount = 2\nrules = [\"implement\"]\n\
+                         pulls = [{ queue = \"tasked\", workflow = \"implement\" }]\n\
+                         [kind.binding]\npools = [\"jobs\"]\nhooks = { before_job = { run = \"lanes/hooks/setup.sh\" } }\n\n\
+                         [rules.implement]\nworkflow = \"implement\"\n";
+
+const NEEDY: &str = "schema = 1\nname = \"implement\"\nstart = \"work\"\n\n[nodes.work]\n\
+                     kind = \"agent\"\nprompt = \"work.md\"\nneeds = [\"jobs\"]\n\
+                     routes = [{ to = \"done\" }]\n\n[ends.done]\nkind = \"success\"\n";
+
+#[test]
+fn lane_keys_of_pools_are_clean_with_pools_on_and_refused_with_pools_off() {
+    use bongos_definitions_check_model::{render_json, render_text};
+
+    let texts = with(
+        clean(),
+        &[
+            ("lanes/lanes.toml", LANE_KEYS),
+            ("queues/queues.toml", TASKED_QUEUE),
+            ("lanes/hooks/setup.sh", "#!/bin/sh\n"),
+            (
+                "pools/pools.toml",
+                "schema = 1\n\n[[pool]]\nname = \"jobs\"\nkind = \"rw\"\n",
+            ),
+            ("workflows/implement/workflow.toml", NEEDY),
+        ],
+    );
+    let facts = MachineFacts::none();
+    let on = check(
+        &files(&texts),
+        &facts,
+        &CheckSettings::shipped().with("pools.enabled", true.into()),
+    );
+    let definitions: Vec<_> = on
+        .problems
+        .iter()
+        .filter(|problem| problem.group == Group::Definitions)
+        .collect();
+    assert!(definitions.is_empty(), "{}", shown(&on));
+    assert!(!render_text(&on).contains("lanes/lanes.toml"));
+    assert!(!render_json(&on).contains("lanes/lanes.toml"));
+
+    let off = check(
+        &files(&texts),
+        &facts,
+        &CheckSettings::shipped().with("pools.enabled", false.into()),
+    );
+    let refused: Vec<&str> = off
+        .problems
+        .iter()
+        .filter(|problem| problem.rule == "lanes")
+        .map(|problem| problem.message.as_str())
+        .collect();
+    assert_eq!(
+        refused,
+        [
+            "pulls are not available yet",
+            "unknown key \"pools\" in [kind.binding]",
+            "unknown key \"hooks\" in [kind.binding]",
+        ],
+        "{}",
+        shown(&off)
+    );
+    assert!(render_text(&off).contains("pulls are not available yet"));
+    assert!(render_json(&off).contains("unknown key \\\"pools\\\" in [kind.binding]"));
 }
