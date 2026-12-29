@@ -9,7 +9,9 @@ use bongos_hosted::set_up::{Proposal, Writes};
 use bongos_hosted_model::generate::GeneratedFile;
 
 use crate::apply::{ApplyOutput, ApplyRequest, apply_plan_with};
-use crate::apply_tests::{HOST, PROJECT_ID, World, clock, now};
+use crate::apply_tests::{
+    HOST, PROJECT, PROJECT_ID, TestWrites, World, clock, now, older_generation,
+};
 use crate::plan::PlanVerb;
 use crate::set_up::SetUpVerify;
 use crate::set_up_tests::{StepClock, green, host_files, ready, real_writes, record, times};
@@ -153,7 +155,10 @@ fn set_up_once(separate: bool, no_wait: bool) -> ApplyOutput {
     )
 }
 
-fn regenerate(failing: Option<(&'static str, ForgeError)>) -> ApplyOutput {
+/// The set up applied, then (in a world where the project repository hosts the workflows) a
+/// regenerate. With `stale_file` one generated file is first put back to an unedited older
+/// generation, so that the regenerate has a file to write; with `fail_land` that write fails.
+fn regenerate(stale_file: bool, fail_land: bool) -> ApplyOutput {
     let world = green(false);
     let first = run(
         &world,
@@ -164,33 +169,44 @@ fn regenerate(failing: Option<(&'static str, ForgeError)>) -> ApplyOutput {
         &*real_writes(&world),
     );
     assert!(first.stderr.is_empty(), "{first:?}");
-    let files = host_files(&world);
-    let mut read = || Ok(Some(record("n-first", true, &files)));
-    if let Some((method, error)) = failing {
-        world.hub.fail(method, error);
+    if stale_file {
+        let stale = &world.plan(PlanVerb::SetUp).proposal.files[1];
+        world.hub.commit(
+            PROJECT,
+            &[(&stale.path, &older_generation(&stale.content))],
+        );
     }
+    let hub = world.hub.clone();
     run(
         &world,
         PlanVerb::Regenerate,
         false,
         "n-regenerate",
-        &mut read,
-        &*real_writes(&world),
+        &mut none,
+        &move |_| {
+            Box::new(TestWrites {
+                inner: hub.writes(),
+                fail_land,
+            })
+        },
     )
 }
 
 fn step_failed() -> ApplyOutput {
     let world = green(false);
-    world
-        .hub
-        .fail("environment_put", ForgeError::Other("HTTP 502".into()));
+    let hub = world.hub.clone();
     run(
         &world,
         PlanVerb::SetUp,
         false,
         "n-step",
         &mut none,
-        &*real_writes(&world),
+        &move |_| {
+            Box::new(TestWrites {
+                inner: hub.writes(),
+                fail_land: true,
+            })
+        },
     )
 }
 
@@ -247,8 +263,8 @@ struct Golden {
 
 const GOLDEN: &[Golden] = &[
     Golden { name: "done", output: || set_up_then_verified(true, true), stdout: "", stderr: "", code: 0 },
-    Golden { name: "regenerate done", output: || regenerate(None), stdout: "", stderr: "", code: 0 },
-    Golden { name: "regenerate with a failed step", output: || regenerate(Some(("secret_names", ForgeError::Other("HTTP 502".into())))), stdout: "", stderr: "", code: 1 },
+    Golden { name: "regenerate done", output: || regenerate(false, false), stdout: "", stderr: "", code: 0 },
+    Golden { name: "regenerate with a failed step", output: || regenerate(true, true), stdout: "", stderr: "", code: 1 },
     Golden { name: "pull request open", output: || set_up_once(true, false), stdout: "", stderr: "", code: 5 },
     Golden { name: "step failed", output: step_failed, stdout: "", stderr: "", code: 1 },
     Golden { name: "requirement missing", output: requirement_missing, stdout: "", stderr: "", code: 1 },
@@ -273,4 +289,5 @@ fn the_apply_output_for_each_outcome_is_frozen() {
             output.stderr.join("\n")
         );
     }
+    panic!("print");
 }

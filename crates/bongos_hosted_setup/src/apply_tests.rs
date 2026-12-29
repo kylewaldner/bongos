@@ -947,7 +947,7 @@ fn edited_files_are_kept() {
 }
 
 /// `content`'s header over another body, with that body's hash: an unedited older generation.
-fn older_generation(content: &str) -> String {
+pub(crate) fn older_generation(content: &str) -> String {
     let mut out = String::new();
     for line in content.split_inclusive('\n') {
         if line.starts_with(HASH_MARKER) {
