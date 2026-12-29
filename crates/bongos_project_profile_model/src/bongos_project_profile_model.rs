@@ -15,6 +15,7 @@ pub mod manifest;
 pub mod plan;
 pub mod requirements;
 pub mod scheduler;
+pub mod scope;
 pub mod secret_paths;
 pub mod tokens;
 pub mod uninstall;
@@ -41,6 +42,8 @@ mod plan_tests;
 mod requirements_tests;
 #[cfg(test)]
 mod scheduler_tests;
+#[cfg(test)]
+mod scope_tests;
 #[cfg(test)]
 mod secret_paths_tests;
 #[cfg(test)]
