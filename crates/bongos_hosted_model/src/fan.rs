@@ -751,7 +751,7 @@ pub enum BranchKind {
 }
 
 /// The rule for what a branch node does not receive: every variable bound to a declared code
-/// repository's token (or read token) or to an engine-only secret of `settings` (the project
+/// repository's token (any of its named tokens, or its read token) or to an engine-only secret of `settings` (the project
 /// token, the wake token, the Actions credential and, with alerts on, the alert token) is dropped,
 /// and so is the agent credential for any `kind` but [`BranchKind::Agent`]; the rest are kept, in
 /// order.
@@ -765,6 +765,13 @@ pub fn branch_dropped(
     if kind != BranchKind::Agent {
         withheld.extend(settings.tokens.agent.as_deref());
     }
+    // Every declared secret of each repository, `ship` as much as the default: a branch job holds
+    // only the default token, and a node variable bound to another would read nothing or leak.
+    let token_secrets: Vec<String> = repositories
+        .iter()
+        .flat_map(|repository| repository.token_secrets())
+        .collect();
+    withheld.extend(token_secrets.iter().map(String::as_str));
     for repository in repositories {
         withheld.extend(repository.token.as_deref());
         withheld.extend(repository.read_token.as_deref());

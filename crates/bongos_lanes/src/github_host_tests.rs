@@ -3489,6 +3489,7 @@ mod evidence_writes {
             token: token.to_string(),
             read_token: read_token.map(str::to_string),
             is_host: false,
+            tokens: Vec::new(),
         }
     }
 
@@ -4710,6 +4711,7 @@ mod warm_seam {
                 token: TOKEN_VARIABLE.into(),
                 read_token: None,
                 is_host: false,
+                tokens: Vec::new(),
             }],
             caches: vec![keyed_cache()],
             ..HostedPlan::default()

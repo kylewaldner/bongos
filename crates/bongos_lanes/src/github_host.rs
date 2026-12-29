@@ -2305,7 +2305,8 @@ pub(crate) struct EvidenceScrubSource {
 
 impl EvidenceScrubSource {
     /// The source of `loaded`: every token of the hosted settings (the job's own token when the
-    /// Actions credential is it), each code repository's tokens, and the variables the Actions
+    /// Actions credential is it), each code repository's tokens (every named one and the read
+    /// token), and the variables the Actions
     /// API is called with; the project repository (`project_repository`, from `origin`) and the
     /// code repositories of `plan`.
     pub(crate) fn of(
@@ -2327,8 +2328,9 @@ impl EvidenceScrubSource {
                 .filter(|_| !tokens.actions_uses_job_token()),
         ];
         secret_names.extend(named.into_iter().flatten().cloned());
+        // Every named token of each repository (`ship` as much as the default), and its read token.
         for repository in &plan.repositories {
-            secret_names.insert(repository.token.clone());
+            secret_names.extend(repository.token_secrets().into_iter().map(str::to_string));
             secret_names.extend(repository.read_token.clone());
         }
         secret_names.retain(|name| !name.is_empty());

@@ -37,6 +37,7 @@ fn the_declared_repositories_carry_the_plans_token_names() {
         token: token.to_string(),
         read_token: read_token.map(str::to_string),
         is_host: false,
+        tokens: Vec::new(),
     };
     let plan = HostedPlan {
         repositories: vec![
