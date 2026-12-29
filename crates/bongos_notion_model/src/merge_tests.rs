@@ -579,3 +579,41 @@ fn a_backtick_line_with_a_backtick_in_its_info_string_is_not_a_fence() {
     assert!(has_conflict_markers("``` x ```\n=======\n"));
     assert!(!has_conflict_markers("~~~a`b\n=======\n~~~\n"));
 }
+
+// Result pins for the merge's matching of local and remote additions in one gap (`lcs`): each
+// local block here is `Hello _world_` or `Hello *world*`, which are the same text; the one the
+// remote addition pairs with comes out in the remote spelling, the other keeps its own.
+fn gap_merge(local_added: &str) -> String {
+    let base = page("Page", three());
+    let local = edit(
+        &base.markdown,
+        "Bravo four five six\n",
+        &format!("Bravo four five six\n\n{local_added}"),
+    );
+    let remote = page(
+        "Page",
+        vec![
+            para(1, "Alpha one two three"),
+            para(2, "Bravo four five six"),
+            para(9, "Hello *world*"),
+            para(3, "Charlie seven eight nine"),
+        ],
+    );
+    let outcome = merge::three_way(&snapshot(&base), &local, &remote);
+    assert_eq!(outcome.conflicts, 0);
+    outcome.markdown
+}
+
+#[test]
+fn gap_additions_pair_the_first_equal_local_block_with_the_remote_one() {
+    // Local additions [y, A, B] against the remote [W]: A is the pair (index 1, 0).
+    assert_eq!(
+        gap_merge("y\n\nHello _world_\n\nHello *world*\n"),
+        "# Page\n\nAlpha one two three\n\nBravo four five six\n\ny\n\nHello *world*\n\nHello *world*\n\nCharlie seven eight nine\n"
+    );
+    // Local additions [A, B] against [W]: A is the pair (0, 0).
+    assert_eq!(
+        gap_merge("Hello _world_\n\nHello *world*\n"),
+        "# Page\n\nAlpha one two three\n\nBravo four five six\n\nHello *world*\n\nHello *world*\n\nCharlie seven eight nine\n"
+    );
+}

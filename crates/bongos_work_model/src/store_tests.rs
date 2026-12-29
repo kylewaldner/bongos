@@ -716,3 +716,59 @@ fn a_child_slugged_workflows_still_loads_and_a_workflows_directory_is_no_artifac
         .collect();
     assert_eq!(artifacts, ["notes/n.md"]);
 }
+
+// Result pins for the store's cycle report (`find_cycles`): every task on a cycle gets the
+// chain found by a depth-first walk from the tasks in slug order, starting and ending on itself.
+#[test]
+fn cycle_reports_name_each_task_on_its_own_chain_in_walk_order() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let project = layout::project_dir(root, "p");
+    write(&layout::project_file(&project), &project_toml("P"));
+    write(&layout::task_file(&project), &task_toml("g", "P", ""));
+    let edges = |to: &[&str]| {
+        let list: Vec<String> = to
+            .iter()
+            .map(|to| format!("{{ task = \"{to}\", unblock = \"merged\" }}"))
+            .collect();
+        format!("after = [{}]\n", list.join(", "))
+    };
+    // a -> [b, c], b -> a, c -> a, d -> [a]: two loops through a, and d only leads into them.
+    for (slug, to) in [
+        ("a", &["b", "c"][..]),
+        ("b", &["a"][..]),
+        ("c", &["a"][..]),
+        ("d", &["a"][..]),
+    ] {
+        let dir = layout::child_dir(&project, slug);
+        write(
+            &layout::task_file(&dir),
+            &task_toml(slug, &slug.to_uppercase(), &edges(to)),
+        );
+    }
+    let tree = load(root);
+    let reasons: Vec<(String, Vec<String>)> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|slug| {
+            let task = tree
+                .task_by_dir(&layout::child_dir(&project, slug))
+                .unwrap();
+            (
+                slug.to_string(),
+                task.errors
+                    .iter()
+                    .map(|error| error.reason.clone())
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            ("a".to_string(), vec!["cycle: a -> b -> a".to_string()]),
+            ("b".to_string(), vec!["cycle: b -> a -> b".to_string()]),
+            ("c".to_string(), vec!["cycle: c -> a -> c".to_string()]),
+            ("d".to_string(), Vec::new()),
+        ]
+    );
+}
