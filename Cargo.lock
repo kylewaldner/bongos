@@ -4419,6 +4419,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_chat",
+ "bongos_core",
  "bongos_diagram",
  "bongos_diagram_model",
  "bongos_suggest_model",
@@ -4661,10 +4662,12 @@ name = "bongos_unattended_model"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_core",
  "bongos_work_model",
  "bongos_workflow_model",
  "chrono",
  "globset",
+ "log",
  "regex",
  "serde",
  "serde_json",
