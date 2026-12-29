@@ -17,9 +17,9 @@ use crate::check_fakes::FakeCheck;
 use crate::landing::ProbePoint;
 use crate::test_support::{add_task, fixture_project, land_as, landed, new_copy, request, start};
 use crate::{
-    CheckPhase, CheckSettings, Contributor, DefinitionFolders, DefinitionRuleSet, InstalledRules,
-    LEGACY_CONTRIBUTOR, LandMode, LandRequest, LandingChecks, LandingEvent, LandingResult,
-    OpenProject, ProjectRepositorySettings, RuleContext, install_contributor, installed_rules,
+    CheckPhase, CheckSettings, Contributor, DefinitionRuleSet, InstalledRules, LandMode,
+    LandRequest, LandingChecks, LandingEvent, LandingResult, OpenProject,
+    ProjectRepositorySettings, RuleContext, install_contributor, installed_rules,
 };
 
 fn pools_hook(set: &mut DefinitionRuleSet, context: &RuleContext) {
@@ -176,32 +176,13 @@ fn a_rebuild_with_settings_that_failed_keeps_the_last_settings_and_set() {
     );
 }
 
+/// A project opened before any install holds an empty rule set, as an empty registry did.
 #[gpui::test]
-fn the_registration_functions_fill_the_legacy_contributor(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        install_contributor(NOTES, cx);
-        DefinitionFolders::register("legacy-folder", |_, _| Vec::new(), cx);
-        DefinitionFolders::register_named_hook(
-            NamedHook::new("legacy-hook", |_, _| Vec::new()),
-            cx,
-        );
-        install_contributor(POOLS, cx);
-        let installed = cx.global::<InstalledRules>();
-        assert_eq!(
-            installed.contributor_names().collect::<Vec<_>>(),
-            ["notes", LEGACY_CONTRIBUTOR, "pools"]
-        );
-        let set = installed_rules(cx);
-        assert_eq!(
-            set.folder_names().collect::<Vec<_>>(),
-            ["notes", "legacy-folder"]
-        );
-        assert!(hook_names(&set).contains(&"legacy-hook"));
-        // What the registry holds is in the installed set, by name.
-        let registered = crate::registered_checks(cx).definition_rule_set();
-        assert!(registered.has_folder("legacy-folder"));
-        assert!(!registered.has_folder("notes"));
-    });
+fn a_project_opened_before_any_install_gets_an_empty_rule_set(cx: &mut TestAppContext) {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    cx.update(|cx| repo.use_registered_checks(cx));
+    assert_eq!(repo.landing_rules().rules.snapshot(), empty_snapshot());
 }
 
 fn user_settings(json: &str, cx: &mut gpui::App) {

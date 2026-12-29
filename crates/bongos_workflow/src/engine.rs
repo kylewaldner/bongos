@@ -2991,6 +2991,7 @@ impl WorkflowEngine {
         .detach();
         set_landing_runs(Some(Arc::new(EngineLandingRuns { requests })));
         crate::landing::set_resolver_dirs(Some(self.dirs.clone()));
+        bongos_project_repo::set_workflow_layers(self.dirs.clone(), cx);
     }
 
     pub(crate) fn start_landing_run(&self, request: LandingRequest, cx: &mut App) {

@@ -2345,10 +2345,10 @@ impl ProjectRepo {
 
     /// The problems the schema check finds in the tree `treeish`.
     pub(crate) async fn schema_problems_at(&self, treeish: &str) -> Result<Vec<Problem>> {
-        let LandingRules { registry, rules } = self.landing_rules();
+        let rules = self.landing_rules().rules;
         let folders: Vec<String> = rules.folder_names().map(str::to_string).collect();
         let tree = tree_facts(&self.git, &self.location.repository, treeish, &folders).await?;
-        Ok(schema_check(&tree, &registry, &rules))
+        Ok(schema_check(&tree, &rules))
     }
 
     /// Makes the hooks see the definitions of `commit` as the old ones.

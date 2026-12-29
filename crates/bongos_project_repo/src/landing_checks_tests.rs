@@ -12,10 +12,7 @@ use crate::test_support::{
     PROJECT_TOML, add_task, fixture_project, land, land_as, landed, main_commit, new_copy, person,
     request, run_git, start, task_with_todos, write_definition,
 };
-use crate::{
-    CheckOutcome, CheckPhase, CheckRegistry, DefinitionRuleSet, LandMode, LandRequest,
-    LandingResult,
-};
+use crate::{CheckOutcome, CheckPhase, DefinitionRuleSet, LandMode, LandRequest, LandingResult};
 
 fn check_only(repo: &crate::ProjectRepo, copy: &crate::WorkingCopy) -> LandingResult {
     block_on(land_as(
@@ -707,17 +704,14 @@ fn a_landing_refuses_a_bad_file_of_a_registered_folder_and_a_file_of_an_unregist
 #[test]
 fn the_file_list_form_of_the_schema_check_equals_the_tree_form() {
     let tree = rule_tree();
-    let mut registry = CheckRegistry::default();
-    registry.folders.push((
-        "notes".to_string(),
-        crate::FolderValidator::from_problems(refuse_bad),
-    ));
-    let from_tree = schema_check(&tree, &registry, &registry.definition_rule_set());
+    let mut rules = DefinitionRuleSet::default();
+    rules.add_folder("notes", refuse_bad);
+    let from_tree = schema_check(&tree, &rules);
     let from_files = schema_check_files(
         tree.paths(),
         tree.files.clone(),
         &tree.folder_files,
-        &registry.definition_rule_set(),
+        &rules,
         &[],
     );
     let shown: Vec<String> = from_tree.iter().map(ToString::to_string).collect();
@@ -776,10 +770,10 @@ const UNKNOWN_KIND_ENTRIES: &str = "\n[[landing.checks]]\nname = \"lint\"\nrun =
 #[test]
 fn the_file_list_form_of_the_entry_check_equals_the_registry_form() {
     let files = definitions_with_project_extra(UNKNOWN_KIND_ENTRIES);
-    let registry = CheckRegistry::default();
+    let rules = DefinitionRuleSet::default();
     let tree = bongos_project_repo_model::DefinitionTree::parse_files(files.clone()).unwrap();
-    let from_registry = crate::declared_checks::entry_problems(tree.project.as_ref(), &registry);
-    let from_files = crate::entry_problems_in_files(&files, &registry.definition_rule_set());
+    let from_registry = crate::declared_checks::entry_problems(tree.project.as_ref(), &rules);
+    let from_files = crate::entry_problems_in_files(&files, &rules);
     let shown: Vec<String> = from_registry.iter().map(ToString::to_string).collect();
     assert_eq!(
         shown,

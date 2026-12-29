@@ -11,7 +11,6 @@ use bongos_project_repo_model::{
 use serde_json::json;
 
 use crate::builtin_checks::{BuiltinInput, ChangeFacts, ChangedFile, TreeFacts, run_builtin};
-use crate::landing_checks::CheckRegistry;
 use crate::test_support::{PROJECT_TOML, definition_toml};
 use crate::{
     CheckSettings, DefinitionRuleSet, RuleContext, TreeFiles, TreeProblem, contribute_builtins,
@@ -123,14 +122,20 @@ fn settings() -> RuleContext {
     )
 }
 
-/// A registry whose workflow resolver knows only `known`, and the rule set over it with the
-/// built-ins of `settings`.
-fn registry_and_rules() -> (CheckRegistry, DefinitionRuleSet) {
-    let mut registry = CheckRegistry::default();
-    registry.workflows = Some(Arc::new(|name: &str| name == "known"));
-    let mut rules = registry.definition_rule_set();
+/// A rule set whose workflow resolver knows only `known`.
+fn resolver_rules() -> DefinitionRuleSet {
+    let mut rules = DefinitionRuleSet::default();
+    rules.set_workflow_resolver(Arc::new(|name: &str| name == "known"));
+    rules
+}
+
+/// The rules a landing reads (the resolver only), and the rule set over it with the built-ins of
+/// `settings`.
+fn registry_and_rules() -> (DefinitionRuleSet, DefinitionRuleSet) {
+    let landing = resolver_rules();
+    let mut rules = resolver_rules();
     contribute_builtins(&mut rules, &settings());
-    (registry, rules)
+    (landing, rules)
 }
 
 fn tree_facts(fixture: &Fixture, id: &str) -> TreeFacts {
@@ -155,7 +160,7 @@ fn tree_facts(fixture: &Fixture, id: &str) -> TreeFacts {
 }
 
 /// What a landing says about `fixture` when master is empty and every file is added.
-fn landing_outcome(name: &str, fixture: &Fixture, registry: &CheckRegistry) -> CheckOutcome {
+fn landing_outcome(name: &str, fixture: &Fixture, landing: &DefinitionRuleSet) -> CheckOutcome {
     let new = tree_facts(fixture, "new");
     let mut changed = Vec::new();
     for (path, bytes) in fixture
@@ -211,8 +216,7 @@ fn landing_outcome(name: &str, fixture: &Fixture, registry: &CheckRegistry) -> C
         name,
         &BuiltinInput {
             facts: &facts,
-            registry,
-            rules: &registry.definition_rule_set(),
+            rules: landing,
             live: &live,
             change_id: "change",
             meta: &meta,
@@ -246,10 +250,10 @@ fn of_rule(problems: &[TreeProblem], rule: &str) -> Vec<TreeProblem> {
 #[test]
 fn each_built_in_tree_form_equals_its_landing_outcome_when_every_file_is_added() {
     let fixture = broken();
-    let (registry, rules) = registry_and_rules();
+    let (landing, rules) = registry_and_rules();
     let problems = rules.tree_problems(&fixture.view());
     for name in BUILT_INS {
-        let CheckOutcome::Fail { message, .. } = landing_outcome(name, &fixture, &registry) else {
+        let CheckOutcome::Fail { message, .. } = landing_outcome(name, &fixture, &landing) else {
             panic!("{name} should refuse the broken tree");
         };
         let landing: Vec<String> = message

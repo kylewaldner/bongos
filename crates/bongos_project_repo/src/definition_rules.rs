@@ -1,6 +1,6 @@
 //! The rules check 1 applies to the folders of `definitions/` that other features own, held
-//! apart from the app: a [`DefinitionRuleSet`] is built from a registry or by the owning
-//! crates' `contribute` functions, and answers over any file list without an `App`. A set under
+//! apart from the app: a [`DefinitionRuleSet`] is built by the owning crates' `contribute`
+//! functions, and answers over any file list without an `App`. A set under
 //! construction is a `&mut DefinitionRuleSet`; every folder validator, tree check and hook in it
 //! is known by its name.
 
@@ -10,9 +10,7 @@ use std::path::Path;
 use bongos_project_repo_model::{Diagnostic, Problem, RelPath};
 use bongos_workflow_model::{Definition, DefinitionSource, NamedHook, NodeKeyRule};
 
-use crate::landing_checks::{
-    CheckKindParser, CheckRegistry, FolderValidator, WorkflowResolver, add_named,
-};
+use crate::landing_checks::{CheckKindParser, FolderValidator, WorkflowResolver, add_named};
 use crate::rules::RuleContext;
 use crate::tree_checks::{TreeCheck, TreeFiles, TreeProblem};
 
@@ -427,66 +425,6 @@ impl std::fmt::Debug for DefinitionRuleSet {
             .field("context", &self.context)
             .field("rules", &self.snapshot())
             .finish()
-    }
-}
-
-impl From<&CheckRegistry> for DefinitionRuleSet {
-    fn from(registry: &CheckRegistry) -> Self {
-        Self {
-            context: RuleContext::default(),
-            folders: registry.folders.clone(),
-            kinds: registry.kinds.clone(),
-            check_names: registry
-                .checks
-                .iter()
-                .map(|check| check.name().to_string())
-                .collect(),
-            amending: registry
-                .amending
-                .iter()
-                .map(|check| {
-                    let paths = check
-                        .stamp_paths()
-                        .iter()
-                        .map(|path| path.as_str().to_string())
-                        .collect();
-                    (check.name().to_string(), paths)
-                })
-                .collect(),
-            workflows: registry.workflows.clone(),
-            tree_checks: Vec::new(),
-            hooks: registry.hooks.clone(),
-            extends: Vec::new(),
-            node_keys: Vec::new(),
-        }
-    }
-}
-
-impl CheckRegistry {
-    /// `self` with the folders, kinds and workflow validation hooks of `rules` that it does not
-    /// hold added: what contributors installed beside the registration functions.
-    pub(crate) fn with_rules_of(mut self, rules: &DefinitionRuleSet) -> Self {
-        let held = self.folders.clone();
-        for (name, validator) in &rules.folders {
-            let known = held
-                .iter()
-                .any(|(other, held)| other == name && held.name == validator.name);
-            if !known {
-                self.folders.push((name.clone(), validator.clone()));
-            }
-        }
-        for (name, parse) in &rules.kinds {
-            self.kinds.entry(name.clone()).or_insert(*parse);
-        }
-        for hook in &rules.hooks {
-            add_named(&mut self.hooks, hook.clone());
-        }
-        self
-    }
-
-    /// The folder rules this registry holds.
-    pub fn definition_rule_set(&self) -> DefinitionRuleSet {
-        DefinitionRuleSet::from(self)
     }
 }
 
