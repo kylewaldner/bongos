@@ -1,11 +1,17 @@
 //! The run state of lanes in a project's state store, all in the `kv` namespace
 //! [`LANES_NAMESPACE`]: one owner record per owned top-level task under `owner/<task id>`, one
 //! lane record per lane under `lane/<lane id>` (`lane/build-2`), and the ask of a lane waiting on
-//! a person under `ask/<lane id>` ([`crate::lane_waits`]). Later records of the namespace
-//! (the dispatcher's, interruptions, notifications) use other key prefixes.
+//! a person under `ask/<lane id>` ([`crate::lane_waits`]), and one work-ahead record per leaf
+//! worked ahead of its parent under `workahead/<leaf id>`. Later records of the namespace (the
+//! dispatcher's, interruptions, notifications) use other key prefixes.
+//!
+//! A work-ahead record is written in the lane transaction that reserves its job, cleared of its
+//! lane and run when that job ends or its start is refused, and never deleted here.
+
+use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, bail};
-use bongos_lanes_model::{LaneId, LaneRecord, LanesState, OwnerRecord, TaskId};
+use bongos_lanes_model::{LaneId, LaneRecord, LanesState, OwnerRecord, TaskId, WorkAheadRecord};
 use bongos_project_repo::{StateRead, StateTx};
 
 /// The `kv` namespace of the run state of lanes.
@@ -14,6 +20,8 @@ pub const LANES_NAMESPACE: &str = "lanes";
 pub const OWNER_PREFIX: &str = "owner/";
 /// The key prefix of the lane records, followed by the lane id.
 pub const LANE_PREFIX: &str = "lane/";
+/// The key prefix of the work-ahead records, followed by the worked-ahead leaf's task id.
+pub const WORK_AHEAD_PREFIX: &str = "workahead/";
 
 /// Reads the owner record of `task` from `value`.
 pub(crate) fn owner_from(task: &str, value: toml::Value) -> Result<OwnerRecord> {
@@ -136,6 +144,113 @@ pub fn set_job_commit(tx: &mut StateTx, lane: &LaneId, run: &str, commit: &str) 
 /// Removes the record of lane `id`.
 pub fn delete_lane(tx: &mut StateTx, id: &LaneId) -> Result<()> {
     tx.kv(LANES_NAMESPACE).delete(&format!("{LANE_PREFIX}{id}"))
+}
+
+/// Reads the work-ahead record of the leaf `child` from `value`; `child` must be the record's
+/// own leaf.
+pub(crate) fn work_ahead_from(child: &str, value: toml::Value) -> Result<WorkAheadRecord> {
+    let record: WorkAheadRecord = value
+        .try_into()
+        .with_context(|| format!("reading the work-ahead record of {child}"))?;
+    if record.child.0 != child {
+        bail!(
+            "the work-ahead record of {child} is the record of {}",
+            record.child
+        );
+    }
+    Ok(record)
+}
+
+/// The work-ahead records, by leaf id, as stored.
+pub(crate) fn work_ahead_rows(read: &StateRead) -> Result<Vec<(String, toml::Value)>> {
+    Ok(read
+        .kv(LANES_NAMESPACE)
+        .scan(WORK_AHEAD_PREFIX)?
+        .into_iter()
+        .map(|(key, value)| (key[WORK_AHEAD_PREFIX.len()..].to_string(), value))
+        .collect())
+}
+
+fn work_ahead_map(rows: Vec<(String, toml::Value)>) -> Result<BTreeMap<TaskId, WorkAheadRecord>> {
+    rows.into_iter()
+        .map(|(child, value)| {
+            let record = work_ahead_from(&child, value)?;
+            Ok((record.child.clone(), record))
+        })
+        .collect()
+}
+
+/// Every work-ahead record of the project, by leaf.
+pub fn read_work_ahead(read: &StateRead) -> Result<BTreeMap<TaskId, WorkAheadRecord>> {
+    work_ahead_map(work_ahead_rows(read)?)
+}
+
+/// Every work-ahead record of the project as the transaction `tx` sees it, by leaf.
+pub fn read_work_ahead_in(tx: &mut StateTx) -> Result<BTreeMap<TaskId, WorkAheadRecord>> {
+    let rows = tx
+        .kv(LANES_NAMESPACE)
+        .scan(WORK_AHEAD_PREFIX)?
+        .into_iter()
+        .map(|(key, value)| (key[WORK_AHEAD_PREFIX.len()..].to_string(), value))
+        .collect();
+    work_ahead_map(rows)
+}
+
+/// Writes the work-ahead record of its leaf.
+pub fn put_work_ahead(tx: &mut StateTx, record: &WorkAheadRecord) -> Result<()> {
+    let value = toml::Value::try_from(record).context("serializing a work-ahead record")?;
+    tx.kv(LANES_NAMESPACE)
+        .put(&format!("{WORK_AHEAD_PREFIX}{}", record.child.0), value)
+}
+
+/// Removes the work-ahead record of the leaf `child`: it is no longer worked
+/// ahead.
+pub fn delete_work_ahead(tx: &mut StateTx, child: &TaskId) -> Result<()> {
+    tx.kv(LANES_NAMESPACE)
+        .delete(&format!("{WORK_AHEAD_PREFIX}{}", child.0))
+}
+
+/// Clears `lane` and `run_id` of every work-ahead record whose job is over, in the transaction
+/// `tx`: its lane no longer holds that run (the job ended, was cleared or never started), or
+/// `dead` says the run is over. The records stay; another engine's are left alone. The leaves
+/// whose record was cleared.
+pub(crate) fn release_ended_work_ahead(
+    tx: &mut StateTx,
+    dead: &dyn Fn(&str) -> bool,
+) -> Result<Vec<TaskId>> {
+    let records = read_work_ahead_in(tx)?;
+    if records.values().all(|record| record.lane.is_none()) {
+        return Ok(Vec::new());
+    }
+    let state = read_state_in(tx)?;
+    let mut released = Vec::new();
+    for (child, mut record) in records {
+        let Some(lane) = &record.lane else {
+            continue;
+        };
+        let holds = state
+            .lanes
+            .get(lane)
+            .and_then(|lane| lane.job.as_ref())
+            .is_some_and(|job| Some(job.run_id.as_str()) == record.run_id.as_deref());
+        let over = !holds || record.run_id.as_deref().is_some_and(dead);
+        if !over {
+            continue;
+        }
+        record.lane = None;
+        record.run_id = None;
+        put_work_ahead(tx, &record)?;
+        released.push(child);
+    }
+    Ok(released)
+}
+
+/// Whether the job of `run` on `lane` works a leaf ahead of its parent, as the transaction `tx`
+/// sees the records.
+pub(crate) fn works_ahead(tx: &mut StateTx, lane: &LaneId, run: &str) -> Result<bool> {
+    Ok(read_work_ahead_in(tx)?
+        .values()
+        .any(|record| record.lane.as_ref() == Some(lane) && record.run_id.as_deref() == Some(run)))
 }
 
 /// Removes every owner and lane record, with the lanes' asks, leaving the other records of the

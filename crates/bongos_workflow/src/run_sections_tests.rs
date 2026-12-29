@@ -137,3 +137,38 @@ fn a_run_with_no_sources_gives_the_text_it_gave_before(cx: &mut TestAppContext) 
     assert!(text.contains(CLEARED), "{text}");
     assert!(!text.contains("Checks in project"), "{text}");
 }
+
+#[test]
+fn a_worked_ahead_childs_run_shows_each_forward_merge_and_notice() {
+    use bongos_workflow_model::record::ForwardMerge;
+
+    let mut data = data();
+    data.state.forward_merges.push(ForwardMerge {
+        parent: "t-parent".to_string(),
+        commits: 2,
+        files: vec!["src/a.rs".to_string()],
+        conflicts: vec!["src/b.rs".to_string()],
+        delayed: None,
+        merged_at: "2026-01-02T03:04:05Z".to_string(),
+        told_at: Some("2026-01-02T03:05:00Z".to_string()),
+    });
+    data.state
+        .work_ahead_notices
+        .push((1, "2026-01-02T03:05:00Z".to_string()));
+
+    let snapshot = Snapshot::build(&data, None);
+    let text = snapshot.text(Mode::List);
+
+    assert_eq!(snapshot.work_ahead.len(), 2);
+    assert!(
+        text.contains(
+            "forward merge of t-parent at 2026-01-02T03:04:05Z: 2 commit(s), 1 file(s), \
+             conflicts: src/b.rs, agent told at 2026-01-02T03:05:00Z"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("work-ahead notice 1 given to the agent at 2026-01-02T03:05:00Z"),
+        "{text}"
+    );
+}

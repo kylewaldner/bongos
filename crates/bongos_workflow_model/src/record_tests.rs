@@ -1804,3 +1804,56 @@ fn the_width_event_round_trips_with_and_without_over() {
         assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), event);
     }
 }
+
+#[test]
+fn work_ahead_events_round_trip_and_touch_only_their_own_state_fields() {
+    let full = Event::ForwardMerged {
+        parent: "t-parent".to_string(),
+        commits: 2,
+        files: vec!["src/a.rs".to_string()],
+        conflicts: vec!["src/b.rs".to_string()],
+        delayed: Some("uncommitted edits to src/a.rs".to_string()),
+        merged_at: "2026-01-02T03:04:05Z".to_string(),
+        told_at: Some("2026-01-02T03:05:00Z".to_string()),
+    };
+    let bare = Event::ForwardMerged {
+        parent: "t-parent".to_string(),
+        commits: 0,
+        files: Vec::new(),
+        conflicts: Vec::new(),
+        delayed: None,
+        merged_at: "2026-01-02T03:04:05Z".to_string(),
+        told_at: None,
+    };
+    assert_eq!(
+        bare.to_line(),
+        "{\"event\":\"ForwardMerged\",\"parent\":\"t-parent\",\"commits\":0,\
+         \"merged_at\":\"2026-01-02T03:04:05Z\"}\n"
+    );
+    let notice = Event::WorkAheadNotice {
+        n: 3,
+        at: "2026-01-02T03:04:05Z".to_string(),
+    };
+    assert_eq!(
+        notice.to_line(),
+        "{\"event\":\"WorkAheadNotice\",\"n\":3,\"at\":\"2026-01-02T03:04:05Z\"}\n"
+    );
+    for event in [full.clone(), bare.clone(), notice.clone()] {
+        let parsed: Event = serde_json::from_str(event.to_line().trim_end()).unwrap();
+        assert_eq!(parsed, event);
+    }
+    let plan = key("plan");
+    let with = replay(&[Event::Created, full, started(&plan, 1), bare, notice]);
+    assert_eq!(with.forward_merges.len(), 2);
+    assert_eq!(with.forward_merges[0].parent, "t-parent");
+    assert_eq!(with.forward_merges[0].conflicts, ["src/b.rs"]);
+    assert_eq!(
+        with.work_ahead_notices,
+        [(3, "2026-01-02T03:04:05Z".to_string())]
+    );
+    let without = replay(&[Event::Created, started(&plan, 1)]);
+    let mut cleared = with;
+    cleared.forward_merges.clear();
+    cleared.work_ahead_notices.clear();
+    assert_eq!(cleared, without, "the events touch only their own fields");
+}

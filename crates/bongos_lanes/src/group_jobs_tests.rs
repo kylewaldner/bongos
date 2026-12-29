@@ -663,6 +663,7 @@ impl PickExtension for QueuePull {
             run_id: None,
             unattended: None,
             exemptions: Vec::new(),
+            work_ahead: None,
         })
     }
 }

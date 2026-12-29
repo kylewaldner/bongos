@@ -198,6 +198,9 @@ pub struct StartRequest {
     /// Tiers that replace the declared `tier` of nodes, for this run only, before model routing
     /// reads them. One naming a node the definition does not have refuses the start.
     pub node_tiers: Vec<NodeTier>,
+    /// For a leaf a lane works ahead of its parent: the hook its agent steps run. Held by the
+    /// engine while the process lives; it is not written to the run's record.
+    pub work_ahead: Option<crate::runner_claude::WorkAheadHook>,
 }
 
 impl StartRequest {
@@ -236,6 +239,7 @@ impl StartRequest {
             test_mode: false,
             pass_limits: Vec::new(),
             node_tiers: Vec::new(),
+            work_ahead: None,
         }
     }
 

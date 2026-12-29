@@ -849,6 +849,49 @@ fn a_pull_request_leaf_opens_its_pull_request_against_the_group_branch() {
 }
 
 #[test]
+fn a_worked_ahead_leaf_opens_its_pull_request_against_its_parents_branch() {
+    let case = case();
+    case.forge.push_pr_find(Ok(None));
+    case.forge.push_pr_open(Ok(info(7, PrState::Open)));
+    let mut file = TaskFile::new("Task goal", Kind::PrShip);
+    file.base = Some("parent/branch".to_string());
+    file.work_ahead_parent = Some("parent-task".into());
+
+    case.try_publish_task(WITH, group_inputs("pull-request"), Some(file))
+        .unwrap();
+
+    let calls = case.forge.calls();
+    let open = calls.iter().find(|call| call.method == "pr_open").unwrap();
+    assert_eq!(open.args[..3], [REPO, "task", "parent/branch"]);
+}
+
+#[test]
+fn a_leaf_whose_parent_landed_since_setup_opens_against_the_group_branch() {
+    let case = case();
+    case.forge.push_pr_find(Ok(None));
+    case.forge.push_pr_open(Ok(info(7, PrState::Open)));
+    let mut stale = TaskFile::new("Task goal", Kind::PrShip);
+    stale.base = Some("parent/branch".to_string());
+    stale.work_ahead_parent = Some("parent-task".into());
+    // The landing cleared the parent and reset the base on disk after the run began.
+    let mut landed = stale.clone();
+    landed.base = Some("main".to_string());
+    landed.work_ahead_parent = None;
+    fs::write(
+        case.world.dir.join("task.toml"),
+        bongos_work_model::io::serialize_task(&landed).unwrap(),
+    )
+    .unwrap();
+
+    case.try_publish_task(WITH, group_inputs("pull-request"), Some(stale))
+        .unwrap();
+
+    let calls = case.forge.calls();
+    let open = calls.iter().find(|call| call.method == "pr_open").unwrap();
+    assert_eq!(open.args[..3], [REPO, "task", "group/feature"]);
+}
+
+#[test]
 fn a_direct_leaf_pushes_nothing_and_opens_nothing() {
     let case = case();
 

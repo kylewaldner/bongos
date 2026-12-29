@@ -13,6 +13,7 @@ fn clock() -> DateTime<Utc> {
 fn claim(progress: Option<Progress>) -> LaneClaim {
     LaneClaim {
         task: TaskId("task-7".to_string()),
+        work_ahead: false,
         runs_on: Some("github".to_string()),
         progress,
     }

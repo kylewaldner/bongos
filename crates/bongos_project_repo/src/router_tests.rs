@@ -86,6 +86,25 @@ fn link_result() -> TaskResult {
 }
 
 #[test]
+fn the_work_ahead_parent_of_a_started_leaf_reaches_the_state_store() {
+    let root = TempDir::new().unwrap();
+    let (repo, loaded) = loaded(&root);
+    let started = commands::StartedWorktree {
+        branch: "l1".to_string(),
+        base: Some("parent".to_string()),
+        base_sha: None,
+        worktree: root.path().join("tree").to_string_lossy().into_owned(),
+        fallback: None,
+        work_ahead_parent: Some("p1".to_string()),
+    };
+    let tree = run_state_only(&repo, &loaded, |tree, ctx| {
+        commands::record_worktree(tree, ctx, "l1", started.clone())
+    });
+    let file = tree.task_by_id("l1").unwrap().file.as_ref().unwrap();
+    assert_eq!(file.work_ahead_parent.as_deref(), Some("p1"));
+}
+
+#[test]
 fn state_only_commands_write_one_transaction_and_no_commit_or_branch() {
     let root = TempDir::new().unwrap();
     let (repo, loaded) = loaded(&root);
