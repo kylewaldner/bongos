@@ -54,7 +54,7 @@ use ::settings::Settings as _;
 use bongos_lanes::{JobRepositories, SummarySections};
 use bongos_project_repo::{
     ApprovalHooks, Contributor, DefinitionRuleSet, LandingChecks, RuleContext, StateExporters,
-    install_contributor, outcome_problems,
+    install_contributor, refusal_diagnostics,
 };
 use bongos_work_engine::registry_engine::NeedsYouRegistry;
 use bongos_work_engine::start_hooks::TaskStartHooks;
@@ -92,13 +92,13 @@ pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
     }
     set.add_check_name(review_checks::GRAPH_REVIEW_CHECK);
     set.add_check_name(review_checks::GRAPH_SETTINGS_CHECK);
-    set.add_tree_check(review_checks::GRAPH_SETTINGS_CHECK, |files, _| {
+    set.add_tree_rule(review_checks::GRAPH_SETTINGS_CHECK, |files, _| {
         let Some(project) = files.definitions().and_then(|tree| tree.project) else {
             return Vec::new();
         };
-        outcome_problems(
+        refusal_diagnostics(
             review_checks::GRAPH_SETTINGS_CHECK,
-            &review_checks::settings_outcome(&project),
+            review_checks::settings_problems(&project),
         )
     });
     set.add_check_name(repos_check::REPOSITORIES_CHECK);
