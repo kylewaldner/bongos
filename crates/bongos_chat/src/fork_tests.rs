@@ -7,22 +7,18 @@
 
 use std::path::{Path, PathBuf};
 
-use bongos_chat_model::{
-    Agent, AgentAdapter as _, ChatRecord, CodexAdapter, Fork, Layout, read_record, record_path,
-    write_record,
-};
+use bongos_chat_model::{Agent, ChatRecord, Fork, Layout, read_record, record_path, write_record};
 use gpui::TestAppContext;
 
 use crate::commands_tests::{
     add_tasks, answer, command_window, dispatch, has_modal, install_waiting_shell_env,
     ready_shell_state, records_in, show_chat, shown, toast_shown,
 };
-use crate::fork::{ForkRequest, ForkTarget, Forked, fork_chat, fork_label};
-use crate::runtime_tests::{Harness, STARTUP, claude_caps, codex_caps, harness, wait_for, write};
+use crate::fork::{ForkRequest, ForkTarget, Forked, fork_chat};
+use crate::runtime_tests::{Harness, STARTUP, claude_caps, harness, wait_for, write};
 use crate::{ChatRuntime, ChatState, HealthState};
 
 const SESSION: &str = "8c1e4f8a-0000-4000-8000-0000000000aa";
-const CODEX_SESSION: &str = "019a1b2c-0000-7000-8000-0000000000bb";
 
 /// What the test task keeps from the agent; none of it may reach a handoff.
 const PRIVATE: [&str; 4] = [
@@ -67,13 +63,7 @@ async fn source_in(
     let mut record = ChatRecord::new(agent, "plan", h.cwd.clone());
     record.name = "Usage audit".to_string();
     record.prompted = true;
-    record.session_id = Some(
-        match agent {
-            Agent::Claude => SESSION,
-            Agent::Codex => CODEX_SESSION,
-        }
-        .to_string(),
-    );
+    record.session_id = Some(SESSION.to_string());
     change(&mut record);
     let path = record_path(scope, &record.id);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -176,10 +166,7 @@ fn request(source: &ChatRecord, target: ForkTarget) -> ForkRequest {
         source_id: source.id.clone(),
         target,
         force_handoff: false,
-        caps: Some(match source.known_agent().unwrap() {
-            Agent::Claude => claude_caps(),
-            Agent::Codex => codex_caps(),
-        }),
+        caps: Some(claude_caps()),
     }
 }
 
@@ -453,87 +440,27 @@ async fn test_a_fork_into_a_task_is_given_the_tasks_list_not_the_sources(cx: &mu
 }
 
 #[gpui::test]
-async fn test_codex_without_fork_is_a_labeled_handoff_with_the_transcript_path(
-    cx: &mut TestAppContext,
-) {
+async fn test_forking_a_codex_chat_is_refused_and_touches_nothing(cx: &mut TestAppContext) {
     let h = ready(cx).await;
-    let transcript = h
-        .home
-        .join(".codex/sessions/2026/11/08")
-        .join(format!("rollout-2026-11-08T10-00-00-{CODEX_SESSION}.jsonl"));
-    write(&transcript, "{}\n");
-    let source = source(&h, Agent::Codex, cx, |_| {}).await;
-    // What the parent's launch left: a fork copies and mentions none of it.
-    crate::launch::write_runtime_dir(
-        &h.runtime_root,
-        &h.runtime_root.join(&source.id),
-        &[(
-            PathBuf::from("codex-instructions.md"),
-            "PARENT-RUNTIME-MARKER\n".to_string(),
-        )],
-    )
-    .unwrap();
-    let help = "-m, --model <model>\n-c, --config <key=value>\nresume\nlogin\n";
-    let mut asked = request(&source, ForkTarget::SameScope);
-    asked.caps = Some(CodexAdapter::new("codex").capabilities_from_help("codex-cli 0.46.0", help));
-    let forked = fork(&h, asked, cx).await.unwrap();
-
-    assert_eq!(forked.fork, Fork::Handoff);
-    assert_eq!(
-        forked.toast(),
-        format!("{}: {} Usage audit", forked.name, fork_label(Fork::Handoff))
-    );
-    assert!(forked.toast().contains("forked as new chat with handoff"));
-    let record = record_of(&h.scope, &forked.chat_id);
-    assert_eq!(record.fork, Some(Fork::Handoff));
-    assert_eq!(record.parent.as_deref(), Some(source.id.as_str()));
-    // The new session's id is captured once the CLI reports it, so it is not asserted here: the
-    // start may have been captured already.
-    wait_for(cx, "the fork to start", STARTUP, |_| {
-        starts(&h, "codex") == 1
+    let source = source(&h, Agent::Claude, cx, |record| {
+        record.agent = "codex".to_string();
     })
     .await;
-    let args = last_args(&h, "codex");
-    assert!(!args.contains(&"fork".to_string()), "{args:?}");
-    assert!(!args.contains(&"resume".to_string()), "{args:?}");
+    let path = record_path(&h.scope, &source.id);
+    let before = std::fs::read(&path).unwrap();
+    let siblings = records_in(&h.scope).len();
 
-    let note = runtime_file(&h, &forked.chat_id, "codex-instructions.md");
-    assert!(note.contains("# Handoff"), "{note}");
-    assert!(note.contains("Usage audit"), "{note}");
-    assert!(note.contains(&transcript.display().to_string()), "{note}");
-    // No parent artifact: not the parent's launch files, and none of the task's private files.
-    for text in [&note, &runtime_file(&h, &forked.chat_id, "context.md")] {
-        assert!(!text.contains("PARENT-RUNTIME-MARKER"));
-        for private in PRIVATE {
-            assert!(!text.contains(private), "{private}");
-        }
-    }
-    assert_eq!(
-        std::fs::read_to_string(
-            h.runtime_root
-                .join(&source.id)
-                .join("codex-instructions.md")
-        )
-        .unwrap(),
-        "PARENT-RUNTIME-MARKER\n"
-    );
-}
-
-#[gpui::test]
-async fn test_codex_with_fork_forks_natively(cx: &mut TestAppContext) {
-    let h = ready(cx).await;
-    let source = source(&h, Agent::Codex, cx, |_| {}).await;
-    let forked = fork(&h, request(&source, ForkTarget::SameScope), cx)
+    let error = fork(&h, request(&source, ForkTarget::SameScope), cx)
         .await
-        .unwrap();
-    assert_eq!(forked.fork, Fork::Native);
-    wait_for(cx, "the fork to start", STARTUP, |_| {
-        starts(&h, "codex") == 1
-    })
-    .await;
-    let args = last_args(&h, "codex");
-    assert_eq!(&args[..2], ["fork", CODEX_SESSION]);
-    assert!(!runtime_file(&h, &forked.chat_id, "codex-instructions.md").contains("# Handoff"));
+        .unwrap_err();
+    assert_eq!(error, bongos_chat_model::RETIRED_CHAT_MESSAGE);
+    cx.run_until_parked();
+    assert_eq!(starts(&h, "claude"), 0);
+    assert_eq!(records_in(&h.scope).len(), siblings);
+    assert!(
+        !h.runtime_root.exists() || std::fs::read_dir(&h.runtime_root).unwrap().next().is_none()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
 #[gpui::test]

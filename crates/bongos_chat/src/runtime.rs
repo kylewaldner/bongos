@@ -20,9 +20,9 @@
 //! back to the state of the last write; a title change never does. The newest change of any kind
 //! is kept in memory ([`ChatRuntime::live_activity`]), which the lists sort live chats by.
 //!
-//! Agents that report their session id only in their own files (Codex) are launched one at a time
-//! per directory: the next launch in a directory waits until the previous one's id was captured
-//! and claimed, at most [`CAPTURE_WINDOW`].
+//! A launch whose session id is read from the CLI's own files afterward is one at a time per
+//! directory: the next launch in a directory waits until the previous one's id was captured and
+//! claimed, at most [`CAPTURE_WINDOW`].
 //!
 //! Nothing starts while `chats.enabled` is false.
 //!
@@ -32,7 +32,7 @@
 //! is a new launch with a new token, so the previous process's reports are rejected. A channel is
 //! pending until its first verified report and live after it. A launch with a channel that exits
 //! with an error within [`EARLY_EXIT`] before any report is started once more without it. Turning
-//! `chats.channels` off moves every chat's channel to off. Codex never gets a channel (D7).
+//! `chats.channels` off moves every chat's channel to off.
 //! A report reaches only the chat it names, and only while it carries that chat's current token;
 //! any other report is dropped silently (D4). A Claude chat's session id is chosen before launch
 //! and needs no capture; a `session_start` report naming another id (a fork launched without
@@ -53,8 +53,8 @@ use bongos_chat_model::channel::state::{
 };
 pub use bongos_chat_model::channel::state::{ChannelStatus, ChatState, MID_TURN, Source};
 use bongos_chat_model::{
-    Agent, Capabilities, CaptureQuery, ChannelOff, ChannelPlan, Fallback, HOOKS, LaunchKind,
-    NamedBy, VERSION_TABLE, adapter_for, from_title,
+    Agent, Capabilities, CaptureQuery, ChannelOff, ChannelPlan, ClaudeAdapter, Fallback, HOOKS,
+    LaunchKind, NamedBy, VERSION_TABLE, from_title,
 };
 use bongos_work_model::{SharedArtifact, Timestamp};
 use futures::FutureExt as _;
@@ -158,6 +158,7 @@ pub struct LiveChat {
     given: Vec<SharedArtifact>,
     fallbacks: Vec<Fallback>,
     missing_skills: Vec<String>,
+    retired_files: Vec<String>,
     record_path: PathBuf,
     cwd: PathBuf,
     command: String,
@@ -310,6 +311,11 @@ impl LiveChat {
     /// The skills of the session type that were not found at launch, for the row.
     pub fn missing_skills(&self) -> &[String] {
         &self.missing_skills
+    }
+
+    /// The retired Codex files in the session type directory, never read, for the row.
+    pub fn retired_files(&self) -> &[String] {
+        &self.retired_files
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -787,6 +793,7 @@ impl ChatRuntime {
             given: Vec::new(),
             fallbacks: Vec::new(),
             missing_skills: Vec::new(),
+            retired_files: Vec::new(),
             record_path,
             cwd: record.cwd.clone(),
             command: agent.as_str().to_string(),
@@ -984,6 +991,8 @@ impl ChatRuntime {
         if !settings.enabled {
             return Err(LaunchError::Off);
         }
+        // A retired or unknown agent is refused before anything is probed, written or started.
+        let agent = request.record.launch_agent()?;
         let chat_id = request.record.id.clone();
         if self.live.contains_key(&chat_id) || self.is_launching(&chat_id) {
             return Err(LaunchError::AlreadyRunning);
@@ -1002,13 +1011,8 @@ impl ChatRuntime {
             .find(|project| project.read(cx).is_local())
             .cloned()
             .ok_or(LaunchError::NoLocalProject)?;
-        let agent = request
-            .record
-            .known_agent()
-            .ok_or_else(|| LaunchError::UnknownAgent(request.record.agent.clone()))?;
         let command = match agent {
             Agent::Claude => settings.claude,
-            Agent::Codex => settings.codex,
         };
         let health = ChatHealth::global(cx);
         let base_env = health
@@ -1317,7 +1321,6 @@ impl ChatRuntime {
         let seen_inputs = terminal.read(cx).keyboard_input_count();
         let coverage = match prepared.agent {
             Agent::Claude => ChannelCoverage::claude(),
-            Agent::Codex => ChannelCoverage::none(),
         };
         let live = ChatLive::start(channel.status, coverage, self.clock.now_ms());
         let initial_state = live.state;
@@ -1332,6 +1335,7 @@ impl ChatRuntime {
             given: prepared.given,
             fallbacks: prepared.spec.fallbacks,
             missing_skills: prepared.missing_skills,
+            retired_files: prepared.retired_files,
             record_path,
             cwd: prepared.spec.cwd,
             command,
@@ -1851,7 +1855,6 @@ impl ChatRuntime {
     /// record it reads already has the `prompted` the runtime saw. A deleted record's runtime
     /// directory goes too.
     fn clean_up(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        let capture = self.capture_query(chat_id, cx);
         let runtime_dir = self.store.read(cx).dirs().runtime.join(chat_id);
         let home = self.home.clone();
         let env = ChatHealth::global(cx)
@@ -1881,7 +1884,6 @@ impl ChatRuntime {
                         live_session.as_deref(),
                         &home,
                         &env,
-                        || capture.as_ref().and_then(CaptureInput::run),
                     );
                     log::info!("chats: cleanup of an unprompted chat: {verdict:?}");
                     verdict == Cleanup::Delete
@@ -1935,7 +1937,6 @@ impl ChatRuntime {
                 .filter_map(|(_, live)| live.session_id.clone()),
         );
         Some(CaptureInput {
-            agent: chat.agent,
             command: chat.command.clone(),
             chat_id: chat_id.to_string(),
             cwd: chat.cwd.clone(),
@@ -1977,7 +1978,6 @@ impl ChatRuntime {
 }
 
 pub(crate) struct CaptureInput {
-    agent: Agent,
     command: String,
     chat_id: String,
     cwd: PathBuf,
@@ -1988,7 +1988,7 @@ pub(crate) struct CaptureInput {
 
 impl CaptureInput {
     pub(crate) fn run(&self) -> Option<String> {
-        adapter_for(self.agent, &self.command).capture_session_id(&CaptureQuery {
+        ClaudeAdapter::new(&self.command).capture_session_id(&CaptureQuery {
             chat_id: &self.chat_id,
             cwd: &self.cwd,
             since: self.since,

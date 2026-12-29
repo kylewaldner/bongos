@@ -1,6 +1,6 @@
 //! The tool-call policy of agent steps as the runner applies it: the policy files of a Claude try,
-//! the fail-closed refusals (a CLI with no settings file, extra arguments that turn the hook off,
-//! a Codex step, declared or routed, under a rule it cannot enforce) and the run's consents.
+//! the fail-closed refusals (a CLI with no settings file, extra arguments that turn the hook off)
+//! and the run's consents.
 //! Each test works in a fresh temporary directory; the Claude CLI is
 //! `test-fixtures/fake-claude-headless`, stopped right after it starts. No test sleeps.
 
@@ -14,7 +14,7 @@ use bongos_chat::{AgentCommand, Health, HealthState};
 use bongos_unattended_model::enforcement::PolicyFiles;
 use bongos_unattended_model::hook;
 use bongos_unattended_model::policy::{Mode, PolicyFile, TASK_UNHOOKED};
-use bongos_workflow_model::record::{Route, RoutedTry};
+use bongos_workflow_model::record::RoutedTry;
 use bongos_workflow_model::{Definition, Failure, FailureReason, NodeKey, RunState, parse};
 use chrono::{TimeZone as _, Utc};
 use serde_json::json;
@@ -538,97 +538,6 @@ fn the_app_runner_proves_a_try_only_from_the_record_of_its_start_with_the_hook()
     assert_eq!(
         proof.unenforced_detail().as_deref(),
         Some("tool Bash ran with no policy hook line (tool use toolu_1)")
-    );
-}
-
-fn codex_flow() -> Definition {
-    parse(&FLOW.replace("[nodes.work]\n", "[nodes.work]\nagent = \"codex\"\n")).unwrap()
-}
-
-#[test]
-fn a_codex_step_with_a_refuse_rule_refuses_to_start_naming_it() {
-    let world = world(SEARCH_POLICY);
-    let definition = codex_flow();
-    let key = key();
-    let state = RunState::default();
-    let failure = app_runner(&world)
-        .start_node(start(&definition, &key, &state, &world.binding, None))
-        .unwrap_err();
-    assert_eq!(failure.reason, FailureReason::PolicyUnenforced);
-    assert_eq!(
-        failure.detail,
-        "the codex runner cannot enforce policy `no-tree-search`; run this step on claude or set policy.mode = audit"
-    );
-}
-
-#[test]
-fn a_codex_step_with_only_a_count_rule_is_refused_for_the_built_in_rules() {
-    // The built-in rules refuse (`nested-agent`) and stop (`secret-pattern`), which a runner
-    // with no hook cannot do; the first is named.
-    let world = world(COUNT_POLICY);
-    let definition = codex_flow();
-    let key = key();
-    let state = RunState::default();
-    let failure = app_runner(&world)
-        .start_node(start(&definition, &key, &state, &world.binding, None))
-        .unwrap_err();
-    assert_eq!(failure.reason, FailureReason::PolicyUnenforced);
-    assert_eq!(
-        failure.detail,
-        "the codex runner cannot enforce policy `nested-agent`; run this step on claude or set policy.mode = audit"
-    );
-}
-
-#[test]
-fn a_codex_step_in_audit_mode_is_not_refused_by_the_policy() {
-    let world = world(SEARCH_POLICY);
-    let definition = codex_flow();
-    let key = key();
-    let state = RunState::default();
-    let audit = PolicyInputs {
-        mode: Some(Mode::Audit),
-        ..world.inputs()
-    };
-    let failure = app_runner_under(&world, audit)
-        .start_node(start(&definition, &key, &state, &world.binding, None))
-        .unwrap_err();
-    // It goes on to the runner itself, which has no Codex support yet.
-    assert_eq!(failure.reason, FailureReason::AgentNotInstalledOrLoggedOut);
-    assert_eq!(failure.detail, "Codex nodes are not supported yet");
-}
-
-#[test]
-fn a_claude_step_routed_to_codex_is_judged_by_the_codex_runner() {
-    let world = world(SEARCH_POLICY);
-    let definition = parse(FLOW).unwrap();
-    let key = key();
-    let state = RunState::default();
-    let routed = RoutedTry {
-        route: Route {
-            tier: "heavy".to_string(),
-            runner: "codex".to_string(),
-            model: Some("m-heavy".to_string()),
-            effort: None,
-            rule: "rule-a".to_string(),
-            escalated_from: None,
-        },
-        commit: "c0ffee".to_string(),
-        effort_dropped: false,
-    };
-    let failure = app_runner(&world)
-        .start_node(start(
-            &definition,
-            &key,
-            &state,
-            &world.binding,
-            Some(routed),
-        ))
-        .unwrap_err();
-    assert_eq!(failure.reason, FailureReason::PolicyUnenforced);
-    assert!(
-        failure.detail.contains("`no-tree-search`"),
-        "{}",
-        failure.detail
     );
 }
 

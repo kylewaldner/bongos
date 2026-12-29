@@ -424,7 +424,7 @@ impl AppReading {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         let now = Instant::now();
         let cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-        let mcp = [AgentKind::Claude, AgentKind::Codex]
+        let mcp = [AgentKind::Claude]
             .into_iter()
             .filter_map(|kind| Some((kind, cache.get(kind, &cwd, now)?.servers.clone())))
             .collect();
@@ -1192,7 +1192,6 @@ impl WorkflowEngine {
         if let Some(health) = ChatHealth::global(cx) {
             let health = health.read(cx);
             env = health.env().clone();
-            // Codex nodes are refused before start in this build, so only Claude is discovered.
             let command = bongos_chat::ChatsSettings::get_global(cx)
                 .claude
                 .command
@@ -4166,10 +4165,6 @@ fn merge_request(context: &SettleContext) -> Option<MergeRequest> {
     })
 }
 
-/// Why a Codex node cannot start in this build.
-pub(crate) const CODEX_UNSUPPORTED: &str =
-    "Codex nodes need Codex support, which is not in this build";
-
 /// The start checks of the app: 04's agent health, the program interpreter lookup and the MCP
 /// servers the background discovery found (`None`, which skips the check, for a CLI that was
 /// never discovered or whose discovery timed out).
@@ -4195,7 +4190,7 @@ impl AppChecks {
         mcp_exclude: Vec<String>,
     ) -> Self {
         let cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-        let mcp = [AgentKind::Claude, AgentKind::Codex]
+        let mcp = [AgentKind::Claude]
             .into_iter()
             .filter_map(|kind| {
                 let found = cache.get(kind, cwd, now)?;
@@ -4219,19 +4214,12 @@ impl AppChecks {
         if let Some(health) = ChatHealth::global(cx) {
             let health = health.read(cx);
             env = health.env().clone();
-            for (kind, agent) in [
-                (AgentKind::Claude, Agent::Claude),
-                (AgentKind::Codex, Agent::Codex),
-            ] {
-                let health = health.health(agent);
-                let verdict = match health.state {
-                    HealthState::NotFound | HealthState::LoggedOut => Err(health.fix.clone()),
-                    HealthState::Ready { .. } | HealthState::Unchecked | HealthState::Waiting => {
-                        Ok(())
-                    }
-                };
-                agents.insert(kind, verdict);
-            }
+            let claude = health.health(Agent::Claude);
+            let verdict = match claude.state {
+                HealthState::NotFound | HealthState::LoggedOut => Err(claude.fix.clone()),
+                HealthState::Ready { .. } | HealthState::Unchecked | HealthState::Waiting => Ok(()),
+            };
+            agents.insert(AgentKind::Claude, verdict);
         }
         let repositories = known_repositories(cx);
         let settings = WorkflowsSettings::get_global(cx);
@@ -4254,9 +4242,6 @@ impl AppChecks {
 
 impl StartChecks for AppChecks {
     fn agent(&self, kind: AgentKind) -> Result<(), String> {
-        if kind == AgentKind::Codex {
-            return Err(CODEX_UNSUPPORTED.to_string());
-        }
         self.agents.get(&kind).cloned().unwrap_or(Ok(()))
     }
 

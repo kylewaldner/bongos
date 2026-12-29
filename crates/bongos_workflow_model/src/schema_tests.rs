@@ -3,8 +3,7 @@ use tempfile::TempDir;
 
 use crate::definition::{FieldType, ItemType, Node, Outcome, OutputField, parse};
 use crate::schema::{
-    CheckError, OutputSchema, TypedValue, check, document, format_errors, json_schema,
-    json_schema_strict, validate,
+    CheckError, OutputSchema, TypedValue, check, document, format_errors, json_schema, validate,
 };
 
 /// The output fields of one node declared with `spec`.
@@ -61,25 +60,7 @@ fn json_schema_covers_every_field_type() {
 }
 
 #[test]
-fn strict_schema_requires_every_property_and_nulls_the_optional_ones() {
-    let schema = json_schema_strict(&json_schema(&every_type()));
-    assert_eq!(
-        schema["required"],
-        json!([
-            "verdict", "summary", "design", "score", "items", "files", "sizes"
-        ])
-    );
-    assert_eq!(
-        schema["properties"]["score"]["type"],
-        json!(["number", "null"])
-    );
-    assert_eq!(
-        schema["properties"]["files"]["type"],
-        json!(["array", "null"])
-    );
-    assert_eq!(schema["properties"]["summary"]["type"], json!("string"));
-    assert_eq!(schema["additionalProperties"], json!(false));
-    // Null is tolerated for an optional field when the result is read.
+fn check_treats_null_as_an_absent_optional_field() {
     let result = check(
         &schema_of(&every_type()),
         &json!({
@@ -445,13 +426,7 @@ fn validate_sorts_errors_by_path() {
 #[test]
 fn validate_accepts_null_for_an_optional_field() {
     let fields = output(r#"{ a = { type = "text" }, b = { type = "number", optional = true } }"#);
-    let strict =
-        OutputSchema::compile(json_schema_strict(&json_schema(&fields)), fields.clone()).unwrap();
-    assert_eq!(validate(&strict, &json!({ "a": "x", "b": null })), Ok(()));
-    assert_eq!(validate(&strict, &json!({ "a": "x", "b": 2 })), Ok(()));
-    // A required field set to null is still an error.
-    assert!(validate(&strict, &json!({ "a": null, "b": null })).is_err());
-    // Non-strict schema: a property outside `required` may be null too.
+    // A property outside `required` may be null.
     let loose = OutputSchema::compile(json_schema(&fields), Vec::new()).unwrap();
     assert_eq!(validate(&loose, &json!({ "a": "x", "b": null })), Ok(()));
 }
@@ -585,7 +560,7 @@ fn naming_both_output_and_output_schema_is_a_load_error() {
 }
 
 #[test]
-fn the_generated_document_and_the_strict_schema_derived_from_it_are_unchanged() {
+fn the_generated_document_is_unchanged() {
     let fields = every_type();
     let generated = json_schema(&fields);
     let pinned = r#"{"additionalProperties":false,"properties":{"design":{"type":"string"},"files":{"items":{"type":"string"},"type":"array"},"items":{"items":{"type":"string"},"type":"array"},"score":{"type":"number"},"sizes":{"items":{"type":"number"},"type":"array"},"summary":{"type":"string"},"verdict":{"enum":["approve","changes"],"type":"string"}},"required":["verdict","summary","design","items"],"type":"object"}"#;
@@ -601,19 +576,6 @@ fn the_generated_document_and_the_strict_schema_derived_from_it_are_unchanged() 
     .nodes[0]
         .clone();
     assert_eq!(node.schema.document(), &json_schema(&node.output));
-    let strict = json_schema_strict(&node.schema.document().clone());
-    assert_eq!(
-        strict,
-        json!({
-            "type": "object",
-            "properties": {
-                "v": { "type": ["string", "null"], "enum": ["x", null] },
-                "t": { "type": "string" },
-            },
-            "required": ["v", "t"],
-            "additionalProperties": false,
-        })
-    );
 }
 
 fn graph_edits_schema_of_field() -> OutputSchema {

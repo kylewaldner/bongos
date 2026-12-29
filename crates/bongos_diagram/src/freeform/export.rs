@@ -56,9 +56,6 @@ const MAX_SCALE: u32 = 8;
 #[derive(Default)]
 pub struct State;
 
-/// Registers this part at start-up.
-pub fn register(_cx: &mut App) {}
-
 /// Adds this part's actions and listeners to the root `div` of a freeform tab. `diagram: export` is
 /// the workspace's ([`handle`]), so there is nothing to add.
 pub fn bind(root: Div, _cx: &Context<DiagramView>) -> Div {

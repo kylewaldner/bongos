@@ -519,9 +519,6 @@ impl DiagramView {
     }
 }
 
-/// Registers this part of diagrams.
-pub fn register(_cx: &mut App) {}
-
 #[cfg(test)]
 #[path = "search_tests.rs"]
 mod tests;

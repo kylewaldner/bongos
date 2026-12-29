@@ -54,8 +54,6 @@ use crate::verify::{
     Sink, Status, VerifyScope, results_of, run_into, select, trusted_requirements,
 };
 
-pub fn init(_cx: &mut App) {}
-
 /// What a requirement that is still running at the deadline fails with, after its name.
 pub const BUDGET_MISSED: &str = "did not finish within the preflight budget";
 

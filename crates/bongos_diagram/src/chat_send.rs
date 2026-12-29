@@ -225,9 +225,6 @@ fn is_freeform(
         .is_some_and(|diagram| diagram.is_freeform())
 }
 
-/// Registers this part of diagrams; nothing to register: the action is the workspace's.
-pub fn register(_cx: &mut App) {}
-
 #[cfg(test)]
 #[path = "chat_send_tests.rs"]
 mod tests;

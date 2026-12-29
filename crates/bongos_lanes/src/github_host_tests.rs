@@ -1539,10 +1539,8 @@ fn a_spread_branch_is_held_to_the_hosted_fan_job_minutes() {
         let mut context = settings.validation_context();
         assert!(context.spread_kinds);
         context.files = FILES.iter().map(|file| file.to_string()).collect();
-        context.mcp_servers = BTreeMap::from([
-            (AgentKind::Claude, BTreeSet::from(["github".to_string()])),
-            (AgentKind::Codex, BTreeSet::from(["linear".to_string()])),
-        ]);
+        context.mcp_servers =
+            BTreeMap::from([(AgentKind::Claude, BTreeSet::from(["github".to_string()]))]);
         validate(&parse(&text).unwrap(), &context)
             .iter()
             .filter(|diagnostic| diagnostic.message.contains("max_minutes"))

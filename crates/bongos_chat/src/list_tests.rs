@@ -179,6 +179,47 @@ async fn test_rows_are_sorted_by_last_active_and_show_every_field(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn test_a_codex_chat_row_is_labeled_retired_and_stays_listed(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let retired = write_chat(
+        &h.scope,
+        &h.cwd,
+        "Old Codex chat",
+        "2026-02-01T10:00:00Z",
+        |record| record.agent = "codex".to_string(),
+    );
+    let unknown = write_chat(
+        &h.scope,
+        &h.cwd,
+        "Gemini chat",
+        "2026-01-01T10:00:00Z",
+        |record| record.agent = "gemini".to_string(),
+    );
+    let before = std::fs::read(record_path(&h.scope, &retired.id)).unwrap();
+    wait_indexed(&h, &[&retired.id, &unknown.id], cx).await;
+    let (workspace, cx) = command_window(&h, cx).await;
+    let list = list(&workspace, cx);
+
+    let listing = listing(&list, cx);
+    let retired_row = row(&listing.open, "Old Codex chat");
+    assert!(retired_row.selectable);
+    let lines = retired_row.lines.join("\n");
+    assert!(lines.contains("agent: codex  type: plan"), "{lines}");
+    assert!(lines.contains("labels: retired agent: codex"), "{lines}");
+    assert!(!lines.contains("unknown agent"), "{lines}");
+    let other = row(&listing.open, "Gemini chat").lines.join("\n");
+    assert!(
+        other.contains("labels: error: unknown agent gemini"),
+        "{other}"
+    );
+    assert!(view_text(&list, cx).contains("Old Codex chat"));
+    assert_eq!(
+        std::fs::read(record_path(&h.scope, &retired.id)).unwrap(),
+        before
+    );
+}
+
+#[gpui::test]
 async fn test_archived_chats_are_collapsed_until_opened(cx: &mut TestAppContext) {
     let h = harness(cx, true, 60, &[]).await;
     let open = write_chat(
@@ -382,15 +423,8 @@ async fn test_the_header_says_a_missing_cli_is_missing_and_how_to_fix_it(cx: &mu
         listing.health
     );
     assert!(fix.contains("chats.agents.claude.command"));
-    // Codex is not affected.
-    assert!(
-        listing
-            .health
-            .iter()
-            .any(|line| line.starts_with("codex: ready")),
-        "{:?}",
-        listing.health
-    );
+    // Only Claude is listed.
+    assert_eq!(listing.health.len(), 1, "{:?}", listing.health);
     let text = view_text(&list, cx);
     assert!(
         text.contains(&format!("claude: not found - {fix}")),
@@ -506,7 +540,7 @@ async fn test_the_list_state_survives_a_new_list(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_the_last_agent_is_saved_and_offered_first_in_a_new_run(cx: &mut TestAppContext) {
     let h = harness(cx, true, 60, &[]).await;
-    // The newest chat on record is claude's; the saved agent wins over it.
+    // A saved agent wins over the newest chat on record.
     let record = write_chat(
         &h.scope,
         &h.cwd,
@@ -517,8 +551,8 @@ async fn test_the_last_agent_is_saved_and_offered_first_in_a_new_run(cx: &mut Te
     wait_indexed(&h, &[&record.id], cx).await;
     assert_eq!(cx.update(|cx| crate::commands::last_agent(cx)), None);
     h.runtime
-        .update(cx, |runtime, cx| runtime.set_last_agent(Agent::Codex, cx));
-    saved(LAST_AGENT_KEY, Some("codex"), cx).await;
+        .update(cx, |runtime, cx| runtime.set_last_agent(Agent::Claude, cx));
+    saved(LAST_AGENT_KEY, Some("claude"), cx).await;
 
     // A runtime of a new run knows nothing in memory.
     let store = h.store.clone();
@@ -528,7 +562,7 @@ async fn test_the_last_agent_is_saved_and_offered_first_in_a_new_run(cx: &mut Te
     assert_eq!(fresh.read_with(cx, |runtime, _| runtime.last_agent()), None);
     assert_eq!(
         cx.update(|cx| crate::commands::last_agent(cx)),
-        Some(Agent::Codex)
+        Some(Agent::Claude)
     );
 }
 
@@ -614,6 +648,33 @@ async fn test_a_missing_skill_and_a_fallback_are_labels_of_a_running_chat(cx: &m
     let listing = listing(&list, cx);
     let lines = listing.open[0].lines.join("\n");
     assert!(lines.contains("missing skill: no-such-skill"), "{lines}");
+}
+
+#[gpui::test]
+async fn test_a_retired_codex_file_is_a_label_and_launch_is_unchanged(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let (workspace, cx) = command_window(&h, cx).await;
+    let list = list(&workspace, cx);
+    let plain = h.start(Agent::Claude, cx).await;
+    wait_indexed(&h, &[&plain], cx).await;
+    let lines = listing(&list, cx).open[0].lines.join("\n");
+    assert!(!lines.contains("retired file"), "{lines}");
+
+    write(
+        &h.types_root.join("implement/codex.toml"),
+        "model = \"x\"\n",
+    );
+    let id = h.start(Agent::Claude, cx).await;
+    wait_indexed(&h, &[&id], cx).await;
+    let listing = listing(&list, cx);
+    let row = listing
+        .open
+        .iter()
+        .find(|row| row.id == id)
+        .expect("the row of the new chat");
+    let lines = row.lines.join("\n");
+    assert!(lines.contains("retired file: codex.toml"), "{lines}");
+    assert!(lines.contains("agent: claude"), "{lines}");
 }
 
 #[test]

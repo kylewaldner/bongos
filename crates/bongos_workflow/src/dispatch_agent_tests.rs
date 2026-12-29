@@ -314,7 +314,6 @@ fn a_node_is_confined_only_while_agent_steps_is_on() {
         world.snapshot.agent_confinement = AgentConfinementSettings {
             agent_steps,
             claude_state_paths: vec!["~/.claude".to_string()],
-            codex_state_paths: Vec::new(),
         };
         let mut kind = AgentNodes::default();
         let state = RunState::default();
