@@ -129,7 +129,8 @@ PY
 }
 
 repository_cloned() { local repo; repo=$(project_field repository); [ -n "$repo" ] && [ -e "$repo/.git" ]; }
-host_file_there() { [ -s "$HOST_FILE" ]; }
+# The file must name the app just launched, so a host.json left by the first run cannot satisfy it.
+host_file_there() { [ -s "$HOST_FILE" ] && [ "$(host_field pid)" = "$APP_PID" ]; }
 
 # temp_files <dir>...: the `.*.tmp*` files left in the directories (not below them).
 temp_files() {
@@ -184,7 +185,8 @@ act type_text "Make"
 act keys Return
 answer "core-a"
 answer "core-note"
-note_saved() { grep -rqF -- "$NOTE_TEXT" "$SCRATCH_DIR" "$DATA_DIR" 2>/dev/null; }
+# Dot-files are skipped: a writer's `.<name>.tmp-*` file exists before its rename.
+note_saved() { grep -rqF --exclude='.*' -- "$NOTE_TEXT" "$SCRATCH_DIR" "$DATA_DIR" 2>/dev/null; }
 poll 30 "the saved note" note_saved || fail "no note holds the saved text under $DATA_DIR"
 [ -d "$SCRATCH_DIR" ] || fail "no scratch store at $SCRATCH_DIR"
 [ -z "$(temp_files "$SCRATCH_DIR")" ] || fail "a temporary file sits in the scratch store: $(temp_files "$SCRATCH_DIR")"

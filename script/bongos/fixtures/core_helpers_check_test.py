@@ -78,6 +78,20 @@ class CoreHelpersCheckTest(unittest.TestCase):
                 self.assertIn(kind, output)
                 self.assertIn("use bongos_core (see CLAUDE.md, Shared core helpers)", output)
 
+    def test_a_new_duration_text_is_counted(self):
+        for name in ("duration_text", "ago", "minutes_ago", "open_for"):
+            with self.subTest(name=name):
+                self.write({"crates/bongos_b/src/b.rs": f"pub fn {name}(ms: i64) -> String {{ String::new() }}\n"})
+                code, output = run(self.root, self.ceilings)
+                os.remove(os.path.join(self.root, "crates/bongos_b/src/b.rs"))
+                self.assertEqual(code, 1, output)
+                self.assertIn("formatter has 2 copies", output)
+
+    def test_a_formatter_name_in_a_test_file_is_not_counted(self):
+        self.write({"crates/bongos_b/src/b_tests.rs": "fn ago() {}\n"})
+        code, output = run(self.root, self.ceilings)
+        self.assertEqual(code, 0, output)
+
     def test_a_lower_count_passes_and_prints_the_number(self):
         os.remove(os.path.join(self.root, "crates/bongos_a/src/a.rs"))
         code, output = run(self.root, self.ceilings)

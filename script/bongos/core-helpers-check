@@ -21,12 +21,12 @@ KINDS = {
     "fs_rename": re.compile(r"\bfs::rename\s*\("),
     "clock_trait": re.compile(r"\btrait\s+\w*Clock\b"),
     "fake_clock": re.compile(r"\b(?:struct|impl)\b.*?\b(?:(?:Fake|Fixed|Test)\w*Clock|NoWait)\b"),
-    "formatter": re.compile(r"\bfn\s+(?:age_ago|format_elapsed|format_age)\b"),
+    "formatter": re.compile(r"\bfn\s+(?:age_ago|format_elapsed|format_age|duration_text|ago|minutes_ago|open_for)\b"),
     "process_probe": re.compile(r"\bfn\s+(?:process_is|pid_alive|process_start_time)\b"),
     "stop_cancel": re.compile(r"\bstruct\s+(?:StopHandle|Cancel)\b"),
 }
-# Kinds whose test files are not counted: a test renames files to set up a case.
-NOT_IN_TESTS = {"fs_rename"}
+# Kinds whose test files are not counted: a test renames files to set up a case, or names a helper ago.
+NOT_IN_TESTS = {"fs_rename", "formatter"}
 ADVICE = "use bongos_core (see CLAUDE.md, Shared core helpers)"
 
 
