@@ -3895,6 +3895,9 @@ name = "bongos_redact"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "regex",
+ "serde_json",
+ "toml 0.8.23",
 ]
 
 [[package]]
