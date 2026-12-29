@@ -47,9 +47,10 @@ pub use list::{
 };
 pub use naming::{MAX_NAME_CHARS, default_name, from_prompt, from_title};
 pub use record::{
-    Agent, ChatRecord, Extra, Fork, Layout, NamedBy, SCHEMA, Timestamp, chats_dir, create_record,
-    is_record_file_name, parse_record, read_record, record_path, serialize_record, timestamp_utc,
-    update_record, write_record,
+    Agent, AgentRefusal, ChatRecord, Extra, Fork, Layout, NamedBy, RETIRED_AGENTS,
+    RETIRED_CHAT_MESSAGE, SCHEMA, Timestamp, chats_dir, create_record, is_record_file_name,
+    parse_record, read_record, record_path, serialize_record, timestamp_utc, update_record,
+    write_record,
 };
 pub use shipped::{HIDDEN_TYPES, PUBLISH_TYPE, SHIPPED_TYPES, ShippedType};
 pub use types::{
