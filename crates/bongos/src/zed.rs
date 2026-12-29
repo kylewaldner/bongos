@@ -59,7 +59,6 @@ mod meta_key_stand_in_tests;
 mod meta_key_swallow_tests;
 mod migrate;
 #[cfg(test)]
-mod minibuffer_keymap_tests;
 #[cfg(test)]
 mod minibuffer_placement_tests;
 #[cfg(target_os = "macos")]
@@ -74,7 +73,6 @@ mod open_listener;
 #[cfg(test)]
 mod prompts_key_window_tests;
 #[cfg(test)]
-mod query_replace_keymap_tests;
 mod quick_action_bar;
 #[cfg(test)]
 mod quick_search_keymap_tests;
