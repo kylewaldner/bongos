@@ -72,6 +72,8 @@ pub mod lanes {
             Adopt,
             /// Accepts the current task graph as the recorded one.
             AcceptGraph,
+            /// Turns step pipelining on or off for the project, in its lanes.toml.
+            TogglePipelining,
             /// Writes the lanes state to a file in the logs folder, for debugging.
             Dump,
             /// Chooses what happens to a task worked ahead of a parent that changed (halted,
@@ -105,6 +107,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<lanes::Pick>(),
         TypeId::of::<lanes::Adopt>(),
         TypeId::of::<lanes::AcceptGraph>(),
+        TypeId::of::<lanes::TogglePipelining>(),
         TypeId::of::<lanes::Dump>(),
         TypeId::of::<lanes::ResolveParentChange>(),
         TypeId::of::<task::Run>(),
@@ -203,6 +206,38 @@ fn accept_graph_action(
     let accepting = accept_graph(repo, ctx, prefix, cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let message = accepted_message(&accepting.await);
+        workspace
+            .update(cx, |workspace, cx| show_toast(workspace, &message, cx))
+            .ok();
+    })
+    .detach();
+}
+
+/// `lanes: toggle pipelining`: flips `[pipeline] enabled` in the project's lanes.toml as the
+/// person who asked (the settings page's switch dispatches it). No key is bound to it.
+fn toggle_pipelining_action(
+    workspace: &mut Workspace,
+    _: &lanes::TogglePipelining,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if !LanesSettings::get_global(cx).enabled {
+        show_toast(workspace, OFF_MESSAGE, cx);
+        return;
+    }
+    let repos = bongos_work::OpenProjectRepos::global(cx).list();
+    let [project] = repos.as_slice() else {
+        show_toast(workspace, ONE_PROJECT_MESSAGE, cx);
+        return;
+    };
+    let repo = project.repo().clone();
+    let prefix = ProjectRepositorySettings::get_global(cx)
+        .branch_prefix
+        .clone();
+    let ctx = WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx));
+    let toggling = bongos_lanes::toggle_pipeline(repo, ctx, prefix, cx);
+    cx.spawn_in(window, async move |workspace, cx| {
+        let message = bongos_lanes::pipeline_set_message(&toggling.await);
         workspace
             .update(cx, |workspace, cx| show_toast(workspace, &message, cx))
             .ok();
@@ -1210,6 +1245,7 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(run_alias_action);
     workspace.register_action(adopt_action);
     workspace.register_action(accept_graph_action);
+    workspace.register_action(toggle_pipelining_action);
     workspace.register_action(resolve_parent_change_action);
     register_action::<lanes::Dump>(workspace);
 }

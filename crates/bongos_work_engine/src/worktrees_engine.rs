@@ -281,6 +281,19 @@ pub fn plan_with(
     layout: &Layout,
     root_override: RootOverride<'_>,
 ) -> Result<Plan, String> {
+    plan_for(tree, id, repositories, layout, root_override, false)
+}
+
+/// [`plan_with`]; `ahead` is set for a leaf a lane works ahead of its parent, which the edge to
+/// that parent blocks and which is started all the same.
+fn plan_for(
+    tree: &WorkTree,
+    id: &str,
+    repositories: &[Repository],
+    layout: &Layout,
+    root_override: RootOverride<'_>,
+    ahead: bool,
+) -> Result<Plan, String> {
     let place = Place::locate(tree, id)?;
     let slug = place.slug();
     if place.task.needs_conversion {
@@ -320,7 +333,7 @@ pub fn plan_with(
             gone_worktree(slug, existing, file.branch.as_deref())
         });
     }
-    if derive::state(place.task, tree) == State::Blocked {
+    if !ahead && derive::state(place.task, tree) == State::Blocked {
         return Err(format!(
             "{slug} is Blocked; task: show blockers says what holds it back"
         ));
@@ -1071,9 +1084,14 @@ pub fn start_task_headless<T: 'static>(
     };
     let planned = {
         let app: &gpui::App = cx;
-        plan_with(&tree, id, &repositories, &layout, &|project, repo| {
-            WorktreeRootResolvers::root(project, repo, app)
-        })
+        plan_for(
+            &tree,
+            id,
+            &repositories,
+            &layout,
+            &|project, repo| WorktreeRootResolvers::root(project, repo, app),
+            work_ahead_parent.is_some(),
+        )
     };
     let request = match planned {
         Ok(Plan::Ready(request)) => {

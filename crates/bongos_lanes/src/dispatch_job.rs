@@ -62,6 +62,9 @@ use crate::store::{
 };
 use crate::task_trees::LaneTaskTrees;
 
+/// The wait of a local lane while it starts the worktree of a leaf worked ahead of its parent.
+const WORK_AHEAD_STARTS_TASK: &str = "starting the worktree of a task worked ahead of its parent";
+
 /// The wait of a lane on a runner while it starts its task's worktree; the hosted job's driver
 /// reads it in the lanes' status, so such a lane does not count as idle.
 pub(crate) use bongos_hosted::job::RUNNER_STARTS_TASK;
@@ -131,8 +134,9 @@ pub(crate) fn transient_start_refusal(
         })
 }
 
-/// The task a lane starts itself when its job has no task worktree: only on an engine with a
-/// runner label, and only for a job of a task.
+/// The task a lane starts itself when its job has no task worktree on an engine with a runner
+/// label, and only for a job of a task. (`start_task_on_runner` also starts a
+/// leaf worked ahead of its parent, on any engine.)
 pub(crate) fn runner_task_to_start<'a>(
     runner: Option<&str>,
     subject: &'a RunSubject,
@@ -799,9 +803,17 @@ impl Dispatcher {
                 if refusal.kind == RefusalKind::NoTaskWorktree
                     && self.start_task_on_runner(pending, cx) =>
             {
-                Some(Cleared::Wait(WaitReason::Environment(
-                    RUNNER_STARTS_TASK.to_string(),
-                )))
+                // The hosted driver reads the runner's wait; a local lane starting a leaf worked
+                // ahead of its parent says what it does instead.
+                let reason = if crate::engine_scope::EngineScope::current(cx)
+                    .runner
+                    .is_some()
+                {
+                    RUNNER_STARTS_TASK
+                } else {
+                    WORK_AHEAD_STARTS_TASK
+                };
+                Some(Cleared::Wait(WaitReason::Environment(reason.to_string())))
             }
             Err(refusal) if environment_refusal(refusal.kind) => {
                 Some(Cleared::Wait(WaitReason::Environment(refusal.to_string())))
@@ -810,14 +822,28 @@ impl Dispatcher {
         }
     }
 
-    /// On an engine with a runner label nobody starts a task by hand, so the lane starts the
-    /// task of `pending` itself (its worktree, cut from the fetched remote), as `task: start`
-    /// would, and its lane is evaluated again once that is done. Whether a start began now or is
-    /// under way; `false` on any other engine, whose lane waits for a person.
+    /// On an engine with a runner label nobody starts a task by hand, and nobody can start a leaf
+    /// worked ahead of its parent, so the lane starts the task of `pending` itself (its worktree,
+    /// cut from the fetched remote), as `task: start` would, and its lane is evaluated again once
+    /// that is done. True when a start began now or is under way; false when the lane waits for a
+    /// person.
     fn start_task_on_runner(&self, pending: &PendingJob, cx: &mut App) -> bool {
         let runner = crate::engine_scope::EngineScope::current(cx).runner;
-        let Some(task) = runner_task_to_start(runner.as_deref(), &pending.job.subject) else {
-            return false;
+        let records = self.parts().writer.read(read_work_ahead).ok();
+        let ahead = |task: &TaskId| {
+            records
+                .as_ref()
+                .and_then(|records| records.get(task))
+                .filter(|record| record.state == WorkAheadState::Active)
+        };
+        let task = match runner_task_to_start(runner.as_deref(), &pending.job.subject) {
+            Some(task) => task,
+            // A leaf a lane works ahead of its parent waits on that parent, so no person can
+            // start it by hand: its lane starts it, on any engine.
+            None => match &pending.job.subject {
+                RunSubject::Task(task) if ahead(task).is_some() => task,
+                _ => return false,
+            },
         };
         if bongos_work_engine::WorkStore::global(cx).is_none() {
             return false;
@@ -836,17 +862,7 @@ impl Dispatcher {
         );
         let id = task.0.clone();
         // A leaf worked ahead of its parent starts with that parent named, from its active record.
-        let work_ahead_parent =
-            self.parts()
-                .writer
-                .read(read_work_ahead)
-                .ok()
-                .and_then(|records| {
-                    records
-                        .get(task)
-                        .filter(|record| record.state == WorkAheadState::Active)
-                        .map(|record| record.parent.0.clone())
-                });
+        let work_ahead_parent = ahead(task).map(|record| record.parent.0.clone());
         // The start reads the work store, so it runs in an entity of its own, kept until it ends.
         let starter = cx.new(|_| RunnerTaskStarter);
         let starting = starter.update(cx, |_, cx| {

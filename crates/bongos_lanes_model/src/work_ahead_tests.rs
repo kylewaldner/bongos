@@ -509,6 +509,26 @@ mod eligibility {
         );
     }
 
+    // A leaf that waits on its parent is Blocked; a rule that names ready or in-progress still
+    // gives it its workflow when a lane works it ahead.
+    #[test]
+    fn a_blocked_leaf_matches_a_rule_that_names_ready() {
+        let table = parse(
+            "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\nrules = [\"build\"]\n\n\
+             [rules.build]\nstate = [\"ready\", \"in-progress\"]\nworkflow = \"w\"\n\n\
+             [pipeline]\nenabled = true\n",
+        )
+        .unwrap();
+        let state = LanesState::default();
+        let mut b = after(ready("b"), "a", false);
+        b.state = TaskState::Blocked;
+        let graph = under_t(&["a", "b"], vec![in_review("a"), b]);
+        assert_eq!(
+            picked(&pick(&graph, &state, &table, &lane(1), &on())),
+            ("b".to_string(), worked_ahead("a", "after"))
+        );
+    }
+
     // b is in review ahead of a with no record of it: c still waits for a to be done.
     #[test]
     fn a_missing_record_on_the_parent_still_refuses() {

@@ -8,6 +8,7 @@ pub mod binding;
 pub mod graph;
 pub mod group_jobs;
 pub mod picker;
+pub mod pipeline_edit;
 pub mod problem;
 pub mod rank;
 pub mod stamp;
