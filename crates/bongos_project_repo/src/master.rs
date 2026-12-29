@@ -348,10 +348,9 @@ impl ProjectRepo {
                 return Ok(status);
             }
         }
-        Ok(self
-            .check_master_once(holder, true)
+        self.check_master_once(holder, true)
             .await?
-            .context("the last check of master answers what it saw")?)
+            .context("the last check of master answers what it saw")
     }
 
     /// The landing state `main` is compared with: the marker of a landing in flight and the

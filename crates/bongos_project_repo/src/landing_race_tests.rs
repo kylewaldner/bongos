@@ -93,7 +93,7 @@ fn a_master_check_that_a_landing_overtakes_reads_again_instead_of_refusing() {
     let copy = new_copy(&repo, "amber-otter-0001", &author);
     add_task(&copy, "alpha", "a1");
     let old = main_commit(&repo);
-    let overtaken: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(Some(copy.change_id.clone())));
+    let overtaken: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(Some(copy.change_id)));
     let landed_in_probe: Arc<Mutex<Option<LandingResult>>> = Arc::new(Mutex::new(None));
     {
         let repo_in_probe = repo.clone();
