@@ -1626,13 +1626,8 @@ impl WorkflowEngine {
         }))
     }
 
-    /// Checks the definition `name`, or every definition with no name.
-    pub fn validate(&self, name: Option<&str>) -> Result<Report, DefinitionError> {
-        definitions::validate_definitions(&self.dirs, name)
-    }
-
-    /// [`Self::validate`] over `dirs`, such as the layers [`Self::dirs_for`] built, under
-    /// `context`, such as `WorkflowsSettings::validation_context`, with the hooks of `rules`.
+    /// Checks the definition `name`, or every definition with no name, over `dirs`, such as the
+    /// layers [`Self::dirs_for`] built, under `context`, such as `WorkflowsSettings::validation_context`, with the hooks of `rules`.
     pub fn validate_in(
         &self,
         dirs: &LayerDirs,

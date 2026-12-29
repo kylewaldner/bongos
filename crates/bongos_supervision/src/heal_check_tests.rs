@@ -173,7 +173,29 @@ fn heal_check_validate_in_copy_reports_a_broken_definition() {
         "schema = 1\nname = \"build\"\nstart = \"missing\"\n[ends.done]\nkind = \"success\"\n",
     )
     .unwrap();
-    let problems = validate_in_copy(temp.path(), "build");
+    let problems = validate_in_copy(temp.path(), "build", None);
     assert!(!problems.is_empty());
     assert!(problems[0].starts_with("workflows/build"), "{problems:?}");
+}
+
+const NEEDS_DEFINITION: &str = "schema = 1\nname = \"build\"\nstart = \"work\"\n\n[nodes.work]\nkind = \"agent\"\nprompt = \"p\"\nneeds = [\"m\"]\noutput = { summary = { type = \"text\" } }\nroutes = [{ to = \"done\" }]\n\n[ends.done]\nkind = \"success\"\n";
+
+#[test]
+fn heal_check_validate_in_copy_takes_needs_only_with_a_declared_rule() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("definitions/workflows/build");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("workflow.toml"), NEEDS_DEFINITION).unwrap();
+    std::fs::write(dir.join("p"), "Work.").unwrap();
+    let declared: bongos_workflow_model::NodeKeyRule = Arc::new(|_| Vec::new());
+    assert_eq!(
+        validate_in_copy(temp.path(), "build", Some(declared)),
+        Vec::<String>::new()
+    );
+    let refused = validate_in_copy(temp.path(), "build", None);
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(
+        refused[0].ends_with(bongos_workflow::NEEDS_NOT_AVAILABLE),
+        "{refused:?}"
+    );
 }

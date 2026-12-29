@@ -396,6 +396,12 @@ fn a_node_with_needs_is_clean_with_pools_on_and_refused_with_pools_off() {
             expected.len(),
             "landing, pools {enabled}: {lines:?}"
         );
+        for line in &lines {
+            assert!(
+                line.contains(bongos_workflow::NEEDS_NOT_AVAILABLE),
+                "landing, pools {enabled}: {line}"
+            );
+        }
     }
 }
 
