@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::paths::{CHECKOUT_CACHES_DIR, checkout_cache_dir, expand_home, project_hex};
+use crate::paths::{BongosDirs, CHECKOUT_CACHES_DIR, checkout_cache_dir, expand_home, project_hex};
 
 #[test]
 fn project_hex_is_the_first_twelve_digits_of_the_sha256() {
@@ -43,5 +43,25 @@ fn expand_home_leaves_other_paths_as_written() {
         "",
     ] {
         assert_eq!(expand_home(text, home), PathBuf::from(text), "{text:?}");
+    }
+}
+
+#[test]
+fn bongos_dirs_match_the_free_functions() {
+    for (data, checkout) in [
+        ("/data", "/work/app"),
+        ("/home/someone/.local/share/bongos", "/work/other app"),
+        ("relative", ""),
+    ] {
+        let dirs = BongosDirs::new(data);
+        assert_eq!(dirs.data_dir(), Path::new(data));
+        assert_eq!(
+            dirs.engine_checkouts_dir(),
+            Path::new(data).join(CHECKOUT_CACHES_DIR)
+        );
+        assert_eq!(
+            dirs.checkout_cache_dir(Path::new(checkout)),
+            checkout_cache_dir(Path::new(data), Path::new(checkout))
+        );
     }
 }

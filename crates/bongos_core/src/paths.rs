@@ -35,3 +35,34 @@ pub fn expand_home(path: &str, home: &Path) -> PathBuf {
         None => PathBuf::from(path),
     }
 }
+
+/// The layout of a bongos data directory: the directory the caller got from `paths::data_dir()`
+/// and the folders under it that migrated crates compute. It offers the same paths as the
+/// free functions in this module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BongosDirs {
+    data_dir: PathBuf,
+}
+
+impl BongosDirs {
+    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            data_dir: data_dir.into(),
+        }
+    }
+
+    /// The data directory itself.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// The folder that holds the caches of engines started from checkouts.
+    pub fn engine_checkouts_dir(&self) -> PathBuf {
+        self.data_dir.join(CHECKOUT_CACHES_DIR)
+    }
+
+    /// The cache directory of the engine of `checkout`, as [`checkout_cache_dir`].
+    pub fn checkout_cache_dir(&self, checkout: &Path) -> PathBuf {
+        checkout_cache_dir(&self.data_dir, checkout)
+    }
+}
