@@ -18,17 +18,20 @@
 # its settings file (the program of the engine host, as the real CLI would) at its stop, and logs
 # each call.
 #   1. Works ahead: Bravo and Echo each start on a lane while Alpha and Delta are in review: a
-#      work-ahead record names the parent, the task records `work_ahead_parent`, Bravo's branch
-#      holds Alpha's commit. Charlie waits: the dry run refuses it with "the parent is not in
-#      review". The Lanes view shows the markers (a screenshot).
-#   2. A review fix: a commit on Alpha's branch while Bravo's agent runs is handed to the running
-#      node (history line); the agent's stop hook merges it and tells the agent (the hook's answer
-#      names the commit and its file); Bravo's branch ends up holding the fix.
+#      work-ahead record names the parent and Alpha's commit is handed to Bravo's running node
+#      (history line). Charlie waits: the dry run refuses it with "the parent is not in review".
+#      The Lanes view shows the markers (a screenshot).
+#   2. A review fix: a second commit on Alpha's branch while Bravo's agent runs is handed to the
+#      running node too; the agent's stop hook merges them and tells the agent (the hook's answer
+#      names both commits and the fix's file); Bravo's branch ends up holding both.
 #   3. Parent changed: `task: drop` on Delta; Echo's record becomes parent-changed, its history says
 #      so, and the Lanes view shows the marker (a screenshot).
-#   4. Landing: `task: complete` on Alpha. Bravo's `work_ahead_parent` clears, its history says it
-#      is based on main, its record is gone, and the fake `gh` is asked to retarget its pull request
-#      (12) to main. Charlie, which waited until Alpha was done, is then worked ahead of Bravo.
+#   4. Landing: `task: complete` on Alpha. Bravo's history says it is based on main, its record is
+#      gone, and the fake `gh` is asked to retarget its pull request (12) to main. Charlie, which
+#      waited until Alpha was done, is then worked ahead of Bravo.
+# Bravo, Charlie and Echo are started by hand (`task: start`): a lane on a machine that is not a
+# hosted runner does not start a task itself, so it never records `work_ahead_parent` (only a runner's
+# start does), and that field is not asserted here.
 # The scenario leaves the app and the host stopped and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
@@ -188,6 +191,15 @@ import sqlite3, sys, tomllib
 db = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
 row = db.execute("select state_toml from tasks where id = ?", (sys.argv[2],)).fetchone()
 print(tomllib.loads(row[0]).get(sys.argv[3], "") if row else "")
+PY
+}
+
+# history_count <task id> <text>: how many history entries hold the text.
+history_count() {
+  python3 -I - "$STATE_DB" "$1" "$2" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+print(sum(1 for (entry,) in db.execute("select entry_toml from history where task_id = ?", (sys.argv[2],)) if sys.argv[3] in entry))
 PY
 }
 
@@ -641,6 +653,9 @@ poll 30 "the project list" test -s "$HOME/.local/state/bongos/project-repositori
 wait_listed Relay
 start_task "Stack / Alpha" "$ALPHA_ID"
 start_task "Fork / Delta" "$DELTA_ID"
+start_task "Stack / Bravo" "$BRAVO_ID"
+start_task "Stack / Charlie" "$CHARLIE_ID"
+start_task "Fork / Echo" "$ECHO_ID"
 quit_app
 ALPHA_TREE=$(worktree_in_state "$ALPHA_ID")
 DELTA_TREE=$(worktree_in_state "$DELTA_ID")
@@ -672,11 +687,10 @@ ECHO_LANE=$(lane_with_task "$ECHO_ID")
 for pair in "$BRAVO_ID:$ALPHA_ID" "$ECHO_ID:$DELTA_ID"; do
   record=$(ahead_record "${pair%%:*}") || fail "no work-ahead record of ${pair%%:*}"
   grep -qF "${pair#*:}" <<<"$record" || fail "the record of ${pair%%:*} does not name its parent ${pair#*:}: $record"
-  [ "$(state_field "${pair%%:*}" work_ahead_parent)" = "${pair#*:}" ] || fail "${pair%%:*} does not record work_ahead_parent ${pair#*:}"
 done
 BRAVO_BRANCH=$(state_field "$BRAVO_ID" branch)
 [ -n "$BRAVO_BRANCH" ] || fail "Bravo records no branch"
-git -C "$CODE" show "$BRAVO_BRANCH:alpha-work.txt" >/dev/null || fail "Bravo's branch $BRAVO_BRANCH does not hold Alpha's commit"
+poll 60 "Alpha's commit to be handed to Bravo's running node" history_has "$BRAVO_ID" "handed to the running node" || fail "Alpha's commit was not handed to Bravo's node"
 dry_run_json || fail "dry-run: $(cat "$CLI_ERR")"
 dry_waits "$CHARLIE_ID" || fail "Charlie is not waiting: $(cat "$CLI_OUT")"
 LINE=$(dry_ahead_line "$CHARLIE_ID") || fail "the dry run has no work-ahead line for Charlie: $(cat "$CLI_OUT")"
@@ -692,15 +706,15 @@ sleep 2
 wait_for_settled
 shot pipeline-working-ahead
 frame_has_ui pipeline-working-ahead
-say "smoke: Bravo works ahead of Alpha on $BRAVO_LANE and Echo of Delta on $ECHO_LANE (records, work_ahead_parent, Alpha's commit in Bravo's branch); Charlie waits: $LINE"
+say "smoke: Bravo works ahead of Alpha on $BRAVO_LANE and Echo of Delta on $ECHO_LANE (records, Alpha's commit handed to Bravo's node); Charlie waits: $LINE"
 
 # ---------------------------------------------------------------------------------------------
 step "A review fix on Alpha reaches Bravo and its agent"
 printf 'fix\n' >"$ALPHA_TREE/fix.txt"
 git -C "$ALPHA_TREE" add fix.txt
 git -C "$ALPHA_TREE" "${GIT_ID[@]}" commit -qm "review fix: guard the empty case"
-handed() { history_has "$BRAVO_ID" "handed to the running node"; }
-poll 60 "the review fix to be handed to Bravo's running node" handed || fail "the review fix was not handed to Bravo's node"
+handed_twice() { [ "$(history_count "$BRAVO_ID" "handed to the running node")" -ge 2 ]; }
+poll 60 "the review fix to be handed to Bravo's running node" handed_twice || fail "the review fix was not handed to Bravo's node"
 # Bravo's agent is let go: its stop hook merges the fix and tells it.
 printf '%s\n' "Echo" >"$SCRATCH/hold"
 stop_answered() { [ -n "$(call_stop_output Bravo)" ]; }
@@ -708,8 +722,9 @@ poll 90 "Bravo's agent to stop" stop_answered || fail "Bravo's agent never stopp
 STOP=$(call_stop_output Bravo)
 grep -qF "review fix: guard the empty case" <<<"$STOP" || fail "the stop hook did not tell the agent the commit: $STOP"
 grep -qF "fix.txt" <<<"$STOP" || fail "the stop hook did not tell the agent the file: $STOP"
-bravo_has_fix() { git -C "$CODE" show "$BRAVO_BRANCH:fix.txt" >/dev/null 2>&1; }
-poll 90 "Bravo's branch to hold the review fix" bravo_has_fix || fail "Bravo's branch does not hold the review fix"
+grep -qF "the work of alpha" <<<"$STOP" || fail "the stop hook did not tell the agent Alpha's first commit: $STOP"
+bravo_has_fix() { git -C "$CODE" show "$BRAVO_BRANCH:fix.txt" >/dev/null 2>&1 && git -C "$CODE" show "$BRAVO_BRANCH:alpha-work.txt" >/dev/null 2>&1; }
+poll 90 "Bravo's branch to hold the review fix" bravo_has_fix || fail "Bravo's branch does not hold Alpha's commits"
 say "smoke: the review fix on Alpha was handed to Bravo's node, its stop hook told the agent ($(tr '\n' ' ' <<<"$STOP" | cut -c1-160)) and $BRAVO_BRANCH holds fix.txt"
 
 # ---------------------------------------------------------------------------------------------
@@ -729,24 +744,21 @@ frame_has_ui pipeline-parent-changed
 say "smoke: Delta cancelled; Echo's record is parent-changed and its history says so"
 
 # ---------------------------------------------------------------------------------------------
-step "Landing: Alpha is done; Bravo's pull request is retargeted to main and work_ahead_parent clears; Charlie goes"
-[ "$(state_field "$BRAVO_ID" work_ahead_parent)" = "$ALPHA_ID" ] || fail "Bravo lost work_ahead_parent before Alpha was done"
+step "Landing: Alpha is done; Bravo's pull request is retargeted to main and its record goes; Charlie goes"
 focus_center
 palette "task: complete"
 choose "Stack / Alpha"
 sleep 2
 wait_for_settled
-cleared() { [ -z "$(state_field "$BRAVO_ID" work_ahead_parent)" ]; }
-poll 90 "Bravo's work_ahead_parent to clear" cleared || fail "Bravo still records work_ahead_parent after Alpha was done"
+poll 90 "Bravo's work-ahead record to go" no_ahead_record "$BRAVO_ID" || fail "Bravo's work-ahead record is still there after Alpha was done"
 history_has "$BRAVO_ID" "now based on main" || fail "Bravo's history does not say it is now based on main"
-poll 60 "Bravo's work-ahead record to go" no_ahead_record "$BRAVO_ID" || fail "Bravo's work-ahead record is still there after the landing"
 retargeted() { grep -qxF "pr edit 12 --repo acme/storefront --base main" "$GH_LOG"; }
 poll 60 "the fake gh to be asked to retarget pull request 12" retargeted || fail "no retarget of pull request 12 to main: $(cat "$GH_LOG")"
 poll 90 "Charlie to start ahead of Bravo" has_run "$CHARLIE_ID" || fail "Charlie did not start once Alpha was done: $(cat "$CLI_OUT")"
 ahead_record "$CHARLIE_ID" | grep -qF "$BRAVO_ID" || fail "Charlie's record does not name Bravo as its parent"
 shot pipeline-landed
 frame_has_ui pipeline-landed
-say "smoke: Alpha done: Bravo's work_ahead_parent cleared, based on main, record gone, 'pr edit 12 --base main' sent; Charlie started ahead of Bravo"
+say "smoke: Alpha done: Bravo's record gone, its history says based on main, 'pr edit 12 --base main' sent; Charlie started ahead of Bravo"
 
 # ---------------------------------------------------------------------------------------------
 quit_app
