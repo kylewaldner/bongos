@@ -10,17 +10,12 @@ use bongos_window::test_support::split_center;
 use editor::Editor;
 use fs::FakeFs;
 use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Context, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, Render, SharedString, Task,
-    TestAppContext, VisualTestContext, Window, WindowHandle, div,
+    App, AppContext as _, BorrowAppContext as _, Entity, EntityId, Focusable, SharedString, Task,
+    TestAppContext, VisualTestContext, Window,
 };
-use project::{Fs as _, Project, ProjectPath};
-use serde_json::json;
+use project::{Fs as _, ProjectPath};
 use settings::{KeymapFile, SettingsStore};
-use workspace::{
-    AppState, MinibufferRouting, MultiWorkspace, Pane, SaveIntent, Workspace, WorkspaceHandle as _,
-    item::{Item, ItemEvent},
-};
+use workspace::{MinibufferRouting, Pane, SaveIntent, Workspace, WorkspaceHandle as _};
 use zed_actions::minibuffer;
 
 use crate::actions::KillBuffer;
