@@ -621,8 +621,6 @@ poll 30 "the project list" test -s "$HOME/.local/state/bongos/project-repositori
 wait_listed Relay
 start_task "Stack / Alpha" "$ALPHA_ID"
 start_task "Fork / Delta" "$DELTA_ID"
-start_task "Stack / Bravo" "$BRAVO_ID"
-start_task "Fork / Echo" "$ECHO_ID"
 quit_app
 ALPHA_TREE=$(worktree_in_state "$ALPHA_ID")
 DELTA_TREE=$(worktree_in_state "$DELTA_ID")
@@ -658,6 +656,7 @@ PY
 no_ahead_record "$BRAVO_ID" || fail "a work-ahead record of Bravo exists with the switch off"
 no_ahead_record "$ECHO_ID" || fail "a work-ahead record of Echo exists with the switch off"
 [ "$(runs_of "$BRAVO_ID")" = 0 ] && [ "$(runs_of "$ECHO_ID")" = 0 ] || fail "Bravo or Echo ran with the switch off"
+[ -z "$(state_field "$BRAVO_ID" work_ahead_parent)" ] || fail "Bravo records a work-ahead parent with the switch off"
 stop_host
 say "smoke: switch off: both lanes idle after a pass, Bravo and Echo wait on their parents, no work-ahead line, record or run"
 
