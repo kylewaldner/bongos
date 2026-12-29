@@ -1,0 +1,12 @@
+schema = 1
+name = "rebalance"
+start = "work"
+
+[nodes.work]
+kind = "agent"
+prompt = "work.md"
+rebalance = true
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"

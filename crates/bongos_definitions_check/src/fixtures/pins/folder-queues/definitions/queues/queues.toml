@@ -1,0 +1,5 @@
+schema = 1
+[[queue]]
+name = "fixes"
+item = { test = { type = "text" } }
+task_field = "task"

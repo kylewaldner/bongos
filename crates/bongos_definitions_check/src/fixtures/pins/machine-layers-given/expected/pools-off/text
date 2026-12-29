@@ -1,0 +1,29 @@
+Definitions
+definitions/lanes/lanes.toml:7: lanes: pulls are not available yet
+definitions/queues/queues.toml: schema: not a known file or folder of definitions/
+
+Not checked (needs GitHub)
+  token reach
+  secrets
+  repository settings
+  workflow files on the host
+  project repository remote
+  change-relative landing checks
+  usage-dependent start rules
+  files outside definitions/
+
+Machine checks run
+  profile-layer
+
+Machine checks not run
+  mcp-servers
+  spread-limit
+  installed-profiles
+  protected-locations
+  repositories-valid
+  agent-clis
+  mcp-exclude
+  program-interpreters
+  open-projects
+
+2 problems (definitions 2, machine 0, hosted offline 0)

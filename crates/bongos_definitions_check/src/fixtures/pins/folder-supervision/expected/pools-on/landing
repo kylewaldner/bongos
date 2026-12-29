@@ -1,0 +1,3 @@
+supervision/compatibility.toml: supervision/compatibility.toml: invalid array
+expected `]`
+supervision/protected.toml: supervision/protected.toml: expected `.`, `=`
