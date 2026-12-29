@@ -426,6 +426,27 @@ pub fn check_parsed_from(
     base: ValidationContext,
     adjust: impl FnOnce(&Definition, &mut ValidationContext),
 ) -> (DefinitionReport, Option<Definition>) {
+    check_parsed_judging(source, resolved, base, NeedsJudge::Registered, adjust)
+}
+
+/// Who judges the nodes' `needs` while a definition is checked.
+#[derive(Clone, Copy)]
+pub enum NeedsJudge {
+    /// The validator set in this process ([`crate::NodeNeeds::set`]), as the app judges them.
+    Registered,
+    /// Exactly this validator, whatever this process set: `None` refuses every `needs` as not
+    /// available (a check with no app, judging under settings of its own).
+    Exactly(Option<crate::NeedsValidator>),
+}
+
+/// [`check_parsed_from`] with the nodes' `needs` judged by `needs`.
+pub fn check_parsed_judging(
+    source: &dyn DefinitionSource,
+    resolved: &Resolved,
+    base: ValidationContext,
+    needs: NeedsJudge,
+    adjust: impl FnOnce(&Definition, &mut ValidationContext),
+) -> (DefinitionReport, Option<Definition>) {
     let mut report = DefinitionReport {
         name: resolved.name.clone(),
         layer: resolved.layer,
@@ -477,7 +498,12 @@ pub fn check_parsed_from(
     report.warnings = definition.warnings();
     report.diagnostics = validate(&definition, &context);
     // A node's `needs` is judged by whoever reads it, or refused when nothing does.
-    let needs = crate::admission::NodeNeeds::check(&definition);
+    let needs = match needs {
+        NeedsJudge::Registered => crate::admission::NodeNeeds::check(&definition),
+        NeedsJudge::Exactly(validator) => {
+            crate::admission::NodeNeeds::check_with(&definition, validator)
+        }
+    };
     if !needs.is_empty() {
         report.diagnostics.extend(needs);
         report.diagnostics.sort_by_key(|diagnostic| diagnostic.line);
@@ -687,7 +713,7 @@ pub fn validate_definitions_from(
     context: &ValidationContext,
     rules: &DefinitionRuleSet,
 ) -> Result<Report, DefinitionError> {
-    validate_from(source, None, name, context, rules)
+    validate_from(source, None, name, context, rules, NeedsJudge::Registered)
 }
 
 /// [`validate_definitions_from`] over the workflows of a project's definitions: `definitions` is
@@ -700,11 +726,22 @@ pub fn validate_project_definitions_from(
     context: &ValidationContext,
     rules: &DefinitionRuleSet,
 ) -> Result<Report, DefinitionError> {
+    validate_project_definitions_judging(definitions, name, context, rules, NeedsJudge::Registered)
+}
+
+/// [`validate_project_definitions_from`] with the nodes' `needs` judged by `needs`.
+pub fn validate_project_definitions_judging(
+    definitions: &dyn DefinitionSource,
+    name: Option<&str>,
+    context: &ValidationContext,
+    rules: &DefinitionRuleSet,
+    needs: NeedsJudge,
+) -> Result<Report, DefinitionError> {
     let workflows = SubSource {
         inner: definitions,
         prefix: WORKFLOWS_FOLDER,
     };
-    validate_from(&workflows, Some(definitions), name, context, rules)
+    validate_from(&workflows, Some(definitions), name, context, rules, needs)
 }
 
 /// Checks the definitions of `source` (rooted at a workflows folder); the hooks read `project`
@@ -715,6 +752,7 @@ fn validate_from(
     name: Option<&str>,
     context: &ValidationContext,
     rules: &DefinitionRuleSet,
+    needs: NeedsJudge,
 ) -> Result<Report, DefinitionError> {
     let listing = source
         .list("")
@@ -746,7 +784,7 @@ fn validate_from(
             prefix: dir,
         };
         let (mut found, definition) =
-            check_parsed_from(&view, &resolved, context.clone(), |_, _| {});
+            check_parsed_judging(&view, &resolved, context.clone(), needs, |_, _| {});
         if let Some(definition) = definition {
             let hook_view = HookView {
                 own: &view,
