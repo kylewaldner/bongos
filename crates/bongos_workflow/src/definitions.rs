@@ -475,8 +475,8 @@ pub fn check_parsed_from(
     adjust(&definition, &mut context);
     report.warnings = definition.warnings();
     report.diagnostics = validate(&definition, &context);
-    // A node's `needs` is judged by whoever reads it, or refused when nothing does.
-    let needs = crate::admission::NodeNeeds::check(&definition);
+    // A node's `needs` is judged by the rule its key's contributor declared, or refused when none did.
+    let needs = crate::admission::check_needs(&definition, context.needs.as_ref());
     if !needs.is_empty() {
         report.diagnostics.extend(needs);
         report.diagnostics.sort_by_key(|diagnostic| diagnostic.line);
@@ -605,7 +605,8 @@ pub fn validate_definitions_in(
     rules: &DefinitionRuleSet,
 ) -> Result<Report, DefinitionError> {
     let check = |resolved: &Resolved| {
-        let (mut report, definition) = check_parsed_in(resolved, context.clone(), |_, _| {});
+        let context = context.clone().with_needs(rules.node_key_rule("needs"));
+        let (mut report, definition) = check_parsed_in(resolved, context, |_, _| {});
         if let Some(definition) = definition {
             report
                 .diagnostics
@@ -732,6 +733,7 @@ fn validate_from(
         }
         names.retain(|dir| *dir == name);
     }
+    let context = &context.clone().with_needs(rules.node_key_rule("needs"));
     let mut report = Report::default();
     for dir in names {
         let resolved = Resolved {

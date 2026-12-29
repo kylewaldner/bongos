@@ -14,28 +14,12 @@
       "file": "definitions/workflows/ghosty/workflow.toml",
       "line": 8,
       "rule": "workflow",
-# false problem: removed by the needs change
-      "message": "node work: `needs` is not available (pools are off: pools.enabled)",
-      "group": "definitions"
-    },
-    {
-      "file": "definitions/workflows/ghosty/workflow.toml",
-      "line": 8,
-      "rule": "workflow",
       "message": "pool `ghost` is not declared in pools/pools.toml",
-      "group": "definitions"
-    },
-    {
-      "file": "definitions/workflows/needy/workflow.toml",
-      "line": 8,
-      "rule": "workflow",
-# false problem: removed by the needs change
-      "message": "node work: `needs` is not available (pools are off: pools.enabled)",
       "group": "definitions"
     }
   ],
   "counts": {
-    "definitions": 4,
+    "definitions": 2,
     "machine": 0,
     "hosted_offline": 0
   },

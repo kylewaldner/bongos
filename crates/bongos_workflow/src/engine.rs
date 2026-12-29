@@ -981,6 +981,7 @@ impl WorkflowEngine {
             .is_some_and(|settings| settings.fan_out_checks);
         let mut lifecycle = self.lifecycle();
         lifecycle.set_settings(settings);
+        lifecycle.set_needs(bongos_project_repo::installed_rules(cx).node_key_rule("needs"));
         lifecycle.set_checkouts(checkouts_of(cx));
         lifecycle.runtime_mut().set_graph_edits(graph_edits);
         lifecycle.runtime_mut().set_fan_out_checks(fan_out_checks);
@@ -1857,6 +1858,7 @@ impl WorkflowEngine {
         let mut result = {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
+            lifecycle.set_needs(bongos_project_repo::installed_rules(cx).node_key_rule("needs"));
             lifecycle.set_checkouts(checkouts_of(cx));
             lifecycle.set_gating(StartPreflights::any(cx));
             // A test run starts only under the rules loaded now (refused while there are none).
@@ -2374,6 +2376,7 @@ impl WorkflowEngine {
         let restarted = {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
+            lifecycle.set_needs(bongos_project_repo::installed_rules(cx).node_key_rule("needs"));
             lifecycle.set_checkouts(checkouts_of(cx));
             lifecycle.restart(run, dirs, commit)
         };
@@ -2729,6 +2732,7 @@ impl WorkflowEngine {
         let result = {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
+            lifecycle.set_needs(bongos_project_repo::installed_rules(cx).node_key_rule("needs"));
             lifecycle.set_checkouts(checkouts_of(cx));
             command(&mut lifecycle, &self.dirs)
         };
@@ -4203,7 +4207,9 @@ impl AppChecks {
             env,
             repositories,
             ..Self::from_cache(
-                settings.validation_context(),
+                settings
+                    .validation_context()
+                    .with_needs(bongos_project_repo::installed_rules(cx).node_key_rule("needs")),
                 cache,
                 &cwd,
                 Instant::now(),
