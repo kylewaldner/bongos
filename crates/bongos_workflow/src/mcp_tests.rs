@@ -200,37 +200,35 @@ fn the_process_lister_runs_mcp_list_of_a_fake_cli() {
 fn an_uninstalled_server_refuses_the_start_naming_it() {
     let key = NodeKey::new("triage", 1);
     let installed = names(&["github"]);
-    {
-        let agent = AgentKind::Claude;
-        let refusal = check_start(
-            agent,
-            Some(&key),
-            &list(&["Read", "mcp__github__*", "mcp__sentry__*"]),
-            &installed,
-            &[],
+    let agent = AgentKind::Claude;
+    let refusal = check_start(
+        agent,
+        Some(&key),
+        &list(&["Read", "mcp__github__*", "mcp__sentry__*"]),
+        &installed,
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(refusal.reason, FailureReason::McpServerUnavailable);
+    let cli = crate::mcp::cli_name(agent);
+    assert_eq!(
+        refusal.detail,
+        format!(
+            "sentry: MCP server not installed for {cli}; install it with `{cli} mcp add`, \
+             or remove it from allowed_tools"
         )
-        .unwrap_err();
-        assert_eq!(refusal.reason, FailureReason::McpServerUnavailable);
-        let cli = crate::mcp::cli_name(agent);
-        assert_eq!(
-            refusal.detail,
-            format!(
-                "sentry: MCP server not installed for {cli}; install it with `{cli} mcp add`, \
-                 or remove it from allowed_tools"
-            )
-        );
-        assert_eq!(refusal.reason.label(), "mcp server unavailable");
-        assert_eq!(refusal.node.as_ref(), Some(&key));
-        // The installed one alone is fine.
-        check_start(
-            agent,
-            Some(&key),
-            &list(&["mcp__github__*"]),
-            &installed,
-            &[],
-        )
-        .unwrap();
-    }
+    );
+    assert_eq!(refusal.reason.label(), "mcp server unavailable");
+    assert_eq!(refusal.node.as_ref(), Some(&key));
+    // The installed one alone is fine.
+    check_start(
+        agent,
+        Some(&key),
+        &list(&["mcp__github__*"]),
+        &installed,
+        &[],
+    )
+    .unwrap();
     // A bare server name is refused, as validation does.
     let bare = check_start(
         AgentKind::Claude,
@@ -248,26 +246,24 @@ fn an_uninstalled_server_refuses_the_start_naming_it() {
 }
 
 #[test]
-fn an_excluded_server_is_gone_for_both_clis() {
+fn an_excluded_server_is_gone_for_the_agent() {
     let installed = names(&["github", "linear"]);
     let exclude = list(&["github"]);
     // It cannot be allowed, and validation sees it as not installed.
-    {
-        let agent = AgentKind::Claude;
-        let refusal = check_start(
-            agent,
-            None,
-            &list(&["mcp__github__*"]),
-            &installed,
-            &exclude,
-        )
-        .unwrap_err();
-        assert!(
-            refusal
-                .detail
-                .starts_with("github: excluded by workflows.mcp_exclude")
-        );
-    }
+    let agent = AgentKind::Claude;
+    let refusal = check_start(
+        agent,
+        None,
+        &list(&["mcp__github__*"]),
+        &installed,
+        &exclude,
+    )
+    .unwrap_err();
+    assert!(
+        refusal
+            .detail
+            .starts_with("github: excluded by workflows.mcp_exclude")
+    );
     let discovered = BTreeMap::from([(
         AgentKind::Claude,
         Discovery {
@@ -285,19 +281,17 @@ fn an_excluded_server_is_gone_for_both_clis() {
 
 #[test]
 fn a_malformed_exclude_name_refuses_the_start() {
-    {
-        let agent = AgentKind::Claude;
-        for bad in ["", "a b", "x__y\"", "a/b"] {
-            let refusal =
-                check_start(agent, None, &[], &BTreeSet::new(), &[bad.to_string()]).unwrap_err();
-            assert_eq!(refusal.reason, FailureReason::McpServerUnavailable);
-            assert!(
-                refusal.detail.starts_with("workflows.mcp_exclude:"),
-                "{bad}"
-            );
-        }
-        assert!(check_start(agent, None, &[], &BTreeSet::new(), &list(&["ok-name_1.x"])).is_ok());
+    let agent = AgentKind::Claude;
+    for bad in ["", "a b", "x__y\"", "a/b"] {
+        let refusal =
+            check_start(agent, None, &[], &BTreeSet::new(), &[bad.to_string()]).unwrap_err();
+        assert_eq!(refusal.reason, FailureReason::McpServerUnavailable);
+        assert!(
+            refusal.detail.starts_with("workflows.mcp_exclude:"),
+            "{bad}"
+        );
     }
+    assert!(check_start(agent, None, &[], &BTreeSet::new(), &list(&["ok-name_1.x"])).is_ok());
 }
 
 // The app's start checks answer from a refreshed cache (D8).

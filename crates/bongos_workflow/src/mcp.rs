@@ -3,8 +3,7 @@
 //! The servers a node may use are never named by the definition: they are whatever the agent CLI
 //! has configured. [`discover`] asks the CLI (`<cli> mcp list`, parsed for names) and, when the CLI
 //! has no `mcp` command, does not answer, or answers with text that is not a list, reads the CLI's
-//! own configuration files instead (`~/.claude.json` and the project's `.mcp.json`). Codex has no
-//! servers: its arms answer the empty set. [`McpCache`] keeps an answer for [`CACHE_TTL`].
+//! own configuration files instead (`~/.claude.json` and the project's `.mcp.json`). [`McpCache`] keeps an answer for [`CACHE_TTL`].
 //!
 //! Formats, as checked or assumed (see the module tests and their fixtures):
 //! - Claude Code 2.1.322 (recorded): one line per server, `<name>: <command or url> [(HTTP|SSE)] -

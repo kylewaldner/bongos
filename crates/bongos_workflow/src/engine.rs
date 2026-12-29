@@ -1173,7 +1173,6 @@ impl WorkflowEngine {
         if let Some(health) = ChatHealth::global(cx) {
             let health = health.read(cx);
             env = health.env().clone();
-            // Codex nodes are refused before start in this build, so only Claude is discovered.
             let command = bongos_chat::ChatsSettings::get_global(cx)
                 .claude
                 .command

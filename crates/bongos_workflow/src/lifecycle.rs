@@ -4807,7 +4807,7 @@ impl<R: Runner> Lifecycle<R> {
     }
 
     /// The shell command that resumes the agent session of `key` (or of the last node with a
-    /// session) in its worktree: `claude --resume <id>` or `codex resume <id>`.
+    /// session) in its worktree: `claude --resume <id>`.
     pub fn resume_command(&self, run: &str, key: Option<&NodeKey>) -> Result<String, Refusal> {
         let entry = self.entry(run)?;
         let state = self.state_of(run)?;
