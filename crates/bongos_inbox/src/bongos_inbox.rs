@@ -28,10 +28,12 @@ mod notify;
 pub mod rows;
 mod view;
 
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::FeatureGate;
 use fs::Fs;
 use gpui::{App, actions};
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
+#[cfg(test)]
+use settings::SettingsStore;
 use std::any::TypeId;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -209,20 +211,14 @@ pub fn action_types() -> Vec<TypeId> {
 /// Hides the inbox's actions from the command palette while `inbox.enabled` is false and shows
 /// them while it is true. Call after `command_palette_hooks::init`.
 pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+    palette_gate().install(cx);
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = InboxSettings::get_global(cx).enabled;
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// The palette gate of the inbox actions, `inbox: dump view` included in debug builds.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("inbox", action_types(), |cx| {
+        InboxSettings::get_global(cx).enabled
+    })
 }
 
 #[cfg(test)]
@@ -248,3 +244,5 @@ mod surface_tests;
 
 #[cfg(test)]
 mod notify_tests;
+#[cfg(test)]
+mod palette_gate_tests;
