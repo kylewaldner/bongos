@@ -46,6 +46,7 @@ use bongos_hosted::scrub::Scrub;
 use bongos_hosted::set_up::{
     Choices, Outcome, Proposal, Report, SetUpInput, Writes, apply, apply_regenerate,
 };
+use bongos_hosted::setup_listing::existing_workflows;
 use bongos_hosted::verify_wait::{RealClock, VerifyKind, new_nonce};
 use bongos_hosted_model::requirements::{Kind, Presence, Requirement};
 use bongos_hosted_model::setup::ExitClass;
@@ -60,7 +61,7 @@ use gpui::{App, AppContext as _, Task};
 use crate::git_writes::GitWrites;
 use crate::plan::{
     ListWorkflows, PlanRequest, PlanVerb, compute_plan, failing_requirements, fallback_scrub,
-    gh_list_workflows, input_scrub, read_input,
+    input_scrub, read_input,
 };
 use crate::set_up::{SetUpVerify, run_verify};
 use crate::switch::read_verify_records;
@@ -464,7 +465,7 @@ pub(crate) fn apply_mode(
                 writes_for: &|proposal| Box::new(GitWrites::for_proposal(proposal)),
                 clock: &SystemClock::new(),
                 limits,
-                list_workflows: &|repo| gh_list_workflows(&input.call, &forge, repo),
+                list_workflows: &|repo| existing_workflows(&forge, &input.call, repo),
                 env: &env,
                 trusted: &trusted,
                 pinned_root: pinned_root.as_deref(),

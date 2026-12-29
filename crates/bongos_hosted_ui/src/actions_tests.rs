@@ -325,3 +325,46 @@ async fn sync_for_two_open_projects_reads_only_the_given_repository(cx: &mut Tes
         .collect();
     assert_eq!(read, vec!["owner/project-2".to_string()]);
 }
+
+#[gpui::test]
+async fn regenerating_reads_every_repository_with_the_token_of_the_seam(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    let (workspace, cx) = workspace_with_actions(cx).await;
+    let _project = open_project("project-1", cx);
+    let proposal = crate::set_up_tests::proposal();
+    // Nothing is seeded, so the plan stops at the first listing: an error buffer, not an empty
+    // listing; every call it made carries the seam's token.
+    let forge = bongos_forge::FakeForge::new();
+    let call =
+        bongos_forge::CallOptions::with_token(bongos_forge::Token::new("seam-token-not-ambient"));
+    let seam = crate::seam::Seam {
+        forge: forge.clone(),
+        call: Arc::new({
+            let call = call.clone();
+            move || call.clone()
+        }),
+        proposal: Arc::new(move |_, _| Ok(proposal.clone())),
+        ..crate::seam::Seam::default()
+    };
+    cx.update(|_, cx| cx.set_global(seam));
+    let action = cx.update(|_, cx| build("github::RegenerateWorkflows", cx));
+    cx.update(|window, cx| window.dispatch_action(action, cx));
+    cx.run_until_parked();
+    let recorded = forge.recorded();
+    assert!(
+        !recorded.is_empty(),
+        "the plan reads through the seam's forge"
+    );
+    assert!(
+        recorded.iter().all(|recorded| recorded.options == call),
+        "{recorded:?}"
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|recorded| recorded.call.method == "list_dir"),
+        "{recorded:?}"
+    );
+    drop(workspace);
+}
