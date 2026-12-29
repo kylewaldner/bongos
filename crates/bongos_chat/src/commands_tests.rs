@@ -28,9 +28,7 @@ use workspace::{MultiWorkspace, Workspace};
 
 use crate::commands::{ChatPlan, open_chat, resume_chat, runtime_dir_of, start_chat};
 use crate::launch::prepare;
-use crate::runtime_tests::{
-    Harness, STARTUP, WITHIN, claude_caps, codex_caps, harness, wait_for, write,
-};
+use crate::runtime_tests::{Harness, STARTUP, WITHIN, claude_caps, harness, wait_for, write};
 use crate::{
     AgentCommand, ChatRuntime, ChatState, ChatToast, Cleanup, CwdSource, HealthState, KeepReason,
     START_FIRST, agent_choices, cleanup_verdict, init_surface, list_types, resolve_scope,
@@ -879,10 +877,10 @@ async fn test_new_with_options_records_the_answers(cx: &mut TestAppContext) {
     let (workspace, cx) = command_window(&h, cx).await;
     dispatch(cx, "chat::NewWithOptions");
     answer(&workspace, "Backfill", cx).await;
-    answer(&workspace, "codex:", cx).await;
+    answer(&workspace, "claude:", cx).await;
     answer(&workspace, "review:", cx).await;
     answer(&workspace, "Usage audit", cx).await;
-    answer(&workspace, "gpt-test", cx).await;
+    answer(&workspace, "model-test", cx).await;
     answer(&workspace, "chat-only:", cx).await;
     wait_for(cx, "the chat shown", STARTUP, |cx| {
         shown(&workspace, cx).is_some()
@@ -892,9 +890,9 @@ async fn test_new_with_options_records_the_answers(cx: &mut TestAppContext) {
     let record = read_record(&record_path(&h.scope, &id)).unwrap();
     assert_eq!(record.name, "Usage audit");
     assert_eq!(record.named_by, NamedBy::Kyle);
-    assert_eq!(record.model.as_deref(), Some("gpt-test"));
+    assert_eq!(record.model.as_deref(), Some("model-test"));
     assert_eq!(record.layout, Layout::ChatOnly);
-    assert_eq!(record.agent, "codex");
+    assert_eq!(record.agent, "claude");
 }
 
 #[gpui::test]
@@ -1028,6 +1026,34 @@ async fn test_resume_is_refused_when_the_directory_is_gone(cx: &mut TestAppConte
         .unwrap_err();
     assert!(error.contains("is gone"), "{error}");
     assert_eq!(h.state(&id, cx), ChatState::Closed);
+}
+
+#[gpui::test]
+async fn test_resuming_a_codex_chat_is_refused_and_touches_nothing(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let request = h.request(Agent::Codex, "plan");
+    let id = request.record.id.clone();
+    let mut record = request.record.clone();
+    record.prompted = true;
+    record.session_id = Some("019a1b2c-0000-7000-8000-0000000000bb".to_string());
+    write_record(&request.record_path, &record).unwrap();
+    let before = std::fs::read(&request.record_path).unwrap();
+    cx.update(|cx| ChatRuntime::set_global(h.runtime.clone(), cx));
+    wait_for(cx, "the chat in the index", STARTUP, |cx| {
+        h.store.read_with(cx, |store, _| store.find(&id).is_some())
+    })
+    .await;
+    let projects = vec![h.project.clone()];
+    let error = cx
+        .update(|cx| resume_chat(&id, projects, cx))
+        .await
+        .unwrap_err();
+    assert_eq!(error, bongos_chat_model::RETIRED_CHAT_MESSAGE);
+    cx.run_until_parked();
+    assert!(h.log_lines("codex").iter().all(|line| line != "start"));
+    assert_eq!(h.state(&id, cx), ChatState::Closed);
+    assert!(!h.runtime_root.join(&id).exists());
+    assert_eq!(std::fs::read(&request.record_path).unwrap(), before);
 }
 
 /// Resumes a never-prompted Claude chat whose recorded session id is `session` (the record kept,
@@ -1467,28 +1493,11 @@ async fn test_cleanup_keeps_a_chat_prompted_before(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_cleanup_keeps_a_codex_chat_with_a_session(cx: &mut TestAppContext) {
-    let h = harness(cx, true, 60, &[]).await;
-    std::fs::create_dir_all(h.home.join(".codex/sessions")).unwrap();
-    let id = h.start(Agent::Codex, cx).await;
-    wait_for(cx, "the captured id", STARTUP, |_| {
-        read_record(&record_path(&h.scope, &id))
-            .unwrap()
-            .session_id
-            .is_some()
-    })
-    .await;
-    assert!(h.runtime.update(cx, |runtime, cx| runtime.close(&id, cx)));
-    settle(cx).await;
-    assert!(record_path(&h.scope, &id).exists());
-}
-
-#[gpui::test]
 async fn test_next_and_previous_cycle_running_chats(cx: &mut TestAppContext) {
     let h = harness(cx, true, 60, &[]).await;
     let (workspace, cx) = command_window(&h, cx).await;
     let first = h.start(Agent::Claude, cx).await;
-    let second = h.start(Agent::Codex, cx).await;
+    let second = h.start(Agent::Claude, cx).await;
     // A closed chat is not cycled through.
     let closed = h.request(Agent::Claude, "plan").record.id;
     for id in [&first, &second, &closed] {
@@ -1742,7 +1751,7 @@ async fn test_a_new_chat_gets_the_context_extension_section(cx: &mut TestAppCont
         [("plan".to_string(), Some("t1".to_string()))]
     );
 
-    // A section ends context.md, and codex-instructions.md for Codex.
+    // A section ends context.md.
     let section = "## Extra section\nPlan with proposals.";
     cx.update(|cx| {
         crate::set_context_extension(
@@ -1753,23 +1762,12 @@ async fn test_a_new_chat_gets_the_context_extension_section(cx: &mut TestAppCont
             cx,
         )
     });
-    for agent in [Agent::Claude, Agent::Codex] {
-        let plan = plan_for("t1", "plan", agent, cx);
-        let id = cx
-            .update(|cx| start_chat(plan, projects.clone(), cx))
-            .await
-            .unwrap();
-        assert_eq!(context_of(&id), format!("{plain}\n{section}\n"));
-        if agent == Agent::Codex {
-            let codex = std::fs::read_to_string(
-                h.runtime_root
-                    .join(&id)
-                    .join(crate::CODEX_INSTRUCTIONS_FILE),
-            )
-            .unwrap();
-            assert!(codex.ends_with(&format!("\n{section}\n")), "{codex}");
-        }
-    }
+    let plan = plan_for("t1", "plan", Agent::Claude, cx);
+    let id = cx
+        .update(|cx| start_chat(plan, projects.clone(), cx))
+        .await
+        .unwrap();
+    assert_eq!(context_of(&id), format!("{plain}\n{section}\n"));
 }
 
 #[gpui::test]
@@ -1854,7 +1852,6 @@ async fn test_the_commands_dispatch_by_name_and_say_when_off(cx: &mut TestAppCon
     }
     cx.executor().timer(WITHIN).await;
     assert!(h.log_lines("claude").is_empty());
-    assert!(h.log_lines("codex").is_empty());
 }
 
 #[gpui::test]
@@ -1898,12 +1895,9 @@ fn given_session(
     let mut request = h.request(agent, "plan");
     request.kind = kind;
     request.record.session_id = session.map(str::to_string);
-    let (command, caps) = match agent {
-        Agent::Claude => ("claude", claude_caps()),
-        Agent::Codex => ("codex", codex_caps()),
-    };
+    let caps = claude_caps();
     let command = AgentCommand {
-        command: command.to_string(),
+        command: "claude".to_string(),
         extra_args: Vec::new(),
     };
     prepare(&request, &h.runtime_root, &h.home, &command, &caps)
@@ -1953,10 +1947,6 @@ async fn test_only_a_new_or_forked_claude_chat_is_given_a_session_id(cx: &mut Te
         given_session(&h, Agent::Claude, LaunchKind::Resume, None),
         None
     );
-    // Codex reports its id in its own files: none is chosen.
-    for kind in [LaunchKind::New, LaunchKind::Resume, fork(true), fork(false)] {
-        assert_eq!(given_session(&h, Agent::Codex, kind, None), None);
-    }
 }
 
 #[gpui::test]
@@ -1965,7 +1955,6 @@ async fn test_a_refused_launch_removes_the_record_only_when_sure_nothing_was_sai
 ) {
     let h = harness(cx, true, 60, &[]).await;
     cx.update(|cx| ChatRuntime::set_global(h.runtime.clone(), cx));
-    std::fs::create_dir_all(h.home.join(".codex/sessions")).unwrap();
     std::fs::create_dir_all(h.home.join(".claude/projects")).unwrap();
     wait_for(cx, "the task in the tree", STARTUP, |cx| {
         h.work.read_with(cx, |work, _| {
@@ -2000,15 +1989,6 @@ async fn test_a_refused_launch_removes_the_record_only_when_sure_nothing_was_sai
     })
     .await;
     let projects = vec![h.project.clone()];
-
-    // Codex: no session id was captured and none is found; the record that never ran is removed.
-    let plan = plan_for("t1", "plan", Agent::Codex, cx);
-    let started = cx.update(|cx| start_chat(plan, projects.clone(), cx)).await;
-    assert!(started.is_err());
-    assert!(records_in(&h.scope).is_empty());
-    assert!(
-        !h.runtime_root.exists() || std::fs::read_dir(&h.runtime_root).unwrap().next().is_none()
-    );
 
     // Claude: the record has no session id to look a transcript up by, so it is unsure and kept.
     let plan = plan_for("t1", "plan", Agent::Claude, cx);

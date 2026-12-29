@@ -4,12 +4,12 @@
 # `chat: dump view` (<logs>/chat-view.txt).
 #
 # Setup: a git repository /tmp/chat-src/billing with one commit (a real directory, not under $HOME,
-# which is a symlink here: the fake Codex records its own `pwd` and bongos matches that string against
+# which is a symlink here: the fake Claude records its own `pwd` and bongos matches that string against
 # the chat's cwd), `"base_keymap": "Emacs"` (the C-c w and C-c c keys exist only there),
-# `work.repositories` naming it, and `chats.agents.<agent>.command` naming two wrapper scripts that
-# set the knobs of the fake CLIs in crates/bongos_chat/test-fixtures and run them. The fake Codex
-# wrapper hides `fork` from `--help`, so a fork is a handoff. The project and its task are made with
-# the Work commands, as scenario 03 does; the task's artifacts are written as files.
+# `work.repositories` naming it, and `chats.agents.claude.command` naming a wrapper script that
+# sets the knobs of the fake Claude in crates/bongos_chat/test-fixtures and runs it. The project and
+# its task are made with the Work commands, as scenario 03 does; the task's artifacts are written as
+# files.
 # State is checked through files (records, context.md, $FAKE_CLI_LOG, the fake's byte-for-byte input
 # log) and `chat: dump view`. What no file or dump shows (which pane is where, the text of the quit
 # prompt, the artifacts tab) is saved as a screenshot for the orchestrator to read.
@@ -22,11 +22,12 @@
 #      typed (and never saved) before the toggles, so the editor kept it.
 #   4. One artifact human-only (C-c w h), C-c c k, C-c c o: the fake logs --resume; the regenerated
 #      context.md lacks the hidden file and every generated file and the log never name it; C-c c v.
-#   5. Project focus, C-c c n, codex, plan: chat-only, in the repository; the fake writes its session
-#      file and the record gets session_id. Quit (the prompt, with two running chats, is
-#      quit-prompt-two.png), relaunch: both are listed; chat: open any resumes with codex resume <id>.
+#   5. Project focus, C-c c n, claude, plan: chat-only, in the repository; the record has its
+#      session_id from the launch. Quit (the prompt, with two running chats, is quit-prompt-two.png),
+#      relaunch: both are listed; chat: open any resumes the project chat with claude --resume <id>.
 #   6. C-c c f on the project chat into the task: a record under the task with parent, fork =
-#      "handoff", no prompts_file (so the task's prompts.txt is in the right pane), labeled handoff.
+#      "native" (claude --resume <id> --fork-session), no prompts_file (so the task's prompts.txt is
+#      in the right pane), and no handoff label.
 #   7. C-c c a then C-c c u: the record moves between the lists and still exists.
 #   8. The fake claude rings the bell: the header and the row read waiting. The one second bound is the
 #      runtime test's; here the dump takes a few seconds, and the state has to still be waiting.
@@ -190,6 +191,15 @@ logged_cwd() { grep "^$1 cwd " "$FAKE_CLI_LOG" | tail -n1 | cut -d' ' -f3-; }
 
 same_dir() { [ "$(realpath "$1")" = "$(realpath "$2")" ]; }
 
+# 0 when the fake claude was started at least <count> times in all.
+claude_started() { [ "$(grep -c '^claude start$' "$FAKE_CLI_LOG" || true)" -ge "$1" ]; }
+
+# 0 when the fake claude was resumed with the session <id> a second time (the launch logged it once).
+claude_resumed_with() {
+  [ "$(grep -cxF -- "claude arg $1" "$FAKE_CLI_LOG" || true)" -ge 2 ] &&
+    [ "$(grep -cxF -- 'claude arg --resume' "$FAKE_CLI_LOG" || true)" -ge 2 ]
+}
+
 fake_claude_up() { pgrep -f "test-fixtures/fake-claude" >/dev/null; }
 
 fake_claude_gone() { ! fake_claude_up; }
@@ -285,21 +295,7 @@ FAKE_CLI_INPUT='$FAKE_CLAUDE_INPUT'
 export FAKE_CLI_LOG FAKE_CLI_INPUT
 exec '$FIXTURES/fake-claude' "\$@"
 SH
-# The fake Codex has a fork command in its help; this one hides it, as a Codex without one would.
-cat >"$CHAT_BIN/codex" <<SH
-#!/bin/sh
-FAKE_CLI_LOG='$FAKE_CLI_LOG'
-FAKE_CLI_HOME='$HOME'
-export FAKE_CLI_LOG FAKE_CLI_HOME
-case "\${1:-}" in
-  --help | -h)
-    '$FIXTURES/fake-codex' "\$@" | grep -v '^  fork '
-    exit 0
-    ;;
-esac
-exec '$FIXTURES/fake-codex' "\$@"
-SH
-chmod +x "$CHAT_BIN/claude" "$CHAT_BIN/codex"
+chmod +x "$CHAT_BIN/claude"
 mkdir -p /tmp/chat-src
 git init -q -b main "$REPO"
 printf '# billing\n' >"$REPO/README.md"
@@ -315,8 +311,7 @@ cat >"$SETTINGS_FILE" <<JSON
     "enabled": true,
     "channels": false,
     "agents": {
-      "claude": { "command": "$CHAT_BIN/claude" },
-      "codex": { "command": "$CHAT_BIN/codex" }
+      "claude": { "command": "$CHAT_BIN/claude" }
     }
   },
   "work": {
@@ -443,61 +438,61 @@ frame_has_ui chat-artifacts
 say "smoke: resumed with --resume $CLAUDE_SESSION; context.md lacks the hidden file; the artifacts tab: $RUN/chat-artifacts.png"
 
 # ---------------------------------------------------------------------------------------------
-step "Chats 5: a chat-only codex plan chat on the project, quit, relaunch, resume"
+step "Chats 5: a chat-only claude plan chat on the project, quit, relaunch, resume"
 wkeys shift+p
 choose billing
 cpick n
-choose codex
+choose claude
 choose "plan:"
 wait_for_settled
-poll 5 "the fake codex to start" log_has "codex start"
-poll 15 "a codex record in $PROJECT_DIR/chats" have_agent_record "$PROJECT_DIR" codex
-CODEX_REC=$(record_of_agent "$PROJECT_DIR" codex)
-CODEX_ID=$(toml "$CODEX_REC" 'd["id"]')
-CODEX_NAME=$(toml "$CODEX_REC" 'd["name"]')
-wait_toml "$CODEX_REC" 'd["layout"]' chat-only
-wait_toml "$CODEX_REC" 'd["type"]' plan
-same_dir "$(logged_cwd codex)" "$REPO" || fail "the fake codex ran in '$(logged_cwd codex)', not in the repository $REPO"
-poll 30 "session_id in the codex record" has_session "$CODEX_REC"
-CODEX_SESSION=$(toml "$CODEX_REC" 'd["session_id"]')
-log_has "codex session $CODEX_SESSION" || fail "the record's session id $CODEX_SESSION is not the one the fake codex wrote: $(grep '^codex session' "$FAKE_CLI_LOG")"
+poll 5 "the second fake claude to start" claude_started 3
+poll 15 "a claude record in $PROJECT_DIR/chats" have_agent_record "$PROJECT_DIR" claude
+PROJECT_REC=$(record_of_agent "$PROJECT_DIR" claude)
+PROJECT_CHAT_ID=$(toml "$PROJECT_REC" 'd["id"]')
+PROJECT_CHAT_NAME=$(toml "$PROJECT_REC" 'd["name"]')
+wait_toml "$PROJECT_REC" 'd["layout"]' chat-only
+wait_toml "$PROJECT_REC" 'd["type"]' plan
+same_dir "$(logged_cwd claude)" "$REPO" || fail "the fake claude ran in '$(logged_cwd claude)', not in the repository $REPO"
+poll 30 "session_id in the project chat's record" has_session "$PROJECT_REC"
+PROJECT_SESSION=$(toml "$PROJECT_REC" 'd["session_id"]')
+log_has "claude arg $PROJECT_SESSION" || fail "the record's session id $PROJECT_SESSION is not the one the fake claude got: $(grep '^claude arg' "$FAKE_CLI_LOG")"
 fake_claude_up || fail "the fake claude is not running before the quit"
 quit_with_prompt quit-prompt-two
 launch_drawn
 dump_list relaunched
 expect_section "$PROMPT_NAME" open
-expect_section "$CODEX_NAME" open
-row_has "$PROMPT_NAME" 'state: closed' || fail "the claude chat is not closed after the relaunch: $(cat "$CHAT_VIEW")"
-row_has "$CODEX_NAME" 'state: closed' || fail "the codex chat is not closed after the relaunch: $(cat "$CHAT_VIEW")"
-row_has "$CODEX_NAME" 'layout: chat-only' || fail "the codex row does not read chat-only: $(cat "$CHAT_VIEW")"
+expect_section "$PROJECT_CHAT_NAME" open
+row_has "$PROMPT_NAME" 'state: closed' || fail "the task's claude chat is not closed after the relaunch: $(cat "$CHAT_VIEW")"
+row_has "$PROJECT_CHAT_NAME" 'state: closed' || fail "the project's claude chat is not closed after the relaunch: $(cat "$CHAT_VIEW")"
+row_has "$PROJECT_CHAT_NAME" 'layout: chat-only' || fail "the project chat's row does not read chat-only: $(cat "$CHAT_VIEW")"
 palette "chat: open any"
-choose "$CODEX_NAME"
-poll 10 "codex resume $CODEX_SESSION in the log" grep -qE "^codex resume $CODEX_SESSION( |\$)" "$FAKE_CLI_LOG"
-say "smoke: both chats listed after the relaunch; the codex chat resumed with codex resume $CODEX_SESSION (the quit prompt: $RUN/quit-prompt-two.png)"
+choose "$PROJECT_CHAT_NAME"
+poll 10 "claude --resume $PROJECT_SESSION in the log" claude_resumed_with "$PROJECT_SESSION"
+say "smoke: both chats listed after the relaunch; the project chat resumed with claude --resume $PROJECT_SESSION (the quit prompt: $RUN/quit-prompt-two.png)"
 
 # ---------------------------------------------------------------------------------------------
-step "Chats 6: C-c c f forks the project chat into the task as a labeled handoff"
+step "Chats 6: C-c c f forks the project chat into the task as a native fork"
 cpick f
 choose prorate
-poll 20 "a record with parent $CODEX_ID in $TASK_DIR/chats" have_child_record "$TASK_DIR" "$CODEX_ID"
-FORK_REC=$(record_with_parent "$TASK_DIR" "$CODEX_ID")
+poll 20 "a record with parent $PROJECT_CHAT_ID in $TASK_DIR/chats" have_child_record "$TASK_DIR" "$PROJECT_CHAT_ID"
+FORK_REC=$(record_with_parent "$TASK_DIR" "$PROJECT_CHAT_ID")
 FORK_NAME=$(toml "$FORK_REC" 'd["name"]')
-wait_toml "$FORK_REC" 'd["fork"]' handoff
+wait_toml "$FORK_REC" 'd["fork"]' native
 wait_toml "$FORK_REC" 'd["type"]' implement
-wait_toml "$FORK_REC" 'd["agent"]' codex
+wait_toml "$FORK_REC" 'd["agent"]' claude
 # No prompts_file: the chat points at the task's own prompts.txt, which is what its right pane shows.
 wait_toml "$FORK_REC" '"prompts_file" in d' False
 same_dir "$(toml "$FORK_REC" 'd["cwd"]')" "$WORKTREE" || fail "the fork's cwd is not the task's worktree: $(cat "$FORK_REC")"
 assert_file "$TASK_DIR/prompts.txt"
-if grep -q '^codex arg fork$' "$FAKE_CLI_LOG"; then fail "the fake codex was asked to fork: $(cat "$FAKE_CLI_LOG")"; fi
+poll 10 "claude --fork-session in the log" log_has "claude arg --fork-session"
 dump_list forked
 expect_section "$FORK_NAME" open
-row_has "$FORK_NAME" 'handoff' || fail "the fork's row is not labeled handoff: $(cat "$CHAT_VIEW")"
-row_has "$FORK_NAME" "forked as new chat with handoff from $CODEX_NAME" || fail "the fork's row does not name its parent: $(cat "$CHAT_VIEW")"
-row_has "$CODEX_NAME" 'forks: 1' || fail "the parent's row does not count the fork: $(cat "$CHAT_VIEW")"
-shot chat-handoff
-frame_has_ui chat-handoff
-say "smoke: handoff fork under the task, parent $CODEX_ID, no prompts_file ($RUN/chat-handoff.png)"
+row_has "$FORK_NAME" "forked from $PROJECT_CHAT_NAME" || fail "the fork's row does not name its parent: $(cat "$CHAT_VIEW")"
+if row_has "$FORK_NAME" 'handoff'; then fail "the native fork's row is labeled handoff: $(cat "$CHAT_VIEW")"; fi
+row_has "$PROJECT_CHAT_NAME" 'forks: 1' || fail "the parent's row does not count the fork: $(cat "$CHAT_VIEW")"
+shot chat-fork
+frame_has_ui chat-fork
+say "smoke: native fork under the task, parent $PROJECT_CHAT_ID, no prompts_file ($RUN/chat-fork.png)"
 
 # ---------------------------------------------------------------------------------------------
 step "Chats 7: archive and restore move the record between the lists and keep it"

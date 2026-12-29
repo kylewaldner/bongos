@@ -28,7 +28,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use bongos_chat_model::{Agent, ChatRecord, NamedBy, Timestamp, from_prompt, timestamp_utc};
+use bongos_chat_model::{
+    Agent, ChatRecord, NamedBy, RETIRED_CHAT_MESSAGE, Timestamp, from_prompt, timestamp_utc,
+};
 use bongos_work_model::layout;
 use editor::{Editor, MultiBufferOffset};
 use gpui::{App, AsyncApp, Context, Entity, Task, WeakEntity, Window};
@@ -91,6 +93,8 @@ pub enum SendError {
     Unknown(String),
     /// The chat has no running process. `chat: send region` asks "Resume <name> and send?".
     NotRunning { name: String },
+    /// The chat ran on an agent bongos no longer supports; it cannot be resumed or sent to.
+    Retired,
     /// The CLI did not ask for bracketed paste in time, so a paste would be split into lines.
     NotAcceptingPastes { agent: &'static str },
     /// The text was pasted, but the chat stopped before its Enter. The chat counts as prompted.
@@ -107,6 +111,7 @@ impl fmt::Display for SendError {
             SendError::Empty => write!(f, "Nothing to send"),
             SendError::Unknown(id) => write!(f, "No chat has the id {id}"),
             SendError::NotRunning { name } => write!(f, "{name} is not running"),
+            SendError::Retired => f.write_str(RETIRED_CHAT_MESSAGE),
             SendError::NotAcceptingPastes { agent } => {
                 write!(f, "{agent} is not accepting pastes")
             }
@@ -261,14 +266,18 @@ impl ChatRuntime {
     }
 
     /// The refusal for a chat with no running process: [`SendError::NotRunning`] with its name,
-    /// or [`SendError::Unknown`] when no record has the id.
+    /// [`SendError::Retired`] when its agent is no longer supported, or [`SendError::Unknown`]
+    /// when no record has the id.
     fn not_running(&self, chat_id: &str, cx: &App) -> SendError {
-        let name = self
+        let record = self
             .store()
             .read(cx)
             .find(chat_id)
-            .and_then(|chat| Some(chat.entry.record()?.name.clone()));
-        match name {
+            .and_then(|chat| chat.entry.record().cloned());
+        if record.as_ref().is_some_and(ChatRecord::is_retired_agent) {
+            return SendError::Retired;
+        }
+        match record.map(|record| record.name) {
             Some(name) => SendError::NotRunning { name },
             None if self.live(chat_id).is_some() => SendError::NotRunning {
                 name: chat_id.to_string(),

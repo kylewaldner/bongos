@@ -919,6 +919,8 @@ fn resume_chat_now(
         let (record, resolved, context, kind) = cx
             .background_spawn(async move {
                 let record = read_record(&read_path).map_err(|error| error.to_string())?;
+                // A retired or unknown agent is said first: nothing else about the chat helps.
+                let agent = record.launch_agent().map_err(|error| error.to_string())?;
                 if record.archived {
                     return Err(format!(
                         "{} is archived; restore it first (chat: restore)",
@@ -933,9 +935,6 @@ fn resume_chat_now(
                         record.cwd.display()
                     ));
                 }
-                let agent = record
-                    .known_agent()
-                    .ok_or_else(|| format!("Unknown agent `{}`", record.agent))?;
                 let resolved = resolve(&record.chat_type, agent, &types_root, &claude_home)
                     .map_err(|error| format!("The session type `{}`: {error}", record.chat_type))?;
                 let context = context_of(tree.as_deref(), &task_id, &scope_dir)?;

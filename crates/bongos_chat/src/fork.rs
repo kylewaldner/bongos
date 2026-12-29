@@ -163,8 +163,9 @@ fn fork_chat_now(
             "The chat's record cannot be read, so it cannot be forked".to_string(),
         ));
     };
-    let Some(agent) = cached.known_agent() else {
-        return Task::ready(Err(format!("Unknown agent `{}`", cached.agent)));
+    let agent = match cached.launch_agent() {
+        Ok(agent) => agent,
+        Err(refusal) => return Task::ready(Err(refusal.to_string())),
     };
     let caps = request.caps.clone().or_else(|| {
         ChatHealth::global(cx).and_then(|health| health.read(cx).health(agent).chat_caps.clone())

@@ -767,7 +767,9 @@ fn record_row(record: &ChatRecord, facts: RowFacts<'_>) -> Row {
             .iter()
             .map(|skill| format!("missing skill: {skill}")),
     );
-    if record.known_agent().is_none() {
+    if record.is_retired_agent() {
+        labels.push(format!("retired agent: {}", record.agent));
+    } else if record.known_agent().is_none() {
         labels.push(format!("error: unknown agent {}", record.agent));
     }
     if !labels.is_empty() {

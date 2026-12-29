@@ -221,7 +221,7 @@ async fn test_a_large_paste_into_a_slow_reader_is_one_paste_and_one_enter(cx: &m
 async fn test_the_settle_wait_runs_without_a_channel(cx: &mut TestAppContext) {
     let (h, _input_dir, _input) = send_harness(cx, &[]).await;
     set_submit_delay(cx, 0);
-    let id = h.start(Agent::Codex, cx).await;
+    let id = h.start(Agent::Claude, cx).await;
     written(&h, &id, cx);
     let start = clock_ms(&h, cx);
     let sent = send_text(&id, PROMPT, true, cx).await.unwrap();
@@ -442,7 +442,7 @@ async fn test_a_chat_that_stops_before_its_enter(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_no_enter_without_submit(cx: &mut TestAppContext) {
     let (h, _input_dir, input) = send_harness(cx, &[]).await;
-    let id = h.start(Agent::Codex, cx).await;
+    let id = h.start(Agent::Claude, cx).await;
     written(&h, &id, cx);
 
     let sent = send_text(&id, PROMPT, false, cx).await.unwrap();
@@ -505,6 +505,27 @@ async fn test_a_send_to_a_closed_chat_is_refused(cx: &mut TestAppContext) {
         Err(SendError::Unknown("no-such-chat".to_string()))
     );
     assert!(!record_of(&h, &never).prompted);
+}
+
+#[gpui::test]
+async fn test_a_send_to_a_codex_chat_is_refused_as_retired(cx: &mut TestAppContext) {
+    let (h, _input_dir, input) = send_harness(cx, &[]).await;
+    let request = h.request(Agent::Codex, "plan");
+    let id = request.record.id.clone();
+    let before = std::fs::read(&request.record_path).unwrap();
+    wait_indexed(&h, &id, cx).await;
+
+    let error = send_text(&id, PROMPT, true, cx).await.unwrap_err();
+    assert_eq!(error, SendError::Retired);
+    assert_eq!(error.to_string(), bongos_chat_model::RETIRED_CHAT_MESSAGE);
+    cx.run_until_parked();
+    assert!(h.log_lines("codex").iter().all(|line| line != "start"));
+    assert_eq!(std::fs::read_to_string(&input).unwrap_or_default(), "");
+    assert!(
+        h.runtime
+            .read_with(cx, |runtime, _| runtime.live(&id).is_none())
+    );
+    assert_eq!(std::fs::read(&request.record_path).unwrap(), before);
 }
 
 #[gpui::test]

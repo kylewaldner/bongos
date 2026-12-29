@@ -179,6 +179,47 @@ async fn test_rows_are_sorted_by_last_active_and_show_every_field(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn test_a_codex_chat_row_is_labeled_retired_and_stays_listed(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let retired = write_chat(
+        &h.scope,
+        &h.cwd,
+        "Old Codex chat",
+        "2026-02-01T10:00:00Z",
+        |record| record.agent = "codex".to_string(),
+    );
+    let unknown = write_chat(
+        &h.scope,
+        &h.cwd,
+        "Gemini chat",
+        "2026-01-01T10:00:00Z",
+        |record| record.agent = "gemini".to_string(),
+    );
+    let before = std::fs::read(record_path(&h.scope, &retired.id)).unwrap();
+    wait_indexed(&h, &[&retired.id, &unknown.id], cx).await;
+    let (workspace, cx) = command_window(&h, cx).await;
+    let list = list(&workspace, cx);
+
+    let listing = listing(&list, cx);
+    let retired_row = row(&listing.open, "Old Codex chat");
+    assert!(retired_row.selectable);
+    let lines = retired_row.lines.join("\n");
+    assert!(lines.contains("agent: codex  type: plan"), "{lines}");
+    assert!(lines.contains("labels: retired agent: codex"), "{lines}");
+    assert!(!lines.contains("unknown agent"), "{lines}");
+    let other = row(&listing.open, "Gemini chat").lines.join("\n");
+    assert!(
+        other.contains("labels: error: unknown agent gemini"),
+        "{other}"
+    );
+    assert!(view_text(&list, cx).contains("Old Codex chat"));
+    assert_eq!(
+        std::fs::read(record_path(&h.scope, &retired.id)).unwrap(),
+        before
+    );
+}
+
+#[gpui::test]
 async fn test_archived_chats_are_collapsed_until_opened(cx: &mut TestAppContext) {
     let h = harness(cx, true, 60, &[]).await;
     let open = write_chat(
