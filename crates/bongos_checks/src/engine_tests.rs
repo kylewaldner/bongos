@@ -2,7 +2,7 @@
 //! trees and the pools, with a counter for time. No test starts an agent or calls a model, and
 //! none depends on the calendar.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -32,7 +32,7 @@ use crate::pools_tests::{FakeClock, FakePool};
 use crate::settings::TaskChecksSettings;
 use crate::task_source::{TaskChecks, effective_set_in};
 use crate::task_tree::TaskTree;
-use crate::test_support::fakes::{FakeRuns, FakeTaskSource};
+use crate::test_support::fakes::{FakeQueue, FakeRuns, FakeTaskSource};
 use crate::test_support::{
     commit_everything, definition_toml, fixture_project, init_git_repo, write_file,
 };
@@ -1557,84 +1557,17 @@ async fn engine_a_cancel_mid_rerun_leaves_the_fail_and_the_next_run_classifies_i
     assert_reruns_left_nothing(&world, cx, &pool);
 }
 
-/// A fix queue that records each sighting filed and each watcher, and refuses every call, so no
-/// registry change follows a filing.
-#[derive(Clone, Default)]
-pub(crate) struct RecordingQueue {
-    filed: Rc<RefCell<Vec<String>>>,
-    watchers: Rc<Cell<u32>>,
-}
-
-impl RecordingQueue {
-    pub(crate) fn filed(&self) -> Vec<String> {
-        self.filed.borrow().clone()
-    }
-}
-
-impl crate::flaky_seams::FlakyQueue for RecordingQueue {
-    fn file(
-        &self,
-        _queue: &str,
-        sighting: &crate::flaky_seams::Sighting,
-    ) -> Task<Result<crate::flaky_seams::ItemRef, String>> {
-        self.filed.borrow_mut().push(sighting.key.clone());
-        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
-    }
-
-    fn item(&self, _queue: &str, _id: &str) -> Task<Result<crate::flaky_seams::ItemRef, String>> {
-        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
-    }
-
-    fn note(
-        &self,
-        _queue: &str,
-        _id: &str,
-        _note: &str,
-    ) -> Task<Result<crate::flaky_seams::ItemRef, String>> {
-        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
-    }
-
-    fn reopen_counted(
-        &self,
-        _queue: &str,
-        _id: &str,
-        _why: &str,
-    ) -> Task<Result<crate::flaky_seams::ItemRef, String>> {
-        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
-    }
-
-    fn close(
-        &self,
-        _queue: &str,
-        _id: &str,
-        _why: &str,
-    ) -> Task<Result<crate::flaky_seams::ItemRef, String>> {
-        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
-    }
-
-    fn done_items(
-        &self,
-        _queue: &str,
-    ) -> Task<Result<Vec<(crate::flaky_seams::ItemRef, String)>, String>> {
-        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
-    }
-
-    fn changed(&self, _callback: Box<dyn Fn(&mut gpui::App)>) {
-        self.watchers.set(self.watchers.get() + 1);
-    }
-}
-
 pub(crate) const OTHER: &str = "billing::other";
 
-/// Installs a [`RecordingQueue`] and writes a pending sighting of `billing::other`, which an
+/// Installs a [`FakeQueue::no_queue`] and writes a pending sighting of `billing::other`, which an
 /// earlier filing left.
-fn owed_world(cx: &mut TestAppContext, world: &World) -> RecordingQueue {
+fn owed_world(cx: &mut TestAppContext, world: &World) -> FakeQueue {
     owed_in(cx, &world.writer())
 }
 
 /// [`owed_world`] with the pending sighting written through `writer`.
-pub(crate) fn owed_in(cx: &mut TestAppContext, writer: &StateWriter) -> RecordingQueue {
-    let queue = RecordingQueue::default();
+pub(crate) fn owed_in(cx: &mut TestAppContext, writer: &StateWriter) -> FakeQueue {
+    let queue = FakeQueue::no_queue();
     cx.update(|cx| crate::flaky_seams::FlakyQueueRegistry::set(Rc::new(queue.clone()), cx));
     let row = crate::flaky_state::PendingRow {
         kind: crate::flaky_file::SIGHTING.to_string(),
