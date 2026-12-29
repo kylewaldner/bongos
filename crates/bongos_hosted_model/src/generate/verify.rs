@@ -15,7 +15,7 @@ pub(super) fn verify_body(plan: &HostedPlan) -> String {
     env.push((ROLE_ENV.into(), "verify".into()));
     env.extend(run_env());
     let mut steps: Vec<Step> = mask_step(plan).into_iter().collect();
-    steps.push(install_step(plan));
+    steps.push(install_step(plan, RunnerShell(control_platform(plan))));
     steps.push(clone_step(plan));
     let mut verify = Step::run(
         "Verify",

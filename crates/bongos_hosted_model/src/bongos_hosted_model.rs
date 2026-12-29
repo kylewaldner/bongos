@@ -23,6 +23,7 @@ pub mod generate;
 pub mod healing;
 pub mod note;
 pub mod plan;
+pub mod platform;
 pub mod prune;
 pub mod requirements;
 pub mod setup;
@@ -58,4 +59,5 @@ mod tokens_tests;
 #[cfg(test)]
 mod warm_tests;
 
+pub use platform::Platform;
 pub use settings::*;

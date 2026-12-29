@@ -90,7 +90,12 @@ pub(super) fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
         .into_iter()
         .map(|step| with_project_secrets(&[&plan.tokens.project_repository], step))
         .collect();
-    steps.push(install_step(plan));
+    steps.push(install_step(
+        plan,
+        RunnerShell(Platform::from_label(
+            warm.label.as_deref().unwrap_or(CONTROL_LABEL),
+        )),
+    ));
     steps.push(with_project_secrets(
         &[&plan.tokens.project_repository, &plan.tokens.project],
         clone_step(plan),
