@@ -81,8 +81,9 @@ use util::rel_path::{RelPath, RelPathBuf};
 use crate::connection::hold_new_work;
 use crate::flip::record_handoff_ref;
 use crate::github::{DEFAULT_LOCK_EXPIRY_SECONDS, ExecutorRetryWaiter};
-use crate::locks::{LockClock, RemoteLocks, SystemClock};
+use crate::locks::RemoteLocks;
 use crate::store::{DEFAULT_NETWORK_TIMEOUT, RemoteConfig, RemoteRefs, RemoteStore};
+use bongos_core::time::{Clock, SystemClock};
 
 /// The name of the lock a handoff holds on the remote.
 pub const HANDOFF_LOCK: &str = "handoff";
@@ -521,7 +522,7 @@ pub struct HandoffConfig {
     pub executor: BackgroundExecutor,
     pub retry: RetryPolicy,
     pub retry_waiter: Arc<dyn RetryWaiter>,
-    pub lock_clock: Arc<dyn LockClock>,
+    pub lock_clock: Arc<dyn Clock>,
     /// How long the `handoff` lock lasts without a renewal.
     pub lock_expiry_seconds: u64,
     /// How long one push or fetch of the definitions or the handoff ref may take.

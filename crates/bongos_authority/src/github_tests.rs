@@ -29,7 +29,6 @@ use crate::connection::{BudgetWaiter, Connection};
 use crate::github::{
     BACKUP_OFF_SENTENCE, GITHUB, GithubAuthority, GithubOptions, sentence, sync_registration,
 };
-use crate::locks::LockClock;
 use crate::store::{RecordFile, write_record_commit};
 
 const PROJECT: &str = "project-1";
@@ -61,10 +60,16 @@ impl CacheClock for FixedClock {
     }
 }
 
-impl LockClock for FixedClock {
-    fn now(&self) -> UnixSeconds {
-        self.0.load(Ordering::SeqCst)
+impl bongos_core::time::Clock for FixedClock {
+    fn now(&self) -> bongos_core::time::Timestamp {
+        bongos_core::time::Timestamp::from_unix_seconds(self.0.load(Ordering::SeqCst) as i64)
     }
+
+    fn monotonic(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
+
+    fn sleep(&self, _duration: Duration) {}
 }
 
 /// Counts the holds and releases of new work, and reports the activity it is given.

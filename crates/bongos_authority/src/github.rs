@@ -34,9 +34,10 @@ use crate::cache::{Cache, CacheClock, CacheConfig, ExecutorTimer, RefreshTimer, 
 use crate::connection::{BudgetWaiter, Connection, ConnectionConfig, ConnectionControl};
 use crate::flip::{FlipConfig, FlipDetector};
 use crate::landing::{AdoptOnRefresh, LandingConfig, LandingTimer, LockLanding};
-use crate::locks::{LockClock, RemoteLocks, SystemClock};
+use crate::locks::RemoteLocks;
 use crate::pull_request::{GhPullRequests, PullRequestLanding, PullRequests};
 use crate::store::{DEFAULT_NETWORK_TIMEOUT, RemoteConfig, RemoteStore};
+use bongos_core::time::{Clock, SystemClock};
 
 /// The name of the system in `[authority] system`.
 pub const GITHUB: &str = "github";
@@ -89,7 +90,7 @@ impl RetryWaiter for ExecutorRetryWaiter {
 pub struct GithubOptions {
     pub executor: BackgroundExecutor,
     pub clock: Arc<dyn CacheClock>,
-    pub lock_clock: Arc<dyn LockClock>,
+    pub lock_clock: Arc<dyn Clock>,
     pub retry_waiter: Arc<dyn RetryWaiter>,
     pub budget_waiter: Arc<dyn BudgetWaiter>,
     /// The exporters the cache imports through; `None` reads the app's registry at each refresh.
