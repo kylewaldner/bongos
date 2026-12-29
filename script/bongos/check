@@ -135,6 +135,10 @@ no_direct_repositories() {
 }
 run_check "no direct work.repositories reads" no_direct_repositories
 
+# Copies of the helpers bongos_core owns stay under their recorded ceilings (core-helpers-ceilings).
+run_check "shared core helpers" python3 "$here/core-helpers-check" "$BONGOS_ROOT"
+run_check "core-helpers-check self-test" python3 "$here/fixtures/core_helpers_check_test.py"
+
 run_check "install-headless self-test" python3 "$here/fixtures/install_headless_test.py"
 
 run_check "headless-verify self-test" python3 "$here/fixtures/headless_verify_test.py"

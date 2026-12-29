@@ -71,6 +71,21 @@ A new box is anything the user can see, switch to or kill: a view, a list, a log
 
 The test `claude_md_states_the_every_surface_is_a_buffer_rule` keeps this section in place.
 
+# Shared core helpers
+
+`crates/bongos_core` holds the helpers several bongos crates need. It names no UI, settings or bongos crate. Use it instead of writing a new copy:
+
+* `fs`: atomic file writes (`write_atomic` and its checked and option forms), `create_atomic` and `write_if_absent`.
+* `ids`: new ids (UUID v7) and slugs.
+* `paths`: data-directory paths (`project_hex`, `checkout_cache_dir`) and `expand_home`.
+* `cancel`: `CancelToken`, a flag that stops work early and a future that resolves when it is set.
+* `time`: the `Clock` and `AsyncClock` traits, `SystemClock`, `FakeClock` (with the `test-support` feature), `Timestamp`, duration parsing, the age and duration formatters and the `serde_as` forms.
+* `process`: `ProcessIdentity` (pid plus start time), `start_time`, `process_is`, `pid_exists` and `pid_alive`.
+* `lock`: lock files held by a process (`LockFile`, `LockGuard`).
+* `jsonl`: JSON lines files, append and read.
+
+The guard `script/bongos/core-helpers-check` fails on a new copy of one of these (see its ceilings in `script/bongos/core-helpers-ceilings`). Lowering a ceiling, after a copy is removed, is done in `core-helpers-ceilings`.
+
 # GPUI
 
 GPUI is a UI framework which also provides primitives for state and concurrency management.
