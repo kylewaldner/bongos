@@ -1193,6 +1193,10 @@ pub(crate) fn project(state: &RunState) -> RefState {
         fans_handled,
         fan_widths,
         files_landed,
+        // The log queries' folds: checked through the queries, not the state.
+        tries: _,
+        start_gates: _,
+        begun: _,
     } = state.clone();
     RefState {
         created,
@@ -1288,15 +1292,32 @@ fn keys(events: &[Event]) -> BTreeSet<NodeKey> {
 }
 
 /// Checks the real fold against the reference on `events` and on every prefix of it: the
-/// replayed state, the next try of every key and every start gate approval the log can ask
-/// about.
+/// replayed state, the state of one [`crate::record::Replayer`] pushed event by event, the next
+/// try of every key, every start gate approval the log can ask about and whether the run has
+/// begun, each through the free functions and through the folded state.
 pub(crate) fn assert_matches_reference(events: &[Event]) {
+    let mut replayer = crate::record::Replayer::new();
     for end in 0..=events.len() {
         let prefix = &events[..end];
+        if end > 0 {
+            replayer.push(&events[end - 1]);
+        }
+        let folded = replayer.state();
+        let reference = replay(prefix);
         assert_eq!(
             project(&crate::record::replay(prefix)),
-            replay(prefix),
+            reference,
             "replay differs from the reference after {end} events"
+        );
+        assert_eq!(
+            project(folded),
+            reference,
+            "the replayer differs from the reference after {end} events"
+        );
+        assert_eq!(
+            folded.has_begun(),
+            has_begun(prefix),
+            "has begun differs after {end} events"
         );
         let mut questions = BTreeSet::from([String::new()]);
         let mut persons = BTreeSet::from(["nobody".to_string()]);
@@ -1312,17 +1333,29 @@ pub(crate) fn assert_matches_reference(events: &[Event]) {
             }
         }
         for key in keys(prefix) {
+            let tries = next_try(prefix, &key);
             assert_eq!(
                 crate::record::next_try(prefix, &key),
-                next_try(prefix, &key),
+                tries,
                 "next try of {key} differs after {end} events"
+            );
+            assert_eq!(
+                folded.next_try(&key),
+                tries,
+                "folded next try of {key} differs after {end} events"
             );
             for question in &questions {
                 for person in &persons {
+                    let approved = start_gate_approved(prefix, &key, question, person);
                     assert_eq!(
                         crate::record::start_gate_approved(prefix, &key, question, person),
-                        start_gate_approved(prefix, &key, question, person),
+                        approved,
                         "start gate approval of {key} differs after {end} events"
+                    );
+                    assert_eq!(
+                        folded.start_gate_approved(&key, question, person),
+                        approved,
+                        "folded start gate approval of {key} differs after {end} events"
                     );
                 }
             }

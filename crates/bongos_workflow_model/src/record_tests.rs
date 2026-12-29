@@ -1901,3 +1901,217 @@ fn the_has_begun_scan_is_a_start_a_gate_or_a_merge() {
         person_only: true,
     }]));
 }
+
+/// A small seeded generator (splitmix64): the same seed always gives the same logs.
+struct Seeded(u64);
+
+impl Seeded {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.below(items.len())]
+    }
+}
+
+/// A log of up to 40 events over a few keys, with failed ends reopened by starts and gates,
+/// fan placements returned, finished and interrupted, gates opened and closed by different
+/// people with different questions, and events after a close (a cancel or a succeeded end).
+fn generated_log(seed: u64) -> Vec<Event> {
+    let mut rng = Seeded(seed);
+    let keys = [
+        key("plan"),
+        key("write"),
+        NodeKey::new("write", 2).in_branch("plan", 0),
+        NodeKey::verify_pre(),
+    ];
+    let questions = ["", "Approve?", "Start it?"];
+    let persons = ["ann", "bob"];
+    let length = rng.below(41);
+    let mut events = Vec::with_capacity(length);
+    for _ in 0..length {
+        let key = rng.pick(&keys).clone();
+        let try_number = 1 + rng.below(3) as u32;
+        let event = match rng.below(17) {
+            0 => Event::Created,
+            1 => Event::Queued,
+            2 | 3 => started(&key, try_number),
+            4 => finished(&key, try_number, json!({ "n": try_number }), 0.5),
+            5 => failed(&key, try_number, FailureReason::AgentExitedNonzero),
+            6 => Event::GateOpened {
+                key,
+                question: rng.pick(&questions).to_string(),
+                person_only: rng.below(2) == 0,
+            },
+            7 => Event::GateClosed {
+                key,
+                by: rng.pick(&persons).to_string(),
+                edit: None,
+                comment: None,
+            },
+            8 => {
+                // Sometimes a key twice in one placement.
+                let placed = (0..1 + rng.below(3))
+                    .map(|_| rng.pick(&keys[..3]).clone())
+                    .collect();
+                Event::FanPlaced {
+                    fan: keys[0].clone(),
+                    request: "request-1".to_string(),
+                    keys: placed,
+                }
+            }
+            9 => Event::FanReturned {
+                key,
+                reason: "the host went away".to_string(),
+                lost: rng.below(2) == 0,
+            },
+            10 => Event::Interrupted {
+                keys: vec![key, rng.pick(&keys).clone()],
+            },
+            11 => ended(EndState::Failed, Some(run_failure(&key))),
+            12 => ended(EndState::Succeeded, None),
+            13 => Event::Cancelled,
+            14 => Event::DefinitionReloaded { rev: try_number },
+            15 => Event::BranchMerged {
+                join: "collect".to_string(),
+                branch: vec![("plan".to_string(), 0)],
+                sha: "abc123".to_string(),
+            },
+            _ => {
+                if rng.below(2) == 0 {
+                    Event::Resumed
+                } else {
+                    Event::Held {
+                        key: key.clone(),
+                        failure: run_failure(&key),
+                    }
+                }
+            }
+        };
+        events.push(event);
+    }
+    events
+}
+
+#[test]
+fn generated_logs_fold_like_the_reference_after_every_event() {
+    let mut closed_then_more = 0;
+    let mut reopened = 0;
+    let mut returned = 0;
+    for seed in 0..200 {
+        let events = generated_log(seed);
+        record_reference::assert_matches_reference(&events);
+        let close = events.iter().position(|event| {
+            matches!(
+                event,
+                Event::Cancelled
+                    | Event::Ended {
+                        state: EndState::Succeeded,
+                        ..
+                    }
+            )
+        });
+        if close.is_some_and(|close| close + 1 < events.len()) {
+            closed_then_more += 1;
+        }
+        if events.windows(2).any(|pair| {
+            matches!(
+                pair,
+                [
+                    Event::Ended {
+                        state: EndState::Failed,
+                        ..
+                    },
+                    Event::NodeStarted { .. } | Event::GateOpened { .. }
+                ]
+            )
+        }) {
+            reopened += 1;
+        }
+        let placed_at = events
+            .iter()
+            .position(|event| matches!(event, Event::FanPlaced { .. }));
+        if placed_at.is_some_and(|placed_at| {
+            events[placed_at..]
+                .iter()
+                .any(|event| matches!(event, Event::FanReturned { .. }))
+        }) {
+            returned += 1;
+        }
+    }
+    // The generator reaches the edges the folds must keep.
+    assert!(
+        closed_then_more > 20,
+        "{closed_then_more} logs go on after a close"
+    );
+    assert!(reopened > 5, "{reopened} logs reopen a failed end");
+    assert!(returned > 20, "{returned} logs return a placement");
+}
+
+#[test]
+fn a_new_replayer_is_the_default_state() {
+    let replayer = Replayer::new();
+    assert_eq!(replayer.state(), &RunState::default());
+    for key in [key("plan"), NodeKey::verify_pre(), NodeKey::new("x", 3)] {
+        assert_eq!(replayer.state().next_try(&key), 1);
+        assert!(!replayer.state().start_gate_approved(&key, "", "person"));
+    }
+    assert!(!replayer.state().has_begun());
+    assert_eq!(replayer.into_state(), RunState::default());
+}
+
+#[test]
+fn replay_extend_and_push_give_the_same_state() {
+    let mut logs = vec![every_event()];
+    logs.extend((0..50).map(|seed| generated_log(1000 + seed)));
+    for events in &logs {
+        let folded = Replayer::from_events(events);
+        assert_eq!(crate::record::replay(events), folded.clone().into_state());
+        let mut one_by_one = Replayer::new();
+        for event in events {
+            one_by_one.push(event);
+        }
+        let mut extended = Replayer::new();
+        let half = events.len() / 2;
+        extended.extend(&events[..half]);
+        extended.extend(events[half..].iter());
+        assert_eq!(one_by_one, folded);
+        assert_eq!(extended, folded);
+    }
+}
+
+#[test]
+fn reading_the_state_applies_nothing() {
+    let plan = key("plan");
+    // No close: every pushed event is applied once.
+    let events = [
+        Event::Created,
+        Event::Queued,
+        started(&plan, 1),
+        failed(&plan, 1, FailureReason::AgentExitedNonzero),
+        started(&plan, 2),
+        finished(&plan, 2, json!({}), 0.5),
+    ];
+    let before = APPLIED.with(|applied| applied.get());
+    let mut replayer = Replayer::new();
+    for event in &events {
+        replayer.push(event);
+        for _ in 0..10 {
+            assert!(replayer.state().has_begun() || replayer.state().finished.is_empty());
+            let _ = replayer.state().next_try(&plan);
+        }
+    }
+    for _ in 0..100 {
+        assert_eq!(replayer.state().next_try(&plan), 3);
+    }
+    assert_eq!(APPLIED.with(|applied| applied.get()) - before, events.len());
+}
