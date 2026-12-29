@@ -51,15 +51,17 @@ pub struct SetUpVerify<'a> {
 
 /// The line shown when a step failed or a requirement is missing: the verify was not started.
 pub fn skipped_line() -> String {
-    "verify: NOT STARTED, a step failed or a requirement is missing; fix it and run set up again"
-        .to_string()
+    format!(
+        "verify: {}, a step failed or a requirement is missing; fix it and run set up again",
+        VerifyKind::NotStarted.label()
+    )
 }
 
 /// The lines of a verify the offline rules refuse: one per refusal.
 pub fn refused_lines(refusals: &[Refusal]) -> Vec<String> {
     refusals
         .iter()
-        .map(|refusal| format!("verify: REFUSED, {refusal}"))
+        .map(|refusal| format!("verify: {}, {refusal}", VerifyKind::Refused.label()))
         .collect()
 }
 
@@ -79,7 +81,7 @@ pub fn run_verify(
     let refusals = offline::refusals_with(verify.rules, offline);
     if !refusals.is_empty() {
         return VerifyOutcome {
-            kind: VerifyKind::Failed,
+            kind: VerifyKind::Refused,
             lines: refused_lines(&refusals),
         };
     }
@@ -125,19 +127,12 @@ pub fn run_verify(
     if let Some(line) = earlier {
         outcome.lines.insert(0, line);
     }
-    if outcome.kind == VerifyKind::DispatchFailed {
-        // The window calls it pending (its record may still come); here the command says no verify
-        // is running and exits 1.
-        for line in &mut outcome.lines {
-            *line = line.replacen("verify: PENDING, ", "verify: FAILED, ", 1);
-        }
-    }
     outcome
 }
 
 /// The times of the waits after set up, from the `github_lanes.setup` settings (the same mapping
 /// the window makes).
-pub(crate) fn verify_times(cx: &gpui::App) -> VerifyTimes {
+pub fn verify_times(cx: &gpui::App) -> VerifyTimes {
     use settings::Settings as _;
     bongos_project_repo::GithubLanesSettings::try_get(cx).map_or_else(
         VerifyTimes::default,

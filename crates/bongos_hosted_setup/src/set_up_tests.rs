@@ -720,7 +720,7 @@ fn verify_refuses_offline_before_any_forge_call() {
     };
     let (outcome, calls) = verify_offline(&offline, RULES);
     assert!(calls.is_empty(), "{calls:?}");
-    assert_eq!(outcome.kind, VerifyKind::Failed);
+    assert_eq!(outcome.kind, VerifyKind::Refused);
     assert_eq!(
         outcome.lines,
         [format!("verify: REFUSED, {}", Refusal::LocalAuthority)]
@@ -754,6 +754,6 @@ fn a_rule_added_to_the_list_shows_in_set_up_verify_and_refusals() {
 
     let (outcome, calls) = verify_offline(&world.input.offline(), &rules);
     assert!(calls.is_empty(), "{calls:?}");
-    assert_eq!(outcome.kind, VerifyKind::Failed);
+    assert_eq!(outcome.kind, VerifyKind::Refused);
     assert_eq!(outcome.lines, [format!("verify: REFUSED, {expected}")]);
 }
