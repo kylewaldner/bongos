@@ -22,10 +22,6 @@ use crate::lane_source::ProfileLaneSource;
 /// The name the profile's value override is registered under.
 const OVERRIDE_NAME: &str = "project profile";
 
-/// Nothing is registered at start: the sources are registered by [`register`] with the lane
-/// source, once the feature is on.
-pub fn init(_cx: &mut App) {}
-
 /// Registers the pool source with 51 and the setting override with 46.
 pub fn register(source: &ProfileLaneSource, cx: &mut App) {
     PoolsProfiles::register(Rc::new(ProfilePools(source.clone())), cx);

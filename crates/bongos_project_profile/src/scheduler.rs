@@ -6,11 +6,8 @@
 use std::path::Path;
 
 use bongos_project_profile_model::scheduler::{self, Adapter, parse_adapter};
-use gpui::App;
 
 use crate::confirmation::{ConfirmedCopy, Untrusted, untrusted_text};
-
-pub fn init(_cx: &mut App) {}
 
 /// Runs a command and says whether it exited 0. Injected so tests start no real tool.
 pub type Runner<'a> = &'a dyn Fn(&[String]) -> bool;
