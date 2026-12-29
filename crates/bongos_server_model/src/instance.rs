@@ -197,7 +197,7 @@ fn open_lock(path: &Path, existing_only: bool) -> io::Result<Option<LockFile>> {
 /// Takes the lock of the file at `path`, creating it if missing. `None` when another open file
 /// holds it. A lock on a file no longer at the path (removed or replaced after it was opened)
 /// guards nothing, so the lock only counts when the path held one same file (device and inode)
-/// before the open and after the lock; the file held open keeps its inode from being reused.
+/// before the open and after the lock.
 fn try_lock_current(path: &Path) -> io::Result<Option<LockGuard>> {
     loop {
         let before = identity(path)?;

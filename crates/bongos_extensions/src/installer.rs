@@ -806,7 +806,7 @@ pub(crate) fn try_lock(path: &Path) -> Result<Option<LockGuard>> {
     }
     let file = LockFile::open(path, LockOptions::default().mode(0o666))
         .with_context(|| format!("could not open {}", path.display()))?
-        .with_context(|| format!("could not open {}", path.display()))?;
+        .with_context(|| format!("{} vanished while opening", path.display()))?;
     file.try_lock()
         .with_context(|| format!("could not lock {}", path.display()))
 }

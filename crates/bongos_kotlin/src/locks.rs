@@ -1,8 +1,9 @@
 //! Cross-process advisory locks on files, shared by every task in one process.
 //!
-//! `flock` belongs to an open file description, so two handles on one lock file in one process
-//! exclude each other and can deadlock that process. The registry therefore owns at most one open
-//! lock file per path. A caller first takes the registry's async mutex for the path (tasks of one
+//! `flock` belongs to an open file description, and `bongos_core`'s `try_lock` opens a new one on
+//! every attempt, so two attempts on one lock file in one process exclude each other and can
+//! deadlock that process. The registry therefore lets at most one task per path attempt the file
+//! lock at a time (it keeps one `LockFile` per path, opened once). A caller first takes the registry's async mutex for the path (tasks of one
 //! process queue there, never on the file), then the file lock with `bongos_core::lock`'s
 //! `try_lock`, retried after an async timer (10 ms doubling to 250 ms). Nothing calls the blocking
 //! `lock_blocking`, so no executor thread ever waits on another process. Dropping the guard
@@ -67,6 +68,7 @@ impl Clock for ExecutorClock {
         self.0.now()
     }
 
+    /// Blocks the calling thread. The registry never calls it; it only uses `timer`.
     fn sleep(&self, duration: Duration) {
         std::thread::sleep(duration);
     }
@@ -112,7 +114,8 @@ impl fmt::Display for LockWaitCancelled {
 
 impl std::error::Error for LockWaitCancelled {}
 
-/// The lock file, opened once and kept open for the life of the registry.
+/// The path's `LockFile`, opened once and kept for the life of the registry; each `try_lock` on
+/// it opens its own file description.
 #[derive(Default)]
 struct Slot {
     file: Option<LockFile>,
@@ -328,7 +331,7 @@ fn try_lock_file(path: &Path, slot: &mut Slot) -> Result<Option<FileGuard>> {
         empty => empty.insert(
             LockFile::open(path, LockOptions::default().mode(0o666))
                 .with_context(|| format!("opening {}", path.display()))?
-                .with_context(|| format!("opening {}", path.display()))?,
+                .with_context(|| format!("{} vanished while opening", path.display()))?,
         ),
     };
     file.try_lock()
