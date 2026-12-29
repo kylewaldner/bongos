@@ -14,7 +14,7 @@ doctest = false
 
 [features]
 # `test_signer`: a fake approval signer for other crates' tests.
-test-support = ["bongos_work_model/test-support"]
+test-support = ["bongos_work_model/test-support", "dep:tempfile"]
 
 [dependencies]
 anyhow.workspace = true
@@ -44,6 +44,7 @@ thiserror.workspace = true
 toml.workspace = true
 util.workspace = true
 uuid.workspace = true
+tempfile = { workspace = true, optional = true }
 which.workspace = true
 
 [dev-dependencies]
