@@ -142,12 +142,9 @@ fn an_unknown_agent_still_parses() {
 
 #[test]
 fn a_codex_record_is_retired_but_round_trips() {
-    let record = parse_record(MINIMAL).unwrap();
-    let text = serialize_record(&record).unwrap();
-    assert_eq!(
-        serialize_record(&parse_record(&text).unwrap()).unwrap(),
-        text
-    );
+    let stored = FULL.replace("agent = \"claude\"", "agent = \"codex\"");
+    let record = parse_record(&stored).unwrap();
+    assert_eq!(serialize_record(&record).unwrap(), stored.trim_start());
     assert!(record.is_retired_agent());
     let refusal = record.launch_agent().unwrap_err();
     assert_eq!(refusal, AgentRefusal::Retired);
@@ -157,11 +154,7 @@ fn a_codex_record_is_retired_but_round_trips() {
 #[test]
 fn a_claude_record_launches() {
     let record = parse_record(FULL).unwrap();
-    let text = serialize_record(&record).unwrap();
-    assert_eq!(
-        serialize_record(&parse_record(&text).unwrap()).unwrap(),
-        text
-    );
+    assert_eq!(serialize_record(&record).unwrap(), FULL.trim_start());
     assert!(!record.is_retired_agent());
     assert_eq!(record.launch_agent(), Ok(Agent::Claude));
 }
