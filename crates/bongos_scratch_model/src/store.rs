@@ -725,7 +725,9 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
 /// the rename (the folder sync) failed; `Err` means the file was not replaced.
 fn write_note_file(target: &Path, bytes: &[u8]) -> io::Result<Option<io::Error>> {
     let result = write_atomic(target, bytes);
-    settle_write(result, || fs::read(target).is_ok_and(|on_disk| on_disk == bytes))
+    settle_write(result, || {
+        fs::read(target).is_ok_and(|on_disk| on_disk == bytes)
+    })
 }
 
 /// Turns the error of a write into a late error when the target already holds the new bytes.
