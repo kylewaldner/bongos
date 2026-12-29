@@ -292,7 +292,8 @@ async fn prepare_one(
                 .map_err(failed)?;
             // A clone an earlier version made with a blob filter lacks blobs a private git
             // cannot fetch: drop the promisor settings and fetch everything again.
-            let partial = run(
+            // No match makes git exit 1, which means a full clone.
+            let settings = run(
                 &in_clone(),
                 &[
                     "config",
@@ -301,16 +302,24 @@ async fn prepare_one(
                 ],
             )
             .await
-            .map(|output| !output.stdout.trim_ascii().is_empty())
-            .unwrap_or(false);
-            if partial {
-                for key in [
-                    "remote.origin.promisor",
-                    "remote.origin.partialclonefilter",
-                    "extensions.partialclone",
-                ] {
-                    // Exit 5 means the key was not set.
-                    let _ = run(&in_clone(), &["config", "--unset-all", key]).await;
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default();
+            let is_set = |key: &str| {
+                settings
+                    .lines()
+                    .any(|line| line.split_whitespace().next() == Some(key))
+            };
+            if !settings.trim().is_empty() {
+                // Only the filter goes first, so the refetch is unfiltered. The promisor
+                // settings stay until it succeeds: if it fails, the next run retries it, and
+                // git can still fetch the blobs it lacks.
+                if is_set("remote.origin.partialclonefilter") {
+                    run(
+                        &in_clone(),
+                        &["config", "--unset-all", "remote.origin.partialclonefilter"],
+                    )
+                    .await
+                    .map_err(failed)?;
                 }
                 run(
                     &in_clone(),
@@ -318,6 +327,13 @@ async fn prepare_one(
                 )
                 .await
                 .map_err(failed)?;
+                for key in ["remote.origin.promisor", "extensions.partialclone"] {
+                    if is_set(key) {
+                        run(&in_clone(), &["config", "--unset-all", key])
+                            .await
+                            .map_err(failed)?;
+                    }
+                }
             } else {
                 run(&in_clone(), &["fetch", "--quiet", "--prune", "origin"])
                     .await

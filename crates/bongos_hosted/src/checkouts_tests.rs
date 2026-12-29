@@ -298,6 +298,11 @@ fn prepare_again_fetches_every_blob_of_a_merged_branch() {
 fn prepare_makes_an_old_partial_clone_a_full_clone() {
     let fixture = Fixture::new();
     let (url, source) = fixture.bare("app");
+    // An old version of README that the partial clone never needs to check out.
+    let bare = fixture.base.join("app.git");
+    fs::write(source.join("README"), "zero\n").unwrap();
+    fixture.git(&source, &["commit", "-q", "-a", "-m", "zero"]);
+    fixture.git(&source, &["push", "-q", bare.to_str().unwrap(), "main"]);
     let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
     fs::create_dir_all(clone.parent().unwrap()).unwrap();
     fixture.git(
@@ -324,8 +329,17 @@ fn prepare_makes_an_old_partial_clone_a_full_clone() {
         )
     };
     assert_eq!(filter(&fixture), "blob:none");
+    let missing = |fixture: &Fixture| {
+        fixture.git(
+            &clone,
+            &["rev-list", "--objects", "--missing=print", "--all"],
+        )
+    };
+    assert!(
+        missing(&fixture).lines().any(|line| line.starts_with('?')),
+        "the partial clone has every object"
+    );
 
-    let bare = fixture.base.join("app.git");
     fixture.git(&source, &["branch", "feature"]);
     fs::write(source.join("b.txt"), "two\n").unwrap();
     fixture.git(&source, &["add", "b.txt"]);
