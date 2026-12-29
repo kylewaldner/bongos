@@ -5618,7 +5618,7 @@ pub fn publish_hosted_view(project: &str, view: HostedView, cx: &mut App) {
 const AGENT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The runner checks of a verify job, each run before the job's checks are read.
-struct RanChecks {
+pub(crate) struct RanChecks {
     sandbox: Result<String, String>,
     agent: Result<String, String>,
     clones: BTreeMap<String, Result<String, FailureReason>>,
@@ -5646,6 +5646,75 @@ impl RunnerChecks for RanChecks {
     }
 }
 
+/// The sandbox probe the verify job runs.
+pub(crate) const VERIFY_SANDBOX_PROBE: fn() -> bongos_confine::SandboxAvailability =
+    bongos_confine::sandbox_availability;
+
+/// The runner checks of the verify job on this runner, for `project`: the node sandbox (by
+/// `sandbox_probe`), the agent CLI, a clone of each of `repositories` and the profile check.
+pub(crate) async fn runner_checks(
+    project: &str,
+    repositories: Vec<Repository>,
+    sandbox_probe: impl FnOnce() -> bongos_confine::SandboxAvailability + Send + 'static,
+    cx: &mut gpui::AsyncApp,
+) -> Result<RanChecks> {
+    let sandbox = cx
+        .background_spawn(async move {
+            match sandbox_probe() {
+                bongos_confine::SandboxAvailability::Available => {
+                    Ok("a node sandbox starts on this runner".to_string())
+                }
+                _ => Err("the node sandbox does not start on this runner".to_string()),
+            }
+        })
+        .await;
+
+    let waited = std::time::Instant::now();
+    let agent = loop {
+        if let Some(found) = cx.update(|cx| bongos_workflow::engine::claude_check_now(cx)) {
+            break found;
+        }
+        if waited.elapsed() >= AGENT_WAIT {
+            break Err(format!(
+                "the agent's health was not read within {} seconds, so the check could not run",
+                AGENT_WAIT.as_secs()
+            ));
+        }
+        cx.background_executor()
+            .timer(std::time::Duration::from_secs(1))
+            .await;
+    };
+
+    let headless = std::env::current_exe().context("finding this executable")?;
+    let mut clones = BTreeMap::new();
+    for repository in repositories {
+        let outcome = checkouts::prepare(
+            paths::state_dir(),
+            &headless,
+            std::slice::from_ref(&repository),
+        )
+        .await
+        .map(|_| format!("cloned {}", repository.name))
+        .map_err(|error| error.failure_reason());
+        clones.insert(repository.name.clone(), outcome);
+    }
+
+    let profile = match cx.update(|cx| {
+        let hook = cx.try_global::<HostedHooks>()?.verify.clone()?;
+        Some(hook(project, cx))
+    }) {
+        Some(check) => check.await,
+        None => Err("no profile check is set in this process, so it could not run".into()),
+    };
+
+    Ok(RanChecks {
+        sandbox,
+        agent,
+        clones,
+        profile,
+    })
+}
+
 /// `github verify-job`: the verify job on this runner. Every check runs, then the record
 /// is written by one swap ([`bongos_hosted::verify_job`]). A record that says failed is an error
 /// with the job's lines, so the workflow step fails.
@@ -5669,61 +5738,8 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
         let project = repo.location().id.clone();
         let loaded = load(&repo, true, plan_settings_async(&cx)).await?;
 
-        let sandbox = cx
-            .background_spawn(async {
-                match bongos_confine::sandbox_availability() {
-                    bongos_confine::SandboxAvailability::Available => {
-                        Ok("a node sandbox starts on this runner".to_string())
-                    }
-                    _ => Err("the node sandbox does not start on this runner".to_string()),
-                }
-            })
-            .await;
-
-        let waited = std::time::Instant::now();
-        let agent = loop {
-            if let Some(found) = cx.update(|cx| bongos_workflow::engine::claude_check_now(cx)) {
-                break found;
-            }
-            if waited.elapsed() >= AGENT_WAIT {
-                break Err(format!(
-                    "the agent's health was not read within {} seconds, so the check could not run",
-                    AGENT_WAIT.as_secs()
-                ));
-            }
-            cx.background_executor()
-                .timer(std::time::Duration::from_secs(1))
-                .await;
-        };
-
-        let headless = std::env::current_exe().context("finding this executable")?;
-        let mut clones = BTreeMap::new();
-        for repository in bongos_hosted::verify_job::repositories(&loaded.plan) {
-            let outcome = checkouts::prepare(
-                paths::state_dir(),
-                &headless,
-                std::slice::from_ref(&repository),
-            )
-            .await
-            .map(|_| format!("cloned {}", repository.name))
-            .map_err(|error| error.failure_reason());
-            clones.insert(repository.name.clone(), outcome);
-        }
-
-        let profile = match cx.update(|cx| {
-            let hook = cx.try_global::<HostedHooks>()?.verify.clone()?;
-            Some(hook(&project, cx))
-        }) {
-            Some(check) => check.await,
-            None => Err("no profile check is set in this process, so it could not run".into()),
-        };
-
-        let checks = RanChecks {
-            sandbox,
-            agent,
-            clones,
-            profile,
-        };
+        let repositories = bongos_hosted::verify_job::repositories(&loaded.plan);
+        let checks = runner_checks(&project, repositories, VERIFY_SANDBOX_PROBE, cx).await?;
         let project_url = loaded
             .plan
             .tokens
