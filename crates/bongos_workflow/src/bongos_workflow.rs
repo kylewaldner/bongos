@@ -34,6 +34,7 @@ pub mod documents_source;
 pub mod documents_view;
 pub mod engine;
 pub mod env_waits;
+pub mod extensions;
 pub mod fan_placement;
 pub mod gate_policy;
 pub mod gates;
@@ -105,6 +106,7 @@ pub use engine::{
 pub use env_waits::{
     EnvironmentProbe, EnvironmentProbes, NodeGo, NodeStartGate, NodeStartGates, Recheck, WaitDue,
 };
+pub use extensions::{EngineExtensions, EngineWiring};
 pub use graph_edits::{GraphEditReceipt, GraphEditRequest, GraphEditSink, GraphEditSinks};
 pub use lifecycle::{
     JUDGE_HALT_NEEDS_PERSON, NOT_JUDGE_HALTED, NewDecision, ProjectRunFacts, Refusal, RefusalKind,
@@ -137,6 +139,7 @@ pub use view_hooks::ViewHooks;
 /// Registers the `workflows` settings and, when `workflows.enabled` is already true, creates the
 /// [`WorkflowEngine`]; while it is false nothing is read or written. Call before the views' init.
 pub fn init(cx: &mut App) {
+    EngineExtensions::init(cx);
     WorkflowsSettings::register(cx);
     landing::register(cx);
     builtin_run::register(cx);
@@ -206,6 +209,8 @@ mod documents_view_tests;
 mod drain_tests;
 #[cfg(test)]
 mod env_waits_tests;
+#[cfg(test)]
+mod extensions_tests;
 #[cfg(test)]
 mod extra_policy_tests;
 #[cfg(test)]
