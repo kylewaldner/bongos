@@ -197,6 +197,19 @@ fn every_shipped_definition_validates_clean_against_an_empty_mcp_set() {
 }
 
 #[test]
+fn no_shipped_definition_sets_a_token() {
+    for shipped in with_nodes() {
+        let definition = definition(shipped.dir);
+        assert!(definition.token.is_none(), "{}", shipped.dir);
+        assert!(
+            definition.nodes.iter().all(|node| node.token.is_none()),
+            "{}",
+            shipped.dir
+        );
+    }
+}
+
+#[test]
 fn every_shipped_file_is_written_once_and_the_scripts_are_python() {
     let temp = TempDir::new().unwrap();
     let dir = temp.path().join("shipped").join("1.0.0");
