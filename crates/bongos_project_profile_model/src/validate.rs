@@ -816,6 +816,19 @@ impl Check<'_> {
                     format!("install {} has more than one action; use one", action.id),
                 ),
             }
+            if let Some(command) = &action.run_command
+                && let Some(minutes) = command.timeout_minutes
+                && !(1..=crate::format::MAX_INSTALL_STEP_TIMEOUT_MINUTES).contains(&minutes)
+            {
+                self.error(
+                    &format!("{at}.run_command.timeout_minutes"),
+                    format!(
+                        "install {} timeout_minutes is {minutes}; it must be 1 to {}",
+                        action.id,
+                        crate::format::MAX_INSTALL_STEP_TIMEOUT_MINUTES
+                    ),
+                );
+            }
             self.install_refs(&at, action);
         }
     }

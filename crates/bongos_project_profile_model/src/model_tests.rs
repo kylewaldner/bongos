@@ -1091,3 +1091,40 @@ fn d5_scopes_get_the_variable_and_set_variable_messages_as_before() {
         assert_eq!(reasons, expected, "{scope:?}");
     }
 }
+
+fn timeout_step(extra: &str) -> String {
+    with(&format!(
+        "[[install]]\nid = \"slow\"\nrun_command = {{ script = \"scripts/slow.sh\"{extra} }}"
+    ))
+}
+
+#[test]
+fn an_install_step_timeout_parses_and_defaults_to_ten_minutes() {
+    let profile = parsed(&timeout_step(", timeout_minutes = 30"));
+    let step = profile.install.last().unwrap().run_command.clone().unwrap();
+    assert_eq!(step.timeout_minutes, Some(30));
+    assert_eq!(step.timeout(), std::time::Duration::from_secs(30 * 60));
+    let profile = parsed(&timeout_step(""));
+    let step = profile.install.last().unwrap().run_command.clone().unwrap();
+    assert_eq!(step.timeout_minutes, None);
+    assert_eq!(step.timeout(), std::time::Duration::from_secs(10 * 60));
+    assert_eq!(crate::format::DEFAULT_INSTALL_STEP_TIMEOUT_MINUTES, 10);
+    assert_eq!(crate::format::MAX_INSTALL_STEP_TIMEOUT_MINUTES, 120);
+}
+
+#[test]
+fn an_install_step_timeout_outside_one_to_120_minutes_is_refused() {
+    for bad in [0, 121] {
+        let text = timeout_step(&format!(", timeout_minutes = {bad}"));
+        let found = problems(&text);
+        assert_one_error(
+            &found,
+            line_of(&text, "timeout_minutes"),
+            &format!("install slow timeout_minutes is {bad}; it must be 1 to 120"),
+        );
+    }
+    for good in [1, 120] {
+        let found = problems(&timeout_step(&format!(", timeout_minutes = {good}")));
+        assert!(found.iter().all(|p| p.warning), "{found:?}");
+    }
+}
