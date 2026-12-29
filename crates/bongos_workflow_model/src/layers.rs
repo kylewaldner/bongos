@@ -31,7 +31,7 @@ impl Layer {
 
 /// The directory of each layer; `None` when the layer does not exist, as for a one-off task with no
 /// project layer.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LayerDirs {
     pub shipped: Option<PathBuf>,
     pub profile: Option<PathBuf>,

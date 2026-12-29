@@ -1,0 +1,4 @@
+schema = 1
+[[kind]]
+name = "implement"
+runner = "ubuntu-24.04"

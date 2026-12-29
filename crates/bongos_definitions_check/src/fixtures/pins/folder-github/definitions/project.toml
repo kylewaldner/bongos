@@ -1,0 +1,9 @@
+schema = 1
+id = "project-1"
+title = "Solo"
+repositories = ["app"]
+[release]
+version = "0.4.7"
+[code_repository.app]
+url = "https://example.com/owner/app.git"
+token = "APP_TOKEN"

@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_definitions_check_model::{
-    CheckProblem, DEFAULT_MACHINE_NOT_RUN, DEFAULT_NOT_CHECKED, DefinitionFiles, Group, Report,
+    DEFAULT_MACHINE_NOT_RUN, DEFAULT_NOT_CHECKED, DefinitionFiles, Group, Report, shown_file,
+    shown_line,
 };
 use bongos_project_repo::CheckSettings;
 use bongos_workflow_model::definition::AgentKind;
@@ -74,19 +75,43 @@ fn shown(report: &Report) -> String {
         .collect()
 }
 
-fn find<'a>(report: &'a Report, rule: &str, text: &str) -> Vec<&'a CheckProblem> {
+/// One problem of a report as it is printed.
+#[derive(Clone, Debug, PartialEq)]
+struct Printed {
+    file: String,
+    line: Option<u32>,
+    rule: String,
+    message: String,
+    group: Group,
+}
+
+/// The problems of `report` as they are printed, in report order.
+fn printed(report: &Report) -> Vec<Printed> {
     report
         .problems
         .iter()
+        .map(|(group, problem)| Printed {
+            file: shown_file(problem),
+            line: shown_line(problem),
+            rule: problem.rule.clone(),
+            message: problem.message.clone(),
+            group: *group,
+        })
+        .collect()
+}
+
+fn find(report: &Report, rule: &str, text: &str) -> Vec<Printed> {
+    printed(report)
+        .into_iter()
         .filter(|problem| problem.rule == rule && problem.message.contains(text))
         .collect()
 }
 
 /// The one problem of `rule` whose message holds `text`.
-fn one<'a>(report: &'a Report, rule: &str, text: &str) -> &'a CheckProblem {
+fn one(report: &Report, rule: &str, text: &str) -> Printed {
     let found = find(report, rule, text);
     assert_eq!(found.len(), 1, "{rule} {text:?} in:\n{}", shown(report));
-    found[0]
+    found[0].clone()
 }
 
 const MCP_WORKFLOW: &str = "schema = 1\nname = \"tools\"\nstart = \"work\"\n\n[nodes.work]\n\
@@ -364,8 +389,7 @@ fn hosted_problems_are_hosted_offline_problems() {
     assert_eq!(problem.group, Group::HostedOffline);
     assert_eq!(problem.file, "definitions/github/github.toml");
     assert!(
-        report
-            .problems
+        printed(&report)
             .iter()
             .filter(|problem| problem.rule.starts_with("hosted-"))
             .all(|problem| problem.group == Group::HostedOffline),
@@ -511,13 +535,12 @@ fn pulling(workflow: &str) -> Vec<(String, String)> {
 fn a_profile_workflow_named_by_a_lane_rule_is_only_a_machine_problem() {
     let texts = pulling("my-flow");
     let report = run(&texts, &MachineFacts::none());
-    let named: Vec<&CheckProblem> = report
-        .problems
-        .iter()
+    let named: Vec<Printed> = printed(&report)
+        .into_iter()
         .filter(|problem| problem.message.contains("my-flow"))
         .collect();
     assert_eq!(named.len(), 1, "{}", shown(&report));
-    let problem = named[0];
+    let problem = &named[0];
     assert_eq!(problem.group, Group::Machine);
     assert_eq!(problem.rule, "pool-references");
     assert_eq!(problem.file, "definitions/lanes/lanes.toml");
@@ -530,15 +553,19 @@ fn a_profile_workflow_named_by_a_lane_rule_is_only_a_machine_problem() {
         problem.message
     );
     assert_eq!(report.count(Group::Machine), 1, "{}", shown(&report));
-    // With pools on, the lane table's `pulls` is the definitions' as the engine accepts it.
-    assert_eq!(report.count(Group::Definitions), 0, "{}", shown(&report));
+    // The lane table accepts `pulls` while pools are on: the definitions have no problem.
+    let definitions: Vec<Printed> = printed(&report)
+        .into_iter()
+        .filter(|problem| problem.group == Group::Definitions)
+        .collect();
+    assert!(definitions.is_empty(), "{}", shown(&report));
 
     let layers = MachineFacts {
         workflow_layers: Some(BTreeSet::from(["my-flow".to_string()])),
         ..MachineFacts::none()
     };
     let cleared = run(&texts, &layers);
-    assert!(cleared.problems.is_empty(), "{}", shown(&cleared));
+    assert_eq!(printed(&cleared), definitions, "{}", shown(&cleared));
     assert_eq!(cleared.machine_checks_ran, ["profile-layer"]);
 
     let other = MachineFacts {
@@ -667,8 +694,8 @@ fn the_engines_workflow_folders_do_not_change_the_pass() {
         IMPLEMENT.replace("\"implement\"", "\"my-flow\""),
     )
     .unwrap();
-    // Only a profile folder: the rule set's shipped resolver, which other tests of this binary
-    // build, reads the shipped folder alone and stays as it was.
+    // The pass gives its rule context no workflow layers, so the folders the engine set in this
+    // process are not read: the pass reads nothing of this machine's disk.
     let previous = bongos_workflow::landing::resolver_dirs();
     bongos_workflow::landing::set_resolver_dirs(Some(bongos_workflow_model::LayerDirs {
         shipped: None,
@@ -679,4 +706,118 @@ fn the_engines_workflow_folders_do_not_change_the_pass() {
     bongos_workflow::landing::set_resolver_dirs(previous);
     assert_eq!(before, during);
     one(&during, "pool-references", "my-flow");
+}
+
+const LANE_KEYS: &str = "schema = 1\n\n[[kind]]\nname = \"build\"\ncount = 2\nrules = [\"implement\"]\n\
+                         pulls = [{ queue = \"tasked\", workflow = \"implement\" }]\n\
+                         [kind.binding]\npools = [\"jobs\"]\nhooks = { before_job = { run = \"lanes/hooks/setup.sh\" } }\n\n\
+                         [rules.implement]\nworkflow = \"implement\"\n";
+
+const NEEDY: &str = "schema = 1\nname = \"implement\"\nstart = \"work\"\n\n[nodes.work]\n\
+                     kind = \"agent\"\nprompt = \"work.md\"\nneeds = [\"jobs\"]\n\
+                     routes = [{ to = \"done\" }]\n\n[ends.done]\nkind = \"success\"\n";
+
+#[test]
+fn lane_keys_of_pools_are_clean_with_pools_on_and_refused_with_pools_off() {
+    use bongos_definitions_check_model::{render_json, render_text};
+
+    let texts = with(
+        clean(),
+        &[
+            ("lanes/lanes.toml", LANE_KEYS),
+            ("queues/queues.toml", TASKED_QUEUE),
+            ("lanes/hooks/setup.sh", "#!/bin/sh\n"),
+            (
+                "pools/pools.toml",
+                "schema = 1\n\n[[pool]]\nname = \"jobs\"\nkind = \"rw\"\n",
+            ),
+            ("workflows/implement/workflow.toml", NEEDY),
+        ],
+    );
+    let facts = MachineFacts::none();
+    let on = check(
+        &files(&texts),
+        &facts,
+        &CheckSettings::shipped().with("pools.enabled", true.into()),
+    );
+    let definitions: Vec<_> = on.in_group(Group::Definitions).collect();
+    assert!(definitions.is_empty(), "{}", shown(&on));
+    assert!(!render_text(&on).contains("lanes/lanes.toml"));
+    assert!(!render_json(&on).contains("lanes/lanes.toml"));
+
+    let off = check(
+        &files(&texts),
+        &facts,
+        &CheckSettings::shipped().with("pools.enabled", false.into()),
+    );
+    let refused: Vec<&str> = off
+        .problems
+        .iter()
+        .filter(|(_, problem)| problem.rule == "lanes")
+        .map(|(_, problem)| problem.message.as_str())
+        .collect();
+    assert_eq!(
+        refused,
+        [
+            "pulls are not available yet",
+            "unknown key \"pools\" in [kind.binding]",
+            "unknown key \"hooks\" in [kind.binding]",
+        ],
+        "{}",
+        shown(&off)
+    );
+    assert!(render_text(&off).contains("pulls are not available yet"));
+    assert!(render_json(&off).contains("unknown key \\\"pools\\\" in [kind.binding]"));
+}
+
+#[test]
+fn runs_of_other_trees_between_two_runs_do_not_change_the_report() {
+    let texts = with(
+        clean(),
+        &[
+            ("notes.txt", "stray\n"),
+            ("workflows/tools/workflow.toml", MCP_WORKFLOW),
+            ("workflows/tools/work.md", "Look it up.\n"),
+        ],
+    );
+    let facts = MachineFacts {
+        mcp_servers: Some(BTreeMap::new()),
+        ..MachineFacts::none()
+    };
+    let first = run(&texts, &facts);
+    let between = run(&pulling("my-flow"), &MachineFacts::none());
+    assert_ne!(first, between);
+    let clean_between = run(&clean(), &facts);
+    assert!(clean_between.is_clean(), "{}", shown(&clean_between));
+    assert_eq!(run(&texts, &facts), first);
+}
+
+#[test]
+fn a_workflow_that_does_not_parse_is_a_problem_on_the_line_the_parse_names() {
+    let texts = with(
+        clean(),
+        &[(
+            "workflows/broken/workflow.toml",
+            "schema = 1\nname = \"broken\"\nstart = \n",
+        )],
+    );
+    let report = run(&texts, &MachineFacts::none());
+    let problems = find(&report, "workflow", "");
+    let broken: Vec<&Printed> = problems
+        .iter()
+        .filter(|problem| problem.file == "definitions/workflows/broken/workflow.toml")
+        .collect();
+    assert_eq!(broken.len(), 1, "{}", shown(&report));
+    assert_eq!(broken[0].line, Some(3));
+    assert!(
+        !broken[0].message.starts_with("line "),
+        "{}",
+        broken[0].message
+    );
+    assert!(
+        bongos_definitions_check_model::render_text(&report).contains(&format!(
+            "definitions/workflows/broken/workflow.toml:3: workflow: {}\n",
+            broken[0].message
+        ))
+    );
 }

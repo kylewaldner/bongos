@@ -1,0 +1,11 @@
+schema = 1
+id = "project-1"
+title = "Invoicing"
+
+[[landing.checks]]
+name = "dup"
+run = { script = "checks/a.sh" }
+
+[[landing.checks]]
+name = "dup"
+run = { script = "checks/b.sh" }

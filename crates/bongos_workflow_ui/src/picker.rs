@@ -360,7 +360,9 @@ pub(crate) fn run_picker(
             return;
         }
     };
-    let context = WorkflowsSettings::get_global(cx).validation_context();
+    let context = WorkflowsSettings::get_global(cx)
+        .validation_context()
+        .with_needs(bongos_project_repo::installed_rules(cx).node_key_rule("needs"));
     let picker = Picker::new(
         candidates(&task_dirs.dirs, &context),
         todo_workflow(&tree, &task_id).as_deref(),

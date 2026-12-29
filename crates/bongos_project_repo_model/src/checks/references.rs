@@ -23,6 +23,33 @@ pub fn references_in(
     change: Option<(&DefinitionTree, &ChangeSummary)>,
     workflow_resolves: &dyn Fn(&str) -> bool,
 ) -> CheckOutcome {
+    CheckOutcome::from_refusals(
+        references_refusals(tree, change, workflow_resolves)
+            .into_iter()
+            .map(|refusal| refusal.line)
+            .collect(),
+    )
+}
+
+/// One refusal of check 4.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reference {
+    /// The refusal as the check's outcome shows it.
+    pub line: String,
+    /// The workflow the refusal says does not exist, when it does.
+    pub unresolved_workflow: Option<String>,
+}
+
+/// The refusals of [`references_in`], one per problem.
+pub fn references_refusals(
+    tree: &DefinitionTree,
+    change: Option<(&DefinitionTree, &ChangeSummary)>,
+    workflow_resolves: &dyn Fn(&str) -> bool,
+) -> Vec<Reference> {
+    let plain = |line: String| Reference {
+        line,
+        unresolved_workflow: None,
+    };
     let mut refusals = Vec::new();
     for parent in tree.nodes() {
         let slugs: BTreeSet<&str> = parent
@@ -38,33 +65,36 @@ pub fn references_in(
                         EdgeKind::StackedOn => "stacked_on",
                         EdgeKind::DependsOn => continue,
                     };
-                    refusals.push(format!(
+                    refusals.push(plain(format!(
                         "{}: {relation} names {}, which is not a sibling",
                         child.slug, edge.target
-                    ));
+                    )));
                 }
             }
         }
     }
-    refusals.extend(depends_on_refusals(tree, change));
+    refusals.extend(depends_on_refusals(tree, change).into_iter().map(plain));
     for node in tree.nodes() {
         for todo in &node.definition.todos {
             if let Some(workflow) = &todo.workflow
                 && !workflow_resolves(workflow)
             {
-                refusals.push(format!(
-                    "{}: todo {} names workflow {workflow}, which does not exist",
-                    if node.slug.is_empty() {
-                        "the top group"
-                    } else {
-                        &node.slug
-                    },
-                    todo.name
-                ));
+                refusals.push(Reference {
+                    unresolved_workflow: Some(workflow.clone()),
+                    line: format!(
+                        "{}: todo {} names workflow {workflow}, which does not exist",
+                        if node.slug.is_empty() {
+                            "the top group"
+                        } else {
+                            &node.slug
+                        },
+                        todo.name
+                    ),
+                });
             }
         }
     }
-    CheckOutcome::from_refusals(refusals)
+    refusals
 }
 
 /// Whether `ancestor` is a proper ancestor of `node` (the top group, whose folder is empty, is

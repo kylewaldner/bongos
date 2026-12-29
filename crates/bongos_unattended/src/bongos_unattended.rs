@@ -136,8 +136,6 @@ struct Registration {
     observing: bool,
     /// Whether the decisions store, its exporter and its approval hook are registered.
     decisions: bool,
-    /// Whether the `policy` definition folder and the `[policy]` check are registered.
-    policy: bool,
     /// Whether the checks of a success end and its judge are registered.
     checks: bool,
     /// Whether the ledger's feed, exporter and writer participant are registered.
@@ -154,14 +152,20 @@ struct Registration {
 
 impl Global for Registration {}
 
+/// The folders unattended runs own as an installable contributor.
+pub const RULES: bongos_project_repo::Contributor = bongos_project_repo::Contributor {
+    name: "unattended",
+    contribute,
+};
+
 /// Adds the folders unattended runs own to `set`: `routing`, then `policy` while
-/// `unattended_runs.enabled` is on in `settings`.
+/// `unattended_runs.enabled` is on in the context's settings.
 pub fn contribute(
     set: &mut bongos_project_repo::DefinitionRuleSet,
-    settings: &bongos_project_repo::CheckSettings,
+    context: &bongos_project_repo::RuleContext,
 ) {
-    routing::contribute(set, settings);
-    policy::contribute(set, settings);
+    routing::contribute(set, context);
+    policy::contribute(set, context);
 }
 
 /// Whether `unattended_runs.enabled` is on.
@@ -181,6 +185,7 @@ pub fn participant(cx: &App) -> Option<UnattendedParticipant> {
 /// `unattended_runs.enabled` is on.
 pub fn init(cx: &mut App) {
     UnattendedRunsSettings::register(cx);
+    bongos_project_repo::install_contributor(RULES, cx);
     StartRefusalPolicy::set(start_refusal, cx);
     deferred_approvals::register(cx);
     project_default::register(cx);
@@ -213,10 +218,6 @@ fn sync_registration(cx: &mut App) {
     if !cx.default_global::<Registration>().decisions {
         cx.default_global::<Registration>().decisions = true;
         decisions::register(cx);
-    }
-    if !cx.default_global::<Registration>().policy {
-        cx.default_global::<Registration>().policy = true;
-        policy::register(cx);
     }
     if !cx.default_global::<Registration>().checks {
         cx.default_global::<Registration>().checks = true;
