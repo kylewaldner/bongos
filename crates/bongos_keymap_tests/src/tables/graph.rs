@@ -36,7 +36,7 @@ fn rows() -> Vec<Row> {
                 load,
                 contexts: CONTEXTS,
                 keys,
-                expect: Expect::First(action),
+                expect: Expect::Only(action),
             });
         }
     }
