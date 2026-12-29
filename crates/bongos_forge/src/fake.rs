@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -63,7 +64,7 @@ impl<T: Clone> Script<T> {
 }
 
 /// A deterministic 40-digit fake sha derived from `text` (not a real git hash).
-fn fake_sha(text: &str) -> String {
+pub(crate) fn fake_sha(text: &str) -> String {
     let hash = |seed: u64| {
         text.bytes().fold(seed, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
@@ -87,6 +88,9 @@ struct RepoStore {
     environment_secrets: BTreeMap<String, BTreeSet<String>>,
     organization_secrets: BTreeSet<String>,
     workflows: BTreeMap<String, WorkflowState>,
+    /// Made only to hold pull requests (by [`FakeForge::over_git`]); it answers nothing else
+    /// until the repository is seeded.
+    prs_only: bool,
 }
 
 impl RepoStore {
@@ -107,6 +111,7 @@ impl RepoStore {
             environment_secrets: BTreeMap::new(),
             organization_secrets: BTreeSet::new(),
             workflows: BTreeMap::new(),
+            prs_only: false,
         }
     }
 
@@ -195,6 +200,12 @@ struct Inner {
     cache_page_size: Option<usize>,
     /// Failures by method and absolute call number (see `call_counts`); each is used once.
     nth_failures: BTreeMap<(&'static str, u64), ForgeError>,
+    /// Failures by method that apply to every call, until the fake is dropped.
+    always_failures: BTreeMap<&'static str, ForgeError>,
+    /// The folder of bare repositories `<owner>/<name>.git` that `over_git` reads.
+    git_base: Option<PathBuf>,
+    /// What pull request URLs start with; `None` means `https://github.com`.
+    pr_url_base: Option<String>,
 }
 
 /// Answers each method from its own queue, then from its default, then with
@@ -376,6 +387,39 @@ setters!(
 impl FakeForge {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// A fake whose `file_view`, `list_dir`, `repo_view` and `workflow_disable` read the bare
+    /// repositories `<base>/<owner>/<name>.git` with git (the default branch is the one `HEAD`
+    /// names). A missing repository is `NotFound`; a missing file is `NotFound` for `file_view`
+    /// and a missing folder is `None` for `list_dir`. Pull requests of any repository are kept in
+    /// memory without seeding it (see [`Self::prs`]). Every other method answers as from
+    /// [`Self::new`]. Failures, queues and call records apply as usual, and a queued answer wins
+    /// over git.
+    pub fn over_git(base: &Path) -> Arc<Self> {
+        let fake = Self::default();
+        fake.lock().git_base = Some(base.to_path_buf());
+        Arc::new(fake)
+    }
+
+    /// Makes every call of `method` fail with `error` from now on (the call is still recorded
+    /// and counted). Covers the methods [`Self::fail_nth`] covers, except `run_jobs`.
+    pub fn fail_always(&self, method: &'static str, error: ForgeError) {
+        self.lock().always_failures.insert(method, error);
+    }
+
+    /// Sets what the URLs of opened pull requests start with (default `https://github.com`).
+    pub fn set_pr_url_base(&self, base: &str) {
+        self.lock().pr_url_base = Some(base.trim_end_matches('/').to_string());
+    }
+
+    /// The pull requests of the repository in the store, oldest first.
+    pub fn prs(&self, repo: &RepoRef) -> Vec<PrInfo> {
+        self.lock()
+            .stores
+            .get(repo.as_str())
+            .map(|store| store.prs.clone())
+            .unwrap_or_default()
     }
 
     pub fn calls(&self) -> Vec<ForgeCall> {
@@ -665,7 +709,10 @@ impl FakeForge {
         let count = inner.call_counts.entry(method).or_default();
         *count += 1;
         let number = *count;
-        inner.nth_failures.remove(&(method, number))
+        inner
+            .nth_failures
+            .remove(&(method, number))
+            .or_else(|| inner.always_failures.get(method).cloned())
     }
 }
 
@@ -700,9 +747,44 @@ macro_rules! answer {
 impl Inner {
     /// The store of `repo`, seeding it when it is not.
     fn store(&mut self, repo: &RepoRef) -> &mut RepoStore {
-        self.stores
+        let store = self
+            .stores
             .entry(repo.to_string())
-            .or_insert_with(RepoStore::new)
+            .or_insert_with(RepoStore::new);
+        store.prs_only = false;
+        store
+    }
+
+    /// Like [`Self::stored`], for the pull request calls: over git, an unseeded repository gets a
+    /// store that holds pull requests only.
+    fn stored_prs<T>(
+        &mut self,
+        repo: &RepoRef,
+        answer: impl FnOnce(&mut RepoStore) -> Result<T, ForgeError>,
+    ) -> Option<Result<T, ForgeError>> {
+        if self.git_base.is_none() {
+            return self.stored(repo, answer);
+        }
+        let store = self.stores.entry(repo.to_string()).or_insert_with(|| {
+            let mut store = RepoStore::new();
+            store.prs_only = true;
+            store
+        });
+        Some(answer(store))
+    }
+
+    fn pr_url_base(&self) -> String {
+        self.pr_url_base
+            .clone()
+            .unwrap_or_else(|| "https://github.com".to_string())
+    }
+
+    /// `answer` over the git base, when there is one.
+    fn over_git<T>(
+        &self,
+        answer: impl FnOnce(&Path) -> Result<T, ForgeError>,
+    ) -> Option<Result<T, ForgeError>> {
+        self.git_base.as_deref().map(answer)
     }
 
     /// Runs `answer` on the store of `repo` when it is seeded.
@@ -711,7 +793,10 @@ impl Inner {
         repo: &RepoRef,
         answer: impl FnOnce(&mut RepoStore) -> Result<T, ForgeError>,
     ) -> Option<Result<T, ForgeError>> {
-        self.stores.get_mut(repo.as_str()).map(answer)
+        self.stores
+            .get_mut(repo.as_str())
+            .filter(|store| !store.prs_only)
+            .map(answer)
     }
 }
 
@@ -737,11 +822,13 @@ impl Forge for FakeForge {
                 request.base.clone(),
                 request.title.clone()
             ]),
-            inner => inner.stored(repo, |store| {
+            inner => {
+                let url_base = inner.pr_url_base();
+                inner.stored_prs(repo, |store| {
                 let number = store.prs.len() as u64 + 1;
                 let info = PrInfo {
                     number,
-                    url: format!("https://github.com/{repo}/pull/{number}"),
+                    url: format!("{url_base}/{repo}/pull/{number}"),
                     state: PrState::Open,
                     head_branch: request.head.clone(),
                     base_branch: request.base.clone(),
@@ -750,6 +837,7 @@ impl Forge for FakeForge {
                 store.prs.push(info.clone());
                 Ok(info)
             })
+            }
         )
     }
 
@@ -765,7 +853,7 @@ impl Forge for FakeForge {
             pr_find,
             "pr_find",
             v([repo.to_string(), head_branch.into()]),
-            inner => inner.stored(repo, |store| {
+            inner => inner.stored_prs(repo, |store| {
                 Ok(store
                     .prs
                     .iter()
@@ -845,12 +933,20 @@ impl Forge for FakeForge {
             workflow_disable,
             "workflow_disable",
             v([repo.to_string(), workflow.into()]),
-            inner => inner.stored(repo, |store| {
-                store
-                    .workflows
-                    .insert(workflow.to_string(), WorkflowState::Disabled);
-                Ok(())
-            })
+            inner => inner
+                .over_git(|base| {
+                    let path = format!(".github/workflows/{workflow}");
+                    match crate::fake_git::has_file_on_default_branch(base, repo, &path)? {
+                        true => Ok(()),
+                        false => Err(ForgeError::NotFound),
+                    }
+                })
+                .or_else(|| inner.stored(repo, |store| {
+                    store
+                        .workflows
+                        .insert(workflow.to_string(), WorkflowState::Disabled);
+                    Ok(())
+                }))
         )
     }
 
@@ -1011,7 +1107,9 @@ impl Forge for FakeForge {
             repo_view,
             "repo_view",
             v([repo.to_string()]),
-            inner => inner.stored(repo, |store| Ok(store.info.clone()))
+            inner => inner
+                .over_git(|base| crate::fake_git::repo_view(base, repo))
+                .or_else(|| inner.stored(repo, |store| Ok(store.info.clone())))
         )
     }
 
@@ -1038,7 +1136,9 @@ impl Forge for FakeForge {
             file_view,
             "file_view",
             v([repo.to_string(), path.into(), git_ref.into()]),
-            inner => inner.stored(repo, |store| {
+            inner => inner
+                .over_git(|base| crate::fake_git::file_view(base, repo, path, git_ref))
+                .or_else(|| inner.stored(repo, |store| {
                 store
                     .files
                     .get(git_ref)
@@ -1048,7 +1148,7 @@ impl Forge for FakeForge {
                         sha: fake_sha(text),
                     })
                     .ok_or(ForgeError::NotFound)
-            })
+            }))
         )
     }
 
@@ -1407,7 +1507,9 @@ impl Forge for FakeForge {
             list_dir,
             "list_dir",
             v([repo.to_string(), path.into()]),
-            inner => inner.stored(repo, |store| Ok(store.list_dir(path)))
+            inner => inner
+                .over_git(|base| crate::fake_git::list_dir(base, repo, path))
+                .or_else(|| inner.stored(repo, |store| Ok(store.list_dir(path))))
         )
     }
 

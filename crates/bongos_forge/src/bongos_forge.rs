@@ -8,6 +8,8 @@
 mod classify;
 #[cfg(any(test, feature = "test-support"))]
 mod fake;
+#[cfg(any(test, feature = "test-support"))]
+mod fake_git;
 mod gh;
 mod types;
 
