@@ -7,7 +7,8 @@
 //! a definition's inputs against a task, and [`state_doc`] builds what a program node reads.
 //! [`unsandboxed`] decides how a program starts when no OS sandbox is available.
 //! [`scheduler`] decides what a run does next from its definition and replayed state; `fake` (feature
-//! `test-support`) drives it with scripted results.
+//! `test-support`) drives it with scripted results, `record_fixtures` (same gate) holds shared
+//! event-log builders, and `hold_reference` (same gate) frozen copies of the hold predicates.
 
 pub mod branch_files;
 pub mod definition;
@@ -17,11 +18,15 @@ pub mod failure;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 pub mod fan_width;
+#[cfg(any(test, feature = "test-support"))]
+pub mod hold_reference;
 pub mod inputs;
 pub mod layers;
 pub mod layout;
 pub mod prereq;
 pub mod record;
+#[cfg(any(test, feature = "test-support"))]
+pub mod record_fixtures;
 pub mod result;
 pub mod scheduler;
 pub mod schema;
