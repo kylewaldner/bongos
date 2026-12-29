@@ -4,8 +4,6 @@
 
 pub mod actions;
 pub mod agent_api;
-pub mod binding;
-pub mod canvas;
 pub mod chat_send;
 pub mod focus;
 pub mod freeform;
@@ -14,16 +12,13 @@ pub mod grid_index;
 pub mod history;
 pub mod layout_run;
 pub mod minimap;
-pub mod nav_input;
 pub mod notes;
 pub mod open;
 pub mod paint;
-pub mod palette_cmds;
 pub mod proposals;
 pub mod publish;
 pub mod review_artifacts;
 pub mod review_clicks;
-pub mod review_mode;
 pub mod search;
 pub mod select;
 mod settings;
@@ -72,23 +67,8 @@ pub fn init(cx: &mut App) {
 fn register_parts(cx: &mut App) {
     store::register(cx);
     view::register(cx);
-    canvas::register(cx);
-    nav_input::register(cx);
-    open::register(cx);
-    layout_run::register(cx);
-    notes::register(cx);
-    binding::register(cx);
-    watcher::register(cx);
-    agent_api::register(cx);
     generate::register(cx);
-    chat_send::register(cx);
-    review_mode::register(cx);
     review_artifacts::register(cx);
-    minimap::register(cx);
-    focus::register(cx);
-    search::register(cx);
-    proposals::register(cx);
-    palette_cmds::register(cx);
     freeform::register(cx);
     suggest::init(cx);
 }

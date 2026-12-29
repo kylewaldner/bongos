@@ -141,10 +141,6 @@ fn set_settings(cx: &mut TestAppContext, builder: Option<bool>) {
                     command: Some(fixture("fake-claude").to_string_lossy().into_owned()),
                     extra_args: None,
                 });
-                agents.codex = Some(ChatAgentContent {
-                    command: Some(fixture("fake-codex").to_string_lossy().into_owned()),
-                    extra_args: None,
-                });
             });
         });
     });

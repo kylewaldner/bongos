@@ -536,7 +536,7 @@ pub(crate) fn confined_env(mut env: BTreeMap<String, String>) -> BTreeMap<String
     env
 }
 
-/// The per-node values behind [`ENV_NAMES`]; shared with the Codex runner.
+/// The per-node values behind [`ENV_NAMES`]; shared with the other runners.
 pub(crate) struct NodeEnv<'a> {
     pub task_id: &'a str,
     pub task_dir: &'a Path,

@@ -36,8 +36,6 @@ use crate::lane_source::{ProfileLaneSource, global_source};
 use crate::profiles::ProjectProfiles;
 use crate::store::{Store, create_private_dir, is_slug};
 
-pub fn init(_cx: &mut App) {}
-
 /// The record of a profile's confirmation, beside its copy.
 pub const CONFIRMED_FILE: &str = "confirmed.toml";
 /// The folder of the confirmed copy.

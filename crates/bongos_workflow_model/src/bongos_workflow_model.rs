@@ -56,7 +56,6 @@ pub use scheduler::{
 };
 pub use schema::{
     OutputSchema, TypedField, TypedResult, TypedValue, check, document, document_from, json_schema,
-    json_schema_strict,
 };
 pub use source::{
     DefinitionSource, FsSource, NeedsValidator, ValidationHook, WORKFLOWS_FOLDER, hook_folder,
@@ -64,8 +63,8 @@ pub use source::{
 pub use state_doc::StateDoc;
 pub use template::{Scope, TemplateError};
 pub use validate::{
-    Ceilings, DefinitionsContext, Diagnostic, MachineContext, Severity, SpreadLimit,
-    ValidationContext, has_errors, project_subject_problems, validate,
+    Ceilings, DefinitionsContext, Diagnostic, MachineContext, RETIRED_AGENT_TEXT, Severity,
+    SpreadLimit, ValidationContext, has_errors, project_subject_problems, validate,
 };
 
 #[cfg(test)]

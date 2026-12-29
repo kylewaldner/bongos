@@ -24,9 +24,7 @@ use tempfile::TempDir;
 use workspace::notifications::NotificationId;
 use workspace::{AppState, MultiWorkspace, Workspace};
 
-use super::{
-    Io, NEW_CLAUDE, NEW_CODEX, Target, ask_which, initial_text, path_line, rows, submit, target,
-};
+use super::{Io, NEW_CLAUDE, Target, ask_which, initial_text, path_line, rows, submit, target};
 use crate::DiagramSettings;
 use crate::actions::DiagramToast;
 use crate::chat_send::{NOT_SHARED_MESSAGE, send_with, shared_with_agents};
@@ -42,21 +40,20 @@ fn chats(ids: &[&str]) -> Vec<(String, String)> {
 }
 
 #[test]
-fn two_running_chats_are_listed_with_the_two_new_sessions() {
+fn two_running_chats_are_listed_with_the_new_session() {
     let running = chats(&["a", "b"]);
     assert_eq!(
         rows(&running),
-        ["chat a", "chat b", NEW_CLAUDE, NEW_CODEX].map(String::from)
+        ["chat a", "chat b", NEW_CLAUDE].map(String::from)
     );
     assert_eq!(target(&running, 1), Some(Target::Chat("b".to_string())));
     assert_eq!(target(&running, 2), Some(Target::New(Agent::Claude)));
-    assert_eq!(target(&running, 3), Some(Target::New(Agent::Codex)));
-    assert_eq!(target(&running, 4), None);
+    assert_eq!(target(&running, 3), None);
 }
 
 #[test]
-fn without_a_running_chat_only_the_new_sessions_are_listed() {
-    assert_eq!(rows(&[]), [NEW_CLAUDE, NEW_CODEX].map(String::from));
+fn without_a_running_chat_only_the_new_session_is_listed() {
+    assert_eq!(rows(&[]), [NEW_CLAUDE].map(String::from));
     assert_eq!(target(&[], 0), Some(Target::New(Agent::Claude)));
 }
 
@@ -154,7 +151,7 @@ async fn a_running_chat_gets_the_edited_message_submitted(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn a_new_codex_session_is_started_then_sent_to(cx: &mut TestAppContext) {
+async fn a_new_claude_session_is_started_then_sent_to(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace(cx).await;
     let (starts, sends) = (Starts::default(), Sends::default());
 
@@ -163,7 +160,7 @@ async fn a_new_codex_session_is_started_then_sent_to(cx: &mut TestAppContext) {
             submit(
                 fake(&starts, &sends, went_through()),
                 "l1".into(),
-                Target::New(Agent::Codex),
+                Target::New(Agent::Claude),
                 "message".into(),
                 Task::ready(Ok(())),
                 always(),
@@ -172,7 +169,7 @@ async fn a_new_codex_session_is_started_then_sent_to(cx: &mut TestAppContext) {
         })
         .await;
 
-    assert_eq!(*starts.lock().unwrap(), [("l1".to_string(), Agent::Codex)]);
+    assert_eq!(*starts.lock().unwrap(), [("l1".to_string(), Agent::Claude)]);
     assert_eq!(
         *sends.lock().unwrap(),
         [("new-chat".to_string(), "message".to_string(), true)]

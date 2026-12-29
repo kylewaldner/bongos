@@ -10,8 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use bongos_chat_model::{
-    Agent, AgentAdapter as _, ChatRecord, ClaudeAdapter, Fork, read_record, record_path,
-    write_record,
+    Agent, ChatRecord, ClaudeAdapter, Fork, read_record, record_path, write_record,
 };
 use bongos_work_model::SharedArtifact;
 use editor::Editor;

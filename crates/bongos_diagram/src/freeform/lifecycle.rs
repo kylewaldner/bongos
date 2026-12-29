@@ -19,7 +19,7 @@ use bongos_diagram_model::{Diagram, DiagramKind, Direction, parse, render};
 use bongos_work::WorkStore;
 use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::layout::NOTES_DIR;
-use gpui::{AnyElement, App, AppContext as _, Context, Div, Window};
+use gpui::{AnyElement, AppContext as _, Context, Div, Window};
 use settings::{DiagramDirection, Settings as _};
 use workspace::Workspace;
 
@@ -53,9 +53,6 @@ const MAX_ATTEMPTS: usize = 100;
 /// What every freeform tab keeps for this part.
 #[derive(Default)]
 pub struct State;
-
-/// Registers this part at start-up.
-pub fn register(_cx: &mut App) {}
 
 /// Adds this part's actions and listeners to the root `div` of a freeform tab. The three actions of
 /// this part are the workspace's ([`handle`]), so there is nothing to add.

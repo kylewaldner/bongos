@@ -19,7 +19,7 @@ use bongos_diagram_model::nav::NavDirection;
 use bongos_diagram_model::{Diagram, Edge, EdgeStyle};
 use bongos_minibuffer::{Candidate, Outcome, Session, Source};
 use gpui::{
-    AnyElement, App, Context, Div, Focusable as _, KeyDownEvent, MouseDownEvent, MouseMoveEvent,
+    AnyElement, Context, Div, Focusable as _, KeyDownEvent, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Window,
 };
 use workspace::Workspace;
@@ -47,9 +47,6 @@ pub struct State {
     /// The box a connect started from, while the target is being chosen.
     connecting: Option<String>,
 }
-
-/// Registers this part at start-up.
-pub fn register(_cx: &mut App) {}
 
 /// Adds this part's actions and listeners to the root `div` of a freeform tab.
 pub fn bind(root: Div, cx: &Context<DiagramView>) -> Div {

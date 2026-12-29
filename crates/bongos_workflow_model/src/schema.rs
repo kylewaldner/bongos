@@ -116,60 +116,6 @@ pub fn reports_prerequisite(schema: &OutputSchema, value: &Value) -> bool {
         && value.get(field).is_some_and(|report| !report.is_null())
 }
 
-/// The schema Codex's `--output-schema` strict mode accepts, derived from a node's schema
-/// `document`: every property is `required`, and a property the document does not require is
-/// nullable (`type` is `[T, "null"]`, an `enum` also lists `null`). The result check treats `null`
-/// as an absent optional field. Only the top level is made strict, so a document holding a
-/// `graph_edits` field (whose ops are a `oneOf` of objects with optional keys) is not one Codex
-/// accepts: validation refuses such a field on a node of the codex agent kind.
-pub fn json_schema_strict(document: &Value) -> Value {
-    let mut strict = document.clone();
-    let Some(root) = strict.as_object_mut() else {
-        return strict;
-    };
-    let required = root
-        .get("required")
-        .and_then(Value::as_array)
-        .map(|names| {
-            names
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let mut names = Vec::new();
-    if let Some(Value::Object(properties)) = root.get_mut("properties") {
-        for (name, schema) in properties.iter_mut() {
-            names.push(Value::String(name.clone()));
-            if required.contains(name) {
-                continue;
-            }
-            if let Some(object) = schema.as_object_mut() {
-                match object.get("type").cloned() {
-                    Some(Value::Array(mut kinds)) => {
-                        if !kinds.contains(&json!("null")) {
-                            kinds.push(json!("null"));
-                        }
-                        object.insert("type".to_string(), Value::Array(kinds));
-                    }
-                    Some(kind) => {
-                        object.insert("type".to_string(), json!([kind, "null"]));
-                    }
-                    None => {}
-                }
-                if let Some(Value::Array(values)) = object.get_mut("enum")
-                    && !values.contains(&Value::Null)
-                {
-                    values.push(Value::Null);
-                }
-            }
-        }
-    }
-    root.insert("required".to_string(), Value::Array(names));
-    strict
-}
-
 fn field_schema(field_type: &FieldType) -> Value {
     match field_type {
         FieldType::Choice(values) => json!({ "type": "string", "enum": values }),
@@ -564,8 +510,8 @@ pub struct CheckError {
 ///
 /// Before validating, a top-level property whose value is `null` is dropped when the field list
 /// declares it optional, or when the schema lists it under `properties` but not under `required`.
-/// This lets a strict Codex schema, where an absent optional field is sent as `null`, pass. A
-/// `null` for a required or undeclared property is kept and reported.
+/// This lets a strict schema, where an absent optional field is sent as `null`, pass. A `null`
+/// for a required or undeclared property is kept and reported.
 pub fn validate(schema: &OutputSchema, value: &Value) -> Result<(), Vec<CheckError>> {
     let (normalized, dropped) = drop_null_optionals(schema, value);
     let value = normalized.as_ref().unwrap_or(value);

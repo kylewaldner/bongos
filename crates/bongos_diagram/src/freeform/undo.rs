@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bongos_diagram_model::Diagram;
-use gpui::{AnyElement, App, Context, Div, Global, WeakEntity, Window};
+use gpui::{App, Context, Div, Global, WeakEntity, Window};
 use workspace::Workspace;
 
 use super::{commit, pointer};
@@ -135,11 +135,6 @@ pub fn bind(root: Div, cx: &Context<DiagramView>) -> Div {
         redo(this, Some(window), cx);
     }))
     .on_action(cx.listener(|this, _: &UndoTree, window, cx| pick(this, window, cx)))
-}
-
-/// What this part adds to the paint of a freeform tab: nothing, the banner is the tab's.
-pub fn overlay(_view: &DiagramView, _cx: &Context<DiagramView>) -> Option<AnyElement> {
-    None
 }
 
 /// The last message this part said to the person, if any.

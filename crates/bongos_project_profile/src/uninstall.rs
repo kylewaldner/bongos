@@ -34,7 +34,6 @@ use bongos_project_profile_model::uninstall::{
 use bongos_project_repo::{Location, StateRead, StateStore, StateWriter};
 use bongos_project_repo_model::layout::STATE_DB_FILE;
 use chrono::{DateTime, Utc};
-use gpui::App;
 
 use crate::confirmation::{Ran, RunOptions, run_confirmed_with};
 use crate::exporter::{ACTIONS_KEY, INSTALLED_KEY, KV_NAMESPACE};
@@ -43,8 +42,6 @@ use crate::store::{
     ENV_DIR, InstallLock, Installed, ORIGINALS_DIR, OUTPUT_DIR, Store, UNDO_DIR, create_private_dir,
 };
 use crate::timers::SchedulerRunner;
-
-pub fn init(_cx: &mut App) {}
 
 /// What an uninstall with no manifest says (PRD 23).
 pub const NO_MANIFEST: &str =

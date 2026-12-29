@@ -6,12 +6,9 @@
 use anyhow::{Context as _, Result, bail};
 use bongos_lanes_model::LaneId;
 use chrono::{DateTime, SecondsFormat, Utc};
-use gpui::App;
 use serde::{Deserialize, Serialize};
 
 use crate::verify::{RequirementResult, Status, VerifyReport, VerifyScope};
-
-pub fn init(_cx: &mut App) {}
 
 /// The schema number of `last-verify.toml`.
 pub const LAST_VERIFY_SCHEMA: u32 = 1;

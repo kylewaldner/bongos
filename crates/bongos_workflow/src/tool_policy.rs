@@ -3,14 +3,13 @@
 //! the node's `policy` and the built-in rules), its mode, the run's consents and the secret
 //! patterns, compiled into the `policy.json` of each try.
 //!
-//! A Claude try runs with the `PreToolUse` hook of that file ([`crate::runner_claude`]); a Codex
-//! try, which has no hook, refuses to start under a rule it cannot enforce ([`codex_refusal`]).
+//! A Claude try runs with the `PreToolUse` hook of that file ([`crate::runner_claude`]).
 //! Nothing here is read while the setting is off.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use bongos_unattended_model::enforcement::{self, PolicyFiles, Tally};
+use bongos_unattended_model::enforcement::{PolicyFiles, Tally};
 use bongos_unattended_model::hook::{LogLine, read_log};
 use bongos_unattended_model::node_policy::{node_policy_in, read_folder};
 use bongos_unattended_model::policy::{Action, Builtins, Mode, PolicyFile, PolicyFolder, Rule};
@@ -377,29 +376,6 @@ fn command_name(command: &str) -> String {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| first.to_string())
-}
-
-/// The refusal of a Codex try under `policy` (enforce mode and a rule, built-in `secret-pattern`
-/// among them, that refuses, asks once or stops); a declared `count` rule is logged as not
-/// observable and refuses nothing.
-pub fn codex_refusal(node: &NodeStart<'_>, policy: &StepPolicy) -> Option<Failure> {
-    for rule in
-        enforcement::declared_rules(policy.rules()).filter(|rule| rule.action == Action::Count)
-    {
-        log::info!(
-            "workflows: run {} step {}: {}",
-            node.run,
-            node.key,
-            enforcement::not_observable_message(&rule.id)
-        );
-    }
-    enforcement::codex_refusal(policy.rules(), policy.mode()).map(|detail| {
-        Failure::new(
-            FailureReason::PolicyUnenforced,
-            Some(node.key.clone()),
-            detail,
-        )
-    })
 }
 
 // ---------------------------------------------------------------------------------------------

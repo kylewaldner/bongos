@@ -439,6 +439,31 @@ fn workflow_valid_applies_only_to_a_change_that_touches_a_workflow() {
 }
 
 #[test]
+fn a_workflow_naming_the_retired_agent_is_one_problem_line() {
+    let temp = TempDir::new().unwrap();
+    let workflows = temp.path().join("workflows");
+    fs::create_dir_all(workflows.join("retired")).unwrap();
+    let retired = review("retired").replace(
+        "kind = \"agent\"\n",
+        "kind = \"agent\"\nagent = \"codex\"\n",
+    );
+    fs::write(workflows.join("retired/workflow.toml"), retired).unwrap();
+    fs::write(workflows.join("retired/work.md"), "Do the work\n").unwrap();
+    let lines = landing::problems(&workflows, &["retired".to_string()], &[]);
+    assert_eq!(
+        lines,
+        [format!(
+            "workflow retired: node work, line 8: {}",
+            bongos_workflow_model::RETIRED_AGENT_TEXT
+        )]
+    );
+    assert_eq!(
+        lines[0],
+        "workflow retired: node work, line 8: the codex agent kind was retired; use claude"
+    );
+}
+
+#[test]
 fn problems_skip_a_removed_workflow_and_a_folder_name_that_is_not_plain() {
     let temp = TempDir::new().unwrap();
     let workflows = temp.path().join("workflows");
