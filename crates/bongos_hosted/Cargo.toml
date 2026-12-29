@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 anyhow.workspace = true
 bongos_confine.workspace = true
+bongos_core.workspace = true
 bongos_forge.workspace = true
 bongos_hosted_model.workspace = true
 bongos_inbox_model.workspace = true
@@ -32,5 +33,6 @@ toml.workspace = true
 util.workspace = true
 
 [dev-dependencies]
+bongos_core = { workspace = true, features = ["test-support"] }
 bongos_hosted_model = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

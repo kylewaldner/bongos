@@ -2735,6 +2735,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_confine",
+ "bongos_core",
  "bongos_forge",
  "bongos_hosted_model",
  "bongos_inbox_model",
@@ -2777,6 +2778,7 @@ dependencies = [
  "anyhow",
  "bongos_approvals",
  "bongos_approvals_model",
+ "bongos_core",
  "bongos_engine_cli",
  "bongos_engine_host",
  "bongos_forge",
