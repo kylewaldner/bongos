@@ -3,11 +3,9 @@ use bongos_test_window::{Options, app_with_window};
 use editor::Editor;
 use gpui::{
     AppContext as _, Entity, Focusable as _, KeyBinding, TestAppContext, VisualTestContext,
-    WindowHandle,
 };
-use project::Project;
 use terminal_view::TerminalView;
-use workspace::{AppState, MultiWorkspace, Pane, SplitDirection, Workspace};
+use workspace::{Pane, SplitDirection, Workspace};
 
 use crate::actions::SwitchWindow;
 use crate::picker::is_picking;

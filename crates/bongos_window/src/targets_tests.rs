@@ -1,8 +1,7 @@
 use bongos_emacs::prefix_arg::{Meaning, meaning};
 use bongos_test_window::{Options, app_with_window};
 use gpui::{Entity, TestAppContext, VisualTestContext};
-use project::Project;
-use workspace::{AppState, Pane, SplitDirection, Workspace};
+use workspace::{Pane, SplitDirection, Workspace};
 
 use crate::actions::{IGNORED, READS};
 use crate::targets::{is_side_window, letters, recent_other_item, targets};

@@ -2,13 +2,11 @@ use bongos_minibuffer::minibuffer_for_window;
 use bongos_test_window::{Options, app_with_window};
 use editor::Editor;
 use gpui::{
-    BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, WindowHandle,
-    point,
+    BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, point,
 };
-use project::{Fs as _, Project, ProjectPath};
+use project::ProjectPath;
 use workspace::{
-    AppState, MultiWorkspace, Pane, SaveIntent, SplitDirection, Workspace, WorkspaceHandle as _,
-    item::ItemHandle, pane_group::Member,
+    Pane, SaveIntent, SplitDirection, Workspace, item::ItemHandle, pane_group::Member,
 };
 
 use crate::actions::ToggleDeleteOtherWindows;

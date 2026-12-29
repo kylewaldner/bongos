@@ -12,11 +12,11 @@ use bongos_minibuffer::minibuffer_for_window;
 use gpui::{
     Action, App, AppContext as _, Axis, Context, Entity, EntityId, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, KeyBinding, Render, SharedString, Styled as _,
-    Task, TestAppContext, VisualTestContext, Window, WindowHandle, div,
+    Task, TestAppContext, VisualTestContext, Window, div,
 };
-use project::{Fs as _, Project, ProjectPath};
+use project::ProjectPath;
 use workspace::{
-    AppState, MultiWorkspace, Pane, SplitDirection, Workspace, WorkspaceHandle as _,
+    Pane, SplitDirection, Workspace,
     item::{Item, ItemHandle},
 };
 

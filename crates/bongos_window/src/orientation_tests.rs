@@ -1,8 +1,8 @@
 use bongos_test_window::{Options, app_with_window};
 use editor::Editor;
-use gpui::{Action, Axis, Entity, Focusable as _, TestAppContext, VisualTestContext, WindowHandle};
-use project::{Fs as _, Project, ProjectPath};
-use workspace::{AppState, MultiWorkspace, Pane, SplitDirection, Workspace, WorkspaceHandle as _};
+use gpui::{Action, Axis, Entity, Focusable as _, TestAppContext, VisualTestContext};
+use project::ProjectPath;
+use workspace::{Pane, SplitDirection, Workspace};
 
 use crate::actions::{
     DeleteWindow, SplitWindowHorizontallyInstead, SplitWindowVerticallyInstead,

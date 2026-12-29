@@ -10,8 +10,6 @@ workspace = true
 
 [features]
 test-support = [
-    "dep:bongos_test_window",
-    "bongos_test_window/test-support",
     "editor/test-support",
     "gpui/test-support",
     "terminal/test-support",
@@ -28,7 +26,6 @@ bongos_buffers_core.workspace = true
 bongos_buffers_model.workspace = true
 bongos_emacs.workspace = true
 bongos_minibuffer.workspace = true
-bongos_test_window = { workspace = true, optional = true }
 editor.workspace = true
 gpui.workspace = true
 terminal.workspace = true

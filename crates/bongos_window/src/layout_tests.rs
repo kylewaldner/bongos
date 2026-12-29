@@ -1,12 +1,8 @@
 use bongos_test_window::{Options, app_with_window};
 use editor::Editor;
-use gpui::{
-    Action, Entity, EntityId, Focusable as _, TestAppContext, VisualTestContext, WindowHandle,
-};
-use project::{Fs as _, Project, ProjectPath};
-use workspace::{
-    AppState, MultiWorkspace, Pane, Workspace, WorkspaceHandle as _, pane_group::Member,
-};
+use gpui::{Action, Entity, EntityId, Focusable as _, TestAppContext, VisualTestContext};
+use project::ProjectPath;
+use workspace::{Pane, Workspace, pane_group::Member};
 
 use crate::actions::{BalancePanes, MoveBufferToPane, SwapPanes, SwitchWindow};
 use crate::picker::is_picking;
