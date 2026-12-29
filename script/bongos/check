@@ -184,4 +184,8 @@ headless_excluded() {
 }
 run_check "headless graph" headless_excluded
 
+# No new global or static registry beyond the recorded per-crate baseline; use bongos_registry and an engine context.
+run_check "engine wiring self-test" python3 "$here/fixtures/engine_wiring_check_test.py"
+run_check "engine wiring" python3 "$here/engine-wiring-check" "$BONGOS_ROOT/crates" "$here/engine-wiring-baseline"
+
 SUMMARY="all checks ok"
