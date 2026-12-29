@@ -907,3 +907,19 @@ fn a_profile_with_no_install_steps_succeeds_and_says_so() {
     assert_eq!(code, 0, "{log}");
     assert!(log.contains("no install steps"), "{log}");
 }
+
+#[test]
+fn the_job_log_hides_a_secret_that_holds_another_in_either_order() {
+    for values in [["abc", "abcdef"], ["abcdef", "abc"]] {
+        let fixture = Fixture::new(FILES);
+        // The clone fails on a missing path, which git repeats in its message.
+        let mut request = request("file:///nowhere/xabcdefx.git", two_caches(), "true");
+        request.secrets = vec!["FIRST_SECRET".to_string(), "SECOND_SECRET".to_string()];
+        let vars = fixture.env(&[("FIRST_SECRET", values[0]), ("SECOND_SECRET", values[1])]);
+        let (code, log) = fixture.run(Phase::Checkout, &request, &vars);
+        assert_eq!(code, 1, "{log}");
+        assert!(log.contains("checkout failed"), "{log}");
+        assert!(log.contains("x<redacted>x"), "{log}");
+        assert!(!log.contains("def"), "{log}");
+    }
+}
