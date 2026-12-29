@@ -3803,6 +3803,7 @@ dependencies = [
  "anyhow",
  "bongos_buffers_core",
  "bongos_buffers_model",
+ "bongos_core",
  "bongos_emacs",
  "bongos_minibuffer",
  "bongos_notes",
