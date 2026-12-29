@@ -255,6 +255,10 @@ pub trait LanesSource {
     fn work_ahead(&self, _cx: &App) -> Vec<bongos_lanes::WorkAheadFact> {
         Vec::new()
     }
+    /// The pipelining counters of the project's newest dispatcher run, for the header.
+    fn pipeline_counters(&self, _cx: &App) -> Option<bongos_lanes_model::Counters> {
+        None
+    }
     /// The progress the hosted lanes last published, for the hosted rows' phase and branches.
     fn hosted_progress(
         &self,
@@ -352,6 +356,10 @@ impl LanesSource for StoreLanes {
 
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<StateEvent>> {
         Some(self.repo.state()?.opened_writer()?.subscribe())
+    }
+
+    fn pipeline_counters(&self, cx: &App) -> Option<bongos_lanes_model::Counters> {
+        bongos_lanes::PipelineCounters::get(&self.repo.location().id, cx)
     }
 
     fn work_ahead(&self, _cx: &App) -> Vec<bongos_lanes::WorkAheadFact> {
@@ -558,6 +566,7 @@ impl LanesView {
             bongos_lanes::apply_work_ahead(&mut rows, &source.work_ahead(cx), &|task| {
                 source.goal(task, cx)
             });
+            bongos_lanes::apply_pipeline_counters(&mut rows, source.pipeline_counters(cx).as_ref());
             let now = (self.clock)();
             rows.source_note = source.source_note(now.timestamp().max(0) as u64, cx);
             for row in &mut rows.rows {

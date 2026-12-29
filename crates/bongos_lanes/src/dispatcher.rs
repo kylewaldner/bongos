@@ -2188,7 +2188,7 @@ impl Dispatcher {
                 },
             };
             if let Some(counters) = self.0.pipeline_counters.borrow_mut().take() {
-                crate::dry_run::PipelineCounters::set(counters, cx);
+                crate::dry_run::PipelineCounters::set(&self.0.config.project, counters, cx);
             }
             match step {
                 LaneStep::Restart => self.0.restarts.set(self.0.restarts.get() + 1),

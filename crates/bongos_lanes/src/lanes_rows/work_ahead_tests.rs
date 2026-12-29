@@ -5,8 +5,8 @@ use bongos_project_repo_model::authority::Provenance;
 use chrono::{TimeZone as _, Utc};
 
 use super::{
-    HostedLaneFacts, LaneRow, LanesViewRows, WorkAheadFact, WorkAheadNote, apply_work_ahead,
-    hosted_rows,
+    HostedLaneFacts, LaneRow, LanesViewRows, WorkAheadFact, WorkAheadNote, apply_pipeline_counters,
+    apply_work_ahead, hosted_rows,
 };
 use crate::remote_claims::LaneClaim;
 
@@ -141,6 +141,25 @@ fn the_row_of_a_worked_ahead_leaf_carries_the_note_and_the_header_the_counts() {
     apply_work_ahead(&mut none, &[], &no_names);
     assert_eq!(none.header, "1 of 1 lanes busy");
     assert_eq!(none.rows[0].work_ahead, None);
+}
+
+#[test]
+fn the_header_shows_the_pipelining_counters_and_the_reasons_not_possible() {
+    let mut counters = bongos_lanes_model::Counters::default();
+    counters.possible = 3;
+    counters.not_possible.insert("opt_out".to_string(), 2);
+    counters.not_possible.insert("no_parent".to_string(), 1);
+    let mut view = rows(vec![row("child")]);
+    apply_pipeline_counters(&mut view, Some(&counters));
+    assert_eq!(
+        view.header,
+        "1 of 1 lanes busy, pipelining: 3 possible, 3 not possible (no_parent 1, opt_out 2)"
+    );
+
+    let mut none = rows(vec![row("child")]);
+    apply_pipeline_counters(&mut none, None);
+    apply_pipeline_counters(&mut none, Some(&bongos_lanes_model::Counters::default()));
+    assert_eq!(none.header, "1 of 1 lanes busy");
 }
 
 #[test]

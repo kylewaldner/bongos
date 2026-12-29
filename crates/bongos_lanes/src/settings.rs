@@ -25,7 +25,7 @@ pub struct LanesSettings {
     pub staleness_timeout: Duration,
     /// The largest file kept when a lane tree is saved before a reset.
     pub save_max_file_bytes: u64,
-    /// Whether a project's `[pipeline]` table takes effect (off by default). While false the
+    /// Whether a project's `[pipeline]` table takes effect (on by default). While false the
     /// table is read and ignored.
     pub pipelining: bool,
     /// How the engine host behaves.

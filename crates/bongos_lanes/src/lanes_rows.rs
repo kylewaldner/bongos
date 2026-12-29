@@ -575,6 +575,33 @@ pub fn apply_work_ahead(
     ));
 }
 
+/// Adds the pipelining counters to the header: "pipelining: 3 possible, 2 not possible (opt_out
+/// 1, parent_not_in_review 1)". Nothing changes without counters or when nothing was judged.
+pub fn apply_pipeline_counters(
+    rows: &mut LanesViewRows,
+    counters: Option<&bongos_lanes_model::Counters>,
+) {
+    let Some(counters) = counters else {
+        return;
+    };
+    let not_possible: u64 = counters.not_possible.values().sum();
+    if counters.possible == 0 && not_possible == 0 {
+        return;
+    }
+    rows.header.push_str(&format!(
+        ", pipelining: {} possible, {not_possible} not possible",
+        counters.possible
+    ));
+    if not_possible > 0 {
+        let reasons: Vec<String> = counters
+            .not_possible
+            .iter()
+            .map(|(reason, count)| format!("{reason} {count}"))
+            .collect();
+        rows.header.push_str(&format!(" ({})", reasons.join(", ")));
+    }
+}
+
 impl LaneRow {
     /// The job of the row as the Lanes view shows it: the workflow, led by the group job's name
     /// ("design · group-design") when the lane runs one.

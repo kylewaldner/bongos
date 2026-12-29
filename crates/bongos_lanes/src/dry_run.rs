@@ -87,7 +87,7 @@ pub fn dry_run_buffer_in(inputs: &DryRunInputs, cx: &App) -> String {
         &WaitTextFormatters::global(cx),
         &|task| bongos_work_engine::wait_arrival::task_arrival(inputs.project, &task.0, cx),
         &HostedWaits::get(inputs.project, cx),
-        PipelineCounters::get(cx).as_ref(),
+        PipelineCounters::get(inputs.project, cx).as_ref(),
     )
 }
 
@@ -221,22 +221,25 @@ pub fn work_ahead_text(dry: &DryRun, line: &WorkAheadLine) -> String {
     }
 }
 
-/// The counters of work ahead of the newest dispatcher run, set by the dispatcher; the dry run
-/// buffer shows them in a line.
+/// The counters of work ahead of the newest dispatcher run of each project, set by the
+/// dispatcher; the dry run buffer and the Lanes view show them.
 #[derive(Default, Clone)]
-pub struct PipelineCounters(pub Counters);
+pub struct PipelineCounters(pub std::collections::BTreeMap<String, Counters>);
 
 impl gpui::Global for PipelineCounters {}
 
 impl PipelineCounters {
-    /// Records `counters` as the current ones.
-    pub fn set(counters: Counters, cx: &mut App) {
-        cx.set_global(Self(counters));
+    /// Records `counters` as the current ones of `project`.
+    pub fn set(project: &str, counters: Counters, cx: &mut App) {
+        cx.default_global::<Self>()
+            .0
+            .insert(project.to_string(), counters);
     }
 
-    /// The recorded counters, when any were set.
-    pub fn get(cx: &App) -> Option<Counters> {
-        cx.try_global::<Self>().map(|counters| counters.0.clone())
+    /// The recorded counters of `project`, when any were set.
+    pub fn get(project: &str, cx: &App) -> Option<Counters> {
+        cx.try_global::<Self>()
+            .and_then(|counters| counters.0.get(project).cloned())
     }
 }
 
