@@ -1079,7 +1079,7 @@ pub(crate) fn preflight(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> 
                     // scrub. Before `github prepare` (no plan loaded, so no private names are
                     // known) there is no scrub and the problems are answered as they are.
                     match process_scrub() {
-                        Ok(scrub) => anyhow!("{}", scrub.text(&problems.to_string())),
+                        Ok(scrub) => anyhow!("{}", scrub.text(&problems)),
                         Err(_) => anyhow!(problems),
                     }
                 })?;
