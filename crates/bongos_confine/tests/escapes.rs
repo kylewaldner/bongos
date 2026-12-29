@@ -1272,11 +1272,11 @@ impl Owner {
 
     /// Kills the owner and reaps it, so its pid is no longer a live owner.
     fn crash(mut self) {
-        let start_time = util::job_roots::process_start_time(self.pid).unwrap();
+        let start_time = bongos_core::process::start_time(self.pid).unwrap();
         self.child.kill().unwrap();
         let status = smol::block_on(self.child.status()).unwrap();
         assert!(!status.success(), "{status:?}");
-        assert!(!util::job_roots::process_alive(self.pid, start_time));
+        assert!(!util::job_roots::owner_alive(self.pid, start_time));
     }
 }
 
