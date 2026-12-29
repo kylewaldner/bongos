@@ -605,8 +605,8 @@ fn the_snapshot_is_written_atomically_and_old_or_new_is_readable() {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert!(
-        names.iter().all(|name| !name.ends_with(".tmp")),
-        "no temporary file is left: {names:?}"
+        names.iter().all(|name| !name.contains(".tmp-")),
+        "no temporary file of the writer is left: {names:?}"
     );
 }
 

@@ -531,3 +531,15 @@ async fn failed_replace_deletes_the_new_token_so_nothing_is_left_stored(cx: &mut
     assert_eq!(fixture.credentials.deletes.load(Ordering::SeqCst), 1);
     assert!(cx.update(|cx| connection::current(cx)).is_none());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_connection_write_gives_a_new_file_the_mode_file_create_gives() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::TempDir::new().unwrap();
+    let mode_of = |path: &Path| fs::metadata(path).unwrap().permissions().mode();
+    let reference = dir.path().join("reference");
+    fs::File::create(&reference).unwrap();
+    connection::write_atomic(dir.path(), "data.toml", b"x = 1\n").unwrap();
+    assert_eq!(mode_of(&dir.path().join("data.toml")), mode_of(&reference));
+}
