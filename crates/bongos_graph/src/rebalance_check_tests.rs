@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bongos_lanes::{LANES_FOLDER, accept_graph_now, read_stamp, stamp_at, validate_folder};
+use bongos_lanes::{LANES_FOLDER, accept_graph_now, lanes_diagnostics, read_stamp, stamp_at};
 use bongos_lanes_model::{
     LaneId, LanesState, LiveFacts, PickOptions, PickOutcome, StampFile, WaitReason, from_work_tree,
     parse, pick,
@@ -101,7 +101,15 @@ fn project_toml(tables: &str) -> String {
 /// rebalance check, whose rows go to the project itself.
 pub fn project(root: &TempDir, extra: &[(&str, &str)]) -> (ProjectRepo, Arc<Counts>) {
     let repo = project_with(root, extra);
-    repo.add_definition_folder(LANES_FOLDER, validate_folder);
+    repo.add_definition_rules(|rules| {
+        rules.add_folder_validator(
+            LANES_FOLDER,
+            bongos_project_repo::FolderValidator::new(
+                std::any::type_name_of_val(&lanes_diagnostics),
+                |path, text, _| lanes_diagnostics(path, text, &[]),
+            ),
+        );
+    });
     let rows = repo.clone();
     let inner = RebalanceCheck::new(Arc::new(move |id: &str| {
         (id == PROJECT_ID).then(|| rows.clone())

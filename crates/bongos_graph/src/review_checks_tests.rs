@@ -402,7 +402,9 @@ fn graph_settings_refuses_a_change_with_a_bad_graph_table_in_the_queue() {
 
 #[test]
 fn the_rule_set_judges_the_graph_tables_of_a_tree_as_graph_settings_does() {
-    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles, outcome_problems};
+    use bongos_project_repo::{
+        CheckSettings, DefinitionRuleSet, OwnedTreeFiles, outcome_diagnostics,
+    };
 
     use crate::review_checks::settings_outcome;
 
@@ -420,8 +422,11 @@ fn the_rule_set_judges_the_graph_tables_of_a_tree_as_graph_settings_does() {
             .map(|(path, text)| (path.to_string(), text.into_bytes())),
         )
     };
-    let mut set = DefinitionRuleSet::new();
-    crate::contribute(&mut set, &CheckSettings::empty());
+    let mut set = DefinitionRuleSet::default();
+    crate::contribute(
+        &mut set,
+        &bongos_project_repo::RuleContext::new(CheckSettings::empty()),
+    );
     assert_eq!(
         set.tree_checks()
             .iter()
@@ -431,25 +436,67 @@ fn the_rule_set_judges_the_graph_tables_of_a_tree_as_graph_settings_does() {
     );
 
     let bad = files("\n[graph]\nrequire_review = \"yes\"\n");
-    let found = set.tree_problems(&bad.view());
+    let found = set.tree_diagnostics(&bad.view());
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].rule, GRAPH_SETTINGS_CHECK);
     assert_eq!(
-        found[0].problem.reason,
+        found[0].message,
         "[graph] require_review must be true or false"
     );
-    assert!(!found[0].machine_dependent);
+    assert!(found[0].machine.is_none());
     let project = bad
         .view()
         .definitions()
         .and_then(|tree| tree.project)
         .unwrap();
     assert_eq!(
-        outcome_problems(GRAPH_SETTINGS_CHECK, &settings_outcome(&project)),
+        outcome_diagnostics(GRAPH_SETTINGS_CHECK, &settings_outcome(&project)),
         found
     );
 
-    assert!(set.tree_problems(&files("").view()).is_empty());
+    assert!(set.tree_diagnostics(&files("").view()).is_empty());
     let broken = OwnedTreeFiles::from_files([("project.toml".to_string(), b"= not toml".to_vec())]);
-    assert!(set.tree_problems(&broken.view()).is_empty());
+    assert!(set.tree_diagnostics(&broken.view()).is_empty());
+}
+
+/// What the `graph-settings` tree check prints, byte for byte: each refusal line of the landing
+/// check is one finding with no file, no line and no machine dependence, and as a problem it is
+/// the text it always was.
+#[test]
+fn the_graph_settings_tree_check_prints_the_text_the_landing_check_does() {
+    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles, RuleContext};
+
+    let mut set = DefinitionRuleSet::default();
+    crate::contribute(&mut set, &RuleContext::new(CheckSettings::empty()));
+    let tables = "\n[graph]\nrequire_review = \"yes\"\nbogus = 1\n";
+    let files = OwnedTreeFiles::from_files(
+        [
+            ("project.toml", project_toml(tables)),
+            (
+                "task.toml",
+                "schema = 1\nid = \"g1\"\ngoal = \"Invoicing\"\nkind = \"other\"\n\
+                 created = 2026-01-01T10:00:00Z\n"
+                    .to_string(),
+            ),
+        ]
+        .map(|(path, text)| (path.to_string(), text.into_bytes())),
+    );
+    let found = set.tree_diagnostics(&files.view());
+    let project: ProjectFile = toml::from_str(&project_toml(tables)).unwrap();
+    let lines = settings_problems(&project);
+    assert!(!lines.is_empty());
+    assert_eq!(found.len(), lines.len(), "{found:?}");
+    for (diagnostic, line) in found.iter().zip(&lines) {
+        assert_eq!(diagnostic.rule, GRAPH_SETTINGS_CHECK);
+        assert_eq!(diagnostic.file, "");
+        assert_eq!(diagnostic.span, None);
+        assert_eq!(diagnostic.machine, None);
+        assert_eq!(&diagnostic.message, line);
+        assert_eq!(diagnostic.to_problem().reason, *line);
+    }
+    assert!(
+        found
+            .iter()
+            .any(|diagnostic| diagnostic.message == "[graph] require_review must be true or false")
+    );
 }

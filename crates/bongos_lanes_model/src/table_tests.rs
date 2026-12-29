@@ -160,6 +160,18 @@ fn not_available_fields_are_refused_by_name() {
 }
 
 #[test]
+fn not_available_message_and_line_hold_per_level() {
+    let text = "schema = 1\n[[kind]]\nname = \"a\"\n\nhooks = []\n[kind.binding]\npools = []\n";
+    assert_eq!(
+        problems(text),
+        [
+            (5, "hooks are not available yet".to_string()),
+            (7, "unknown key \"pools\" in [kind.binding]".to_string()),
+        ]
+    );
+}
+
+#[test]
 fn registered_fields_are_accepted_and_kept_raw() {
     let text = "schema = 1\n[[kind]]\nname = \"a\"\npulls = [{ queue = \"q\" }]\n[kind.binding]\npools = [\"jobs\"]\n[kind.binding.hooks]\nbefore_job = { run = \"x\" }\n";
     let accepted = ["kind.pulls", "kind.binding.pools", "kind.binding.hooks"];
@@ -201,6 +213,41 @@ fn registered_fields_are_accepted_and_kept_raw() {
     let unregistered = parse(text).unwrap();
     assert_eq!(unregistered.diagnostics.len(), 3);
     assert_eq!(unregistered.kinds[0].raw, kind.raw);
+}
+
+#[test]
+fn registered_fields_are_parsed_once_with_lines_and_errors() {
+    let text = "schema = 1\n[[kind]]\nname = \"a\"\npulls = [{ queue = \"q\", workflow = \"w\" }, { queue = \"r\" }]\n[kind.binding]\npools = [\"jobs\", { pool = \"x\", mode = \"bad\" }]\n[kind.binding.hooks]\nbefore_job = { run = \"x\" }\n";
+    let accepted = ["kind.pulls", "kind.binding.pools", "kind.binding.hooks"];
+    let table = crate::parse_accepting(text, &accepted).unwrap();
+    let kind = &table.kinds[0];
+    assert_eq!(kind.pulls.values.len(), 1);
+    assert_eq!(kind.pulls.values[0].line, 4);
+    assert_eq!(kind.pulls.values[0].value.queue, "q");
+    assert_eq!(kind.pulls.errors.len(), 1);
+    assert_eq!(kind.pulls.errors[0].line, 4);
+    assert_eq!(kind.pulls.errors[0].value, "a pulls entry needs a workflow");
+    let binding = kind.binding.as_ref().unwrap();
+    assert_eq!(binding.pools.values.len(), 1);
+    assert_eq!(binding.pools.values[0].line, 6);
+    assert_eq!(binding.pools.values[0].value.pool, "jobs");
+    assert_eq!(binding.pools.errors.len(), 1);
+    assert_eq!(binding.pools.errors[0].line, 6);
+    assert_eq!(
+        binding.pools.errors[0].value,
+        "mode must be \"shared\" or \"exclusive\", not \"bad\""
+    );
+    assert_eq!(binding.hooks.len(), 1);
+    assert_eq!(binding.hooks[0].0, "before_job");
+    assert_eq!(binding.hooks[0].1.line, 7);
+    assert_eq!(binding.hooks[0].1.value["run"].as_str(), Some("x"));
+
+    // A key that is not accepted is not parsed.
+    let only_pulls = crate::parse_accepting(text, &["kind.pulls"]).unwrap();
+    let binding = only_pulls.kinds[0].binding.as_ref().unwrap();
+    assert!(binding.pools.values.is_empty() && binding.pools.errors.is_empty());
+    assert!(binding.hooks.is_empty());
+    assert_eq!(only_pulls.kinds[0].pulls.values.len(), 1);
 }
 
 #[test]

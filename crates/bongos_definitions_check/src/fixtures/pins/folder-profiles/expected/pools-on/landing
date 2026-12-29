@@ -1,0 +1,2 @@
+profiles/Bad_Name/notes.txt: line 1: `Bad_Name` is not a profile name; use a-z, 0-9 and -
+profiles/ci/profile.toml: line 3: unknown field `bogus`, expected one of `schema`, `name`, `description`, `expects`, `drives`, `links`, `locations`, `lanes`, `pools`, `timers`, `variable`, `secrets`, `tools`, `values`, `hooks`, `settings`, `requirement`, `install`, `runner`, `cache`, `warm`, `secret_paths`

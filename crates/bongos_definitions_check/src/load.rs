@@ -16,7 +16,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
 
-use bongos_definitions_check_model::{CheckProblem, DefinitionFiles, Group};
+use bongos_definitions_check_model::{DefinitionFiles, Diagnostic, Group, definitions_relative};
 use bongos_project_repo_model::checks::{IMAGE_EXTENSIONS, SizeLimits};
 
 /// The rule name of every problem found while loading.
@@ -81,11 +81,12 @@ impl FileReader for FsReader {
 }
 
 /// The files of `path/definitions/`, keyed by checkout-relative `/` paths such as
-/// `definitions/project.toml`, and the problems found while loading them, sorted.
+/// `definitions/project.toml`, and the problems found while loading them, sorted, each with its
+/// file relative to `definitions/`.
 pub fn load_checkout(
     path: &Path,
     limits: &SizeLimits,
-) -> Result<(DefinitionFiles, Vec<CheckProblem>), LoadError> {
+) -> Result<(DefinitionFiles, Vec<(Group, Diagnostic)>), LoadError> {
     load_checkout_with(path, limits, &FsReader)
 }
 
@@ -93,7 +94,7 @@ pub(crate) fn load_checkout_with(
     path: &Path,
     limits: &SizeLimits,
     reader: &dyn FileReader,
-) -> Result<(DefinitionFiles, Vec<CheckProblem>), LoadError> {
+) -> Result<(DefinitionFiles, Vec<(Group, Diagnostic)>), LoadError> {
     if !fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
         return Err(LoadError::NoCheckout);
     }
@@ -119,8 +120,8 @@ pub(crate) fn load_checkout_with(
         mut problems,
         ..
     } = loader;
-    problems.sort();
-    problems.dedup();
+    problems.sort_by(|(_, a), (_, b)| a.print_key().cmp(&b.print_key()));
+    problems.dedup_by(|(_, later), (_, earlier)| later.print_key() == earlier.print_key());
     Ok((files, problems))
 }
 
@@ -129,18 +130,13 @@ struct Loader<'a> {
     limits: &'a SizeLimits,
     reader: &'a dyn FileReader,
     files: DefinitionFiles,
-    problems: Vec<CheckProblem>,
+    problems: Vec<(Group, Diagnostic)>,
 }
 
 impl Loader<'_> {
     fn problem(&mut self, file: String, message: impl Into<String>) {
-        self.problems.push(CheckProblem {
-            file,
-            line: None,
-            rule: LOAD_RULE.to_string(),
-            message: message.into(),
-            group: Group::Definitions,
-        });
+        self.problems
+            .push((Group::Definitions, load_problem(&file, message)));
     }
 
     fn walk(&mut self, dir: &Path, key: &str) {
@@ -245,6 +241,13 @@ impl Loader<'_> {
         }
         self.files.insert(key, bytes);
     }
+}
+
+/// The `load` problem of the checkout-relative `path` (`definitions/...`) with `message`.
+pub fn load_problem(path: &str, message: impl Into<String>) -> Diagnostic {
+    let mut diagnostic = Diagnostic::new(definitions_relative(path), message);
+    diagnostic.rule = LOAD_RULE.to_string();
+    diagnostic
 }
 
 fn too_large(len: u64, limit: u64, image: bool) -> String {

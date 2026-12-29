@@ -172,3 +172,70 @@ fn the_status_document_has_no_fix_waits_when_no_fix_waits(cx: &mut gpui::TestApp
     let doc = status_doc_with_fix_waits(Vec::new(), cx);
     assert!(doc.get(crate::status_doc::FIX_WAITS_KEY).is_none(), "{doc}");
 }
+
+// The lane table the host reads at a commit carries the pools keys' typed fields, so the pool
+// readers (a kind's `pulls`, a binding's `pools` and `hooks`) see what the table declares.
+#[gpui::test]
+async fn the_hosts_lane_table_fills_the_pulls_and_pools_fields(cx: &mut gpui::TestAppContext) {
+    use bongos_project_repo::{Git, Identity, Location, MAIN_BRANCH, ProjectRepo};
+    use futures::executor::block_on;
+
+    use crate::dispatcher::LanesHost as _;
+    use crate::host::ProjectLanesHost;
+
+    const TABLE: &str = "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n\
+        pulls = [{ queue = \"fixes\", workflow = \"fix\" }]\n[kind.binding]\npools = [\"jobs\"]\n\
+        [kind.binding.hooks]\nbefore_job = { run = \"lanes/hooks/preflight\" }\n";
+
+    cx.executor().allow_parking();
+    let root = tempfile::TempDir::new().unwrap();
+    let folder = root.path().join("project");
+    let location = Location {
+        id: "project-1".to_string(),
+        repository: folder.join("repository"),
+        working_copies: folder.join("working-copies"),
+        files: folder.join("files"),
+        state: folder.join("state"),
+        folder,
+        remote: None,
+        converted_from: None,
+    };
+    let lanes = location.repository.join("definitions/lanes/lanes.toml");
+    std::fs::create_dir_all(lanes.parent().unwrap()).unwrap();
+    std::fs::write(&lanes, TABLE).unwrap();
+    let git = Git::locate().expect("git is installed").isolated();
+    let commit = block_on(async {
+        git.init_repo(&location.repository, MAIN_BRANCH)
+            .await
+            .unwrap();
+        git.commit_all(&location.repository, "create", &Identity::default())
+            .await
+            .unwrap();
+        git.run(&location.repository, &["rev-parse", MAIN_BRANCH])
+            .await
+            .unwrap()
+    });
+    let host = ProjectLanesHost::new(ProjectRepo::new(location, git));
+
+    cx.update(|cx| host.load_commit(&commit, cx)).await;
+    let table = host.lane_table(&commit).unwrap();
+
+    let kind = &table.kinds[0];
+    let pulls: Vec<_> = kind
+        .pulls
+        .values
+        .iter()
+        .map(|entry| &entry.value.queue)
+        .collect();
+    assert_eq!(pulls, ["fixes"]);
+    let binding = kind.binding.as_ref().expect("the kind has a binding");
+    let pools: Vec<_> = binding
+        .pools
+        .values
+        .iter()
+        .map(|need| &need.value.pool)
+        .collect();
+    assert_eq!(pools, ["jobs"]);
+    assert_eq!(binding.hooks.len(), 1);
+    assert_eq!(binding.hooks[0].0, "before_job");
+}

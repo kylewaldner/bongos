@@ -1,0 +1,5 @@
+schema = 1
+[[queue]]
+name = "tasked"
+item = { test = { type = "text" }, task = { type = "task" } }
+task_field = "task"

@@ -1,0 +1,44 @@
+{
+  "schema": "definitions-check 1",
+  "checkout": "",
+  "clean": false,
+  "problems": [
+    {
+      "file": "definitions/pools/pools.toml",
+      "line": null,
+      "rule": "schema",
+      "message": "not a known file or folder of definitions/",
+      "group": "definitions"
+    }
+  ],
+  "counts": {
+    "definitions": 1,
+    "machine": 0,
+    "hosted_offline": 0
+  },
+  "machine_checks": {
+    "ran": [],
+    "not_run": [
+      "mcp-servers",
+      "spread-limit",
+      "profile-layer",
+      "installed-profiles",
+      "protected-locations",
+      "repositories-valid",
+      "agent-clis",
+      "mcp-exclude",
+      "program-interpreters",
+      "open-projects"
+    ]
+  },
+  "not_checked": [
+    "token reach",
+    "secrets",
+    "repository settings",
+    "workflow files on the host",
+    "project repository remote",
+    "change-relative landing checks",
+    "usage-dependent start rules",
+    "files outside definitions/"
+  ]
+}

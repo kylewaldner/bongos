@@ -196,8 +196,11 @@ impl Default for Ceilings {
     }
 }
 
+/// The check another crate adds for a node key it lets nodes carry: what it finds in one node.
+pub type NodeKeyRule = std::sync::Arc<dyn Fn(&Node) -> Vec<Diagnostic> + Send + Sync>;
+
 /// What validation needs from outside the definition.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct ValidationContext {
     pub ceilings: Ceilings,
     /// `workflows.fan_out_width`: the widest per-item fan-out a route may declare.
@@ -229,11 +232,14 @@ pub struct ValidationContext {
     /// prompt's text are checked; with `None`, or a prompt that cannot be read, only the
     /// definition's own text is checked.
     pub prompt_dir: Option<PathBuf>,
+    /// The rule for a node's `needs`, declared by whoever reads it (the pools feature, while
+    /// `pools.enabled`). With `None`, every node that has `needs` is refused.
+    pub needs: Option<NodeKeyRule>,
 }
 
 /// What validation needs that the definitions themselves decide: the ceilings, the program set and
 /// the files of the definition.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct DefinitionsContext {
     pub ceilings: Ceilings,
     pub fan_out_width: u32,
@@ -246,6 +252,68 @@ pub struct DefinitionsContext {
     pub fan_beside: bool,
     pub branch_files: bool,
     pub prompt_dir: Option<PathBuf>,
+    pub needs: Option<NodeKeyRule>,
+}
+
+/// Whether two optional node key rules are the same rule (the same allocation) or both absent.
+fn same_rule(left: &Option<NodeKeyRule>, right: &Option<NodeKeyRule>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+impl PartialEq for DefinitionsContext {
+    fn eq(&self, other: &Self) -> bool {
+        self.ceilings == other.ceilings
+            && self.fan_out_width == other.fan_out_width
+            && self.loop_bound == other.loop_bound
+            && self.allow_network == other.allow_network
+            && self.programs == other.programs
+            && self.dir_exists == other.dir_exists
+            && self.files == other.files
+            && self.spread_kinds == other.spread_kinds
+            && self.fan_beside == other.fan_beside
+            && self.branch_files == other.branch_files
+            && self.prompt_dir == other.prompt_dir
+            && same_rule(&self.needs, &other.needs)
+    }
+}
+
+impl std::fmt::Debug for DefinitionsContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DefinitionsContext")
+            .field("ceilings", &self.ceilings)
+            .field("fan_out_width", &self.fan_out_width)
+            .field("loop_bound", &self.loop_bound)
+            .field("allow_network", &self.allow_network)
+            .field("programs", &self.programs)
+            .field("dir_exists", &self.dir_exists)
+            .field("files", &self.files)
+            .field("spread_kinds", &self.spread_kinds)
+            .field("fan_beside", &self.fan_beside)
+            .field("branch_files", &self.branch_files)
+            .field("prompt_dir", &self.prompt_dir)
+            .field("needs", &self.needs.is_some())
+            .finish()
+    }
+}
+
+impl PartialEq for ValidationContext {
+    fn eq(&self, other: &Self) -> bool {
+        self.definitions_part() == other.definitions_part()
+            && self.machine_part() == other.machine_part()
+    }
+}
+
+impl std::fmt::Debug for ValidationContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ValidationContext")
+            .field("definitions", &self.definitions_part())
+            .field("machine", &self.machine_part())
+            .finish()
+    }
 }
 
 impl Default for DefinitionsContext {
@@ -279,6 +347,7 @@ impl ValidationContext {
             fan_beside: self.fan_beside,
             branch_files: self.branch_files,
             prompt_dir: self.prompt_dir.clone(),
+            needs: self.needs.clone(),
         }
     }
 
@@ -305,7 +374,13 @@ impl ValidationContext {
             fan_beside: definitions.fan_beside,
             branch_files: definitions.branch_files,
             prompt_dir: definitions.prompt_dir,
+            needs: definitions.needs,
         }
+    }
+
+    /// This context with `needs` as the rule for a node's `needs`.
+    pub fn with_needs(self, needs: Option<NodeKeyRule>) -> Self {
+        Self { needs, ..self }
     }
 
     /// This context with its machine half replaced by `machine`.
@@ -343,6 +418,7 @@ impl Default for ValidationContext {
             fan_beside: true,
             branch_files: true,
             prompt_dir: None,
+            needs: None,
         }
     }
 }

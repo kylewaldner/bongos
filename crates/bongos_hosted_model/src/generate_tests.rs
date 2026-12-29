@@ -3008,3 +3008,26 @@ fn generate_cache_limits_clean_script_never_removes_the_home_through_a_trailing_
         }
     }
 }
+
+#[test]
+fn generate_bodies_match_ignores_only_the_first_header_line() {
+    let (_, files) = solo();
+    let content = &get(&files, &lane_file("implement")).content;
+    assert!(bodies_match(content, content));
+    // Another definitions commit leaves the body, so the files match.
+    let other = content.replacen(COMMIT, "fedcba", 1);
+    assert_ne!(&other, content);
+    assert!(bodies_match(&other, content));
+    // A changed body does not.
+    let edited = content.replace("cancel-in-progress: false", "cancel-in-progress: true");
+    assert!(!bodies_match(&edited, content));
+    assert!(!bodies_match(content, &edited));
+    // A tampered hash line does not, even with the body as it was.
+    let hash = header_hash(content).unwrap();
+    let tampered = content.replacen(hash, &"0".repeat(64), 1);
+    assert!(!bodies_match(&tampered, content));
+    // A file without a header matches nothing.
+    assert!(!bodies_match("name: x\n", "name: x\n"));
+    assert!(!bodies_match("name: x\n", content));
+    assert!(!bodies_match(content, "name: x\n"));
+}

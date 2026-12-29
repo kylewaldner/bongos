@@ -147,6 +147,9 @@ fn a_document_write_touching_a_file_outside_its_folder_is_refused_by_document_co
 }
 
 /// The input of a check on the change `tree` against `master`, without a document write.
+static NO_RULES: std::sync::LazyLock<crate::DefinitionRuleSet> =
+    std::sync::LazyLock::new(crate::DefinitionRuleSet::default);
+
 fn plain_input<'a>(
     repo: &'a crate::ProjectRepo,
     project: &'a ProjectFile,
@@ -165,7 +168,7 @@ fn plain_input<'a>(
         master_root: root,
         summary,
         meta,
-        hooks: &[],
+        rules: &NO_RULES,
         live,
         timer: Arc::new(|_| async {}.boxed()),
         changed: &[],

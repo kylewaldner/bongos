@@ -11,9 +11,9 @@ use bongos_project_repo_model::{
 use serde_json::json;
 
 use crate::builtin_checks::{BuiltinInput, ChangeFacts, ChangedFile, TreeFacts, run_builtin};
-use crate::landing_checks::CheckRegistry;
 use crate::test_support::{PROJECT_TOML, definition_toml};
-use crate::{CheckSettings, DefinitionRuleSet, TreeFiles, TreeProblem, contribute_builtins};
+use crate::{CheckSettings, DefinitionRuleSet, RuleContext, TreeFiles, contribute_builtins};
+use bongos_project_repo_model::Diagnostic;
 
 const BUILT_INS: [&str; 7] = [
     NO_STATE_CHECK,
@@ -115,18 +115,26 @@ fn broken() -> Fixture {
     )
 }
 
-fn settings() -> CheckSettings {
-    CheckSettings::empty().with("project_repository.text_file_limit_bytes", json!(350))
+fn settings() -> RuleContext {
+    RuleContext::new(
+        CheckSettings::empty().with("project_repository.text_file_limit_bytes", json!(350)),
+    )
 }
 
-/// A registry whose workflow resolver knows only `known`, and the rule set over it with the
-/// built-ins of `settings`.
-fn registry_and_rules() -> (CheckRegistry, DefinitionRuleSet) {
-    let mut registry = CheckRegistry::default();
-    registry.workflows = Some(Arc::new(|name: &str| name == "known"));
-    let mut rules = registry.definition_rule_set();
+/// A rule set whose workflow resolver knows only `known`.
+fn resolver_rules() -> DefinitionRuleSet {
+    let mut rules = DefinitionRuleSet::default();
+    rules.set_workflow_resolver(Arc::new(|name: &str| name == "known"));
+    rules
+}
+
+/// The rules a landing reads (the resolver only), and the rule set over it with the built-ins of
+/// `settings`.
+fn registry_and_rules() -> (DefinitionRuleSet, DefinitionRuleSet) {
+    let landing = resolver_rules();
+    let mut rules = resolver_rules();
     contribute_builtins(&mut rules, &settings());
-    (registry, rules)
+    (landing, rules)
 }
 
 fn tree_facts(fixture: &Fixture, id: &str) -> TreeFacts {
@@ -151,7 +159,7 @@ fn tree_facts(fixture: &Fixture, id: &str) -> TreeFacts {
 }
 
 /// What a landing says about `fixture` when master is empty and every file is added.
-fn landing_outcome(name: &str, fixture: &Fixture, registry: &CheckRegistry) -> CheckOutcome {
+fn landing_outcome(name: &str, fixture: &Fixture, landing: &DefinitionRuleSet) -> CheckOutcome {
     let new = tree_facts(fixture, "new");
     let mut changed = Vec::new();
     for (path, bytes) in fixture
@@ -207,7 +215,7 @@ fn landing_outcome(name: &str, fixture: &Fixture, registry: &CheckRegistry) -> C
         name,
         &BuiltinInput {
             facts: &facts,
-            registry,
+            rules: landing,
             live: &live,
             change_id: "change",
             meta: &meta,
@@ -222,15 +230,16 @@ fn landing_outcome(name: &str, fixture: &Fixture, registry: &CheckRegistry) -> C
     )
 }
 
-fn shown(problem: &TreeProblem) -> String {
-    if problem.problem.path.is_empty() {
-        problem.problem.reason.clone()
-    } else {
-        problem.problem.to_string()
+/// `problem` as its landing check's refusal line names it: a line is named after the file.
+fn shown(problem: &Diagnostic) -> String {
+    match (problem.file.is_empty(), problem.span) {
+        (true, _) => problem.message.clone(),
+        (false, Some(span)) => format!("{} line {}: {}", problem.file, span.line, problem.message),
+        (false, None) => format!("{}: {}", problem.file, problem.message),
     }
 }
 
-fn of_rule(problems: &[TreeProblem], rule: &str) -> Vec<TreeProblem> {
+fn of_rule(problems: &[Diagnostic], rule: &str) -> Vec<Diagnostic> {
     problems
         .iter()
         .filter(|problem| problem.rule == rule)
@@ -241,10 +250,10 @@ fn of_rule(problems: &[TreeProblem], rule: &str) -> Vec<TreeProblem> {
 #[test]
 fn each_built_in_tree_form_equals_its_landing_outcome_when_every_file_is_added() {
     let fixture = broken();
-    let (registry, rules) = registry_and_rules();
-    let problems = rules.tree_problems(&fixture.view());
+    let (landing, rules) = registry_and_rules();
+    let problems = rules.tree_diagnostics(&fixture.view());
     for name in BUILT_INS {
-        let CheckOutcome::Fail { message, .. } = landing_outcome(name, &fixture, &registry) else {
+        let CheckOutcome::Fail { message, .. } = landing_outcome(name, &fixture, &landing) else {
             panic!("{name} should refuse the broken tree");
         };
         let landing: Vec<String> = message
@@ -264,33 +273,33 @@ fn each_built_in_tree_form_equals_its_landing_outcome_when_every_file_is_added()
 fn a_task_naming_an_unknown_sibling_is_reported_under_references() {
     let fixture = Fixture::new("", &[("a", task("a", &after("ghost")))], &[]);
     let (_, rules) = registry_and_rules();
-    let found = of_rule(&rules.tree_problems(&fixture.view()), REFERENCES_CHECK);
+    let found = of_rule(&rules.tree_diagnostics(&fixture.view()), REFERENCES_CHECK);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].problem.path, "a");
+    assert_eq!(found[0].file, "a");
     assert_eq!(
-        found[0].problem.reason,
+        found[0].message,
         "after names ghost, which is not a sibling"
     );
-    assert!(!found[0].machine_dependent);
+    assert!(found[0].machine.is_none());
 }
 
 #[test]
 fn an_unresolved_workflow_name_is_machine_dependent_and_not_a_definitions_problem() {
     let fixture = Fixture::new("", &[("a", task("a", &todo_with_workflow("nowhere")))], &[]);
     let (_, rules) = registry_and_rules();
-    let found = of_rule(&rules.tree_problems(&fixture.view()), REFERENCES_CHECK);
+    let found = of_rule(&rules.tree_diagnostics(&fixture.view()), REFERENCES_CHECK);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].machine_dependent);
-    assert!(found[0].problem.reason.contains("workflow nowhere"));
+    assert!(found[0].machine.is_some());
+    assert!(found[0].message.contains("workflow nowhere"));
     // With no resolver nothing can be said, so nothing is reported.
-    let mut open = DefinitionRuleSet::new();
+    let mut open = DefinitionRuleSet::default();
     contribute_builtins(&mut open, &settings());
-    assert!(of_rule(&open.tree_problems(&fixture.view()), REFERENCES_CHECK).is_empty());
+    assert!(of_rule(&open.tree_diagnostics(&fixture.view()), REFERENCES_CHECK).is_empty());
 }
 
 #[test]
 fn no_change_relative_built_in_is_in_the_set() {
-    let mut rules = DefinitionRuleSet::new();
+    let mut rules = DefinitionRuleSet::default();
     contribute_builtins(&mut rules, &settings());
     let names: Vec<&str> = rules
         .tree_checks()
@@ -307,4 +316,146 @@ fn no_change_relative_built_in_is_in_the_set() {
     ] {
         assert!(!names.contains(&excluded), "{excluded}");
     }
+}
+
+/// What each built-in finds in [`broken`]: `(check, file, message, machine)` per finding, and the
+/// text its landing outcome shows.
+#[test]
+fn each_built_in_pins_its_findings_and_its_outcome_text() {
+    use bongos_project_repo_model::MachineDependence;
+    let fixture = broken();
+    let (landing, rules) = registry_and_rules();
+    let diagnostics = rules.tree_diagnostics(&fixture.view());
+    let release = "release version \"v1\" must be three dot-separated numbers like \"0.4.7\", \
+                   without a leading v or leading zeros";
+    let pins: [(&str, Vec<(&str, &str, Option<MachineDependence>)>, String); 7] = [
+        (
+            NO_STATE_CHECK,
+            vec![("state/leak.txt", "the state part never lands", None)],
+            "definitions/state/leak.txt: the state part never lands".into(),
+        ),
+        (
+            NO_CYCLE_CHECK,
+            vec![("cycle", "b after c closes c -> b", None)],
+            "cycle: b after c closes c -> b".into(),
+        ),
+        (
+            REFERENCES_CHECK,
+            vec![
+                ("a", "after names ghost, which is not a sibling", None),
+                (
+                    "a",
+                    "todo go names workflow nowhere, which does not exist",
+                    Some(MachineDependence::Workflow("nowhere".into())),
+                ),
+            ],
+            "a: after names ghost, which is not a sibling\n\
+             a: todo go names workflow nowhere, which does not exist"
+                .into(),
+        ),
+        (
+            SIZE_AND_KIND_CHECK,
+            vec![(
+                "notes/big.txt",
+                "a text file of 500 bytes is over the limit of 350",
+                None,
+            )],
+            "definitions/notes/big.txt: a text file of 500 bytes is over the limit of 350".into(),
+        ),
+        (
+            SECRETS_CHECK,
+            vec![(
+                "notes/secret.txt:1",
+                "matches the secret pattern AKIA[0-9A-Z]{16}",
+                None,
+            )],
+            "definitions/notes/secret.txt:1: matches the secret pattern AKIA[0-9A-Z]{16}".into(),
+        ),
+        (
+            RELEASE_PIN_CHECK,
+            vec![("project.toml", release, None)],
+            format!("project.toml line 6: {release}"),
+        ),
+        (
+            DECLARATIONS_VALID_CHECK,
+            vec![
+                (
+                    "project.toml",
+                    "code_repository.x is not in the project's repositories",
+                    None,
+                ),
+                (
+                    "project.toml",
+                    "code_repository.x: merge_method must be squash, merge or rebase",
+                    None,
+                ),
+            ],
+            "project.toml: code_repository.x is not in the project's repositories\n\
+             project.toml: code_repository.x: merge_method must be squash, merge or rebase"
+                .into(),
+        ),
+    ];
+    for (name, expected, text) in pins {
+        let found: Vec<(String, String, Option<MachineDependence>)> = diagnostics
+            .iter()
+            .filter(|d| d.rule == name)
+            .map(|d| (d.file.clone(), d.message.clone(), d.machine.clone()))
+            .collect();
+        let expected: Vec<(String, String, Option<MachineDependence>)> = expected
+            .into_iter()
+            .map(|(file, message, machine)| (file.to_string(), message.to_string(), machine))
+            .collect();
+        assert_eq!(found, expected, "{name}");
+        if name == RELEASE_PIN_CHECK {
+            let lines: Vec<Option<u32>> = diagnostics
+                .iter()
+                .filter(|d| d.rule == name)
+                .map(|d| d.span.map(|span| span.line))
+                .collect();
+            assert_eq!(lines, [Some(6)]);
+        }
+        assert_eq!(
+            landing_outcome(name, &fixture, &landing),
+            CheckOutcome::fail(text),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_unresolved_workflow_names_itself_in_its_machine_dependence() {
+    use bongos_project_repo_model::MachineDependence;
+    let fixture = Fixture::new("", &[("a", task("a", &todo_with_workflow("nowhere")))], &[]);
+    let (_, rules) = registry_and_rules();
+    let found: Vec<_> = rules
+        .tree_diagnostics(&fixture.view())
+        .into_iter()
+        .filter(|d| d.rule == REFERENCES_CHECK)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].machine,
+        Some(MachineDependence::Workflow("nowhere".to_string()))
+    );
+}
+
+#[test]
+fn an_unreadable_secret_pattern_gives_one_finding_that_says_why() {
+    let fixture = broken();
+    let mut rules = DefinitionRuleSet::default();
+    let context = RuleContext::new(
+        CheckSettings::empty().with("project_repository.secret_patterns", json!(["("])),
+    );
+    contribute_builtins(&mut rules, &context);
+    let found: Vec<_> = rules
+        .tree_diagnostics(&fixture.view())
+        .into_iter()
+        .filter(|d| d.rule == SECRETS_CHECK)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let outcome = crate::builtin_checks::secrets_outcome(std::iter::empty(), &["(".to_string()]);
+    let CheckOutcome::NoVerdict { reason, .. } = outcome else {
+        panic!("a pattern that does not compile has no verdict");
+    };
+    assert_eq!(format!("{}: {}", found[0].file, found[0].message), reason);
 }

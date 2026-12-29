@@ -19,7 +19,7 @@ use bongos_forge::{
 };
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, FileTarget, GenerateError, GenerateOptions, GeneratedFile, TIMER_FILE,
-    WORKFLOWS_DIR, generate_checked, is_edited,
+    WORKFLOWS_DIR, bodies_match, generate_checked, is_edited,
 };
 use bongos_hosted_model::plan::{HostedPlan, PlanError, SecretHome, WorkflowHost};
 use bongos_hosted_model::requirements::TIMER_ENVIRONMENT;
@@ -305,7 +305,7 @@ pub(crate) fn current(
     git_ref: &str,
 ) -> Result<Current, ForgeError> {
     match forge.file_view(call, repo, &file.path, git_ref) {
-        Ok(FileContent { text, .. }) if text == file.content => Ok(Current::Same),
+        Ok(FileContent { text, .. }) if bodies_match(&text, &file.content) => Ok(Current::Same),
         Ok(FileContent { text, .. }) if is_edited(&text) => Ok(Current::EditedByHand),
         Ok(_) => Ok(Current::Differs),
         Err(ForgeError::NotFound) => Ok(Current::Missing),
@@ -810,7 +810,7 @@ pub fn plan_regenerate(
         let current = read(generated.target, &generated.path, &branch)?;
         let change = match &current {
             None => FileChange::Create,
-            Some(text) if *text == generated.content => FileChange::Unchanged,
+            Some(text) if bodies_match(text, &generated.content) => FileChange::Unchanged,
             Some(text) if is_edited(text) => FileChange::KeepEdited,
             Some(_) => FileChange::Replace,
         };

@@ -9,6 +9,7 @@ pub mod checks;
 pub mod convert;
 mod declared;
 mod definitions;
+pub mod diagnostic;
 pub mod documents;
 pub mod hosted_approvals;
 pub mod layout;
@@ -33,6 +34,7 @@ pub use definitions::{
     DefinitionNode, DefinitionOp, DefinitionTree, Problem, RelPath, StateLookup, task_parses,
     work_tree_from,
 };
+pub use diagnostic::{Diagnostic, MachineDependence, Severity, Span};
 pub use remote::repo_ref_of_url;
 pub use split::{
     RESERVED_STATE_KEYS, TaskDefinition, TaskStateRecord, TodoDefinition, TodoStateRecord, join,
@@ -52,6 +54,8 @@ mod convert_tests;
 mod declared_tests;
 #[cfg(test)]
 mod definitions_tests;
+#[cfg(test)]
+mod diagnostic_tests;
 #[cfg(test)]
 mod documents_tests;
 #[cfg(test)]

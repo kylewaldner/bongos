@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 bongos_core.workspace = true
+bongos_definition_reader.workspace = true
 bongos_redact.workspace = true
 chrono.workspace = true
 serde.workspace = true

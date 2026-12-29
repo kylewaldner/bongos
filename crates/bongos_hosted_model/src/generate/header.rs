@@ -62,6 +62,20 @@ pub fn is_edited(content: &str) -> bool {
     }
 }
 
+/// Whether two files carry the same generated body: both have a header with a valid hash, and the
+/// recorded hashes and the bodies are equal. The header's first line (generator version and
+/// definitions commit) is not compared, so a definitions commit or a generator version bump that
+/// leaves the body as it was is no change. A file with a tampered hash line or no header never
+/// matches, so a hand-edited file stays edited.
+pub fn bodies_match(current: &str, generated: &str) -> bool {
+    match (header_split(current), header_split(generated)) {
+        (Some((current_hash, current_body)), Some((hash, body))) => {
+            current_hash == hash && current_body == body
+        }
+        _ => false,
+    }
+}
+
 /// The [`SAFETY_STEPS`] missing from a lane file: the steps of the [`LANE_JOB`] job (list items
 /// under its own `steps:` key, directly beneath the job) with no direct `id:` key of that name, and
 /// a [`FINISH_STEP`] without `if: always()`. Steps are read by indentation, so an `id:` line inside
