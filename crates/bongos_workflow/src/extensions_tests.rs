@@ -11,12 +11,20 @@ use bongos_workflow_model::{NodeKey, RunState, VerifyPhase};
 use gpui::{App, Task, TestAppContext};
 
 use crate::completion::{CompletionHook, CompletionHooks};
+use crate::deferred_approval::DeferredApprovalHook;
 use crate::extensions::EngineExtensions;
 use crate::lifecycle::RunId;
+use crate::model_routing::RoutingSeam;
 use crate::node_status::{NodeStatus, NodeStatusSource, NodeStatusSources};
+use crate::prereq_waits::PrereqGoals;
+use crate::project_unattended::ProjectUnattended;
 use crate::run_end_checks::{JudgeStep, RunEndCheck, RunEndChecks, RunJudge, RunRef, VerifyStep};
 use crate::run_sections::{RunSection, RunSectionSource, RunSections};
 use crate::start_preflight::{ProjectId, StartPreflight, StartPreflights};
+use crate::start_refusal::{OnRefusal, StartRefusalPolicy};
+use crate::tool_policy::{
+    ExtraPolicyRules, ExtraRuleSource, FinishedRefusals, LedgerRefusals, PolicyRun, TestModeRules,
+};
 
 const POINTS: [&str; 31] = [
     "completion_hooks",
@@ -363,5 +371,254 @@ fn start_preflights_keep_registration_order_and_duplicates(cx: &mut TestAppConte
             Arc::as_ptr(&second)
         ));
         assert_eq!(len_of("start_preflights", cx), 3);
+    });
+}
+
+fn refuse_with_a(_run: &str, _dir: &Path, _cx: &App) -> Option<String> {
+    Some("a".to_string())
+}
+
+fn refuse_with_b(_run: &str, _dir: &Path, _cx: &App) -> Option<String> {
+    Some("b".to_string())
+}
+
+fn release_none(
+    _run: &RunId,
+    _person: bongos_work_model::PersonAtKeyboard,
+    _cx: &mut App,
+) -> Option<Task<anyhow::Result<()>>> {
+    None
+}
+
+#[gpui::test]
+fn the_deferred_approval_hook_is_unset_then_set_then_replaced(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let dir = Path::new("run-dir");
+        assert!(DeferredApprovalHook::refuse("r", Some(dir), cx).is_ok());
+        DeferredApprovalHook::set(refuse_with_a, release_none, cx);
+        assert_eq!(len_of("deferred_approval", cx), 1);
+        let refused = DeferredApprovalHook::refuse("r", Some(dir), cx).unwrap_err();
+        assert!(format!("{refused:?}").contains('a'));
+        assert!(DeferredApprovalHook::refuse("r", None, cx).is_ok());
+        DeferredApprovalHook::set(refuse_with_b, release_none, cx);
+        assert_eq!(len_of("deferred_approval", cx), 1);
+        let refused = DeferredApprovalHook::refuse("r", Some(dir), cx).unwrap_err();
+        assert!(format!("{refused:?}").contains('b'));
+    });
+}
+
+#[gpui::test]
+fn the_routing_seam_is_set_replaced_and_cleared(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        assert!(!RoutingSeam::is_set(cx));
+        RoutingSeam::set(|_, _| None, cx);
+        assert!(RoutingSeam::is_set(cx));
+        assert_eq!(len_of("model_routing", cx), 1);
+        RoutingSeam::set(|_, _| Some(Default::default()), cx);
+        assert_eq!(len_of("model_routing", cx), 1);
+        RoutingSeam::clear(cx);
+        assert!(!RoutingSeam::is_set(cx));
+        assert_eq!(len_of("model_routing", cx), 0);
+    });
+}
+
+#[gpui::test]
+fn the_prereq_goals_are_unset_then_set_then_replaced(cx: &mut TestAppContext) {
+    let report = bongos_workflow_model::PrereqReport {
+        target: "t".to_string(),
+        todo: None,
+        point: bongos_workflow_model::PrereqPoint::TodoDone,
+        needs: String::new(),
+        why: String::new(),
+    };
+    cx.update(|cx| {
+        EngineExtensions::init(cx);
+        assert!(PrereqGoals::get(cx).is_none());
+        assert_eq!(len_of("prereq_goals", cx), 0);
+        PrereqGoals::set(|_, _, _| "one".to_string(), cx);
+        assert_eq!(len_of("prereq_goals", cx), 1);
+        assert_eq!(PrereqGoals::get(cx).unwrap()("t", &report, cx), "one");
+        PrereqGoals::set(|_, _, _| "two".to_string(), cx);
+        assert_eq!(len_of("prereq_goals", cx), 1);
+        assert_eq!(PrereqGoals::get(cx).unwrap()("t", &report, cx), "two");
+    });
+}
+
+#[gpui::test]
+fn the_project_unattended_reader_defaults_on_then_is_set_then_replaced(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        assert_eq!(
+            ProjectUnattended::choice("p", cx),
+            ProjectUnattended::FALLBACK
+        );
+        ProjectUnattended::set(|_, _| false, cx);
+        assert_eq!(len_of("project_unattended", cx), 1);
+        assert!(!ProjectUnattended::choice("p", cx).value);
+        ProjectUnattended::set(|project, _| project == "p", cx);
+        assert_eq!(len_of("project_unattended", cx), 1);
+        assert!(ProjectUnattended::choice("p", cx).value);
+        assert!(!ProjectUnattended::choice("q", cx).value);
+    });
+}
+
+#[gpui::test]
+fn the_start_refusal_policy_ends_when_unset_and_is_replaced_by_a_later_one(
+    cx: &mut TestAppContext,
+) {
+    fn wait(
+        _: &bongos_workflow_model::RunToml,
+        _: &bongos_workflow_model::Failure,
+        _: &App,
+    ) -> OnRefusal {
+        OnRefusal::Wait
+    }
+    fn end(
+        _: &bongos_workflow_model::RunToml,
+        _: &bongos_workflow_model::Failure,
+        _: &App,
+    ) -> OnRefusal {
+        OnRefusal::End
+    }
+    cx.update(|cx| {
+        EngineExtensions::init(cx);
+        assert_eq!(len_of("start_refusal", cx), 0);
+        StartRefusalPolicy::set(wait, cx);
+        assert_eq!(len_of("start_refusal", cx), 1);
+        let held = *EngineExtensions::read(cx).start_refusal.get().unwrap();
+        assert_eq!(held as *const (), wait as *const ());
+        StartRefusalPolicy::set(end, cx);
+        assert_eq!(len_of("start_refusal", cx), 1);
+        let held = *EngineExtensions::read(cx).start_refusal.get().unwrap();
+        assert_eq!(held as *const (), end as *const ());
+    });
+}
+
+const ONE_RULE: &str = r#"
+[[rules]]
+id = "only-rule"
+match = { command = ["git"], args_regex = "push" }
+action = "refuse"
+message = "no"
+"#;
+
+const TWO_RULES: &str = r#"
+[[rules]]
+id = "first-rule"
+match = { command = ["git"], args_regex = "push" }
+action = "refuse"
+message = "no"
+
+[[rules]]
+id = "second-rule"
+match = { command = ["gh"], args_regex = "pr" }
+action = "refuse"
+message = "no"
+"#;
+
+#[gpui::test]
+fn the_test_mode_rules_are_set_replaced_and_registered_as_a_source_once(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        EngineExtensions::init(cx);
+        assert!(TestModeRules::rules(cx).is_empty());
+        assert_eq!(len_of("test_mode_rules", cx), 0);
+        assert_eq!(len_of("extra_policy_rules", cx), 0);
+        TestModeRules::set(ONE_RULE, cx).unwrap();
+        assert_eq!(len_of("test_mode_rules", cx), 1);
+        assert_eq!(len_of("extra_policy_rules", cx), 1);
+        assert_eq!(TestModeRules::rules(cx).len(), 1);
+        TestModeRules::set(TWO_RULES, cx).unwrap();
+        assert_eq!(len_of("test_mode_rules", cx), 1);
+        assert_eq!(len_of("extra_policy_rules", cx), 1);
+        let ids: Vec<String> = TestModeRules::rules(cx)
+            .into_iter()
+            .map(|rule| rule.id)
+            .collect();
+        assert_eq!(ids, ["first-rule", "second-rule"]);
+        assert!(TestModeRules::set("not [ toml", cx).is_err());
+        assert_eq!(TestModeRules::rules(cx).len(), 2);
+        TestModeRules::set("", cx).unwrap();
+        assert!(TestModeRules::rules(cx).is_empty());
+        assert_eq!(len_of("test_mode_rules", cx), 1);
+    });
+}
+
+#[gpui::test]
+fn the_ledger_refusals_read_empty_when_unset_and_the_latest_reader_wins(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        EngineExtensions::init(cx);
+        assert!(LedgerRefusals::read("r", cx).is_empty());
+        assert_eq!(len_of("ledger_refusals", cx), 0);
+        LedgerRefusals::set(
+            |run, _| FinishedRefusals::from([(run.to_string(), Vec::new())]),
+            cx,
+        );
+        assert_eq!(len_of("ledger_refusals", cx), 1);
+        assert!(LedgerRefusals::read("r", cx).contains_key("r"));
+        LedgerRefusals::set(|_, _| FinishedRefusals::new(), cx);
+        assert_eq!(len_of("ledger_refusals", cx), 1);
+        assert!(LedgerRefusals::read("r", cx).is_empty());
+    });
+}
+
+struct AddsRule {
+    id: &'static str,
+    node: &'static str,
+}
+
+impl ExtraRuleSource for AddsRule {
+    fn rules(
+        &self,
+        _run: &PolicyRun,
+        node: &str,
+        _cx: &App,
+    ) -> Vec<bongos_unattended_model::policy::Rule> {
+        if node != self.node {
+            return Vec::new();
+        }
+        let mut rules = TestModeRules::parse(ONE_RULE).unwrap();
+        rules[0].id = self.id.to_string();
+        rules
+    }
+
+    fn forced_mode(
+        &self,
+        _run: &PolicyRun,
+        _cx: &App,
+    ) -> Option<bongos_unattended_model::policy::Mode> {
+        None
+    }
+}
+
+#[gpui::test]
+fn the_extra_policy_rules_of_every_source_apply_in_registration_order(cx: &mut TestAppContext) {
+    let run = PolicyRun {
+        id: "r".to_string(),
+        started_by: None,
+        working_copy: None,
+        test_mode: false,
+    };
+    let nodes = ["work".to_string()];
+    cx.update(|cx| {
+        assert!(!ExtraPolicyRules::any(cx));
+        assert!(ExtraPolicyRules::of_run(&run, &nodes, cx).nodes.is_empty());
+        for id in ["one", "two", "three"] {
+            ExtraPolicyRules::register(Rc::new(AddsRule { id, node: "work" }), cx);
+        }
+        ExtraPolicyRules::register(
+            Rc::new(AddsRule {
+                id: "other",
+                node: "check",
+            }),
+            cx,
+        );
+        assert!(ExtraPolicyRules::any(cx));
+        assert_eq!(len_of("extra_policy_rules", cx), 4);
+        let extra = ExtraPolicyRules::of_run(&run, &nodes, cx);
+        let ids: Vec<&str> = extra.nodes["work"]
+            .iter()
+            .map(|rule| rule.id.as_str())
+            .collect();
+        assert_eq!(ids, ["one", "two", "three"]);
+        assert_eq!(extra.nodes.len(), 1);
     });
 }
