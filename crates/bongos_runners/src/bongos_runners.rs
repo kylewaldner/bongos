@@ -156,7 +156,8 @@ fn palette_gate() -> FeatureGate {
 }
 
 /// Hides the `runners` actions from the command palette while `runners.enabled` is false and
-/// shows them while it is true. Call after `command_palette_hooks::init` and the settings are loaded; calling it again does nothing.
+/// shows them while it is true. Call after `command_palette_hooks::init` and once the settings
+/// are loaded; calling it again does nothing.
 pub fn init_palette(cx: &mut App) {
     palette_gate().install(cx);
 }
