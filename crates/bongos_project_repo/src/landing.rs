@@ -472,6 +472,8 @@ pub(crate) enum ProbePoint {
     AfterStateTransaction,
     BeforeRefMove,
     AfterRefMove,
+    /// A master check read `main`, before it reads the landing state again.
+    MasterReadMain,
 }
 
 /// Returns true to simulate a crash at that point: the landing stops as a dead process would.
@@ -907,7 +909,7 @@ impl ProjectRepo {
     }
 
     #[allow(unused_variables)]
-    async fn probe(&self, point: ProbePoint, change_id: &str) -> bool {
+    pub(crate) async fn probe(&self, point: ProbePoint, change_id: &str) -> bool {
         #[cfg(test)]
         {
             let probe = self.engine.probe.lock().clone();
