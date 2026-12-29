@@ -437,6 +437,45 @@ fn prepare_fails_on_a_missing_repository_naming_it_and_its_secret() {
 }
 
 #[test]
+fn prepare_error_hides_the_token_rows_of_the_shared_table() {
+    let mut ran = 0;
+    for case in bongos_redact::cases::CASES
+        .iter()
+        .filter(|case| case.kind == bongos_redact::cases::Kind::Values)
+        .filter(|case| case.name.starts_with("token-") && case.values.len() == 1)
+        .filter(|case| !case.hidden.is_empty())
+    {
+        let fixture = Fixture::new();
+        // The token is part of the missing path, which git repeats in its message.
+        let url = format!(
+            "file://{}/missing-{}.git",
+            fixture.base.display(),
+            case.values[0]
+        );
+        let lookup = |name: &str| (name == SECRET).then(|| OsString::from(case.values[0]));
+        let mut setup = GitSetup::new(&lookup);
+        setup.envs = fixture.envs();
+        let error = smol::block_on(prepare_with(
+            &fixture.state_dir(),
+            &fixture.headless,
+            &[fixture.repository("gone", &url)],
+            &setup,
+        ))
+        .unwrap_err();
+        // The fixture's random directory name is not part of what is checked; the table's kept
+        // strings are text of the case, not of git's message.
+        let message = error
+            .to_string()
+            .replace(&fixture.base.display().to_string(), "<base>");
+        assert!(message.contains("missing-<redacted>.git"), "{}", case.name);
+        let hidden_only = bongos_redact::cases::Case { kept: &[], ..*case };
+        bongos_redact::check::assert_hidden(&hidden_only, &message);
+        ran += 1;
+    }
+    assert!(ran > 0);
+}
+
+#[test]
 fn prepare_reclones_an_unfinished_clone() {
     let fixture = Fixture::new();
     let (url, source) = fixture.bare("app");

@@ -981,12 +981,11 @@ pub(crate) fn run_answer_with(
         .filter_map(|name| env(name))
         .filter(|value| !value.is_empty())
         .collect();
+    let redactor =
+        bongos_redact::Redactor::new(secrets.into_iter().map(bongos_redact::SecretValue::new))
+            .with_marker("<redacted>");
     let mut say = |line: String| {
-        let mut line = line;
-        for secret in &secrets {
-            line = line.replace(secret.as_str(), "<redacted>");
-        }
-        log(&line);
+        log(&redactor.redact_str(&line));
     };
     let profile = request.keys.profile.clone();
     match phase {
