@@ -371,6 +371,9 @@ read_clip() {
   act keys Return
   palette "editor: paste"
   act keys ctrl+x ctrl+s
+  # The save modal of a scratch buffer lists projects and fixed choices first; the file name is asked next.
+  act type_text "Save as a file"
+  act keys Return
   act type_text "$RUN/clip-$1.txt"
   act keys Return
   assert_file "$RUN/clip-$1.txt"

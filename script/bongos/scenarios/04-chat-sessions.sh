@@ -22,8 +22,8 @@
 #      typed (and never saved) before the toggles, so the editor kept it.
 #   4. One artifact human-only (C-c w h), C-c c k, C-c c o: the fake logs --resume; the regenerated
 #      context.md lacks the hidden file and every generated file and the log never name it; C-c c v.
-#   5. Project focus, C-c c n, claude, plan: chat-only, in the repository; the record has its
-#      session_id from the launch. Quit (the prompt, with two running chats, is quit-prompt-two.png),
+#   5. Project focus (C-c w f on the project), C-c c n, claude, plan: chat-only, in the window's open
+#      folder; the record has its session_id from the launch. Quit (the prompt, with two running chats, is quit-prompt-two.png),
 #      relaunch: both are listed; chat: open any resumes the project chat with claude --resume <id>.
 #   6. C-c c f on the project chat into the task: a record under the task with parent, fork =
 #      "native" (claude --resume <id> --fork-session), no prompts_file (so the task's prompts.txt is
@@ -123,8 +123,22 @@ launch_drawn() {
   wait_for_settled
 }
 
-# Quits with chats running: ctrl+q asks, the first button is Quit and Return takes it. The prompt is
-# kept as a screenshot, since its text is in no file.
+# Launches again after a quit. The restored session opens the repositories and starts the language server
+# after the first frame, and keys sent before that are lost, so wait for the line the app logs once that
+# is done (one per launch), then click into the editor.
+relaunch_drawn() {
+  local before
+  before=$(grep -c 'manifest: off' "$LOGS_DIR/bongos.log" || true)
+  launch_drawn
+  poll 60 "the restored session to finish starting" restored_since "$before"
+  focus_editor
+}
+
+restored_since() { [ "$(grep -c 'manifest: off' "$LOGS_DIR/bongos.log" || true)" -gt "$1" ]; }
+
+# Quits with chats running: ctrl+q lists them in one question (s save all and quit, d quit discarding,
+# c cancel; Return cancels) and d answers it. The prompt is kept as a screenshot, since its text is in
+# no file.
 quit_with_prompt() {
   local pid=$APP_PID
   focus_editor
@@ -132,7 +146,7 @@ quit_with_prompt() {
   wait_for_settled
   shot "$1"
   frame_has_ui "$1"
-  keys Return
+  keys d
   APP_PID=
   if ! poll 30 "the app to quit after the prompt" pid_gone "$pid"; then
     kill -TERM "$pid"
@@ -378,10 +392,12 @@ RUNTIME_DIR="$DATA_DIR/chats/$CLAUDE_ID"
 assert_file "$RUNTIME_DIR/context.md" 'ledger-draft\.md'
 assert_file "$RUNTIME_DIR/context.md" 'design-notes\.md'
 assert_file "$TASK_DIR/prompts.txt"
-dump_chat_view started
-grep -qE '^.* - claude - implement - ' <<<"$(sed -n 2p "$CHAT_VIEW")" || fail "the shown chat's header is wrong: $(cat "$CHAT_VIEW")"
 shot chat-dual
 frame_has_ui chat-dual
+# `chat: dump view` writes the Chats list, never the header of the shown chat, and listing the chats moves
+# the panes, so the chat's agent, type and state are checked here from its record (claude, implement, set
+# above) and the running fake; its row is read after the bell in Chats 8.
+fake_claude_up || fail "the fake claude is not running after the launch"
 say "smoke: implement chat in the worktree with the task's id; layout dual (terminal left, prompts.txt right: $RUN/chat-dual.png)"
 
 # ---------------------------------------------------------------------------------------------
@@ -422,6 +438,7 @@ sleep 3
 ckeys k
 poll 10 "the fake claude to end after chat: close" fake_claude_gone
 [ -f "$CLAUDE_REC" ] || fail "chat: close removed the record"
+ckeys t
 cpick o
 choose "invoice lines"
 poll 10 "claude --resume in the log" log_has "claude arg --resume"
@@ -439,7 +456,7 @@ say "smoke: resumed with --resume $CLAUDE_SESSION; context.md lacks the hidden f
 
 # ---------------------------------------------------------------------------------------------
 step "Chats 5: a chat-only claude plan chat on the project, quit, relaunch, resume"
-wkeys shift+p
+wkeys f
 choose billing
 cpick n
 choose claude
@@ -452,13 +469,16 @@ PROJECT_CHAT_ID=$(toml "$PROJECT_REC" 'd["id"]')
 PROJECT_CHAT_NAME=$(toml "$PROJECT_REC" 'd["name"]')
 wait_toml "$PROJECT_REC" 'd["layout"]' chat-only
 wait_toml "$PROJECT_REC" 'd["type"]' plan
-same_dir "$(logged_cwd claude)" "$REPO" || fail "the fake claude ran in '$(logged_cwd claude)', not in the repository $REPO"
+# A project chat runs in the first folder open in the window (the scope rule in crates/bongos_chat/src/scope.rs)
+# when it is not another project's repository: the window shows the task's worktree since Chats 1.
+same_dir "$(logged_cwd claude)" "$WORKTREE" || fail "the fake claude ran in '$(logged_cwd claude)', not in the open folder $WORKTREE"
+same_dir "$(toml "$PROJECT_REC" 'd["cwd"]')" "$WORKTREE" || fail "the project chat's cwd is not the open folder: $(cat "$PROJECT_REC")"
 poll 30 "session_id in the project chat's record" has_session "$PROJECT_REC"
 PROJECT_SESSION=$(toml "$PROJECT_REC" 'd["session_id"]')
 log_has "claude arg $PROJECT_SESSION" || fail "the record's session id $PROJECT_SESSION is not the one the fake claude got: $(grep '^claude arg' "$FAKE_CLI_LOG")"
 fake_claude_up || fail "the fake claude is not running before the quit"
 quit_with_prompt quit-prompt-two
-launch_drawn
+relaunch_drawn
 dump_list relaunched
 expect_section "$PROMPT_NAME" open
 expect_section "$PROJECT_CHAT_NAME" open
@@ -524,13 +544,13 @@ poll 10 "the fake claude to run again" fake_claude_up
 ckeys t
 type_text bell
 keys Return
-dump_chat_view bell
-sed -n 2p "$CHAT_VIEW" | grep -qE ' - claude - implement - waiting( \(estimated\))?$' || fail "the shown chat does not read waiting after the bell: $(cat "$CHAT_VIEW")"
 dump_list bell-list
+row_has "$PROMPT_NAME" 'agent: claude' || fail "the waiting chat's row does not read claude: $(cat "$CHAT_VIEW")"
+row_has "$PROMPT_NAME" 'type: implement' || fail "the waiting chat's row does not read implement: $(cat "$CHAT_VIEW")"
 row_has "$PROMPT_NAME" 'state: waiting' || fail "the claude row does not read waiting: $(cat "$CHAT_VIEW")"
 shot chat-waiting
 frame_has_ui chat-waiting
-say "smoke: the bell shows as waiting in the header and the row ($RUN/chat-waiting.png)"
+say "smoke: the bell shows as waiting in the chat's row ($RUN/chat-waiting.png)"
 quit_with_prompt quit-prompt-final
 
 # ---------------------------------------------------------------------------------------------
