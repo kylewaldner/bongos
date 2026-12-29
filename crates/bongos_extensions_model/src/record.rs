@@ -1,12 +1,12 @@
 //! The install record kept beside each git-installed extension.
 
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 const TEMP_PREFIX: &str = "record.json.tmp-";
+const CORE_TEMP_PREFIX: &str = ".record.json.tmp-";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -43,26 +43,29 @@ pub enum ReadOutcome {
     Unreadable,
 }
 
-/// Writes the record through a temp file in the same directory, then renames it into place.
-pub fn write_atomic(path: &Path, record: &InstallRecord, nonce: &str) -> std::io::Result<()> {
+/// Writes the record through a temp file in the same directory, then renames it into place. The
+/// temp file is named by `bongos_core`, so `nonce` no longer shapes its name.
+pub fn write_atomic(path: &Path, record: &InstallRecord, _nonce: &str) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(dir)?;
-    let temp = dir.join(format!("{TEMP_PREFIX}{nonce}"));
     let bytes = serde_json::to_vec_pretty(record).map_err(std::io::Error::other)?;
-    let result = (|| {
-        let mut file = File::create(&temp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        fs::rename(&temp, path)
-    })();
-    if result.is_err() {
-        fs::remove_file(&temp).ok();
-        return result;
+    let result = bongos_core::fs::write_atomic_with_options(
+        path,
+        &bytes,
+        bongos_core::fs::WriteOptions {
+            mode: bongos_core::fs::FileMode::KeepOrUmask,
+        },
+    );
+    settle_write(path, &bytes, result)
+}
+
+/// An error that comes after the rename (the directory sync) is ignored when the file already
+/// holds `bytes`, as the earlier writer ignored it.
+fn settle_write(path: &Path, bytes: &[u8], result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(_) if fs::read(path).is_ok_and(|on_disk| on_disk == bytes) => Ok(()),
+        other => other,
     }
-    if let Ok(dir_file) = File::open(dir) {
-        dir_file.sync_all().ok();
-    }
-    Ok(())
 }
 
 /// Reads the record. A file that cannot be parsed, or has a newer version, is moved aside to
@@ -91,7 +94,8 @@ fn move_aside(path: &Path) -> ReadOutcome {
     ReadOutcome::Unreadable
 }
 
-/// Deletes leftover `record.json.tmp-*` files in `dir`.
+/// Deletes leftover `record.json.tmp-*` files (an older build) and `.record.json.tmp-*` files
+/// (`bongos_core`) in `dir`.
 pub fn remove_torn_temp_files(dir: &Path) -> std::io::Result<()> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -100,7 +104,9 @@ pub fn remove_torn_temp_files(dir: &Path) -> std::io::Result<()> {
     };
     for entry in entries {
         let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with(TEMP_PREFIX) {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(TEMP_PREFIX) || name.starts_with(CORE_TEMP_PREFIX) {
             fs::remove_file(entry.path())?;
         }
     }
