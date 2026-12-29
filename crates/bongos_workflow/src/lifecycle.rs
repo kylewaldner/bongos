@@ -847,7 +847,9 @@ fn read_cleared(dir: &Path, checkout: &TaskCheckout) -> Result<Option<ClearedRun
     let bytes = fs::read(&events).map_err(|error| format!("{}: {error}", events.display()))?;
     let parsed =
         bongos_workflow_model::record::parse_log(&bytes).map_err(|error| error.to_string())?;
-    let status = RunStatus::of(&bongos_workflow_model::record::replay(&parsed.events));
+    let status = RunStatus::of(
+        &bongos_workflow_model::record::Replayer::from_events(&parsed.events).into_state(),
+    );
     if !matches!(status, RunStatus::Succeeded | RunStatus::Cancelled) {
         return Ok(None);
     }
@@ -1332,7 +1334,7 @@ fn recorded_status(dir: &Path) -> Option<(RunId, RunStatus)> {
     let attempt = record.current_attempt()?;
     let events = attempt_dir(dir, attempt.n).join(crate::runtime::EVENTS_FILE);
     let parsed = bongos_workflow_model::record::parse_log(fs::read(events).ok()?).ok()?;
-    let state = bongos_workflow_model::record::replay(&parsed.events);
+    let state = bongos_workflow_model::record::Replayer::from_events(&parsed.events).into_state();
     Some((record.id, RunStatus::of(&state)))
 }
 
@@ -1846,12 +1848,12 @@ impl<R: Runner> Lifecycle<R> {
 
     /// What `run` waits on a person or the environment for ([`RunState::attention`]).
     pub fn attention(&self, run: &str) -> Option<Attention> {
-        self.state(run)?.attention()
+        self.state_ref(run)?.attention()
     }
 
     /// The question `run`'s pending sandbox ask puts to a person; `None` when nothing is pending.
     pub fn consent_question(&self, run: &str) -> Option<String> {
-        consent::question(&self.state(run)?)
+        consent::question(self.state_ref(run)?)
     }
 
     /// The grant that lets `run`'s programs run without the OS sandbox in this process, if any.
@@ -1954,11 +1956,17 @@ impl<R: Runner> Lifecycle<R> {
 
     /// The replayed state of the current attempt of `run`.
     pub fn state(&self, run: &str) -> Option<RunState> {
-        self.runtime.state(run)
+        self.state_ref(run).cloned()
+    }
+
+    /// The state of the current attempt of `run`, borrowed: the fold the run holds, nothing
+    /// replayed or cloned.
+    pub fn state_ref(&self, run: &str) -> Option<&RunState> {
+        self.runtime.state_ref(run)
     }
 
     pub fn status(&self, run: &str) -> Option<RunStatus> {
-        self.state(run).map(|state| RunStatus::of(&state))
+        self.state_ref(run).map(RunStatus::of)
     }
 
     /// The run worktree of the current attempt of `run`.
@@ -2073,7 +2081,7 @@ impl<R: Runner> Lifecycle<R> {
     /// The active run of `task_id` as the `workflows` live-modes source reports it.
     pub fn active_run(&self, task_id: &str) -> Option<ActiveRun> {
         let id = self.active_run_id(task_id)?;
-        let state = self.state(&id)?;
+        let state = self.state_ref(&id)?;
         let entry = self.entry(&id).ok()?;
         let past_runs = self
             .runs
@@ -2082,22 +2090,22 @@ impl<R: Runner> Lifecycle<R> {
             .count();
         Some(ActiveRun {
             workflow: entry.record.workflow.clone(),
-            status: RunStatus::of(&state).label().to_string(),
-            step: step_names(&state),
+            status: RunStatus::of(state).label().to_string(),
+            step: step_names(state),
             past_runs,
         })
     }
 
     /// The open gates of `run`.
     pub fn open_gates(&self, run: &str) -> Vec<NodeKey> {
-        self.state(run)
+        self.state_ref(run)
             .map(|state| state.open_gates.keys().cloned().collect())
             .unwrap_or_default()
     }
 
     /// The open start gates of built-ins in `run`, the gates `workflow: cancel gate` cancels.
     pub fn start_gates(&self, run: &str) -> Vec<NodeKey> {
-        self.state(run)
+        self.state_ref(run)
             .map(|state| {
                 state
                     .person_only_gates
@@ -2322,11 +2330,11 @@ impl<R: Runner> Lifecycle<R> {
             Some(RunTreeRecord::Repository { merge_into, .. }) => merge_into.clone(),
             _ => None,
         };
-        let state = self.runtime.state(run)?;
+        let state = self.runtime.state_ref(run)?;
         let documents = self.runtime.definition(run).and_then(|definition| {
             use crate::outcomes::{self, ProjectDocument, ProjectDocuments, RunOutcome};
             let files_dir = entry.dir.parent()?.parent()?.to_path_buf();
-            let documents = outcomes::collect(definition, &state)
+            let documents = outcomes::collect(definition, state)
                 .into_iter()
                 .filter_map(|reported| match reported.outcome {
                     RunOutcome::Document { path } => Some(ProjectDocument {
@@ -2985,7 +2993,7 @@ impl<R: Runner> Lifecycle<R> {
         if !self.gated.contains_key(run) {
             return None;
         }
-        self.state(run)?
+        self.state_ref(run)?
             .env_waits
             .get(&None)
             .map(|wait| wait.waits_for.clone())
@@ -3903,7 +3911,10 @@ impl<R: Runner> Lifecycle<R> {
             .collect();
         for id in unmade {
             // A crash between the two appends of a refusal left the run ended: only cancel it.
-            if self.state(&id).is_some_and(|state| state.ended.is_some()) {
+            if self
+                .state_ref(&id)
+                .is_some_and(|state| state.ended.is_some())
+            {
                 if let Err(error) = self.runtime.cancel(&id) {
                     log::warn!("workflows: could not close out the unstarted run {id}: {error}");
                 }
@@ -4027,7 +4038,8 @@ impl<R: Runner> Lifecycle<R> {
             .map_err(|error| format!("{}: {error}", crate::runtime::EVENTS_FILE))?;
         let parsed =
             bongos_workflow_model::record::parse_log(&bytes).map_err(|error| error.to_string())?;
-        let state = bongos_workflow_model::record::replay(&parsed.events);
+        let state =
+            bongos_workflow_model::record::Replayer::from_events(&parsed.events).into_state();
         let rev = state.definition_rev.unwrap_or(0);
         let mut definition = read_definition(&definition_copy_dir(&attempt_dir, rev))?;
         self.reapply_start_overrides(&mut definition, &record);
@@ -4233,11 +4245,9 @@ impl<R: Runner> Lifecycle<R> {
         let _ = writeln!(text, "runs: {}", self.runs.len());
         let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
         for entry in &self.runs {
-            let state = self.state(&entry.id);
-            let status = state
-                .as_ref()
-                .map_or("unknown", |state| RunStatus::of(state).label());
-            let cost = state.as_ref().map_or(0.0, |state| state.cost_usd);
+            let state = self.state_ref(&entry.id);
+            let status = state.map_or("unknown", |state| RunStatus::of(state).label());
+            let cost = state.map_or(0.0, |state| state.cost_usd);
             let queue = match self.runtime.queue_position(&entry.id) {
                 Some(position) => format!("queue position {position}"),
                 None => "not queued".to_string(),
@@ -4449,7 +4459,7 @@ impl<R: Runner> Lifecycle<R> {
     /// `Verified { Pre, PassedByPerson }` first ([`Runtime::pass_judge_halt`]), so its success
     /// end goes on after its checks before the advance with neither them nor the judge run again.
     pub fn resume_as(&mut self, run: &str, person: Option<&str>) -> Result<(), Refusal> {
-        let state = self.entry(run).and_then(|_| self.state_of(run))?;
+        let state = self.entry(run).and_then(|_| self.state_of(run))?.clone();
         self.check_test_mode_rules(run)?;
         let judge_halted = state.judge_halt().is_some();
         if judge_halted && person.is_none() {
@@ -4522,7 +4532,7 @@ impl<R: Runner> Lifecycle<R> {
         dirs: &LayerDirs,
         commit: Option<String>,
     ) -> Result<(), Refusal> {
-        let state = self.entry(run).and_then(|_| self.state_of(run))?;
+        let state = self.entry(run).and_then(|_| self.state_of(run))?.clone();
         self.check_test_mode_rules(run)?;
         let status = RunStatus::of(&state);
         // A blocked step is retried from its start, in a new session.
@@ -4798,14 +4808,14 @@ impl<R: Runner> Lifecycle<R> {
         key: &NodeKey,
         attested: bool,
     ) -> Result<(), Refusal> {
-        refuse_unattested(&self.state_of(run)?, key, attested)
+        refuse_unattested(self.state_of(run)?, key, attested)
     }
 
     /// The prompt the next try of `key` gets from `base`: when the last decision on its gate was
     /// a revision, the comment and the previous result follow under "Revision requested:".
     pub fn prompt_for(&self, run: &str, key: &NodeKey, base: &str) -> String {
-        match self.state(run) {
-            Some(state) => prompt_with_revision(&state, key, base),
+        match self.state_ref(run) {
+            Some(state) => prompt_with_revision(state, key, base),
             None => base.to_string(),
         }
     }
@@ -5173,7 +5183,7 @@ impl<R: Runner> Lifecycle<R> {
     }
 
     fn open_gate(&self, run: &str, key: &NodeKey) -> Result<RunState, Refusal> {
-        let state = self.entry(run).and_then(|_| self.state_of(run))?;
+        let state = self.entry(run).and_then(|_| self.state_of(run))?.clone();
         if !state.open_gates.contains_key(key) {
             return Err(Refusal::new(
                 RefusalKind::NoGate,
@@ -5202,8 +5212,8 @@ impl<R: Runner> Lifecycle<R> {
         self.index(run).map(|index| &self.runs[index])
     }
 
-    fn state_of(&self, run: &str) -> Result<RunState, Refusal> {
-        self.state(run).ok_or_else(|| unknown_run(run))
+    fn state_of(&self, run: &str) -> Result<&RunState, Refusal> {
+        self.state_ref(run).ok_or_else(|| unknown_run(run))
     }
 
     fn status_of(&self, run: &str) -> Result<RunStatus, Refusal> {
@@ -5214,12 +5224,14 @@ impl<R: Runner> Lifecycle<R> {
     /// Queues a `Changed` event for `run` when its status or its set of open gates changed since
     /// the last one.
     fn note(&mut self, run: &str) {
-        let (Some(state), Ok(entry)) = (self.state(run), self.entry(run)) else {
+        let (Some(state), Some(task_id)) = (
+            self.runtime.state_ref(run),
+            self.entry(run).ok().map(|entry| entry.task_id.clone()),
+        ) else {
             return;
         };
-        let status = RunStatus::of(&state);
+        let status = RunStatus::of(state);
         let gates: BTreeSet<NodeKey> = state.open_gates.keys().cloned().collect();
-        let task_id = entry.task_id.clone();
         let seen = self.decisions_seen.entry(run.to_string()).or_default();
         // A retry's new attempt starts its replayed state afresh: its decisions are new too.
         if state.decisions.len() < *seen {
