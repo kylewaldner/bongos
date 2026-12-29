@@ -894,8 +894,8 @@ fn rewriting_a_world_readable_note_leaves_it_private() {
 
 #[test]
 fn a_write_error_with_the_new_bytes_on_disk_is_a_late_error() {
-    let (_temp, dirs) = scratch();
-    let path = dirs.root.join("late.md");
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("late.md");
     fs::write(&path, b"new").unwrap();
     let late = settle_write(Err(io::Error::other("sync")), || {
         fs::read(&path).is_ok_and(|on_disk| on_disk == b"new")
