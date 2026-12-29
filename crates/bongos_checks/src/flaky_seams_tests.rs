@@ -1,11 +1,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{App, Task, TestAppContext};
+use gpui::TestAppContext;
 
-use crate::flaky_seams::{
-    FlakyItemState, FlakyQueue, FlakyQueueRegistry, HostedRunner, ItemRef, NO_QUEUE, Sighting,
-};
+use crate::flaky_seams::{FlakyItemState, FlakyQueueRegistry, HostedRunner, ItemRef, NO_QUEUE, Sighting};
+use crate::test_support::fakes::FakeQueue;
 
 fn sighting() -> Sighting {
     Sighting {
@@ -52,33 +51,9 @@ async fn the_default_queue_refuses_every_call(cx: &mut TestAppContext) {
     assert!(!called.get());
 }
 
-struct FixedQueue;
-
-impl FlakyQueue for FixedQueue {
-    fn file(&self, _queue: &str, _sighting: &Sighting) -> Task<Result<ItemRef, String>> {
-        Task::ready(Ok(item()))
-    }
-    fn item(&self, _queue: &str, _id: &str) -> Task<Result<ItemRef, String>> {
-        Task::ready(Ok(item()))
-    }
-    fn reopen_counted(&self, _queue: &str, _id: &str, _why: &str) -> Task<Result<ItemRef, String>> {
-        Task::ready(Ok(item()))
-    }
-    fn close(&self, _queue: &str, _id: &str, _why: &str) -> Task<Result<ItemRef, String>> {
-        Task::ready(Ok(item()))
-    }
-    fn note(&self, _queue: &str, _id: &str, _note: &str) -> Task<Result<ItemRef, String>> {
-        Task::ready(Ok(item()))
-    }
-    fn done_items(&self, _queue: &str) -> Task<Result<Vec<(ItemRef, String)>, String>> {
-        Task::ready(Ok(Vec::new()))
-    }
-    fn changed(&self, _callback: Box<dyn Fn(&mut App)>) {}
-}
-
 #[gpui::test]
 async fn a_set_queue_replaces_the_default(cx: &mut TestAppContext) {
-    cx.update(|cx| FlakyQueueRegistry::set(Rc::new(FixedQueue), cx));
+    cx.update(|cx| FlakyQueueRegistry::set(Rc::new(FakeQueue::default().answer_all(item())), cx));
     let queue = cx.update(|cx| FlakyQueueRegistry::get(cx));
     assert_eq!(queue.file("flaky", &sighting()).await, Ok(item()));
     assert_eq!(queue.done_items("flaky").await, Ok(Vec::new()));
