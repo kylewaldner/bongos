@@ -86,6 +86,8 @@ mod notes_file_tests;
 #[cfg(test)]
 mod objects_tests;
 #[cfg(test)]
+mod palette_gate_tests;
+#[cfg(test)]
 mod post_note_tests;
 #[cfg(test)]
 mod pr_picker_tests;

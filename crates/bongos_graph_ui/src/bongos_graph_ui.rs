@@ -25,6 +25,8 @@ mod edits_view_tests;
 #[cfg(test)]
 mod graph_dump_tests;
 #[cfg(test)]
+mod palette_gate_tests;
+#[cfg(test)]
 mod repos_chip_tests;
 #[cfg(test)]
 mod trees_view_tests;
