@@ -4628,6 +4628,16 @@ with hits that is not listed, and a line with a missing kind or reason all fail 
 or a listed file with no hits is only reported: lower the max, or delete the line. `check-strings --list`
 prints every count found, and `check-strings --self-test` runs the scanner on the fixtures.
 
+### The shared core helpers check
+
+`script/bongos/core-helpers-check` keeps new copies of the `bongos_core` helpers out of the other crates. It
+counts, in `crates/` outside `bongos_core` and Zed's `fs` crate, the atomic file writers, inline
+`fs::rename(` calls, clock traits, fake clocks, age and duration formatters, process probes and stop or cancel
+handles, and compares each count with its ceiling in `script/bongos/core-helpers-ceilings` (a line reads
+`<kind> <max>: <reason>`). A count above its ceiling fails with "use bongos_core (see CLAUDE.md, Shared core
+helpers)". A lower count passes and prints the number to record: lower the ceiling in the same change.
+`script/bongos/fixtures/core_helpers_check_test.py` is its self-test; `script/bongos/check` runs both.
+
 ### Settings row guards
 
 The settings page has tests, in `crates/settings_ui/src/row_guard_tests.rs`, that stop removed settings
@@ -4643,6 +4653,7 @@ Run them with `BONGOS_TEST_FILTER=row_guard script/bongos/test settings_ui`.
 
 | Path | What |
 |---|---|
+| `crates/bongos_core/` | Helpers the bongos crates share: atomic file writes, ids, paths, cancel token, clocks and time formatters, process identity, lock files and JSON lines. |
 | `script/bongos/` | Build, test and smoke scripts, and the workspace environment. |
 | `docs/` | Generated reference pages, such as the keybindings of each profile. |
 
