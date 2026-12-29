@@ -49,6 +49,8 @@ mod graph_mark_tests;
 #[cfg(test)]
 mod notify_tests;
 #[cfg(test)]
+mod one_session_tests;
+#[cfg(test)]
 mod regenerate_tests;
 #[cfg(test)]
 mod release_tests;
