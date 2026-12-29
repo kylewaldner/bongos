@@ -315,8 +315,8 @@ mod state_hooks_tests;
 mod state_ops_tests;
 #[cfg(test)]
 mod state_tests;
-#[cfg(test)]
-mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 #[cfg(test)]
 mod tree_checks_tests;
 #[cfg(test)]
