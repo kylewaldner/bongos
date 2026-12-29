@@ -2,7 +2,7 @@
 
 A fast IDE for Kotlin work with an Emacs-shaped UX, built as a fork of
 [Zed](https://github.com/zed-industries/zed), with projects and tasks as a first-class
-model, terminal-hosted Claude Code and Codex sessions, headless agent workflows, and a
+model, terminal-hosted Claude Code sessions, headless agent workflows, and a
 native diagram canvas for reviewing and sketching systems.
 
 Status: early development. The Zed v1.9.0 tree is imported; bongos-specific changes land feature by
@@ -21,7 +21,7 @@ full GPL text, and [ORIGIN.md](ORIGIN.md) for the Zed fork it is derived from.
   server, selected per machine.
 - Emacs: every action is a command, any command takes a key, a minibuffer at the bottom,
   kill ring, mark ring, isearch, universal argument, window letters.
-- Agents: Claude Code and Codex run in embedded terminals bound to the focused task, with
+- Agents: Claude Code, the one agent runtime, runs in embedded terminals bound to the focused task, with
   sessions saved, archived and forkable. Headless workflows produce PRs, documents and
   tasks, or fail explicitly.
 - Diagrams: clickable code-bound diagrams for review, and a freeform canvas for describing
@@ -197,7 +197,7 @@ path, set `use_system_path_prompts` to `false` and type the path in bongos's own
 
 A program started from a desktop launcher gets a short environment, often without the folders your
 shell puts on `PATH`. bongos reads the environment of your login shell instead, so the tools you
-installed (`claude`, `codex`, `node`, compilers, version managers) are found the way they are in a
+installed (`claude`, `node`, compilers, version managers) are found the way they are in a
 terminal. At startup it runs your login shell (the `SHELL` variable, else the shell of your passwd
 entry) once, in your home folder, and merges what it prints with the environment bongos was started
 with. `PATH` is the part that matters most: the shell's folders come first, and the folders bongos
@@ -455,16 +455,18 @@ and a project that has a GitHub remote can be added again from it.
 
 ## Chat sessions
 
-Chats run Claude Code and Codex in terminals bound to a task. They are on by default and need the
+Chats run Claude Code, the one agent runtime, in terminals bound to a task. They are on by default and need the
 Work view; set `chats.enabled` to `false` to turn them off (no record is read, no session type is
-seeded, and the `chat:` commands are hidden). `chats.agents.claude.command` and
-`chats.agents.codex.command` name the programs to run, and `extra_args` adds arguments to every
-launch.
+seeded, and the `chat:` commands are hidden). `chats.agents.claude.command` names the program to
+run, and `extra_args` adds arguments to every launch. A chat recorded with the retired `codex` agent
+stays in the Chats list (labeled `retired agent: codex`) with its transcript readable, but opening,
+resuming, sending to or forking it says Codex is no longer supported; start a new chat to continue.
+A stray `chats.agents.codex` key in your settings is ignored.
 
 ```text
 <task dir>/chats/<id>.toml                a chat on that task (name, agent, type, layout, session id, parent)
 <project dir>/chats/<id>.toml             a project chat: one on the project's top task
-~/.bongos/chat-types/<type>/              session types: type.toml, context.md, optional claude.toml, codex.toml
+~/.bongos/chat-types/<type>/              session types: type.toml, context.md, optional claude.toml
 ~/.bongos/chat-types/skills/<name>/       skills a type lists (then ~/.claude/skills/<name>/)
 ```
 
@@ -480,7 +482,7 @@ launch.
 - **What the session is told.** Each start writes its own launch files under the data directory
   (`chats/<id>/`, readable by you only): `context.md` with the goal, paths and the shared
   artifact list, which Claude prints through a `SessionStart` hook (or gets appended to its system
-  prompt when its CLI has no hooks) and Codex reads from an instructions file. The list is computed from the task's files at the start. The
+  prompt when its CLI has no hooks). The list is computed from the task's files at the start. The
   Chats list says when it has changed since a running chat began; the next resume gets the new one.
 - **Human-only is a guarantee.** An artifact marked human-only (`C-c w h`) is never told to a
   session: its path, name and description appear in no generated file, no command line argument and
@@ -490,7 +492,7 @@ launch.
 - **Chat state.** Each chat shows `running`, `waiting` or `idle`. A Claude chat's state is exact:
   Claude's own hooks (session start, prompt submitted, turn done, notification, tool done) run
   `bongos --chat-report`, which tells bongos the event and nothing else, never the prompt, message,
-  tool data, transcript path or directory. A Codex chat's state is estimated as before, from the
+  tool data, transcript path or directory. Without reports, a chat's state is estimated from the
   bell, terminal output and an idle timer. An estimated state carries a muted "estimated" tag in the
   chat's header and its list row, whose tooltip says why: reports are off (`chats.channels`), the
   report socket is unavailable, the Claude version is older than the first with hooks bongos knows,
@@ -509,8 +511,7 @@ launch.
   environment from `/proc`; such a program can already do anything you can.
 - **Fallbacks are labeled.** bongos checks each Claude version against a table of the versions it
   has verified (flags, the login probe and hooks), instead of parsing `--help`: a newer version is
-  assumed to keep everything, and an older or unreadable one gets the fallbacks; Codex is still read
-  from its `--help`. When a feature is missing, the chat still starts and its row in the Chats list
+  assumed to keep everything, and an older or unreadable one gets the fallbacks. When a feature is missing, the chat still starts and its row in the Chats list
   says what changed (`labels:`), for example "session id read from the CLI's files", "name not
   passed to the CLI", "context appended to the system prompt (no hooks)", or "started a new session
   (no session to resume)". A fork when the CLI has no fork command is a fresh session that starts
@@ -528,7 +529,7 @@ launch.
 - **Closing and quitting.** Closing keeps the record; a chat that was never prompted is deleted
   only when bongos is sure nothing was said in it. Quitting asks while chats are running, naming
   them, then ends them; each resumes from the Chats panel with the CLI's own resume
-  (`claude --resume <id>`, `codex resume <id>`) in its recorded directory. Archiving moves a record to
+  (`claude --resume <id>`) in its recorded directory. Archiving moves a record to
   the archive and keeps it. Only `chat: delete` removes a record, and the CLIs' own transcripts are
   never touched.
 - **Zed's agent.** Zed's own agent is removed: its panel, buttons, sidebar, inline assist and the UI
@@ -942,8 +943,9 @@ definition. The keys are for the Emacs keymap; every command is also in the pale
   is a `success` or a `failure` and may report outcomes (`pr`, `document` or `tasks`) that the task
   takes as its own. A node can set `gate = { when = "before" | "after", question = "..." }` to stop
   for you, and `polls` to run again after an interval until its result changes.
-- **Agent and program nodes.** An `agent` node runs one headless `claude` (or `codex`) process per
-  try with the rendered prompt, in the run's worktree, with `model`, `permission_mode`,
+- **Agent and program nodes.** An `agent` node runs one headless `claude` process per
+  try (Claude is the one agent runtime: `agent = "codex"` on a node or in `[defaults]` fails
+  validation with `the codex agent kind was retired; use claude`) with the rendered prompt, in the run's worktree, with `model`, `permission_mode`,
   `allowed_tools`, `max_turns`, `max_cost_usd`, `max_minutes` and `retries` taken from the node or
   `[defaults]`. Its result is only the typed output the CLI returns, checked against the declared
   fields; the free text is never parsed. A `program` node runs a Python 3.8 or newer script, or one
@@ -1023,7 +1025,7 @@ definition. The keys are for the Emacs keymap; every command is also in the pale
   `max_output_mb` (10) and `unsandboxed` (`ask`; `refuse` or `allow` by hand).
 - **Confinement.** Jobs (workflow programs, agent steps and task checks) can write only to their
   job tree, their scratch directory and the directories they declare (agent steps may also write
-  the agent CLI's own state directories, `~/.claude` and `~/.codex` by default), and the
+  the agent CLI's own state directories, `~/.claude` by default), and the
   Confinement section of the Work page shows what that means on your machine. On Linux with Bubblewrap, jobs are
   confined: they never get your repository's shared git data, bongos brings back their commits and
   branches after each run and checks them, and git run by bongos and by the editor never uses
@@ -1037,13 +1039,13 @@ definition. The keys are for the Emacs keymap; every command is also in the pale
   default until the confined Claude Code CLI is verified with a logged-in session and user-scoped
   MCP servers; a confined Claude Code CLI runs with `CLAUDE_CONFIG_DIR` set to `~/.claude`). Each switch that is off adds a line to the section, for example `Agent steps are
   not confined (confinement.agent_steps is off)`. `confinement.agent_state_paths` names the paths
-  each agent CLI must write to keep its session and login, `~` being the job's HOME; its defaults
-  are `claude` with `["~/.claude"]` and `codex` with `["~/.codex"]`. To add a
+  each agent CLI must write to keep its session and login, `~` being the job's HOME; its default
+  is `claude` with `["~/.claude"]` (a stray `codex` key is ignored). To add a
   path, list it under the CLI's key with the whole list, for example `"agent_state_paths": {
   "claude": ["~/.claude", "~/.config/claude"] }`.
 - **Privacy.** Workflows run only the local CLIs and scripts a definition names. bongos itself
   contacts no host for them; what leaves the machine is what those programs do themselves: the model
-  provider of the `claude` or `codex` you run, and `gh` or the network hosts a program node declares
+  provider of the `claude` you run, and `gh` or the network hosts a program node declares
   (the shipped `wait` and `merge` programs use `gh` and git). A program node with no declared hosts
   has no network under the sandbox.
 
@@ -3963,7 +3965,7 @@ at `diagram.export_scale` times its size.
 `C-c d p` publishes the diagram in view as a self-contained web page and copies its address. The
 page loads nothing from outside. Before anything is sent a summary tab lists what the page holds
 and asks Cancel or Publish. The page goes up through a Claude chat that runs the `publish-diagram`
-skill, so publishing needs a Claude agent command (`chats.agents.claude.command`); with Codex alone
+skill, so publishing needs a Claude agent command (`chats.agents.claude.command`); without one
 it refuses, and `C-c d e` still writes the page as an HTML file (the third format it offers).
 
 - `C-c d p` publishes, or republishes: a diagram that was published before is updated in place and
@@ -3985,8 +3987,8 @@ inherit its page.
 
 ### Send to chat
 
-`C-c d c` on a sketch asks which of the task's running chats gets it, or starts a new Claude or
-Codex session, and then asks for the message: the path of the canvas, of its outline and of its
+`C-c d c` on a sketch asks which of the task's running chats gets it, or starts a new Claude
+session, and then asks for the message: the path of the canvas, of its outline and of its
 notes, followed by `diagram.handoff_prompt`. `RET` sends and submits it. The outline,
 `diagrams/<slug>.outline.md`, is written from the canvas whenever it changes (it says so on its first
 line and is never to be edited): every box, arrow, group and note, with kinds, labels and the
