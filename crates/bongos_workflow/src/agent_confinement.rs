@@ -1,4 +1,4 @@
-//! Confining agent steps (`confinement.agent_steps`): the Claude and Codex runners spawn the CLI
+//! Confining agent steps (`confinement.agent_steps`): the Claude runner spawns the CLI
 //! under a [`Confinement`] of [`JobKind::Agent`], as the program runner does a program pass.
 //!
 //! - Writable: the node's worktree, its scratch directory, its declared directories and the
@@ -44,7 +44,6 @@ pub struct AgentConfinementSettings {
     /// Whether agent steps run confined.
     pub agent_steps: bool,
     pub claude_state_paths: Vec<String>,
-    pub codex_state_paths: Vec<String>,
 }
 
 /// What a confined agent step may write, prepared by the engine. A node carries one only while
