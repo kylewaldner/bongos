@@ -679,6 +679,8 @@ async fn a_closed_window_drops_the_pending_confirmation_and_writes_nothing(
     );
     // An answer that comes after the close is not taken.
     cx.simulate_prompt_answer("Set up");
+    // Let the executor run whatever the late answer woke, then look at the calls.
+    cx.run_until_parked();
     let calls = forge.calls();
     assert_eq!(calls.len(), calls_before, "{calls:?}");
     for method in [
@@ -692,4 +694,100 @@ async fn a_closed_window_drops_the_pending_confirmation_and_writes_nothing(
     }
     assert!(opened(cx).is_empty());
     drop(workspace);
+}
+
+/// One set up session on its own forge, as a window runs it: `confirm` is what the window answers
+/// (`None` is a closed window, whose asks nobody receives). Returns whether the session finished.
+fn session_of_a_window(forge: &Arc<FakeForge>, nonce: &str, confirm: Option<bool>) -> bool {
+    use bongos_hosted::verify_wait::VerifyTimes;
+    use bongos_hosted_setup::session::{SetUpEnding, SetUpSession};
+    use bongos_hosted_setup::set_up::SetUpVerify;
+
+    let fixture = host_is_project();
+    let input = input_of(&fixture);
+    let proposed = match propose_listing(&input, &**forge) {
+        Ok(proposed) => proposed,
+        Err(error) => panic!("no proposal: {error:?}"),
+    };
+    let writes = StoreWrites {
+        forge: forge.clone(),
+        project: RepoRef::parse(PROJECT).unwrap(),
+        fail_land: false,
+    };
+    let clock = StepClock::default();
+    let wait_clock = crate::set_up::WaitClock(&clock);
+    let verified = record(nonce, true, &host_files(&fixture));
+    let mut read_record = move || Ok(Some(verified.clone()));
+    let (asks, answers) = smol::channel::unbounded();
+    let front = crate::set_up::WindowFrontEnd::new(asks, Scrub::default());
+    // A closed window has no one receiving its asks.
+    let answers = confirm.map(|_| answers);
+    let ending = std::thread::scope(|scope| {
+        let session = scope.spawn(|| {
+            let ending = smol::block_on(
+                SetUpSession {
+                    input: &input,
+                    forge: &**forge,
+                    writes: &writes,
+                    limits: bongos_hosted::requirements_api::ApiLimits::default(),
+                    clock: &clock,
+                    verify: Some(SetUpVerify {
+                        times: VerifyTimes::from_seconds(60, 120, 10),
+                        nonce: nonce.to_string(),
+                        no_wait: false,
+                        clock: &wait_clock,
+                        read_record: &mut read_record,
+                        rules: bongos_hosted::offline::RULES,
+                    }),
+                }
+                .run(&proposed, &front),
+            );
+            drop(front);
+            ending
+        });
+        if let (Some(answers), Some(yes)) = (answers, confirm) {
+            while let Ok(ask) = answers.recv_blocking() {
+                if let crate::set_up::WindowAsk::Confirm(_, answer) = ask {
+                    answer.try_send(yes).ok();
+                }
+            }
+        }
+        session.join().unwrap()
+    });
+    matches!(ending, SetUpEnding::Finished(_))
+}
+
+#[test]
+fn two_windows_with_two_nonces_the_second_finishes_and_the_closed_one_writes_nothing() {
+    let first = green_forge(&[(PROJECT, "main"), (APP, "main")]);
+    let second = green_forge(&[(PROJECT, "main"), (APP, "main")]);
+    let (closed, finished) = std::thread::scope(|scope| {
+        let closed = scope.spawn(|| session_of_a_window(&first, "n-closed", None));
+        let finished = scope.spawn(|| session_of_a_window(&second, "n-open", Some(true)));
+        (closed.join().unwrap(), finished.join().unwrap())
+    });
+    assert!(!closed, "the closed window's session is declined");
+    assert!(finished, "the open window's session finishes");
+    for method in [
+        "land",
+        "push_branch",
+        "pr_open",
+        "environment_put",
+        "workflow_disable",
+        "workflow_dispatch",
+    ] {
+        assert_eq!(count(&first, method), 0, "closed: {method}");
+    }
+    assert_eq!(count(&second, "land"), 1, "{:?}", second.calls());
+    let nonces: Vec<String> = second
+        .calls()
+        .into_iter()
+        .filter(|call| call.method == "workflow_dispatch")
+        .filter_map(|call| {
+            call.args
+                .iter()
+                .find_map(|arg| arg.strip_prefix("nonce=").map(str::to_string))
+        })
+        .collect();
+    assert_eq!(nonces, ["n-open"]);
 }

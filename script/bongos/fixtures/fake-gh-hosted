@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""A stand-in for the GitHub CLI (`gh`) for the hosted set up (standard library only).
+
+It answers the reads the hosted set up's plan makes of the repositories of one owner, FAKE_GH_OWNER
+(default bongos-smoke): the repository, its owner, a file, a folder listing, a tree and an
+environment. The repositories hold no files, so every file, folder, tree and environment read answers
+`HTTP 404`, as a repository that has no `.github/workflows` folder does.
+
+Environment:
+  FAKE_GH_DIR  the store: the log (fake-gh.log) and the markers and token files below
+
+Files in FAKE_GH_DIR, read on every call:
+  declared-token    the token the caller declared (its value, one line)
+  ambient-token     the token of the caller's own environment (its value, one line)
+  unreadable        when present, the repository cannot be read: every call answers `HTTP 404`
+
+Every call is logged as one line in FAKE_GH_DIR/fake-gh.log, without any token value:
+  <route> token=<declared|ambient|none|other>
+`unsupported <argv>` is logged for a route this stand-in does not answer, and the call fails.
+"""
+import json
+import os
+import sys
+
+DIR = os.environ.get("FAKE_GH_DIR", ".")
+OWNER = os.environ.get("FAKE_GH_OWNER", "bongos-smoke")
+LOG = os.path.join(DIR, "fake-gh.log")
+
+
+def read(name):
+    try:
+        with open(os.path.join(DIR, name)) as handle:
+            return handle.read().strip()
+    except OSError:
+        return None
+
+
+def log(line):
+    with open(LOG, "a") as handle:
+        handle.write(line + "\n")
+
+
+def fail(text):
+    sys.stderr.write(text + "\n")
+    sys.exit(1)
+
+
+def not_found():
+    fail("gh: Not Found (HTTP 404)")
+
+
+def token_kind():
+    token = os.environ.get("GH_TOKEN")
+    if not token:
+        return "none"
+    if token == read("declared-token"):
+        return "declared"
+    if token == read("ambient-token"):
+        return "ambient"
+    return "other"
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:2] == ["secret", "list"]:
+        log("%s token=%s" % (" ".join(args), token_kind()))
+        if os.path.exists(os.path.join(DIR, "unreadable")):
+            not_found()
+        print("[]")
+        return
+    if args[:1] != ["api"]:
+        log("unsupported %s token=%s" % (" ".join(args), token_kind()))
+        fail("fake-gh-hosted: unsupported call: %s" % " ".join(args))
+    routes = [a for a in args[1:] if a.startswith(("repos/", "users/"))]
+    if not routes:
+        log("unsupported %s token=%s" % (" ".join(args), token_kind()))
+        fail("fake-gh-hosted: unsupported call: %s" % " ".join(args))
+    route = routes[0]
+    log("%s token=%s" % (route, token_kind()))
+    if os.path.exists(os.path.join(DIR, "unreadable")):
+        not_found()
+    path = route.partition("?")[0]
+    parts = path.split("/")
+    repo = "/".join(parts[:3])
+    if path == "users/" + OWNER:
+        print(json.dumps({"type": "Organization", "login": OWNER}))
+        return
+    if path == repo and parts[0] == "repos" and parts[1] == OWNER:
+        body = json.dumps({
+            "default_branch": "main", "private": True, "visibility": "private",
+            "allow_merge_commit": True, "allow_squash_merge": True, "allow_rebase_merge": True,
+        })
+        if "-i" in args:
+            sys.stdout.write("HTTP/2.0 200 OK\r\nX-Oauth-Scopes: repo, workflow\r\n\r\n")
+        print(body)
+        return
+    not_found()
+
+
+main()
