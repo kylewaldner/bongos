@@ -25,10 +25,10 @@
 #   6. `C-c d l`: the row of a published diagram reads "published" (the pick is filtered by that word).
 #   7. `C-c d u`, "Delete the artifact": the record is gone, the row is plain, the fake logged a
 #      `delete` of the url.
-#   8. A Codex-only configuration: `C-c d p` refuses (the fake is asked nothing, no record), and the
+#   8. A configuration whose Claude command is not there: `C-c d p` refuses (the fake is asked nothing, no record), and the
 #      HTML export still writes the file.
 # The failure toasts of 4 and 8 are read in the screenshots publish-malformed.png and
-# publish-codex-only.png; the scenario asserts what they leave behind.
+# publish-no-claude.png; the scenario asserts what they leave behind.
 # The scenario leaves the app quit, restores settings.json and never writes final.png.
 
 if [ -n "${stock:-}" ]; then
@@ -51,7 +51,6 @@ LOGS_DIR="$HOME/${BONGOS_LOG_PATH%/*}"
 DIAGRAM_STATE="$LOGS_DIR/diagram-state.json"
 APP_LOG="$HOME/$BONGOS_LOG_PATH"
 FIXTURE_AGENT="$BONGOS_ROOT/script/bongos/fixtures/fake-claude-publish"
-FIXTURE_CODEX="$BONGOS_ROOT/crates/bongos_chat/test-fixtures/fake-codex"
 GOAL="Ship orders"
 SLUG=order-flow
 COPY_SLUG=order-flow-copy
@@ -372,6 +371,9 @@ read_clip() {
   act keys Return
   palette "editor: paste"
   act keys ctrl+x ctrl+s
+  # The save modal of a scratch buffer lists projects and fixed choices first; the file name is asked next.
+  act type_text "Save as a file"
+  act keys Return
   act type_text "$RUN/clip-$1.txt"
   act keys Return
   assert_file "$RUN/clip-$1.txt"
@@ -662,9 +664,9 @@ url_recorded "$SLUG" "$URL1" || fail "unpublishing the copy changed the original
 say "smoke: the copy is unpublished (delete logged), its row no longer reads published, the original stays at $URL1"
 
 # ---------------------------------------------------------------------------------------------
-step "Publish 8: with Codex alone C-c d p refuses and the HTML export still works"
+step "Publish 8: with no Claude C-c d p refuses and the HTML export still works"
 quit_any
-write_settings "\"claude\": { \"command\": \"$RUN/no-such-claude\" }, \"codex\": { \"command\": \"$FIXTURE_CODEX\" }"
+write_settings "\"claude\": { \"command\": \"$RUN/no-such-claude\" }"
 launch_drawn "$REPO"
 focus_editor
 focus_task Ship
@@ -673,12 +675,12 @@ SUM_BEFORE=$(canvas_sum "$SLUG")
 LOGGED=$(wc -l <"$PUBLISH_DIR/publish.log")
 # The refusal toast is shown with the key's own effect, which act waits for.
 act keys ctrl+c d p
-shot publish-codex-only
-frame_has_ui publish-codex-only
+shot publish-no-claude
+frame_has_ui publish-no-claude
 [ "$(wc -l <"$PUBLISH_DIR/publish.log")" = "$LOGGED" ] || fail "the fake was asked something with no Claude agent"
 [ "$(canvas_sum "$SLUG")" = "$SUM_BEFORE" ] || fail "the refused publish changed the diagram file"
 rm -f "$PAGE"
 export_html
 assert_file "$PAGE" "<!DOCTYPE html>"
-say "smoke: with Codex alone the publish was refused and the HTML export wrote $PAGE"
+say "smoke: with no Claude the publish was refused and the HTML export wrote $PAGE"
 quit_any

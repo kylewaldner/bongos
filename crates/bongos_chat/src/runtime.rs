@@ -984,6 +984,8 @@ impl ChatRuntime {
         if !settings.enabled {
             return Err(LaunchError::Off);
         }
+        // A retired or unknown agent is refused before anything is probed, written or started.
+        let agent = request.record.launch_agent()?;
         let chat_id = request.record.id.clone();
         if self.live.contains_key(&chat_id) || self.is_launching(&chat_id) {
             return Err(LaunchError::AlreadyRunning);
@@ -1002,10 +1004,6 @@ impl ChatRuntime {
             .find(|project| project.read(cx).is_local())
             .cloned()
             .ok_or(LaunchError::NoLocalProject)?;
-        let agent = request
-            .record
-            .known_agent()
-            .ok_or_else(|| LaunchError::UnknownAgent(request.record.agent.clone()))?;
         let command = match agent {
             Agent::Claude => settings.claude,
             Agent::Codex => settings.codex,

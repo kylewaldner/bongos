@@ -17,9 +17,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use bongos_chat_model::{
-    Agent, Capabilities, ChannelPlan, ChatRecord, Fallback, GeneratedFiles, HandoffParent,
-    LaunchKind, LaunchPlan, LaunchSpec, RenderInput, ResolvedType, TaskFacts, adapter_for,
-    context_digest, render_codex_instructions, render_context, render_env,
+    Agent, AgentRefusal, Capabilities, ChannelPlan, ChatRecord, Fallback, GeneratedFiles,
+    HandoffParent, LaunchKind, LaunchPlan, LaunchSpec, RETIRED_CHAT_MESSAGE, RenderInput,
+    ResolvedType, TaskFacts, adapter_for, context_digest, render_context, render_env,
     render_settings_allowing, render_system,
 };
 use bongos_work_model::{SessionContext, SharedArtifact};
@@ -250,6 +250,8 @@ pub enum LaunchError {
     ProjectBeingRemoved,
     /// The record names an agent this version does not know.
     UnknownAgent(String),
+    /// The record's agent is one bongos no longer supports; its transcript stays readable.
+    Retired,
     /// The chat id cannot name a directory.
     InvalidId(String),
     /// The CLI was not found; the text says what to do.
@@ -276,6 +278,7 @@ impl fmt::Display for LaunchError {
                 write!(f, "This project is being removed; try again in a moment")
             }
             LaunchError::UnknownAgent(agent) => write!(f, "Unknown agent `{agent}`"),
+            LaunchError::Retired => f.write_str(RETIRED_CHAT_MESSAGE),
             LaunchError::InvalidId(id) => write!(f, "`{id}` is not a usable chat id"),
             LaunchError::NotFound(fix) | LaunchError::NotProbed(fix) => write!(f, "{fix}"),
             LaunchError::Files(reason) => {
@@ -288,6 +291,15 @@ impl fmt::Display for LaunchError {
 }
 
 impl std::error::Error for LaunchError {}
+
+impl From<AgentRefusal> for LaunchError {
+    fn from(refusal: AgentRefusal) -> Self {
+        match refusal {
+            AgentRefusal::Retired => LaunchError::Retired,
+            AgentRefusal::Unknown(name) => LaunchError::UnknownAgent(name),
+        }
+    }
+}
 
 /// A launch rendered in memory: the files to write and the command line to run.
 #[doc(hidden)]
@@ -339,10 +351,7 @@ pub fn prepare_with_channel(
     channel: Option<ChannelPlan>,
     extras: Option<&LaunchExtras>,
 ) -> Result<Prepared, LaunchError> {
-    let agent = request
-        .record
-        .known_agent()
-        .ok_or_else(|| LaunchError::UnknownAgent(request.record.agent.clone()))?;
+    let agent = request.record.launch_agent()?;
     if !valid_id(&request.record.id) {
         return Err(LaunchError::InvalidId(request.record.id.clone()));
     }
@@ -405,7 +414,8 @@ pub fn prepare_with_channel(
             }
             (SYSTEM_FILE, text)
         }
-        Agent::Codex => (CODEX_INSTRUCTIONS_FILE, render_codex_instructions(&input)),
+        // `launch_agent` refuses a Codex record above, so this arm is never reached.
+        Agent::Codex => return Err(LaunchError::Retired),
     };
     files.push((PathBuf::from(system_name), system_text.clone()));
     if let Some(extras) = extras {

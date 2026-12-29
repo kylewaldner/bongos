@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use bongos_chat_model::{
     Agent, AgentAdapter as _, Capabilities, ChatRecord, ClaudeAdapter, CodexAdapter, LaunchKind,
-    TaskFacts, Timestamp, read_record, record_path, resolve, seed, timestamp_utc, write_record,
+    RETIRED_CHAT_MESSAGE, TaskFacts, Timestamp, read_record, record_path, resolve, seed,
+    timestamp_utc, write_record,
 };
 use bongos_work::{LiveModesRegistry, WorkDirs, WorkSettings, WorkStore, WorkStoreEvent};
 use bongos_work_model::session_context;
@@ -26,9 +27,9 @@ use tempfile::TempDir;
 use workspace::{AppState, MultiWorkspace};
 
 use crate::{
-    CLAUDE_SETTINGS_FILE, CODEX_INSTRUCTIONS_FILE, CONTEXT_FILE, ChatDirs, ChatHealth,
-    ChatLaunchExtras, ChatLaunchInfo, ChatRuntime, ChatState, ChatStore, ChatsSettings,
-    LaunchError, LaunchExtras, LaunchRequest, PLUGIN_DIR, SYSTEM_FILE, set_launch_extras,
+    CLAUDE_SETTINGS_FILE, CONTEXT_FILE, ChatDirs, ChatHealth, ChatLaunchExtras, ChatLaunchInfo,
+    ChatRuntime, ChatState, ChatStore, ChatsSettings, LaunchError, LaunchExtras, LaunchRequest,
+    PLUGIN_DIR, SYSTEM_FILE, set_launch_extras,
 };
 
 /// What a test allows for a state change to reach the runtime.
@@ -571,18 +572,13 @@ async fn test_runtime_files_are_private_and_regenerated(cx: &mut TestAppContext)
 async fn test_generated_files_hold_no_human_only_path(cx: &mut TestAppContext) {
     let h = harness(cx, true, 60, &[]).await;
     let claude = h.start(Agent::Claude, cx).await;
-    let codex = h.start(Agent::Codex, cx).await;
 
     let mut outputs: Vec<String> = Vec::new();
-    for id in [&claude, &codex] {
-        for file in files_under(&h.runtime_root.join(id)) {
-            outputs.push(std::fs::read_to_string(file).unwrap());
-        }
+    for file in files_under(&h.runtime_root.join(&claude)) {
+        outputs.push(std::fs::read_to_string(file).unwrap());
     }
-    for name in ["claude", "codex"] {
-        outputs.extend(h.logged(name, "arg"));
-        outputs.extend(h.logged(name, "env"));
-    }
+    outputs.extend(h.logged("claude", "arg"));
+    outputs.extend(h.logged("claude", "env"));
     let context = std::fs::read_to_string(h.runtime_root.join(&claude).join(CONTEXT_FILE)).unwrap();
     assert!(
         context.contains("docs/design.md"),
@@ -604,32 +600,52 @@ async fn test_generated_files_hold_no_human_only_path(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_launching_a_codex_record_is_refused_and_starts_nothing(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let request = h.request(Agent::Codex, "implement");
+    let id = request.record.id.clone();
+    let before = std::fs::read(&request.record_path).unwrap();
+
+    let error = h.launch(request.clone(), &h.project, cx).await.unwrap_err();
+    assert_eq!(error, LaunchError::Retired);
+    assert_eq!(error.to_string(), RETIRED_CHAT_MESSAGE);
+    // A launch that went through the render step is refused there too.
+    let command = crate::AgentCommand {
+        command: "codex".to_string(),
+        extra_args: Vec::new(),
+    };
+    let prepared =
+        crate::launch::prepare(&request, &h.runtime_root, &h.home, &command, &codex_caps());
+    assert_eq!(prepared.err(), Some(LaunchError::Retired));
+    cx.run_until_parked();
+    assert!(h.log_lines("codex").iter().all(|line| line != "start"));
+    assert!(
+        h.runtime
+            .read_with(cx, |runtime, _| runtime.live(&id).is_none())
+    );
+    assert!(!h.runtime_root.join(&id).exists());
+    assert_eq!(std::fs::read(&request.record_path).unwrap(), before);
+}
+
+#[gpui::test]
 async fn test_extra_context_ends_the_context_files_and_leaks_nothing(cx: &mut TestAppContext) {
     let h = harness(cx, true, 60, &[]).await;
     let section = "## Extra section\nPlan with proposals.";
     let mut outputs: Vec<String> = Vec::new();
-    for agent in [Agent::Claude, Agent::Codex] {
-        let mut request = h.request(agent, "implement");
-        request.extra_context = Some(section.to_string());
-        let id = request.record.id.clone();
-        h.launch(request, &h.project, cx).await.unwrap();
-        wait_for(cx, "the fake to start", STARTUP, |_| {
-            h.log_lines(agent.as_str())
-                .iter()
-                .any(|line| line == "start")
-        })
-        .await;
-        let dir = h.runtime_root.join(&id);
-        let context = std::fs::read_to_string(dir.join(CONTEXT_FILE)).unwrap();
-        assert!(context.ends_with(&format!("{section}\n")), "{context}");
-        assert!(context.contains("docs/design.md"), "the shared file stays");
-        if agent == Agent::Codex {
-            let codex = std::fs::read_to_string(dir.join(CODEX_INSTRUCTIONS_FILE)).unwrap();
-            assert!(codex.ends_with(&format!("{section}\n")), "{codex}");
-        }
-        for file in files_under(&dir) {
-            outputs.push(std::fs::read_to_string(file).unwrap());
-        }
+    let mut request = h.request(Agent::Claude, "implement");
+    request.extra_context = Some(section.to_string());
+    let id = request.record.id.clone();
+    h.launch(request, &h.project, cx).await.unwrap();
+    wait_for(cx, "the fake to start", STARTUP, |_| {
+        h.log_lines("claude").iter().any(|line| line == "start")
+    })
+    .await;
+    let dir = h.runtime_root.join(&id);
+    let context = std::fs::read_to_string(dir.join(CONTEXT_FILE)).unwrap();
+    assert!(context.ends_with(&format!("{section}\n")), "{context}");
+    assert!(context.contains("docs/design.md"), "the shared file stays");
+    for file in files_under(&dir) {
+        outputs.push(std::fs::read_to_string(file).unwrap());
     }
     for output in &outputs {
         for (path, description) in SECRETS {
@@ -998,82 +1014,6 @@ async fn test_exit_writes_the_exit_time_as_last_active(cx: &mut TestAppContext) 
         .runtime
         .read_with(cx, |runtime, _| runtime.live_activity());
     assert_eq!(written, timestamp_utc(&live[&id]));
-}
-
-#[gpui::test]
-async fn test_codex_session_id_is_captured(cx: &mut TestAppContext) {
-    let h = harness(cx, true, 60, &[]).await;
-    let id = h.start(Agent::Codex, cx).await;
-    wait_for(cx, "the fake session file", STARTUP, |_| {
-        !h.logged("codex", "session").is_empty()
-    })
-    .await;
-    let session = h.logged("codex", "session")[0].clone();
-    wait_for(cx, "the captured id in the record", STARTUP, |_| {
-        read_record(&record_path(&h.scope, &id))
-            .unwrap()
-            .session_id
-            .as_deref()
-            == Some(session.as_str())
-    })
-    .await;
-    let live = h.runtime.read_with(cx, |runtime, _| {
-        runtime.live(&id).unwrap().session_id().map(str::to_string)
-    });
-    assert_eq!(live.as_deref(), Some(session.as_str()));
-    // Codex gets its instructions file through `-c`.
-    let args = h.logged("codex", "arg");
-    assert!(
-        args.iter()
-            .any(|arg| arg.starts_with("model_instructions_file="))
-    );
-}
-
-#[gpui::test]
-async fn test_codex_launches_in_one_directory_wait_for_the_capture(cx: &mut TestAppContext) {
-    let h = harness(cx, true, 60, &[]).await;
-    let first = h.request(Agent::Codex, "free");
-    let second = h.request(Agent::Codex, "free");
-    let ids = [first.record.id.clone(), second.record.id.clone()];
-    let projects = vec![h.project.clone()];
-    let (first, second) = h.runtime.update(cx, |runtime, cx| {
-        (
-            runtime.launch(first, &projects, cx),
-            runtime.launch(second, &projects, cx),
-        )
-    });
-    first.await.unwrap();
-    second.await.unwrap();
-
-    let session_ids = h.logged("codex", "session");
-    assert_eq!(session_ids.len(), 2);
-    // The second CLI started only after the first one's session file was there and claimed.
-    let lines = h.log_lines("codex");
-    let first_session = lines
-        .iter()
-        .position(|line| line.starts_with("session "))
-        .unwrap();
-    let second_start = lines.iter().rposition(|line| line == "start").unwrap();
-    assert!(first_session < second_start, "{lines:#?}");
-    wait_for(cx, "both ids in the records", STARTUP, |_| {
-        ids.iter().all(|id| {
-            read_record(&record_path(&h.scope, id))
-                .unwrap()
-                .session_id
-                .is_some()
-        })
-    })
-    .await;
-    let recorded: Vec<String> = ids
-        .iter()
-        .map(|id| {
-            read_record(&record_path(&h.scope, id))
-                .unwrap()
-                .session_id
-                .unwrap()
-        })
-        .collect();
-    assert_eq!(recorded, session_ids);
 }
 
 /// The `started` times of the todos of `t1` in the Work snapshot.
@@ -1508,27 +1448,6 @@ async fn test_launch_without_a_seam_adds_nothing(cx: &mut TestAppContext) {
     );
     let settings = std::fs::read_to_string(dir.join(CLAUDE_SETTINGS_FILE)).unwrap();
     assert!(!settings.contains("permissions"), "{settings}");
-}
-
-#[gpui::test]
-async fn test_launch_seam_is_not_called_for_codex(cx: &mut TestAppContext) {
-    let h = harness(cx, true, 60, &[]).await;
-    let probe = install_seam(Ok(()), cx);
-    let help = "-m, --model <model>\n-c, --config <key=value>\n--mcp-config <file>\nresume\nfork\n\
-                login\n";
-    let caps = CodexAdapter::new("codex").capabilities_from_help("codex-cli 0.46.0", help);
-    let id = launch_with_caps(&h, Agent::Codex, caps, cx).await;
-
-    assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
-    assert!(!h.runtime_root.join(&id).join("mcp-test.json").exists());
-    assert!(
-        !h.logged("codex", "arg")
-            .contains(&"--mcp-config".to_string())
-    );
-    assert!(
-        !h.logged("codex", "env")
-            .contains(&"BONGOS_TEST_MCP=on".to_string())
-    );
 }
 
 #[gpui::test]
