@@ -3027,6 +3027,7 @@ dependencies = [
  "project_panel",
  "recent_projects",
  "search",
+ "serde_json",
  "settings",
  "settings_ui",
  "snippets_ui",

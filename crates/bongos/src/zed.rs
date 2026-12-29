@@ -63,8 +63,6 @@ mod mark_keymap_tests;
 #[cfg(test)]
 mod markdown_keymap_tests;
 #[cfg(test)]
-mod mcp_keymap_tests;
-#[cfg(test)]
 mod meanings_tests;
 pub(crate) mod menus;
 #[cfg(test)]
@@ -84,8 +82,6 @@ mod migrate;
 mod minibuffer_keymap_tests;
 #[cfg(test)]
 mod minibuffer_placement_tests;
-#[cfg(test)]
-mod minibuffer_style_keymap_tests;
 #[cfg(target_os = "macos")]
 pub(crate) mod move_to_applications;
 #[cfg(test)]
@@ -111,8 +107,6 @@ mod rectangle_keymap_tests;
 #[cfg(test)]
 mod review_keymap_tests;
 #[cfg(test)]
-mod runners_keymap_tests;
-#[cfg(test)]
 mod scratch_keymap_tests;
 #[cfg(test)]
 mod scratch_quit_tests;
@@ -123,15 +117,13 @@ mod server_keymap_tests;
 #[cfg(test)]
 mod server_restore_tests;
 #[cfg(test)]
-mod shell_env_keymap_tests;
+mod shell_env_key_window_tests;
 #[cfg(test)]
-mod slack_keymap_tests;
+mod slack_key_window_tests;
 #[cfg(test)]
 mod slack_read_tests;
 #[cfg(test)]
 mod supervision_keymap_tests;
-#[cfg(test)]
-mod supervision_view_keymap_tests;
 #[cfg(test)]
 mod surface_inventory_tests;
 pub(crate) mod surfaces;
