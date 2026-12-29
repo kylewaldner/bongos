@@ -52,8 +52,8 @@ use std::sync::{Arc, RwLock};
 use ::settings::{Settings as _, SettingsStore};
 use bongos_project_profile_model::validate::Rules;
 use bongos_project_repo::{
-    ApprovalHooks, CheckSettings, DefinitionFolders, DefinitionRuleSet, LandingChecks,
-    OVERRIDABLE_PROJECT_KEYS, ProjectRepositorySettings,
+    ApprovalHooks, CheckSettings, DefinitionRuleSet, LandingChecks, OVERRIDABLE_PROJECT_KEYS,
+    ProjectRepositorySettings, RuleContext, install_contributor,
 };
 use gpui::{App, Global};
 
@@ -81,6 +81,7 @@ impl Global for Registration {}
 /// is on. Called before any project opens; harmless while the feature is off.
 pub fn init(cx: &mut App) {
     ProjectProfileSettings::register(cx);
+    install_contributor(RULES, cx);
     let enabled = ProjectProfileSettings::get_global(cx).enabled;
     cx.set_global(ProjectProfiles::new(Store::in_state_dir(), enabled));
     cx.set_global(Registration {
@@ -140,10 +141,17 @@ fn rules_from(settings: &CheckSettings) -> Rules {
     rules
 }
 
+/// The `profiles` folder and check as an installable contributor.
+pub const RULES: bongos_project_repo::Contributor = bongos_project_repo::Contributor {
+    name: "project-profile",
+    contribute,
+};
+
 /// Adds the `profiles` folder, the name of the `project-profile` check and that check over the
 /// files of a tree (its errors only, with no master; the protected locations of this machine are
-/// not judged) to `set` while `project_profile.enabled` is on in `settings`.
-pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
+/// not judged) to `set` while `project_profile.enabled` is on in the context's settings.
+pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
+    let settings = context.settings();
     if settings.bool_at(ENABLED_KEY, false) {
         set.add_check_name(landing::CHECK_NAME);
         let rules = rules_from(settings);
@@ -189,12 +197,6 @@ fn sync(cx: &mut App) {
         return;
     }
     cx.global_mut::<Registration>().registered = true;
-    let mut rules = DefinitionRuleSet::default();
-    contribute(
-        &mut rules,
-        &CheckSettings::empty().with(ENABLED_KEY, settings.enabled.into()),
-    );
-    DefinitionFolders::register_all(&rules, cx);
     LandingChecks::register(Arc::new(ProfileLandingCheck::new(shared)), cx);
     ApprovalHooks::register(Arc::new(ProfileApprovalHook), cx);
     ProfileExporter::register();

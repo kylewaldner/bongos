@@ -146,7 +146,7 @@ mod writer_wiring_tests;
 
 use std::sync::Arc;
 
-use bongos_project_repo::{CheckSettings, DefinitionFolders, DefinitionRuleSet, LandingChecks};
+use bongos_project_repo::{DefinitionRuleSet, LandingChecks, RuleContext, install_contributor};
 use gpui::App;
 use settings::{Settings as _, SettingsStore};
 
@@ -210,14 +210,20 @@ pub fn init(cx: &mut App) {
     install(cx);
 }
 
+/// The folders and checks of supervision as an installable contributor.
+pub const RULES: bongos_project_repo::Contributor = bongos_project_repo::Contributor {
+    name: "supervision",
+    contribute,
+};
+
 /// Adds the `watchers`, `healing` and `supervision` folders and the names of the `heal-tiers` and
-/// `compatibility-mark` checks to `set`, whatever `settings` say (the folders are validated
+/// `compatibility-mark` checks to `set`, whatever the context's settings say (the folders are validated
 /// whether supervision is on or off). The `heal-tiers` check over a tree's files judges nothing
-/// unless `supervision.enabled` is on in `settings`, and reads the routing table at
+/// unless `supervision.enabled` is on in the context's settings, and reads the routing table at
 /// `unattended_runs.routing.table`.
-pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
+pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
     set.add_check_name(heal_tiers::HEAL_TIERS_CHECK);
-    let (table, enabled) = heal_tiers::tree_check_values(settings);
+    let (table, enabled) = heal_tiers::tree_check_values(context.settings());
     set.add_tree_check(heal_tiers::HEAL_TIERS_CHECK, move |files, _| {
         heal_tiers::heal_tree_problems(files, &table, enabled)
     });
@@ -245,9 +251,7 @@ fn install(cx: &mut App) -> HealTiers {
 /// checks and hooks read.
 fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     SupervisionSettings::register(cx);
-    let mut rules = DefinitionRuleSet::default();
-    contribute(&mut rules, &CheckSettings::empty());
-    DefinitionFolders::register_all(&rules, cx);
+    install_contributor(RULES, cx);
     let check = HealTiers::new();
     check.sync(cx);
     let switch = Switch::new(SupervisionSettings::get_global(cx).enabled);

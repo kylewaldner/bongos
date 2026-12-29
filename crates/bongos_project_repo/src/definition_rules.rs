@@ -117,9 +117,11 @@ impl DefinitionRuleSet {
         self.check_names.iter().map(String::as_str)
     }
 
-    /// Adds the name of a registered landing check.
+    /// Adds the name of a registered landing check; a name held already is not added again.
     pub fn add_check_name(&mut self, name: &str) {
-        self.check_names.push(name.to_string());
+        if !self.has_check(name) {
+            self.check_names.push(name.to_string());
+        }
     }
 
     /// Whether `name` is a registered landing check.
@@ -353,7 +355,9 @@ impl DefinitionRuleSet {
                 .iter()
                 .map(|(name, parse)| (name.clone(), *parse)),
         );
-        self.check_names.extend(other.check_names.iter().cloned());
+        for name in &other.check_names {
+            self.add_check_name(name);
+        }
         self.amending.extend(other.amending.iter().cloned());
         if other.workflows.is_some() {
             self.workflows = other.workflows.clone();
@@ -444,6 +448,27 @@ impl From<&CheckRegistry> for DefinitionRuleSet {
 }
 
 impl CheckRegistry {
+    /// `self` with the folders, kinds and workflow validation hooks of `rules` that it does not
+    /// hold added: what contributors installed beside the registration functions.
+    pub(crate) fn with_rules_of(mut self, rules: &DefinitionRuleSet) -> Self {
+        let held = self.folders.clone();
+        for (name, validator) in &rules.folders {
+            let known = held
+                .iter()
+                .any(|(other, held)| other == name && held.name == validator.name);
+            if !known {
+                self.folders.push((name.clone(), validator.clone()));
+            }
+        }
+        for (name, parse) in &rules.kinds {
+            self.kinds.entry(name.clone()).or_insert(*parse);
+        }
+        for hook in &rules.hooks {
+            add_named(&mut self.hooks, hook.clone());
+        }
+        self
+    }
+
     /// The folder rules this registry holds.
     pub fn definition_rule_set(&self) -> DefinitionRuleSet {
         DefinitionRuleSet::from(self)

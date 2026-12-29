@@ -915,7 +915,7 @@ fn group_landing_with_the_engine_off_stops_the_landing() {
 #[test]
 fn a_check_kind_entry_is_accepted_by_the_contributed_rule_set() {
     let mut rules = bongos_project_repo::DefinitionRuleSet::default();
-    crate::landing::contribute(&mut rules, &bongos_project_repo::CheckSettings::empty());
+    crate::landing::contribute(&mut rules, &bongos_project_repo::RuleContext::default());
     let project = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n\n[[landing.checks]]\nname = \"validate\"\nrun = { check = { name = \"validate\", run = \"checks/validate\" } }\n";
     let root = "schema = 1\nid = \"g1\"\ngoal = \"Invoicing\"\nkind = \"other\"\ncreated = 2026-01-01T10:00:00Z\n";
     let files = vec![

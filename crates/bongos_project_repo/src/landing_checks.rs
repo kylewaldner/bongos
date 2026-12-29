@@ -373,9 +373,10 @@ impl ProjectRepo {
     /// Makes this project's landings use the checks registered in the app (besides those added
     /// to the project itself).
     pub fn use_registered_checks(&self, cx: &App) {
+        let rules = crate::installed_rules(cx);
         let registered = Registered {
-            checks: registered_checks(cx),
-            rules: crate::installed_rules(cx),
+            checks: registered_checks(cx).with_rules_of(&rules),
+            rules,
         };
         *self.engine.registered.lock() = registered;
     }

@@ -9,8 +9,8 @@ use std::path::{Component, Path};
 
 use bongos_checks_model::{Finding, NamedSets, Severity, decl, effective_set, flaky, validate};
 use bongos_project_repo::{
-    CheckInput, CheckOutcome, CheckPhase, CheckSettings, DefinitionFolders, DefinitionRuleSet,
-    LandingCheck, LandingChecks, OwnedTreeFiles, TreeFiles, outcome_problems,
+    CheckInput, CheckOutcome, CheckPhase, Contributor, DefinitionRuleSet, LandingCheck,
+    LandingChecks, OwnedTreeFiles, RuleContext, TreeFiles, install_contributor, outcome_problems,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, TASK_FILE};
 use bongos_project_repo_model::{ChangeSummary, Problem};
@@ -30,15 +30,19 @@ pub const CHECKS_VALID: &str = "checks-valid";
 /// the setting is read afresh by each run, so a registry that lands while it is off must still
 /// parse.
 pub fn register(cx: &mut App) {
-    let mut rules = DefinitionRuleSet::default();
-    contribute(&mut rules, &CheckSettings::empty());
-    DefinitionFolders::register_all(&rules, cx);
+    install_contributor(RULES, cx);
     LandingChecks::register(std::sync::Arc::new(ChecksValid), cx);
 }
 
-/// Adds the `checks` folder to `set`, whatever `settings` say: the validator also parses the
+/// The `checks` folder and check names as an installable contributor.
+pub const RULES: Contributor = Contributor {
+    name: "checks",
+    contribute,
+};
+
+/// Adds the `checks` folder to `set`, whatever the context's settings say: the validator also parses the
 /// flaky test registry (`checks/flaky.toml`).
-pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
+pub fn contribute(set: &mut DefinitionRuleSet, _context: &RuleContext) {
     set.add_check_name(CHECKS_VALID);
     set.add_check_name(crate::flaky_guard::FLAKY_REGISTRY);
     set.add_folder(CHECKS_FOLDER, validate_folder_with_registry);
