@@ -26,10 +26,7 @@ const FILES: &[&str] = &[
 fn context() -> ValidationContext {
     ValidationContext {
         files: FILES.iter().map(|file| file.to_string()).collect(),
-        mcp_servers: BTreeMap::from([
-            (AgentKind::Claude, BTreeSet::from(["github".to_string()])),
-            (AgentKind::Codex, BTreeSet::from(["linear".to_string()])),
-        ]),
+        mcp_servers: BTreeMap::from([(AgentKind::Claude, BTreeSet::from(["github".to_string()]))]),
         spread_kinds: false,
         ..ValidationContext::default()
     }
@@ -796,47 +793,6 @@ fn bare_mcp_server_is_refused() {
 }
 
 #[test]
-fn codex_mcp_and_bash_patterns() {
-    let text = mutate(
-        r#"prompt = "fix.md""#,
-        "prompt = \"fix.md\"\nagent = \"codex\"\nallowed_tools = [\n  \"Bash(git status:*)\",\n  \"mcp__linear__*\",\n  \"mcp__linear__search\",\n  \"mcp__github__*\",\n]",
-    );
-    let diagnostics = diagnostics(&text);
-    assert_found(
-        &diagnostics,
-        &text,
-        Severity::Warning,
-        Some("fix"),
-        "\"Bash(git status:*)\",",
-        "codex does not limit commands by pattern",
-    );
-    assert_found(
-        &diagnostics,
-        &text,
-        Severity::Error,
-        Some("fix"),
-        "\"mcp__linear__search\",",
-        "codex limits MCP by server; use mcp__linear__*",
-    );
-    // github is installed for claude only.
-    assert_found(
-        &diagnostics,
-        &text,
-        Severity::Error,
-        Some("fix"),
-        "\"mcp__github__*\",",
-        "MCP server 'github' is not installed for codex; install it with `codex mcp add`",
-    );
-    assert!(
-        !diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.line == line_of(&text, "\"mcp__linear__*\",")),
-        "{}",
-        render(&diagnostics)
-    );
-}
-
-#[test]
 fn program_permissions_ceiling() {
     let text = mutate("network = []", r#"network = ["crates.io"]"#);
     assert_no_errors(&text);
@@ -1507,24 +1463,86 @@ fn graph_edits_output_needs_a_declaration() {
     );
 }
 
-// Codex's strict output schema cannot hold a graph_edits field, so a codex node with one is
-// refused up front instead of failing at its first try; a claude node with it is fine.
+/// The diagnostics that report the retired agent kind.
+fn retired_agent_problems(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
+    diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.message.contains("agent kind was retired"))
+        .collect()
+}
+
 #[test]
-fn a_codex_node_cannot_return_graph_edits() {
-    let field = "output = { edits = { type = \"graph_edits\" } }";
-    let codex = mutate(
-        IMPLEMENT_ROUTES,
-        &format!("{field}\nagent = \"codex\"\nroutes = [{{ to = \"test\" }}]"),
+fn a_node_naming_the_retired_agent_is_an_error() {
+    let text = mutate(
+        r#"prompt = "fix.md""#,
+        "prompt = \"fix.md\"\nagent = \"codex\"",
     );
-    let codex = format!("{codex}\n[graph_edits]\nscope = \"own-subtree\"\n");
-    assert_error(
-        &codex,
-        Some("implement_item"),
-        "edits = { type = \"graph_edits\" }",
-        "output edits is graph_edits, which the codex agent kind cannot return; use agent = \"claude\" for this node",
+    let diagnostics = diagnostics(&text);
+    let problems = retired_agent_problems(&diagnostics);
+    assert_eq!(problems.len(), 1, "{}", render(&diagnostics));
+    assert_eq!(problems[0].node.as_deref(), Some("fix"));
+    assert_eq!(problems[0].line, line_of(&text, "agent = \"codex\""));
+    assert_eq!(problems[0].severity, Severity::Error);
+    assert_eq!(
+        problems[0].message,
+        "the codex agent kind was retired; use claude"
     );
-    let claude = codex.replace("agent = \"codex\"", "agent = \"claude\"");
-    assert_no_errors(&claude);
+    assert_eq!(problems[0].message, crate::RETIRED_AGENT_TEXT);
+}
+
+#[test]
+fn a_node_inheriting_the_retired_agent_is_an_error() {
+    let text = mutate(r#"agent = "claude""#, r#"agent = "codex""#);
+    let diagnostics = diagnostics(&text);
+    let line = line_of(&text, "agent = \"codex\"");
+    let mut nodes = retired_agent_problems(&diagnostics)
+        .into_iter()
+        .map(|diagnostic| {
+            assert_eq!(diagnostic.line, line);
+            assert_eq!(diagnostic.severity, Severity::Error);
+            assert_eq!(diagnostic.message, crate::RETIRED_AGENT_TEXT);
+            diagnostic.node.clone().unwrap()
+        })
+        .collect::<Vec<_>>();
+    nodes.sort();
+    assert_eq!(
+        nodes,
+        ["fix", "implement_item", "plan", "review", "triage"],
+        "{}",
+        render(&diagnostics)
+    );
+}
+
+#[test]
+fn a_retired_agent_in_defaults_that_every_node_overrides_is_one_problem() {
+    let text = mutate(r#"agent = "claude""#, r#"agent = "codex""#)
+        .replace("kind = \"agent\"", "kind = \"agent\"\nagent = \"claude\"");
+    let diagnostics = diagnostics(&text);
+    let problems = retired_agent_problems(&diagnostics);
+    assert_eq!(problems.len(), 1, "{}", render(&diagnostics));
+    assert_eq!(problems[0].node, None);
+    assert_eq!(problems[0].severity, Severity::Error);
+    assert_eq!(problems[0].line, line_of(&text, "agent = \"codex\""));
+    assert_eq!(
+        problems[0].message,
+        "defaults: the codex agent kind was retired; use claude"
+    );
+}
+
+#[test]
+fn the_claude_agent_kind_is_unchanged() {
+    let text = mutate(
+        r#"prompt = "fix.md""#,
+        "prompt = \"fix.md\"\nagent = \"claude\"",
+    );
+    let diagnostics = diagnostics(&text);
+    assert!(diagnostics.is_empty(), "{}", render(&diagnostics));
+    let definition = parse(&text).unwrap();
+    let settings = &definition.node("fix").unwrap().settings;
+    assert_eq!(settings.agent, Some(AgentKind::Claude));
+    assert!(!settings.retired_agent);
+    assert_eq!(definition.defaults.agent, Some(AgentKind::Claude));
+    assert!(!definition.defaults.retired_agent);
 }
 
 fn with_failure_reasons(table: &str) -> String {

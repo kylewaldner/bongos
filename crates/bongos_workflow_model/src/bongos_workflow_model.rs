@@ -62,8 +62,8 @@ pub use source::{DefinitionSource, FsSource, ValidationHook, WORKFLOWS_FOLDER, h
 pub use state_doc::StateDoc;
 pub use template::{Scope, TemplateError};
 pub use validate::{
-    Ceilings, DefinitionsContext, Diagnostic, MachineContext, Severity, SpreadLimit,
-    ValidationContext, has_errors, project_subject_problems, validate,
+    Ceilings, DefinitionsContext, Diagnostic, MachineContext, RETIRED_AGENT_TEXT, Severity,
+    SpreadLimit, ValidationContext, has_errors, project_subject_problems, validate,
 };
 
 #[cfg(test)]

@@ -119,9 +119,7 @@ pub fn reports_prerequisite(schema: &OutputSchema, value: &Value) -> bool {
 /// The schema Codex's `--output-schema` strict mode accepts, derived from a node's schema
 /// `document`: every property is `required`, and a property the document does not require is
 /// nullable (`type` is `[T, "null"]`, an `enum` also lists `null`). The result check treats `null`
-/// as an absent optional field. Only the top level is made strict, so a document holding a
-/// `graph_edits` field (whose ops are a `oneOf` of objects with optional keys) is not one Codex
-/// accepts: validation refuses such a field on a node of the codex agent kind.
+/// as an absent optional field. Only the top level is made strict.
 pub fn json_schema_strict(document: &Value) -> Value {
     let mut strict = document.clone();
     let Some(root) = strict.as_object_mut() else {
@@ -564,8 +562,8 @@ pub struct CheckError {
 ///
 /// Before validating, a top-level property whose value is `null` is dropped when the field list
 /// declares it optional, or when the schema lists it under `properties` but not under `required`.
-/// This lets a strict Codex schema, where an absent optional field is sent as `null`, pass. A
-/// `null` for a required or undeclared property is kept and reported.
+/// This lets a strict schema, where an absent optional field is sent as `null`, pass. A `null`
+/// for a required or undeclared property is kept and reported.
 pub fn validate(schema: &OutputSchema, value: &Value) -> Result<(), Vec<CheckError>> {
     let (normalized, dropped) = drop_null_optionals(schema, value);
     let value = normalized.as_ref().unwrap_or(value);
