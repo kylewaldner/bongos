@@ -6,9 +6,10 @@
 use crate::definition::parse;
 use crate::failure::{Failure, FailureReason};
 use crate::record::{
-    Attention, EndState, Event, JudgeVerdict, Judgment, NodeKey, VERIFY_PRE_NODE, VerifyOutcome,
-    VerifyPhase, parse_log, replay,
+    Advancing, Attention, EndState, Ending, Event, JudgeVerdict, Judgment, NodeKey, SuccessEnd,
+    VERIFY_PRE_NODE, VerifyOutcome, VerifyPhase, parse_log, replay,
 };
+use crate::record_reference;
 use crate::scheduler::{Command, Limits, step};
 
 const SINGLE: &str = r#"
@@ -401,4 +402,134 @@ fn verify_parses_the_judge_key() {
     assert!(definition.unknown_keys.is_empty());
     assert_eq!(definition.judge, Some(true));
     assert_eq!(parse(SINGLE).unwrap().judge, None, "off unless asked for");
+}
+
+/// Feeds `event` to the success end the way `RunState::apply` feeds its arms.
+fn feed(end: &mut SuccessEnd, event: &Event) {
+    match event {
+        Event::NodeStarted { .. } => end.node_started(),
+        Event::Ended { note, .. } => end.ended(note.clone()),
+        Event::Verifying { phase } => end.verifying_phase(*phase),
+        Event::Verified { phase, outcome } => end.verified(*phase, outcome.passed()),
+        Event::Judged { verdict, why } => {
+            end.judged(*verdict, why);
+        }
+        Event::Advancing { todo_id } => end.advancing(todo_id.clone()),
+        Event::Ending { change_id } => end.ending(change_id.clone()),
+        other => panic!("not a success-end event: {other:?}"),
+    }
+}
+
+fn check_against_reference(events: &[Event], end: &SuccessEnd) {
+    let reference = record_reference::replay(events);
+    assert_eq!(end.verifying(), reference.verifying, "{events:?}");
+    assert_eq!(end.pre_passed(), reference.pre_passed, "{events:?}");
+    assert_eq!(end.post_passed(), reference.post_passed, "{events:?}");
+    assert!(
+        !(end.verifying() == Some(VerifyPhase::Post) && end.post_passed()),
+        "{events:?}"
+    );
+    let ending = match &end.ending {
+        Ending::Idle => None,
+        Ending::Landing => Some(None),
+        Ending::Made(id) => Some(Some(id.clone())),
+    };
+    assert_eq!(ending, reference.ending, "{events:?}");
+    assert_eq!(end.changes, reference.ending_changes, "{events:?}");
+    assert_eq!(end.note, reference.end_note, "{events:?}");
+    let advancing = match &end.advancing {
+        Advancing::Idle => None,
+        Advancing::Advancing { todo_id } => Some(todo_id.clone()),
+    };
+    assert_eq!(advancing, reference.advancing, "{events:?}");
+    assert_eq!(end.judged, reference.judged, "{events:?}");
+}
+
+/// Every sequence of up to `depth` events of `alphabet` (an end that succeeded closes the run, so
+/// no sequence goes on past one), compared with the reference at every prefix.
+fn explore(alphabet: &[Event], depth: usize, events: &mut Vec<Event>, end: &SuccessEnd) {
+    if depth == 0 {
+        return;
+    }
+    for event in alphabet {
+        let mut next = end.clone();
+        feed(&mut next, event);
+        events.push(event.clone());
+        check_against_reference(events, &next);
+        let closed = matches!(
+            event,
+            Event::Ended {
+                state: EndState::Succeeded,
+                ..
+            }
+        );
+        if !closed {
+            explore(alphabet, depth - 1, events, &next);
+        }
+        events.pop();
+    }
+}
+
+#[test]
+fn verify_success_end_matches_the_reference_for_every_short_event_sequence() {
+    let ended = |state, note: Option<&str>| Event::Ended {
+        state,
+        failure: None,
+        note: note.map(str::to_string),
+    };
+    let verified = |phase, outcome| Event::Verified { phase, outcome };
+    let failure = Failure::new(FailureReason::VerificationFailed, None, "failed");
+    let ending = |id: Option<&str>| Event::Ending {
+        change_id: id.map(str::to_string),
+    };
+    let advancing = |id: Option<&str>| Event::Advancing {
+        todo_id: id.map(str::to_string),
+    };
+    let node_started = started(&work(), 1);
+
+    // Depth 6 over the events that move the checks.
+    let checks = [
+        node_started.clone(),
+        ended(EndState::Failed, Some("note")),
+        verifying(VerifyPhase::Pre),
+        verifying(VerifyPhase::Post),
+        passed(VerifyPhase::Pre),
+        passed(VerifyPhase::Post),
+        verified(VerifyPhase::Pre, VerifyOutcome::Failed(failure.clone())),
+        verified(VerifyPhase::Post, VerifyOutcome::Failed(failure.clone())),
+    ];
+    explore(&checks, 6, &mut Vec::new(), &SuccessEnd::default());
+
+    // Depth 6 over the events that move the end, the advance and the judgment.
+    let end = [
+        node_started.clone(),
+        ended(EndState::Failed, None),
+        ending(None),
+        ending(Some("c1")),
+        ending(Some("c2")),
+        advancing(None),
+        advancing(Some("t1")),
+        judged(JudgeVerdict::Halt, "stop"),
+    ];
+    explore(&end, 6, &mut Vec::new(), &SuccessEnd::default());
+
+    // Depth 4 over all of them.
+    let all = [
+        node_started,
+        ended(EndState::Failed, Some("note")),
+        ended(EndState::Succeeded, None),
+        verifying(VerifyPhase::Pre),
+        verifying(VerifyPhase::Post),
+        passed(VerifyPhase::Pre),
+        passed(VerifyPhase::Post),
+        verified(VerifyPhase::Pre, VerifyOutcome::Failed(failure.clone())),
+        verified(VerifyPhase::Post, VerifyOutcome::Failed(failure)),
+        judged(JudgeVerdict::Pass, "fine"),
+        judged(JudgeVerdict::Halt, "stop"),
+        advancing(None),
+        advancing(Some("t1")),
+        ending(None),
+        ending(Some("c1")),
+    ];
+    explore(&all, 4, &mut Vec::new(), &SuccessEnd::default());
 }
