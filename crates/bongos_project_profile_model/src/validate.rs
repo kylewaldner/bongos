@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bongos_project_repo_model::checks::compile_secret_patterns;
 
 use crate::format::{Install, Profile, ProfileProblem};
+use crate::scope::VariableScope;
 use crate::secret_paths::reached_secret;
 use crate::tokens::{TokenScope, expand};
 
@@ -540,7 +541,7 @@ impl Check<'_> {
         }
         for (position, variable) in profile.variable.iter().enumerate() {
             let at = format!("variable.{position}");
-            let scope = if variable.scope.starts_with("lane:") {
+            let scope = if matches!(variable.scope.parse(), Ok(VariableScope::Lane(_))) {
                 &lane
             } else {
                 plain
@@ -599,13 +600,10 @@ impl Check<'_> {
                     ),
                 );
             }
-            let scope_ok = variable.scope == "all"
-                || ["kind:", "lane:", "timer:"].iter().any(|prefix| {
-                    variable
-                        .scope
-                        .strip_prefix(prefix)
-                        .is_some_and(|rest| !rest.is_empty())
-                });
+            let scope_ok = variable
+                .scope
+                .parse::<VariableScope>()
+                .is_ok_and(|scope| scope.is_complete());
             if !scope_ok {
                 self.error(
                     &at,
@@ -877,10 +875,7 @@ impl Check<'_> {
             );
         }
         if let Some(scope) = &action.set_variable
-            && scope != "all"
-            && !["kind:", "lane:", "timer:"]
-                .iter()
-                .any(|prefix| scope.starts_with(prefix))
+            && scope.parse::<VariableScope>().is_err()
         {
             self.error(at, format!("set_variable scope `{scope}` is not a scope"));
         }
