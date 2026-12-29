@@ -30,7 +30,7 @@ use bongos_project_repo_model::authority::{
 use gpui::{BackgroundExecutor, Task};
 use parking_lot::Mutex;
 
-use crate::cache::{Cache, CacheClock, CacheConfig, ExecutorTimer, RefreshTimer, SystemCacheClock};
+use crate::cache::{Cache, CacheConfig, ExecutorTimer, RefreshTimer, unix_seconds};
 use crate::connection::{BudgetWaiter, Connection, ConnectionConfig, ConnectionControl};
 use crate::flip::{FlipConfig, FlipDetector};
 use crate::landing::{AdoptOnRefresh, LandingConfig, LandingTimer, LockLanding};
@@ -89,7 +89,7 @@ impl RetryWaiter for ExecutorRetryWaiter {
 #[derive(Clone)]
 pub struct GithubOptions {
     pub executor: BackgroundExecutor,
-    pub clock: Arc<dyn CacheClock>,
+    pub clock: Arc<dyn Clock>,
     pub lock_clock: Arc<dyn Clock>,
     pub retry_waiter: Arc<dyn RetryWaiter>,
     pub budget_waiter: Arc<dyn BudgetWaiter>,
@@ -108,7 +108,7 @@ impl GithubOptions {
     /// The wall clocks and the executor's timers.
     pub fn new(executor: BackgroundExecutor) -> Self {
         GithubOptions {
-            clock: Arc::new(SystemCacheClock),
+            clock: Arc::new(SystemClock),
             lock_clock: Arc::new(SystemClock),
             retry_waiter: Arc::new(ExecutorRetryWaiter(executor.clone())),
             budget_waiter: Arc::new(ExecutorTimer(executor.clone())),
@@ -136,7 +136,7 @@ pub struct GithubAuthority {
     pull_requests: Arc<dyn PullRequests>,
     adoption: Arc<AdoptOnRefresh>,
     flips: FlipDetector,
-    clock: Arc<dyn CacheClock>,
+    clock: Arc<dyn Clock>,
     executor: BackgroundExecutor,
     network_timeout: Duration,
     refresh_interval: Duration,
@@ -508,7 +508,8 @@ impl AuthoritySystem for GithubAuthority {
     }
 
     fn provenance(&self, namespace: &str) -> Provenance {
-        self.cache.provenance(namespace, self.clock.now())
+        self.cache
+            .provenance(namespace, unix_seconds(self.clock.as_ref()))
     }
 
     fn remote_unreachable(&self) -> Option<Option<UnixSeconds>> {

@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use bongos_approvals::PairingTerminal;
 use bongos_approvals::change_pairing::{
@@ -193,7 +194,7 @@ async fn another_engines_lock_refuses_with_holder_and_age(cx: &mut TestAppContex
     assert!(first.contains("engine engine-b"), "{first}");
     assert!(first.contains("0 s old"), "{first}");
 
-    local.clock.0.fetch_add(90, Ordering::SeqCst);
+    local.clock.advance(Duration::from_secs(90));
     let later = ask(&local, &remote, &slots, 1, false, cx)
         .await
         .unwrap_err()
@@ -274,9 +275,9 @@ async fn a_closed_connection_or_an_expired_nonce_drops_it(cx: &mut TestAppContex
     assert_eq!(kept_nonce(&slots, 1), None);
     assert_eq!(kept_nonce(&slots, 2), Some(second.clone()));
 
-    local.clock.0.fetch_add(LIFETIME - 1, Ordering::SeqCst);
+    local.clock.advance(Duration::from_secs(LIFETIME - 1));
     assert_eq!(kept_nonce(&slots, 2), Some(second));
-    local.clock.0.fetch_add(1, Ordering::SeqCst);
+    local.clock.advance(Duration::from_secs(1));
     assert_eq!(kept_nonce(&slots, 2), None);
     assert_eq!(slots.outstanding_count(), 0);
 
@@ -1141,7 +1142,7 @@ async fn an_expired_statement_refuses(cx: &mut TestAppContext) {
     let world = World::new().await;
     let main = world.remote.main();
     let (_, kept) = world.statement(LOCAL, 1, cx).await;
-    world.local.clock.0.fetch_add(LIFETIME, Ordering::SeqCst);
+    world.local.clock.advance(Duration::from_secs(LIFETIME));
 
     let error = world
         .run(LOCAL, 1, &sign(&world.keys.person, &kept.statement), cx)
