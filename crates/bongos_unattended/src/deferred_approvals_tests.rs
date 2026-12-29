@@ -7,12 +7,12 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
+use bongos_project_repo::test_support::FakeAuthority;
 use bongos_project_repo::{
-    AuthoritySystem, ClientKind, EngineEnvironment, Fresh, HandoffSide, LandingRoute, LedgerAppend,
-    LocalAuthority, Missing, RecordWrite, RefreshReport, SharedLocks, SharedState, SharedWrites,
+    AuthoritySystem, ClientKind, Fresh, LedgerAppend, LocalAuthority, RecordWrite, SharedState,
     StateError, Swapped, Versioned, peer_identity,
 };
-use bongos_project_repo_model::authority::{AuthorityRecord, EngineId, Provenance, RecordKey};
+use bongos_project_repo_model::authority::{AuthorityRecord, EngineId, RecordKey};
 use bongos_unattended_model::decisions::{Decision, DecisionStatus};
 use bongos_work_model::PersonAtKeyboard;
 use bongos_workflow::DeferredApprovalHook;
@@ -30,77 +30,23 @@ use crate::deferred_approvals::{
 };
 
 /// The local system, except for whether approvals are given here.
-pub(crate) struct FakeSystem {
-    local: LocalAuthority,
-    approvals_here: bool,
+fn system(approvals_here: bool) -> FakeAuthority {
+    FakeAuthority::new(LocalAuthority::new(
+        EngineId::new("laptop").unwrap(),
+        AuthorityRecord::default(),
+    ))
+    .sentence("a system in a test")
+    .approvals_here(approvals_here)
 }
 
-impl FakeSystem {
-    fn new(approvals_here: bool) -> Self {
-        Self {
-            local: LocalAuthority::new(
-                EngineId::new("laptop").unwrap(),
-                AuthorityRecord::default(),
-            ),
-            approvals_here,
-        }
-    }
-
-    /// A project switched to github: approvals are given in a verified window elsewhere.
-    pub(crate) fn github() -> Self {
-        Self::new(false)
-    }
-
-    /// A project whose approvals are given on this engine.
-    pub(crate) fn approvals_given_here() -> Self {
-        Self::new(true)
-    }
+/// A project switched to github: approvals are given in a verified window elsewhere.
+pub(crate) fn github_system() -> FakeAuthority {
+    system(false)
 }
 
-impl AuthoritySystem for FakeSystem {
-    fn engine_id(&self) -> &EngineId {
-        self.local.engine_id()
-    }
-
-    fn record(&self) -> &AuthorityRecord {
-        self.local.record()
-    }
-
-    fn sentence(&self) -> String {
-        "a system in a test".to_string()
-    }
-
-    fn shared(&self) -> SharedWrites {
-        self.local.shared()
-    }
-
-    fn landing(&self) -> LandingRoute {
-        self.local.landing()
-    }
-
-    fn locks(&self) -> Option<Arc<dyn SharedLocks>> {
-        None
-    }
-
-    fn provenance(&self, namespace: &str) -> Provenance {
-        self.local.provenance(namespace)
-    }
-
-    fn approvals_here(&self) -> bool {
-        self.approvals_here
-    }
-
-    fn readiness(&self, env: &EngineEnvironment) -> Task<Vec<Missing>> {
-        self.local.readiness(env)
-    }
-
-    fn refresh(&self) -> Task<Result<RefreshReport>> {
-        self.local.refresh()
-    }
-
-    fn handoff(&self) -> Arc<dyn HandoffSide> {
-        self.local.handoff()
-    }
+/// A project whose approvals are given on this engine.
+pub(crate) fn approvals_given_here_system() -> FakeAuthority {
+    system(true)
 }
 
 /// An engine that records which runs it halted and resumed; with `crash` set, a halt fails as a
@@ -207,7 +153,7 @@ fn needs_you(attention: Option<Attention>) -> String {
 fn halted_run(dir: &TempDir, run: &str, halts: &mut FakeHalts) -> DeferredLog {
     let log = DeferredLog::of_run_dir(dir.path());
     defer_run(
-        &FakeSystem::github(),
+        &github_system(),
         run,
         &log,
         &blocked_state(),
@@ -231,7 +177,7 @@ fn a_project_switched_to_github_shows_each_pending_approval_as_needs_you() {
     let decided = DeferredLog::of_run_dir(decided_dir.path());
 
     let mut here = FakeHalts::default();
-    let local = FakeSystem::approvals_given_here();
+    let local = approvals_given_here_system();
     for (run, log, state) in [
         ("r1", &blocked, blocked_state()),
         ("r2", &decided, RunState::default()),
@@ -243,7 +189,7 @@ fn a_project_switched_to_github_shows_each_pending_approval_as_needs_you() {
     assert!(here.halts.is_empty());
 
     let mut halts = FakeHalts::default();
-    let github = FakeSystem::github();
+    let github = github_system();
     let first = defer_run(
         &github,
         "r1",
@@ -305,7 +251,7 @@ fn a_halt_cut_short_by_a_crash_is_shown_and_restored_from_the_runs_log() {
     };
     let log = DeferredLog::of_run_dir(dir.path());
     let error = defer_run(
-        &FakeSystem::github(),
+        &github_system(),
         "r1",
         &log,
         &blocked_state(),
@@ -414,7 +360,7 @@ fn a_release_cut_short_by_a_crash_is_resumed_from_the_runs_log() {
 // release.
 #[test]
 fn a_halted_task_is_released_from_a_verified_window_only() {
-    let github = FakeSystem::github();
+    let github = github_system();
     assert!(deferred(&github));
     let dir = TempDir::new().unwrap();
     let mut halts = FakeHalts::default();
@@ -765,7 +711,7 @@ fn gate_state() -> RunState {
 // halted run keeps its one halt.
 #[test]
 fn a_gate_or_stop_list_hit_under_deferred_approvals_halts_the_run_and_shows_needs_you() {
-    let github = FakeSystem::github();
+    let github = github_system();
     let (gate_dir, stop_dir) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let gate = DeferredLog::of_run_dir(gate_dir.path());
     let stop = DeferredLog::of_run_dir(stop_dir.path());
@@ -826,7 +772,7 @@ fn a_gate_or_stop_list_hit_under_deferred_approvals_halts_the_run_and_shows_need
 // not halt it again.
 #[test]
 fn a_release_from_a_verified_window_lets_the_halted_run_go_on() {
-    let github = FakeSystem::github();
+    let github = github_system();
     let dir = TempDir::new().unwrap();
     let log = DeferredLog::of_run_dir(dir.path());
     let mut halts = FakeHalts::default();
@@ -863,7 +809,7 @@ fn a_release_from_a_verified_window_lets_the_halted_run_go_on() {
 // nothing is refused, even for a run whose log still holds a halt from before.
 #[test]
 fn under_local_approvals_a_gate_or_stop_list_hit_changes_nothing() {
-    let local = FakeSystem::approvals_given_here();
+    let local = approvals_given_here_system();
     let dir = TempDir::new().unwrap();
     let log = DeferredLog::of_run_dir(dir.path());
     let mut halts = FakeHalts::default();
@@ -959,7 +905,7 @@ fn the_hook_in_an_attachable_app_leaves_other_approvals_alone(cx: &mut TestAppCo
 // before.
 #[test]
 fn a_gate_closed_by_project_policy_does_not_halt_and_an_open_one_does() {
-    let github = FakeSystem::github();
+    let github = github_system();
     let review = NodeKey::new("review", 1);
     let opened = bongos_workflow_model::Event::GateOpened {
         key: review.clone(),
