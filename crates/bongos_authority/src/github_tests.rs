@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
+use bongos_core::time::{FakeClock, Timestamp};
 use bongos_project_repo::{
     AUTHORITY_NAMESPACE, ActivitySource, AuthorityOpen, AuthoritySettings, AuthoritySystem,
     AuthoritySystems, BackupMode, BackupOptions, EngineEnvironment, Git, Identity, LandOptions,
@@ -24,7 +24,6 @@ use parking_lot::Mutex;
 use tempfile::TempDir;
 use util::rel_path::RelPathBuf;
 
-use crate::cache::CacheClock;
 use crate::connection::{BudgetWaiter, Connection};
 use crate::github::{
     BACKUP_OFF_SENTENCE, GITHUB, GithubAuthority, GithubOptions, sentence, sync_registration,
@@ -50,26 +49,6 @@ impl BudgetWaiter for NoWait {
     fn wait(&self, _duration: Duration) -> Task<()> {
         Task::ready(())
     }
-}
-
-struct FixedClock(AtomicU64);
-
-impl CacheClock for FixedClock {
-    fn now(&self) -> UnixSeconds {
-        self.0.load(Ordering::SeqCst)
-    }
-}
-
-impl bongos_core::time::Clock for FixedClock {
-    fn now(&self) -> bongos_core::time::Timestamp {
-        bongos_core::time::Timestamp::from_unix_seconds(self.0.load(Ordering::SeqCst) as i64)
-    }
-
-    fn monotonic(&self) -> std::time::Instant {
-        std::time::Instant::now()
-    }
-
-    fn sleep(&self, _duration: Duration) {}
 }
 
 /// Counts the holds and releases of new work, and reports the activity it is given.
@@ -174,7 +153,9 @@ fn test_options(executor: BackgroundExecutor) -> GithubOptions {
         .iter()
         .map(|name| Arc::new(KvExporter(name.to_string())) as Arc<dyn StateExporter>)
         .collect();
-    let clock = Arc::new(FixedClock(AtomicU64::new(START)));
+    let clock = Arc::new(FakeClock::starting_at(Timestamp::from_unix_seconds(
+        START as i64,
+    )));
     GithubOptions {
         landing_timer: Arc::new(crate::cache::ExecutorTimer(executor.clone())),
         pull_requests: None,

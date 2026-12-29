@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use bongos_core::time::{FakeClock, Timestamp};
 use bongos_project_repo::{
     Decision, Fresh, Git, Identity, LedgerAppend, RecordWrite, RefSwap, RetryWaiter, SharedState,
     StateError, SwapOutcome, swap_with_retry,
@@ -14,7 +15,6 @@ use futures::future::pending;
 use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
-use crate::cache::CacheClock;
 use crate::store::{RecordFile, RemoteConfig, RemoteStore, write_record_commit};
 
 pub(crate) struct NoWait;
@@ -820,15 +820,6 @@ async fn a_hosted_cede_racing_the_owners_release_has_one_winner(cx: &mut TestApp
     assert_eq!(body(&ceder, &task("t1")).await.as_deref(), Some(winner));
 }
 
-/// A clock that always reads the time it holds.
-struct FixedClock(UnixSeconds);
-
-impl CacheClock for FixedClock {
-    fn now(&self) -> UnixSeconds {
-        self.0
-    }
-}
-
 /// The time the reading stores' fixed clock says.
 const READ_AT: UnixSeconds = 5_000;
 
@@ -885,7 +876,9 @@ impl Fixture {
 
     fn reader(&self, cx: &TestAppContext, handoff: u64) -> RemoteStore {
         self.store(cx, "reader", handoff)
-            .with_clock(Arc::new(FixedClock(READ_AT)))
+            .with_clock(Arc::new(FakeClock::starting_at(
+                Timestamp::from_unix_seconds(READ_AT as i64),
+            )))
     }
 }
 
@@ -994,7 +987,9 @@ async fn read_ledgers_of_an_unreachable_remote_fails_and_writes_nothing(cx: &mut
     let missing = fixture.root.path().join("no-such-remote.git");
     let store = fixture
         .store_at(cx, "reader", 1, missing.to_string_lossy().to_string())
-        .with_clock(Arc::new(FixedClock(READ_AT)));
+        .with_clock(Arc::new(FakeClock::starting_at(
+            Timestamp::from_unix_seconds(READ_AT as i64),
+        )));
     let local = fixture.root.path().join("reader");
     let refs_before = block_on(fixture.git.run(&local, &["for-each-ref"])).unwrap();
     let objects_before = block_on(fixture.git.run(&local, &["count-objects"])).unwrap();
