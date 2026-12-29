@@ -19,8 +19,8 @@
 //! one pair in opposite directions never unlink both names.
 
 use crate::format::{self, Item, Unreadable};
-use bongos_core::lock::{LockFile, LockGuard, LockOptions};
 use crate::name::{self, Flags, ParsedName, SEEN};
+use bongos_core::lock::{LockFile, LockGuard, LockOptions};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};

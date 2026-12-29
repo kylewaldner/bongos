@@ -12,11 +12,11 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
+use bongos_core::time::FakeClock;
 use bongos_kotlin::{
     LockRegistry, Manifest,
     pinned::{self, JDTLS, PinnedServer, TERRAFORM_LS},
 };
-use bongos_core::time::FakeClock;
 use futures::executor::block_on;
 use http_client::{AsyncBody, FakeHttpClient, HttpClientWithUrl, Response};
 
