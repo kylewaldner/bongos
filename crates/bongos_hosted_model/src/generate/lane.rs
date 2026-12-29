@@ -23,7 +23,7 @@ pub(super) fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
     )));
     out.push_str(DEFAULTS);
 
-    let mut env = secret_env(plan.lane_env_names());
+    let mut env = secret_env(plan.lane_env_names_of(name));
     env.push((
         ENGINE_ID_ENV.into(),
         format!("hosted-{name}-${{{{ inputs.slot }}}}"),

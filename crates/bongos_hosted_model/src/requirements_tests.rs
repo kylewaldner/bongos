@@ -268,6 +268,7 @@ fn secret(name: &str, role: SecretRole, repository: Option<&str>, kind: &str) ->
         purpose: format!("purpose of {}", repository.unwrap_or("agent")),
         scope: format!("scope of {}", repository.unwrap_or("agent")),
         repository: repository.map(str::to_string),
+        token: None,
         home: SecretHome::Host,
         in_lane_env: true,
         engine_only: false,
