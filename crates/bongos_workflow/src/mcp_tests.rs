@@ -125,15 +125,8 @@ fn discovery_prefers_the_list_and_falls_back_to_the_files() {
     assert_eq!(never.calls.get(), 0);
     assert_eq!(from_files.source, Source::Config);
 
-    // Codex has no servers.
-    let codex = discover(AgentKind::Codex, false, &Fixed::new(None), &location);
-    assert_eq!(codex.source, Source::Config);
-    assert!(codex.servers.is_empty());
-
     // No files at all: nothing, from the files.
     let bare = Location::new(location.cwd.clone(), location.cwd.join("no-home"));
-    let nothing = discover(AgentKind::Codex, false, &Fixed::new(None), &bare);
-    assert!(nothing.servers.is_empty());
     let nothing = discover(AgentKind::Claude, false, &Fixed::new(None), &bare);
     assert_eq!(nothing.servers, names(&["shared"]));
 }
@@ -153,14 +146,11 @@ fn a_discovery_is_cached_for_sixty_seconds() {
         &location,
     );
     assert_eq!(lister.calls.get(), 1);
-    // Another CLI has its own entry.
-    cache.discover(start, AgentKind::Codex, true, &lister, &location);
-    assert_eq!(lister.calls.get(), 2);
     // Sixty seconds on, it is read again.
     let later = start + CACHE_TTL;
     assert!(cache.get(AgentKind::Claude, &location.cwd, later).is_none());
     let again = cache.discover(later, AgentKind::Claude, true, &lister, &location);
-    assert_eq!(lister.calls.get(), 3);
+    assert_eq!(lister.calls.get(), 2);
     assert_eq!(again, first);
     cache.clear();
     assert!(cache.get(AgentKind::Claude, &location.cwd, later).is_none());
@@ -202,7 +192,6 @@ fn the_process_lister_runs_mcp_list_of_a_fake_cli() {
         ..lister
     };
     assert_eq!(missing.list(AgentKind::Claude, root.path()), None);
-    assert_eq!(missing.list(AgentKind::Codex, root.path()), None);
     let fallback = discover(AgentKind::Claude, true, &missing, &location);
     assert_eq!(fallback.source, Source::Config);
 }
@@ -211,36 +200,35 @@ fn the_process_lister_runs_mcp_list_of_a_fake_cli() {
 fn an_uninstalled_server_refuses_the_start_naming_it() {
     let key = NodeKey::new("triage", 1);
     let installed = names(&["github"]);
-    for agent in [AgentKind::Claude, AgentKind::Codex] {
-        let refusal = check_start(
-            agent,
-            Some(&key),
-            &list(&["Read", "mcp__github__*", "mcp__sentry__*"]),
-            &installed,
-            &[],
+    let agent = AgentKind::Claude;
+    let refusal = check_start(
+        agent,
+        Some(&key),
+        &list(&["Read", "mcp__github__*", "mcp__sentry__*"]),
+        &installed,
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(refusal.reason, FailureReason::McpServerUnavailable);
+    let cli = crate::mcp::cli_name(agent);
+    assert_eq!(
+        refusal.detail,
+        format!(
+            "sentry: MCP server not installed for {cli}; install it with `{cli} mcp add`, \
+             or remove it from allowed_tools"
         )
-        .unwrap_err();
-        assert_eq!(refusal.reason, FailureReason::McpServerUnavailable);
-        let cli = crate::mcp::cli_name(agent);
-        assert_eq!(
-            refusal.detail,
-            format!(
-                "sentry: MCP server not installed for {cli}; install it with `{cli} mcp add`, \
-                 or remove it from allowed_tools"
-            )
-        );
-        assert_eq!(refusal.reason.label(), "mcp server unavailable");
-        assert_eq!(refusal.node.as_ref(), Some(&key));
-        // The installed one alone is fine.
-        check_start(
-            agent,
-            Some(&key),
-            &list(&["mcp__github__*"]),
-            &installed,
-            &[],
-        )
-        .unwrap();
-    }
+    );
+    assert_eq!(refusal.reason.label(), "mcp server unavailable");
+    assert_eq!(refusal.node.as_ref(), Some(&key));
+    // The installed one alone is fine.
+    check_start(
+        agent,
+        Some(&key),
+        &list(&["mcp__github__*"]),
+        &installed,
+        &[],
+    )
+    .unwrap();
     // A bare server name is refused, as validation does.
     let bare = check_start(
         AgentKind::Claude,
@@ -258,64 +246,52 @@ fn an_uninstalled_server_refuses_the_start_naming_it() {
 }
 
 #[test]
-fn an_excluded_server_is_gone_for_both_clis() {
+fn an_excluded_server_is_gone_for_the_agent() {
     let installed = names(&["github", "linear"]);
     let exclude = list(&["github"]);
     // It cannot be allowed, and validation sees it as not installed.
-    for agent in [AgentKind::Claude, AgentKind::Codex] {
-        let refusal = check_start(
-            agent,
-            None,
-            &list(&["mcp__github__*"]),
-            &installed,
-            &exclude,
-        )
-        .unwrap_err();
-        assert!(
-            refusal
-                .detail
-                .starts_with("github: excluded by workflows.mcp_exclude")
-        );
-    }
-    let discovered = BTreeMap::from([
-        (
-            AgentKind::Claude,
-            Discovery {
-                servers: installed.clone(),
-                source: Source::List,
-            },
-        ),
-        (
-            AgentKind::Codex,
-            Discovery {
-                servers: installed,
-                source: Source::Config,
-            },
-        ),
-    ]);
+    let agent = AgentKind::Claude;
+    let refusal = check_start(
+        agent,
+        None,
+        &list(&["mcp__github__*"]),
+        &installed,
+        &exclude,
+    )
+    .unwrap_err();
+    assert!(
+        refusal
+            .detail
+            .starts_with("github: excluded by workflows.mcp_exclude")
+    );
+    let discovered = BTreeMap::from([(
+        AgentKind::Claude,
+        Discovery {
+            servers: installed,
+            source: Source::List,
+        },
+    )]);
     let for_validation = validation_servers(&discovered, &exclude);
     assert_eq!(for_validation[&AgentKind::Claude], names(&["linear"]));
-    assert_eq!(for_validation[&AgentKind::Codex], names(&["linear"]));
     assert_eq!(
-        available(&discovered[&AgentKind::Codex], &exclude),
+        available(&discovered[&AgentKind::Claude], &exclude),
         names(&["linear"])
     );
 }
 
 #[test]
 fn a_malformed_exclude_name_refuses_the_start() {
-    for agent in [AgentKind::Claude, AgentKind::Codex] {
-        for bad in ["", "a b", "x__y\"", "a/b"] {
-            let refusal =
-                check_start(agent, None, &[], &BTreeSet::new(), &[bad.to_string()]).unwrap_err();
-            assert_eq!(refusal.reason, FailureReason::McpServerUnavailable);
-            assert!(
-                refusal.detail.starts_with("workflows.mcp_exclude:"),
-                "{bad}"
-            );
-        }
-        assert!(check_start(agent, None, &[], &BTreeSet::new(), &list(&["ok-name_1.x"])).is_ok());
+    let agent = AgentKind::Claude;
+    for bad in ["", "a b", "x__y\"", "a/b"] {
+        let refusal =
+            check_start(agent, None, &[], &BTreeSet::new(), &[bad.to_string()]).unwrap_err();
+        assert_eq!(refusal.reason, FailureReason::McpServerUnavailable);
+        assert!(
+            refusal.detail.starts_with("workflows.mcp_exclude:"),
+            "{bad}"
+        );
     }
+    assert!(check_start(agent, None, &[], &BTreeSet::new(), &list(&["ok-name_1.x"])).is_ok());
 }
 
 // The app's start checks answer from a refreshed cache (D8).
@@ -398,17 +374,6 @@ fn a_discovery_that_timed_out_keeps_the_check_skipped() {
     assert_eq!(lister.calls.get(), 1);
     assert_eq!(checks.mcp_servers(AgentKind::Claude), None);
     assert!(start_refusal(&checks, &["mcp__slack__post"]).is_none());
-}
-
-#[test]
-fn a_codex_node_is_refused_naming_codex_support() {
-    let lister = Fixed::new(Some(CLAUDE_LIST));
-    let checks = checks_after_refresh(&lister, &[]);
-    assert_eq!(
-        checks.agent(AgentKind::Codex),
-        Err("Codex nodes need Codex support, which is not in this build".to_string())
-    );
-    assert_eq!(checks.agent(AgentKind::Claude), Ok(()));
 }
 
 #[test]

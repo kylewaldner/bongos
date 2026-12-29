@@ -3,8 +3,7 @@
 //! The servers a node may use are never named by the definition: they are whatever the agent CLI
 //! has configured. [`discover`] asks the CLI (`<cli> mcp list`, parsed for names) and, when the CLI
 //! has no `mcp` command, does not answer, or answers with text that is not a list, reads the CLI's
-//! own configuration files instead (`~/.claude.json` and the project's `.mcp.json`). Codex has no
-//! servers: its arms answer the empty set. [`McpCache`] keeps an answer for [`CACHE_TTL`].
+//! own configuration files instead (`~/.claude.json` and the project's `.mcp.json`). [`McpCache`] keeps an answer for [`CACHE_TTL`].
 //!
 //! Formats, as checked or assumed (see the module tests and their fixtures):
 //! - Claude Code 2.1.322 (recorded): one line per server, `<name>: <command or url> [(HTTP|SSE)] -
@@ -77,7 +76,6 @@ pub trait Lister {
 pub fn cli_name(cli: AgentKind) -> &'static str {
     match cli {
         AgentKind::Claude => "claude",
-        AgentKind::Codex => "codex",
     }
 }
 
@@ -112,7 +110,6 @@ pub fn parse_list(cli: AgentKind, text: &str) -> Option<BTreeSet<String>> {
     }
     let servers = match cli {
         AgentKind::Claude => parse_claude_list(text),
-        AgentKind::Codex => BTreeSet::new(),
     };
     (!servers.is_empty()).then_some(servers)
 }
@@ -141,7 +138,6 @@ fn parse_claude_list(text: &str) -> BTreeSet<String> {
 fn read_config(cli: AgentKind, location: &Location) -> BTreeSet<String> {
     match cli {
         AgentKind::Claude => claude_config(location),
-        AgentKind::Codex => BTreeSet::new(),
     }
 }
 

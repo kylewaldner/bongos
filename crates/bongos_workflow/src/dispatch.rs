@@ -369,7 +369,6 @@ impl Runner for AppRunner {
                 AgentKind::Claude => {
                     Self::run_in(&mut self.kinds.agent, &node, &self.bindings, &self.inputs)
                 }
-                AgentKind::Codex => Err(retired()),
             },
             DefinitionKind::Program => match &definition_node.use_node {
                 Some(name) => Err(fail(
