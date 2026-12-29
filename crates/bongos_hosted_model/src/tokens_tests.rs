@@ -3,6 +3,8 @@
 
 use std::ffi::OsString;
 
+use bongos_project_repo_model::DeclaredRepository;
+
 use crate::Tokens;
 use crate::plan::fixtures::private_with_host;
 use crate::plan::{HostedPlan, PlanRepository, PlanSecret, SecretHome, SecretRole};
@@ -264,4 +266,43 @@ fn a_token_ref_reads_a_set_value_and_skips_an_empty_or_unset_one() {
     assert_eq!(format!("{token:?}"), "TokenRef(APP_TOK)");
     assert_eq!(token.env_var(), EnvVar::new("APP_TOK"));
     assert_eq!(SecretName::new("APP_TOK").env_var().as_str(), "APP_TOK");
+}
+
+#[test]
+fn a_plan_repository_declares_itself_with_both_callers_token_forms() {
+    for (token, read_token) in [("APP_TOKEN", Some("APP_READ")), ("", None)] {
+        let repository = PlanRepository {
+            name: "app".into(),
+            url: "https://github.com/o/app.git".into(),
+            default_branch: Some("trunk".into()),
+            merge_method: "rebase".into(),
+            merge_is_ship: false,
+            deployments: true,
+            token: token.into(),
+            read_token: read_token.map(str::to_string),
+            is_host: true,
+        };
+        let by_hand = DeclaredRepository {
+            name: repository.name.clone(),
+            url: repository.url.clone(),
+            default_branch: repository.default_branch.clone(),
+            setup_command: None,
+            merge_method: repository.merge_method.clone(),
+            merge_is_ship: repository.merge_is_ship,
+            deployments: repository.deployments,
+            branch_template: None,
+            token: Some(repository.token.clone()),
+            read_token: repository.read_token.clone(),
+        };
+        let declared = repository.to_declared();
+        // The requirements list names the token as it is, even when it is empty.
+        assert_eq!(declared, by_hand);
+        // The branch job keeps only a token that names something.
+        assert_eq!(
+            declared.token.filter(|token| !token.is_empty()),
+            Some(token.to_string()).filter(|token| !token.is_empty())
+        );
+        assert_eq!(repository.token_ref(), TokenRef::new(token));
+        assert_eq!(repository.read_token_ref(), read_token.map(TokenRef::new));
+    }
 }
