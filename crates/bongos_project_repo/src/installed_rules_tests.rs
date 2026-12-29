@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use bongos_project_repo_model::checks::CheckOutcome;
 use bongos_project_repo_model::{Author, ChangeMeta};
 use bongos_workflow_model::{LayerDirs, NamedHook};
 use futures::FutureExt as _;
@@ -517,4 +518,90 @@ async fn a_landing_in_the_queue_keeps_its_rules_while_another_land_copies_new_on
         "the second landing's in-slot run read the new rules"
     );
     assert_eq!(hook_names(&old), ["pools-on"]);
+}
+
+/// Declares the lane table key `kind.pulls` while `pools.enabled` is on, as the pools
+/// contributor does.
+fn pulls_extension(set: &mut DefinitionRuleSet, context: &RuleContext) {
+    if context.settings().bool_at("pools.enabled", false) {
+        set.extends("lanes/lanes.toml", &["kind.pulls"]);
+    }
+}
+
+/// A `lanes` folder whose validator refuses `pulls` unless the rule set it runs in accepts the
+/// key, as the lanes validator does.
+fn pulls_folder(set: &mut DefinitionRuleSet, _: &RuleContext) {
+    set.add_folder_validator(
+        "lanes",
+        crate::FolderValidator::new("pulls-folder", |path, text, rules| {
+            let accepted = rules.accepted_keys("lanes/lanes.toml");
+            if text.contains("pulls") && !accepted.iter().any(|key| key == "kind.pulls") {
+                let problem = bongos_project_repo_model::Problem {
+                    path: path.to_string_lossy().into_owned(),
+                    reason: "pulls are not available yet".to_string(),
+                };
+                return vec![bongos_project_repo_model::Diagnostic::from_problem(
+                    &problem,
+                )];
+            }
+            Vec::new()
+        }),
+    );
+}
+
+/// What a check-only landing of a tree with a `lanes/lanes.toml` that pulls says, with
+/// `pools.enabled` as given.
+fn landing_with_pulls(enabled: bool, cx: &mut TestAppContext) -> LandingResult {
+    cx.update(|cx| {
+        init_with_store(cx);
+        install_contributor(
+            Contributor {
+                name: "lanes",
+                contribute: pulls_folder,
+            },
+            cx,
+        );
+        install_contributor(
+            Contributor {
+                name: "pools",
+                contribute: pulls_extension,
+            },
+            cx,
+        );
+        // On first, then as asked: the rules are rebuilt by a settings change.
+        user_settings(r#"{"pools": {"enabled": true}}"#, cx);
+    });
+    cx.update(|cx| user_settings(&format!(r#"{{"pools": {{"enabled": {enabled}}}}}"#), cx));
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    cx.update(|cx| repo.use_registered_checks(cx));
+    let copy = new_copy(&repo, "amber-otter-0001", &Author::agent("chat 1"));
+    crate::test_support::write_definition(&copy, "lanes/lanes.toml", "pulls = []\n");
+    block_on(land_as(&repo, &copy.change_id, check_only(), start())).unwrap()
+}
+
+#[gpui::test]
+fn a_landing_with_pools_on_passes_the_schema_check_for_pulls(cx: &mut TestAppContext) {
+    let result = landing_with_pulls(true, cx);
+    let LandingResult::Checked { checks, .. } = &result else {
+        panic!("expected a checked landing: {result:?}");
+    };
+    let schema = checks.iter().find(|check| check.check == "schema").unwrap();
+    assert!(matches!(schema.outcome, CheckOutcome::Pass), "{schema:?}");
+}
+
+#[gpui::test]
+fn a_landing_with_pools_off_is_refused_for_pulls(cx: &mut TestAppContext) {
+    let result = landing_with_pulls(false, cx);
+    let LandingResult::Checked { checks, .. } = &result else {
+        panic!("expected a checked landing: {result:?}");
+    };
+    let schema = checks.iter().find(|check| check.check == "schema").unwrap();
+    let CheckOutcome::Fail { message, .. } = &schema.outcome else {
+        panic!("expected the schema check to fail: {schema:?}");
+    };
+    assert!(
+        message.contains("pulls are not available yet"),
+        "{message:?}"
+    );
 }

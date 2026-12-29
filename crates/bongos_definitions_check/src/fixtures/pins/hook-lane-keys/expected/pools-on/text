@@ -1,7 +1,3 @@
-Definitions
-# false problem: removed by the lane keys change
-definitions/lanes/lanes.toml:7: lanes: unknown key "pools" in [kind.binding]
-
 Not checked (needs GitHub)
   token reach
   secrets
@@ -26,4 +22,4 @@ Machine checks not run
   program-interpreters
   open-projects
 
-1 problems (definitions 1, machine 0, hosted offline 0)
+definitions are clean

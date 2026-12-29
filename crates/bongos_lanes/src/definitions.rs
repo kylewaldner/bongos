@@ -9,8 +9,11 @@ use bongos_lanes_model::validate_lane_table;
 use bongos_lanes_model::{
     LaneTable, ValidationContext, parse, parse_accepting, prompt_lane_problems,
 };
-use bongos_project_repo::{Contributor, DefinitionRuleSet, RuleContext, install_contributor};
+use bongos_project_repo::{
+    Contributor, DefinitionRuleSet, FolderValidator, RuleContext, install_contributor,
+};
 use bongos_project_repo_model::Problem;
+use bongos_project_repo_model::layout::LANES_TABLE_FILE;
 use bongos_workflow_model::{
     Definition, DefinitionSource, Diagnostic, Severity, hook_folder, source::utf8,
 };
@@ -44,7 +47,22 @@ pub const RULES: Contributor = Contributor {
 /// `github` folder, and the prompt check of workflow validation.
 pub fn contribute(set: &mut DefinitionRuleSet, _context: &RuleContext) {
     set.add_fn_hook(prompt_lane_diagnostics);
-    set.add_folder(LANES_FOLDER, validate_folder);
+    // The lane table keys other features declared with `extends` are read from the rule set the
+    // validator runs in, so two rule sets in one process judge by their own contributors.
+    set.add_folder_validator(
+        LANES_FOLDER,
+        FolderValidator::new(
+            std::any::type_name_of_val(&validate_folder),
+            |path, text, rules| {
+                let accepted = rules.accepted_keys(LANES_TABLE_FILE);
+                let accepted: Vec<&str> = accepted.iter().map(String::as_str).collect();
+                validate_folder_accepting(path, text, &accepted)
+                    .iter()
+                    .map(bongos_project_repo_model::Diagnostic::from_problem)
+                    .collect()
+            },
+        ),
+    );
     set.add_folder(GITHUB_FOLDER, validate_github_folder);
     set.add_folder(
         crate::github_host::HOSTED_FOLDER,
@@ -110,48 +128,12 @@ fn names_taken_as_known(table: &LaneTable) -> ValidationContext {
     context
 }
 
-static LANE_TABLE_FIELDS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-/// The lane table keys other features define (`kind.pulls`, `kind.binding.pools`,
-/// `kind.binding.hooks`). The table refuses such a key ("pulls are not available yet") until the
-/// feature that reads it registers it; its value is kept raw on the kind or binding either way.
-pub struct LaneTableFields;
-
-impl LaneTableFields {
-    /// Accepts `key` in the lane table; registering it twice keeps it once.
-    pub fn register(key: &str) {
-        let mut keys = LANE_TABLE_FIELDS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !keys.iter().any(|known| known == key) {
-            keys.push(key.to_string());
-        }
-    }
-
-    /// Refuses `key` again, as when the feature that reads it is turned off.
-    pub fn unregister(key: &str) {
-        LANE_TABLE_FIELDS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|known| known != key);
-    }
-
-    /// The keys registered now.
-    pub fn registered() -> Vec<String> {
-        LANE_TABLE_FIELDS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-}
-
 /// The problems of one file of the `lanes` folder: `path` is relative to `definitions/`. Only
-/// `lanes/lanes.toml` is read; each problem names its line. The keys registered with
-/// [`LaneTableFields`] are accepted.
+/// `lanes/lanes.toml` is read; each problem names its line. No key other features define is
+/// accepted: a rule set's validator accepts the keys its contributors declared with
+/// `DefinitionRuleSet::extends` (see [`contribute`]).
 pub fn validate_folder(path: &Path, text: &str) -> Vec<Problem> {
-    let registered = LaneTableFields::registered();
-    let accepted: Vec<&str> = registered.iter().map(String::as_str).collect();
-    validate_folder_accepting(path, text, &accepted)
+    validate_folder_accepting(path, text, &[])
 }
 
 /// [`validate_folder`] with the lane table keys `accepted` (key paths such as `kind.pulls`).

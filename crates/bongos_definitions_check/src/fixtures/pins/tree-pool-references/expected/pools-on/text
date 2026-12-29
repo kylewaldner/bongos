@@ -1,6 +1,4 @@
 Definitions
-# false problem: removed by the lane keys change
-definitions/lanes/lanes.toml:7: lanes: pulls are not available yet
 definitions/lanes/lanes.toml:7: pool-references: queue `ghost` is not declared in queues/queues.toml
 
 Not checked (needs GitHub)
@@ -27,4 +25,4 @@ Machine checks not run
   program-interpreters
   open-projects
 
-2 problems (definitions 2, machine 0, hosted offline 0)
+1 problems (definitions 1, machine 0, hosted offline 0)
