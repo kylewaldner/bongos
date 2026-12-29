@@ -26,9 +26,21 @@ fn run(
     read: Reader<'_>,
     writes: &dyn Fn(&Proposal) -> Box<dyn Writes>,
 ) -> ApplyOutput {
+    run_line(world, verb, &world.line(verb), no_wait, nonce, read, writes)
+}
+
+/// The apply of `verb` for `line`.
+fn run_line(
+    world: &World,
+    verb: PlanVerb,
+    line: &str,
+    no_wait: bool,
+    nonce: &str,
+    read: Reader<'_>,
+    writes: &dyn Fn(&Proposal) -> Box<dyn Writes>,
+) -> ApplyOutput {
     ready(world);
     let hub = &world.hub;
-    let line = world.line(verb);
     let root = world.keys.root.key_id().to_string();
     let approval = world.keys.approval();
     let step: &dyn JobClock = &StepClock::new();
@@ -44,7 +56,7 @@ fn run(
         &ApplyRequest {
             verb,
             project_id: PROJECT_ID,
-            line: Some(&line),
+            line: Some(line),
             input: &world.input,
             forge: &**hub,
             writes_for: writes,
@@ -196,10 +208,13 @@ fn requirement_missing() -> ApplyOutput {
 
 fn offline_refusal() -> ApplyOutput {
     let mut world = green(false);
+    // Signed before the plan is refused: the line is of the plan the person confirmed.
+    let line = world.line(PlanVerb::SetUp);
     world.input.local_authority = true;
-    run(
+    run_line(
         &world,
         PlanVerb::SetUp,
+        &line,
         false,
         "n-offline",
         &mut none,
@@ -248,6 +263,7 @@ const GOLDEN: &[Golden] = &[
 #[test]
 fn the_apply_output_for_each_outcome_is_frozen() {
     for golden in GOLDEN {
+        eprintln!("starting {}", golden.name);
         let output = (golden.output)();
         eprintln!(
             "=== {}\ncode {}\n--- stdout\n{}\n--- stderr\n{}",
