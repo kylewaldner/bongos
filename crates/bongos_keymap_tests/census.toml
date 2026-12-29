@@ -28,6 +28,7 @@ mcp_keymap_tests = 0
 mcp_keymap_tests_moved = 2
 meta_key_gaps_keymap_tests = 233
 meta_key_keymap_tests = 491
+meta_key_keymap_tests_moved = 3
 minibuffer_keymap_tests = 341
 minibuffer_style_keymap_tests = 21
 navigation_keymap_tests = 102
