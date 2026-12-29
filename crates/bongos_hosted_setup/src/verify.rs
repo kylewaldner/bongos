@@ -86,6 +86,7 @@ pub fn exit_class(kind: VerifyKind) -> ExitClass {
         VerifyKind::Pending | VerifyKind::NotStarted => ExitClass::Pending,
         VerifyKind::Verified { passed: false }
         | VerifyKind::DispatchFailed
-        | VerifyKind::Failed => ExitClass::Refused,
+        | VerifyKind::Failed
+        | VerifyKind::Refused => ExitClass::Refused,
     }
 }
