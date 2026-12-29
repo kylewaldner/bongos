@@ -269,7 +269,9 @@ pub fn build_env_in(
 ) -> Vec<(String, String)> {
     let mut env: BTreeMap<String, String> =
         build_env(base, warm_env, secrets).into_iter().collect();
-    let uses_sccache = env.get("RUSTC_WRAPPER").is_some_and(|wrapper| wrapper.contains("sccache"))
+    let uses_sccache = env
+        .get("RUSTC_WRAPPER")
+        .is_some_and(|wrapper| wrapper.contains("sccache"))
         || env.keys().any(|name| name.starts_with("SCCACHE_"));
     if uses_sccache {
         env.entry("SCCACHE_BASEDIRS".to_string())
