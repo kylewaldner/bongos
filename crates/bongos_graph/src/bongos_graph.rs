@@ -85,9 +85,9 @@ const GRAPH_EDITS_ENABLED_KEY: &str = "graph_edits.enabled";
 /// `graph_edits.enabled` is on in `settings`), the names of the landing checks this crate registers and the `rebalance` amending check
 /// with its stamp path to `set`, whatever `settings` say: they are registered in every app.
 pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
-    set.add_hook(validate_hook::check_rebalancer);
+    set.add_fn_hook(validate_hook::check_rebalancer);
     if settings.bool_at(GRAPH_EDITS_ENABLED_KEY, false) {
-        set.add_hook(validate_hook::check_projects);
+        set.add_fn_hook(validate_hook::check_projects);
     }
     set.add_check_name(review_checks::GRAPH_REVIEW_CHECK);
     set.add_check_name(review_checks::GRAPH_SETTINGS_CHECK);
@@ -223,8 +223,8 @@ fn register_rebalancer(cx: &mut App) {
         bongos_work_engine::project_repos::OpenProjectRepos::global(cx),
         cx,
     );
-    let mut rules = DefinitionRuleSet::new();
-    rules.add_hook(validate_hook::check_rebalancer);
+    let mut rules = DefinitionRuleSet::default();
+    rules.add_fn_hook(validate_hook::check_rebalancer);
     DefinitionFolders::register_all(&rules, cx);
 }
 

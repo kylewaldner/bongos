@@ -237,7 +237,7 @@ fn the_rule_set_judges_the_task_check_sets_of_a_tree_as_checks_valid_does() {
         ]
         .map(|(path, text)| (path.to_string(), text.into_bytes())),
     );
-    let mut set = DefinitionRuleSet::new();
+    let mut set = DefinitionRuleSet::default();
     contribute(&mut set, &CheckSettings::empty());
     let found = set.tree_problems(&files.view());
 

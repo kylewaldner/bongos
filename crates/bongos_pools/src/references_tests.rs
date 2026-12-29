@@ -862,7 +862,7 @@ fn the_rule_set_judges_the_references_of_a_tree_as_pool_references_does() {
     );
 
     // The switch the landing check reads stays off: the tree check reads the settings only.
-    let mut on = DefinitionRuleSet::new();
+    let mut on = DefinitionRuleSet::default();
     contribute(
         &mut on,
         &CheckSettings::empty().with("pools.enabled", true.into()),
@@ -883,7 +883,7 @@ fn the_rule_set_judges_the_references_of_a_tree_as_pool_references_does() {
     let landing = reference_outcome(&files.view(), OtherWorkflows::Unknown);
     assert_eq!(outcome_problems(POOL_REFERENCES, &landing), found);
 
-    let mut off = DefinitionRuleSet::new();
+    let mut off = DefinitionRuleSet::default();
     contribute(&mut off, &CheckSettings::empty());
     assert!(off.tree_checks().is_empty());
 }

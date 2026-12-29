@@ -11,7 +11,9 @@ use bongos_project_repo_model::checks::{
     RELEASE_PIN_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK, SizeLimits, no_cycle,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE, TASK_FILE};
-use bongos_project_repo_model::{DefinitionTree, FileChange, Problem, RelPath, summarize};
+use bongos_project_repo_model::{
+    DefinitionTree, Diagnostic, FileChange, Problem, RelPath, summarize,
+};
 
 use crate::builtin_checks::{
     declarations_outcome, no_state_outcome, references_outcome, release_pin_outcome,
@@ -210,15 +212,59 @@ pub struct TreeProblem {
     pub machine_dependent: bool,
 }
 
+impl TreeProblem {
+    /// The finding this problem is. A machine dependent problem names no workflow, so its
+    /// dependence is on the empty name.
+    pub fn to_diagnostic(&self) -> Diagnostic {
+        let mut diagnostic = Diagnostic::from_problem(&self.problem);
+        diagnostic.rule = self.rule.clone();
+        if self.machine_dependent {
+            diagnostic = diagnostic.machine_dependent_on(String::new());
+        }
+        diagnostic
+    }
+
+    /// The problem `diagnostic` is; the inverse of [`Self::to_diagnostic`].
+    pub fn from_diagnostic(diagnostic: &Diagnostic) -> Self {
+        Self {
+            rule: diagnostic.rule.clone(),
+            problem: diagnostic.to_problem(),
+            machine_dependent: diagnostic.machine.is_some(),
+        }
+    }
+}
+
 /// What a tree check is: its function over the files of a tree, with the rule set it runs in.
-pub type TreeCheckFn =
-    Arc<dyn Fn(&TreeFiles, &DefinitionRuleSet) -> Vec<TreeProblem> + Send + Sync>;
+/// It leaves each finding's `rule` empty; the set stamps the check's name.
+pub type TreeCheckFn = Arc<dyn Fn(&TreeFiles, &DefinitionRuleSet) -> Vec<Diagnostic> + Send + Sync>;
 
 /// A named check over the files of one tree.
 #[derive(Clone)]
 pub struct TreeCheck {
     pub name: String,
     pub run: TreeCheckFn,
+}
+
+impl TreeCheck {
+    /// What the check finds in `files`, each finding with an empty `rule` stamped with the
+    /// check's name.
+    pub fn diagnostics(&self, files: &TreeFiles, rules: &DefinitionRuleSet) -> Vec<Diagnostic> {
+        let mut found = (self.run)(files, rules);
+        for diagnostic in &mut found {
+            if diagnostic.rule.is_empty() {
+                diagnostic.rule = self.name.clone();
+            }
+        }
+        found
+    }
+
+    /// [`Self::diagnostics`] as problems.
+    pub fn problems(&self, files: &TreeFiles, rules: &DefinitionRuleSet) -> Vec<TreeProblem> {
+        self.diagnostics(files, rules)
+            .iter()
+            .map(TreeProblem::from_diagnostic)
+            .collect()
+    }
 }
 
 /// The problems of `outcome`, one per line of a refusal, each `rule`'s. A line is machine

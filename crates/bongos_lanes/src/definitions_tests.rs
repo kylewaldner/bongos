@@ -107,12 +107,16 @@ fn hook_on_disk(
     definition: &bongos_workflow_model::Definition,
     dir: &Path,
 ) -> Vec<bongos_workflow_model::Diagnostic> {
-    bongos_workflow::run_hooks_on_disk(&[prompt_lane_diagnostics], definition, dir)
+    bongos_workflow::run_hooks_on_disk(
+        &[bongos_workflow::NamedHook::from_fn(prompt_lane_diagnostics)],
+        definition,
+        dir,
+    )
 }
 
 /// A rule set holding what lanes contribute.
 fn rules() -> bongos_project_repo::DefinitionRuleSet {
-    let mut set = bongos_project_repo::DefinitionRuleSet::new();
+    let mut set = bongos_project_repo::DefinitionRuleSet::default();
     crate::definitions::contribute(&mut set, &bongos_project_repo::CheckSettings::empty());
     set
 }
@@ -167,7 +171,7 @@ fn lanes_a_landing_whose_prompt_names_a_lane_instance_is_refused_by_line() {
     let refusals = bongos_workflow::landing::problems(
         &definitions.join("workflows"),
         &["implement".to_string()],
-        &[prompt_lane_diagnostics],
+        &[bongos_workflow::NamedHook::from_fn(prompt_lane_diagnostics)],
     );
     assert_eq!(
         refusals,

@@ -267,7 +267,7 @@ fn sync_registration(cx: &mut App) {
         return;
     }
     cx.default_global::<Registration>().registered = true;
-    let mut rules = DefinitionRuleSet::new();
+    let mut rules = DefinitionRuleSet::default();
     contribute(
         &mut rules,
         &CheckSettings::empty().with(ENABLED_KEY, enabled.into()),
@@ -608,7 +608,7 @@ pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
         return;
     }
     set.add_check_name(POOL_REFERENCES);
-    set.add_hook(workflow_reference_diagnostics);
+    set.add_fn_hook(workflow_reference_diagnostics);
     set.add_tree_check(POOL_REFERENCES, |files, rules| {
         let rules = rules.clone();
         let unresolved = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));

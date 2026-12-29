@@ -61,10 +61,10 @@ pub fn check(files: &DefinitionFiles, facts: &MachineFacts, settings: &CheckSett
     let view = owned.view();
     let mut rules = rule_set(settings);
     // The open projects are this machine's: the hook runs below only with the facts.
-    let projects_hook = rules.remove_hook(bongos_graph::validate_hook::check_projects);
+    let projects_hook = rules.remove_fn_hook(bongos_graph::validate_hook::check_projects);
     // The pools hook reads the workflow folders the engine set in this process, from disk: it
     // runs below with the resolver of these files instead.
-    let pools_hook = rules.remove_hook(bongos_pools::workflow_reference_diagnostics);
+    let pools_hook = rules.remove_fn_hook(bongos_pools::workflow_reference_diagnostics);
     let resolver = resolver(&tree);
     rules.set_workflow_resolver(resolver.clone());
 
@@ -224,7 +224,7 @@ fn tree_checks(
         found.ran.insert(PROFILE_LAYER);
     }
     for check in rules.tree_checks() {
-        for problem in (check.run)(view, rules) {
+        for problem in check.problems(view, rules) {
             if problem.machine_dependent {
                 found.unresolved(facts, &check.name, problem.problem);
             } else {

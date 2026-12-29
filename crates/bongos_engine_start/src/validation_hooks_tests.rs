@@ -76,7 +76,7 @@ fn write(root: &Path, files: &BTreeMap<String, String>) {
 
 /// The rule set the crates contribute with `settings`.
 fn contributed(settings: &CheckSettings) -> DefinitionRuleSet {
-    let mut set = DefinitionRuleSet::new();
+    let mut set = DefinitionRuleSet::default();
     bongos_lanes::contribute(&mut set, settings);
     bongos_unattended::policy::contribute(&mut set, settings);
     bongos_pools::contribute(&mut set, settings);
@@ -210,7 +210,7 @@ fn a_rule_set_without_a_crates_hook_omits_its_diagnostics() {
     let full = reports(&contributed(&everything_on()), &memory);
     assert!(full.iter().all(|(_, found)| !found.is_empty()));
 
-    let mut lanes_only = DefinitionRuleSet::new();
+    let mut lanes_only = DefinitionRuleSet::default();
     bongos_lanes::contribute(&mut lanes_only, &CheckSettings::empty());
     let lanes = reports(&lanes_only, &memory);
     let found = |reports: &[(String, Vec<String>)], name: &str| {
@@ -237,7 +237,7 @@ fn the_pools_hook_runs_with_the_enabled_flag_off_when_the_settings_turn_pools_on
     // pools on, and the hook runs with the `ENABLED` atomic still off. It touches no shared global:
     // nothing in this process turns pools on in the app, so that flag stays off.
     let on = CheckSettings::empty().with("pools.enabled", true.into());
-    let mut set = DefinitionRuleSet::new();
+    let mut set = DefinitionRuleSet::default();
     bongos_pools::contribute(&mut set, &on);
     let files = files();
     let found = set.hook_diagnostics(&definition(&files, "implement"), &Memory(files.clone()));
@@ -245,7 +245,7 @@ fn the_pools_hook_runs_with_the_enabled_flag_off_when_the_settings_turn_pools_on
         messages(&found),
         ["pool `jobs` is not declared in pools/pools.toml"]
     );
-    let mut off = DefinitionRuleSet::new();
+    let mut off = DefinitionRuleSet::default();
     bongos_pools::contribute(&mut off, &CheckSettings::empty());
     assert!(off.hooks().is_empty());
 }

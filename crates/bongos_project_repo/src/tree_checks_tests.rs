@@ -283,14 +283,14 @@ fn an_unresolved_workflow_name_is_machine_dependent_and_not_a_definitions_proble
     assert!(found[0].machine_dependent);
     assert!(found[0].problem.reason.contains("workflow nowhere"));
     // With no resolver nothing can be said, so nothing is reported.
-    let mut open = DefinitionRuleSet::new();
+    let mut open = DefinitionRuleSet::default();
     contribute_builtins(&mut open, &settings());
     assert!(of_rule(&open.tree_problems(&fixture.view()), REFERENCES_CHECK).is_empty());
 }
 
 #[test]
 fn no_change_relative_built_in_is_in_the_set() {
-    let mut rules = DefinitionRuleSet::new();
+    let mut rules = DefinitionRuleSet::default();
     contribute_builtins(&mut rules, &settings());
     let names: Vec<&str> = rules
         .tree_checks()

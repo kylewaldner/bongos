@@ -30,7 +30,7 @@ pub const CHECKS_VALID: &str = "checks-valid";
 /// the setting is read afresh by each run, so a registry that lands while it is off must still
 /// parse.
 pub fn register(cx: &mut App) {
-    let mut rules = DefinitionRuleSet::new();
+    let mut rules = DefinitionRuleSet::default();
     contribute(&mut rules, &CheckSettings::empty());
     DefinitionFolders::register_all(&rules, cx);
     LandingChecks::register(std::sync::Arc::new(ChecksValid), cx);

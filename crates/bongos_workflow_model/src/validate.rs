@@ -194,6 +194,9 @@ impl Default for Ceilings {
     }
 }
 
+/// The check another crate adds for a node key it lets nodes carry: what it finds in one node.
+pub type NodeKeyRule = std::sync::Arc<dyn Fn(&Node) -> Vec<Diagnostic> + Send + Sync>;
+
 /// What validation needs from outside the definition.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValidationContext {
