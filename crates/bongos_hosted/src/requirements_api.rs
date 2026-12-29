@@ -495,6 +495,19 @@ impl Api<'_> {
                 Ok(names) => names,
                 // A repository of a personal account has no organization.
                 Err(ForgeError::NotFound) => Vec::new(),
+                // GitHub answers a user-owned repository with HTTP 422 rather than 404; only an
+                // owner that is a user account is excused, so an organization's failure shows.
+                Err(ForgeError::Other(_))
+                    if matches!(
+                        self.forge.owner_is_user(
+                            self.call,
+                            slug.as_str().split('/').next().unwrap_or("")
+                        ),
+                        Ok(true)
+                    ) =>
+                {
+                    Vec::new()
+                }
                 Err(error) => {
                     let outcome = failure(
                         &error,
