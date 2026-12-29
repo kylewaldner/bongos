@@ -53,8 +53,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ::settings::Settings as _;
 use bongos_lanes::{JobRepositories, SummarySections};
 use bongos_project_repo::{
-    ApprovalHooks, Contributor, DefinitionFolders, DefinitionRuleSet, LandingChecks, RuleContext,
-    StateExporters, install_contributor, outcome_problems,
+    ApprovalHooks, Contributor, DefinitionRuleSet, LandingChecks, RuleContext, StateExporters,
+    install_contributor, outcome_problems,
 };
 use bongos_work_engine::registry_engine::NeedsYouRegistry;
 use bongos_work_engine::start_hooks::TaskStartHooks;
@@ -272,14 +272,12 @@ pub fn enable(sink: GraphEdits, cx: &mut App) {
     validate_hook::set_open_projects(bongos_work_engine::project_repos::OpenProjectRepos::global(
         cx,
     ));
-    DefinitionFolders::register_hook(validate_hook::check_projects, cx);
     ON.store(true, Ordering::SeqCst);
 }
 
 /// Unregisters the sink and the needs-you source; the validation check reports nothing.
 pub fn disable(cx: &mut App) {
     ON.store(false, Ordering::SeqCst);
-    DefinitionFolders::unregister_hook(validate_hook::check_projects, cx);
     GraphEditSinks::clear(cx);
     NeedsYouRegistry::remove_source(status::NEEDS_YOU_SOURCE, cx);
 }

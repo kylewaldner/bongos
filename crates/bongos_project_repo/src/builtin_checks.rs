@@ -28,7 +28,6 @@ use bongos_project_repo_model::{
 
 use crate::definition_rules::DefinitionRuleSet;
 use crate::git::{Git, TreeEntry};
-use crate::landing_checks::CheckRegistry;
 use crate::protected::{
     HostedProtectedInput, HostedTree, NOT_UTF8, ProtectedInput, hosted_protected, is_hosted_text,
     judged_kind, protected_changes,
@@ -343,7 +342,7 @@ pub(crate) fn staged_moves(ops: &[StateOp]) -> Vec<StagedTodoMove> {
 /// What the built-ins read besides the facts.
 pub(crate) struct BuiltinInput<'a> {
     pub(crate) facts: &'a ChangeFacts,
-    pub(crate) registry: &'a CheckRegistry,
+    pub(crate) rules: &'a DefinitionRuleSet,
     pub(crate) live: &'a LiveFacts,
     pub(crate) change_id: &'a str,
     pub(crate) meta: &'a ChangeMeta,
@@ -403,15 +402,13 @@ pub fn schema_check_files<'a>(
 }
 
 /// Check 1 over a tree: its layout and definitions, the project's `[[landing.checks]]`
-/// entries, and the files of the registered folders. The rule set is the registry's, and the
-/// problems are those of [`schema_check_files`] with the project's declarations between the
+/// entries, and the files of the registered folders. The problems are those of [`schema_check_files`] with the project's declarations between the
 /// definitions' and the folders'.
-pub(crate) fn schema_check(tree: &TreeFacts, registry: &CheckRegistry) -> Vec<Problem> {
-    let rules = registry.definition_rule_set();
+pub(crate) fn schema_check(tree: &TreeFacts, rules: &DefinitionRuleSet) -> Vec<Problem> {
     let mut problems = layout_and_definition_problems(
         tree.paths(),
         tree.files.clone(),
-        &rules,
+        rules,
         &rules.stamp_paths(),
     );
     if let Ok(definitions) = &tree.definitions
@@ -420,12 +417,9 @@ pub(crate) fn schema_check(tree: &TreeFacts, registry: &CheckRegistry) -> Vec<Pr
         let amending: Vec<&str> = rules.amending_names().collect();
         problems.extend(landing_declaration_problems(project, &amending));
         problems.extend(approval_policy_problems(project));
-        problems.extend(crate::declared_checks::entry_problems(
-            Some(project),
-            registry,
-        ));
+        problems.extend(crate::declared_checks::entry_problems(Some(project), rules));
     }
-    problems.extend(folder_problems(&tree.folder_files, &rules));
+    problems.extend(folder_problems(&tree.folder_files, rules));
     problems
 }
 
@@ -540,7 +534,7 @@ pub(crate) fn run_builtin(name: &str, input: &BuiltinInput) -> CheckOutcome {
     let parsed = facts.new.definitions.as_ref();
     match name {
         SCHEMA_CHECK => {
-            let problems = schema_check(&facts.new, input.registry);
+            let problems = schema_check(&facts.new, input.rules);
             let list: Vec<String> = problems.iter().map(ToString::to_string).collect();
             CheckOutcome::from_refusals(if list.is_empty() {
                 Vec::new()
@@ -562,8 +556,7 @@ pub(crate) fn run_builtin(name: &str, input: &BuiltinInput) -> CheckOutcome {
                     .as_ref()
                     .ok()
                     .map(|master| (master, &facts.summary));
-                let rules = input.registry.definition_rule_set();
-                references_outcome(tree, change, &paths, &rules).0
+                references_outcome(tree, change, &paths, input.rules).0
             }
             Err(_) => CheckOutcome::no_verdict(UNPARSED),
         },

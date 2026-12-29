@@ -47,6 +47,7 @@ fn request(source: AddExistingSource, remote: Option<String>) -> AddExistingRequ
         state_branch: DEFAULT_STATE_BRANCH.to_string(),
         remote,
         checks: None,
+        rules: None,
         timeout: None,
         secret_patterns: crate::snapshot_tests::PATTERNS.map(str::to_string).to_vec(),
     }
