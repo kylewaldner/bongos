@@ -1,5 +1,5 @@
 use super::*;
-use crate::clock::{Clock, FakeClock};
+use crate::clock::FakeClock;
 
 fn event(source: Source, kind: Option<&str>) -> Event {
     Event {
@@ -158,13 +158,13 @@ fn detached_delivers() {
 fn dedupe_drops_within_window_and_expires() {
     let clock = FakeClock::new();
     let mut dedupe = Dedupe::new();
-    assert!(dedupe.check("a", clock.now()));
+    assert!(dedupe.check("a", clock.elapsed()));
     clock.advance(Duration::from_secs(599));
-    assert!(!dedupe.check("a", clock.now()));
+    assert!(!dedupe.check("a", clock.elapsed()));
     // The duplicate did not refresh the stamp.
     clock.advance(Duration::from_secs(1));
-    assert!(dedupe.check("a", clock.now()));
-    assert!(!dedupe.check("a", clock.now()));
+    assert!(dedupe.check("a", clock.elapsed()));
+    assert!(!dedupe.check("a", clock.elapsed()));
 }
 
 #[test]
