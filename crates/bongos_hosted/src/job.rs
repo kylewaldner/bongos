@@ -205,6 +205,8 @@ pub trait JobHost {
     /// Whether `hosted/cancel-<run id>` exists for the hosted run this job belongs to (a fresh
     /// read, not the mirror of the last pruning fetch). `false` for a job with no run identity.
     fn cancel_requested(&mut self) -> Result<bool, String>;
+    /// The text with every secret and private name replaced.
+    fn scrub(&self, text: &str) -> String;
     /// `github prepare`.
     fn prepare(&mut self) -> Result<String, String>;
     /// The runner preflight: the profile's install actions, then verify.
@@ -364,6 +366,31 @@ pub fn run_job(
     }
 }
 
+/// The most lines of a failed step's text the job log carries.
+const FAILURE_TAIL_LINES: usize = 20;
+/// The most bytes of a failed step's text the job log carries.
+const FAILURE_TAIL_BYTES: usize = 4096;
+
+/// Logs the tail of a failed step's text, scrubbed by the host before the cut so the cut cannot
+/// split a secret, one line per `log` call prefixed with the step.
+fn log_failure_tail(
+    host: &dyn JobHost,
+    step: &str,
+    text: &str,
+    log: &mut dyn FnMut(&str),
+) {
+    let scrubbed = host.scrub(text);
+    let lines: Vec<&str> = scrubbed.lines().collect();
+    let tail = lines[lines.len().saturating_sub(FAILURE_TAIL_LINES)..].join("\n");
+    let mut start = tail.len().saturating_sub(FAILURE_TAIL_BYTES);
+    while !tail.is_char_boundary(start) {
+        start += 1;
+    }
+    for line in tail[start..].lines().filter(|line| !line.trim().is_empty()) {
+        log(&format!("github job: {step}: {line}"));
+    }
+}
+
 /// Everything between the host's start and its stop.
 fn run_started(
     host: &mut dyn JobHost,
@@ -406,6 +433,7 @@ fn run_started(
                 log(&format!(
                     "github job: {step} failed ({what}); see the detail file in the state directory"
                 ));
+                log_failure_tail(host, step, &text, log);
                 return EXIT_NOT_READY;
             }
         }
@@ -431,6 +459,7 @@ fn run_started(
                 log(
                     "github job: firing failed (the trigger); see the detail file in the state directory",
                 );
+                log_failure_tail(host, "firing", &text, log);
             }
         }
     }
@@ -487,6 +516,7 @@ fn start_lanes(
         } else {
             "github job: lanes start failed (the lane); see the detail file in the state directory"
         });
+        log_failure_tail(host, "lanes start", &text, log);
         // The lanes may have started their dispatcher before the refusal.
         if let Err(text) = host.stop_lanes() {
             host.record("lanes stop", &text);

@@ -123,6 +123,15 @@ impl JobHost for CliJobHost<'_> {
             .map_err(|failure| start_failed(&failure, self.env).stderr)
     }
 
+    fn scrub(&self, text: &str) -> String {
+        let secrets: Vec<String> = super::hosted_setup_cli::SECRET_VARIABLES
+            .iter()
+            .filter_map(|name| self.env.var(name))
+            .filter(|value| !value.is_empty())
+            .collect();
+        bongos_hosted::scrub::Scrub::new(secrets, Vec::<String>::new(), None).text(text)
+    }
+
     fn hosted_status(&mut self) -> Result<Value, String> {
         let text = self.github("status", json!({ "json": true }))?;
         Self::json(&text)
