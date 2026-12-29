@@ -8,6 +8,7 @@ pub mod cases;
 #[cfg(any(test, feature = "test-support"))]
 pub mod check;
 pub mod escape;
+mod heuristics;
 mod redactor;
 mod secret;
 pub mod walk;
@@ -17,6 +18,8 @@ pub use secret::SecretValue;
 
 #[cfg(test)]
 mod cases_tests;
+#[cfg(test)]
+mod heuristics_tests;
 #[cfg(test)]
 mod redactor_tests;
 #[cfg(test)]
