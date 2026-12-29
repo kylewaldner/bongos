@@ -1896,7 +1896,7 @@ fn the_has_begun_scan_is_a_start_a_gate_or_a_merge() {
         started(&plan, 1)
     ]));
     assert!(record_reference::has_begun(&[Event::GateOpened {
-        key: plan.clone(),
+        key: plan,
         question: String::new(),
         person_only: true,
     }]));
