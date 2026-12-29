@@ -126,7 +126,9 @@ pub use mixed::{
     MachineHalfUnwritten, MixedTransacted, transact_mixed, transact_mixed_in_background,
     transact_mixed_remote,
 };
-pub use nodes::{PoolsNodeAdmission, PoolsNodes, node_needs, validate_node_needs, wait_line};
+pub use nodes::{
+    PoolsNodeAdmission, PoolsNodes, node_needs, parse_node_needs, validate_node_needs, wait_line,
+};
 pub use participant::{
     Notices, PoolsParticipant, host_notice, keeps_broker_on_start, pool_configs,
 };
@@ -609,6 +611,11 @@ pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
     }
     set.add_check_name(POOL_REFERENCES);
     set.add_hook(workflow_reference_diagnostics);
+    // What the app registers while pools are on, for a check that has no app.
+    for key in LANE_TABLE_KEYS {
+        set.add_lane_table_key(key);
+    }
+    set.set_needs(parse_node_needs);
     set.add_tree_check(POOL_REFERENCES, |files, rules| {
         let rules = rules.clone();
         let unresolved = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));

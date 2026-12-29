@@ -17,6 +17,9 @@ pub const WORKFLOWS_FOLDER: &str = "workflows";
 /// nothing about what it cannot read.
 pub type ValidationHook = fn(&Definition, &dyn DefinitionSource) -> Vec<Diagnostic>;
 
+/// The validator of a node's `needs`, set by the crate that reads it.
+pub type NeedsValidator = fn(&crate::definition::Node) -> Vec<Diagnostic>;
+
 /// Where `definition`'s own files are in the source a [`ValidationHook`] reads:
 /// `workflows/<name>`, with `/` separators and no trailing slash.
 pub fn hook_folder(definition: &Definition) -> String {

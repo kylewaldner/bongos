@@ -67,8 +67,7 @@ pub trait NodeAdmission: Send {
     fn run_ended(&mut self, run: &str);
 }
 
-/// The validator of a node's `needs`, set by the crate that reads it.
-pub type NeedsValidator = fn(&Node) -> Vec<Diagnostic>;
+pub use bongos_workflow_model::NeedsValidator;
 
 static NEEDS_VALIDATOR: Mutex<Option<NeedsValidator>> = Mutex::new(None);
 
@@ -103,6 +102,15 @@ impl NodeNeeds {
         let validator = *NEEDS_VALIDATOR
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::check_with(definition, validator)
+    }
+
+    /// [`NodeNeeds::check`] with `validator` instead of the one set in this process: "not
+    /// available" when it is `None`.
+    pub fn check_with(
+        definition: &Definition,
+        validator: Option<NeedsValidator>,
+    ) -> Vec<Diagnostic> {
         definition
             .nodes
             .iter()
