@@ -49,13 +49,23 @@ pub fn write_atomic(path: &Path, record: &InstallRecord, _nonce: &str) -> std::i
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(dir)?;
     let bytes = serde_json::to_vec_pretty(record).map_err(std::io::Error::other)?;
-    bongos_core::fs::write_atomic_with_options(
+    let result = bongos_core::fs::write_atomic_with_options(
         path,
         &bytes,
         bongos_core::fs::WriteOptions {
             mode: bongos_core::fs::FileMode::KeepOrUmask,
         },
-    )
+    );
+    settle_write(path, &bytes, result)
+}
+
+/// An error that comes after the rename (the directory sync) is ignored when the file already
+/// holds `bytes`, as the earlier writer ignored it.
+fn settle_write(path: &Path, bytes: &[u8], result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(_) if fs::read(path).is_ok_and(|on_disk| on_disk == bytes) => Ok(()),
+        other => other,
+    }
 }
 
 /// Reads the record. A file that cannot be parsed, or has a newer version, is moved aside to

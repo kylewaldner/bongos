@@ -1,4 +1,5 @@
 use std::fs::{self, File};
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -9,7 +10,7 @@ use tempfile::TempDir;
 use crate::index::{Fingerprint, Index, IndexEntry, SortChoice, SortKey};
 use crate::names::NameError;
 use crate::note::{NoteId, NoteMeta, ScratchClock, ScratchDirs};
-use crate::store::{NoteNameError, NoteStore, WriteOutcome};
+use crate::store::{NoteNameError, NoteStore, WriteOutcome, settle_write};
 
 struct FixedClock(DateTime<Utc>);
 
@@ -889,4 +890,21 @@ fn rewriting_a_world_readable_note_leaves_it_private() {
     assert_eq!(fs::read(&path).unwrap(), b"# Private\nmore\n");
     let mode = fs::metadata(&path).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn a_write_error_with_the_new_bytes_on_disk_is_a_late_error() {
+    let (_temp, dirs) = scratch();
+    let path = dirs.root.join("late.md");
+    fs::write(&path, b"new").unwrap();
+    let late = settle_write(Err(io::Error::other("sync")), || {
+        fs::read(&path).is_ok_and(|on_disk| on_disk == b"new")
+    });
+    assert!(matches!(late, Ok(Some(_))));
+    fs::write(&path, b"old").unwrap();
+    let failed = settle_write(Err(io::Error::other("rename")), || {
+        fs::read(&path).is_ok_and(|on_disk| on_disk == b"new")
+    });
+    assert!(failed.is_err());
+    assert!(matches!(settle_write(Ok(()), || false), Ok(None)));
 }

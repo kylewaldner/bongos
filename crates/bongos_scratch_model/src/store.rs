@@ -379,11 +379,10 @@ impl NoteStore {
         }
 
         // Errors up to and including the rename leave the old file and entry whole.
-        write_atomic(&path, text.as_bytes())?;
+        let mut late_error = write_note_file(&path, text.as_bytes())?;
         // From here the new text is on disk, so the caller must get its fingerprint: a later
-        // failure (metadata, index save) is recorded in `index_error` and the index
+        // failure (folder sync, metadata, index save) is recorded in `index_error` and the index
         // is saved again by the next write instead of failing this one.
-        let mut late_error: Option<io::Error> = None;
         let mtime = match fs::metadata(&path).and_then(|metadata| mtime_of(&metadata)) {
             Ok(mtime) => mtime,
             Err(error) => {
@@ -720,6 +719,25 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
             mode: bongos_core::fs::FileMode::AlwaysPrivate,
         },
     )
+}
+
+/// Writes a note file. `Ok(Some(error))` means the new bytes are on disk and only a step after
+/// the rename (the folder sync) failed; `Err` means the file was not replaced.
+fn write_note_file(target: &Path, bytes: &[u8]) -> io::Result<Option<io::Error>> {
+    let result = write_atomic(target, bytes);
+    settle_write(result, || fs::read(target).is_ok_and(|on_disk| on_disk == bytes))
+}
+
+/// Turns the error of a write into a late error when the target already holds the new bytes.
+pub(crate) fn settle_write(
+    result: io::Result<()>,
+    holds_new_bytes: impl FnOnce() -> bool,
+) -> io::Result<Option<io::Error>> {
+    match result {
+        Ok(()) => Ok(None),
+        Err(error) if holds_new_bytes() => Ok(Some(error)),
+        Err(error) => Err(error),
+    }
 }
 
 fn sync_dir(dir: &Path) -> io::Result<()> {
