@@ -18,7 +18,8 @@
 //! hosted jobs ([`crate::github_branch`]).
 //!
 //! The writer also serves `verify-job`, for `github verify-job`: the runner checks of the verify
-//! job (the sandbox, the agent CLI, each clone, the profile check [`set_runner_verify`] gives), then
+//! job (first the profile check [`set_runner_verify`] gives, whose install steps may install what
+//! the others look for, then the sandbox, the agent CLI and each clone), then
 //! [`bongos_hosted::verify_job::run_verify_job`], which reads the host's files and writes
 //! `hosted/verify` last, by one swap.
 
@@ -263,7 +264,8 @@ pub type HostedSettingsObserver = Rc<dyn Fn(Option<&HostedSettings>, &mut App)>;
 pub type RunnerPreflight = Rc<dyn Fn(&str, &mut App) -> Task<Result<(), String>>>;
 
 /// Runs the profile check of the verify job for the project with this id: the profile's install
-/// actions, then `profile verify --deep`. `Ok` says what passed, an error why it failed.
+/// actions, then `profile verify --deep`. `Ok` says what passed, an error why it failed. It runs
+/// before the job's sandbox and agent checks, so they see what the install actions installed.
 pub type RunnerVerify = Rc<dyn Fn(&str, &mut App) -> Task<Result<String, String>>>;
 
 /// What the trigger step of the dispatcher pass is built from: the project, its authority's
@@ -1057,7 +1059,8 @@ fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
     }
 }
 
-/// `github preflight`: the runner preflight the profile crate set; nothing when none is set.
+/// `github preflight`: the runner preflight the profile crate set, then the agent's health read
+/// again; nothing when none is set.
 pub(crate) fn preflight(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
     cx.spawn(async move |cx| {
         if in_transaction(&repo).await {
@@ -1072,6 +1075,10 @@ pub(crate) fn preflight(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> 
             None => Ok(json!({ "message": "no runner preflight" })),
             Some(check) => {
                 check.await.map_err(|problems| anyhow!(problems))?;
+                // The preflight's install steps may have installed the agent CLI: read its
+                // health again before the lane starts.
+                cx.update(bongos_workflow::engine::refresh_claude_check)
+                    .await;
                 Ok(json!({ "message": "the runner preflight passed" }))
             }
         }
@@ -5646,18 +5653,28 @@ impl RunnerChecks for RanChecks {
     }
 }
 
-/// The sandbox probe the verify job runs.
+/// The sandbox probe the verify job runs: a fresh one, as the profile's install steps may have
+/// installed the sandbox since this process first asked.
 pub(crate) const VERIFY_SANDBOX_PROBE: fn() -> bongos_confine::SandboxAvailability =
-    bongos_confine::sandbox_availability;
+    bongos_confine::sandbox_availability_now;
 
-/// The runner checks of the verify job on this runner, for `project`: the node sandbox (by
-/// `sandbox_probe`), the agent CLI, a clone of each of `repositories` and the profile check.
+/// The runner checks of the verify job on this runner, for `project`. The profile check runs
+/// first, as its install steps may install what the others look for; then the node sandbox (by
+/// `sandbox_probe`), the agent CLI (its health read again) and a clone of each of `repositories`.
 pub(crate) async fn runner_checks(
     project: &str,
     repositories: Vec<Repository>,
     sandbox_probe: impl FnOnce() -> bongos_confine::SandboxAvailability + Send + 'static,
     cx: &mut gpui::AsyncApp,
 ) -> Result<RanChecks> {
+    let profile = match cx.update(|cx| {
+        let hook = cx.try_global::<HostedHooks>()?.verify.clone()?;
+        Some(hook(project, cx))
+    }) {
+        Some(check) => check.await,
+        None => Err("no profile check is set in this process, so it could not run".into()),
+    };
+
     let sandbox = cx
         .background_spawn(async move {
             match sandbox_probe() {
@@ -5669,6 +5686,8 @@ pub(crate) async fn runner_checks(
         })
         .await;
 
+    cx.update(bongos_workflow::engine::refresh_claude_check)
+        .await;
     let waited = std::time::Instant::now();
     let agent = loop {
         if let Some(found) = cx.update(|cx| bongos_workflow::engine::claude_check_now(cx)) {
@@ -5698,14 +5717,6 @@ pub(crate) async fn runner_checks(
         .map_err(|error| error.failure_reason());
         clones.insert(repository.name.clone(), outcome);
     }
-
-    let profile = match cx.update(|cx| {
-        let hook = cx.try_global::<HostedHooks>()?.verify.clone()?;
-        Some(hook(project, cx))
-    }) {
-        Some(check) => check.await,
-        None => Err("no profile check is set in this process, so it could not run".into()),
-    };
 
     Ok(RanChecks {
         sandbox,
