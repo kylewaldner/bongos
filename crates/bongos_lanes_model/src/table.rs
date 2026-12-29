@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 use bongos_definition_reader::{KeyVerdict, LineIndex, Reader, SpanMessage};
+use bongos_pools_model::{Need, PullsEntry, parse_need, parse_pulls};
 use serde::Deserialize;
 use toml::Spanned;
 
@@ -168,6 +169,25 @@ pub struct LaneKind {
     pub runner: Option<Located<String>>,
     /// `pools`, `pulls` and `hooks` written on the kind, unparsed.
     pub raw: RawFields,
+    /// The entries of `pulls`, parsed once; empty unless `kind.pulls` is an accepted key.
+    pub pulls: Parsed<PullsEntry>,
+}
+
+/// The entries of a field that parsed, and those that did not (with today's error text), each
+/// with the line it was written at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parsed<T> {
+    pub values: Vec<Located<T>>,
+    pub errors: Vec<Located<String>>,
+}
+
+impl<T> Default for Parsed<T> {
+    fn default() -> Self {
+        Self {
+            values: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
 }
 
 impl LaneKind {
@@ -217,7 +237,7 @@ pub struct Ahead {
     pub cap: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Binding {
     pub line: usize,
     pub env: Vec<(String, Located<String>)>,
@@ -226,6 +246,69 @@ pub struct Binding {
     pub floors: Vec<Located<String>>,
     /// `pools`, `pulls` and `hooks` written in the binding, unparsed.
     pub raw: RawFields,
+    /// The entries of `pools`, parsed once; empty unless `kind.binding.pools` is accepted.
+    pub pools: Parsed<Need>,
+    /// The hooks of `hooks` as written, each with its located value; empty unless
+    /// `kind.binding.hooks` is accepted.
+    pub hooks: Vec<(String, Located<toml::Value>)>,
+}
+
+// Hook values are parsed TOML, which equals itself except for a NaN float (see `RawFields`).
+impl Eq for Binding {}
+
+fn typed_pulls(raw: Option<&Located<toml::Value>>) -> Parsed<PullsEntry> {
+    let mut parsed = Parsed::default();
+    for entry in raw.into_iter().flat_map(|pulls| {
+        parse_pulls(&pulls.value, pulls.line)
+            .into_iter()
+            .map(|e| (pulls.line, e))
+    }) {
+        match entry {
+            (line, Ok(value)) => parsed.values.push(Located { line, value }),
+            (line, Err(value)) => parsed.errors.push(Located { line, value }),
+        }
+    }
+    parsed
+}
+
+fn typed_pools(raw: Option<&Located<toml::Value>>) -> Parsed<Need> {
+    let mut parsed = Parsed::default();
+    let Some(pools) = raw else {
+        return parsed;
+    };
+    let entries = match &pools.value {
+        toml::Value::Array(entries) => entries.iter().collect(),
+        entry => vec![entry],
+    };
+    for entry in entries {
+        let line = pools.line;
+        match parse_need(entry) {
+            Ok(value) => parsed.values.push(Located { line, value }),
+            Err(value) => parsed.errors.push(Located { line, value }),
+        }
+    }
+    parsed
+}
+
+fn typed_hooks(raw: Option<&Located<toml::Value>>) -> Vec<(String, Located<toml::Value>)> {
+    match raw {
+        Some(Located {
+            line,
+            value: toml::Value::Table(table),
+        }) => table
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.clone(),
+                    Located {
+                        line: *line,
+                        value: value.clone(),
+                    },
+                )
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,6 +376,7 @@ impl LaneTable {
                 binding: None,
                 runner: None,
                 raw: RawFields::default(),
+                pulls: Parsed::default(),
             }],
             rules: Vec::new(),
             pins: Vec::new(),
@@ -497,7 +581,7 @@ pub fn parse_accepting(text: &str, accepted: &[&str]) -> Result<LaneTable, Parse
     let kinds = raw
         .kind
         .into_iter()
-        .map(|kind| convert_kind(kind, &lines, &mut diagnostics))
+        .map(|kind| convert_kind(kind, &lines, accepted, &mut diagnostics))
         .collect();
 
     let mut rules = raw
@@ -621,6 +705,7 @@ fn non_negative(
 fn convert_kind(
     kind: Spanned<RawKind>,
     lines: &LineIndex,
+    accepted: &[&str],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> LaneKind {
     let line = lines.line_of(&kind);
@@ -652,7 +737,7 @@ fn convert_kind(
     });
     let binding = raw
         .binding
-        .map(|binding| convert_binding(binding, lines, diagnostics));
+        .map(|binding| convert_binding(binding, lines, accepted, diagnostics));
     let runner = raw.runner.map(|runner| {
         if !is_runner_label(runner.get_ref()) {
             diagnostics.push(Diagnostic {
@@ -673,6 +758,11 @@ fn convert_kind(
             ("hooks", raw.hooks),
         ],
     );
+    let pulls = if accepted.contains(&"kind.pulls") {
+        typed_pulls(raw_fields.get("pulls"))
+    } else {
+        Parsed::default()
+    };
     LaneKind {
         runner,
         name,
@@ -689,12 +779,14 @@ fn convert_kind(
         unattended: raw.unattended,
         binding,
         raw: raw_fields,
+        pulls,
     }
 }
 
 fn convert_binding(
     binding: Spanned<RawBinding>,
     lines: &LineIndex,
+    accepted: &[&str],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Binding {
     let line = lines.line_of(&binding);
@@ -744,6 +836,24 @@ fn convert_binding(
             }
         })
         .collect();
+    let raw_fields = RawFields::collect(
+        lines,
+        [
+            ("pools", raw.pools),
+            ("pulls", raw.pulls),
+            ("hooks", raw.hooks),
+        ],
+    );
+    let pools = if accepted.contains(&"kind.binding.pools") {
+        typed_pools(raw_fields.get("pools"))
+    } else {
+        Parsed::default()
+    };
+    let hooks = if accepted.contains(&"kind.binding.hooks") {
+        typed_hooks(raw_fields.get("hooks"))
+    } else {
+        Vec::new()
+    };
     Binding {
         line,
         env: env.into_iter().map(|(_, entry)| entry).collect(),
@@ -754,14 +864,9 @@ fn convert_binding(
             .into_iter()
             .map(|floor| lines.located(floor))
             .collect(),
-        raw: RawFields::collect(
-            lines,
-            [
-                ("pools", raw.pools),
-                ("pulls", raw.pulls),
-                ("hooks", raw.hooks),
-            ],
-        ),
+        raw: raw_fields,
+        pools,
+        hooks,
     }
 }
 

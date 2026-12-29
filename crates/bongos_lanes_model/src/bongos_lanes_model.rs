@@ -42,9 +42,10 @@ pub use state::{
     reconcile_counts, short_run, stop_at_job_boundary, stop_lane,
 };
 pub use table::{
-    Binding, Diagnostic, DispatchRule, Exemption, LaneKind, LaneTable, Locations, ParseError, Pin,
-    RawFields, TreeMode, TreeSpec, ValidationContext, is_runner_label, lane_table_warnings,
-    names_lane_instance, parse, parse_accepting, prompt_lane_problems, validate_lane_table,
+    Binding, Diagnostic, DispatchRule, Exemption, LaneKind, LaneTable, Locations, ParseError,
+    Parsed, Pin, RawFields, TreeMode, TreeSpec, ValidationContext, is_runner_label,
+    lane_table_warnings, names_lane_instance, parse, parse_accepting, prompt_lane_problems,
+    validate_lane_table,
 };
 
 #[cfg(test)]

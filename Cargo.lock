@@ -3044,6 +3044,7 @@ name = "bongos_lanes_model"
 version = "0.1.0"
 dependencies = [
  "bongos_definition_reader",
+ "bongos_pools_model",
  "bongos_work_model",
  "bongos_workflow_model",
  "serde",
