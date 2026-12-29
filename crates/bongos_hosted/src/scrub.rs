@@ -9,7 +9,7 @@
 //! - [`for_alerts`] builds the scrub of the texts written to the alert repository: the same
 //!   secrets and the alert token's value, and every repository but the alert repository.
 
-use bongos_forge::RepoRef;
+use bongos_forge::{RepoRef, Token};
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, GITHUB_TOKEN_ENV};
 use bongos_hosted_model::plan::{HostedPlan, SecretRole, WorkflowHost};
 
@@ -359,6 +359,20 @@ impl Scrub {
             secrets: secret_forms,
             names,
         }
+    }
+
+    /// This scrub, with the value of `token` as one more secret (an empty token, or one that is
+    /// already a secret here, changes nothing): a forge error that echoes the token of the call
+    /// reads `<secret>`.
+    pub fn with_secret(mut self, token: &Token) -> Self {
+        let value = token.expose();
+        if value.is_empty() {
+            return self;
+        }
+        self.secrets.extend(forms(value));
+        self.secrets.sort();
+        self.secrets.dedup();
+        self
     }
 
     fn is_empty(&self) -> bool {
