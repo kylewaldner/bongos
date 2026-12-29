@@ -137,6 +137,8 @@ resize() {
 palette_frame() {
   act keys alt+x
   act type_text "$2"
+  # The palette filters 1309 rows on a software renderer: the frame can settle after the first letter, so let the typed text land.
+  sleep 3
   capture "$1"
   act keys ctrl+g
 }
