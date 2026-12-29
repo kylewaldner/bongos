@@ -8,7 +8,7 @@ use gpui::TestAppContext;
 use settings::SettingsStore;
 
 use crate::actions::ToggleMetaKey;
-use crate::meta_key::{sync_palette, toggle_meta_key};
+use crate::meta_key::{palette_gate, toggle_meta_key};
 
 fn settings_file_text(fs: &FakeFs) -> String {
     let path = fs
@@ -55,14 +55,14 @@ fn the_command_is_hidden_off_macos_and_listed_on_macos(cx: &mut TestAppContext) 
     cx.update(|cx| {
         command_palette_hooks::init(cx);
 
-        sync_palette(false, cx);
+        palette_gate(false).apply(cx);
         assert!(
             CommandPaletteFilter::try_global(cx)
                 .unwrap()
                 .is_hidden(&ToggleMetaKey)
         );
 
-        sync_palette(true, cx);
+        palette_gate(true).apply(cx);
         assert!(
             !CommandPaletteFilter::try_global(cx)
                 .unwrap()

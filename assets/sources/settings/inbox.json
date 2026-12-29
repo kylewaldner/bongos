@@ -1,0 +1,9 @@
+{
+  // Settings for the inbox: items that agents and tools deliver as files under
+  // ~/.bongos/inbox.
+  "inbox": {
+    // Whether the inbox is on (the default). While it is off, bongos neither creates,
+    // reads nor watches ~/.bongos/inbox.
+    "enabled": true,
+  },
+}

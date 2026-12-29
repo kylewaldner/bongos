@@ -17,11 +17,11 @@ use anyhow::Result;
 use bongos_project_repo::{ProjectRepositorySettings, fresh_name};
 use bongos_work::model::PersonAtKeyboard;
 use bongos_work::model::commands::Context as WorkContext;
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::{FeatureGate, register_gated_action};
 #[cfg(test)]
 use gpui::Global;
 use gpui::{App, Context, Entity, Task, Window};
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use workspace::Toast;
 use workspace::Workspace;
 use workspace::notifications::NotificationId;
@@ -110,34 +110,27 @@ pub fn action_types() -> Vec<TypeId> {
     ]
 }
 
-/// Hides the actions of task checks from the command palette while `task_checks.enabled` is
-/// false and shows them while it is true. Call after `command_palette_hooks::init` and
-/// [`bongos_checks::init`].
-pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+/// The palette gate of task checks: the actions are shown while `task_checks.enabled` is true and
+/// those of the flaky tests list also wait for `task_checks.flaky_registry`.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("task_checks", action_types(), checks_enabled)
+        .group(flaky_action_types(), flaky_enabled)
 }
 
-fn sync_palette(cx: &mut App) {
+/// Hides the actions of task checks from the command palette while `task_checks.enabled` is
+/// false and shows them while it is true. Call after `command_palette_hooks::init` and
+/// [`bongos_checks::init`]; calling it again does nothing.
+pub fn init_palette(cx: &mut App) {
+    palette_gate().install(cx);
+}
+
+fn checks_enabled(cx: &App) -> bool {
+    TaskChecksSettings::get_global(cx).enabled
+}
+
+fn flaky_enabled(cx: &App) -> bool {
     let settings = TaskChecksSettings::get_global(cx);
-    let (enabled, flaky) = (
-        settings.enabled,
-        settings.enabled && settings.flaky_registry,
-    );
-    let types = action_types();
-    let flaky_types = flaky_action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-        if flaky {
-            filter.show_action_types(&flaky_types);
-        } else {
-            filter.hide_action_types(&flaky_types);
-        }
-    });
+    settings.enabled && settings.flaky_registry
 }
 
 /// A toast of the task check commands.
@@ -199,15 +192,18 @@ fn register_offering<A: gpui::Action>(
     offer: Offer,
     act: OnTask,
 ) {
-    workspace.register_action(
-        move |workspace, _: &A, window: &mut Window, cx: &mut Context<Workspace>| {
-            if !TaskChecksSettings::get_global(cx).enabled {
-                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
-                return;
-            }
+    register_gated_action::<A>(
+        workspace,
+        checks_enabled,
+        show_off_toast,
+        move |workspace, _, window, cx| {
             on_task(workspace, window, cx, placeholder, offer, act);
         },
     );
+}
+
+fn show_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    show_toast(workspace, OFF_MESSAGE.to_string(), cx);
 }
 
 /// Calls `act` with the task at point, else asks which task among those `offer` names.
@@ -655,18 +651,21 @@ fn register_flaky<A: gpui::Action>(
     workspace: &mut Workspace,
     act: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
 ) {
-    workspace.register_action(
-        move |workspace, _: &A, window: &mut Window, cx: &mut Context<Workspace>| {
-            let settings = TaskChecksSettings::get_global(cx);
-            if !settings.enabled {
-                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
-            } else if !settings.flaky_registry {
-                show_toast(workspace, FLAKY_OFF_MESSAGE.to_string(), cx);
-            } else {
-                act(workspace, window, cx);
-            }
-        },
+    register_gated_action::<A>(
+        workspace,
+        flaky_enabled,
+        show_flaky_off_toast,
+        move |workspace, _, window, cx| act(workspace, window, cx),
     );
+}
+
+fn show_flaky_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    let message = if TaskChecksSettings::get_global(cx).enabled {
+        FLAKY_OFF_MESSAGE
+    } else {
+        OFF_MESSAGE
+    };
+    show_toast(workspace, message.to_string(), cx);
 }
 
 /// `checks: flaky tests`: opens or focuses the list.

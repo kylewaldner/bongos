@@ -97,6 +97,19 @@ pub struct DeclaredCheck {
     inner: Arc<dyn LandingCheck>,
 }
 
+#[cfg(test)]
+impl DeclaredCheck {
+    /// `inner` declared with no overrides, as an entry that only names it.
+    pub(crate) fn wrapping(inner: Arc<dyn LandingCheck>) -> Self {
+        Self {
+            name: inner.name().to_string(),
+            phase: None,
+            applies: None,
+            inner,
+        }
+    }
+}
+
 impl LandingCheck for DeclaredCheck {
     fn name(&self) -> &str {
         &self.name
@@ -115,6 +128,10 @@ impl LandingCheck for DeclaredCheck {
 
     fn stamp(&self, input: &CheckInput) -> Stamp {
         self.inner.stamp(input)
+    }
+
+    fn survives_unrelated(&self) -> bool {
+        self.inner.survives_unrelated()
     }
 
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {

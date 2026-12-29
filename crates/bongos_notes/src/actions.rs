@@ -1,9 +1,9 @@
 use std::any::TypeId;
 
 use bongos_emacs::prefix_arg::{self, Meaning};
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::FeatureGate;
 use gpui::{Action, App};
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use workspace::Workspace;
 
 use crate::NotesSettings;
@@ -105,23 +105,20 @@ pub(crate) fn declare_prefix_meanings(cx: &mut App) {
     }
 }
 
-/// Hides the notes actions from the command palette while `notes.enabled` is false and shows
-/// them while it is true. Call after `command_palette_hooks::init` and [`crate::init`].
-pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+/// The palette gate of the notes actions: shown while `notes.enabled` is true and hidden while
+/// it is false.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("notes", action_types(), notes_enabled)
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = NotesSettings::get_global(cx).enabled;
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// Hides the notes actions from the command palette while `notes.enabled` is false and shows
+/// them while it is true. [`crate::init`] calls it; calling it again does nothing.
+pub fn init_palette(cx: &mut App) {
+    palette_gate().install(cx);
+}
+
+fn notes_enabled(cx: &App) -> bool {
+    NotesSettings::get_global(cx).enabled
 }
 
 /// Registers the handlers of the `notes` actions on `workspace`.

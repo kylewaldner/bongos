@@ -8,10 +8,10 @@ use std::any::TypeId;
 use bongos_engine_host::EngineAccesses;
 use bongos_graph::GraphEditsSettings;
 use bongos_graph::rebalance_host::{GRAPH_NAMESPACE, OFF_MESSAGE, ONE_PROJECT_MESSAGE};
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::{FeatureGate, register_gated_action};
 use gpui::{App, Context, Window, actions};
 use serde_json::{Value, json};
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
@@ -33,23 +33,20 @@ pub fn action_types() -> Vec<TypeId> {
         .collect()
 }
 
-/// Hides the actions from the command palette while `graph_edits.enabled` is false and shows
-/// them while it is true. Call after `command_palette_hooks::init` and [`bongos_graph::init`].
-pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+/// The palette gate of the graph's actions: shown while `graph_edits.enabled` is true.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("graph", action_types(), graph_edits_enabled)
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = GraphEditsSettings::get_global(cx).enabled;
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// Hides the actions from the command palette while `graph_edits.enabled` is false and shows
+/// them while it is true. Call after `command_palette_hooks::init` and [`bongos_graph::init`];
+/// calling it again does nothing.
+pub fn init_palette(cx: &mut App) {
+    palette_gate().install(cx);
+}
+
+fn graph_edits_enabled(cx: &App) -> bool {
+    GraphEditsSettings::get_global(cx).enabled
 }
 
 pub(crate) fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {
@@ -62,10 +59,23 @@ pub(crate) fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Cont
 
 /// Registers the action on a workspace.
 pub fn register(workspace: &mut Workspace) {
-    workspace.register_action(rebalance_action);
+    register_gated_action::<Rebalance>(
+        workspace,
+        rebalancer_is_on,
+        show_off_toast,
+        rebalance_action,
+    );
     crate::edits_view::register(workspace);
     crate::trees_view::register(workspace);
     workspace.register_action(crate::graph_dump::dump_action);
+}
+
+fn rebalancer_is_on(_: &App) -> bool {
+    bongos_graph::is_on()
+}
+
+fn show_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    show_toast(workspace, OFF_MESSAGE, cx);
 }
 
 fn rebalance_action(
@@ -74,10 +84,6 @@ fn rebalance_action(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    if !bongos_graph::is_on() {
-        show_toast(workspace, OFF_MESSAGE, cx);
-        return;
-    }
     let repos = bongos_work::OpenProjectRepos::listed(cx);
     let [project] = repos.as_slice() else {
         show_toast(workspace, ONE_PROJECT_MESSAGE, cx);

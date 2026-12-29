@@ -27,12 +27,14 @@ pub use notes::{
 pub use rename::{RENAME_HOST, rename_prompt};
 pub use settings::{MAX_AUTOSAVE_DELAY, MIN_AUTOSAVE_DELAY, ScratchSettings, clamp_autosave_delay};
 
-/// Registers the settings and declares the prefix argument meaning of each action.
+/// Registers the settings, declares the prefix argument meaning of each action and installs the
+/// palette gate ([`init_palette`]).
 pub fn init(cx: &mut App) {
     use ::settings::Settings as _;
     ScratchSettings::register(cx);
     actions::declare_prefix_meanings(cx);
     note_view::register_restorer(cx);
+    init_palette(cx);
 }
 
 #[cfg(test)]

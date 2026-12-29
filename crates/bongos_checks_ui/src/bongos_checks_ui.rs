@@ -21,6 +21,7 @@ pub fn init(cx: &mut gpui::App) {
         section_source::init(&engine, cx);
     }
     holds::init(cx);
+    init_palette(cx);
 }
 
 #[cfg(test)]
@@ -31,6 +32,8 @@ mod flaky_view_tests;
 mod holds_tests;
 #[cfg(test)]
 mod host_window_tests;
+#[cfg(test)]
+mod palette_gate_tests;
 #[cfg(test)]
 mod section_source_tests;
 #[cfg(test)]

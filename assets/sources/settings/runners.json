@@ -1,0 +1,14 @@
+{
+  // The active runners chart: the runs of lanes and hosted jobs over time. While `enabled` is
+  // false, nothing here is used. `window_minutes` is how much history the chart shows,
+  // `keep_finished_minutes` how long a finished run stays on it, `skew_tolerance_seconds` the
+  // clock difference to the remote that is ignored, and `fold_finished_groups` whether a group
+  // whose runs have all finished is folded into one row. A project may override the numbers.
+  "runners": {
+    "enabled": true,
+    "window_minutes": 120,
+    "keep_finished_minutes": 30,
+    "skew_tolerance_seconds": 5,
+    "fold_finished_groups": false,
+  },
+}

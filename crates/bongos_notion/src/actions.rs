@@ -7,11 +7,10 @@
 
 use std::any::TypeId;
 
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::{FeatureGate, register_gated_action};
 #[cfg(test)]
 use gpui::Global;
-use gpui::{Action, App, Context, Window};
-use settings::SettingsStore;
+use gpui::{App, Context, Window};
 use workspace::Toast;
 use workspace::Workspace;
 use workspace::notifications::NotificationId;
@@ -71,23 +70,16 @@ pub fn action_types() -> Vec<TypeId> {
     ]
 }
 
-/// Hides the sync's actions from the command palette while `notion.enabled` is false and shows
-/// them while it is true. Call after `command_palette_hooks::init` and [`crate::init`].
-pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+/// The palette gate of the sync's actions: shown while `notion.enabled` is true and hidden while
+/// it is false.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("notion", action_types(), notion_enabled)
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = notion_enabled(cx);
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// Hides the sync's actions from the command palette while `notion.enabled` is false and shows
+/// them while it is true. [`crate::init`] calls it; calling it again does nothing.
+pub fn init_palette(cx: &mut App) {
+    palette_gate().install(cx);
 }
 
 /// A toast of the sync's commands.
@@ -119,70 +111,101 @@ pub(crate) fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Co
     );
 }
 
-/// Registers the handler of `A`: the off toast while `notion.enabled` is false, and nothing yet
-/// while it is true.
-fn register_gated<A: Action>(workspace: &mut Workspace, _name: &'static str) {
-    workspace.register_action(move |workspace, _: &A, _window: &mut Window, cx| {
-        if !notion_enabled(cx) {
-            show_toast(workspace, OFF_MESSAGE.to_string(), cx);
-            return;
-        }
-        #[cfg(test)]
-        cx.set_global(LastHandled(_name));
-    });
+fn show_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    show_toast(workspace, OFF_MESSAGE.to_string(), cx);
 }
 
-/// Registers the handler of `A` that runs `handler` while `notion.enabled` is true and shows the
-/// off toast while it is false.
-fn register_direct<A: Action>(
-    workspace: &mut Workspace,
-    _name: &'static str,
-    handler: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
-) {
-    workspace.register_action(move |workspace, _: &A, window: &mut Window, cx| {
-        if !notion_enabled(cx) {
-            show_toast(workspace, OFF_MESSAGE.to_string(), cx);
-            return;
-        }
-        #[cfg(test)]
-        cx.set_global(LastHandled(_name));
-        handler(workspace, window, cx);
-    });
+/// Registers the handler of `$action`: the off toast while `notion.enabled` is false, and nothing
+/// yet while it is true.
+macro_rules! register_gated {
+    ($workspace:expr, $action:ty, $name:expr) => {
+        register_gated_action::<$action>(
+            $workspace,
+            notion_enabled,
+            show_off_toast,
+            |_, _, _, _cx| {
+                #[cfg(test)]
+                _cx.set_global(LastHandled($name));
+            },
+        )
+    };
 }
 
-/// Registers the handler of `A`, a `notion:` command that runs `handler`: the off toast while
-/// `notion.enabled` is false, the git-home toast in a project that keeps its docs in git, and
-/// `handler` otherwise.
-fn register_direct_in_home<A: Action>(
-    workspace: &mut Workspace,
-    _name: &'static str,
-    handler: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
-) {
-    workspace.register_action(move |workspace, _: &A, window: &mut Window, cx| {
-        if !notion_enabled(cx) {
-            show_toast(workspace, OFF_MESSAGE.to_string(), cx);
-            return;
-        }
-        #[cfg(test)]
-        cx.set_global(LastHandled(_name));
-        if !require_notion_home(workspace, cx) {
-            return;
-        }
-        handler(workspace, window, cx);
-    });
+/// Registers the handler of `$action` that runs `$handler` while `notion.enabled` is true and
+/// shows the off toast while it is false.
+macro_rules! register_direct {
+    ($workspace:expr, $action:ty, $name:expr, $handler:path) => {
+        register_gated_action::<$action>(
+            $workspace,
+            notion_enabled,
+            show_off_toast,
+            |workspace, _, window, cx| {
+                #[cfg(test)]
+                cx.set_global(LastHandled($name));
+                $handler(workspace, window, cx);
+            },
+        )
+    };
+}
+
+/// Registers the handler of `$action`, a `notion:` command that runs `$handler`: the off toast
+/// while `notion.enabled` is false, the git-home toast in a project that keeps its docs in git,
+/// and `$handler` otherwise.
+macro_rules! register_direct_in_home {
+    ($workspace:expr, $action:ty, $name:expr, $handler:path) => {
+        register_gated_action::<$action>(
+            $workspace,
+            notion_enabled,
+            show_off_toast,
+            |workspace, _, window, cx| {
+                #[cfg(test)]
+                cx.set_global(LastHandled($name));
+                if !require_notion_home(workspace, cx) {
+                    return;
+                }
+                $handler(workspace, window, cx);
+            },
+        )
+    };
 }
 
 /// Registers the handlers of the sync's actions on `workspace`.
 pub fn register(workspace: &mut Workspace) {
-    register_direct::<notion::SetToken>(workspace, "notion::SetToken", token::set_token);
-    register_direct::<notion::ClearToken>(workspace, "notion::ClearToken", token::clear_token);
-    register_direct_in_home::<notion::Pull>(workspace, "notion::Pull", bridge::pull_command);
-    register_direct_in_home::<notion::Push>(workspace, "notion::Push", bridge::push_command);
-    register_direct_in_home::<notion::NewPage>(workspace, "notion::NewPage", new_page::command);
-    register_gated::<notion::DumpState>(workspace, "notion::DumpState");
-    register_direct::<project_actions::SetDocsHome>(
+    register_direct!(
         workspace,
+        notion::SetToken,
+        "notion::SetToken",
+        token::set_token
+    );
+    register_direct!(
+        workspace,
+        notion::ClearToken,
+        "notion::ClearToken",
+        token::clear_token
+    );
+    register_direct_in_home!(
+        workspace,
+        notion::Pull,
+        "notion::Pull",
+        bridge::pull_command
+    );
+    register_direct_in_home!(
+        workspace,
+        notion::Push,
+        "notion::Push",
+        bridge::push_command
+    );
+    register_direct_in_home!(
+        workspace,
+        notion::NewPage,
+        "notion::NewPage",
+        new_page::command
+    );
+    register_gated!(workspace, notion::DumpState, "notion::DumpState");
+    register_direct!(
+        workspace,
+        project_actions::SetDocsHome,
         "project::SetDocsHome",
-        docs_home::set_docs_home,
+        docs_home::set_docs_home
     );
 }

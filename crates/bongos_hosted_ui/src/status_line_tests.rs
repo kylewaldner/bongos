@@ -116,7 +116,7 @@ fn the_release_entry_and_the_enter_hint_show_once_the_setting_is_on(cx: &mut Tes
         cx.set_global(store);
         release_channel::init(semver::Version::new(0, 0, 0), cx);
         <bongos_project_repo::GithubLanesSettings as settings::Settings>::register(cx);
-        crate::init_palette(cx);
+        crate::init(cx);
     });
     set_enabled(cx, false);
     cx.update(|cx| {

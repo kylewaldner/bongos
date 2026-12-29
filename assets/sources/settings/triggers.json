@@ -1,0 +1,12 @@
+{
+  "triggers": {
+    // Whether the engine host keeps running while a trigger may still fire.
+    "keep_host_alive": false,
+    // Minutes after its time a missed timer still fires.
+    "scheduled_tolerance_minutes": 30,
+    // Firings kept in each trigger's history.
+    "history_limit": 50,
+    // Seconds the checks before a scheduled firing may take.
+    "preflight_timeout_seconds": 120,
+  },
+}

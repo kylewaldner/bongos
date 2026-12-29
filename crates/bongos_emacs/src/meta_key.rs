@@ -5,7 +5,7 @@
 use std::any::TypeId;
 use std::sync::Arc;
 
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::FeatureGate;
 use fs::Fs;
 use gpui::App;
 use settings::{MacMetaKey, MacMetaKeyContent, Settings as _, update_settings_file};
@@ -49,21 +49,15 @@ fn action_types() -> Vec<TypeId> {
     vec![TypeId::of::<ToggleMetaKey>()]
 }
 
-/// Shows the command in the palette on macOS and hides it elsewhere. Needs
-/// `command_palette_hooks::init` to have run.
-pub fn sync_palette(macos: bool, cx: &mut App) {
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if macos {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// The palette gate of `emacs: toggle meta key`: shown on macOS, hidden elsewhere. It does not
+/// follow the settings.
+pub fn palette_gate(macos: bool) -> FeatureGate {
+    let shown: fn(&App) -> bool = if macos { |_| true } else { |_| false };
+    FeatureGate::new("emacs.meta_key", action_types(), shown)
 }
 
 /// Hides `emacs: toggle meta key` from the palette unless this is macOS. Call after
 /// `command_palette_hooks::init`.
 pub fn init_palette(cx: &mut App) {
-    sync_palette(cfg!(target_os = "macos"), cx);
+    palette_gate(cfg!(target_os = "macos")).install_once(cx);
 }
