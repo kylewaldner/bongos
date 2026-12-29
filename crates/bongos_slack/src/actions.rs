@@ -78,10 +78,10 @@ pub fn action_types() -> Vec<TypeId> {
 /// The palette gate of the `slack` actions: shown while `slack.enabled` is true, hidden while it
 /// is false, and `slack: dump state` hidden outside dev builds.
 fn palette_gate() -> FeatureGate {
-    FeatureGate::new("slack", action_types(), slack_enabled).hide_when(
-        vec![TypeId::of::<slack::DumpState>()],
-        |_| !dump::available(),
-    )
+    FeatureGate::new("slack", action_types(), slack_enabled)
+        .hide_when(vec![TypeId::of::<slack::DumpState>()], |_| {
+            !dump::available()
+        })
 }
 
 /// Hides the `slack` actions from the command palette while `slack.enabled` is false and shows
@@ -120,7 +120,11 @@ pub fn register(workspace: &mut Workspace) {
     register_direct!(workspace, slack::Disconnect, token_prompt::disconnect);
     register_direct!(workspace, slack::Status, status_item::show_status);
     register_direct!(workspace, slack::ReadChannel, read_commands::read_channel);
-    register_direct!(workspace, slack::LoadOlderMessages, read_commands::load_older);
+    register_direct!(
+        workspace,
+        slack::LoadOlderMessages,
+        read_commands::load_older
+    );
     register_direct!(
         workspace,
         slack::ReadThread,

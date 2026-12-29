@@ -62,7 +62,11 @@ impl FeatureGate {
     /// Creates a gate named `id` whose first group shows `types` while `shown` holds and hides
     /// them otherwise.
     pub fn new(id: &'static str, types: Vec<TypeId>, shown: fn(&App) -> bool) -> Self {
-        Self { id, groups: Vec::new() }.group(types, shown)
+        Self {
+            id,
+            groups: Vec::new(),
+        }
+        .group(types, shown)
     }
 
     /// Adds a group that shows `types` while `shown` holds and hides them otherwise.

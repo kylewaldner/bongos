@@ -4,7 +4,9 @@
 use std::any::TypeId;
 use std::cell::Cell;
 
-use gpui::{App, BorrowAppContext as _, Context, Focusable as _, TestAppContext, VisualTestContext};
+use gpui::{
+    App, BorrowAppContext as _, Context, Focusable as _, TestAppContext, VisualTestContext,
+};
 use gpui::{WindowHandle, actions};
 use project::Project;
 use settings::SettingsStore;
@@ -110,7 +112,11 @@ fn feature_gate_one_settings_change_applies_each_gate_once(cx: &mut TestAppConte
         FeatureGate::new("first", vec![TypeId::of::<Alpha>()], first).install(cx);
         FeatureGate::new("second", vec![TypeId::of::<Beta>()], second).install(cx);
     });
-    assert_eq!((count(&FIRST), count(&SECOND)), (1, 1), "applied at install");
+    assert_eq!(
+        (count(&FIRST), count(&SECOND)),
+        (1, 1),
+        "applied at install"
+    );
     assert!(!hidden(&Alpha, cx));
     assert!(hidden(&Beta, cx));
 
