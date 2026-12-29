@@ -374,3 +374,23 @@ fn a_session_without_a_verify_asks_for_none() {
     );
     assert_eq!(finished(ending).verify, VerifyStep::NotAsked);
 }
+
+#[test]
+fn claude_md_states_the_one_set_up_session_rule() {
+    let text = include_str!("../../../CLAUDE.md");
+    let (_, section) = text
+        .split_once("## Hosted set up and the forge")
+        .expect("CLAUDE.md has the hosted set up section");
+    let section = section.split("\n## ").next().unwrap_or(section);
+    for phrase in [
+        "one session with a front end",
+        "crates/bongos_hosted_setup",
+        "`Forge` trait",
+        "`FakeForge`",
+        "`test-support`",
+        "`[dev-dependencies]`",
+        "script/bongos/forge-check",
+    ] {
+        assert!(section.contains(phrase), "the section lacks {phrase}");
+    }
+}
