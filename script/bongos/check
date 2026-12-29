@@ -69,6 +69,10 @@ run_check license-fields "$here/check-license-fields"
 
 run_check notice "$here/check-notice"
 
+run_check "settings sections self-test" python3 "$here/fixtures/assemble_settings_test.py"
+
+run_check "settings sections" python3 "$here/assemble-settings" --check
+
 run_check icons "$here/check-icons"
 
 run_check "fake notion self-test" python3 "$here/fixtures/fake_notion_test.py"
