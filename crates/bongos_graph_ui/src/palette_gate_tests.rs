@@ -3,8 +3,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use command_palette_hooks::CommandPaletteFilter;
 use bongos_test_window::{Options, app_with_window};
+use command_palette_hooks::CommandPaletteFilter;
 use gpui::{BorrowAppContext as _, TestAppContext};
 use settings::{Settings as _, SettingsStore};
 use workspace::MinibufferRouting;

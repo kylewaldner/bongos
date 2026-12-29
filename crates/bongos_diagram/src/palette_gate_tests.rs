@@ -5,8 +5,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use command_palette_hooks::CommandPaletteFilter;
 use bongos_test_window::{Options, app_with_window};
+use command_palette_hooks::CommandPaletteFilter;
 use gpui::{Action, BorrowAppContext as _, TestAppContext, VisualTestContext};
 use settings::{Settings as _, SettingsStore};
 use workspace::MinibufferRouting;
@@ -133,11 +133,9 @@ async fn a_freeform_command_says_which_setting_is_off(cx: &mut TestAppContext) {
         }),
     )
     .await;
-    world
-        .workspace
-        .update(&mut world.cx, |workspace, _| {
-            crate::actions::register(workspace)
-        });
+    world.workspace.update(&mut world.cx, |workspace, _| {
+        crate::actions::register(workspace)
+    });
     let cx = &mut world.cx;
     cx.run_until_parked();
     let seen = Rc::new(RefCell::new(Vec::<String>::new()));
