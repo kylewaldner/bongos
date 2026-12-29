@@ -12,6 +12,7 @@ use bongos_lanes_model::{
 use bongos_project_repo::{
     Contributor, DefinitionRuleSet, FolderValidator, RuleContext, install_contributor,
 };
+use bongos_project_repo_model::Diagnostic as FolderDiagnostic;
 use bongos_project_repo_model::Problem;
 use bongos_project_repo_model::layout::LANES_TABLE_FILE;
 use bongos_workflow_model::{
@@ -52,28 +53,34 @@ pub fn contribute(set: &mut DefinitionRuleSet, _context: &RuleContext) {
     set.add_folder_validator(
         LANES_FOLDER,
         FolderValidator::new(
-            std::any::type_name_of_val(&validate_folder),
+            std::any::type_name_of_val(&lanes_diagnostics),
             |path, text, rules| {
                 let accepted = rules.accepted_keys(LANES_TABLE_FILE);
                 let accepted: Vec<&str> = accepted.iter().map(String::as_str).collect();
-                validate_folder_accepting(path, text, &accepted)
-                    .iter()
-                    .map(bongos_project_repo_model::Diagnostic::from_problem)
-                    .collect()
+                lanes_diagnostics(path, text, &accepted)
             },
         ),
     );
-    set.add_folder(GITHUB_FOLDER, validate_github_folder);
-    set.add_folder(
+    set.add_folder_validator(
+        GITHUB_FOLDER,
+        FolderValidator::new(
+            std::any::type_name_of_val(&github_diagnostics),
+            |path, text, _| github_diagnostics(path, text),
+        ),
+    );
+    set.add_folder_validator(
         crate::github_host::HOSTED_FOLDER,
-        crate::github_host::validate_hosted_folder,
+        FolderValidator::new(
+            std::any::type_name_of_val(&hosted_diagnostics),
+            |path, text, _| hosted_diagnostics(path, text),
+        ),
     );
 }
 
-/// The problems of one file of the `github` folder: `path` is relative to `definitions/`. Only
-/// `github/github.toml` is read, with the hosted settings' own parser; each problem names its
+/// The findings of one file of the `github` folder: `path` is relative to `definitions/`. Only
+/// `github/github.toml` is read, with the hosted settings' own parser; each finding names its
 /// line.
-pub fn validate_github_folder(path: &Path, text: &str) -> Vec<Problem> {
+pub fn github_diagnostics(path: &Path, text: &str) -> Vec<FolderDiagnostic> {
     let mut parts = path.components().map(|part| part.as_os_str());
     let is_settings = parts.next().is_some_and(|part| part == GITHUB_FOLDER)
         && parts.next().is_some_and(|part| part == GITHUB_FILE)
@@ -86,12 +93,27 @@ pub fn validate_github_folder(path: &Path, text: &str) -> Vec<Problem> {
         Ok(_) => Vec::new(),
         Err(diagnostics) => diagnostics
             .into_iter()
-            .map(|diagnostic| Problem {
-                path: shown.clone(),
-                reason: diagnostic.to_string(),
+            .map(|diagnostic| {
+                FolderDiagnostic::new(shown.clone(), diagnostic.message).at(diagnostic.line as u32)
             })
             .collect(),
     }
+}
+
+/// The hosted duplicate of [`github_diagnostics`]: the same parse of the same file. The older
+/// hosted validator is still called, but its answer is never read.
+pub(crate) fn hosted_diagnostics(path: &Path, text: &str) -> Vec<FolderDiagnostic> {
+    let _ = crate::github_host::validate_hosted_folder(path, text);
+    github_diagnostics(path, text)
+}
+
+/// The problems of one file of the `github` folder, as [`github_diagnostics`] gives them.
+#[cfg(test)]
+pub fn validate_github_folder(path: &Path, text: &str) -> Vec<Problem> {
+    github_diagnostics(path, text)
+        .iter()
+        .map(FolderDiagnostic::to_problem)
+        .collect()
 }
 
 /// Whether `path` (relative to `definitions/`) is the lane table.
@@ -138,19 +160,26 @@ pub fn validate_folder(path: &Path, text: &str) -> Vec<Problem> {
 
 /// [`validate_folder`] with the lane table keys `accepted` (key paths such as `kind.pulls`).
 pub fn validate_folder_accepting(path: &Path, text: &str, accepted: &[&str]) -> Vec<Problem> {
+    lanes_diagnostics(path, text, accepted)
+        .iter()
+        .map(FolderDiagnostic::to_problem)
+        .collect()
+}
+
+/// The findings of one file of the `lanes` folder, each with its line, for the lane table keys
+/// `accepted`.
+pub fn lanes_diagnostics(path: &Path, text: &str, accepted: &[&str]) -> Vec<FolderDiagnostic> {
     if !is_lane_table(path) {
         return Vec::new();
     }
     let shown = path.to_string_lossy().replace('\\', "/");
-    let problem = |line: usize, message: &str| Problem {
-        path: shown.clone(),
-        reason: format!("line {line}: {message}"),
-    };
+    let found =
+        |line: usize, message: &str| FolderDiagnostic::new(shown.clone(), message).at(line as u32);
     match parse_accepting(text, accepted) {
-        Err(error) => vec![problem(error.line, &error.message)],
+        Err(error) => vec![found(error.line, &error.message)],
         Ok(table) => validate_lane_table(&table, &names_taken_as_known(&table))
             .iter()
-            .map(|diagnostic| problem(diagnostic.line, &diagnostic.message))
+            .map(|diagnostic| found(diagnostic.line, &diagnostic.message))
             .collect(),
     }
 }
