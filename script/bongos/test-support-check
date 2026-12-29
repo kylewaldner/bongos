@@ -5,7 +5,7 @@ Counts duplicated test scaffolding against ceilings in test-support-ceilings.tom
 ceiling fails, a count below it asks for the ceiling to be lowered) and denies two patterns: a
 `mod test_support` that is not gated to tests, and a shared test crate used outside [dev-dependencies].
 
-Usage: test-support-check [--root <repository root>]
+Usage: test-support-check [--root <repository root>] [--ceilings <file>]
 """
 import os
 import re
@@ -190,14 +190,18 @@ def check_manifests(root, excluded):
 
 def main(argv):
     root = os.path.dirname(os.path.dirname(HERE))
+    ceilings_file = os.path.join(HERE, "test-support-ceilings.toml")
     args = argv[1:]
-    if args:
-        if len(args) == 2 and args[0] == "--root":
+    while args:
+        if len(args) >= 2 and args[0] == "--root":
             root = os.path.abspath(args[1])
+        elif len(args) >= 2 and args[0] == "--ceilings":
+            ceilings_file = os.path.abspath(args[1])
         else:
-            print("usage: test-support-check [--root <dir>]", file=sys.stderr)
+            print("usage: test-support-check [--root <dir>] [--ceilings <file>]", file=sys.stderr)
             return 2
-    with open(os.path.join(HERE, "test-support-ceilings.toml"), "rb") as handle:
+        args = args[2:]
+    with open(ceilings_file, "rb") as handle:
         config = tomllib.load(handle)
     excluded = set(config.get("excluded_crates", []))
     ceilings = config.get("ceilings", {})
