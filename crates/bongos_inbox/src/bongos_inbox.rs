@@ -119,6 +119,7 @@ pub fn init(dirs: InboxDirs, fs: Arc<dyn Fs>, cx: &mut App) {
     }
     register_actions(cx);
     notify::init(cx);
+    init_palette(cx);
 }
 
 /// Points the engine's reporter at the active window's minibuffer and its relative-path targets at

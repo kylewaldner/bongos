@@ -36,6 +36,7 @@ pub fn init(cx: &mut App) {
         },
         cx,
     );
+    init_palette(cx);
 }
 
 #[cfg(test)]

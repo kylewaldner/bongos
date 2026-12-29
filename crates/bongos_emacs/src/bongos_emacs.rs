@@ -152,6 +152,7 @@ pub fn init(cx: &mut App) {
     xref_history::init(cx);
     goto_stack::init(cx);
     meta_key::init(cx);
+    init_palette(cx);
     for name in [
         actions::SymbolJumpNext::name_for_type(),
         actions::SymbolJumpPrev::name_for_type(),

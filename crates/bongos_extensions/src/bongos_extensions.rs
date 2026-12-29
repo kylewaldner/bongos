@@ -168,6 +168,7 @@ fn handle(
 /// Registers the settings and the handlers of the six actions on every workspace.
 pub fn init(cx: &mut App) {
     LanguageExtensionsSettings::register(cx);
+    init_palette(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         macro_rules! register {
             ($($action:ident),*) => {$(

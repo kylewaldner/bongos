@@ -59,6 +59,7 @@ pub fn init(cx: &mut gpui::App) {
     strip::init(cx);
     entry::init(cx);
     pr_picker::init(cx);
+    init_palette(cx);
 }
 
 #[cfg(test)]
