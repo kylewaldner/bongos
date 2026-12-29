@@ -2770,6 +2770,7 @@ dependencies = [
  "bongos_project_profile_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
+ "bongos_redact",
  "bongos_work_model",
  "chrono",
  "gpui",
