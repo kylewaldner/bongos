@@ -63,6 +63,9 @@ use crate::plan::{
     ListWorkflows, PlanRequest, PlanVerb, compute_plan, failing_requirements, fallback_scrub,
     input_scrub, read_input,
 };
+use crate::session::{
+    HeadlessFrontEnd, Proposed, SetUpEnding, SetUpSession, pull_request_line,
+};
 use crate::set_up::{PolicyInput, SetUpVerify, finish, verify_after_apply};
 use crate::switch::read_verify_records;
 
@@ -258,55 +261,96 @@ pub fn apply_plan_with(
         }
     };
 
-    let mut lines = vec![mode_line(proof.mode(), proof.approver())];
+    let mode = mode_line(proof.mode(), proof.approver());
     let writes = (request.writes_for)(&plan.proposal);
-    let report = match &plan.regenerate {
+    if let Some(regenerate) = &plan.regenerate {
         // No question is asked: no edited file is replaced and none is deleted, so exactly the
-        // created and stale files the statement names are written.
-        Some(regenerate) => apply_regenerate(
+        // created and stale files the statement names are written. A regeneration asks for no
+        // verify and does not go through the set up session.
+        let report = apply_regenerate(
             &plan.proposal,
             regenerate,
             &Choices::default(),
             &input.call,
             request.forge,
             &*writes,
-        ),
-        None => apply(&plan.proposal, &input.call, request.forge, &*writes),
-    };
-    lines.extend(report.lines());
-    if let Some(pr) = &report.pull_request {
-        lines.push(format!("pull request #{}: {}", pr.number, pr.url));
+        );
+        let mut lines = vec![mode];
+        lines.extend(report.lines());
+        lines.extend(pull_request_line(&report));
+        let open_pr = report
+            .pull_request
+            .as_ref()
+            .is_some_and(|pr| pr.state == PrState::Open);
+        let failing = failing_requirements(
+            &plan.proposal,
+            input,
+            request.forge,
+            request.limits,
+            request.clock,
+        );
+        let offline = input.offline();
+        let step = verify_after_apply(
+            request.forge,
+            &input.call,
+            &plan.proposal,
+            &PolicyInput {
+                report: &report,
+                open_pr,
+                requirements: &failing,
+                offline: &offline,
+            },
+            None,
+        );
+        let (added, code) = finish(&report, failing, open_pr, &step, &lines);
+        lines.extend(added);
+        return ApplyOutput {
+            stdout: lines.iter().map(|line| scrub.text(line)).collect(),
+            stderr: Vec::new(),
+            code: code.code(),
+        };
     }
-    let open_pr = report
-        .pull_request
-        .as_ref()
-        .is_some_and(|pr| pr.state == PrState::Open);
-    let failing = failing_requirements(
-        &plan.proposal,
-        input,
-        request.forge,
-        request.limits,
-        request.clock,
+
+    // The same listing the plan read is the one the session confirms (always, headless).
+    let proposed = Proposed {
+        proposal: plan.proposal.clone(),
+        listing: plan.listing.clone(),
+    };
+    // The session owns its verify; lend it the caller's.
+    let verify = verify.filter(|_| request.verb == PlanVerb::SetUp);
+    let session_verify = verify.map(|verify| SetUpVerify {
+        times: verify.times,
+        nonce: verify.nonce.clone(),
+        no_wait: verify.no_wait,
+        clock: verify.clock,
+        read_record: &mut *verify.read_record,
+        rules: verify.rules,
+    });
+    let front = HeadlessFrontEnd::new();
+    let ending = smol::block_on(
+        SetUpSession {
+            input,
+            forge: request.forge,
+            writes: &*writes,
+            limits: request.limits,
+            clock: request.clock,
+            verify: session_verify,
+        }
+        .run(&proposed, &front),
     );
-    let offline = input.offline();
-    let step = verify_after_apply(
-        request.forge,
-        &input.call,
-        &plan.proposal,
-        &PolicyInput {
-            report: &report,
-            open_pr,
-            requirements: &failing,
-            offline: &offline,
-        },
-        verify.filter(|_| request.verb == PlanVerb::SetUp),
-    );
-    let (added, code) = finish(&report, failing, open_pr, &step, &lines);
-    lines.extend(added);
+    let finished = match ending {
+        SetUpEnding::Finished(finished) => finished,
+        // Headless confirms at once, so this does not happen; it is refused, nothing was written.
+        SetUpEnding::Declined => {
+            return ApplyOutput::refused(scrub, "Refused: the set up was not confirmed.");
+        }
+    };
+    let mut lines = vec![mode];
+    lines.extend(front.into_lines());
     ApplyOutput {
         stdout: lines.iter().map(|line| scrub.text(line)).collect(),
         stderr: Vec::new(),
-        code: code.code(),
+        code: finished.class.code(),
     }
 }
 
