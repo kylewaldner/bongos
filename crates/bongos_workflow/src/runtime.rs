@@ -98,6 +98,7 @@ use crate::graph_edits::{
 use crate::lifecycle::BY_PERSON;
 use crate::process::{OrphanOutcome, ProcessRecord, kill_orphans};
 use crate::reports::{self, Deletions, UnattendedRules};
+use crate::token_policy::{TokenGrantSource, TokenGrants};
 use crate::worktrees::{self, Git, RunWorktree, TaskCheckout, WorktreeError};
 
 /// The name of the checkpoint log in an attempt directory (D5).
@@ -995,6 +996,9 @@ pub struct Runtime<R: Runner> {
     /// Where a node's gate reads the project's `[[gates]]` rules when it opens
     /// ([`Runtime::set_gate_rules`]); with none every gate asks.
     gate_rules: Option<Box<dyn GateRuleSource>>,
+    /// Where a step reads the project's token grants ([`Runtime::set_token_grants`]); with none
+    /// the grants read as off.
+    token_grants: Option<Box<dyn TokenGrantSource>>,
     /// Where a spreading fan-out is placed ([`Runtime::set_fan_placement`]); with none every
     /// spread is kept here and runs as a plain fan-out.
     fan_placement: Option<Box<dyn FanPlacement>>,
@@ -1113,6 +1117,7 @@ impl<R: Runner> Runtime<R> {
             rules: UnattendedRules::default(),
             test_mode_rules: Vec::new(),
             gate_rules: None,
+            token_grants: None,
             fan_placement: None,
             placement_released: BTreeSet::new(),
             to_adopt: Vec::new(),
@@ -1242,6 +1247,19 @@ impl<R: Runner> Runtime<R> {
     /// on ([`crate::gate_policy`]).
     pub fn set_gate_rules(&mut self, source: Box<dyn GateRuleSource>) {
         self.gate_rules = Some(source);
+    }
+
+    /// Reads the project's token grants from `source` each time a step asks for them, from now on
+    /// ([`crate::token_policy`]).
+    pub fn set_token_grants(&mut self, source: Box<dyn TokenGrantSource>) {
+        self.token_grants = Some(source);
+    }
+
+    /// The token grants of `run`'s project as they are now; [`TokenGrants::Off`] with no source.
+    pub fn token_grants_for(&self, run: &str) -> TokenGrants {
+        self.token_grants
+            .as_ref()
+            .map_or(TokenGrants::Off, |source| source.grants(run))
     }
 
     /// Offers every spreading fan-out to `placement` before its branches start, from now on
