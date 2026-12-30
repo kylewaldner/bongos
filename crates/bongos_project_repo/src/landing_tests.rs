@@ -1409,3 +1409,51 @@ fn under_the_local_route_an_outside_commit_is_still_recorded_and_landings_refuse
     assert_eq!(verified(&repo).as_deref(), Some(before.as_str()));
     assert_eq!(main_commit(&repo), outside);
 }
+
+#[test]
+fn an_end_is_kept_with_its_event_and_a_later_event_replaces_it() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let mut events = repo.landing_events();
+    assert_eq!(repo.landing_status_and_end("c1"), None);
+
+    repo.engine.end(
+        "c1",
+        crate::LandingEnd::Failed {
+            error: "boom".to_string(),
+        },
+    );
+    let (event, end) = repo.landing_status_and_end("c1").unwrap();
+    assert_eq!(
+        event,
+        LandingEvent::Ended {
+            reason: "the landing failed: boom".to_string()
+        }
+    );
+    assert_eq!(
+        end,
+        Some(crate::LandingEnd::Failed {
+            error: "boom".to_string()
+        })
+    );
+    assert_eq!(repo.landing_status("c1"), Some(event.clone()));
+    assert_eq!(events.try_recv().unwrap(), ("c1".to_string(), event));
+
+    repo.engine.end("c2", crate::LandingEnd::Abandoned);
+    assert_eq!(
+        repo.landing_status_and_end("c2"),
+        Some((
+            LandingEvent::Ended {
+                reason: "the change was abandoned".to_string()
+            },
+            Some(crate::LandingEnd::Abandoned)
+        ))
+    );
+
+    // A new event of the change replaces the end in the same insert.
+    repo.engine.emit("c1", LandingEvent::Checking);
+    assert_eq!(
+        repo.landing_status_and_end("c1"),
+        Some((LandingEvent::Checking, None))
+    );
+}
