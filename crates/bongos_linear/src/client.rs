@@ -40,21 +40,14 @@ use crate::token::{ClientFactory, LinearKey, Token};
 
 /// Where requests go.
 pub const ENDPOINT: &str = "https://api.linear.app/graphql";
-/// A debug build sends to this loopback url instead when it is set (see [`resolve_endpoint`]).
+/// A debug build sends to this loopback url instead when it is set.
 pub const OVERRIDE_ENV: &str = "BONGOS_LINEAR_API_URL";
 /// How long one exchange, from sending to the last byte of the response, may take.
 pub const TIMEOUT: Duration = Duration::from_secs(15);
 /// The largest response body accepted.
-pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+pub const RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
 
-/// The endpoint to use: `override_url` when this is a debug build and the url is
-/// `http://127.0.0.1:<port>/...`, else [`ENDPOINT`]. A release build ignores the override.
-#[cfg(test)]
-pub fn resolve_endpoint(override_url: Option<&str>, is_debug: bool) -> String {
-    Endpoint::resolve(override_url, ENDPOINT, is_debug, TrailingSlash::Keep)
-}
-
-/// [`resolve_endpoint`] with the environment and this build's profile.
+/// The endpoint to use: the environment's override in a debug build, else [`ENDPOINT`].
 pub fn endpoint() -> String {
     Endpoint::from_env(OVERRIDE_ENV, ENDPOINT, TrailingSlash::Keep)
 }
@@ -116,7 +109,7 @@ impl HttpLinear {
         endpoint: String,
     ) -> Self {
         let limits = Limits {
-            max_bytes: MAX_RESPONSE_BYTES,
+            max_bytes: RESPONSE_LIMIT,
             timeout: TIMEOUT,
         };
         let transport = Transport::new(http, limits, Arc::new(ExecutorClock::new(executor)));

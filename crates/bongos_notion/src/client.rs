@@ -4,7 +4,7 @@
 //! pinned `Notion-Version` and a JSON content type, through the integration core's [`Transport`].
 //! Redirects are not followed, so the header never goes to another host; a redirect is an error.
 //! One exchange, from sending to the last byte of the response, may take [`TIMEOUT`], and at most
-//! [`MAX_RESPONSE_BYTES`] plus one byte of a response is ever read.
+//! [`RESPONSE_LIMIT`] plus one byte of a response is ever read.
 //!
 //! All clients built by one factory share one [`Limiter`]: requests start at least
 //! [`REQUEST_SPACING`] apart. A `429` holds every request, including those already waiting for a
@@ -43,14 +43,14 @@ use crate::token::{ClientFactory, NotionKey, Token, authorization};
 
 /// Where requests go.
 pub const ENDPOINT: &str = "https://api.notion.com/v1";
-/// A debug build sends to this loopback url instead when it is set (see [`resolve_endpoint`]).
+/// A debug build sends to this loopback url instead when it is set.
 pub const OVERRIDE_ENV: &str = "BONGOS_NOTION_API_URL";
 /// The API version every request pins.
 pub const NOTION_VERSION: &str = "2022-06-28";
 /// How long one exchange, from sending to the last byte of the response, may take.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 /// The largest response body accepted.
-pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+pub const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
 /// The least time between the starts of two requests.
 pub const REQUEST_SPACING: Duration = Duration::from_millis(334);
 /// How many times a rate-limited request is sent again before [`ApiError::RateLimited`].
@@ -88,13 +88,7 @@ const RETRY_BUDGET: RetryBudget = RetryBudget {
     clamp: None,
 };
 
-/// The endpoint to use: `override_url` when this is a debug build and the url is
-/// `http://127.0.0.1:<port>/...`, else [`ENDPOINT`]. A release build ignores the override.
-pub fn resolve_endpoint(override_url: Option<&str>, is_debug: bool) -> String {
-    Endpoint::resolve(override_url, ENDPOINT, is_debug, TrailingSlash::Keep)
-}
-
-/// [`resolve_endpoint`] with the environment and this build's profile.
+/// The endpoint to use: the environment's override in a debug build, else [`ENDPOINT`].
 pub fn endpoint() -> String {
     Endpoint::from_env(OVERRIDE_ENV, ENDPOINT, TrailingSlash::Keep)
 }
@@ -175,7 +169,7 @@ impl HttpNotion {
         endpoint: String,
     ) -> Self {
         let limits = Limits {
-            max_bytes: MAX_RESPONSE_BYTES,
+            max_bytes: RESPONSE_LIMIT,
             timeout: TIMEOUT,
         };
         let transport = Transport::new(http, limits, Arc::new(ExecutorClock::new(executor)));

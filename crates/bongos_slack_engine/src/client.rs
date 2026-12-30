@@ -5,7 +5,7 @@
 //! form-encoded body, `chat.postMessage` with a JSON body. The token goes in a sensitive
 //! `Authorization: Bearer` header. Every exchange goes through the integration core's
 //! [`Transport`]: one exchange, from sending to the last byte of the response, may take
-//! [`TIMEOUT`]; at most [`MAX_RESPONSE_BYTES`] of the body are accepted, and at most one byte more
+//! [`TIMEOUT`]; at most [`RESPONSE_LIMIT`] of the body are accepted, and at most one byte more
 //! is read. Redirects are not followed and their body is not read, so the header never goes to
 //! another host, and nothing is ever retried. A `Retry-After` is kept within the bounds of
 //! [`RetryBudget::slack`].
@@ -39,16 +39,16 @@ use serde_json::json;
 
 /// Where requests go: this followed by the method name.
 pub const ENDPOINT: &str = "https://slack.com/api/";
-/// A debug build sends to this loopback url instead when it is set (see [`resolve_endpoint`]).
+/// A debug build sends to this loopback url instead when it is set.
 pub const OVERRIDE_ENV: &str = "BONGOS_SLACK_API_URL";
 /// How long one exchange, from sending to the last byte of the response, may take.
 pub const TIMEOUT: Duration = Duration::from_secs(15);
 /// The largest response body accepted.
-pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+pub const RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
 
 /// The `Other` code of an answer that tried to redirect.
 pub const REDIRECT_CODE: &str = "redirect_refused";
-/// The `Other` code of an answer over [`MAX_RESPONSE_BYTES`].
+/// The `Other` code of an answer over [`RESPONSE_LIMIT`].
 pub const TOO_LARGE_CODE: &str = "response_too_large";
 /// The `Other` code of a request that could not be encoded or built.
 const INVALID_REQUEST_CODE: &str = "invalid_request";
@@ -58,14 +58,8 @@ const PAGE_LIMIT: usize = 200;
 /// The largest `limit` `conversations.history` takes.
 const HISTORY_LIMIT_MAX: usize = 999;
 
-/// The endpoint to use: `override_url` when this is a debug build and the url is
-/// `http://127.0.0.1:<port>/...`, else [`ENDPOINT`]. A release build ignores the override. The
+/// The endpoint to use: the environment's override in a debug build, else [`ENDPOINT`]. The
 /// result ends with `/`, so a method name can be appended.
-pub fn resolve_endpoint(override_url: Option<&str>, is_debug: bool) -> String {
-    Endpoint::resolve(override_url, ENDPOINT, is_debug, TrailingSlash::Add)
-}
-
-/// [`resolve_endpoint`] with the environment and this build's profile.
 pub fn endpoint() -> String {
     Endpoint::from_env(OVERRIDE_ENV, ENDPOINT, TrailingSlash::Add)
 }
@@ -167,7 +161,7 @@ impl HttpSlack {
                 value
             });
         let limits = Limits {
-            max_bytes: MAX_RESPONSE_BYTES,
+            max_bytes: RESPONSE_LIMIT,
             timeout: TIMEOUT,
         };
         let transport = Transport::new(http, limits, Arc::new(ExecutorClock::new(executor)));
@@ -201,7 +195,7 @@ fn transport_error(error: TransportError) -> ApiError {
 }
 
 /// One exchange within [`TIMEOUT`]: send, refuse a redirect before reading its body, read at
-/// most [`MAX_RESPONSE_BYTES`] plus one byte.
+/// most [`RESPONSE_LIMIT`] plus one byte.
 async fn exchange(inner: &Inner, method: &str, body: Body) -> Result<Raw, ApiError> {
     let Some(authorization) = inner.authorization.clone() else {
         return Err(ApiError::NotConnected);
