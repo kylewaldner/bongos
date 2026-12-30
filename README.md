@@ -132,11 +132,22 @@ never shows, and the setup commands and General Settings say that setup is off.
 
 ## Settings editor
 
-The settings editor is a page in the center pane that shows every setting with its description, its
-default and a control to change it. Open it from the bongos menu (Settings, then Settings Editor) or
-run `settings: open editor` from the command palette. The palette also has `settings: save`,
+The settings editor is the one settings screen: a page in the center pane that shows every setting
+with its description, its default and a control to change it. There is no second settings window.
+Open it with `ctrl-,`, from the bongos menu (Settings, then Settings Editor) or by running
+`settings: open editor` from the command palette. The palette also has `settings: save`,
 `settings: apply` and `settings: revert`. The editor is on by default; set `settings_editor.enabled`
-to `false` to turn it off, and the four commands leave the palette.
+to `false` to turn it off. The four commands leave the palette, and opening the editor shows a line
+that says it is off and how to turn it on.
+
+**Links.** `bongos://settings/<path>` opens the editor at one setting, for example
+`bongos://settings/emacs.macos_meta_key`. A path that names no setting shows "No setting named" and
+the path.
+
+**Language Models.** This section lists the language model providers. Sign-in and keys here take
+effect at once and are not staged. An API key, for an OpenAI-compatible provider or any other, is kept
+in the system credentials store, never in your settings file. The edit prediction providers have
+their key rows in the editor too, with the same storage.
 
 **Save versus Apply.** Changes are staged in the editor until you save them. Save writes your
 settings file and nothing else; the header then says "Saved, not yet applied". Apply writes the file
