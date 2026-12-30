@@ -11,6 +11,7 @@ mod keyed_editor;
 mod list_editor;
 mod nested;
 mod pickers;
+pub mod providers;
 mod row_notes;
 mod settings;
 mod view;
@@ -19,7 +20,9 @@ pub use actions::{ENABLED_ACTIONS, OFF_MESSAGE, SettingsEditorToast, action_type
 pub use choices::{ChoiceList, ChoiceProvider, RuntimeChoices, choice_list};
 pub use controls::*;
 pub use editor_file::{EditorFile, EditorFiles, OutsideChange};
-pub use extras::{ExtraRow, ExtraRows, Placement, register_extra};
+pub use extras::{
+    ExtraRow, ExtraRows, ExtraSource, Placement, RenderExtra, register_extra, register_extra_source,
+};
 pub use header::{
     HeaderModel, KEEP_MINE_TEXT, OPEN_FILE_TEXT, OUTSIDE_NOTICE, RELOAD_TEXT, SAVED_NOT_APPLIED,
     save_will_change,
@@ -36,10 +39,11 @@ pub use view::{
 
 use gpui::App;
 
-/// Registers the settings editor actions on every workspace and keeps the palette gate in step
-/// with `settings_editor.enabled`.
+/// Registers the settings editor actions on every workspace, keeps the palette gate in step
+/// with `settings_editor.enabled` and adds the Language Models section.
 pub fn init(cx: &mut App) {
     actions::init(cx);
+    providers::init(cx);
 }
 
 #[cfg(test)]
@@ -52,6 +56,8 @@ mod list_tests;
 mod palette_gate_tests;
 #[cfg(test)]
 mod pickers_tests;
+#[cfg(test)]
+mod providers_tests;
 #[cfg(test)]
 mod save_tests;
 #[cfg(test)]
