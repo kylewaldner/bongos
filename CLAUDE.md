@@ -127,6 +127,14 @@ The rule: use the shared bootstrap, the shared fake, or add a row to a keymap ta
 
 The guard `script/bongos/core-helpers-check` fails on a new copy of one of these (see its ceilings in `script/bongos/core-helpers-ceilings`). Lowering a ceiling, after a copy is removed, is done in `core-helpers-ceilings`.
 
+# Integrations and server installs
+
+* A new HTTP integration builds on `bongos_integration_core` (the loopback URL, endpoint resolution, redirect policy and response size limit) and publishes an `IntegrationStatus`.
+* Markdown structure comes from `bongos_markdown_model`; `bongos_notion_model` does not use `pulldown_cmark`.
+* A language server download goes through `bongos_server_install`, not `pinned::ensure_installed`; `bongos_java` and `bongos_terraform` do not depend on `bongos_kotlin`.
+
+`script/bongos/integration-core-check` (part of `script/bongos/check`) enforces these; its self-test is `script/bongos/fixtures/integration_core_check_test.py`.
+
 # GPUI
 
 GPUI is a UI framework which also provides primitives for state and concurrency management.

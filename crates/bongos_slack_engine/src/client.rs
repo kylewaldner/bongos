@@ -3,10 +3,12 @@
 //!
 //! Every request is one `POST` to `https://slack.com/api/<method>`: the reads with a
 //! form-encoded body, `chat.postMessage` with a JSON body. The token goes in a sensitive
-//! `Authorization: Bearer` header. One exchange, from sending to the last byte of the response,
-//! may take [`TIMEOUT`]; at most [`MAX_RESPONSE_BYTES`] of the body are accepted, and at most one
-//! byte more is read. Redirects are not followed, so the header never goes to another host, and
-//! nothing is ever retried.
+//! `Authorization: Bearer` header. Every exchange goes through the integration core's
+//! [`Transport`]: one exchange, from sending to the last byte of the response, may take
+//! [`TIMEOUT`]; at most [`RESPONSE_LIMIT`] of the body are accepted, and at most one byte more
+//! is read. Redirects are not followed and their body is not read, so the header never goes to
+//! another host, and nothing is ever retried. A `Retry-After` is kept within the bounds of
+//! [`RetryBudget::slack`].
 //!
 //! Error texts are redacted by construction: every error this module makes is a fixed text, and
 //! the ones parsed from Slack's answers (`bongos_slack_model::wire`) keep only an error code that
@@ -17,78 +19,49 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bongos_integration_core::{
+    Body, Endpoint, Limits, Raw, RedirectRule, Request, RetryBudget, TrailingSlash, Transport,
+    TransportError,
+};
+use bongos_integration_gpui::ExecutorClock;
 use bongos_slack_model::token::HIDDEN;
 use bongos_slack_model::types::{Conversation, ConversationId, Cursor, Message, Page, Ts, UserId};
 use bongos_slack_model::wire;
 use bongos_slack_model::{
     ApiError, AuthInfo, PostRequest, PostedMessage, SlackApi, SlackToken, User,
 };
-use futures::future::{self, BoxFuture, Either};
-use futures::{AsyncReadExt as _, FutureExt as _};
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use gpui::{App, BackgroundExecutor, Global};
-use http_client::http::{HeaderMap, HeaderValue, header};
-use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy, Url};
+use http_client::http::{HeaderValue, header};
+use http_client::{HttpClient, Method};
 use serde_json::json;
 
 /// Where requests go: this followed by the method name.
 pub const ENDPOINT: &str = "https://slack.com/api/";
-/// A debug build sends to this loopback url instead when it is set (see [`resolve_endpoint`]).
+/// A debug build sends to this loopback url instead when it is set.
 pub const OVERRIDE_ENV: &str = "BONGOS_SLACK_API_URL";
 /// How long one exchange, from sending to the last byte of the response, may take.
 pub const TIMEOUT: Duration = Duration::from_secs(15);
 /// The largest response body accepted.
-pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-/// The longest wait a `Retry-After` header is believed for.
-pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
-/// The shortest wait after a 429, so a `Retry-After: 0` does not invite a burst.
-pub const MIN_RETRY_AFTER: Duration = Duration::from_secs(1);
+pub const RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
 
 /// The `Other` code of an answer that tried to redirect.
 pub const REDIRECT_CODE: &str = "redirect_refused";
-/// The `Other` code of an answer over [`MAX_RESPONSE_BYTES`].
+/// The `Other` code of an answer over [`RESPONSE_LIMIT`].
 pub const TOO_LARGE_CODE: &str = "response_too_large";
+/// The `Other` code of a request that could not be encoded or built.
+const INVALID_REQUEST_CODE: &str = "invalid_request";
 
 /// Page size of the paged reads.
 const PAGE_LIMIT: usize = 200;
 /// The largest `limit` `conversations.history` takes.
 const HISTORY_LIMIT_MAX: usize = 999;
 
-/// The endpoint to use: `override_url` when this is a debug build and the url is
-/// `http://127.0.0.1:<port>/...`, else [`ENDPOINT`]. A release build ignores the override. The
+/// The endpoint to use: the environment's override in a debug build, else [`ENDPOINT`]. The
 /// result ends with `/`, so a method name can be appended.
-pub fn resolve_endpoint(override_url: Option<&str>, is_debug: bool) -> String {
-    match override_url.and_then(loopback_url) {
-        Some(url) if is_debug => {
-            let mut text = url.to_string();
-            if !text.ends_with('/') {
-                text.push('/');
-            }
-            text
-        }
-        _ => ENDPOINT.to_string(),
-    }
-}
-
-/// [`resolve_endpoint`] with the environment and this build's profile.
 pub fn endpoint() -> String {
-    resolve_endpoint(
-        std::env::var(OVERRIDE_ENV).ok().as_deref(),
-        cfg!(debug_assertions),
-    )
-}
-
-/// The parsed [`Url`] when `text` is an `http` url to `127.0.0.1` with an explicit port, no
-/// credentials, no query and no fragment.
-fn loopback_url(text: &str) -> Option<Url> {
-    let url = Url::parse(text.trim()).ok()?;
-    let loopback = url.scheme() == "http"
-        && url.host() == Some(http_client::Host::Ipv4([127, 0, 0, 1].into()))
-        && url.port().is_some()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none();
-    loopback.then_some(url)
+    Endpoint::from_env(OVERRIDE_ENV, ENDPOINT, TrailingSlash::Add)
 }
 
 /// Builds the client that sends requests with a token. [`init_client`] installs the one over the
@@ -150,8 +123,7 @@ pub fn http_factory(
 }
 
 struct Inner {
-    http: Arc<dyn HttpClient>,
-    executor: BackgroundExecutor,
+    transport: Transport,
     /// Ends with `/`.
     endpoint: String,
     /// `Bearer <token>`, marked sensitive. `None` when the token cannot be a header value; then
@@ -188,10 +160,14 @@ impl HttpSlack {
                 value.set_sensitive(true);
                 value
             });
+        let limits = Limits {
+            max_bytes: RESPONSE_LIMIT,
+            timeout: TIMEOUT,
+        };
+        let transport = Transport::new(http, limits, Arc::new(ExecutorClock::new(executor)));
         Self {
             inner: Arc::new(Inner {
-                http,
-                executor,
+                transport,
                 endpoint,
                 authorization,
             }),
@@ -199,31 +175,8 @@ impl HttpSlack {
     }
 }
 
-/// What a request carries.
-enum Body {
-    Form(Vec<(&'static str, String)>),
-    Json(serde_json::Value),
-}
-
-/// The status, the headers the parsers read and the body of an answer.
-struct Answer {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
 /// The headers `wire` reads; no other header is kept.
 const READ_HEADERS: &[&str] = &["retry-after", "x-oauth-scopes"];
-
-fn read_headers(headers: &HeaderMap) -> Vec<(String, String)> {
-    READ_HEADERS
-        .iter()
-        .filter_map(|name| {
-            let value = headers.get(*name)?.to_str().ok()?;
-            Some((name.to_string(), value.to_string()))
-        })
-        .collect()
-}
 
 fn other(code: &str) -> ApiError {
     ApiError::Other {
@@ -231,73 +184,48 @@ fn other(code: &str) -> ApiError {
     }
 }
 
-/// One exchange without the time limit: send, refuse a redirect, read at most
-/// [`MAX_RESPONSE_BYTES`] plus one byte.
-async fn exchange_unbounded(inner: &Inner, method: &str, body: Body) -> Result<Answer, ApiError> {
+/// The error of a failed exchange. None of its text comes from the transport.
+fn transport_error(error: TransportError) -> ApiError {
+    match error {
+        TransportError::Encode | TransportError::Build => other(INVALID_REQUEST_CODE),
+        TransportError::Send | TransportError::Read | TransportError::TimedOut => ApiError::Network,
+        TransportError::TooLarge => other(TOO_LARGE_CODE),
+        TransportError::Redirect { .. } => other(REDIRECT_CODE),
+    }
+}
+
+/// One exchange within [`TIMEOUT`]: send, refuse a redirect before reading its body, read at
+/// most [`RESPONSE_LIMIT`] plus one byte.
+async fn exchange(inner: &Inner, method: &str, body: Body) -> Result<Raw, ApiError> {
     let Some(authorization) = inner.authorization.clone() else {
         return Err(ApiError::NotConnected);
     };
-    let (content_type, bytes) = match body {
-        Body::Form(pairs) => {
-            let encoded = url::form_urlencoded::Serializer::new(String::new())
-                .extend_pairs(pairs.iter().map(|(name, value)| (*name, value.as_str())))
-                .finish();
-            ("application/x-www-form-urlencoded", encoded.into_bytes())
-        }
-        Body::Json(value) => (
-            "application/json; charset=utf-8",
-            serde_json::to_vec(&value).map_err(|_| other("invalid_request"))?,
-        ),
+    let content_type = match body {
+        Body::Json(_) => "application/json; charset=utf-8",
+        _ => "application/x-www-form-urlencoded",
     };
-    let request = http_client::Request::builder()
-        .method(Method::POST)
-        .uri(format!("{}{method}", inner.endpoint))
-        .header(header::CONTENT_TYPE, content_type)
-        .header(header::AUTHORIZATION, authorization)
-        .follow_redirects(RedirectPolicy::NoFollow)
-        .body(AsyncBody::from(bytes))
-        .map_err(|_| ApiError::Network)?;
-    // The transport error may quote the url or the request; it is dropped.
-    let response = inner
-        .http
-        .send(request)
-        .await
-        .map_err(|_| ApiError::Network)?;
-    let status = response.status().as_u16();
-    if (300..400).contains(&status) {
-        return Err(other(REDIRECT_CODE));
-    }
-    let headers = read_headers(response.headers());
-    let mut reader = response.into_body().take(MAX_RESPONSE_BYTES as u64 + 1);
-    let mut body = Vec::new();
-    reader
-        .read_to_end(&mut body)
-        .await
-        .map_err(|_| ApiError::Network)?;
-    if body.len() > MAX_RESPONSE_BYTES {
-        return Err(other(TOO_LARGE_CODE));
-    }
-    Ok(Answer {
-        status,
-        headers,
+    let request = Request {
+        method: Method::POST,
+        url: format!("{}{method}", inner.endpoint),
+        headers: vec![
+            (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
+            (header::AUTHORIZATION, authorization),
+        ],
         body,
-    })
+        keep_headers: READ_HEADERS,
+    };
+    inner
+        .transport
+        .exchange(request, RedirectRule::RefuseBeforeBody)
+        .await
+        .map_err(transport_error)
 }
 
-/// One exchange within [`TIMEOUT`].
-async fn exchange(inner: &Inner, method: &str, body: Body) -> Result<Answer, ApiError> {
-    let work = exchange_unbounded(inner, method, body).boxed();
-    match future::select(work, inner.executor.timer(TIMEOUT)).await {
-        Either::Left((result, _)) => result,
-        Either::Right(_) => Err(ApiError::Network),
-    }
-}
-
-/// Keeps a `Retry-After` within [`MIN_RETRY_AFTER`] and [`MAX_RETRY_AFTER`].
+/// Keeps a `Retry-After` within the bounds of [`RetryBudget::slack`].
 fn clamp(error: ApiError) -> ApiError {
     match error {
         ApiError::RateLimited { retry_after } => ApiError::RateLimited {
-            retry_after: retry_after.clamp(MIN_RETRY_AFTER, MAX_RETRY_AFTER),
+            retry_after: RetryBudget::slack().retry_after(Some(retry_after)),
         },
         other => other,
     }

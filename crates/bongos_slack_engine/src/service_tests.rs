@@ -6,6 +6,9 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use bongos_core::time::Timestamp;
+use bongos_integration_core::{IntegrationStatus, LinkState};
+use bongos_integration_gpui::IntegrationStatuses;
 use bongos_slack_model::fake::{Call, FakeSlack};
 use bongos_slack_model::scopes::SCOPES;
 use bongos_slack_model::types::{
@@ -16,7 +19,7 @@ use chrono::{DateTime, Utc};
 use gpui::TestAppContext;
 
 use crate::connection;
-use crate::service::{Answer, MAY_NOT_HAVE_BEEN_SENT, Read, SlackError};
+use crate::service::{Answer, MAY_NOT_HAVE_BEEN_SENT, Read, STATUS_NAME, SlackError, SlackState};
 use crate::test_support::{Fixture, TOKEN, auth_info, setup};
 
 fn channel(id: &str) -> ConversationId {
@@ -161,6 +164,33 @@ async fn two_reads_during_one_wait_share_it(cx: &mut TestAppContext) {
             .read_with(cx, |service, _| service.waiting_until())
             .is_none()
     );
+}
+
+#[gpui::test]
+async fn a_zero_retry_after_still_waits_a_second(cx: &mut TestAppContext) {
+    let fixture = setup(true, cx);
+    fixture.fake.push_history(Err(limited(0)));
+    fixture.fake.push_history(Ok(page("one")));
+
+    let read = call(&fixture, history("C1"), cx);
+    let read = track(read, cx);
+    cx.run_until_parked();
+    assert_eq!(
+        fixture
+            .service
+            .read_with(cx, |service, _| service.wait_left()),
+        Some(Duration::from_secs(1))
+    );
+    assert_eq!(history_calls(&fixture.fake).len(), 1, "no burst after a 0");
+
+    cx.executor().advance_clock(Duration::from_millis(999));
+    cx.run_until_parked();
+    assert!(finished(&read).is_none(), "repeated inside the second");
+
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert!(finished(&read).expect("finished").is_ok());
+    assert_eq!(history_calls(&fixture.fake).len(), 2);
 }
 
 #[gpui::test]
@@ -551,4 +581,104 @@ async fn user_drops_a_cached_user_after_a_generation_change(cx: &mut TestAppCont
     cx.run_until_parked();
     ask(cx).await.unwrap();
     assert_eq!(user_calls(&fixture.fake), 2, "the old user was kept");
+}
+
+fn link_state(fixture: &Fixture, cx: &mut TestAppContext) -> LinkState {
+    fixture
+        .service
+        .read_with(cx, |service, cx| service.link(cx).state())
+}
+
+/// The status the service last handed to the shared statuses.
+fn published(cx: &mut TestAppContext) -> Option<IntegrationStatus> {
+    cx.update(|cx| {
+        IntegrationStatuses::global(cx)
+            .read(cx)
+            .get(STATUS_NAME)
+            .cloned()
+    })
+}
+
+#[gpui::test]
+async fn a_new_connection_generation_clears_rejected(cx: &mut TestAppContext) {
+    let fixture = setup(true, cx);
+    assert_eq!(link_state(&fixture, cx), LinkState::Ready);
+    fixture.fake.push_history(Err(ApiError::Unauthorized {
+        reason: "invalid_auth".to_string(),
+    }));
+
+    let error = call(&fixture, history("C1"), cx).await.unwrap_err();
+    assert_eq!(error, SlackError::Reconnect);
+    assert_eq!(link_state(&fixture, cx), LinkState::Rejected);
+    assert!(matches!(
+        fixture
+            .service
+            .read_with(cx, |service, cx| service.state(cx)),
+        SlackState::Reconnect(_)
+    ));
+    assert_eq!(
+        published(cx).map(|status| status.state),
+        Some(LinkState::Rejected)
+    );
+
+    reconnect(&fixture, cx).await;
+
+    assert_eq!(link_state(&fixture, cx), LinkState::Ready);
+    assert!(matches!(
+        fixture
+            .service
+            .read_with(cx, |service, cx| service.state(cx)),
+        SlackState::Connected(_)
+    ));
+    let status = published(cx).expect("published");
+    assert_eq!(status.state, LinkState::Ready);
+    assert_eq!(status.detail.as_deref(), Some("Acme"));
+}
+
+#[gpui::test]
+async fn a_wait_shows_rate_limited_until_its_end(cx: &mut TestAppContext) {
+    let fixture = setup(true, cx);
+    fixture.fake.push_history(Err(limited(10)));
+    fixture.fake.push_history(Ok(page("one")));
+    let start = cx.update(|cx| {
+        cx.background_executor()
+            .scheduler_executor()
+            .scheduler()
+            .clock()
+            .utc_now()
+    });
+    let until =
+        Timestamp::from_unix_millis((start + chrono::Duration::seconds(10)).timestamp_millis());
+
+    let read = track(call(&fixture, history("C1"), cx), cx);
+    cx.run_until_parked();
+    let limited_state = LinkState::RateLimited { until: Some(until) };
+    assert_eq!(link_state(&fixture, cx), limited_state);
+    let status = fixture
+        .service
+        .read_with(cx, |service, cx| service.status(cx));
+    assert_eq!(status.state, limited_state);
+    assert_eq!(status.counters.rate_limits, 1);
+    assert_eq!(published(cx), Some(status));
+    assert!(matches!(
+        fixture
+            .service
+            .read_with(cx, |service, cx| service.state(cx)),
+        SlackState::Connected(_)
+    ));
+
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert!(finished(&read).expect("finished").is_ok());
+    assert_eq!(link_state(&fixture, cx), LinkState::Ready);
+    assert_eq!(
+        fixture
+            .service
+            .read_with(cx, |service, _| service.rate_limits_seen()),
+        1
+    );
+    assert_eq!(
+        published(cx).map(|status| (status.state, status.counters.rate_limits)),
+        Some((LinkState::Ready, 1))
+    );
 }

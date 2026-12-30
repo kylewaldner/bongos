@@ -1,10 +1,10 @@
 //! [`HttpNotion`]: the [`NotionApi`] over the application's shared HTTP client.
 //!
 //! Every request goes to [`ENDPOINT`] with the token in a sensitive `Authorization` header, the
-//! pinned `Notion-Version` and a JSON content type. Redirects are not followed, so the header never
-//! goes to another host; a redirect is an error. One exchange, from sending to the last byte of the
-//! response, may take [`TIMEOUT`], and at most [`MAX_RESPONSE_BYTES`] plus one byte of a response is
-//! ever read.
+//! pinned `Notion-Version` and a JSON content type, through the integration core's [`Transport`].
+//! Redirects are not followed, so the header never goes to another host; a redirect is an error.
+//! One exchange, from sending to the last byte of the response, may take [`TIMEOUT`], and at most
+//! [`RESPONSE_LIMIT`] plus one byte of a response is ever read.
 //!
 //! All clients built by one factory share one [`Limiter`]: requests start at least
 //! [`REQUEST_SPACING`] apart. A `429` holds every request, including those already waiting for a
@@ -17,35 +17,40 @@
 //!
 //! Error texts are redacted by construction: what this module writes itself is a fixed string,
 //! never the transport error, the request, its headers or its url. The only outside text is
-//! Notion's own error message, which passes through [`Token::redact`], loses its control
-//! characters and is cut short before it leaves this module.
+//! Notion's own error message, which passes through [`clean_message`]: it loses the token and its
+//! control characters and is cut short before it leaves this module.
 
 use std::fmt;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
+use bongos_integration_core::{
+    Attempt, Body, Decision, Endpoint, GatePolicy, Limits, RateGate, RedirectRule, Request,
+    RetryBudget, TrailingSlash, Transport, clean_message,
+};
+use bongos_integration_gpui::ExecutorClock;
 use bongos_notion_model::{
     ApiError, Block, BlockId, ChildrenPage, NewBlock, NotionApi, Page, PageId,
 };
-use futures::future::{self, BoxFuture, Either};
-use futures::{AsyncReadExt as _, FutureExt as _};
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use gpui::BackgroundExecutor;
 use http_client::http::{HeaderValue, header};
-use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy, Url};
+use http_client::{HttpClient, Method, Url};
 use serde_json::{Map, Value, json};
 
-use crate::token::{ClientFactory, Token};
+use crate::token::{ClientFactory, NotionKey, Token, authorization};
 
 /// Where requests go.
 pub const ENDPOINT: &str = "https://api.notion.com/v1";
-/// A debug build sends to this loopback url instead when it is set (see [`resolve_endpoint`]).
+/// A debug build sends to this loopback url instead when it is set.
 pub const OVERRIDE_ENV: &str = "BONGOS_NOTION_API_URL";
 /// The API version every request pins.
 pub const NOTION_VERSION: &str = "2022-06-28";
 /// How long one exchange, from sending to the last byte of the response, may take.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 /// The largest response body accepted.
-pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+pub const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
 /// The least time between the starts of two requests.
 pub const REQUEST_SPACING: Duration = Duration::from_millis(334);
 /// How many times a rate-limited request is sent again before [`ApiError::RateLimited`].
@@ -65,36 +70,27 @@ pub const MAX_HOLD: Duration = Duration::from_secs(60 * 60);
 const PAGE_SIZE: &str = "100";
 /// Longest message of Notion's own that is kept.
 const MAX_MESSAGE_CHARS: usize = 200;
+/// The response headers the client reads.
+const KEPT_HEADERS: &[&str] = &["retry-after"];
 
-/// The endpoint to use: `override_url` when this is a debug build and the url is
-/// `http://127.0.0.1:<port>/...`, else [`ENDPOINT`]. A release build ignores the override.
-pub fn resolve_endpoint(override_url: Option<&str>, is_debug: bool) -> String {
-    match override_url.and_then(loopback_url) {
-        Some(url) if is_debug => url.to_string(),
-        _ => ENDPOINT.to_string(),
-    }
-}
+/// How the [`Limiter`] paces requests.
+const GATE_POLICY: GatePolicy = GatePolicy {
+    spacing: Some(REQUEST_SPACING),
+    max_hold: MAX_HOLD,
+};
 
-/// [`resolve_endpoint`] with the environment and this build's profile.
+/// How often and how long a request is retried.
+const RETRY_BUDGET: RetryBudget = RetryBudget {
+    max_rate_limited: MAX_RATE_LIMIT_RETRIES,
+    max_failures: MAX_FAILURE_RETRIES,
+    default_retry_after: DEFAULT_RETRY_AFTER,
+    max_retry_after: MAX_RETRY_AFTER,
+    clamp: None,
+};
+
+/// The endpoint to use: the environment's override in a debug build, else [`ENDPOINT`].
 pub fn endpoint() -> String {
-    resolve_endpoint(
-        std::env::var(OVERRIDE_ENV).ok().as_deref(),
-        cfg!(debug_assertions),
-    )
-}
-
-/// The parsed [`Url`] when `text` is an `http` url to `127.0.0.1` with an explicit port, no
-/// credentials, no query and no fragment.
-fn loopback_url(text: &str) -> Option<Url> {
-    let url = Url::parse(text.trim()).ok()?;
-    let loopback = url.scheme() == "http"
-        && url.host() == Some(http_client::Host::Ipv4([127, 0, 0, 1].into()))
-        && url.port().is_some()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none();
-    loopback.then_some(url)
+    Endpoint::from_env(OVERRIDE_ENV, ENDPOINT, TrailingSlash::Keep)
 }
 
 /// A [`ClientFactory`] that builds [`HttpNotion`]s over `http`, all sharing one [`Limiter`]. It
@@ -116,77 +112,31 @@ pub(crate) fn http_factory(
 }
 
 /// Spaces the starts of requests at least [`REQUEST_SPACING`] apart, on the executor's clock, and
-/// holds them all while Notion asks to wait.
+/// holds them all while Notion asks to wait: a [`RateGate`] with Notion's pacing.
 pub struct Limiter {
-    executor: BackgroundExecutor,
-    state: Mutex<LimiterState>,
-}
-
-#[derive(Default)]
-struct LimiterState {
-    /// The earliest start of the next request.
-    next: Option<Instant>,
-    /// No request starts before this, even one that already holds a slot.
-    hold_until: Option<Instant>,
+    gate: Arc<RateGate>,
 }
 
 impl Limiter {
     pub fn new(executor: BackgroundExecutor) -> Arc<Self> {
         Arc::new(Self {
-            executor,
-            state: Mutex::new(LimiterState::default()),
+            gate: RateGate::new(Arc::new(ExecutorClock::new(executor)), GATE_POLICY),
         })
     }
 
-    /// Waits for the next free slot. Slots are handed out in order, so requests made together
-    /// start one spacing apart. A request whose slot comes during a hold gives it up, waits the
-    /// hold out and takes a new slot, so nothing starts inside a `Retry-After`.
+    /// Waits for the next free slot; nothing starts inside a `Retry-After`.
     async fn acquire(&self) {
-        let mut slot: Option<Instant> = None;
-        loop {
-            let wait = {
-                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                let now = self.executor.now();
-                match state.hold_until.filter(|hold| *hold > now) {
-                    Some(hold) => {
-                        slot = None;
-                        hold - now
-                    }
-                    None => {
-                        let at = match slot {
-                            Some(at) => at,
-                            None => {
-                                let at = state.next.map_or(now, |next| next.max(now));
-                                state.next = Some(at + REQUEST_SPACING);
-                                slot = Some(at);
-                                at
-                            }
-                        };
-                        if at <= now {
-                            return;
-                        }
-                        at - now
-                    }
-                }
-            };
-            self.executor.timer(wait).await;
-        }
+        self.gate.acquire().await;
     }
 
-    /// Starts no request before `delay` from now. A delay past what the clock can hold is cut to
-    /// [`MAX_HOLD`].
+    /// Starts no request before `delay` from now, cut to [`MAX_HOLD`].
     fn hold_for(&self, delay: Duration) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let now = self.executor.now();
-        let until = now + delay.min(MAX_HOLD);
-        state.hold_until = Some(state.hold_until.map_or(until, |hold| hold.max(until)));
-        state.next = Some(state.next.map_or(until, |next| next.max(until)));
+        self.gate.hold_for(delay);
     }
 }
 
 struct Inner {
-    http: Arc<dyn HttpClient>,
-    executor: BackgroundExecutor,
+    transport: Transport,
     limiter: Arc<Limiter>,
     endpoint: String,
     token: Token,
@@ -218,11 +168,15 @@ impl HttpNotion {
         token: Token,
         endpoint: String,
     ) -> Self {
-        let authorization = token.authorization();
+        let limits = Limits {
+            max_bytes: RESPONSE_LIMIT,
+            timeout: TIMEOUT,
+        };
+        let transport = Transport::new(http, limits, Arc::new(ExecutorClock::new(executor)));
+        let authorization = authorization(&token);
         Self {
             inner: Arc::new(Inner {
-                http,
-                executor,
+                transport,
                 limiter,
                 endpoint,
                 token,
@@ -266,13 +220,6 @@ impl Call {
     }
 }
 
-/// What one exchange brought back.
-struct Answer {
-    status: u16,
-    retry_after: Option<Duration>,
-    body: Vec<u8>,
-}
-
 fn network(text: &str) -> ApiError {
     ApiError::Network(text.to_string())
 }
@@ -285,27 +232,21 @@ fn malformed() -> ApiError {
     server("malformed Notion response")
 }
 
-/// Text from Notion made safe to show: without the token, free of control characters, cut short.
-fn scrub(text: &str, token: &Token) -> String {
-    token
-        .redact(text)
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(MAX_MESSAGE_CHARS)
-        .collect()
-}
-
+/// Text from outside this module made safe to show: without the token, free of control
+/// characters, cut short.
 fn clean(error: ApiError, token: &Token) -> ApiError {
+    let text = |text: String| clean_message::<NotionKey>(&text, token, MAX_MESSAGE_CHARS);
     match error {
-        ApiError::Server(text) => ApiError::Server(scrub(&text, token)),
-        ApiError::Network(text) => ApiError::Network(scrub(&text, token)),
-        ApiError::Validation(text) => ApiError::Validation(scrub(&text, token)),
+        ApiError::Server(message) => ApiError::Server(text(message)),
+        ApiError::Network(message) => ApiError::Network(text(message)),
+        ApiError::Validation(message) => ApiError::Validation(text(message)),
         other => other,
     }
 }
 
-fn parse_retry_after(value: Option<&HeaderValue>) -> Option<Duration> {
-    let seconds = value?.to_str().ok()?.trim().parse::<u64>().ok()?;
+fn parse_retry_after(headers: &[(String, String)]) -> Option<Duration> {
+    let (_, value) = headers.iter().find(|(name, _)| name == "retry-after")?;
+    let seconds = value.trim().parse::<u64>().ok()?;
     Some(Duration::from_secs(seconds))
 }
 
@@ -322,95 +263,69 @@ fn url_of(inner: &Inner, call: &Call) -> Result<Url, ApiError> {
     Ok(url)
 }
 
-/// One exchange: send, read at most [`MAX_RESPONSE_BYTES`] plus one byte.
-async fn exchange_unbounded(
-    inner: &Inner,
-    call: &Call,
-    url: &str,
-    authorization: HeaderValue,
-) -> Result<Answer, ApiError> {
-    let body = match &call.body {
-        Some(body) => AsyncBody::from(
-            serde_json::to_vec(body).map_err(|_| server("could not encode the request"))?,
-        ),
-        None => AsyncBody::empty(),
-    };
-    let request = http_client::Request::builder()
-        .method(call.method.clone())
-        .uri(url)
-        .header(header::AUTHORIZATION, authorization)
-        .header("Notion-Version", NOTION_VERSION)
-        .header(header::CONTENT_TYPE, "application/json")
-        .follow_redirects(RedirectPolicy::NoFollow)
-        .body(body)
-        .map_err(|_| network("could not build the request"))?;
-    let response = inner
-        .http
-        .send(request)
-        .await
-        .map_err(|_| network("the request failed"))?;
-    let status = response.status().as_u16();
-    let retry_after = parse_retry_after(response.headers().get(header::RETRY_AFTER));
-    let mut reader = response.into_body().take(MAX_RESPONSE_BYTES as u64 + 1);
-    let mut buffer = Vec::new();
-    reader
-        .read_to_end(&mut buffer)
-        .await
-        .map_err(|_| network("could not read the response"))?;
-    if buffer.len() > MAX_RESPONSE_BYTES {
-        return Err(server("Notion's response was too large"));
-    }
-    Ok(Answer {
-        status,
-        retry_after,
-        body: buffer,
-    })
-}
-
-async fn exchange(
-    inner: &Inner,
-    call: &Call,
-    url: &str,
-    authorization: HeaderValue,
-) -> Result<Answer, ApiError> {
-    let work = exchange_unbounded(inner, call, url, authorization).boxed();
-    match future::select(work, inner.executor.timer(TIMEOUT)).await {
-        Either::Left((result, _)) => result,
-        Either::Right(_) => Err(network("timed out after 30 seconds")),
-    }
-}
-
 /// Sends `call` through the limiter, retrying as its kind allows, and decodes a success.
 async fn send(inner: &Inner, call: Call) -> Result<Value, ApiError> {
     let Some(authorization) = inner.authorization.clone() else {
         return Err(ApiError::Unauthorized);
     };
-    let url = url_of(inner, &call)?.to_string();
+    let request = Request {
+        method: call.method.clone(),
+        url: url_of(inner, &call)?.to_string(),
+        headers: vec![
+            (header::AUTHORIZATION, authorization),
+            (
+                header::HeaderName::from_static("notion-version"),
+                HeaderValue::from_static(NOTION_VERSION),
+            ),
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            ),
+        ],
+        body: call.body.clone().map_or(Body::Empty, Body::Json),
+        keep_headers: KEPT_HEADERS,
+    };
+    let safe_to_repeat = call.repeat == Repeat::Safe;
     let mut rate_limited = 0;
     let mut failures = 0;
     loop {
         inner.limiter.acquire().await;
-        let answer = match exchange(inner, &call, &url, authorization.clone()).await {
+        let exchanged = inner
+            .transport
+            .exchange(request.clone(), RedirectRule::ReadBody)
+            .await;
+        let answer = match exchanged.map_err(ApiError::from) {
             Ok(answer) => answer,
-            Err(ApiError::Network(_))
-                if call.repeat == Repeat::Safe && failures < MAX_FAILURE_RETRIES =>
-            {
-                failures += 1;
-                continue;
+            Err(error @ ApiError::Network(_)) => {
+                let attempt = Attempt::Failure { safe_to_repeat };
+                match RETRY_BUDGET.decide(attempt, rate_limited, failures) {
+                    Decision::Retry { .. } => {
+                        failures += 1;
+                        continue;
+                    }
+                    Decision::GiveUp => return Err(clean(error, &inner.token)),
+                }
             }
             Err(error) => return Err(clean(error, &inner.token)),
         };
         let status = answer.status;
+        let retry_after = parse_retry_after(&answer.headers);
         if status == 429 {
-            let wait = answer.retry_after.unwrap_or(DEFAULT_RETRY_AFTER);
-            inner.limiter.hold_for(wait);
-            if rate_limited >= MAX_RATE_LIMIT_RETRIES || wait > MAX_RETRY_AFTER {
-                return Err(ApiError::RateLimited {
-                    retry_after: answer.retry_after.map(|wait| wait.as_secs()),
-                });
+            inner
+                .limiter
+                .hold_for(RETRY_BUDGET.retry_after(retry_after));
+            let attempt = Attempt::RateLimited { retry_after };
+            match RETRY_BUDGET.decide(attempt, rate_limited, failures) {
+                Decision::Retry { .. } => {
+                    rate_limited += 1;
+                    continue;
+                }
+                Decision::GiveUp => {
+                    return Err(ApiError::RateLimited {
+                        retry_after: retry_after.map(|wait| wait.as_secs()),
+                    });
+                }
             }
-            rate_limited += 1;
-            continue;
         }
         if (200..300).contains(&status) {
             if answer.body.iter().all(u8::is_ascii_whitespace) {
@@ -423,11 +338,14 @@ async fn send(inner: &Inner, call: Call) -> Result<Value, ApiError> {
                 "Notion answered with a redirect, which is not followed",
             ));
         }
-        if status >= 500 && call.repeat == Repeat::Safe && failures < MAX_FAILURE_RETRIES {
-            failures += 1;
-            continue;
+        if status >= 500 {
+            let attempt = Attempt::Failure { safe_to_repeat };
+            if let Decision::Retry { .. } = RETRY_BUDGET.decide(attempt, rate_limited, failures) {
+                failures += 1;
+                continue;
+            }
         }
-        let retry_after = answer.retry_after.map(|wait| wait.as_secs());
+        let retry_after = retry_after.map(|wait| wait.as_secs());
         let error = ApiError::from_error_json(status, &answer.body, retry_after);
         return Err(clean(error, &inner.token));
     }

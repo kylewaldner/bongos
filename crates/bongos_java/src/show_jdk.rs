@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use bongos_kotlin::{JavaRoutes, JavaServer, JdkInputs, java_sections};
+use bongos_jdk::{JavaRoutes, JavaServer, JdkInputs, java_sections};
 use gpui::{App, actions};
 use settings::{Settings as _, SettingsLocation, WorktreeId};
 use util::rel_path::RelPath;

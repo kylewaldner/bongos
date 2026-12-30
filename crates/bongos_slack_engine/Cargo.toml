@@ -24,6 +24,8 @@ test-support = [
 [dependencies]
 anyhow = { workspace = true, optional = true }
 bongos_core.workspace = true
+bongos_integration_core.workspace = true
+bongos_integration_gpui.workspace = true
 bongos_slack_model.workspace = true
 bongos_work_engine.workspace = true
 bongos_workflow.workspace = true
@@ -42,7 +44,6 @@ settings.workspace = true
 tempfile = { workspace = true, optional = true }
 toml.workspace = true
 url.workspace = true
-zed_credentials_provider.workspace = true
 
 [dev-dependencies]
 bongos_test_support.workspace = true

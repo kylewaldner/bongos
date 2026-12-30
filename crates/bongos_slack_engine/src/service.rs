@@ -6,8 +6,9 @@
 //! [`connection`]'s: the service never reads `connection.toml` again.
 //!
 //! - While `slack.enabled` is false or nothing is connected, no request is made.
-//! - On a rate limit (`RateLimited { retry_after }`) the service records one shared wait, measured
-//!   with the injected [`Clock`] and ended by the background executor's timer, then repeats the
+//! - On a rate limit (`RateLimited { retry_after }`) the service records one shared wait, whose
+//!   end comes from a [`RateGate`] with Slack's policy on the background executor's clock (the
+//!   time the injected [`Clock`] reads) and which the executor's timer ends, then repeats the
 //!   request. Every request made during the wait queues behind the same `until`; a second limit
 //!   never adds to it. A request whose wait would end more than [`MAX_WAIT`] after it began fails
 //!   with the local time to try again. The wait lives in memory only, so it dies with the process.
@@ -18,6 +19,13 @@
 //!   rate limit (Slack documents a limited request as not processed); a network failure, a timeout
 //!   or a server error is final, because the post may have been sent.
 //! - `Unauthorized` moves the state to reconnect, and every caller gets the same message.
+//!
+//! What the service knows about the token and the wait is a [`Link`] ([`SlackService::link`]):
+//! no connection is no token, a token Slack rejected for the current connection generation is
+//! rejected (a new generation, from a connect or a reload, starts unrejected), and the shared wait
+//! is a hold until its end. [`SlackState`] is derived from it, its counts are [`Counters`], and
+//! [`SlackService::status`] builds the integration's [`IntegrationStatus`], which the service hands
+//! to [`IntegrationStatuses`] whenever it changes.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -25,6 +33,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bongos_core::time::Timestamp;
+use bongos_integration_core::{
+    Counters, GatePolicy, Hold, HoldScope, IntegrationStatus, Link, LinkState, RateGate,
+    RetryBudget, TokenFact,
+};
+use bongos_integration_gpui::{ExecutorClock, IntegrationStatuses};
 use bongos_slack_model::render::{self, UserNames};
 use bongos_slack_model::types::{Conversation, ConversationId, Cursor, Message, Page, Ts, UserId};
 use bongos_slack_model::wire;
@@ -53,6 +67,9 @@ pub const READ_REUSE: Duration = Duration::from_secs(5);
 pub const LIST_MAX_AGE: Duration = Duration::from_secs(5 * 60);
 /// The most pages of the conversation list read for a picker.
 const MAX_LIST_PAGES: usize = 50;
+
+/// The name the service publishes its status under.
+pub const STATUS_NAME: &str = "slack";
 
 /// The time zone the service shows times in: the machine's local zone.
 pub struct LocalZone;
@@ -311,11 +328,16 @@ pub struct SlackService {
     zone: Arc<dyn render::Clock>,
     /// The client of the connection with the given generation, or its loading.
     client: Option<(u64, ClientTask)>,
-    /// The generation of the connection whose token Slack rejected.
+    /// The generation of the connection whose token Slack rejected: the [`Link`]'s token is
+    /// rejected only while that generation is the current one.
     rejected: Option<u64>,
+    /// Where the end of a rate-limit wait comes from; timed on the background executor's clock.
+    gate: Arc<RateGate>,
     wait: Option<Wait>,
-    /// How many rate limits Slack has answered with since the service started.
-    rate_limits: u64,
+    /// Its `rate_limits` counts the rate limits Slack has answered with since the service started.
+    counters: Counters,
+    /// The status last handed to [`IntegrationStatuses`], so an unchanged one is not sent again.
+    published: Option<IntegrationStatus>,
     /// The generation the caches below belong to.
     cache_generation: u64,
     reads: HashMap<Read, (Instant, Answer)>,
@@ -364,19 +386,26 @@ impl SlackService {
     }
 
     /// Installs the service with `clock` (for waits and the five-minute rule) and `zone` (for the
-    /// times shown). Makes no request.
+    /// times shown). Makes no request. `clock` must read the background executor's time, which
+    /// the rate gate is timed on.
     pub fn install(
         clock: Arc<dyn Clock>,
         zone: Arc<dyn render::Clock>,
         cx: &mut App,
     ) -> Entity<Self> {
+        let gate = RateGate::new(
+            Arc::new(ExecutorClock::new(cx.background_executor().clone())),
+            GatePolicy::slack(),
+        );
         let service = cx.new(|cx| Self {
             clock,
             zone,
             client: None,
             rejected: None,
+            gate,
             wait: None,
-            rate_limits: 0,
+            counters: Counters::default(),
+            published: None,
             cache_generation: connection::generation(cx),
             reads: HashMap::default(),
             in_flight: HashMap::default(),
@@ -385,11 +414,13 @@ impl SlackService {
             post_tail: None,
             _connection: cx.observe_global::<SlackConnection>(|this: &mut Self, cx| {
                 this.sync_generation(cx);
+                this.publish_status(cx);
                 cx.notify();
             }),
             _settings: cx.observe_global::<settings::SettingsStore>(|_: &mut Self, cx| cx.notify()),
         });
         cx.set_global(GlobalSlackService(service.clone()));
+        service.update(cx, |service, cx| service.publish_status(cx));
         service
     }
 
@@ -399,15 +430,62 @@ impl SlackService {
             .map(|global| global.0.clone())
     }
 
+    /// The link of `connection`, the current one: no token without a connection, rejected when
+    /// Slack rejected the token of the current generation, and held while the shared wait runs.
+    fn link_of(&self, connection: Option<&Connection>, cx: &App) -> Link {
+        let token = match connection {
+            None => TokenFact::Absent,
+            Some(_) if self.rejected == Some(connection::generation(cx)) => TokenFact::Rejected,
+            Some(_) => TokenFact::Present,
+        };
+        let hold = self.wait.as_ref().map(|wait| Hold {
+            until: Some(Timestamp::from_unix_millis(
+                wait.until_utc.timestamp_millis(),
+            )),
+            scope: HoldScope::All,
+        });
+        Link { token, hold }
+    }
+
+    /// What the service knows about the token of the current connection and the shared wait.
+    pub fn link(&self, cx: &App) -> Link {
+        self.link_of(connection::current(cx).as_ref(), cx)
+    }
+
     /// Where the connection stands, whatever `slack.enabled` says (see [`Self::is_enabled`]).
     pub fn state(&self, cx: &App) -> SlackState {
-        match connection::current(cx) {
-            None => SlackState::NotConnected,
-            Some(connection) if self.rejected == Some(connection::generation(cx)) => {
-                SlackState::Reconnect(connection)
-            }
-            Some(connection) => SlackState::Connected(connection),
+        let Some(connection) = connection::current(cx) else {
+            return SlackState::NotConnected;
+        };
+        match self.link_of(Some(&connection), cx).state() {
+            LinkState::NoToken => SlackState::NotConnected,
+            LinkState::Rejected => SlackState::Reconnect(connection),
+            LinkState::Ready | LinkState::RateLimited { .. } => SlackState::Connected(connection),
         }
+    }
+
+    /// What the service shows about itself: the link's state, the workspace of the connection as
+    /// the detail, and the counters. Like [`Self::state`], it does not look at `slack.enabled`.
+    pub fn status(&self, cx: &App) -> IntegrationStatus {
+        let connection = connection::current(cx);
+        IntegrationStatus {
+            name: STATUS_NAME,
+            state: self.link_of(connection.as_ref(), cx).state(),
+            detail: connection.map(|connection| connection.workspace),
+            chips: Vec::new(),
+            counters: self.counters,
+        }
+    }
+
+    /// Hands [`Self::status`] to [`IntegrationStatuses`] when it changed since the last time.
+    fn publish_status(&mut self, cx: &mut Context<Self>) {
+        let status = self.status(cx);
+        if self.published.as_ref() == Some(&status) {
+            return;
+        }
+        self.published = Some(status.clone());
+        IntegrationStatuses::init(cx);
+        IntegrationStatuses::global(cx).update(cx, |statuses, cx| statuses.publish(status, cx));
     }
 
     /// Whether `slack.enabled` is true: in a process with no window, as the user settings file
@@ -439,7 +517,7 @@ impl SlackService {
     /// How many rate limits Slack has answered with so far; a step compares two readings to see
     /// whether one came in between.
     pub fn rate_limits_seen(&self) -> u64 {
-        self.rate_limits
+        self.counters.rate_limits
     }
 
     /// How long the shared rate-limit wait has left, or `None` when there is none.
@@ -520,6 +598,7 @@ impl SlackService {
         if generation == connection::generation(cx) {
             self.rejected = Some(generation);
             self.client = None;
+            self.publish_status(cx);
             cx.notify();
         }
     }
@@ -566,25 +645,32 @@ impl SlackService {
         (generation, task)
     }
 
-    /// Records Slack's request to wait `retry_after`, or returns the wait already running when it
-    /// ends as late or later: one shared `until`, never stacked.
+    /// Records Slack's request to wait `retry_after` (kept within [`RetryBudget::slack`]'s
+    /// bounds), or returns the wait already running when it ends as late or later: one shared
+    /// `until`, never stacked. The gate merges holds by the later end.
     fn start_wait(&mut self, retry_after: Duration, cx: &mut Context<Self>) -> Wait {
-        self.rate_limits += 1;
-        let until = self.clock.now() + retry_after;
+        self.counters.rate_limits += 1;
+        let delay = RetryBudget::slack().retry_after(Some(retry_after));
+        let until = self.gate.hold_for(delay);
         if let Some(wait) = &self.wait
             && wait.until >= until
         {
-            return wait.clone();
+            let wait = wait.clone();
+            // The count of rate limits changed.
+            self.publish_status(cx);
+            return wait;
         }
+        let left = until.saturating_duration_since(self.clock.now());
         let until_utc = self.clock.utc_now()
-            + chrono::Duration::from_std(retry_after).unwrap_or(chrono::Duration::MAX);
-        let timer = cx.background_executor().timer(retry_after);
+            + chrono::Duration::from_std(left).unwrap_or(chrono::Duration::MAX);
+        let timer = cx.background_executor().timer(left);
         let done = cx
             .spawn(async move |this, cx| {
                 timer.await;
                 this.update(cx, |this, cx| {
                     if this.wait.as_ref().is_some_and(|wait| wait.until == until) {
                         this.wait = None;
+                        this.publish_status(cx);
                         cx.notify();
                     }
                 })
@@ -597,6 +683,7 @@ impl SlackService {
             done,
         };
         self.wait = Some(wait.clone());
+        self.publish_status(cx);
         cx.notify();
         wait
     }
