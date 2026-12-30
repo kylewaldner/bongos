@@ -9,6 +9,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
+use bongos_server_install::write_atomic;
 use gpui::App;
 use serde::{Deserialize, Serialize};
 use settings::{
@@ -105,34 +106,6 @@ fn load(state_dir: &Path) -> Result<OverrideFile> {
         );
     }
     Ok(file)
-}
-
-/// Replaces `path` with `contents` through a uniquely named synced temp file in the same
-/// directory, so a reader sees the old file or the new one, never a mix. The directory must exist.
-/// A leftover `<name>.json.tmp` of an older build is removed first. When the error comes after the
-/// rename (the directory sync) and the file already holds `contents`, it is logged and the write
-/// succeeds, as a failed directory sync only weakens durability.
-pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
-    fs::remove_file(path.with_extension("json.tmp")).ok();
-    let result = bongos_core::fs::write_atomic_with_options(
-        path,
-        contents,
-        bongos_core::fs::WriteOptions {
-            mode: bongos_core::fs::FileMode::KeepOrUmask,
-        },
-    );
-    settle_write(path, contents, result)
-}
-
-fn settle_write(path: &Path, contents: &[u8], result: std::io::Result<()>) -> Result<()> {
-    match result {
-        Ok(()) => Ok(()),
-        Err(error) if fs::read(path).is_ok_and(|on_disk| on_disk == contents) => {
-            log::warn!("syncing {}: {error}", path.display());
-            Ok(())
-        }
-        Err(error) => Err(error).with_context(|| format!("replacing {}", path.display())),
-    }
 }
 
 fn store(state_dir: &Path, file: &OverrideFile) -> Result<()> {
@@ -512,16 +485,6 @@ mod tests {
             project_override(state.path(), root.path()).unwrap(),
             Some(KotlinServerKind::Intellij)
         );
-    }
-
-    #[test]
-    fn test_a_failed_sync_after_the_rename_is_not_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a.json");
-        fs::write(&path, b"new").unwrap();
-        assert!(settle_write(&path, b"new", Err(std::io::Error::other("sync"))).is_ok());
-        assert!(settle_write(&path, b"newer", Err(std::io::Error::other("rename"))).is_err());
-        assert!(settle_write(&path, b"x", Ok(())).is_ok());
     }
 
     #[gpui::test]

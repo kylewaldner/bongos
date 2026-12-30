@@ -1,0 +1,27 @@
+[package]
+name = "bongos_integration_core"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_integration_core.rs"
+doctest = false
+
+[dependencies]
+bongos_core.workspace = true
+bongos_redact.workspace = true
+futures.workspace = true
+http_client.workspace = true
+regex.workspace = true
+serde_json.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+bongos_core = { workspace = true, features = ["test-support"] }
+bongos_test_support.workspace = true
+proptest.workspace = true

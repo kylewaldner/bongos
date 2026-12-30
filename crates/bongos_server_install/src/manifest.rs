@@ -259,7 +259,7 @@ impl Manifest {
     }
 
     /// The arguments and environment `server` starts with, whatever build runs.
-    pub(crate) fn args_and_env(
+    pub fn args_and_env(
         &self,
         server: KotlinServerKind,
     ) -> Option<(Vec<String>, BTreeMap<String, String>)> {
@@ -302,7 +302,7 @@ impl Manifest {
 
 /// Why `url` from the user manifest may not be downloaded, or `None`: only `https` (loopback
 /// `http` in a debug build), no user name or password, and never `bongos.rocks` or a subdomain.
-pub(crate) fn user_url_problem(url: &str) -> Option<String> {
+pub fn user_url_problem(url: &str) -> Option<String> {
     let url = match http_client::Url::parse(url) {
         Ok(url) => url,
         Err(error) => return Some(format!("it is not a URL ({error})")),
@@ -319,7 +319,7 @@ pub(crate) fn user_url_problem(url: &str) -> Option<String> {
 }
 
 /// True when `name` is one plain path component, so joining it cannot leave its parent.
-pub(crate) fn is_plain_name(name: &str) -> bool {
+pub fn is_plain_name(name: &str) -> bool {
     let mut components = Path::new(name).components();
     matches!(
         (components.next(), components.next()),
@@ -327,12 +327,12 @@ pub(crate) fn is_plain_name(name: &str) -> bool {
     )
 }
 
-pub(crate) fn is_relative_path(path: &str) -> bool {
+pub fn is_relative_path(path: &str) -> bool {
     let mut components = Path::new(path).components().peekable();
     components.peek().is_some() && components.all(|part| matches!(part, Component::Normal(_)))
 }
 
-pub(crate) fn is_sha256_hex(text: &str) -> bool {
+pub fn is_sha256_hex(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 

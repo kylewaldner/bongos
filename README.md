@@ -4632,7 +4632,7 @@ To run a Kotlin server build other than the one pinned in your bongos release (a
 build, say), put a file named `kotlin-server-manifest.toml` in the config directory, next to
 `settings.json` (`~/.config/bongos/` on Linux). It is optional; bongos reads it at start.
 
-The schema is that of `crates/bongos_kotlin/servers.toml`. There is one table per server,
+The schema is that of `crates/bongos_server_install/servers.toml`. There is one table per server,
 `kotlin-lsp` or `intellij`:
 
 - `version`: the build's version.
@@ -4695,7 +4695,7 @@ JetBrains and stay under JetBrains' terms.
 
 - kotlin-lsp (partly closed source) is downloaded on first need from `download.jetbrains.com`,
   under JetBrains' terms. The pinned build and its SHA-256 are in
-  `crates/bongos_kotlin/servers.toml`, and the download is checked against that digest.
+  `crates/bongos_server_install/servers.toml`, and the download is checked against that digest.
 - The IntelliJ language server is proprietary and is never downloaded unless the setting
   `kotlin.intellij.download` is `true` (default `false`). It is under the JetBrains EULA, which you
   must accept before it runs; until you do, bongos uses kotlin-lsp. With the setting off, you can

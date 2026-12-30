@@ -1,6 +1,7 @@
 //! The Notion API as the rest of bongos sees it: one trait, the request data it takes and one
 //! error type. Nothing here carries a credential; whatever sends the requests owns the token.
 
+use bongos_integration_core::TransportError;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -97,6 +98,23 @@ impl ApiError {
                 | ApiError::Unauthorized
                 | ApiError::Conflict
         )
+    }
+}
+
+/// The fixed text of each transport failure; none of it comes from the transport.
+impl From<TransportError> for ApiError {
+    fn from(error: TransportError) -> Self {
+        match error {
+            TransportError::Encode => Self::Server("could not encode the request".to_string()),
+            TransportError::Build => Self::Network("could not build the request".to_string()),
+            TransportError::Send => Self::Network("the request failed".to_string()),
+            TransportError::Read => Self::Network("could not read the response".to_string()),
+            TransportError::TooLarge => Self::Server("Notion's response was too large".to_string()),
+            TransportError::TimedOut => Self::Network("timed out after 30 seconds".to_string()),
+            TransportError::Redirect { .. } => {
+                Self::Server("Notion answered with a redirect, which is not followed".to_string())
+            }
+        }
     }
 }
 

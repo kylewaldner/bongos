@@ -11,11 +11,13 @@ use anyhow::{Result, anyhow};
 use chrono::NaiveDate;
 
 use crate::{
-    manager::EXPIRED_REASON,
     manifest::ManifestEntry,
     manifest_cache::{BuildId, ServerState},
     remote_manifest::compare_versions,
 };
+
+/// The status text of a server whose build has expired (decision D18).
+pub const EXPIRED_REASON: &str = "server expired, update bongos";
 
 /// The build a kotlin-lsp start runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,7 +102,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::{installed::tests::entry, manifest_cache::KotlinLspBuilds};
+    use crate::{installed::test_support::entry, manifest_cache::KotlinLspBuilds};
 
     const PIN_SHA: &str = "1111111111111111111111111111111111111111111111111111111111111111";
     const OLD_SHA: &str = "2222222222222222222222222222222222222222222222222222222222222222";

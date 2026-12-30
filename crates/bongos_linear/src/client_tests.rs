@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
+use bongos_integration_core::{Endpoint, TrailingSlash};
 use bongos_linear_model::graphql::{BATCH_BUDGET, CHILDREN_CAP, batch_size, shrink_budget};
 use bongos_linear_model::ident::parse_identifier;
 use bongos_linear_model::{ApiError, IssueRef, LinearApi, NewIssue};
@@ -16,9 +17,7 @@ use http_client::{AsyncBody, FakeHttpClient, HttpClient, Response};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::client::{
-    ENDPOINT, HttpLinear, MAX_RESPONSE_BYTES, TIMEOUT, is_loopback_url, resolve_endpoint,
-};
+use crate::client::{ENDPOINT, HttpLinear, RESPONSE_LIMIT, TIMEOUT};
 use crate::token::Token;
 
 const SECRET: &str = "lin_api_TESTSECRET0123456789abcdef";
@@ -112,34 +111,6 @@ async fn debug_redacts_the_token(cx: &mut TestAppContext) {
     assert!(!text.contains(SECRET));
     assert!(text.contains("<redacted>"));
     assert!(text.contains(ENDPOINT));
-}
-
-#[test]
-fn the_url_override_is_for_debug_builds_and_loopback_only() {
-    let local = "http://127.0.0.1:8123/graphql";
-    assert!(resolve_endpoint(Some(local), true) == local);
-    assert!(resolve_endpoint(Some(" http://127.0.0.1:1/ "), true) == "http://127.0.0.1:1/");
-    // A release build ignores it.
-    assert!(resolve_endpoint(Some(local), false) == ENDPOINT);
-    assert!(resolve_endpoint(None, true) == ENDPOINT);
-    assert!(resolve_endpoint(None, false) == ENDPOINT);
-    for other in [
-        "http://localhost:8123/graphql",
-        "http://127.0.0.2:8123/",
-        "http://127.0.0.1/",
-        "https://127.0.0.1:8123/",
-        "http://example.com:8123/",
-        "http://127.0.0.1.example.com:8123/",
-        "http://user:pass@127.0.0.1:8123/",
-        "http://127.0.0.1:8123/?key=1",
-        "http://[::1]:8123/",
-        "https://api.linear.app/graphql",
-        "not a url",
-        "",
-    ] {
-        assert!(!is_loopback_url(other), "{other}");
-        assert!(resolve_endpoint(Some(other), true) == ENDPOINT, "{other}");
-    }
 }
 
 #[gpui::test]
@@ -241,13 +212,12 @@ async fn a_body_over_four_megabytes_is_refused(cx: &mut TestAppContext) {
     };
 
     // Exactly the limit is read.
-    let (http, _) =
-        FakeServer::new(move |_| Reply::raw(AsyncBody::from(padding(MAX_RESPONSE_BYTES))));
+    let (http, _) = FakeServer::new(move |_| Reply::raw(AsyncBody::from(padding(RESPONSE_LIMIT))));
     assert!(client(http, cx).viewer().await == Ok("acme".to_string()));
 
     // One byte more is refused.
     let (http, _) =
-        FakeServer::new(move |_| Reply::raw(AsyncBody::from(padding(MAX_RESPONSE_BYTES + 1))));
+        FakeServer::new(move |_| Reply::raw(AsyncBody::from(padding(RESPONSE_LIMIT + 1))));
     let error = client(http, cx).viewer().await.unwrap_err();
     assert!(matches!(&error, ApiError::Server(text) if text.contains("4 MB")));
 }
@@ -279,7 +249,7 @@ async fn an_endless_body_is_never_buffered_unboundedly(cx: &mut TestAppContext) 
     let error = client(http, cx).viewer().await.unwrap_err();
     assert!(matches!(error, ApiError::Server(_)));
     // `take` hands the reader buffers no larger than what is left of MAX + 1.
-    assert!(read.load(Ordering::SeqCst) <= MAX_RESPONSE_BYTES + 1);
+    assert!(read.load(Ordering::SeqCst) <= RESPONSE_LIMIT + 1);
 }
 
 #[gpui::test]
@@ -391,6 +361,52 @@ async fn a_token_that_cannot_be_a_header_sends_nothing(cx: &mut TestAppContext) 
     assert!(seen.is_empty());
 }
 
+/// A body that fails when read.
+struct Failing;
+
+impl futures::AsyncRead for Failing {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &mut [u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Poll::Ready(Err(std::io::Error::other(format!("broken near {SECRET}"))))
+    }
+}
+
+#[gpui::test]
+async fn a_body_that_fails_to_read_and_a_bad_url_have_fixed_texts(cx: &mut TestAppContext) {
+    let (http, _) = FakeServer::new(|_| Reply::raw(AsyncBody::from_reader(Failing)));
+    assert!(
+        client(http, cx).viewer().await
+            == Err(ApiError::Network("could not read the response".to_string()))
+    );
+
+    let (http, seen) = FakeServer::new(|_| viewer_reply());
+    let linear = HttpLinear::new(
+        http,
+        cx.executor(),
+        Token::new(SECRET).unwrap(),
+        "http://not a url/".to_string(),
+    );
+    assert!(
+        linear.viewer().await == Err(ApiError::Network("could not build the request".to_string()))
+    );
+    assert!(seen.is_empty());
+}
+
+#[gpui::test]
+async fn a_redirect_is_not_followed_and_is_answered_like_any_status(cx: &mut TestAppContext) {
+    let (http, seen) = FakeServer::new(|_| {
+        Reply::json(json!({}))
+            .status(302)
+            .header("Location", "https://elsewhere.example/graphql")
+    });
+    let error = client(http, cx).viewer().await.unwrap_err();
+    assert!(matches!(error, ApiError::Server(_)), "{error:?}");
+    assert!(seen.len() == 1, "the redirect target is never requested");
+}
+
 #[gpui::test]
 async fn writes_go_through_the_same_path(cx: &mut TestAppContext) {
     let (http, seen) = FakeServer::new(|request| match request.index {
@@ -449,4 +465,21 @@ async fn set_token_checks_the_token_with_one_request_over_http(cx: &mut TestAppC
     assert!(seen[0].uri == ENDPOINT);
     assert!(seen[0].headers["authorization"].is_sensitive());
     assert!(credentials.stored().is_some(), "accepted, so stored");
+}
+
+#[test]
+fn resolve_endpoint_defaults_to_the_linear_endpoint_without_a_slash() {
+    let url = Some("http://127.0.0.1:1/graphql");
+    assert_eq!(
+        Endpoint::resolve(None, ENDPOINT, true, TrailingSlash::Keep),
+        ENDPOINT
+    );
+    assert_eq!(
+        Endpoint::resolve(url, ENDPOINT, false, TrailingSlash::Keep),
+        ENDPOINT
+    );
+    assert_eq!(
+        Endpoint::resolve(url, ENDPOINT, true, TrailingSlash::Keep),
+        "http://127.0.0.1:1/graphql"
+    );
 }
