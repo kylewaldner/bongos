@@ -19,7 +19,6 @@
 //! the repository's check.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -209,9 +208,9 @@ async fn is_ancestor(
     ancestor: &str,
     descendant: &str,
 ) -> anyhow::Result<bool> {
-    let output = util::command::new_command(git_binary)
+    let output = bongos_git::GitCommand::new(git_binary, &bongos_git::EnvPolicy::PLAIN)
         .current_dir(directory)
-        .args(["merge-base", "--is-ancestor", ancestor, descendant].map(OsString::from))
+        .args(["merge-base", "--is-ancestor", ancestor, descendant])
         .output()
         .await?;
     match output.status.code() {
@@ -381,5 +380,41 @@ impl WorkStore {
             cx.emit(crate::WorkStoreEvent::RebaseChanged);
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::is_ancestor;
+    use crate::hostile_fixture::{assert_child_passes, commit, pair, repository, work_directory};
+
+    #[test]
+    fn ancestry_is_asked_of_the_work_repository_whatever_git_variables_are_inherited() {
+        if bongos_git::testing::in_hostile_child() {
+            let work = work_directory();
+            let git = which::which("git").unwrap();
+            let first = std::fs::read_to_string(work.join("first-sha")).unwrap();
+            let ancestor = smol::block_on(is_ancestor(&git, &work, &first, "refs/heads/main"));
+            assert!(ancestor.unwrap());
+            let reverse = smol::block_on(is_ancestor(&git, &work, "refs/heads/main", &first));
+            assert!(!reverse.unwrap());
+            return;
+        }
+        let (_temp, decoy, work) = pair();
+        repository(&decoy);
+        let first = repository(&work);
+        commit(&work, "second");
+        // Outside the repository's tracked files, so the work tree stays as committed.
+        std::fs::write(
+            work.join(".git").join("info").join("exclude"),
+            "first-sha\n",
+        )
+        .unwrap();
+        std::fs::write(work.join("first-sha"), first).unwrap();
+        assert_child_passes(
+            "rebase_engine::hostile_tests::ancestry_is_asked_of_the_work_repository_whatever_git_variables_are_inherited",
+            &decoy,
+            &work,
+        );
     }
 }

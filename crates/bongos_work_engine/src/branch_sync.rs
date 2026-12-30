@@ -1059,12 +1059,9 @@ pub async fn run_setup_once(command: &str, worktree: &Path) -> Result<bool, Stri
 /// The git directory of the work tree `worktree`, as `git rev-parse --absolute-git-dir` says;
 /// `None` when git cannot tell.
 async fn git_dir(worktree: &Path) -> Option<PathBuf> {
-    let output = util::command::new_command("git")
+    let output = bongos_git::GitCommand::new("git", &bongos_git::EnvPolicy::PLAIN)
         .args(["rev-parse", "--absolute-git-dir"])
         .current_dir(worktree)
-        .stdin(util::command::Stdio::null())
-        .stdout(util::command::Stdio::piped())
-        .stderr(util::command::Stdio::piped())
         .output()
         .await
         .ok()?;

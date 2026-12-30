@@ -41,6 +41,8 @@ mod group_settings_tests;
 #[cfg(test)]
 mod headless_tests;
 #[cfg(test)]
+mod hostile_fixture;
+#[cfg(test)]
 mod pr_watch_tests;
 
 use std::sync::Arc;
