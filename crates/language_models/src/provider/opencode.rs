@@ -10,7 +10,7 @@ use language_model::{
     LanguageModelCompletionEvent, LanguageModelEffortLevel, LanguageModelId, LanguageModelName,
     LanguageModelProvider, LanguageModelProviderId, LanguageModelProviderName,
     LanguageModelProviderState, LanguageModelRequest, LanguageModelToolChoice, RateLimiter,
-    ReasoningEffort, env_var,
+    ReasoningEffort, env_var, url_host,
 };
 use opencode::{ApiProtocol, OPENCODE_API_URL, OpenCodeSubscription};
 pub use settings::OpenCodeAvailableModel as AvailableModel;
@@ -855,7 +855,7 @@ impl Render for ConfigurationView {
             if api_url == OPENCODE_API_URL {
                 "API key configured".to_string()
             } else {
-                format!("API key configured for {}", api_url)
+                format!("API key configured for {}", url_host(&api_url))
             }
         };
 
@@ -890,6 +890,7 @@ impl Render for ConfigurationView {
                 .into_any_element()
         } else {
             ConfiguredApiCard::new(configured_card_label)
+                .button_tab_index(0)
                 .disabled(env_var_set)
                 .when(env_var_set, |this| {
                     this.tooltip_label(format!(

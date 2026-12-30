@@ -890,6 +890,7 @@ impl ConfigurationView {
               .into_any_element()
         } else {
             ConfiguredApiCard::new(configured_card_label)
+                .button_tab_index(0)
                 .disabled(env_var_set)
                 .on_click(cx.listener(|this, _, window, cx| this.reset_api_key(window, cx)))
                 .when(env_var_set, |this| {
@@ -922,6 +923,7 @@ impl ConfigurationView {
                 )
                 .child(
                     Button::new("reset-context-window", "Reset")
+                        .tab_index(0)
                         .label_size(LabelSize::Small)
                         .start_icon(Icon::new(IconName::Undo).size(IconSize::Small))
                         .layer(ElevationIndex::ModalSurface)
@@ -967,6 +969,7 @@ impl ConfigurationView {
                 )
                 .child(
                     Button::new("reset-api-url", "Reset API URL")
+                        .tab_index(0)
                         .label_size(LabelSize::Small)
                         .start_icon(Icon::new(IconName::Undo).size(IconSize::Small))
                         .layer(ElevationIndex::ModalSurface)
