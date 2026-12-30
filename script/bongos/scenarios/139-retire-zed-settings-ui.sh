@@ -34,12 +34,6 @@ MENU_Y=16
 # The Settings Editor item of that menu once open.
 ITEM_X=60
 ITEM_Y=43
-# The API key field of a provider sub page.
-FIELD_X=400
-FIELD_Y=143
-# The Reset API Key button of a provider sub page.
-RESET_X=1222
-RESET_Y=123
 
 fail() {
   echo "bongos: $*" >&2
@@ -146,21 +140,20 @@ providers_line=$(grep -F "settings editor: language models: " "$LOG_FILE" | tail
 case "$providers_line" in *OpenAI*"$COMPAT_ID"* | *"$COMPAT_ID"*OpenAI*) ;; *) fail "the providers line does not list OpenAI and $COMPAT_ID: $providers_line" ;; esac
 
 step "139 api key: stored and reset through the sub page, never in settings.json"
-# The stage reaches the sub page by link, Tab and Return, then uses xdo clicks on the key field and the
-# Reset button. Clicking is a known gap: the OpenAI-compatible key field takes no Tab focus, and it should
-# be reachable by keyboard. Switch this stage to keys once it is.
-# The sandbox has no secret service, so the credentials store may fail there. The result line of either
-# kind ("stored" or "could not store") proves the UI called store/delete with the right host, not that the
-# keychain accepted the key. The key is never logged.
-stored_pattern="credentials: .*store.* the API key for 127.0.0.1"
+# The whole stage is keyboard only: a link focuses the row, Tab and Return open the sub page, Tab reaches
+# the key field (or the Reset API Key button), and Return saves (or presses Reset).
+# The store and delete paths log one result line each ("stored" or "could not store", "deleted" or
+# "could not delete"). Only "stored" and "deleted" count: a failure line fails the stage. The key is never
+# logged.
+stored_pattern="credentials: stored the API key for 127.0.0.1$"
 stored_before=$(log_count_re "$stored_pattern")
 keys Tab
 wait_for_settled
 keys Return
 wait_for_settled
 shot key-subpage
-# The key field of the sub page takes no focus from Tab, so it is clicked (coordinates from key-subpage.png).
-xdo mousemove --window "$WIN" "$FIELD_X" "$FIELD_Y" click 1
+# The key field of the sub page is a Tab stop.
+keys Tab
 wait_for_settled
 shot key-field
 type_text "$FAKE_KEY"
@@ -168,14 +161,15 @@ wait_for_settled
 shot key-typed
 keys Return
 poll 60 "the credentials store to finish storing the key" log_grew_re "$stored_pattern" "$stored_before" ||
-  fail "the API key was not stored (no credentials: stored / could not store line)"
+  fail "the API key was not stored (no 'credentials: stored the API key' line)"
+! grep -qF "could not store the API key" "$LOG_FILE" || fail "the credentials store refused the API key: $(grep -F "could not store the API key" "$LOG_FILE")"
 ! grep -qF "$FAKE_KEY" "$LOG_FILE" || fail "the log holds the API key"
 ! grep -qF "scenario-secret" "$LOG_FILE" || fail "the log holds the token of the API URL"
 wait_for_settled
 shot key-stored
 [ ! -f "$SETTINGS_FILE" ] || ! grep -qF "$FAKE_KEY" "$SETTINGS_FILE" || fail "settings.json holds the API key: $(cat "$SETTINGS_FILE")"
 key_not_in_files || fail "the API key is in a file under $CONFIG_DIR"
-deleted_pattern="credentials: .*delete.* the API key for 127.0.0.1"
+deleted_pattern="credentials: deleted the API key for 127.0.0.1$"
 deleted_before=$(log_count_re "$deleted_pattern")
 open_link "bongos://settings/$KEY_ROW"
 wait_for_settled
@@ -184,10 +178,13 @@ wait_for_settled
 keys Return
 wait_for_settled
 shot key-reset-focus
-# The Reset API Key button, top right (coordinates from key-reset-focus.png).
-xdo mousemove --window "$WIN" "$RESET_X" "$RESET_Y" click 1
+# The Reset API Key button is a Tab stop of the sub page once a key is stored.
+keys Tab
+wait_for_settled
+keys Return
 poll 60 "the credentials store to finish deleting the key" log_grew_re "$deleted_pattern" "$deleted_before" ||
-  fail "the API key was not reset (no credentials: deleted / could not delete line)"
+  fail "the API key was not reset (no 'credentials: deleted the API key' line)"
+! grep -qF "could not delete the API key" "$LOG_FILE" || fail "the credentials store refused to delete the API key: $(grep -F "could not delete the API key" "$LOG_FILE")"
 wait_for_settled
 shot key-reset
 key_not_in_files || fail "the API key is in a file under $CONFIG_DIR after reset"
