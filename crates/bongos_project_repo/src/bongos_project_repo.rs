@@ -35,6 +35,7 @@ mod locations;
 mod master;
 mod move_coordinator;
 mod moves;
+mod outcome;
 mod peer;
 mod pins;
 mod project_values;
@@ -162,6 +163,7 @@ pub use master::{
 };
 pub use move_coordinator::{MoveCoordinator, MoveOutcome};
 pub use moves::{MOVE_CLAIMS_NAMESPACE, MOVES_NAMESPACE, MovePhase, MoveRecord, MoveRole};
+pub use outcome::{CheckFailure, LandingEnd, LandingRefusal, LandingWait, MASTER_MOVED_PREFIX};
 pub use peer::{ClientKind, PeerIdentity, peer_identity};
 pub use pins::PinGuard;
 pub use project_values::{
@@ -286,6 +288,8 @@ mod locations_tests;
 mod master_tests;
 #[cfg(test)]
 mod moves_tests;
+#[cfg(test)]
+mod outcome_tests;
 #[cfg(test)]
 mod peer_tests;
 #[cfg(test)]
