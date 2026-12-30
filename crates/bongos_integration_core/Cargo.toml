@@ -13,4 +13,9 @@ path = "src/bongos_integration_core.rs"
 doctest = false
 
 [dependencies]
+bongos_redact.workspace = true
 http_client.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
