@@ -235,6 +235,83 @@ fn a_window_land_of_a_change_already_waiting_for_approval_in_the_host_approves_i
     assert!(rows[0].signed.is_some());
 }
 
+/// A host that answers every command it gets with one fixed waiting reason, and records them.
+struct WaitingHost {
+    reason: String,
+    seen: Arc<parking_lot::Mutex<Vec<RepoCommand>>>,
+}
+
+impl crate::StateSink for WaitingHost {
+    fn apply(&self, _ops: Vec<crate::StateOp>, _origin: Author) -> gpui::Task<anyhow::Result<()>> {
+        gpui::Task::ready(Ok(()))
+    }
+
+    fn repo(&self, command: RepoCommand) -> gpui::Task<anyhow::Result<crate::RepoReply>> {
+        let change_id = match &command {
+            RepoCommand::Land { change_id, .. } => change_id.clone(),
+            _ => String::new(),
+        };
+        self.seen.lock().push(command);
+        gpui::Task::ready(Ok(crate::RepoReply::Waiting {
+            change_id,
+            reason: self.reason.clone(),
+        }))
+    }
+}
+
+#[test]
+fn a_host_reply_that_is_not_an_approval_wait_is_relayed_and_never_approved() {
+    let root = TempDir::new().unwrap();
+    let host = host(&root);
+    let author = person();
+    let copy = new_copy(&host, "amber-otter-0001", &author);
+    add_task(&copy, "alpha", "a1");
+    let window = window(&host);
+    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    window.replace_sink(Arc::new(WaitingHost {
+        reason: "some other text".to_string(),
+        seen: seen.clone(),
+    }));
+    let result = block_on(window.land_as_person(
+        &copy.change_id,
+        request("again", &author),
+        keyboard(),
+        start(),
+    ))
+    .unwrap();
+    assert_ne!(
+        result,
+        LandingResult::NoVerdict {
+            reason: LandingWait::LandingGoesOn
+        }
+    );
+    // Only the land went to the host: no statement was asked for and no approval sent.
+    let seen = seen.lock();
+    assert!(
+        matches!(seen.as_slice(), [RepoCommand::Land { .. }]),
+        "{seen:?}"
+    );
+    assert!(host.approvals(&copy.change_id).unwrap().is_empty());
+    // The text decodes to a relayed wait, which prints as it came.
+    let wait = LandingWait::relayed("some other text".to_string());
+    assert!(matches!(wait, LandingWait::Relayed { .. }));
+    assert_eq!(wait.to_string(), "some other text");
+}
+
+#[test]
+fn the_typed_approval_wait_prints_the_text_the_verdict_wrote() {
+    let verdict = bongos_project_repo_model::checks::ApprovalVerdict::NeedsPerson {
+        reasons: vec!["a".to_string(), "b".to_string()],
+    };
+    let text = verdict.waiting_reason().unwrap();
+    assert_eq!(text, "waiting for approval: a; b; run project: approve");
+    let wait = LandingWait::Approval {
+        pending: verdict.pending_reason().unwrap(),
+    };
+    assert_eq!(wait.to_string(), text);
+    assert_eq!(LandingWait::relayed(text), wait);
+}
+
 // Under an authority that gives approvals elsewhere, a handoff's definitions change landed from
 // a window that does not hold the writer lands: the host's landing of it waits for approval, the
 // window's `land_handoff_as_person` meets it, and the host reads the change as a handoff's and
