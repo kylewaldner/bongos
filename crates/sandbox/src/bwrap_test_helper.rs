@@ -314,7 +314,7 @@ mod imp {
             (error, expected),
             (SandboxError::BwrapNotFound, "bwrap_not_found")
                 | (SandboxError::BwrapSetuidRejected, "setuid_rejected")
-                | (SandboxError::SandboxProbeFailed, "probe_failed")
+                | (SandboxError::SandboxProbeFailed(_), "probe_failed")
         )
     }
 

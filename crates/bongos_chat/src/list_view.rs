@@ -435,6 +435,9 @@ impl ChatListView {
                         missing_skills: live
                             .map(|live| live.missing_skills().to_vec())
                             .unwrap_or_default(),
+                        retired_files: live
+                            .map(|live| live.retired_files().to_vec())
+                            .unwrap_or_default(),
                         stale: self.stale.contains(id) && live.is_some(),
                         estimated: live.and_then(|live| live.estimate_reason()),
                         dot: state_dot(runtime.state(id)).filter(|_| !archived),
@@ -707,6 +710,7 @@ struct RowFacts<'a> {
     forks: usize,
     fallbacks: Vec<String>,
     missing_skills: Vec<String>,
+    retired_files: Vec<String>,
     stale: bool,
     /// Why the state is estimated, when it is.
     estimated: Option<String>,
@@ -767,7 +771,15 @@ fn record_row(record: &ChatRecord, facts: RowFacts<'_>) -> Row {
             .iter()
             .map(|skill| format!("missing skill: {skill}")),
     );
-    if record.known_agent().is_none() {
+    labels.extend(
+        facts
+            .retired_files
+            .iter()
+            .map(|file| format!("retired file: {file}")),
+    );
+    if record.is_retired_agent() {
+        labels.push(format!("retired agent: {}", record.agent));
+    } else if record.known_agent().is_none() {
         labels.push(format!("error: unknown agent {}", record.agent));
     }
     if !labels.is_empty() {

@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
-use bongos_project_repo_model::{Author, ChangeMeta, Problem};
+use bongos_project_repo_model::{Author, ChangeMeta};
 use bongos_work_model::TodoState;
 use futures::channel::oneshot;
 use futures::executor::block_on;
 use tempfile::TempDir;
+
+use crate::LandingCheck as _;
 
 use crate::builtin_checks::{schema_check, schema_check_files};
 use crate::check_fakes::FakeCheck;
@@ -12,10 +14,7 @@ use crate::test_support::{
     PROJECT_TOML, add_task, fixture_project, land, land_as, landed, main_commit, new_copy, person,
     request, run_git, start, task_with_todos, write_definition,
 };
-use crate::{
-    CheckOutcome, CheckPhase, CheckRegistry, DefinitionRuleSet, LandMode, LandRequest,
-    LandingResult,
-};
+use crate::{CheckOutcome, CheckPhase, DefinitionRuleSet, LandMode, LandRequest, LandingResult};
 
 fn check_only(repo: &crate::ProjectRepo, copy: &crate::WorkingCopy) -> LandingResult {
     block_on(land_as(
@@ -516,8 +515,9 @@ fn a_landing_without_a_subject_takes_one_generated_from_the_change() {
     );
 }
 
-fn accept_any(_path: &std::path::Path, _text: &str) -> Vec<Problem> {
-    Vec::new()
+/// A folder validator that accepts every file.
+fn accept_any() -> crate::FolderValidator {
+    crate::FolderValidator::new("accept_any", |_, _, _| Vec::new())
 }
 
 #[cfg(unix)]
@@ -533,7 +533,7 @@ fn write_script(copy: &crate::WorkingCopy, relative: &str, text: &str) {
 fn a_script_check_passes_on_exit_0_fails_on_1_and_gives_no_verdict_otherwise() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
-    repo.add_definition_folder("checks", accept_any);
+    repo.add_definition_rules(|rules| rules.add_folder_validator("checks", accept_any()));
     let author = person();
     let setup = new_copy(&repo, "amber-otter-0001", &author);
     write_script(
@@ -593,7 +593,7 @@ fn a_script_check_passes_on_exit_0_fails_on_1_and_gives_no_verdict_otherwise() {
 fn a_hung_script_check_is_stopped_with_no_verdict_and_runs_again_on_the_next_try() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
-    repo.add_definition_folder("checks", accept_any);
+    repo.add_definition_rules(|rules| rules.add_folder_validator("checks", accept_any()));
     let author = person();
     let ready = root.path().join("ready");
     let setup = new_copy(&repo, "amber-otter-0001", &author);
@@ -631,15 +631,17 @@ fn a_hung_script_check_is_stopped_with_no_verdict_and_runs_again_on_the_next_try
 }
 
 /// A folder validator that refuses a file whose text is `bad`.
-fn refuse_bad(path: &std::path::Path, text: &str) -> Vec<Problem> {
-    if text == "bad" {
-        vec![Problem {
-            path: path.to_string_lossy().into_owned(),
-            reason: "rejected".to_string(),
-        }]
-    } else {
-        Vec::new()
-    }
+fn refuse_bad() -> crate::FolderValidator {
+    crate::FolderValidator::new("refuse_bad", |path, text, _| {
+        if text == "bad" {
+            vec![bongos_project_repo_model::Diagnostic::new(
+                path.to_string_lossy(),
+                "rejected",
+            )]
+        } else {
+            Vec::new()
+        }
+    })
 }
 
 /// The fixture project's definitions as a tree with the folder `notes` holding a bad and a good
@@ -690,7 +692,7 @@ const NOT_KNOWN: &str = "scratch/x.txt: not a known file or folder of definition
 fn a_landing_refuses_a_bad_file_of_a_registered_folder_and_a_file_of_an_unregistered_one() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
-    repo.add_definition_folder("notes", refuse_bad);
+    repo.add_definition_rules(|rules| rules.add_folder_validator("notes", refuse_bad()));
     let author = copy_author();
     let copy = new_copy(&repo, "amber-otter-0001", &author);
     write_definition(&copy, "notes/bad.txt", "bad");
@@ -707,14 +709,14 @@ fn a_landing_refuses_a_bad_file_of_a_registered_folder_and_a_file_of_an_unregist
 #[test]
 fn the_file_list_form_of_the_schema_check_equals_the_tree_form() {
     let tree = rule_tree();
-    let mut registry = CheckRegistry::default();
-    registry.folders.push(("notes".to_string(), refuse_bad));
-    let from_tree = schema_check(&tree, &registry);
+    let mut rules = DefinitionRuleSet::default();
+    rules.add_folder_validator("notes", refuse_bad());
+    let from_tree = schema_check(&tree, &rules);
     let from_files = schema_check_files(
         tree.paths(),
         tree.files.clone(),
         &tree.folder_files,
-        &registry.definition_rule_set(),
+        &rules,
         &[],
     );
     let shown: Vec<String> = from_tree.iter().map(ToString::to_string).collect();
@@ -732,7 +734,7 @@ fn a_folder_missing_from_the_rule_set_is_refused_by_the_file_list_form() {
         tree.paths(),
         tree.files.clone(),
         &tree.folder_files,
-        &DefinitionRuleSet::new(),
+        &DefinitionRuleSet::default(),
         &[],
     );
     let shown: Vec<String> = problems.iter().map(ToString::to_string).collect();
@@ -773,10 +775,10 @@ const UNKNOWN_KIND_ENTRIES: &str = "\n[[landing.checks]]\nname = \"lint\"\nrun =
 #[test]
 fn the_file_list_form_of_the_entry_check_equals_the_registry_form() {
     let files = definitions_with_project_extra(UNKNOWN_KIND_ENTRIES);
-    let registry = CheckRegistry::default();
+    let rules = DefinitionRuleSet::default();
     let tree = bongos_project_repo_model::DefinitionTree::parse_files(files.clone()).unwrap();
-    let from_registry = crate::declared_checks::entry_problems(tree.project.as_ref(), &registry);
-    let from_files = crate::entry_problems_in_files(&files, &registry.definition_rule_set());
+    let from_registry = crate::declared_checks::entry_problems(tree.project.as_ref(), &rules);
+    let from_files = crate::entry_problems_in_files(&files, &rules);
     let shown: Vec<String> = from_registry.iter().map(ToString::to_string).collect();
     assert_eq!(
         shown,
@@ -792,7 +794,7 @@ fn the_file_list_form_of_the_entry_check_equals_the_registry_form() {
 #[test]
 fn a_landing_check_entry_with_an_unknown_kind_is_refused_by_the_rule_set() {
     let files = definitions_with_project_extra(UNKNOWN_KIND_ENTRIES);
-    let mut rules = DefinitionRuleSet::new();
+    let mut rules = DefinitionRuleSet::default();
     rules.add_check_name("ghost");
     let problems = crate::entry_problems_in_files(&files, &rules);
     let shown: Vec<String> = problems.iter().map(ToString::to_string).collect();
@@ -806,7 +808,7 @@ fn a_landing_check_entry_with_an_unknown_kind_is_refused_by_the_rule_set() {
 fn the_stamp_paths_of_amending_checks_in_the_rule_set_are_admitted() {
     let tree = rule_tree();
     let stamp = bongos_project_repo_model::RelPath::new("notes/stamp.json").unwrap();
-    let mut rules = DefinitionRuleSet::new();
+    let mut rules = DefinitionRuleSet::default();
     rules.add_amending("stamper", &[stamp]);
     let paths = || tree.paths().chain(["definitions/notes/stamp.json"]);
     let without = schema_check_files(paths(), tree.files.clone(), &[], &rules, &[]);
@@ -830,4 +832,220 @@ fn the_stamp_paths_of_amending_checks_in_the_rule_set_are_admitted() {
             .all(|problem| problem.path != "notes/stamp.json"),
         "{admitted:?}"
     );
+}
+
+fn checked_on(result: LandingResult) -> (String, Vec<crate::CheckResult>) {
+    match result {
+        LandingResult::Checked { tree, checks } => (tree, checks),
+        other => panic!("expected check results, got {other:?}"),
+    }
+}
+
+fn result_of<'a>(checks: &'a [crate::CheckResult], name: &str) -> &'a crate::CheckResult {
+    checks
+        .iter()
+        .find(|result| result.check == name)
+        .unwrap_or_else(|| panic!("no result for {name}: {checks:?}"))
+}
+
+fn edit_todo(copy: &crate::WorkingCopy, from: &str, to: &str) {
+    let path = copy.path.join("definitions/tasks/backfill/task.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(from), "{text}");
+    write_definition(copy, "tasks/backfill/task.toml", &text.replace(from, to));
+}
+
+/// What a check saw across a rebase: its calls before and after the second check of the change,
+/// the two trees, and the results of the second check.
+struct Rebased {
+    calls_before: usize,
+    calls_after: usize,
+    first: String,
+    second: String,
+    checks: Vec<crate::CheckResult>,
+}
+
+/// A change is checked, another change lands (moving master), then the first change is checked
+/// again. `own` edits the first change before its first check, `other` the other change; `again`
+/// edits the first change once more before its second check.
+fn check_across_a_landing(
+    repo: &crate::ProjectRepo,
+    watched: &FakeCheck,
+    own: impl Fn(&crate::WorkingCopy),
+    other: impl Fn(&crate::WorkingCopy),
+    again: impl Fn(&crate::WorkingCopy),
+) -> Rebased {
+    let author = copy_author();
+    let copy = new_copy(repo, "amber-otter-0001", &author);
+    add_task(&copy, "alpha", "a1");
+    own(&copy);
+    let (first, _) = checked_on(check_only(repo, &copy));
+    let landing = new_copy(repo, "calm-heron-0002", &author);
+    other(&landing);
+    landed(land(repo, &landing, &author));
+    again(&copy);
+    let calls_before = watched.calls();
+    let (second, checks) = checked_on(check_only(repo, &copy));
+    Rebased {
+        calls_before,
+        calls_after: watched.calls(),
+        first,
+        second,
+        checks,
+    }
+}
+
+fn add_beta(copy: &crate::WorkingCopy) {
+    add_task(copy, "beta", "b1");
+}
+
+fn nothing(_: &crate::WorkingCopy) {}
+
+fn watched(name: &'static str, survives: bool) -> Arc<FakeCheck> {
+    let check = FakeCheck::new(name, CheckPhase::BeforeQueue);
+    Arc::new(if survives { check.surviving() } else { check })
+}
+
+#[test]
+fn a_workflow_judgment_stands_after_a_rebase_over_unrelated_files() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let judging = watched("judging", true);
+    repo.add_landing_check(judging.clone());
+    let run = check_across_a_landing(&repo, &judging, nothing, add_beta, nothing);
+    assert_ne!(run.first, run.second);
+    assert_eq!(
+        run.calls_after, run.calls_before,
+        "ran again after the rebase"
+    );
+    let carried = result_of(&run.checks, "judging");
+    assert_eq!(carried.tree, run.second);
+    assert_eq!(carried.ran_on.as_deref(), Some(run.first.as_str()));
+    assert!(matches!(carried.outcome, CheckOutcome::Pass));
+}
+
+#[test]
+fn a_carried_failure_still_refuses_and_a_check_that_does_not_carry_runs_again() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let judging = Arc::new(
+        FakeCheck::new("judging", CheckPhase::BeforeQueue)
+            .surviving()
+            .answering(vec![CheckOutcome::fail("not good")]),
+    );
+    let strict = watched("strict", false);
+    repo.add_landing_check(judging.clone());
+    repo.add_landing_check(strict.clone());
+    let run = check_across_a_landing(&repo, &strict, nothing, add_beta, nothing);
+    assert_eq!(
+        run.calls_after,
+        run.calls_before + 1,
+        "a plain check carries nothing"
+    );
+    let strict_result = result_of(&run.checks, "strict");
+    assert_eq!(strict_result.ran_on, None);
+    let carried = result_of(&run.checks, "judging");
+    assert!(
+        matches!(carried.outcome, CheckOutcome::Fail { .. }),
+        "{carried:?}"
+    );
+    assert_eq!(carried.ran_on.as_deref(), Some(run.first.as_str()));
+    assert_eq!(judging.calls(), 2, "once for each change, never again");
+}
+
+#[test]
+fn a_workflow_judgment_runs_again_when_master_changed_a_file_of_the_change() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let judging = watched("judging", true);
+    repo.add_landing_check(judging.clone());
+    let run = check_across_a_landing(
+        &repo,
+        &judging,
+        |copy| edit_todo(copy, "name = \"implement\"", "name = \"build\""),
+        |copy| edit_todo(copy, "name = \"check\"", "name = \"verify\""),
+        nothing,
+    );
+    assert_eq!(run.calls_after, run.calls_before + 1);
+    assert_eq!(result_of(&run.checks, "judging").ran_on, None);
+}
+
+#[test]
+fn a_workflow_judgment_runs_again_when_the_change_itself_changed() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let judging = watched("judging", true);
+    repo.add_landing_check(judging.clone());
+    let run = check_across_a_landing(&repo, &judging, nothing, add_beta, |copy| {
+        add_task(copy, "gamma", "c1")
+    });
+    assert_eq!(run.calls_after, run.calls_before + 1);
+    assert_eq!(result_of(&run.checks, "judging").ran_on, None);
+}
+
+#[test]
+fn a_workflow_judgment_runs_again_after_every_rebase_with_the_setting_off() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    repo.set_land_options(crate::LandOptions {
+        judgment_survives_unrelated: false,
+        ..crate::LandOptions::default()
+    });
+    let judging = watched("judging", true);
+    repo.add_landing_check(judging.clone());
+    let run = check_across_a_landing(&repo, &judging, nothing, add_beta, nothing);
+    assert_eq!(run.calls_after, run.calls_before + 1);
+    assert_eq!(result_of(&run.checks, "judging").ran_on, None);
+}
+
+#[test]
+fn a_no_verdict_is_never_carried_over_a_rebase() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let judging = Arc::new(
+        FakeCheck::new("judging", CheckPhase::BeforeQueue)
+            .surviving()
+            .answering(vec![CheckOutcome::no_verdict("not sure yet")]),
+    );
+    repo.add_landing_check(judging.clone());
+    let run = check_across_a_landing(&repo, &judging, nothing, add_beta, nothing);
+    assert_eq!(run.calls_after, run.calls_before + 1);
+    let again = result_of(&run.checks, "judging");
+    assert!(matches!(again.outcome, CheckOutcome::Pass), "{again:?}");
+    assert_eq!(again.ran_on, None);
+}
+
+#[test]
+fn a_declared_check_reports_whether_its_inner_check_survives() {
+    let surviving = crate::DeclaredCheck::wrapping(watched("judging", true));
+    let plain = crate::DeclaredCheck::wrapping(watched("strict", false));
+    assert!(surviving.survives_unrelated());
+    assert!(!plain.survives_unrelated());
+}
+
+#[test]
+fn a_declared_workflow_judgment_stands_after_a_rebase_over_unrelated_files() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let judging = watched("judging", true);
+    repo.add_landing_check(Arc::new(crate::DeclaredCheck::wrapping(judging.clone())));
+    let run = check_across_a_landing(&repo, &judging, nothing, add_beta, nothing);
+    assert_eq!(
+        run.calls_after, run.calls_before,
+        "ran again after the rebase"
+    );
+    let carried = result_of(&run.checks, "judging");
+    assert_eq!(carried.ran_on.as_deref(), Some(run.first.as_str()));
+    assert!(matches!(carried.outcome, CheckOutcome::Pass));
+}
+
+#[test]
+fn a_declared_check_that_does_not_survive_runs_again_after_a_rebase() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let strict = watched("strict", false);
+    repo.add_landing_check(Arc::new(crate::DeclaredCheck::wrapping(strict.clone())));
+    let run = check_across_a_landing(&repo, &strict, nothing, add_beta, nothing);
+    assert_eq!(run.calls_after, run.calls_before + 1);
+    assert_eq!(result_of(&run.checks, "strict").ran_on, None);
 }

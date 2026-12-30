@@ -36,13 +36,14 @@ pub use groups::{
 };
 pub use live::{HoldReason, LiveFacts, LiveSource, MoveHold, state_is_started};
 pub use no_cycle::dep_graph;
-pub use no_cycle::no_cycle;
-pub use no_state::no_state;
+pub use no_cycle::{no_cycle, no_cycle_refusals};
+pub use no_state::{no_state, no_state_refusals};
 pub use outcome::{AmendOutcome, CheckOutcome, CheckPhase, Stamp};
-pub use references::{references, references_in};
-pub use secrets::{compile_secret_patterns, secrets};
+pub use references::{Reference, references, references_in, references_refusals};
+pub use secrets::{compile_secret_patterns, secrets, secrets_refusals};
 pub use size_and_kind::{
     BINARY_SNIFF_BYTES, FileFacts, IMAGE_EXTENSIONS, SizeLimits, size_and_kind,
+    size_and_kind_refusals,
 };
 pub use started::{
     MOVE_MARKER, StagedTodoMove, StartedInput, started_unchanged, strip_move_meta, strip_move_text,

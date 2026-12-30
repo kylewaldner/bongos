@@ -7,13 +7,13 @@ use futures::executor::block_on;
 use tempfile::TempDir;
 
 use crate::base_tree::{LentTreeError, check_out_lent_tree};
-use crate::process::StopHandle;
 use crate::task_git::TaskGit;
 use crate::test_support::{
     FakeSecond, FakeTrees, commit_everything, git_in, init_git_repo, write_file,
 };
 use crate::tree_key::{TreeError, TreeKey, tree_key};
 use crate::trees::{SecondTree, TaskTrees as _};
+use bongos_core::cancel::CancelToken;
 
 /// A repository `main` with one commit, a linked worktree `task` of it, and an index folder.
 struct World {
@@ -254,7 +254,7 @@ fn a_lease_whose_git_file_names_another_directory_is_refused_before_any_checkout
         lease.path(),
         &commit,
         &[],
-        &StopHandle::default(),
+        &CancelToken::default(),
     ));
     assert!(
         matches!(result, Err(LentTreeError::Failed(_))),
@@ -310,7 +310,7 @@ fn a_linked_worktree_of_an_untrusted_repository_is_refused() {
         &planted,
         &git_in(&hostile, &["rev-parse", "HEAD"]),
         &[],
-        &StopHandle::default(),
+        &CancelToken::default(),
     ));
     assert!(
         matches!(checked_out, Err(LentTreeError::Failed(_))),

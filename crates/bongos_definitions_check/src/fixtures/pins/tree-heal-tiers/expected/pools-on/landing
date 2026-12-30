@@ -1,0 +1,2 @@
+healing/healing.toml: healing/ holds only healing notes, which are markdown files (.md)
+routing/routing.toml: line 1: unknown key 'schema' in the routing table

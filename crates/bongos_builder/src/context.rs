@@ -1,6 +1,5 @@
-//! What a chat is told about proposals: one section at the end of its `context.md` (and of the
-//! Codex instructions), added through the chats' context extension while `task_builder.enabled`
-//! is true.
+//! What a chat is told about proposals: one section at the end of its `context.md`, added through
+//! the chats' context extension while `task_builder.enabled` is true.
 //!
 //! A chat of type `plan` gets the splitting test, the format, the rules in one paragraph, where
 //! to write the proposal and the task's subtree printed as a proposal. Every other chat gets a

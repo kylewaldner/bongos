@@ -13,6 +13,7 @@ path = "src/bongos_project_repo_model.rs"
 doctest = false
 
 [dependencies]
+bongos_core.workspace = true
 bongos_forge.workspace = true
 bongos_work_model.workspace = true
 chrono.workspace = true

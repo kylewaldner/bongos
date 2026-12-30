@@ -8,9 +8,10 @@
 //! repository, the code repository is read with its own token and never falls back to another. A
 //! forge with no tree call gives every cache `Unavailable`. No token value reaches a message.
 
+use bongos_core::time::Clock;
 use bongos_forge::{Forge, RepoRef};
 
-use crate::cache_words::{self, KeyFailure, KeyRequest, ToolClock, ToolRunner};
+use crate::cache_words::{self, KeyFailure, KeyRequest, ToolRunner};
 
 /// What one keyed cache came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,23 +52,16 @@ pub fn cache_facts_with(
     request: &KeyRequest,
     workflow: Option<&RepoRef>,
     env: &dyn Fn(&str) -> Option<String>,
-    tools: Option<(&dyn ToolRunner, &dyn ToolClock)>,
+    tools: Option<(&dyn ToolRunner, &dyn Clock)>,
 ) -> Vec<CacheFactRow> {
-    let secrets: Vec<String> = request
-        .warm
-        .as_ref()
-        .ok()
-        .and_then(|repository| env(&repository.token))
-        .into_iter()
-        .chain(env(bongos_hosted_model::generate::ACTIONS_API_ENV))
-        .chain(env(bongos_hosted_model::generate::GITHUB_TOKEN_ENV))
+    let secrets: Vec<String> = cache_words::redacted_vars(request)
+        .iter()
+        .filter_map(|var| env(var.as_str()))
         .filter(|value| !value.is_empty())
         .collect();
-    let scrub = |text: String| {
-        secrets.iter().fold(text, |text, secret| {
-            text.replace(secret.as_str(), "<redacted>")
-        })
-    };
+    let redactor =
+        bongos_redact::Redactor::new(secrets.into_iter().map(bongos_redact::SecretValue::new))
+            .with_marker("<redacted>");
     let call = cache_words::actions_options(env);
     let tools =
         tools.and_then(|(runner, clock)| cache_words::toolchain_of(request, env, runner, clock));
@@ -77,12 +71,14 @@ pub fn cache_facts_with(
         .map(|outcome| {
             let result = match outcome.keys {
                 Err(KeyFailure::Missing(error)) => {
-                    FactResult::MissingFile(scrub(error.to_string()))
+                    FactResult::MissingFile(redactor.redact_str(&error.to_string()).into_owned())
                 }
                 Err(KeyFailure::Toolchain { cache, .. }) if !run_here => FactResult::Unavailable(
                     format!("cache `{cache}`: toolchain not run here; the key is not known"),
                 ),
-                Err(other) => FactResult::Unavailable(scrub(other.to_string())),
+                Err(other) => {
+                    FactResult::Unavailable(redactor.redact_str(&other.to_string()).into_owned())
+                }
                 Ok(keys) => {
                     let namespace = request
                         .caches
@@ -98,10 +94,14 @@ pub fn cache_facts_with(
                                 key: keys.key,
                                 entries: entries.len(),
                             },
-                            Err(error) => FactResult::Unavailable(scrub(format!(
-                                "the entries of cache `{}` could not be listed: {error}",
-                                outcome.cache
-                            ))),
+                            Err(error) => FactResult::Unavailable(
+                                redactor
+                                    .redact_str(&format!(
+                                        "the entries of cache `{}` could not be listed: {error}",
+                                        outcome.cache
+                                    ))
+                                    .into_owned(),
+                            ),
                         },
                     }
                 }

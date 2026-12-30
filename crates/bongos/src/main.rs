@@ -1,6 +1,7 @@
 // Disable command line from opening on release mode
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod git_credential_mode;
 mod zed;
 
 #[cfg(test)]
@@ -296,6 +297,11 @@ fn main() {
     // `bongos --policy-hook <policy.json>` is a workflow's tool-call hook: it decides one call and
     // exits, before any settings, store or UI, because the agent CLI starts it for every call.
     bongos_unattended_model::hook::run_if_invoked();
+    // `bongos --work-ahead-hook <try dir>` is the same for a leaf a lane works ahead of its parent.
+    bongos_workflow::work_ahead_hook::run_if_invoked();
+    // `bongos --git-credential <NAME> get` is git's credential helper for the hosted setup's push;
+    // it answers from the variable and exits, before argument parsing would reject the flag.
+    git_credential_mode::run_if_invoked();
 
     // If this process was re-executed as a Linux sandbox helper, run that mode
     // without returning. Must run before argument parsing: the wrapped command's
@@ -983,32 +989,11 @@ fn main() {
             cx.background_executor().clone(),
         );
         command_palette::init(cx);
-        bongos_work::init_palette(cx);
-        bongos_inbox::init_palette(cx);
-        bongos_chat::init_palette(cx);
-        bongos_prompts::init_palette(cx);
-        bongos_builder::init_palette(cx);
-        bongos_extensions::init_palette(cx);
         bongos_extensions::init_reconcile(cx);
-        bongos_linear::init_palette(cx);
-        bongos_slack::init_palette(cx);
-        bongos_notion::init_palette(cx);
         bongos_workflow_ui::init(cx);
-        bongos_checks_ui::init_palette(cx);
-        bongos_lanes_ui::init_palette(cx);
-        bongos_hosted_ui::init_palette(cx);
+        bongos_hosted_ui::init(cx);
         bongos_hosted_ui::register_openers(cx);
-        bongos_runners::init_palette(cx);
-        bongos_scratch::init_palette(cx);
-        bongos_notes::init_palette(cx);
-        bongos_pools_ui::init_palette(cx);
-        bongos_graph_ui::init_palette(cx);
-        bongos_project_profile_ui::init_palette(cx);
-        bongos_unattended_ui::init_palette(cx);
-        bongos_supervision_ui::init_palette(cx);
-        bongos_emacs::init_palette(cx);
-        bongos_review::init_palette(cx);
-        bongos_diagram::init_palette(cx);
+        bongos_supervision_ui::heal_command::init(cx);
         let copilot_chat_configuration = copilot_chat::CopilotChatConfiguration {
             enterprise_uri: language::language_settings::all_language_settings(None, cx)
                 .edit_predictions

@@ -1,0 +1,8 @@
+{
+  // Settings for the Terraform language server.
+  "terraform": {
+    // The path or name of the terraform (or OpenTofu) binary passed to terraform-ls.
+    // Null uses the `terraform` on the worktree's PATH, else `tofu`.
+    "binary": null,
+  },
+}

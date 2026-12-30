@@ -282,7 +282,7 @@ async fn a_write_after_an_external_edit_keeps_the_edit(cx: &mut TestAppContext) 
     let (backfill, _) = seed_tree(&setup.root);
     wait_work_loaded(cx, &setup.work).await;
 
-    let record = ChatRecord::new(Agent::Codex, "plan", backfill.clone());
+    let record = ChatRecord::new(Agent::Claude, "plan", backfill.clone());
     let path = setup
         .chats
         .update(cx, |store, cx| {

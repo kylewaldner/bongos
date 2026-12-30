@@ -74,7 +74,7 @@ async fn the_actions_are_hidden_while_the_setting_is_off_and_shown_while_it_is_o
 ) {
     cx.update(|cx| command_palette_hooks::init(cx));
     use_default_settings(cx);
-    cx.update(crate::init_palette);
+    cx.update(crate::init);
 
     let names: Vec<&str> = NAMES.iter().copied().chain([STATUS_ONLY]).collect();
     assert_eq!(names.len(), action_types().len(), "every action is listed");

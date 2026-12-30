@@ -7,11 +7,14 @@
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
+use bongos_definition_reader::{KeyVerdict, LineIndex, Reader, SpanMessage};
+use bongos_pools_model::{Need, PullsEntry, parse_need, parse_pulls};
 use serde::Deserialize;
 use toml::Spanned;
 
 use crate::binding::check_tokens;
 use crate::problem::Problem;
+use crate::work_ahead::PipelineSettings;
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -25,6 +28,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "pin",
     "exempt",
     "locations",
+    "pipeline",
 ];
 const LOCATIONS_KEYS: &[&str] = &["worktree_root", "dirs_root"];
 const KIND_KEYS: &[&str] = &[
@@ -38,6 +42,7 @@ const KIND_KEYS: &[&str] = &[
     "runner",
 ];
 const AHEAD_KEYS: &[&str] = &["cap"];
+const PIPELINE_KEYS: &[&str] = &["enabled", "safe_point_wait_seconds", "remote_poll_seconds"];
 const BINDING_KEYS: &[&str] = &["env", "dirs", "trees", "floors"];
 const TREE_KEYS: &[&str] = &["repo", "mode", "location", "base_tree"];
 const BASE_TREE_KEYS: &[&str] = &["dirs"];
@@ -56,6 +61,11 @@ const EXEMPT_KEYS: &[&str] = &["tags", "tasks"];
 /// Keys that a later feature will define; they are refused by name unless that feature
 /// registered them (see [`parse_accepting`]). Their values are kept raw in [`RawFields`].
 const NOT_AVAILABLE_KEYS: &[&str] = &["pools", "pulls", "hooks"];
+/// The key paths of [`NOT_AVAILABLE_KEYS`] that the pools feature registers. A loader whose
+/// table feeds that feature's readers parses with them (see [`parse_accepting`]); whether they are
+/// refused is judged by the definition rule set, not by the load.
+pub const POOLS_LANE_TABLE_KEYS: [&str; 3] =
+    ["kind.pulls", "kind.binding.pools", "kind.binding.hooks"];
 
 /// A runner label is 1 to 64 ASCII letters, digits, `-`, `_` or `.`.
 pub fn is_runner_label(label: &str) -> bool {
@@ -65,12 +75,7 @@ pub fn is_runner_label(label: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// A value with the line it was written on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Located<T> {
-    pub line: usize,
-    pub value: T,
-}
+pub use bongos_definition_reader::Located;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
@@ -90,6 +95,15 @@ impl std::error::Error for ParseError {}
 pub struct Diagnostic {
     pub line: usize,
     pub message: String,
+}
+
+impl From<SpanMessage> for Diagnostic {
+    fn from(message: SpanMessage) -> Self {
+        Self {
+            line: message.line,
+            message: message.message,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +133,8 @@ pub struct LaneTable {
     pub exemptions: Vec<Exemption>,
     /// The project's own default locations (`[locations]`); empty when the table has none.
     pub locations: Locations,
+    /// The `[pipeline]` table; the default (off) when the table is absent.
+    pub pipeline: PipelineSettings,
     /// Problems found while parsing that still produced a table: unknown keys, bad counts.
     /// [`validate_lane_table`] reports them with its own.
     pub diagnostics: Vec<Diagnostic>,
@@ -163,6 +179,25 @@ pub struct LaneKind {
     pub runner: Option<Located<String>>,
     /// `pools`, `pulls` and `hooks` written on the kind, unparsed.
     pub raw: RawFields,
+    /// The entries of `pulls`, parsed once; empty unless `kind.pulls` is an accepted key.
+    pub pulls: Parsed<PullsEntry>,
+}
+
+/// The entries of a field that parsed, and those that did not (with today's error text), each
+/// with the line it was written at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parsed<T> {
+    pub values: Vec<Located<T>>,
+    pub errors: Vec<Located<String>>,
+}
+
+impl<T> Default for Parsed<T> {
+    fn default() -> Self {
+        Self {
+            values: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
 }
 
 impl LaneKind {
@@ -212,7 +247,7 @@ pub struct Ahead {
     pub cap: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Binding {
     pub line: usize,
     pub env: Vec<(String, Located<String>)>,
@@ -221,6 +256,69 @@ pub struct Binding {
     pub floors: Vec<Located<String>>,
     /// `pools`, `pulls` and `hooks` written in the binding, unparsed.
     pub raw: RawFields,
+    /// The entries of `pools`, parsed once; empty unless `kind.binding.pools` is accepted.
+    pub pools: Parsed<Need>,
+    /// The hooks of `hooks` as written, each with its located value; empty unless
+    /// `kind.binding.hooks` is accepted.
+    pub hooks: Vec<(String, Located<toml::Value>)>,
+}
+
+// Hook values are parsed TOML, which equals itself except for a NaN float (see `RawFields`).
+impl Eq for Binding {}
+
+fn typed_pulls(raw: Option<&Located<toml::Value>>) -> Parsed<PullsEntry> {
+    let mut parsed = Parsed::default();
+    for entry in raw.into_iter().flat_map(|pulls| {
+        parse_pulls(&pulls.value, pulls.line)
+            .into_iter()
+            .map(|e| (pulls.line, e))
+    }) {
+        match entry {
+            (line, Ok(value)) => parsed.values.push(Located { line, value }),
+            (line, Err(value)) => parsed.errors.push(Located { line, value }),
+        }
+    }
+    parsed
+}
+
+fn typed_pools(raw: Option<&Located<toml::Value>>) -> Parsed<Need> {
+    let mut parsed = Parsed::default();
+    let Some(pools) = raw else {
+        return parsed;
+    };
+    let entries = match &pools.value {
+        toml::Value::Array(entries) => entries.iter().collect(),
+        entry => vec![entry],
+    };
+    for entry in entries {
+        let line = pools.line;
+        match parse_need(entry) {
+            Ok(value) => parsed.values.push(Located { line, value }),
+            Err(value) => parsed.errors.push(Located { line, value }),
+        }
+    }
+    parsed
+}
+
+fn typed_hooks(raw: Option<&Located<toml::Value>>) -> Vec<(String, Located<toml::Value>)> {
+    match raw {
+        Some(Located {
+            line,
+            value: toml::Value::Table(table),
+        }) => table
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.clone(),
+                    Located {
+                        line: *line,
+                        value: value.clone(),
+                    },
+                )
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -288,11 +386,13 @@ impl LaneTable {
                 binding: None,
                 runner: None,
                 raw: RawFields::default(),
+                pulls: Parsed::default(),
             }],
             rules: Vec::new(),
             pins: Vec::new(),
             exemptions: Vec::new(),
             locations: Locations::default(),
+            pipeline: PipelineSettings::default(),
             diagnostics: Vec::new(),
         }
     }
@@ -309,6 +409,9 @@ pub struct ValidationContext {
     pub workflow_names: BTreeSet<String>,
     /// Ids of the tasks in master.
     pub task_ids: BTreeSet<String>,
+    /// The user setting `lanes.pipelining`. While false a `[pipeline]` table parses and is
+    /// ignored, which [`lane_table_warnings_in`] says.
+    pub pipelining: bool,
 }
 
 #[derive(Deserialize)]
@@ -326,6 +429,14 @@ struct RawTable {
     #[serde(default)]
     exempt: Vec<Spanned<RawExempt>>,
     locations: Option<RawLocations>,
+    pipeline: Option<Spanned<RawPipeline>>,
+}
+
+#[derive(Deserialize)]
+struct RawPipeline {
+    enabled: Option<Spanned<toml::Value>>,
+    safe_point_wait_seconds: Option<Spanned<toml::Value>>,
+    remote_poll_seconds: Option<Spanned<toml::Value>>,
 }
 
 #[derive(Deserialize)]
@@ -422,40 +533,27 @@ struct RawExempt {
     tasks: Vec<Spanned<String>>,
 }
 
-struct LineIndex {
-    newlines: Vec<usize>,
+trait LocatedExt {
+    fn located<T>(&self, spanned: Spanned<T>) -> Located<T>;
 }
 
-impl LineIndex {
-    fn new(text: &str) -> Self {
-        let newlines = text
-            .bytes()
-            .enumerate()
-            .filter_map(|(offset, byte)| (byte == b'\n').then_some(offset))
-            .collect();
-        Self { newlines }
-    }
-
-    fn line(&self, offset: usize) -> usize {
-        self.newlines.partition_point(|&newline| newline < offset) + 1
-    }
-
-    fn line_of<T>(&self, spanned: &Spanned<T>) -> usize {
-        self.line(spanned.span().start)
-    }
-
+impl LocatedExt for LineIndex {
     fn located<T>(&self, spanned: Spanned<T>) -> Located<T> {
         Located {
             line: self.line_of(&spanned),
             value: spanned.into_inner(),
         }
     }
+}
 
-    fn error(&self, span: Option<Range<usize>>, message: impl Into<String>) -> ParseError {
-        ParseError {
-            line: span.map_or(1, |span| self.line(span.start)),
-            message: message.into(),
-        }
+fn parse_error(
+    lines: &LineIndex,
+    span: Option<Range<usize>>,
+    message: impl Into<String>,
+) -> ParseError {
+    ParseError {
+        line: lines.of(span),
+        message: message.into(),
     }
 }
 
@@ -471,10 +569,11 @@ pub fn parse(text: &str) -> Result<LaneTable, ParseError> {
 pub fn parse_accepting(text: &str, accepted: &[&str]) -> Result<LaneTable, ParseError> {
     let lines = LineIndex::new(text);
     let raw: RawTable =
-        toml::from_str(text).map_err(|error| lines.error(error.span(), error.message()))?;
+        toml::from_str(text).map_err(|error| parse_error(&lines, error.span(), error.message()))?;
 
     if raw.schema.get_ref() != &SCHEMA_VERSION {
-        return Err(lines.error(
+        return Err(parse_error(
+            &lines,
             Some(raw.schema.span()),
             format!(
                 "unsupported schema {}; this version reads schema {SCHEMA_VERSION}",
@@ -484,7 +583,7 @@ pub fn parse_accepting(text: &str, accepted: &[&str]) -> Result<LaneTable, Parse
     }
 
     let mut diagnostics = Vec::new();
-    collect_unknown_keys(text, &lines, accepted, &mut diagnostics)?;
+    collect_unknown_keys(text, accepted, &mut diagnostics)?;
 
     let owner = match raw.owner {
         None => OwnerMode::Top,
@@ -504,7 +603,7 @@ pub fn parse_accepting(text: &str, accepted: &[&str]) -> Result<LaneTable, Parse
     let kinds = raw
         .kind
         .into_iter()
-        .map(|kind| convert_kind(kind, &lines, &mut diagnostics))
+        .map(|kind| convert_kind(kind, &lines, accepted, &mut diagnostics))
         .collect();
 
     let mut rules = raw
@@ -552,6 +651,11 @@ pub fn parse_accepting(text: &str, accepted: &[&str]) -> Result<LaneTable, Parse
         .map(|locations| convert_locations(locations, text, &lines))
         .unwrap_or_default();
 
+    let pipeline = raw
+        .pipeline
+        .map(|pipeline| convert_pipeline(pipeline, &lines, &mut diagnostics))
+        .unwrap_or_default();
+
     Ok(LaneTable {
         schema: *raw.schema.get_ref(),
         owner,
@@ -562,8 +666,63 @@ pub fn parse_accepting(text: &str, accepted: &[&str]) -> Result<LaneTable, Parse
         pins,
         exemptions,
         locations,
+        pipeline,
         diagnostics,
     })
+}
+
+fn convert_pipeline(
+    pipeline: Spanned<RawPipeline>,
+    lines: &LineIndex,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> PipelineSettings {
+    let mut settings = PipelineSettings {
+        line: Some(lines.line_of(&pipeline)),
+        ..PipelineSettings::default()
+    };
+    let raw = pipeline.into_inner();
+    if let Some(value) = &raw.enabled {
+        match value.get_ref().as_bool() {
+            Some(enabled) => settings.enabled = enabled,
+            None => diagnostics.push(Diagnostic {
+                line: lines.line_of(value),
+                message: "pipeline.enabled must be true or false".to_string(),
+            }),
+        }
+    }
+    let seconds = |value: &Option<Spanned<toml::Value>>,
+                   what: &str,
+                   default: u32,
+                   diagnostics: &mut Vec<Diagnostic>| {
+        let Some(value) = value else {
+            return default;
+        };
+        let parsed = value
+            .get_ref()
+            .as_integer()
+            .and_then(|number| u32::try_from(number).ok())
+            .filter(|number| *number > 0);
+        parsed.unwrap_or_else(|| {
+            diagnostics.push(Diagnostic {
+                line: lines.line_of(value),
+                message: format!("{what} must be a positive integer"),
+            });
+            default
+        })
+    };
+    settings.safe_point_wait_seconds = seconds(
+        &raw.safe_point_wait_seconds,
+        "pipeline.safe_point_wait_seconds",
+        settings.safe_point_wait_seconds,
+        diagnostics,
+    );
+    settings.remote_poll_seconds = seconds(
+        &raw.remote_poll_seconds,
+        "pipeline.remote_poll_seconds",
+        settings.remote_poll_seconds,
+        diagnostics,
+    );
+    settings
 }
 
 fn convert_locations(raw: RawLocations, text: &str, lines: &LineIndex) -> Locations {
@@ -628,6 +787,7 @@ fn non_negative(
 fn convert_kind(
     kind: Spanned<RawKind>,
     lines: &LineIndex,
+    accepted: &[&str],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> LaneKind {
     let line = lines.line_of(&kind);
@@ -659,7 +819,7 @@ fn convert_kind(
     });
     let binding = raw
         .binding
-        .map(|binding| convert_binding(binding, lines, diagnostics));
+        .map(|binding| convert_binding(binding, lines, accepted, diagnostics));
     let runner = raw.runner.map(|runner| {
         if !is_runner_label(runner.get_ref()) {
             diagnostics.push(Diagnostic {
@@ -680,6 +840,11 @@ fn convert_kind(
             ("hooks", raw.hooks),
         ],
     );
+    let pulls = if accepted.contains(&"kind.pulls") {
+        typed_pulls(raw_fields.get("pulls"))
+    } else {
+        Parsed::default()
+    };
     LaneKind {
         runner,
         name,
@@ -696,12 +861,14 @@ fn convert_kind(
         unattended: raw.unattended,
         binding,
         raw: raw_fields,
+        pulls,
     }
 }
 
 fn convert_binding(
     binding: Spanned<RawBinding>,
     lines: &LineIndex,
+    accepted: &[&str],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Binding {
     let line = lines.line_of(&binding);
@@ -751,6 +918,24 @@ fn convert_binding(
             }
         })
         .collect();
+    let raw_fields = RawFields::collect(
+        lines,
+        [
+            ("pools", raw.pools),
+            ("pulls", raw.pulls),
+            ("hooks", raw.hooks),
+        ],
+    );
+    let pools = if accepted.contains(&"kind.binding.pools") {
+        typed_pools(raw_fields.get("pools"))
+    } else {
+        Parsed::default()
+    };
+    let hooks = if accepted.contains(&"kind.binding.hooks") {
+        typed_hooks(raw_fields.get("hooks"))
+    } else {
+        Vec::new()
+    };
     Binding {
         line,
         env: env.into_iter().map(|(_, entry)| entry).collect(),
@@ -761,14 +946,9 @@ fn convert_binding(
             .into_iter()
             .map(|floor| lines.located(floor))
             .collect(),
-        raw: RawFields::collect(
-            lines,
-            [
-                ("pools", raw.pools),
-                ("pulls", raw.pulls),
-                ("hooks", raw.hooks),
-            ],
-        ),
+        raw: raw_fields,
+        pools,
+        hooks,
     }
 }
 
@@ -848,12 +1028,12 @@ impl Seam<'_> {
 
 fn collect_unknown_keys(
     text: &str,
-    lines: &LineIndex,
     accepted: &[&str],
     out: &mut Vec<Diagnostic>,
 ) -> Result<(), ParseError> {
+    let mut reader = Reader::new(text);
     let document = toml_edit::ImDocument::parse(text)
-        .map_err(|error| lines.error(error.span(), error.message()))?;
+        .map_err(|error| parse_error(&reader.index, error.span(), error.message()))?;
     let root = document.as_table();
     let plain = Seam {
         path: None,
@@ -862,6 +1042,7 @@ fn collect_unknown_keys(
     };
 
     check_keys(
+        &mut reader,
         root,
         TOP_LEVEL_KEYS,
         "the lane table",
@@ -869,8 +1050,6 @@ fn collect_unknown_keys(
             names_not_available: true,
             ..plain
         },
-        lines,
-        out,
     );
 
     for kind in children(root, "kind") {
@@ -879,9 +1058,9 @@ fn collect_unknown_keys(
             names_not_available: true,
             accepted,
         };
-        check_keys(kind, KIND_KEYS, "[[kind]]", kind_seam, lines, out);
+        check_keys(&mut reader, kind, KIND_KEYS, "[[kind]]", kind_seam);
         for ahead in children(kind, "ahead") {
-            check_keys(ahead, AHEAD_KEYS, "ahead", plain, lines, out);
+            check_keys(&mut reader, ahead, AHEAD_KEYS, "ahead", plain);
         }
         for binding in children(kind, "binding") {
             let binding_seam = Seam {
@@ -890,17 +1069,16 @@ fn collect_unknown_keys(
                 accepted,
             };
             check_keys(
+                &mut reader,
                 binding,
                 BINDING_KEYS,
                 "[kind.binding]",
                 binding_seam,
-                lines,
-                out,
             );
             for tree in children(binding, "trees") {
-                check_keys(tree, TREE_KEYS, "a tree", plain, lines, out);
+                check_keys(&mut reader, tree, TREE_KEYS, "a tree", plain);
                 for base in children(tree, "base_tree") {
-                    check_keys(base, BASE_TREE_KEYS, "base_tree", plain, lines, out);
+                    check_keys(&mut reader, base, BASE_TREE_KEYS, "base_tree", plain);
                 }
             }
         }
@@ -908,46 +1086,42 @@ fn collect_unknown_keys(
     if let Some(rules) = root.get("rules").and_then(toml_edit::Item::as_table_like) {
         for (_, item) in rules.iter() {
             for rule in tables_in(item) {
-                check_keys(rule, RULE_KEYS, "a rule", plain, lines, out);
+                check_keys(&mut reader, rule, RULE_KEYS, "a rule", plain);
             }
         }
     }
-    for pin in children(root, "pin") {
-        check_keys(pin, PIN_KEYS, "[[pin]]", plain, lines, out);
+    // The top-level tables whose keys are fixed, each with its keys and its name in a message.
+    let fixed: [(&str, &[&str], &str); 4] = [
+        ("pin", PIN_KEYS, "[[pin]]"),
+        ("exempt", EXEMPT_KEYS, "[[exempt]]"),
+        ("pipeline", PIPELINE_KEYS, "[pipeline]"),
+        ("locations", LOCATIONS_KEYS, "[locations]"),
+    ];
+    for (name, known, place) in fixed {
+        for table in children(root, name) {
+            check_keys(&mut reader, table, known, place, plain);
+        }
     }
-    for exempt in children(root, "exempt") {
-        check_keys(exempt, EXEMPT_KEYS, "[[exempt]]", plain, lines, out);
-    }
-    for locations in children(root, "locations") {
-        check_keys(locations, LOCATIONS_KEYS, "[locations]", plain, lines, out);
-    }
+    out.extend(reader.messages.into_iter().map(Diagnostic::from));
     Ok(())
 }
 
 fn check_keys(
+    reader: &mut Reader,
     table: &dyn toml_edit::TableLike,
     known: &[&str],
     place: &str,
     seam: Seam,
-    lines: &LineIndex,
-    out: &mut Vec<Diagnostic>,
 ) {
-    for (key, item) in table.iter() {
+    reader.check_keys_with(table, place, |key| {
         if known.contains(&key) || seam.accepts(key) {
-            continue;
-        }
-        let span = table
-            .get_key_value(key)
-            .and_then(|(key, _)| key.span())
-            .or_else(|| item.span());
-        let line = span.map_or(1, |span| lines.line(span.start));
-        let message = if seam.names_not_available && NOT_AVAILABLE_KEYS.contains(&key) {
-            format!("{key} are not available yet")
+            KeyVerdict::Known
+        } else if seam.names_not_available && NOT_AVAILABLE_KEYS.contains(&key) {
+            KeyVerdict::Custom(format!("{key} are not available yet"))
         } else {
-            format!("unknown key \"{key}\" in {place}")
-        };
-        out.push(Diagnostic { line, message });
-    }
+            KeyVerdict::Unknown
+        }
+    });
 }
 
 /// Returns the lane instance (`<kind>-<digits>` for a declared kind) that `text` names, if any.
@@ -1001,6 +1175,22 @@ pub fn lane_table_warnings(table: &LaneTable) -> Vec<Diagnostic> {
             ),
         })
         .collect()
+}
+
+/// [`lane_table_warnings`] and the notes that depend on `ctx`: a `[pipeline]` table is ignored
+/// while the user setting `lanes.pipelining` is off.
+pub fn lane_table_warnings_in(table: &LaneTable, ctx: &ValidationContext) -> Vec<Diagnostic> {
+    let mut out = lane_table_warnings(table);
+    if let Some(line) = table.pipeline.line
+        && !ctx.pipelining
+    {
+        out.push(Diagnostic {
+            line,
+            message: "the [pipeline] table is ignored while the setting lanes.pipelining is off"
+                .to_string(),
+        });
+    }
+    out
 }
 
 /// Every validation of the lane table; each diagnostic names its line.

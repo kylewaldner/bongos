@@ -359,7 +359,7 @@ fn create_at(
             if start {
                 let starting = this
                     .update(cx, |_, cx| {
-                        bongos_work::start_task_headless(&id, start_ctx, cx)
+                        bongos_work::start_task_headless(&id, None, start_ctx, cx)
                     })
                     .map_err(|_| "the MCP server stopped".to_string())?;
                 started = Some(starting.await.map_err(|message| {

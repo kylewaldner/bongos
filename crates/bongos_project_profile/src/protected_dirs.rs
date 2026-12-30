@@ -19,8 +19,9 @@ use std::path::PathBuf;
 
 use bongos_confine::protected::{self, OverlapReason, ProtectedLocation};
 use bongos_lanes::Problem;
-use bongos_project_profile_model::format::{Profile, ProfileProblem};
+use bongos_project_profile_model::format::Profile;
 use bongos_project_profile_model::requirements::{Kind, REPO_LOCATION_PREFIX, Requirement};
+use bongos_project_repo_model::Diagnostic;
 
 use crate::applied::REPOSITORY_LOCATION;
 
@@ -90,16 +91,13 @@ pub fn profile_refusals(
     slug: &str,
     profile: &Profile,
     locations: &[ProtectedLocation],
-) -> Vec<ProfileProblem> {
+) -> Vec<Diagnostic> {
     literal_dirs(profile)
         .into_iter()
         .filter_map(|(key, path)| {
             let found = overlap_of(&path, locations)?;
-            Some(ProfileProblem::error(
-                file,
-                profile.lines.of(&key),
-                overlap_text(slug, &key, &path, &found),
-            ))
+            let line = u32::try_from(profile.lines.of(&key)).unwrap_or(u32::MAX);
+            Some(Diagnostic::new(file, overlap_text(slug, &key, &path, &found)).at(line))
         })
         .collect()
 }

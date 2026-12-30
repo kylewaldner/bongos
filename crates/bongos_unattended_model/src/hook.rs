@@ -16,10 +16,10 @@
 //! allowed in audit mode), and so is a call whose decision panics ([`run_guarded`]).
 
 use std::ffi::OsStr;
-use std::fs::OpenOptions;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
+use bongos_core::jsonl::{self, AppendOptions, Invalid, ReadOptions, TornLast};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -206,15 +206,19 @@ fn log_path(policy_path: &Path, file: Option<&PolicyFile>) -> PathBuf {
 }
 
 /// Appends `line` to `log` in one write, so lines of hooks running at once never mix.
+/// A failure is written to standard error (the hook runs before any logger is installed, so
+/// `log` would be silent); a call with no line is caught at node end (the policy was not enforced).
 fn append(log: &Path, line: &LogLine) {
-    let Ok(mut text) = serde_json::to_string(line) else {
-        return;
-    };
-    text.push('\n');
-    let file = OpenOptions::new().create(true).append(true).open(log);
-    if let Ok(mut file) = file {
-        // A call with no line is caught at node end (the policy was not enforced).
-        let _ = file.write_all(text.as_bytes());
+    append_reporting(log, line, |message| {
+        eprintln!("{message}");
+        log::error!("{message}");
+    });
+}
+
+/// [`append`] with the failure message handed to `report`.
+pub(crate) fn append_reporting(log: &Path, line: &LogLine, report: impl FnOnce(String)) {
+    if let Err(error) = jsonl::append(log, line, AppendOptions::default()) {
+        report(format!("hook log {} not written: {error}", log.display()));
     }
 }
 
@@ -321,11 +325,13 @@ pub fn run(policy_path: &Path, input: &str, now: DateTime<Utc>) -> HookOutput {
 
 /// The lines of a `policy.jsonl`; a line that does not parse is left out.
 pub fn read_log(log: &Path) -> Vec<LogLine> {
-    std::fs::read_to_string(log)
+    let options = ReadOptions {
+        invalid: Invalid::Skip,
+        torn_last: TornLast::Skip,
+    };
+    jsonl::read_all(log, options)
+        .map(|read| read.items)
         .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect()
 }
 
 /// A stop the hook made in enforce mode, as its log recorded it.

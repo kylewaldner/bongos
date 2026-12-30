@@ -10,12 +10,13 @@ use tempfile::TempDir;
 
 use bongos_definitions_check_model::DefinitionFiles;
 use bongos_workflow_model::definition::AgentKind;
-use bongos_workflow_model::{DefinitionSource, FsSource, MachineContext};
+use bongos_workflow_model::{DefinitionSource, FsSource, MachineContext, RETIRED_AGENT_TEXT};
 
 use crate::definitions::{
     DEFAULT_NAME, DefinitionError, ShippedFile, definition_path, materialize, new_definition,
     next_free_name, profile_dir, profile_layer_dir, project_layer_dir, shipped_dir,
     validate_definitions, validate_definitions_from, validate_definitions_in,
+    validate_project_definitions_from,
 };
 
 /// A definition whose only node routes to a node that does not exist, so validate reports an
@@ -349,7 +350,7 @@ fn a_lowered_ceiling_setting_changes_the_verdict() {
         &dirs,
         None,
         &default,
-        &bongos_project_repo::DefinitionRuleSet::new(),
+        &bongos_project_repo::DefinitionRuleSet::default(),
     )
     .unwrap();
     assert_eq!(report.error_count(), 0, "{}", report.render());
@@ -365,7 +366,7 @@ fn a_lowered_ceiling_setting_changes_the_verdict() {
         &dirs,
         None,
         &lowered,
-        &bongos_project_repo::DefinitionRuleSet::new(),
+        &bongos_project_repo::DefinitionRuleSet::default(),
     )
     .unwrap();
     assert_eq!(report.error_count(), 1, "{}", report.render());
@@ -428,9 +429,9 @@ fn validation_hooks_add_their_diagnostics_to_workflow_validate() {
     let text = BROKEN.replace("\"broken\"", "\"hooked\"");
     write_definition(temp.path(), "hooked", &text);
     write_definition(temp.path(), "broken", BROKEN);
-    let mut rules = bongos_project_repo::DefinitionRuleSet::new();
-    rules.add_hook(hooked_names_are_refused);
-    rules.add_hook(hooked_names_are_refused);
+    let mut rules = bongos_project_repo::DefinitionRuleSet::default();
+    rules.add_fn_hook(hooked_names_are_refused);
+    rules.add_fn_hook(hooked_names_are_refused);
     let report = validate_definitions_in(
         &profile_only(temp.path()),
         None,
@@ -566,14 +567,14 @@ fn a_filesystem_source_and_a_memory_source_give_equal_reports() {
         &FsSource::new(temp.path()),
         None,
         &context,
-        &bongos_project_repo::DefinitionRuleSet::new(),
+        &bongos_project_repo::DefinitionRuleSet::default(),
     )
     .unwrap();
     let from_memory = validate_definitions_from(
         &crate::memory_source::MemorySource::new(&files),
         None,
         &context,
-        &bongos_project_repo::DefinitionRuleSet::new(),
+        &bongos_project_repo::DefinitionRuleSet::default(),
     )
     .unwrap();
     assert_eq!(from_disk, from_memory);
@@ -589,11 +590,43 @@ fn an_output_schema_document_that_exists_only_in_memory_validates() {
         &crate::memory_source::MemorySource::new(&files),
         Some("triage"),
         &context,
-        &bongos_project_repo::DefinitionRuleSet::new(),
+        &bongos_project_repo::DefinitionRuleSet::default(),
     )
     .unwrap();
     assert_eq!(report.error_count(), 0, "{}", report.render());
     assert_eq!(files.reads_of("triage/schemas/result.json"), 1);
+}
+
+#[test]
+fn a_project_definition_naming_the_retired_agent_is_one_error_on_its_node() {
+    let mut files = DefinitionFiles::new();
+    let retired = source_fixture("work.md").replace(
+        "kind = \"agent\"\n",
+        "kind = \"agent\"\nagent = \"codex\"\n",
+    );
+    files.insert("workflows/triage/workflow.toml", retired);
+    files.insert("workflows/triage/work.md", "Do it\n".to_string());
+    files.insert(
+        "workflows/triage/schemas/result.json",
+        RESULT_SCHEMA.to_string(),
+    );
+    let context = ValidationContext::default().with_machine(github_installed());
+    let report = validate_project_definitions_from(
+        &crate::memory_source::MemorySource::new(&files),
+        None,
+        &context,
+        &bongos_project_repo::DefinitionRuleSet::new(bongos_project_repo::RuleContext::default()),
+    )
+    .unwrap();
+    assert_eq!(report.definitions.len(), 1, "{}", report.render());
+    let errors: Vec<_> = report.definitions[0]
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 1, "{}", report.render());
+    assert_eq!(errors[0].node.as_deref(), Some("work"));
+    assert_eq!(errors[0].message, RETIRED_AGENT_TEXT);
 }
 
 #[test]
@@ -604,7 +637,7 @@ fn a_missing_prompt_file_is_reported_with_its_line() {
         &crate::memory_source::MemorySource::new(&files),
         None,
         &context,
-        &bongos_project_repo::DefinitionRuleSet::new(),
+        &bongos_project_repo::DefinitionRuleSet::default(),
     )
     .unwrap();
     let diagnostics = &report.definitions[0].diagnostics;
@@ -624,7 +657,7 @@ fn an_mcp_server_problem_follows_the_machine_part() {
             &source,
             None,
             context,
-            &bongos_project_repo::DefinitionRuleSet::new(),
+            &bongos_project_repo::DefinitionRuleSet::default(),
         )
         .unwrap()
         .render()
@@ -650,7 +683,7 @@ fn no_file_is_read_twice_in_one_validation() {
         &crate::memory_source::MemorySource::new(&files),
         None,
         &context,
-        &bongos_project_repo::DefinitionRuleSet::new(),
+        &bongos_project_repo::DefinitionRuleSet::default(),
     )
     .unwrap();
     assert!(files.reads() > 0);
@@ -706,9 +739,9 @@ fn needs_the_lane_table(
 fn source_hooks_see_the_workflows_folder_but_not_the_lane_table() {
     let mut files = memory_fixture("work.md");
     files.insert("sibling/notes.md".to_string(), "beside\n".to_string());
-    let mut rules = bongos_project_repo::DefinitionRuleSet::new();
-    rules.add_hook(reads_the_workflows_folder);
-    rules.add_hook(needs_the_lane_table);
+    let mut rules = bongos_project_repo::DefinitionRuleSet::default();
+    rules.add_fn_hook(reads_the_workflows_folder);
+    rules.add_fn_hook(needs_the_lane_table);
     let report = validate_definitions_from(
         &crate::memory_source::MemorySource::new(&files),
         Some("triage"),
@@ -744,14 +777,14 @@ fn a_refusal_text_is_the_same_through_the_source_path() {
         &profile_only(temp.path()),
         Some("broken"),
         &ValidationContext::default(),
-        &bongos_project_repo::DefinitionRuleSet::new(),
+        &bongos_project_repo::DefinitionRuleSet::default(),
     )
     .unwrap();
     let from_source = validate_definitions_from(
         &FsSource::new(temp.path()),
         Some("broken"),
         &ValidationContext::default(),
-        &bongos_project_repo::DefinitionRuleSet::new(),
+        &bongos_project_repo::DefinitionRuleSet::default(),
     )
     .unwrap();
     assert_eq!(
@@ -763,7 +796,7 @@ fn a_refusal_text_is_the_same_through_the_source_path() {
         &FsSource::new(temp.path()),
         Some("nope"),
         &ValidationContext::default(),
-        &bongos_project_repo::DefinitionRuleSet::new(),
+        &bongos_project_repo::DefinitionRuleSet::default(),
     );
     assert!(matches!(missing, Err(DefinitionError::NotFound(_))));
 }
@@ -796,4 +829,42 @@ fn check_parsed_in_reports_one_rule_for_one_files_mistake() {
     assert_eq!(found.node.as_deref(), Some("only"));
     assert_eq!(found.line, 7);
     assert_eq!(found.message, "files: node 'only' is not in a fan branch");
+}
+
+/// A parse error names its line as a field and in its text; a file that cannot be read has no line.
+#[test]
+fn a_parse_error_sets_the_load_line() {
+    let root = TempDir::new().unwrap();
+    let dir = root.path().join("flow");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(DEFINITION_FILE),
+        "schema = 1\nname = \"flow\"\nstart = \n",
+    )
+    .unwrap();
+    let resolved = Resolved {
+        name: "flow".to_string(),
+        layer: Layer::Profile,
+        dir,
+        overrides: Vec::new(),
+    };
+    let check = |resolved: &Resolved| {
+        crate::definitions::check_parsed_in(resolved, ValidationContext::default(), |_, _| {}).0
+    };
+    let report = check(&resolved);
+    assert_eq!(report.load_line, Some(3));
+    let error = report.load_error.expect("a parse error");
+    assert!(error.starts_with("line 3: "), "{error}");
+
+    let missing = Resolved {
+        dir: root.path().join("missing"),
+        ..resolved
+    };
+    let report = check(&missing);
+    assert_eq!(report.load_line, None);
+    assert!(
+        report
+            .load_error
+            .is_some_and(|error| error.starts_with("cannot read ")),
+    );
 }

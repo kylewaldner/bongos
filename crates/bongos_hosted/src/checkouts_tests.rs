@@ -4,8 +4,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use bongos_hosted_model::plan::PlanRepository;
+use bongos_hosted_model::tokens::TokenRef;
 use bongos_workflow_model::FailureReason;
 
+use crate::cache_words::WarmRepository;
 use crate::checkouts::{
     CheckoutError, GitSetup, REPOSITORIES_DIR, Repository, classify_git_failure,
     configure_checkout, credential_helper, prepare_at_tip_with, prepare_with,
@@ -437,6 +440,45 @@ fn prepare_fails_on_a_missing_repository_naming_it_and_its_secret() {
 }
 
 #[test]
+fn prepare_error_hides_the_token_rows_of_the_shared_table() {
+    let mut ran = 0;
+    for case in bongos_redact::cases::CASES
+        .iter()
+        .filter(|case| case.kind == bongos_redact::cases::Kind::Values)
+        .filter(|case| case.name.starts_with("token-") && case.values.len() == 1)
+        .filter(|case| !case.hidden.is_empty())
+    {
+        let fixture = Fixture::new();
+        // The token is part of the missing path, which git repeats in its message.
+        let url = format!(
+            "file://{}/missing-{}.git",
+            fixture.base.display(),
+            case.values[0]
+        );
+        let lookup = |name: &str| (name == SECRET).then(|| OsString::from(case.values[0]));
+        let mut setup = GitSetup::new(&lookup);
+        setup.envs = fixture.envs();
+        let error = smol::block_on(prepare_with(
+            &fixture.state_dir(),
+            &fixture.headless,
+            &[fixture.repository("gone", &url)],
+            &setup,
+        ))
+        .unwrap_err();
+        // The fixture's random directory name is not part of what is checked; the table's kept
+        // strings are text of the case, not of git's message.
+        let message = error
+            .to_string()
+            .replace(&fixture.base.display().to_string(), "<base>");
+        assert!(message.contains("missing-<redacted>.git"), "{}", case.name);
+        let hidden_only = bongos_redact::cases::Case { kept: &[], ..*case };
+        bongos_redact::check::assert_hidden(&hidden_only, &message);
+        ran += 1;
+    }
+    assert!(ran > 0);
+}
+
+#[test]
 fn prepare_reclones_an_unfinished_clone() {
     let fixture = Fixture::new();
     let (url, source) = fixture.bare("app");
@@ -810,4 +852,60 @@ fn prepare_keep_does_not_keep_a_regular_file_at_the_kept_path() {
     assert!(folder.join("README").exists());
     assert!(!folder.join("target").exists());
     assert!(!fixture.state_dir().join("cache-hold/app").exists());
+}
+
+fn plan_repository(token: &str) -> PlanRepository {
+    PlanRepository {
+        name: "app".into(),
+        url: "https://github.com/o/app.git".into(),
+        default_branch: Some("main".into()),
+        merge_method: "squash".into(),
+        merge_is_ship: true,
+        deployments: false,
+        token: token.into(),
+        read_token: Some("APP_READ_TOKEN".into()),
+        is_host: false,
+    }
+}
+
+#[test]
+fn a_plan_repository_converts_as_it_was_built_by_hand() {
+    for token in [SECRET, ""] {
+        let repository = plan_repository(token);
+        for keep in [Vec::new(), vec!["target".to_string()]] {
+            let converted = Repository::for_plan(&repository, keep.clone());
+            assert_eq!(
+                converted,
+                Repository {
+                    name: repository.name.clone(),
+                    url: repository.url.clone(),
+                    token_variable: repository.token.clone(),
+                    keep,
+                }
+            );
+            assert_eq!(converted.token(), TokenRef::new(token));
+        }
+    }
+}
+
+#[test]
+fn a_warm_repository_converts_as_it_was_built_by_hand() {
+    for token in [SECRET, ""] {
+        let repository = WarmRepository {
+            name: "app".into(),
+            url: "https://github.com/o/app.git".into(),
+            token: token.into(),
+        };
+        let converted = Repository::for_warm(&repository);
+        assert_eq!(
+            converted,
+            Repository {
+                name: repository.name.clone(),
+                url: repository.url.clone(),
+                token_variable: repository.token.clone(),
+                keep: Vec::new(),
+            }
+        );
+        assert_eq!(converted.token(), TokenRef::new(token));
+    }
 }

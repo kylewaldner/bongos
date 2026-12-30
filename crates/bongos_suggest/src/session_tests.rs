@@ -454,9 +454,6 @@ fn request_log_keeps_the_last_200_through_a_temporary_file() {
     for n in 0..REQUEST_LOG_TURNS {
         append_request_log(&path, &format!("turn {n}"), REQUEST_LOG_TURNS).unwrap();
     }
-    assert!(!request_log_temporary(&path).exists());
-    // A temporary file left by a crash is replaced, not appended to.
-    std::fs::write(request_log_temporary(&path), "left over\n").unwrap();
     for n in REQUEST_LOG_TURNS..REQUEST_LOG_TURNS + 5 {
         append_request_log(&path, &format!("turn {n}"), REQUEST_LOG_TURNS).unwrap();
     }
@@ -465,8 +462,12 @@ fn request_log_keeps_the_last_200_through_a_temporary_file() {
     assert_eq!(lines.len(), REQUEST_LOG_TURNS);
     assert_eq!(lines[0], "turn 5");
     assert_eq!(lines[REQUEST_LOG_TURNS - 1], "turn 204");
-    assert!(!text.contains("left over"));
-    assert!(!request_log_temporary(&path).exists());
+    // The rewrite leaves no temporary file beside the log.
+    let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, vec![std::ffi::OsString::from(REQUEST_LOG_FILE)]);
 }
 
 #[test]

@@ -52,7 +52,8 @@ use futures::channel::oneshot;
 use gpui::{BackgroundExecutor, Task};
 use serde::{Deserialize, Serialize};
 
-use crate::cache::{Cache, CacheClock, CacheRefresh, ExecutorTimer, SystemCacheClock};
+use crate::cache::{Cache, CacheRefresh, ExecutorTimer, unix_seconds};
+use bongos_core::time::{Clock, SystemClock};
 
 /// The key, in the `authority` namespace, of the retained `Stopped` marker.
 pub const STOPPED_KEY: &str = "connection/stopped";
@@ -107,7 +108,7 @@ pub struct ConnectionConfig {
     pub writer: Arc<StateWriter>,
     /// The sources whose new work is held while the remote cannot be used.
     pub sources: Vec<Arc<dyn ActivitySource>>,
-    pub clock: Arc<dyn CacheClock>,
+    pub clock: Arc<dyn Clock>,
     pub waiter: Arc<dyn BudgetWaiter>,
     /// How many remote writes may start in any sliding minute; 0 counts as 1.
     pub max_writes_per_minute: u32,
@@ -127,7 +128,7 @@ impl ConnectionConfig {
             handoff,
             writer,
             sources: ActivitySources::global().all(),
-            clock: Arc::new(SystemCacheClock),
+            clock: Arc::new(SystemClock),
             waiter: Arc::new(ExecutorTimer(executor)),
             max_writes_per_minute: DEFAULT_MAX_WRITES_PER_MINUTE,
         }
@@ -266,7 +267,7 @@ impl ConnectionControl {
                 }
             }
         })?;
-        let now = config.clock.now();
+        let now = unix_seconds(config.clock.as_ref());
         let budget = AtomicU32::new(config.max_writes_per_minute.max(1));
         let control = ConnectionControl {
             inner: Arc::new(Inner {
@@ -385,7 +386,7 @@ impl ConnectionControl {
         } else {
             cache.refresh().await
         };
-        let now = self.inner.config.clock.now();
+        let now = unix_seconds(self.inner.config.clock.as_ref());
         match refreshed {
             Ok(refreshed) => {
                 let definitions = definitions_handoff();
@@ -478,7 +479,8 @@ impl ConnectionControl {
         self.reserve().await?;
         let result = op().await;
         if let Err(StateError::RemoteUnreachable(_)) = &result {
-            self.inner.mark_unreachable(self.inner.config.clock.now());
+            self.inner
+                .mark_unreachable(unix_seconds(self.inner.config.clock.as_ref()));
         }
         result
     }
@@ -491,7 +493,7 @@ impl ConnectionControl {
             return true;
         }
         let budget = inner.budget.load(Ordering::SeqCst).max(1) as usize;
-        let now = inner.config.clock.now();
+        let now = unix_seconds(inner.config.clock.as_ref());
         let state = inner.state.lock();
         state
             .writes
@@ -515,7 +517,7 @@ impl ConnectionControl {
             let (wait, left) = {
                 let mut state = inner.state.lock();
                 inner.usable(&state)?;
-                let now = inner.config.clock.now();
+                let now = unix_seconds(inner.config.clock.as_ref());
                 while state
                     .writes
                     .front()

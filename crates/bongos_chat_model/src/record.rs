@@ -18,25 +18,48 @@ pub use bongos_work_model::{Extra, SCHEMA, Timestamp};
 #[serde(rename_all = "lowercase")]
 pub enum Agent {
     Claude,
-    Codex,
 }
 
 impl Agent {
     pub fn as_str(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
-            Agent::Codex => "codex",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "claude" => Some(Agent::Claude),
-            "codex" => Some(Agent::Codex),
             _ => None,
         }
     }
 }
+
+/// Agent names bongos no longer supports. Chats that ran on them stay listed and readable.
+pub const RETIRED_AGENTS: &[&str] = &["codex"];
+
+/// What to tell the user when they try to continue a chat of a retired agent.
+pub const RETIRED_CHAT_MESSAGE: &str = "This chat ran on Codex, which bongos no longer supports. Its transcript stays readable; start a new chat to continue.";
+
+/// Why a chat cannot be launched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentRefusal {
+    /// The agent is retired.
+    Retired,
+    /// The agent name is not one bongos knows.
+    Unknown(String),
+}
+
+impl std::fmt::Display for AgentRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AgentRefusal::Retired => f.write_str(RETIRED_CHAT_MESSAGE),
+            AgentRefusal::Unknown(name) => write!(f, "Unknown agent `{name}`"),
+        }
+    }
+}
+
+impl std::error::Error for AgentRefusal {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -152,6 +175,20 @@ impl ChatRecord {
 
     pub fn known_agent(&self) -> Option<Agent> {
         Agent::from_name(&self.agent)
+    }
+
+    /// Whether the chat ran on an agent bongos no longer supports. Its transcript stays readable.
+    pub fn is_retired_agent(&self) -> bool {
+        RETIRED_AGENTS.contains(&self.agent.as_str())
+    }
+
+    /// The agent to launch this chat with, or the reason it cannot be launched. A retired agent is
+    /// refused first, before any lookup by name.
+    pub fn launch_agent(&self) -> std::result::Result<Agent, AgentRefusal> {
+        if self.is_retired_agent() {
+            return Err(AgentRefusal::Retired);
+        }
+        Agent::from_name(&self.agent).ok_or_else(|| AgentRefusal::Unknown(self.agent.clone()))
     }
 
     /// Sets an automatic name unless Kyle named the chat. Returns whether the name changed.

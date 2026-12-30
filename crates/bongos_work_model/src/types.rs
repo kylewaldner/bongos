@@ -1,3 +1,4 @@
+use bongos_core::time::Clock as _;
 use serde::{Deserialize, Serialize};
 
 use crate::author::AuthorKind;
@@ -20,14 +21,11 @@ fn schema_one() -> u32 {
     SCHEMA
 }
 
-/// A new task id: a UUID v7, which sorts by creation time.
-pub fn new_id() -> String {
-    uuid::Uuid::now_v7().to_string()
-}
+pub use bongos_core::ids::new_id;
 
 /// The current time as a [`Timestamp`], in UTC with second precision.
 pub fn now() -> Timestamp {
-    let text = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let text = bongos_core::time::SystemClock.now().to_rfc3339_seconds();
     // An RFC 3339 string with a `Z` offset is always a valid TOML datetime.
     text.parse().unwrap_or_else(|_| unreachable!("{text}"))
 }
@@ -538,6 +536,9 @@ pub struct TaskFile {
     pub base_sha: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebase_ack_sha: Option<String>,
+    /// The parent task this leaf is worked ahead of, while it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_ahead_parent: Option<TaskId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -592,6 +593,7 @@ impl TaskFile {
             base: None,
             base_sha: None,
             rebase_ack_sha: None,
+            work_ahead_parent: None,
             worktree: None,
             ship_overridden: None,
             after: Vec::new(),

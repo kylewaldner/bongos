@@ -1,0 +1,4 @@
+notes.txt: not a known file or folder of definitions/
+stray/file.md: not a known file or folder of definitions/
+tasks/bad/task.toml: invalid string
+expected `"`, `'`

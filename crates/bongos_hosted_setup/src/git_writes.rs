@@ -18,6 +18,8 @@ use bongos_hosted::checkouts::credential_helper;
 use bongos_hosted::requirements::repo_ref_of_url;
 use bongos_hosted::set_up::{Proposal, Writes};
 use bongos_hosted_model::generate::GeneratedFile;
+use bongos_hosted_model::tokens::TokenRef;
+use bongos_redact::{Redactor, SecretValue};
 use smol::process::Command;
 
 /// Where repositories live when none is injected.
@@ -36,8 +38,8 @@ pub struct GitWrites {
     pub remote_base: String,
     /// The project repository, where `land` writes.
     pub project: Option<RepoRef>,
-    /// The environment variable that holds each repository's token.
-    pub tokens: Vec<(RepoRef, String)>,
+    /// The token of each repository, by name.
+    pub tokens: Vec<(RepoRef, TokenRef)>,
     /// The program that answers git's credential requests.
     pub headless: PathBuf,
     /// Extra environment for every git command (tests isolate git's configuration with it).
@@ -50,12 +52,12 @@ impl GitWrites {
         let mut tokens = Vec::new();
         for repository in &proposal.plan.repositories {
             if let Some(repo) = repo_ref_of_url(&repository.url) {
-                tokens.push((repo, repository.token.clone()));
+                tokens.push((repo, repository.token_ref()));
             }
         }
         if let (Some(project), Some(token)) = (&proposal.project, &proposal.plan.tokens.project) {
             tokens.retain(|(repo, _)| repo != project);
-            tokens.push((project.clone(), token.clone()));
+            tokens.push((project.clone(), TokenRef::new(token.as_str())));
         }
         Self {
             remote_base: GITHUB_BASE.to_string(),
@@ -71,9 +73,19 @@ impl GitWrites {
     }
 
     fn token_of(&self, repo: &RepoRef) -> Option<(String, OsString)> {
-        let (_, name) = self.tokens.iter().find(|(known, _)| known == repo)?;
-        let value = std::env::var_os(name).filter(|value| !value.is_empty())?;
-        Some((name.clone(), value))
+        self.token_of_with(repo, &|name| std::env::var_os(name))
+    }
+
+    /// The variable and value of `repo`'s token, as `lookup` gives it; an unset or empty value
+    /// is no token.
+    pub(crate) fn token_of_with(
+        &self,
+        repo: &RepoRef,
+        lookup: &dyn Fn(&str) -> Option<OsString>,
+    ) -> Option<(String, OsString)> {
+        let (_, token) = self.tokens.iter().find(|(known, _)| known == repo)?;
+        let value = token.read_os(lookup)?;
+        Some((token.env_var().as_str().to_string(), value))
     }
 
     /// Runs `git args` in `dir`; the error names `step`.
@@ -280,9 +292,12 @@ fn check_path(path: &str) -> Result<(), String> {
     }
 }
 
-fn redact(text: &str, token: &Option<(String, OsString)>) -> String {
+pub(crate) fn redact(text: &str, token: &Option<(String, OsString)>) -> String {
     match token.as_ref().and_then(|(_, value)| value.to_str()) {
-        Some(value) => text.replace(value, "<redacted>"),
+        Some(value) => Redactor::new([SecretValue::new(value)])
+            .with_marker("<redacted>")
+            .redact_str(text)
+            .into_owned(),
         None => text.to_string(),
     }
 }

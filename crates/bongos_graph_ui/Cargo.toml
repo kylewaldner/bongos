@@ -43,11 +43,14 @@ workspace.workspace = true
 [dev-dependencies]
 bongos_graph = { workspace = true, features = ["test-support"] }
 bongos_project_repo = { workspace = true, features = ["test-support"] }
+bongos_test_window = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }
 bongos_workflow = { workspace = true, features = ["test-support"] }
 futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
+workspace = { workspace = true, features = ["test-support"] }

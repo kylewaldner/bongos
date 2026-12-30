@@ -1,4 +1,4 @@
-# The interactive session of the fake CLIs, sourced by `fake-claude` and `fake-codex`: what they run
+# The interactive session of the fake CLIs, sourced by `fake-claude`: what it runs
 # for any arguments that are not a probe. POSIX sh. It never touches the real home directory.
 #
 # At start it appends to $FAKE_CLI_LOG (when set), one line each, prefixed with the CLI's name:
@@ -6,7 +6,6 @@
 #   arg <argument>             one line per argument, in order
 #   cwd <directory>
 #   env <NAME>=<value>         one line per BONGOS_* variable, sorted
-#   session <id>               fake-codex only, when it wrote a session file (see FAKE_CLI_HOME)
 # then turns on bracketed paste (ESC[?2004h) unless $FAKE_CLI_NO_BRACKETED is set, sets the OSC
 # title to $FAKE_CLI_TITLE when set, prints `ready` and reads the terminal in raw mode, byte for
 # byte. Each byte is appended to $FAKE_CLI_INPUT (when set) as three octal digits and a space, so a
@@ -20,35 +19,12 @@
 #
 # Knobs (environment variables): FAKE_CLI_LOG, FAKE_CLI_INPUT, FAKE_CLI_TITLE, FAKE_CLI_NO_BRACKETED,
 # FAKE_CLI_SPIN (spin that many titles right after `ready`, then print `spun`),
-# FAKE_CLI_EVENT_DIR (fake-claude only, with `--settings <file>`; see fake_events below),
-# and for fake-codex FAKE_CLI_HOME: when set, a new or forked session writes the session file Codex would,
-# `$FAKE_CLI_HOME/.codex/sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl`, whose first line holds
-# the id and the working directory.
+# FAKE_CLI_EVENT_DIR (with `--settings <file>`; see fake_events below).
 
 fake_log() {
   if [ -n "${FAKE_CLI_LOG:-}" ]; then
     printf '%s %s\n' "$fake_name" "$1" >> "$FAKE_CLI_LOG"
   fi
-}
-
-fake_uuid() {
-  if [ -r /proc/sys/kernel/random/uuid ]; then
-    cat /proc/sys/kernel/random/uuid
-  else
-    uuidgen | tr 'ABCDEF' 'abcdef'
-  fi
-}
-
-fake_codex_session_file() {
-  if [ -z "${FAKE_CLI_HOME:-}" ] || [ "${1:-}" = resume ]; then
-    return
-  fi
-  fake_id=$(fake_uuid)
-  fake_dir="$FAKE_CLI_HOME/.codex/sessions/$(date -u +%Y/%m/%d)"
-  mkdir -p "$fake_dir"
-  printf '{"type":"session_meta","payload":{"id":"%s","cwd":"%s"}}\n' "$fake_id" "$(pwd)" \
-    > "$fake_dir/rollout-$(date -u +%Y-%m-%dT%H-%M-%S)-$fake_id.jsonl"
-  fake_log "session $fake_id"
 }
 
 fake_spin() {
@@ -179,9 +155,6 @@ fake_session() {
   env | grep '^BONGOS_' | sort | while IFS= read -r fake_line; do
     fake_log "env $fake_line"
   done
-  if [ "$fake_name" = codex ]; then
-    fake_codex_session_file "$@"
-  fi
 
   fake_start_events "$@"
 

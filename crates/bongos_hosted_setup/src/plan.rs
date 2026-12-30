@@ -51,15 +51,16 @@ use bongos_hosted::set_up::{
 use bongos_hosted::setup_listing::{existing_workflows, regenerate_listing};
 use bongos_hosted::verify_wait::new_nonce;
 use bongos_hosted_model::generate::{
-    ACTIONS_API_ENV, DISPATCH_FILE, FileTarget, GITHUB_TOKEN_ENV, GenerateOptions, TIMER_FILE,
-    is_edited,
+    DISPATCH_FILE, FileTarget, GenerateOptions, TIMER_FILE, bodies_match, is_edited,
 };
 use bongos_hosted_model::requirements::{Kind, Presence, Requirement, TIMER_ENVIRONMENT};
 use bongos_hosted_model::setup::{FileChange as ListedChange, PlannedWrite, SetupListing, Target};
+use bongos_hosted_model::tokens::{EnvVar, TokenSource};
 use bongos_lanes::github_host::{PlanBuildError, actions_call, api_limits, in_transaction, load};
 use bongos_lanes::read_modes::{location, read_only_repo};
 use bongos_project_repo::ProjectRepo;
 use bongos_project_repo_model::authority::RecordKey;
+use bongos_redact::{Keys, walk};
 use gpui::{App, AppContext as _, Task};
 use serde_json::{Value, json};
 
@@ -116,14 +117,16 @@ impl std::error::Error for PlanRefusal {}
 
 /// The token variables scrubbed when no plan names the secrets (the plan cannot be built, or the
 /// project could not be read).
-const FALLBACK_SECRETS: [&str; 3] = [GITHUB_TOKEN_ENV, ACTIONS_API_ENV, "GH_TOKEN"];
+pub(crate) fn fallback_secret_vars() -> Vec<EnvVar> {
+    TokenSource::ambient().all_secret_vars()
+}
 
 /// The scrub of text printed before there is a plan to build one from: the values of the usual
 /// token variables.
 pub fn fallback_scrub(env: &dyn Fn(&str) -> Option<String>) -> Scrub {
-    let secrets: Vec<String> = FALLBACK_SECRETS
+    let secrets: Vec<String> = fallback_secret_vars()
         .iter()
-        .filter_map(|name| env(name))
+        .filter_map(|var| env(var.as_str()))
         .filter(|value| !value.is_empty())
         .collect();
     Scrub::new(secrets, Vec::<String>::new(), None)
@@ -208,12 +211,7 @@ fn is_failing(requirement: &Requirement) -> bool {
 }
 
 pub(crate) fn scrub_value(scrub: &Scrub, value: &mut Value) {
-    match value {
-        Value::String(text) => *text = scrub.text(text),
-        Value::Array(items) => items.iter_mut().for_each(|item| scrub_value(scrub, item)),
-        Value::Object(map) => map.values_mut().for_each(|item| scrub_value(scrub, item)),
-        _ => {}
-    }
+    walk::json_strings(value, Keys::Keep, &|text| scrub.text(text));
 }
 
 /// The statement as the plan document shows it, with the bytes the person signs.
@@ -314,7 +312,7 @@ pub(crate) fn set_up_reads(
         };
         let change = match &current {
             None => ListedChange::New,
-            Some(text) if *text == file.content => ListedChange::Unchanged,
+            Some(text) if bodies_match(text, &file.content) => ListedChange::Unchanged,
             Some(text) if is_edited(text) => ListedChange::EditedByHand,
             Some(_) => ListedChange::Changed,
         };

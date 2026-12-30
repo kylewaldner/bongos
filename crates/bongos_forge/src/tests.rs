@@ -88,6 +88,31 @@ fn pr_find_args_exact() {
 }
 
 #[test]
+fn pr_set_base_args_exact() {
+    assert_eq!(
+        pr_set_base_args(&repo(), 7, "main"),
+        strs(&[
+            "pr",
+            "edit",
+            "7",
+            "--repo",
+            "acme/widgets",
+            "--base",
+            "main"
+        ])
+    );
+}
+
+#[test]
+fn fake_forge_records_the_new_base() {
+    let fake = FakeForge::default();
+    assert_eq!(fake.pr_base(7), None);
+    fake.pr_set_base(&CallOptions::default(), &repo(), 7, "main")
+        .unwrap();
+    assert_eq!(fake.pr_base(7).as_deref(), Some("main"));
+}
+
+#[test]
 fn pr_view_args_exact() {
     assert_eq!(
         pr_view_args(&repo(), 7),

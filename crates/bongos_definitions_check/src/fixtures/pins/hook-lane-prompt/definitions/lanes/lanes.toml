@@ -1,0 +1,9 @@
+schema = 1
+
+[[kind]]
+name = "build"
+count = 2
+rules = ["implement"]
+
+[rules.implement]
+workflow = "implement"

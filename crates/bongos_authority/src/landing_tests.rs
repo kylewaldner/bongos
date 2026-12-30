@@ -1,9 +1,11 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use bongos_core::time::{FakeClock, Timestamp};
+use bongos_project_repo::test_support::FixtureProject;
 use bongos_project_repo::{
     Adoption, ApprovalHook, ApprovalInput, ApprovalOpinion, AuthorityOpen, AuthoritySettings,
     AuthoritySystem as _, AutomaticRule, ChangeState, CheckInput, CheckOutcome, CheckPhase,
@@ -24,11 +26,9 @@ use gpui::{BackgroundExecutor, Task, TestAppContext};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
-use crate::cache::CacheClock;
 use crate::connection::BudgetWaiter;
 use crate::github::{GithubAuthority, GithubOptions};
 use crate::landing::{LANDING_LOCK, LandingTimer, RemoteTasks};
-use crate::locks::LockClock;
 use crate::store::{RecordFile, write_record_commit};
 
 const HANDOFF: u64 = 1;
@@ -49,20 +49,6 @@ impl RetryWaiter for NoWait {
 impl BudgetWaiter for NoWait {
     fn wait(&self, _duration: Duration) -> Task<()> {
         Task::ready(())
-    }
-}
-
-pub(crate) struct FixedClock(pub(crate) AtomicU64);
-
-impl CacheClock for FixedClock {
-    fn now(&self) -> UnixSeconds {
-        self.0.load(Ordering::SeqCst)
-    }
-}
-
-impl LockClock for FixedClock {
-    fn now(&self) -> UnixSeconds {
-        self.0.load(Ordering::SeqCst)
     }
 }
 
@@ -163,22 +149,7 @@ fn definition_toml(id: &str, goal: &str, extra: &str) -> String {
 /// The definitions of the project: the top group `g1` with the leaves `backfill` (`l1`) and
 /// `report` (`l2`).
 pub(crate) fn fixture_definitions() -> Vec<(&'static str, String)> {
-    vec![
-        (
-            "project.toml",
-            "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n".to_string(),
-        ),
-        ("task.toml", definition_toml("g1", "Invoicing", "")),
-        ("plan.md", String::new()),
-        (
-            "tasks/backfill/task.toml",
-            definition_toml("l1", "Backfill", ""),
-        ),
-        (
-            "tasks/report/task.toml",
-            definition_toml("l2", "Report", ""),
-        ),
-    ]
+    FixtureProject::new().plain_definitions().definitions()
 }
 
 /// A bare remote holding the project's main and the shared state's meta record, and a seeding
@@ -370,7 +341,9 @@ impl Engine {
             queue_limit: QUEUE_LIMIT,
             ..LandOptions::default()
         });
-        let clock = Arc::new(FixedClock(AtomicU64::new(START)));
+        let clock = Arc::new(FakeClock::starting_at(Timestamp::from_unix_seconds(
+            START as i64,
+        )));
         let engine = EngineId::new(name).unwrap();
         let system = GithubAuthority::open(
             AuthorityOpen {

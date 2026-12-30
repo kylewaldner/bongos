@@ -17,9 +17,8 @@ use std::any::TypeId;
 use bongos_engine_host::EngineAccesses;
 use bongos_unattended::participant::ProbeTarget;
 use bongos_work::OpenProjectRepos;
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::{FeatureGate, register_gated_action};
 use gpui::{App, Context, Window, actions};
-use settings::SettingsStore;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
@@ -52,28 +51,27 @@ pub fn action_types() -> Vec<TypeId> {
 }
 
 /// Hides the actions from the command palette while `unattended_runs.enabled` is false and shows
-/// them while it is true. Call after `command_palette_hooks::init` and `bongos_unattended::init`.
+/// them while it is true. The crate's `init` already calls it; calling it again does
+/// nothing.
 pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+    palette_gate().install(cx);
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = bongos_unattended::is_enabled(cx);
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// The palette gate of the actions of unattended runs: shown while `unattended_runs.enabled` is
+/// true.
+pub(crate) fn palette_gate() -> FeatureGate {
+    FeatureGate::new("unattended", action_types(), bongos_unattended::is_enabled)
 }
 
 /// Registers the actions of unattended runs on a workspace: `wait: probe now`, and
 /// `decision: accept` and `decision: overturn`.
 pub fn register(workspace: &mut Workspace) {
-    workspace.register_action(probe_now_action);
+    register_gated_action::<ProbeNow>(
+        workspace,
+        bongos_unattended::is_enabled,
+        show_off_toast,
+        probe_now_action,
+    );
     crate::decision_command::register(workspace);
     crate::throughput_command::register(workspace);
     crate::progress_report::register(workspace);
@@ -87,6 +85,10 @@ fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspa
         Toast::new(NotificationId::unique::<WaitToast>(), message.to_string()),
         cx,
     );
+}
+
+fn show_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    show_toast(workspace, OFF_MESSAGE, cx);
 }
 
 /// The run `wait: probe now` acts on, with its project: the active run view's run, else the only
@@ -125,10 +127,6 @@ fn probe_now_action(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    if !bongos_unattended::is_enabled(cx) {
-        show_toast(workspace, OFF_MESSAGE, cx);
-        return;
-    }
     // In the Ledger view the row at point is the target.
     if let Some(view) = workspace.active_item_as::<crate::LedgerView>(cx) {
         view.update(cx, |view, cx| view.probe_now(cx));

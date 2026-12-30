@@ -273,6 +273,11 @@ impl RunView {
                     .size(LabelSize::Small)
                     .color(Color::Muted)
             }))
+            .children(snapshot.work_ahead.iter().map(|row| {
+                Label::new(row.clone())
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+            }))
     }
 
     fn render_header(&self, snapshot: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {

@@ -8,6 +8,7 @@ pub mod branch_sync;
 pub mod changes_engine;
 pub mod code_root;
 pub mod engine;
+pub mod forward_merge;
 pub mod group_branch;
 pub mod group_forward;
 pub mod group_landing;

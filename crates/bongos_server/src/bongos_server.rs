@@ -104,6 +104,8 @@ mod login_tests;
 #[cfg(test)]
 mod offer_tests;
 #[cfg(test)]
+mod palette_gate_tests;
+#[cfg(test)]
 mod quit_tests;
 #[cfg(test)]
 mod recovery_tests;

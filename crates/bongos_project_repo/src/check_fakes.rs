@@ -19,6 +19,8 @@ pub(crate) struct Seen {
     pub(crate) tree: String,
     pub(crate) root: PathBuf,
     pub(crate) alpha: Option<String>,
+    /// The address of the definition rules the call read.
+    pub(crate) rules: usize,
 }
 
 /// A landing check that records every call and answers with the next queued outcome (then
@@ -32,6 +34,8 @@ pub(crate) struct FakeCheck {
     pub(crate) gate: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     /// A file written into the working copy while the first call runs, as a person typing.
     pub(crate) typed: Mutex<Option<PathBuf>>,
+    /// Whether its stored pass or fail stands after a rebase over unrelated files.
+    pub(crate) survives: bool,
 }
 
 impl FakeCheck {
@@ -43,7 +47,14 @@ impl FakeCheck {
             seen: Mutex::new(Vec::new()),
             gate: Mutex::new(None),
             typed: Mutex::new(None),
+            survives: false,
         }
+    }
+
+    /// A check whose judgment stands after a rebase over unrelated files, as a workflow check's.
+    pub(crate) fn surviving(mut self) -> Self {
+        self.survives = true;
+        self
     }
 
     /// Answers the next calls with `outcomes`, in order.
@@ -66,6 +77,10 @@ impl LandingCheck for FakeCheck {
         self.phase
     }
 
+    fn survives_unrelated(&self) -> bool {
+        self.survives
+    }
+
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
         let alpha =
             std::fs::read_to_string(input.root.join("definitions/tasks/alpha/task.toml")).ok();
@@ -73,6 +88,7 @@ impl LandingCheck for FakeCheck {
             tree: input.tree.0.clone(),
             root: input.root.to_path_buf(),
             alpha,
+            rules: std::ptr::from_ref(input.rules) as usize,
         });
         if let Some(typed) = self.typed.lock().take() {
             std::fs::create_dir_all(typed.parent().unwrap()).unwrap();

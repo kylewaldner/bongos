@@ -21,7 +21,6 @@ pub struct ChatsSettings {
     /// runs only while this and `enabled` are both true.
     pub channels: bool,
     pub claude: AgentCommand,
-    pub codex: AgentCommand,
 }
 
 /// How to run one agent CLI.
@@ -67,7 +66,6 @@ impl Settings for ChatsSettings {
                 .channels
                 .expect("default.json defines `chats.channels`"),
             claude: AgentCommand::from_content(agents.claude.as_ref(), "claude"),
-            codex: AgentCommand::from_content(agents.codex.as_ref(), "codex"),
         }
     }
 }

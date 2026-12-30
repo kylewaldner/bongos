@@ -94,20 +94,17 @@ pub(crate) fn register(workspace: &mut Workspace) {
                 }
             };
             let context = WorkflowsSettings::get_global(cx).validation_context();
-            let rules = bongos_project_repo::registered_checks(cx).definition_rule_set();
+            let rules = bongos_project_repo::installed_rules(cx);
             run(
                 workspace,
                 window,
                 cx,
                 move |engine| engine.validate_in(&task_dirs.dirs, None, &context, &rules),
                 |report, workspace, window, cx| {
-                    open_report(
-                        VALIDATE_TITLE.to_string(),
-                        report.render(),
-                        workspace,
-                        window,
-                        cx,
-                    )
+                    let text = report.render();
+                    // The buffer has no dump, so a script that drives the window reads the log.
+                    log::debug!("workflows: validate\n{text}");
+                    open_report(VALIDATE_TITLE.to_string(), text, workspace, window, cx)
                 },
             )
         })

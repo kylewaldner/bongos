@@ -198,6 +198,9 @@ pub struct StartRequest {
     /// Tiers that replace the declared `tier` of nodes, for this run only, before model routing
     /// reads them. One naming a node the definition does not have refuses the start.
     pub node_tiers: Vec<NodeTier>,
+    /// For a leaf a lane works ahead of its parent: the hook its agent steps run. Held by the
+    /// engine while the process lives; it is not written to the run's record.
+    pub work_ahead: Option<crate::runner_claude::WorkAheadHook>,
 }
 
 impl StartRequest {
@@ -236,6 +239,7 @@ impl StartRequest {
             test_mode: false,
             pass_limits: Vec::new(),
             node_tiers: Vec::new(),
+            work_ahead: None,
         }
     }
 
@@ -1388,6 +1392,8 @@ pub struct Lifecycle<R: Runner> {
     runtime: Runtime<R>,
     worktrees: Box<dyn RunWorktrees>,
     settings: WorkflowsSettings,
+    /// The rule for a node's `needs` in the installed rules, read by a restart or a reload.
+    needs: Option<bongos_workflow_model::NodeKeyRule>,
     runs: Vec<RunEntry>,
     /// What the last event for a run said: its status and its open gates, so a second gate in a
     /// run that already waits is an update too.
@@ -1543,6 +1549,7 @@ impl<R: Runner> Lifecycle<R> {
             runtime,
             worktrees,
             settings,
+            needs: None,
             runs: Vec::new(),
             statuses: BTreeMap::new(),
             events: Vec::new(),
@@ -1883,6 +1890,12 @@ impl<R: Runner> Lifecycle<R> {
 
     pub fn runtime_mut(&mut self) -> &mut Runtime<R> {
         &mut self.runtime
+    }
+
+    /// Takes the rule for a node's `needs` that a later restart or reload validates with (`None`:
+    /// no contributor declares the key).
+    pub fn set_needs(&mut self, needs: Option<bongos_workflow_model::NodeKeyRule>) {
+        self.needs = needs;
     }
 
     /// Takes the settings a later start or restart reads (free space, worktree directory).
@@ -4639,7 +4652,10 @@ impl<R: Runner> Lifecycle<R> {
             }
         }
         let name = self.runs[index].record.workflow.clone();
-        let validation = self.settings.validation_context();
+        let validation = self
+            .settings
+            .validation_context()
+            .with_needs(self.needs.clone());
         let (resolved, definition) = load_definition(dirs, &name, validation, None)?;
         let attempt = self.runs[index].attempt() + 1;
         let checkout = self.runs[index].task.clone();
@@ -4807,7 +4823,7 @@ impl<R: Runner> Lifecycle<R> {
     }
 
     /// The shell command that resumes the agent session of `key` (or of the last node with a
-    /// session) in its worktree: `claude --resume <id>` or `codex resume <id>`.
+    /// session) in its worktree: `claude --resume <id>`.
     pub fn resume_command(&self, run: &str, key: Option<&NodeKey>) -> Result<String, Refusal> {
         let entry = self.entry(run)?;
         let state = self.state_of(run)?;
@@ -4842,7 +4858,6 @@ impl<R: Runner> Lifecycle<R> {
         };
         let resume = match kind {
             AgentKind::Claude => format!("claude --resume {}", shell_quote(session)),
-            AgentKind::Codex => format!("codex resume {}", shell_quote(session)),
         };
         Ok(format!(
             "cd {} && {resume}",
@@ -5044,7 +5059,10 @@ impl<R: Runner> Lifecycle<R> {
     ) -> Result<(), Refusal> {
         let index = self.index(run)?;
         let name = self.runs[index].record.workflow.clone();
-        let validation = self.settings.validation_context();
+        let validation = self
+            .settings
+            .validation_context()
+            .with_needs(self.needs.clone());
         let (resolved, _) = load_definition(dirs, &name, validation, None)?;
         let rev = self.runs[index].rev + 1;
         let copy = definition_copy_dir(&self.runs[index].attempt_dir(), rev);
@@ -5577,7 +5595,6 @@ pub fn agent_of(definition: &Definition, node: &Node) -> AgentKind {
 fn agent_label(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "Claude Code",
-        AgentKind::Codex => "Codex",
     }
 }
 

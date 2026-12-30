@@ -16,7 +16,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use bongos_chat_model::{Agent, Capabilities, ClaudeAdapter, Login, adapter_for};
+use bongos_chat_model::{Agent, Capabilities, ClaudeAdapter, Login};
 use bongos_shell_env::{EnvStatus, ShellEnvEvent, ShellEnvironment};
 use futures::future::{Either, select};
 use gpui::{App, AppContext as _, BackgroundExecutor, Entity, EventEmitter, Global, Task};
@@ -24,7 +24,6 @@ use settings::{Settings as _, SettingsStore};
 use util::command::{Stdio, new_command};
 
 use crate::ChatsSettings;
-use crate::store::expand_home;
 
 /// How long one probe may run before the CLI counts as not answering.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -33,7 +32,7 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 /// The agents, in the order the panel lists them.
-const AGENTS: [Agent; 2] = [Agent::Claude, Agent::Codex];
+const AGENTS: [Agent; 1] = [Agent::Claude];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HealthState {
@@ -65,7 +64,7 @@ pub struct Health {
     pub caps: Option<Capabilities>,
     /// What a chat launch may rely on. For Claude it is built from the `--version` alone by the
     /// adapter's version table (empty when the version cannot be read, so every fallback applies),
-    /// never from `--help`; for Codex it is the help-derived set. `None` until the CLI answered
+    /// never from `--help`. `None` until the CLI answered
     /// (and for a program that was not found). Chat launch decisions read this, not `caps`.
     pub chat_caps: Option<Capabilities>,
 }
@@ -116,7 +115,6 @@ pub struct HealthStats {
 pub fn agent_title(agent: Agent) -> &'static str {
     match agent {
         Agent::Claude => "Claude Code",
-        Agent::Codex => "Codex",
     }
 }
 
@@ -160,7 +158,6 @@ fn fix_not_found_plain(agent: Agent, command: &str) -> String {
 pub fn fix_logged_out(agent: Agent, command: &str) -> String {
     match agent {
         Agent::Claude => format!("Run `{command}` in a terminal and log in"),
-        Agent::Codex => format!("Run `{command} login` in a terminal and log in"),
     }
 }
 
@@ -192,7 +189,7 @@ pub fn find_program(command: &str, env: &BTreeMap<String, String>) -> Option<Pat
     if command.is_empty() {
         return None;
     }
-    let command = expand_home(command);
+    let command = bongos_core::paths::expand_home(command, util::paths::home_dir());
     let path = env
         .get("PATH")
         .map(OsString::from)
@@ -350,7 +347,7 @@ async fn probe_agent(
                 Probe::Done { text, .. } => text,
                 _ => String::new(),
             };
-            let caps = adapter_for(agent, &command).capabilities_from_help(&version, &help);
+            let caps = ClaudeAdapter::new(&command).capabilities_from_help(&version, &help);
             // An unreadable help is not cached, so the next round reads it again.
             if !help.trim().is_empty() {
                 learned = Some((key, caps.clone()));
@@ -358,10 +355,9 @@ async fn probe_agent(
             caps
         }
     };
-    // Claude's chat capabilities come from the version alone; Codex keeps its help-derived set.
+    // Claude's chat capabilities come from the version alone.
     let chat_caps = match agent {
         Agent::Claude => Some(ClaudeAdapter::new(&command).capabilities(Some(&version))),
-        Agent::Codex => Some(caps.clone()),
     };
     let shown_version = if caps.version().is_empty() {
         version
@@ -369,13 +365,11 @@ async fn probe_agent(
         caps.version().to_string()
     };
 
-    // The adapter is not `Send`: it is built again after each await instead of held across it.
-    let login_args = adapter_for(agent, &command).login_probe(&caps);
+    let adapter = ClaudeAdapter::new(&command);
+    let login_args = adapter.login_probe(&caps);
     let login = match login_args {
         Some(args) => match run_probe(&program, &args, &env, &executor, timeout).await {
-            Probe::Done { status, text } => {
-                Some(adapter_for(agent, &command).parse_login(&text, status))
-            }
+            Probe::Done { status, text } => Some(adapter.parse_login(&text, status)),
             _ => None,
         },
         None => None,
@@ -637,10 +631,7 @@ impl ChatHealth {
 
     fn commands(cx: &App) -> Vec<(Agent, String)> {
         let settings = ChatsSettings::get_global(cx);
-        vec![
-            (Agent::Claude, settings.claude.command.clone()),
-            (Agent::Codex, settings.codex.command.clone()),
-        ]
+        vec![(Agent::Claude, settings.claude.command.clone())]
     }
 
     fn apply(&mut self, results: Vec<Probed>, cx: &mut gpui::Context<Self>) {

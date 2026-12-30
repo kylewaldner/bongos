@@ -5,14 +5,8 @@ use bongos_buffers_core::{
     modes::{Mode, ModeKind, apply},
 };
 use bongos_buffers_model::ModeName;
-use gpui::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, KeyBinding, KeyContext, Keymap, Render, SharedString, TestAppContext, Window,
-    actions,
-};
-use project::{FakeFs, Project};
-use theme::LoadThemes;
-use workspace::{AppState, Workspace, item::Item};
+use bongos_test_window::{FakeItem, Options, World, app_with_window};
+use gpui::{AppContext as _, Entity, KeyBinding, KeyContext, Keymap, TestAppContext, actions};
 
 use crate::{
     Described, HELP_BUFFER_NAME, HELP_MODE, ModeIndicator, describe_mode, describe_text,
@@ -31,117 +25,56 @@ actions!(
     ]
 );
 
-/// A tab with the modes the test gives it.
-struct ModedView {
-    focus_handle: FocusHandle,
-    major: &'static str,
-    minors: Vec<&'static str>,
+fn init_test(cx: &mut gpui::App) {
+    bongos_buffers_core::init(cx);
+    crate::init(cx);
 }
 
-impl EventEmitter<()> for ModedView {}
-
-impl Focusable for ModedView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
+async fn open_window(cx: &mut TestAppContext) -> World {
+    app_with_window(
+        cx,
+        Options::default().multi_workspace(false).before(init_test),
+    )
+    .await
 }
 
-impl Render for ModedView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
-}
-
-impl Item for ModedView {
-    type Event = ();
-
-    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
-        self.major.into()
-    }
-
-    fn major_mode(&self, _: &App) -> Option<ModeName> {
-        Some(ModeName::new(self.major))
-    }
-
-    fn minor_modes(&self, _: &App) -> Vec<ModeName> {
-        self.minors
-            .iter()
-            .map(|name| ModeName::new(*name))
-            .collect()
-    }
-}
-
-fn init_test(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        AppState::test(cx);
-        theme_settings::init(LoadThemes::JustBase, cx);
-        editor::init(cx);
-        bongos_buffers_core::init(cx);
-        crate::init(cx);
-    });
-}
-
-async fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
-    let fs = FakeFs::new(cx.executor());
-    let project = Project::test(fs, None, cx).await;
-    let window = cx.add_window(|window, cx| Workspace::test_new(project, window, cx));
-    let workspace = window.root(cx).expect("the window holds a workspace");
-    (window.into(), workspace)
-}
-
-fn add_view(
-    workspace: &Entity<Workspace>,
-    window: AnyWindowHandle,
-    major: &'static str,
-    minors: &[&'static str],
-    cx: &mut TestAppContext,
-) {
-    let minors = minors.to_vec();
-    cx.update_window(window, |_, window, cx| {
-        let view = cx.new(|cx| ModedView {
-            focus_handle: cx.focus_handle(),
-            major,
-            minors,
-        });
+fn add_view(world: &mut World, major: &'static str, minors: &[&'static str]) {
+    let workspace = world.workspace.clone();
+    world.cx.update(|window, cx| {
+        let view = cx.new(|cx| FakeItem::new(major, cx).modes(major, minors));
         workspace.update(cx, |workspace, cx| {
             workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx)
         });
-    })
-    .expect("the window is open");
-    cx.run_until_parked();
+    });
+    world.cx.run_until_parked();
 }
 
-fn add_indicator(
-    workspace: &Entity<Workspace>,
-    window: AnyWindowHandle,
-    cx: &mut TestAppContext,
-) -> Entity<ModeIndicator> {
-    let indicator = cx
-        .update_window(window, |_, window, cx| {
-            let indicator = cx.new(ModeIndicator::new);
-            let status_bar = workspace.read(cx).status_bar().clone();
-            status_bar.update(cx, |status_bar, cx| {
-                status_bar.add_right_item(indicator.clone(), window, cx)
-            });
-            indicator
-        })
-        .expect("the window is open");
-    cx.run_until_parked();
+fn add_indicator(world: &mut World) -> Entity<ModeIndicator> {
+    let workspace = world.workspace.clone();
+    let indicator = world.cx.update(|window, cx| {
+        let indicator = cx.new(ModeIndicator::new);
+        let status_bar = workspace.read(cx).status_bar().clone();
+        status_bar.update(cx, |status_bar, cx| {
+            status_bar.add_right_item(indicator.clone(), window, cx)
+        });
+        indicator
+    });
+    world.cx.run_until_parked();
     indicator
 }
 
-fn indicator_text(indicator: &Entity<ModeIndicator>, cx: &mut TestAppContext) -> Option<String> {
-    cx.update(|cx| indicator.read(cx).text(cx).map(|text| text.to_string()))
+fn indicator_text(indicator: &Entity<ModeIndicator>, world: &mut World) -> Option<String> {
+    world
+        .cx
+        .read(|cx| indicator.read(cx).text(cx).map(|text| text.to_string()))
 }
 
-fn run_describe_mode(
-    workspace: &Entity<Workspace>,
-    window: AnyWindowHandle,
-    cx: &mut TestAppContext,
-) {
-    cx.update_window(window, |_, window, cx| describe_mode(workspace, window, cx))
-        .expect("the window is open");
-    cx.run_until_parked();
+fn run_describe_mode(world: &mut World) {
+    let workspace = world.workspace.clone();
+    world
+        .cx
+        .update(|window, cx| describe_mode(&workspace, window, cx));
+    world.cx.run_until_parked();
 }
 
 fn stack(major: &str, minors: &[&str]) -> Vec<KeyContext> {
@@ -168,44 +101,39 @@ fn described() -> Described {
 
 #[gpui::test]
 async fn indicator_shows_the_active_items_modes_and_follows_focus(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
-    let indicator = add_indicator(&workspace, window, cx);
-    add_view(
-        &workspace,
-        window,
-        "rust-mode",
-        &["auto-save", "flycheck"],
-        cx,
-    );
+    let mut world = open_window(cx).await;
+    let indicator = add_indicator(&mut world);
+    add_view(&mut world, "rust-mode", &["auto-save", "flycheck"]);
     assert_eq!(
-        indicator_text(&indicator, cx).as_deref(),
+        indicator_text(&indicator, &mut world).as_deref(),
         Some("rust-mode (auto-save flycheck)")
     );
 
-    add_view(&workspace, window, "text-mode", &[], cx);
-    assert_eq!(indicator_text(&indicator, cx).as_deref(), Some("text-mode"));
+    add_view(&mut world, "text-mode", &[]);
+    assert_eq!(
+        indicator_text(&indicator, &mut world).as_deref(),
+        Some("text-mode")
+    );
 
-    cx.update_window(window, |_, window, cx| {
+    let workspace = world.workspace.clone();
+    world.cx.update(|window, cx| {
         let pane = workspace.read(cx).active_pane().clone();
         pane.update(cx, |pane, cx| pane.activate_item(0, true, true, window, cx));
-    })
-    .expect("the window is open");
-    cx.run_until_parked();
+    });
+    world.cx.run_until_parked();
     assert_eq!(
-        indicator_text(&indicator, cx).as_deref(),
+        indicator_text(&indicator, &mut world).as_deref(),
         Some("rust-mode (auto-save flycheck)")
     );
 }
 
 #[gpui::test]
 async fn with_the_default_settings_the_indicator_shows(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
-    let indicator = add_indicator(&workspace, window, cx);
-    add_view(&workspace, window, "rust-mode", &["auto-save"], cx);
+    let mut world = open_window(cx).await;
+    let indicator = add_indicator(&mut world);
+    add_view(&mut world, "rust-mode", &["auto-save"]);
     assert_eq!(
-        indicator_text(&indicator, cx).as_deref(),
+        indicator_text(&indicator, &mut world).as_deref(),
         Some("rust-mode (auto-save)")
     );
 }
@@ -260,12 +188,12 @@ fn describe_mode_lists_the_c_x_commands_with_their_keys(cx: &mut TestAppContext)
 
 #[gpui::test]
 async fn describing_a_mode_twice_reuses_one_help_buffer(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
-    add_view(&workspace, window, "rust-mode", &["auto-save"], cx);
+    let mut world = open_window(cx).await;
+    add_view(&mut world, "rust-mode", &["auto-save"]);
 
-    run_describe_mode(&workspace, window, cx);
-    let (first, text) = cx.update(|cx| {
+    run_describe_mode(&mut world);
+    let workspace = world.workspace.clone();
+    let (first, text) = world.cx.read(|cx| {
         let item = workspace
             .read(cx)
             .active_item(cx)
@@ -275,8 +203,8 @@ async fn describing_a_mode_twice_reuses_one_help_buffer(cx: &mut TestAppContext)
     });
     assert!(text.contains("Major mode: rust-mode"), "{text}");
 
-    run_describe_mode(&workspace, window, cx);
-    cx.update(|cx| {
+    run_describe_mode(&mut world);
+    world.cx.read(|cx| {
         let helps = live::list(cx)
             .into_iter()
             .filter(|row| row.name == HELP_BUFFER_NAME)
@@ -293,12 +221,12 @@ async fn describing_a_mode_twice_reuses_one_help_buffer(cx: &mut TestAppContext)
 
 #[gpui::test]
 async fn the_help_buffer_is_read_only(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
-    add_view(&workspace, window, "rust-mode", &[], cx);
-    run_describe_mode(&workspace, window, cx);
+    let mut world = open_window(cx).await;
+    add_view(&mut world, "rust-mode", &[]);
+    run_describe_mode(&mut world);
 
-    let (editor, before) = cx.update(|cx| {
+    let workspace = world.workspace.clone();
+    let (editor, before) = world.cx.read(|cx| {
         let item = workspace
             .read(cx)
             .active_item(cx)
@@ -310,11 +238,10 @@ async fn the_help_buffer_is_read_only(cx: &mut TestAppContext) {
         let before = view.read(cx).text(cx);
         (editor, before)
     });
-    cx.update_window(window, |_, window, cx| {
-        editor.update(cx, |editor, cx| editor.insert("typed", window, cx))
-    })
-    .expect("the window is open");
-    cx.run_until_parked();
-    let after = cx.update(|cx| editor.read(cx).text(cx));
+    world
+        .cx
+        .update(|window, cx| editor.update(cx, |editor, cx| editor.insert("typed", window, cx)));
+    world.cx.run_until_parked();
+    let after = world.cx.read(|cx| editor.read(cx).text(cx));
     assert_eq!(before, after);
 }

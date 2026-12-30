@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use bongos_core::time::FakeClock;
 use bongos_forge::{
     ActionsPermissions, BranchRule, CallOptions, EnvironmentInfo, FakeForge, FileContent,
     ForgeError, RepoInfo, RepoRef, SelectedActions, Token, WorkflowInfo, WorkflowState,
@@ -12,7 +13,6 @@ use bongos_hosted_model::requirements::{
 
 use crate::requirements::PresenceOptions;
 use crate::requirements_api::{ApiLimits, BILLING_REASON, WORKFLOWS_ENABLED, checked_list};
-use crate::retry_tests::FakeClock;
 
 const SENTINEL: &str = "sentinel-token-3b9d1f";
 const LIMITS: ApiLimits = ApiLimits {
@@ -350,6 +350,45 @@ fn a_forbidden_organization_read_leaves_the_unset_secrets_not_visible() {
     assert_eq!(
         row(&list, "organization secrets").presence,
         Presence::NotVisible
+    );
+}
+
+fn validation_failed() -> ForgeError {
+    ForgeError::Other("gh: Validation Failed (HTTP 422)".into())
+}
+
+#[test]
+fn a_user_owned_host_has_no_organization_secrets_and_is_not_a_failure() {
+    let forge = healthy();
+    forge.default_secret_names(Ok(vec!["PROJECT_TOKEN".into()]));
+    forge.default_organization_secret_names(Err(validation_failed()));
+    forge.default_owner_is_user(Ok(true));
+    let list = list_of(&forge);
+    assert_eq!(row(&list, "ACTIONS_TOKEN").presence, Presence::Missing);
+    assert!(
+        !matches!(
+            row(&list, "organization secrets").presence,
+            Presence::Unknown { .. } | Presence::NotVisible
+        ),
+        "{:?}",
+        row(&list, "organization secrets").presence
+    );
+}
+
+#[test]
+fn an_organization_owned_host_with_the_same_error_still_fails() {
+    let forge = healthy();
+    forge.default_secret_names(Ok(vec!["PROJECT_TOKEN".into()]));
+    forge.default_organization_secret_names(Err(validation_failed()));
+    forge.default_owner_is_user(Ok(false));
+    let list = list_of(&forge);
+    assert!(
+        matches!(
+            row(&list, "organization secrets").presence,
+            Presence::Unknown { .. }
+        ),
+        "{:?}",
+        row(&list, "organization secrets").presence
     );
 }
 

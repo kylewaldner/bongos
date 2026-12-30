@@ -18,6 +18,11 @@ use crate::summary::{ChangeSummary, EdgeChange, EdgeKind, edges_of};
 /// the change adds (from `summary`) when one does, such as "cycle: tests after deploy closes build
 /// -> deploy -> tests" (each arrow pointing from a task to one that comes after it).
 pub fn no_cycle(tree: &DefinitionTree, summary: &ChangeSummary) -> CheckOutcome {
+    CheckOutcome::from_refusals(no_cycle_refusals(tree, summary))
+}
+
+/// The refusals of [`no_cycle`], one per cycle.
+pub fn no_cycle_refusals(tree: &DefinitionTree, summary: &ChangeSummary) -> Vec<String> {
     let added: BTreeSet<&EdgeChange> = summary.edges_added.iter().collect();
     let mut refusals = Vec::new();
     for node in tree.nodes() {
@@ -77,7 +82,7 @@ pub fn no_cycle(tree: &DefinitionTree, summary: &ChangeSummary) -> CheckOutcome 
         }
     }
     refusals.extend(cross_level_cycles(tree, &added));
-    CheckOutcome::from_refusals(refusals)
+    refusals
 }
 
 /// The dependency graph of a definition tree, as the work model builds it from a project.

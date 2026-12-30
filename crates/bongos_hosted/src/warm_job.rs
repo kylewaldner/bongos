@@ -45,6 +45,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Output;
 
 use bongos_confine::safe_git::SafeGit;
+use bongos_core::time::{Clock, SystemClock};
 use bongos_hosted_model::cache_key;
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_project_profile_model::confirmation::{Files, sha256_hex};
@@ -57,8 +58,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cache_words::{
-    self, KeyRequest, KeyedOutcome, OUTPUT_ENV, ProcessToolRunner, SystemToolClock, ToolClock,
-    ToolRunner, Toolchain,
+    self, KeyRequest, KeyedOutcome, OUTPUT_ENV, ProcessToolRunner, ToolRunner, Toolchain,
 };
 use crate::checkouts::{self, GitSetup, Repository};
 
@@ -257,6 +257,29 @@ pub fn build_env(
     env.into_iter().collect()
 }
 
+/// [`build_env`] for a build in `clone`: when the environment uses sccache (`RUSTC_WRAPPER`
+/// names it, or any `SCCACHE_*` variable is set) and sets no `SCCACHE_BASEDIRS`, that is
+/// `clone`, so sccache keys hold paths relative to the tree and the warm clone shares them with
+/// trees elsewhere. `SCCACHE_BASEDIRS` needs a recent sccache (0.12+, unverified on runners).
+pub fn build_env_in(
+    base: &[(String, String)],
+    warm_env: &BTreeMap<String, String>,
+    secrets: &[String],
+    clone: &Path,
+) -> Vec<(String, String)> {
+    let mut env: BTreeMap<String, String> =
+        build_env(base, warm_env, secrets).into_iter().collect();
+    let uses_sccache = env
+        .get("RUSTC_WRAPPER")
+        .is_some_and(|wrapper| wrapper.contains("sccache"))
+        || env.keys().any(|name| name.starts_with("SCCACHE_"));
+    if uses_sccache {
+        env.entry("SCCACHE_BASEDIRS".to_string())
+            .or_insert_with(|| clone.display().to_string());
+    }
+    env.into_iter().collect()
+}
+
 /// The keys of every keyed cache of `request` from the blob shas of one tree by path, computed
 /// as `cache-key` computes them from the provider's tree.
 pub fn keys_from_blobs(
@@ -304,12 +327,7 @@ fn repository_of(request: &WarmRequest) -> Result<Repository, String> {
         .warm
         .as_ref()
         .map_err(|failure| failure.to_string())?;
-    Ok(Repository {
-        name: repository.name.clone(),
-        url: repository.url.clone(),
-        token_variable: repository.token.clone(),
-        keep: Vec::new(),
-    })
+    Ok(Repository::for_warm(repository))
 }
 
 /// The profile's warm run, or why there is none.
@@ -387,7 +405,7 @@ pub(crate) async fn checkout_with(
     headless: &Path,
     setup: &GitSetup<'_>,
     runner: &dyn ToolRunner,
-    clock: &dyn ToolClock,
+    clock: &dyn Clock,
     tool_env: Vec<(String, String)>,
     delimiter: &str,
 ) -> Result<String, String> {
@@ -530,7 +548,7 @@ pub(crate) async fn build_with(
         .try_clone()
         .map_err(|error| format!("opening {}: {error}", log_path.display()))?;
     blank_credential_helper(&clone).await?;
-    let env = build_env(base, &run.env, &request.secrets);
+    let env = build_env_in(base, &run.env, &request.secrets, &clone);
     let mut command = util::command::new_command("/bin/sh");
     command
         .env_clear()
@@ -891,7 +909,7 @@ pub(crate) async fn install_with(
         &folder.display().to_string(),
         &values,
     ));
-    let env = build_env(base, &env_extra, &request.secrets);
+    let env = build_env_in(base, &env_extra, &request.secrets, &clone);
 
     if std::fs::symlink_metadata(clone.join(".git")).is_ok_and(|metadata| metadata.is_dir()) {
         blank_credential_helper(&clone).await?;
@@ -981,12 +999,11 @@ pub(crate) fn run_answer_with(
         .filter_map(|name| env(name))
         .filter(|value| !value.is_empty())
         .collect();
+    let redactor =
+        bongos_redact::Redactor::new(secrets.into_iter().map(bongos_redact::SecretValue::new))
+            .with_marker("<redacted>");
     let mut say = |line: String| {
-        let mut line = line;
-        for secret in &secrets {
-            line = line.replace(secret.as_str(), "<redacted>");
-        }
-        log(&line);
+        log(&redactor.redact_str(&line));
     };
     let profile = request.keys.profile.clone();
     match phase {
@@ -1000,7 +1017,7 @@ pub(crate) fn run_answer_with(
                 headless,
                 &setup,
                 &ProcessToolRunner,
-                &SystemToolClock,
+                &SystemClock::new(),
                 Toolchain::env_of(env),
                 delimiter,
             )) {

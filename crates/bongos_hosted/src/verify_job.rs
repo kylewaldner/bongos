@@ -22,8 +22,8 @@ use std::time::Duration;
 use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef};
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, FileTarget, GeneratedFile, ProjectIdentity, RepositoryPart, TIMER_FILE,
-    VERIFY_FILE, WARM_FILE, content_hash, fan_file, fan_safety_steps, header_hash, is_edited,
-    lane_file, private_names, safety_steps, warm_safety_steps,
+    VERIFY_FILE, WARM_FILE, bodies_match, content_hash, fan_file, fan_safety_steps, header_hash,
+    is_edited, lane_file, private_names, safety_steps, warm_safety_steps,
 };
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_project_repo_model::authority::RecordKey;
@@ -108,12 +108,7 @@ pub fn host_paths(plan: &HostedPlan) -> Vec<String> {
 pub fn repositories(plan: &HostedPlan) -> Vec<Repository> {
     plan.repositories
         .iter()
-        .map(|repository| Repository {
-            name: repository.name.clone(),
-            url: repository.url.clone(),
-            token_variable: repository.token.clone(),
-            keep: Vec::new(),
-        })
+        .map(|repository| Repository::for_plan(repository, Vec::new()))
         .collect()
 }
 
@@ -424,7 +419,8 @@ pub fn files_on_host(
         .filter(|file| file.target == FileTarget::WorkflowHost)
     {
         match forge.file_view(call, host, &file.path, git_ref) {
-            Ok(found) if found.text == file.content => {}
+            Ok(found) if found.text == file.content || bodies_match(&found.text, &file.content) => {
+            }
             Ok(_) | Err(ForgeError::NotFound) => return Ok(false),
             Err(error) => return Err(error),
         }

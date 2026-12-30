@@ -868,10 +868,9 @@ async fn a_wait_past_the_ceiling_goes_to_a_person_and_is_no_longer_rechecked(
     assert!(bench.state(1).ended.is_none());
 }
 
-// The record of one runner holds only that runner's agent nodes: a Codex node starts while
-// Claude's limit holds.
+// A Claude node waits while Claude's limit holds.
 #[gpui::test]
-fn the_usage_gate_holds_only_the_nodes_of_the_runner_the_record_is_for(_cx: &mut TestAppContext) {
+fn the_usage_gate_holds_a_claude_node_while_its_limit_holds(_cx: &mut TestAppContext) {
     let mut bench = Bench::new(&[]);
     bench.runner().limit("work", 1, None);
     bench.add(1, SINGLE);
@@ -881,10 +880,6 @@ fn the_usage_gate_holds_only_the_nodes_of_the_runner_the_record_is_for(_cx: &mut
         UsageGate::answer(&bench.coordinator, &work(), &node, AgentKind::Claude),
         NodeGo::Wait(failure) if failure.reason == FailureReason::UsageLimit
     ));
-    assert_eq!(
-        UsageGate::answer(&bench.coordinator, &work(), &node, AgentKind::Codex),
-        NodeGo::Go
-    );
 }
 
 // A note takes the record's write lock, not the prober lock a probe holds for its whole call, so

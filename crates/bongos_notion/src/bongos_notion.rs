@@ -43,11 +43,12 @@ pub use visibility::{CONFIRM_HOST, Confirmation, confirm_human_only};
 
 /// Registers the `notion` settings, creates the sync state with an API that refuses every request
 /// until a client is installed, and arranges for the notes bridge and the docs home probe to be
-/// installed the first time `notion.enabled` is true. Call before [`init_palette`].
+/// installed the first time `notion.enabled` is true. Installs the palette gate ([`init_palette`]).
 pub fn init(cx: &mut App) {
     NotionSettings::register(cx);
     sync::NotionSync::init(cx, Arc::new(sync::UnconfiguredNotion));
     bridge::init_bridge(cx);
+    init_palette(cx);
 }
 
 /// Installs the builder of the client that talks to Notion over the application's HTTP client, so

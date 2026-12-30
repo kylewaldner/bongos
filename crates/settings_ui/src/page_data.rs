@@ -86,7 +86,16 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
             bongos_linear::sync::token_is_set(cx),
             bongos_notion::token_is_set(cx),
             confinement_switches(cx),
-            bongos_pools::effective_settings(cx),
+            bongos_pools::effective_settings(cx).map(|mut effective| {
+                effective.pipelining_ignored = !cx
+                    .global::<settings::SettingsStore>()
+                    .merged_settings()
+                    .lanes
+                    .as_ref()
+                    .and_then(|lanes| lanes.pipelining)
+                    .unwrap_or(true);
+                effective
+            }),
             bongos_supervision::settings_rows::settings_rows(cx),
         ),
         project_repository_page(),
@@ -1109,6 +1118,53 @@ fn work_page_with(
         items
     }
 
+    /// The switch of step pipelining for the focused project: `[pipeline] enabled` in its
+    /// lanes.toml, off for a project with no `[pipeline]` table. The button runs the action that
+    /// writes the change as the person.
+    fn pipelining_section(
+        effective: Option<&bongos_pools::EffectiveLines>,
+    ) -> Vec<SettingsPageItem> {
+        let Some(effective) = effective else {
+            return vec![text(
+                "Step pipelining: no project is focused; open one project to switch it".to_string(),
+            )];
+        };
+        let on = effective.pipeline;
+        let ignored = if effective.pipelining_ignored {
+            " The user setting lanes.pipelining is off, so the table is ignored and no task works ahead."
+        } else {
+            ""
+        };
+        vec![SettingsPageItem::ActionLink(ActionLink {
+            title: "Step pipelining".into(),
+            description: Some(
+                format!(
+                    "Project {}: a child task works ahead while its parent is in review. The table says {}; the switch writes [pipeline] enabled in the project's lanes.toml as your own change.{}",
+                    effective.project,
+                    if on { "on" } else { "off" },
+                    ignored
+                )
+                .into(),
+            ),
+            button_text: if on { "Turn Off" } else { "Turn On" }.into(),
+            on_click: Arc::new(|settings_window, window, cx| {
+                let Some(original_window) = settings_window.original_window else {
+                    return;
+                };
+                original_window
+                    .update(cx, |_workspace, original_window, cx| {
+                        if let Ok(action) = cx.build_action(LANES_TOGGLE_PIPELINING, None) {
+                            original_window.dispatch_action(action, cx);
+                        }
+                        original_window.activate_window();
+                    })
+                    .ok();
+                window.remove_window();
+            }),
+            files: USER,
+        })]
+    }
+
     macro_rules! pools_item {
         ($section:ident, $title:expr, $description:expr, $key:ident) => {
             SettingsPageItem::SettingItem(SettingItem {
@@ -1909,6 +1965,7 @@ fn work_page_with(
             notes_section(),
             task_groups_section(),
             lanes_section(),
+            pipelining_section(effective.as_ref()),
             github_lanes_section(),
             pools_section(effective.as_ref()),
             queues_section(effective.as_ref()),
@@ -3368,6 +3425,8 @@ fn chats_page() -> SettingsPage {
 /// The name of the `work: add repository` action. The page runs it by name, so the settings UI
 /// does not depend on the crate that defines it.
 const WORK_ADD_REPOSITORY: &str = "work::AddRepository";
+/// The name of the `lanes: toggle pipelining` action, run by name for the same reason.
+const LANES_TOGGLE_PIPELINING: &str = "lanes::TogglePipelining";
 const ROUTING_ADD_TABLE: &str = "routing::AddTable";
 const PROJECT_PROFILE_STATUS: &str = "project_profile::Status";
 
@@ -13640,6 +13699,43 @@ mod pools_page_tests {
             .collect()
     }
 
+    // The Lanes section is followed by the project's step pipelining switch: off for a project
+    // whose lanes.toml has no [pipeline] table, with the button that turns it on.
+    #[test]
+    fn work_page_lists_the_project_step_pipelining_switch() {
+        let fresh = bongos_pools::EffectiveLines {
+            project: "p".to_string(),
+            ..Default::default()
+        };
+        let page = work_page(false, false, (false, true), Some(fresh.clone()));
+        let switch = |page: &SettingsPage| {
+            page.items.iter().find_map(|item| match item {
+                SettingsPageItem::ActionLink(link) if link.title == "Step pipelining" => Some((
+                    link.description.clone().unwrap().to_string(),
+                    link.button_text.to_string(),
+                )),
+                _ => None,
+            })
+        };
+        let (description, button) = switch(&page).expect("the switch is listed");
+        assert!(description.contains("Project p") && description.contains("The table says off"));
+        assert_eq!(button, "Turn On");
+        let on = bongos_pools::EffectiveLines {
+            pipeline: true,
+            ..fresh
+        };
+        let page = work_page(false, false, (false, true), Some(on));
+        assert_eq!(switch(&page).unwrap().1, "Turn Off");
+        let ignored = bongos_pools::EffectiveLines {
+            pipelining_ignored: true,
+            ..Default::default()
+        };
+        let page = work_page(false, false, (false, true), Some(ignored));
+        assert!(switch(&page).unwrap().0.contains("lanes.pipelining is off"));
+        let page = work_page(false, false, (false, true), None);
+        assert!(switch(&page).is_none());
+    }
+
     // The Pools, Queues and Triggers sections follow the Lanes section; each lists the user's
     // settings and, for the focused project, its effective values with their layers as text.
     #[test]
@@ -13649,6 +13745,8 @@ mod pools_page_tests {
             pools: vec!["jobs: slots, project, size 2 (declaration)".to_string()],
             queues: vec!["fixes: 3 attempts (user setting queues.max_attempts)".to_string()],
             triggers: Vec::new(),
+            pipeline: false,
+            pipelining_ignored: false,
         };
         let page = work_page(false, false, (false, true), Some(effective));
         let headers = headers(&page);

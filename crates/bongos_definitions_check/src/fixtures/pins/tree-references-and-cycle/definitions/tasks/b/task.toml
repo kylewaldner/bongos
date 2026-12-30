@@ -1,0 +1,6 @@
+schema = 1
+id = "b"
+goal = "b"
+kind = "other"
+created = 2026-01-01T10:00:00Z
+after = [{ task = "c", unblock = "merged" }]

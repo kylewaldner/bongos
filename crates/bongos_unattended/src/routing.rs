@@ -13,9 +13,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bongos_project_repo::{CheckSettings, DefinitionFolders, DefinitionRuleSet, ProjectRepo};
-use bongos_project_repo_model::Problem;
+use bongos_project_repo::{DefinitionRuleSet, FolderValidator, ProjectRepo, RuleContext};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
+use bongos_project_repo_model::{Diagnostic, Problem};
 use bongos_unattended_model::history::TryStats;
 use bongos_unattended_model::routing::{self, RoutingTable, validate_routing_table};
 use bongos_workflow::{LandedRouting, RoutingSeam};
@@ -246,31 +246,43 @@ fn read_table(reader: &FileAtCommit, repo: &ProjectRepo, commit: &str, path: &st
     }
 }
 
-/// The problems of one file of the `routing/` folder.
+/// The problems of one file of the `routing/` folder, as the landing check prints them.
 pub fn validate_folder(path: &Path, text: &str) -> Vec<Problem> {
+    diagnostics(path, text)
+        .iter()
+        .map(Diagnostic::to_problem)
+        .collect()
+}
+
+/// The findings of one file of the `routing/` folder, each with its line.
+pub fn diagnostics(path: &Path, text: &str) -> Vec<Diagnostic> {
     if path.extension().is_none_or(|extension| extension != "toml") {
         return Vec::new();
     }
+    let file = path.to_string_lossy().into_owned();
     validate_routing_table(text)
         .into_iter()
-        .map(|problem| Problem {
-            path: path.to_string_lossy().into_owned(),
-            reason: format!("line {}: {}", problem.line, problem.message),
+        .map(|problem| {
+            Diagnostic::new(file.clone(), problem.message)
+                .at(u32::try_from(problem.line).unwrap_or(u32::MAX))
         })
         .collect()
 }
 
-/// Adds the `routing` folder to `set`, whatever `settings` say.
-pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
-    set.add_folder(ROUTING_FOLDER, validate_folder);
+/// Adds the `routing` folder to `set`, whatever the context's settings say.
+pub fn contribute(set: &mut DefinitionRuleSet, _context: &RuleContext) {
+    set.add_folder_validator(
+        ROUTING_FOLDER,
+        FolderValidator::new(
+            std::any::type_name_of_val(&validate_folder),
+            |path, text, _| diagnostics(path, text),
+        ),
+    );
 }
 
-/// Registers the `routing/` folder and the seam the engine reads tables through; the seam routes
+/// Registers the seam the engine reads tables through; the seam routes
 /// only while `unattended_runs.enabled` is on.
 pub fn register(cx: &mut App) {
-    let mut rules = DefinitionRuleSet::new();
-    contribute(&mut rules, &CheckSettings::empty());
-    DefinitionFolders::register_all(&rules, cx);
     RoutingSeam::set(
         |repo, cx| crate::is_enabled(cx).then(|| RoutingTables::current(repo, cx)),
         cx,

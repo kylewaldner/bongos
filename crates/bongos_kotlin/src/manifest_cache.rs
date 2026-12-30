@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     locks::{LockRegistry, MANIFEST_DIR},
     remote_manifest::{MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES, RemoteManifest, TrustedKey},
-    resolve::{commit_staged, stage},
+    resolve::write_atomic,
 };
 
 pub const CACHE_FILE: &str = "cache.json";
@@ -432,21 +432,14 @@ fn write_state(path: &Path, state: &ServerState) -> Result<()> {
     write_atomically(path, &bytes)
 }
 
-/// Stages `contents` next to `path`, syncs it, and renames it into place: a reader sees the old
-/// file or the new one, never a mix. The directory is synced too, so the rename survives a power
-/// loss.
+/// Replaces `path` with `contents` through a synced temp file renamed into place, then syncs the
+/// directory: a reader sees the old file or the new one, never a mix.
 fn write_atomically(path: &Path, contents: &[u8]) -> Result<()> {
     let dir = path
         .parent()
         .with_context(|| format!("{} has no directory", path.display()))?;
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let staged = stage(path, contents)?;
-    commit_staged(&staged, path)?;
-    // The new file is in place; a failed directory sync only weakens durability, so it is logged.
-    if let Err(error) = fs::File::open(dir).and_then(|dir| dir.sync_all()) {
-        log::warn!("syncing {}: {error}", dir.display());
-    }
-    Ok(())
+    write_atomic(path, contents)
 }
 
 /// The file's bytes, `None` when it does not exist, or an error when it is larger than `cap`.
@@ -571,16 +564,17 @@ pub(crate) mod tests {
             FetchOutcome::Stored { serial: 1 }
         );
 
-        // The process dies after staging serial 2 and before the rename.
+        // An older build died after staging serial 2 and before the rename.
         let new = signed(2, "263.2.0");
-        let staged = stage(&cache.cache_path(), &encode_cache(&new).unwrap()).unwrap();
+        let staged = cache.cache_path().with_extension("json.tmp");
+        fs::write(&staged, encode_cache(&new).unwrap()).unwrap();
         assert!(staged.exists());
 
         let loaded = cache.load(&manifest_url(), &release_keys()).unwrap();
         assert_eq!(loaded.manifest.serial, 1);
         assert_eq!((loaded.servers, loaded.sig), (old.servers, old.sig));
 
-        // The next writer replaces the stale staged file and installs the new pair whole.
+        // The next writer installs the new pair whole and leaves the old staged file unread.
         let later = now() + seconds(2 * 24 * 60 * 60);
         assert_eq!(
             fetch(&cache, later, new.clone()),
@@ -588,6 +582,30 @@ pub(crate) mod tests {
         );
         let loaded = cache.load(&manifest_url(), &release_keys()).unwrap();
         assert_eq!((loaded.servers, loaded.sig), (new.servers, new.sig));
+    }
+
+    #[test]
+    fn test_old_cache_json_tmp_is_never_read_as_data() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = cache_at(root.path());
+        fs::create_dir_all(cache.cache_path().parent().unwrap()).unwrap();
+        fs::write(
+            cache.cache_path().with_extension("json.tmp"),
+            b"not a cache",
+        )
+        .unwrap();
+        assert!(cache.load(&manifest_url(), &release_keys()).is_none());
+
+        assert_eq!(
+            fetch(&cache, now(), signed(1, "263.1.0")),
+            FetchOutcome::Stored { serial: 1 }
+        );
+        assert_eq!(
+            cache
+                .load(&manifest_url(), &release_keys())
+                .map(|cached| cached.manifest.serial),
+            Some(1)
+        );
     }
 
     #[test]
@@ -843,7 +861,7 @@ pub(crate) mod tests {
             .map(|thread| {
                 // Each thread stands in for a process, with its own registry.
                 let registry = Arc::new(
-                    LockRegistry::new(Arc::new(crate::locks::tests::ThreadClock))
+                    LockRegistry::with_clock(Arc::new(crate::locks::tests::ThreadClock))
                         .with_state_limit(Duration::from_secs(600)),
                 );
                 let cache = ManifestCache::new(root.path(), registry);

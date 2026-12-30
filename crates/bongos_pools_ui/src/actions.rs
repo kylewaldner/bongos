@@ -29,10 +29,10 @@ use bongos_work::Then;
 use bongos_work_model::PersonAtKeyboard;
 use bongos_work_model::commands::Context as WorkContext;
 use chrono::{DateTime, Utc};
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::FeatureGate;
 use gpui::{App, Context, Entity, Global, Window};
 use serde_json::{Value, json};
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use workspace::notifications::NotificationId;
 use workspace::{MultiWorkspace, Toast, Workspace};
 
@@ -142,23 +142,20 @@ pub fn action_types() -> Vec<TypeId> {
     ]
 }
 
-/// Hides the actions from the command palette while `pools.enabled` is false and shows them while
-/// it is true. Call after `command_palette_hooks::init` and [`crate::init`].
-pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+/// The palette gate of the actions: shown while `pools.enabled` is true.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("pools", action_types(), pools_enabled)
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = PoolsSettings::get_global(cx).enabled;
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// Hides the actions from the command palette while `pools.enabled` is false and shows them while
+/// it is true. The crate's `init` already calls it; calling it again does
+/// nothing.
+pub fn init_palette(cx: &mut App) {
+    palette_gate().install(cx);
+}
+
+fn pools_enabled(cx: &App) -> bool {
+    PoolsSettings::get_global(cx).enabled
 }
 
 /// The message of the last toast, for tests.

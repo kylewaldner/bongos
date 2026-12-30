@@ -1,0 +1,2 @@
+policy/default.toml: line 1: unknown field `schema`, expected `mode` or `rules`
+policy/notes.txt: the `policy` folder holds only `<name>.toml` files

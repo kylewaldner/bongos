@@ -28,6 +28,7 @@ mod selected_task;
 pub mod slug;
 pub mod store;
 mod types;
+pub mod work_ahead;
 pub mod worktree_path;
 
 pub use artifacts::{
@@ -107,6 +108,9 @@ mod structure_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod work_ahead_tests;
 
 #[cfg(test)]
 mod worktree_path_tests;

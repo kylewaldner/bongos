@@ -63,6 +63,7 @@ use crate::check_run::{CheckResult, verdict};
 use crate::create::{MAIN_BRANCH, ProjectRepo};
 use crate::git::{CommitId, DEFAULT_IDENTITY_EMAIL, Identity, RebaseOutcome, TreeRef};
 use crate::integrity::{APPROVAL_INTEGRITY_SINCE_KEY, APPROVAL_ROOT_KEY_ID_KEY};
+use crate::landing_checks::LandingRules;
 use crate::landing_queue::{Holder, LandingLock, LockRefused, QueueSlot};
 use crate::loader::load_definition_tree;
 use crate::master::{Adoption, MasterStatus, UNCONFIRMED_AUTHORITY_CHANGE};
@@ -149,6 +150,9 @@ pub struct LandOptions {
     /// Whether project authority is on (`project_authority.enabled`); the `protected-changes`
     /// check guards the `[release]` table only then.
     pub authority_enabled: bool,
+    /// Whether a workflow check's pass or fail stands after a rebase that moved master only in
+    /// files the change does not touch (`project_repository.judgment_survives_unrelated`).
+    pub judgment_survives_unrelated: bool,
 }
 
 impl Default for LandOptions {
@@ -161,6 +165,7 @@ impl Default for LandOptions {
             size_limits: SizeLimits::default(),
             secret_patterns: DEFAULT_SECRET_PATTERNS.map(str::to_string).to_vec(),
             authority_enabled: false,
+            judgment_survives_unrelated: true,
         }
     }
 }
@@ -312,6 +317,8 @@ struct RemoteAttempt<'a> {
     path: &'a Path,
     identity: &'a Identity,
     meta: &'a ChangeMeta,
+    /// The checks and rules the landing read when it started.
+    rules: &'a LandingRules,
     based_on: String,
     checked_tip: String,
     seen: &'a BTreeMap<String, Stamp>,
@@ -690,10 +697,13 @@ impl ProjectRepo {
         cx: &gpui::App,
     ) -> gpui::Task<Result<LandingResult>> {
         self.use_registered_checks(cx);
+        // Read now, with the app's copy just made: a later landing's copy never reaches this one.
+        let checks = self.landing_rules();
         let repo = self.clone();
         let change_id = change_id.to_string();
         gpui::AppContext::background_spawn(cx, async move {
-            repo.land_now(&change_id, request, Utc::now()).await
+            repo.land_granted_with(&change_id, request, None, Utc::now(), checks)
+                .await
         })
     }
 
@@ -718,10 +728,11 @@ impl ProjectRepo {
         cx: &gpui::App,
     ) -> gpui::Task<Result<LandingResult>> {
         self.use_registered_checks(cx);
+        let checks = self.landing_rules();
         let repo = self.clone();
         let change_id = change_id.to_string();
         gpui::AppContext::background_spawn(cx, async move {
-            repo.land_as_person(&change_id, request, ctx, Utc::now())
+            repo.land_as_person_with(&change_id, request, ctx, Utc::now(), Some(checks))
                 .await
         })
     }
@@ -731,11 +742,24 @@ impl ProjectRepo {
         &self,
         change_id: &str,
         request: LandRequest,
-        mut ctx: WorkContext,
+        ctx: WorkContext,
         now: DateTime<Utc>,
     ) -> Result<LandingResult> {
+        self.land_as_person_with(change_id, request, ctx, now, None)
+            .await
+    }
+
+    async fn land_as_person_with(
+        &self,
+        change_id: &str,
+        request: LandRequest,
+        mut ctx: WorkContext,
+        now: DateTime<Utc>,
+        checks: Option<LandingRules>,
+    ) -> Result<LandingResult> {
         let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
-        self.land_person_grant(change_id, request, grant, now).await
+        self.land_person_grant(change_id, request, grant, now, checks)
+            .await
     }
 
     /// [`Self::land_as_person`] of the definitions change of an authority handoff, the one land
@@ -757,7 +781,8 @@ impl ProjectRepo {
             bail!(NOT_A_HANDOFF_CHANGE);
         }
         let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
-        self.land_person_grant(change_id, request, grant, now).await
+        self.land_person_grant(change_id, request, grant, now, None)
+            .await
     }
 
     /// [`Self::land_handoff_as_person`] by the person `ctx` holds, proven by `line`: the
@@ -788,15 +813,18 @@ impl ProjectRepo {
                 "a hand-over proven by a proof line lands only in the process that holds the writer"
             );
         }
-        self.land_person_grant(change_id, request, grant, now).await
+        self.land_person_grant(change_id, request, grant, now, None)
+            .await
     }
 
+    /// Lands with `checks`, or with the checks and rules read when it gets to land here.
     async fn land_person_grant(
         &self,
         change_id: &str,
         request: LandRequest,
         grant: PersonGrant,
         now: DateTime<Utc>,
+        checks: Option<LandingRules>,
     ) -> Result<LandingResult> {
         // A person's land approves their own change: refused, before anything is sent or
         // written, while approvals are given elsewhere, unless it is a handoff's definitions
@@ -810,10 +838,12 @@ impl ProjectRepo {
             // signed from here.
             return self.land_through_host(change_id, request, grant, now).await;
         }
-        self.land_granted(change_id, request, Some(grant), now)
+        let checks = checks.unwrap_or_else(|| self.landing_rules());
+        self.land_granted_with(change_id, request, Some(grant), now, checks)
             .await
     }
 
+    /// Lands with the checks and rules registered now, read once for every check run of it.
     pub(crate) async fn land_granted(
         &self,
         change_id: &str,
@@ -821,15 +851,37 @@ impl ProjectRepo {
         grant: Option<PersonGrant>,
         now: DateTime<Utc>,
     ) -> Result<LandingResult> {
+        let checks = self.landing_rules();
+        self.land_granted_with(change_id, request, grant, now, checks)
+            .await
+    }
+
+    /// Lands with `checks`: every check run of the landing (the amending and before-queue
+    /// checks, and again in the queue's slot or under a remote lock) reads them, whatever
+    /// another landing copies from the app meanwhile.
+    async fn land_granted_with(
+        &self,
+        change_id: &str,
+        request: LandRequest,
+        grant: Option<PersonGrant>,
+        now: DateTime<Utc>,
+        checks: LandingRules,
+    ) -> Result<LandingResult> {
         if grant.is_some() && request.mode == LandMode::Land {
             self.refuse_deferred_land(change_id).await?;
         }
         let mut running_elsewhere = false;
         // Boxed: the landing's state is large, and held inline it overflows the stack of a
         // caller that nests the landing in a deep future (a handoff on the test thread).
-        let result =
-            Box::pin(self.land_steps(change_id, &request, grant, now, &mut running_elsewhere))
-                .await;
+        let result = Box::pin(self.land_steps(
+            change_id,
+            &request,
+            grant,
+            now,
+            &checks,
+            &mut running_elsewhere,
+        ))
+        .await;
         // An abandon that came while a step ran in the working copy removed it under that step
         // (only the lock's holder cannot be abandoned): the git call's failure is the abandon.
         let result = match result {
@@ -893,6 +945,7 @@ impl ProjectRepo {
         request: &LandRequest,
         mut grant: Option<PersonGrant>,
         now: DateTime<Utc>,
+        rules: &LandingRules,
         running_elsewhere: &mut bool,
     ) -> Result<LandingResult> {
         let writer = self.writer_or_error()?;
@@ -1024,7 +1077,7 @@ impl ProjectRepo {
             // Step 3: the amending checks first, then every other check on the final tree.
             self.engine.emit(change_id, LandingEvent::Checking);
             let (amend_stamps, mut run) = match self
-                .run_amending_checks(&writer, &mut row, &path, &based_on, &request.meta)
+                .run_amending_checks(&writer, rules, &mut row, &path, &based_on, &request.meta)
                 .await?
             {
                 Amended::Done { stamps, run } => (stamps, run),
@@ -1122,6 +1175,7 @@ impl ProjectRepo {
                     path: &path,
                     identity: &identity,
                     meta: &meta,
+                    rules,
                     based_on,
                     checked_tip,
                     seen: &seen,
@@ -1220,7 +1274,7 @@ impl ProjectRepo {
                 continue;
             }
             let mut run = self
-                .prepare_checks(change_id, &based_on, &tip, &meta, &row.author)
+                .prepare_checks(rules, change_id, &based_on, &tip, &meta, &row.author)
                 .await?;
             if let Some(refused) = crate::document_checks::route_refusal(
                 run.document.as_ref(),
@@ -1407,6 +1461,7 @@ impl ProjectRepo {
             path,
             identity,
             meta,
+            rules,
             mut based_on,
             checked_tip,
             seen,
@@ -1555,6 +1610,7 @@ impl ProjectRepo {
             };
             let mut run = self
                 .prepare_checks_with_live(
+                    rules,
                     change_id,
                     &based_on,
                     &tip,
@@ -2293,14 +2349,10 @@ impl ProjectRepo {
 
     /// The problems the schema check finds in the tree `treeish`.
     pub(crate) async fn schema_problems_at(&self, treeish: &str) -> Result<Vec<Problem>> {
-        let registry = self.check_registry();
-        let folders: Vec<String> = registry
-            .folders
-            .iter()
-            .map(|(name, _)| name.clone())
-            .collect();
+        let rules = self.landing_rules().rules;
+        let folders: Vec<String> = rules.folder_names().map(str::to_string).collect();
         let tree = tree_facts(&self.git, &self.location.repository, treeish, &folders).await?;
-        Ok(schema_check(&tree, &registry))
+        Ok(schema_check(&tree, &rules))
     }
 
     /// Makes the hooks see the definitions of `commit` as the old ones.

@@ -13,7 +13,6 @@ use bongos_diagram_model::layout::{
     DugongEngine, LayoutBox, LayoutEdge, LayoutEngine, LayoutError, LayoutInput, Point,
 };
 use bongos_diagram_model::{Diagram, Direction, Node};
-use gpui::App;
 
 use crate::store::edit::DiagramEdit;
 
@@ -132,6 +131,3 @@ pub fn apply(diagram: &mut Diagram) -> Result<(), LayoutError> {
     }
     Ok(())
 }
-
-/// Registers this part of diagrams.
-pub fn register(_cx: &mut App) {}

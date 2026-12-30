@@ -18,7 +18,6 @@
 //! the observable state and talks to the extension host.
 
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,6 +25,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use async_trait::async_trait;
+use bongos_core::lock::{LockFile, LockGuard, LockOptions};
 use bongos_extensions_model::{
     Fix, InstallRecord, LanguageList, Layout, ListEntry, ManifestFacts, Probe, ReadOutcome,
     RecordState, RevSpec, SourceUrl, ToolProbe, check_after_clone, check_before_clone,
@@ -744,7 +744,7 @@ struct Work {
     layout: Layout,
     clock: Arc<dyn Clock>,
     log: BuildLog,
-    locks: Vec<File>,
+    locks: Vec<LockGuard>,
     staged: Option<StagedClone>,
     /// The new checkout under `git/<id>/`, deleted on failure.
     checkout: Option<PathBuf>,
@@ -788,36 +788,27 @@ impl Work {
 
 /// Takes the OS file lock at `path`, refusing when another process holds it. The lock goes away
 /// when the file is closed or the process dies.
-fn take_lock(path: &Path, what: &str) -> Result<File> {
+fn take_lock(path: &Path, what: &str) -> Result<LockGuard> {
     try_lock(path)?.ok_or_else(|| anyhow!("another bongos is installing {what}"))
 }
 
 /// Takes the lock of an installed id for an update, rebuild or remove.
-fn take_id_lock(layout: &Layout, id: &str) -> Result<File> {
+fn take_id_lock(layout: &Layout, id: &str) -> Result<LockGuard> {
     try_lock(&layout.lock_path(id))?
         .ok_or_else(|| anyhow!("{id} is busy: another bongos is changing it"))
 }
 
 /// Takes the OS file lock at `path`, creating the file; `None` when another process holds it.
-pub(crate) fn try_lock(path: &Path) -> Result<Option<File>> {
+pub(crate) fn try_lock(path: &Path) -> Result<Option<LockGuard>> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .with_context(|| format!("could not create {}", dir.display()))?;
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .with_context(|| format!("could not open {}", path.display()))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(err)) => {
-            Err(err).with_context(|| format!("could not lock {}", path.display()))
-        }
-    }
+    let file = LockFile::open(path, LockOptions::default().mode(0o666))
+        .with_context(|| format!("could not open {}", path.display()))?
+        .with_context(|| format!("{} vanished while opening", path.display()))?;
+    file.try_lock()
+        .with_context(|| format!("could not lock {}", path.display()))
 }
 
 /// Runs `f` with the work on the background executor, writes the log and hands the work back.

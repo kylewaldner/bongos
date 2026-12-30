@@ -1,0 +1,28 @@
+{
+  "chats": {
+    // Whether chat sessions are on. While they are off, bongos neither indexes
+    // chat records nor seeds the session types, and the chat commands are hidden.
+    // Chats also need the Work view ("work.enabled").
+    "enabled": true,
+    // Default width of the Chats list window, in pixels.
+    "default_width": 720,
+    // Whether a dual-layout chat shows the prompts pane beside its terminal.
+    "prompt_pane": true,
+    // Seconds without output after which a running chat counts as idle. Applies to the fallback
+    // only: a chat without reports, or a turn that ended unreported.
+    "idle_after_secs": 60,
+    // Milliseconds between pasting a prompt into a chat and submitting it. Applies to the
+    // fallback only: a chat without reports, or a turn that ended unreported.
+    "submit_delay_ms": 100,
+    // The directory of session types; null means ~/.bongos/chat-types.
+    "types_dir": null,
+    // Whether running chats report their state to bongos over a private local
+    // socket (agent hooks). Set to false to fall back to estimating it from
+    // terminal output.
+    "channels": true,
+    // The agent CLIs: the program to run and arguments added to every launch.
+    "agents": {
+      "claude": { "command": "claude", "extra_args": [] },
+    },
+  },
+}

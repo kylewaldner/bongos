@@ -1,39 +1,7 @@
-use std::sync::Mutex;
-use std::time::Duration;
-
+use bongos_core::time::FakeClock;
 use bongos_forge::{CallOptions, FakeForge, Forge, ForgeError, RepoInfo, RepoRef};
 
-use crate::retry::{BACKOFF, Clock, RetryingForge};
-
-/// A clock that advances only when something sleeps on it.
-pub(crate) struct FakeClock {
-    now: Mutex<Duration>,
-    sleeps: Mutex<Vec<Duration>>,
-}
-
-impl FakeClock {
-    pub(crate) fn new() -> Self {
-        Self {
-            now: Mutex::new(Duration::ZERO),
-            sleeps: Mutex::new(Vec::new()),
-        }
-    }
-
-    pub(crate) fn sleeps(&self) -> Vec<Duration> {
-        self.sleeps.lock().unwrap().clone()
-    }
-}
-
-impl Clock for FakeClock {
-    fn now(&self) -> Duration {
-        *self.now.lock().unwrap()
-    }
-
-    fn sleep(&self, duration: Duration) {
-        *self.now.lock().unwrap() += duration;
-        self.sleeps.lock().unwrap().push(duration);
-    }
-}
+use crate::retry::{BACKOFF, RetryingForge};
 
 fn info() -> RepoInfo {
     RepoInfo {

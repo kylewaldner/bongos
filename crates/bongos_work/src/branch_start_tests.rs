@@ -424,7 +424,7 @@ async fn a_window_free_start_makes_the_worktree_and_records_it(cx: &mut TestAppC
     let probe = cx.new(|_| Probe);
 
     let record = probe
-        .update(cx, |_, cx| start_task_headless("l1", ctx(), cx))
+        .update(cx, |_, cx| start_task_headless("l1", None, ctx(), cx))
         .await
         .unwrap();
 
@@ -453,7 +453,7 @@ async fn a_window_free_start_whose_git_fails_records_nothing(cx: &mut TestAppCon
     let writes = harness.writes(cx);
 
     let error = probe
-        .update(cx, |_, cx| start_task_headless("l1", ctx(), cx))
+        .update(cx, |_, cx| start_task_headless("l1", None, ctx(), cx))
         .await
         .unwrap_err();
 
@@ -473,13 +473,13 @@ async fn a_second_window_free_start_of_the_same_task_is_refused(cx: &mut TestApp
     let harness = &setup.harness;
     let probe = cx.new(|_| Probe);
     probe
-        .update(cx, |_, cx| start_task_headless("l1", ctx(), cx))
+        .update(cx, |_, cx| start_task_headless("l1", None, ctx(), cx))
         .await
         .unwrap();
     let writes = harness.writes(cx);
 
     let error = probe
-        .update(cx, |_, cx| start_task_headless("l1", ctx(), cx))
+        .update(cx, |_, cx| start_task_headless("l1", None, ctx(), cx))
         .await
         .unwrap_err();
 
