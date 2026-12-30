@@ -125,6 +125,11 @@ pub struct GiveBackRequest {
     pub pause_until: Option<u64>,
     /// The time of the give-back, in unix seconds: when a pause it writes was set.
     pub now: u64,
+    /// `timing.no_reset_pause_minutes`: the pause of a usage limit with no reset time, doubled
+    /// for each earlier such end of the same task.
+    pub no_reset_pause_minutes: u32,
+    /// `timing.max_pause_minutes`: the longest such a pause grows to.
+    pub max_pause_minutes: u32,
 }
 
 /// The claim the engine's lane holds on the remote.
@@ -137,6 +142,8 @@ pub struct Held {
     pub this_run: bool,
     /// Whether the task is done by this engine's own state: its release clears the note.
     pub succeeded: bool,
+    /// The usage-limit ends with no reset time in a row the claim's note records; 0 when none.
+    pub usage_ends: u32,
 }
 
 /// How a claim is released.
@@ -343,6 +350,10 @@ fn release_of(
             // A fan that waited for a hosted job gives back uncounted, as a usage limit does.
             usage_limit: matches!(class, EndClass::UsageLimit | EndClass::FanWaited),
             cancel_recorded: class == EndClass::Cancelled,
+            // A usage limit the caller read no reset time for (a start reads none).
+            no_reset_time: class == EndClass::UsageLimit
+                && request.caller != Caller::Start
+                && request.pause_until.is_none(),
         })
     };
     if request.caller == Caller::Start {
@@ -441,11 +452,17 @@ pub fn mark_end(seams: &mut dyn GiveBackSeams, class: EndClass) -> Result<Option
         pause_until: None,
         // No pause is written here, so the time is never read.
         now: 0,
+        no_reset_pause_minutes: 0,
+        max_pause_minutes: 0,
     };
     let Some(held) = seams.held()? else {
         return Ok(None);
     };
-    let release = release_of(&request, &held, seams, &mut Vec::new());
+    let mut release = release_of(&request, &held, seams, &mut Vec::new());
+    // Only the give-back, which knows the reset time, notes a usage limit with none.
+    if let Release::Note(end) = &mut release {
+        end.no_reset_time = false;
+    }
     seams.set_class(&held.task, release);
     Ok(Some(held.task))
 }
@@ -557,6 +574,7 @@ pub fn give_back(
     }
     let held = held.map_err(GiveBackError::Remote)?;
     let reason = pause_reason(held.as_ref());
+    let usage_ends = held.as_ref().map_or(0, |held| held.usage_ends);
     if let Some(held) = held {
         let release = release_of(request, &held, seams, &mut done.notes);
         seams.set_class(&held.task, release.clone());
@@ -604,9 +622,27 @@ pub fn give_back(
                     done.paused = Some(until);
                 }
             }
-            None => done
-                .notes
-                .push("a usage limit with no reset time: no pause was written".to_string()),
+            None => {
+                // No reset time: a default pause, doubled for each earlier such end of the
+                // task and never above the longest pause, so the task does not restart at once.
+                let minutes = request
+                    .no_reset_pause_minutes
+                    .checked_shl(usage_ends)
+                    .filter(|shifted| shifted >> usage_ends == request.no_reset_pause_minutes)
+                    .unwrap_or(u32::MAX)
+                    .min(request.max_pause_minutes);
+                let until = request.now.saturating_add(u64::from(minutes) * 60);
+                let pause = PauseRecord {
+                    until,
+                    reason: Some(format!(
+                        "{reason}; no reset time: default pause of {minutes} minutes"
+                    )),
+                    since: Some(request.now),
+                };
+                if seams.write_pause(pause).map_err(GiveBackError::Remote)? {
+                    done.paused = Some(until);
+                }
+            }
         }
     }
 

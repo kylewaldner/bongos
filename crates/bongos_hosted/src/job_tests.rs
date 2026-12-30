@@ -213,6 +213,8 @@ impl JobHost for FakeHost {
                         outcome,
                         pause_until,
                         now: 0,
+                        no_reset_pause_minutes: 30,
+                        max_pause_minutes: 360,
                     };
                     give_back(seams, &request).map_err(|error| error.to_string())?;
                 }

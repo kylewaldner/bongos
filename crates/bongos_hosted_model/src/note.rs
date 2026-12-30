@@ -81,6 +81,10 @@ pub struct HostedNote {
     /// kept across tree changes until an end of another kind; 0 when none.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub limit_ends: u32,
+    /// The usage-limit ends with no reset time in a row on this task, kept across tree changes;
+    /// 0 when none. A usage limit with a reset time and any counted end clear it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub usage_ends: u32,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -97,6 +101,8 @@ pub struct RunEnd {
     /// A cancel record existed for the run: the end is a cancel, whatever its class. The first
     /// cancel since the tree last changed does not count; later ones do.
     pub cancel_recorded: bool,
+    /// A usage limit ([`EndClass::UsageLimit`]) ended the run and named no reset time.
+    pub no_reset_time: bool,
 }
 
 /// The note after a run that ended as `end` with the task at `tree`, given the note `prev` the
@@ -138,6 +144,14 @@ pub fn after(prev: Option<&HostedNote>, end: RunEnd, tree: &str) -> HostedNote {
         };
         (attempts, cancels, limit_ends)
     };
+    let carried_usage_ends = prev.map_or(0, |prev| prev.usage_ends);
+    let usage_ends = if end.class == EndClass::UsageLimit && end.no_reset_time {
+        carried_usage_ends.saturating_add(1)
+    } else if end.class == EndClass::FanWaited {
+        carried_usage_ends
+    } else {
+        0
+    };
     HostedNote {
         attempts,
         class: end.class,
@@ -146,13 +160,17 @@ pub fn after(prev: Option<&HostedNote>, end: RunEnd, tree: &str) -> HostedNote {
         held_by: None,
         ending: None,
         limit_ends,
+        usage_ends,
     }
 }
 
-/// Whether the task of `note` has had `max_attempts` tries or more, or `max_limit_ends`
-/// time-limit ends that made progress.
+/// Whether the task of `note` has had `max_attempts` tries or more, `max_limit_ends`
+/// time-limit ends that made progress, or `max_attempts` usage-limit ends in a row with no
+/// reset time.
 pub fn reached(note: &HostedNote, max_attempts: u32, max_limit_ends: u32) -> bool {
-    note.attempts >= max_attempts || note.limit_ends >= max_limit_ends
+    note.attempts >= max_attempts
+        || note.limit_ends >= max_limit_ends
+        || note.usage_ends >= max_attempts
 }
 
 #[cfg(test)]
@@ -164,6 +182,14 @@ mod tests {
             class,
             usage_limit: false,
             cancel_recorded: false,
+            no_reset_time: false,
+        }
+    }
+
+    fn no_reset_limit() -> RunEnd {
+        RunEnd {
+            no_reset_time: true,
+            ..usage_limit()
         }
     }
 
@@ -212,6 +238,7 @@ mod tests {
                 held_by: Some("fixes#3".to_string()),
                 ending: Some(ending),
                 limit_ends: 2,
+                usage_ends: 1,
             };
             let json = serde_json::to_string(&note).unwrap();
             assert_eq!(serde_json::from_str::<HostedNote>(&json).unwrap(), note);
@@ -291,6 +318,47 @@ mod tests {
         let json = serde_json::to_string(&with).unwrap();
         assert!(json.contains("\"limit_ends\":4"), "{json}");
         assert_eq!(serde_json::from_str::<HostedNote>(&json).unwrap(), with);
+    }
+
+    #[test]
+    fn three_usage_limit_ends_with_no_reset_time_reach_the_stop() {
+        let mut note = after(None, no_reset_limit(), "tree-a");
+        for step in 1..=3 {
+            assert_eq!(reached(&note, 3, 6), step == 3, "after end {step}");
+            assert_eq!((note.attempts, note.usage_ends), (0, step));
+            if step < 3 {
+                note = after(Some(&note), no_reset_limit(), "tree-a");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fan_wait_keeps_attempts_and_usage_ends() {
+        let first = after(None, end(EndClass::RunnerLost), "tree-a");
+        let limited = after(Some(&first), no_reset_limit(), "tree-a");
+        let fan = RunEnd {
+            usage_limit: true,
+            ..end(EndClass::FanWaited)
+        };
+        let waited = after(Some(&limited), fan, "tree-a");
+        assert_eq!((waited.attempts, waited.usage_ends), (1, 1));
+    }
+
+    #[test]
+    fn a_usage_limit_with_a_reset_time_does_not_reach_and_resets_usage_ends() {
+        let mut note = after(None, no_reset_limit(), "tree-a");
+        note = after(Some(&note), no_reset_limit(), "tree-a");
+        assert_eq!(note.usage_ends, 2);
+        let reset = after(Some(&note), usage_limit(), "tree-a");
+        assert_eq!(reset.usage_ends, 0);
+        assert!(!reached(&reset, 3, 6));
+    }
+
+    #[test]
+    fn a_note_without_usage_ends_round_trips() {
+        let note: HostedNote = serde_json::from_str(OLD_JSON).unwrap();
+        assert_eq!(note.usage_ends, 0);
+        assert_eq!(serde_json::to_string(&note).unwrap(), OLD_JSON);
     }
 
     #[test]

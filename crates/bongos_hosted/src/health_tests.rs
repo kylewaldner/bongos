@@ -115,6 +115,7 @@ fn prev_note(attempts: u32) -> HostedNote {
         held_by: None,
         ending: None,
         limit_ends: 0,
+        usage_ends: 0,
     }
 }
 
@@ -551,6 +552,7 @@ fn end(class: EndClass) -> RunEnd {
         class,
         usage_limit: false,
         cancel_recorded: class == EndClass::Cancelled,
+        no_reset_time: false,
     }
 }
 

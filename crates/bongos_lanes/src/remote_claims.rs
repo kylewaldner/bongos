@@ -1860,6 +1860,7 @@ pub async fn release(
                         held_by: None,
                         ending: None,
                         limit_ends: 0,
+                        usage_ends: 0,
                     })
                 }
             }),
@@ -1997,6 +1998,7 @@ pub async fn release_held(
             let note = HostedNote {
                 attempts: 0,
                 limit_ends: 0,
+                usage_ends: 0,
                 held_by: None,
                 ..note.clone()
             };
@@ -2090,6 +2092,7 @@ pub async fn hold_halted(
                     held_by: None,
                     ending: None,
                     limit_ends: 0,
+                    usage_ends: 0,
                 })
             };
             let next = TaskClaim {

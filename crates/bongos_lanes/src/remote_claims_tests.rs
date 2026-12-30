@@ -2595,6 +2595,7 @@ fn hosted_note(attempts: u32, tree: &str) -> HostedNote {
         held_by: None,
         ending: None,
         limit_ends: 0,
+        usage_ends: 0,
     }
 }
 
@@ -2603,6 +2604,7 @@ fn timed_out() -> RunEnd {
         class: EndClass::JobTimeLimit,
         usage_limit: false,
         cancel_recorded: false,
+        no_reset_time: false,
     }
 }
 
@@ -2991,6 +2993,7 @@ async fn a_usage_limit_and_the_first_cancel_given_back_do_not_count(_cx: &mut Te
                 class: EndClass::UsageLimit,
                 usage_limit: true,
                 cancel_recorded: false,
+                no_reset_time: false,
             },
             1,
         ),
@@ -2999,6 +3002,7 @@ async fn a_usage_limit_and_the_first_cancel_given_back_do_not_count(_cx: &mut Te
                 class: EndClass::Cancelled,
                 usage_limit: false,
                 cancel_recorded: true,
+                no_reset_time: false,
             },
             1,
         ),
@@ -3007,6 +3011,7 @@ async fn a_usage_limit_and_the_first_cancel_given_back_do_not_count(_cx: &mut Te
                 class: EndClass::Cancelled,
                 usage_limit: false,
                 cancel_recorded: true,
+                no_reset_time: false,
             },
             2,
         ),
@@ -3924,6 +3929,7 @@ async fn a_class_release_for_a_usage_limit_does_not_count_and_a_new_tree_restart
         class: EndClass::UsageLimit,
         usage_limit: true,
         cancel_recorded: false,
+        no_reset_time: false,
     };
     ClaimNotes::set_class(
         &runner_engine(),

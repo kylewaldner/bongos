@@ -1086,6 +1086,7 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
             class,
             usage_limit: false,
             cancel_recorded,
+            no_reset_time: false,
         };
         let prev = note_of(&claim.table);
         let tree = seams
