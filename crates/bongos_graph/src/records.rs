@@ -29,8 +29,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bongos_project_repo::{
-    ChangeState, CommitId, LANDING_ABANDONED, LandingResult, ProjectRepo, RECORD_CHANGED,
-    RECORD_CONFINED_CHECK,
+    ChangeState, CheckFailure, CommitId, LANDING_ABANDONED, LandingRefusal, LandingResult,
+    ProjectRepo,
 };
 use bongos_project_repo_model::checks::SIZE_AND_KIND_CHECK;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
@@ -69,7 +69,6 @@ pub const RECORD_LANDINGS: usize = 3;
 pub const RECORDS_WRITER: &str = "records";
 
 /// How a landing begins the refusal of a change whose main moved while it landed.
-const MASTER_MOVED: &str = "master moved to ";
 
 /// The clock an append reads `at` from.
 pub type Clock = Rc<dyn Fn() -> DateTime<Utc>>;
@@ -683,18 +682,8 @@ async fn land(
         // Abandoned by a person: whoever abandoned it removes what is left of it.
         Ok(LandingResult::Abandoned) => return Try::Done(Err(other(LANDING_ABANDONED))),
         Ok(LandingResult::Conflict { .. }) => Try::Lost,
-        Ok(LandingResult::Refused { reasons })
-            if reasons
-                .iter()
-                .map(ToString::to_string)
-                .any(|reason| reason.contains(RECORD_CHANGED) || reason.contains(MASTER_MOVED)) =>
-        {
-            Try::Lost
-        }
-        Ok(LandingResult::Refused { reasons }) => Try::Done(Err(refusal_of(
-            &reasons.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            append,
-        ))),
+        Ok(LandingResult::Refused { reasons }) if lost_the_race(reasons) => Try::Lost,
+        Ok(LandingResult::Refused { reasons }) => Try::Done(Err(refusal_of(reasons, append))),
         Ok(LandingResult::NoVerdict { reason }) => {
             Try::Done(Err(RecordRefusal::Unreachable(reason.to_string())))
         }
@@ -704,33 +693,51 @@ async fn land(
     outcome
 }
 
+/// Whether the refusals say another writer won the race: the log changed under the append, or
+/// master moved during the landing.
+pub(crate) fn lost_the_race(reasons: &[LandingRefusal]) -> bool {
+    reasons.iter().any(|reason| {
+        matches!(
+            reason,
+            LandingRefusal::Check {
+                failure: CheckFailure::RecordChanged,
+                ..
+            } | LandingRefusal::MasterMoved { .. }
+        )
+    })
+}
+
 /// The refusal of a landing refused for anything but a lost race: the size limit of the segment
 /// is [`RecordRefusal::TooLarge`], the cap on logs [`RecordRefusal::TooManyLogs`], and anything
 /// else (the secrets check, a landing by pull request or without squashing) its own text.
-fn refusal_of(reasons: &[String], append: &Prepared) -> RecordRefusal {
+fn refusal_of(reasons: &[LandingRefusal], append: &Prepared) -> RecordRefusal {
     let label = append.label.as_str();
-    let prefixed = |check: &str| {
-        let check = format!("{check}: ");
-        reasons.iter().any(|reason| reason.starts_with(&check))
-    };
-    if prefixed(SIZE_AND_KIND_CHECK) {
+    let texts = || reasons.iter().map(ToString::to_string).collect::<Vec<_>>();
+    if reasons
+        .iter()
+        .any(|reason| matches!(reason, LandingRefusal::Check { check, .. } if check == SIZE_AND_KIND_CHECK))
+    {
         if label == HOSTED_LOG {
             // The reasons name the log's path and its size, and may carry fields.
             log::warn!("records: the segment of {label} is over its size limit");
         } else {
-            log::warn!("records: {}", reasons.join("; "));
+            log::warn!("records: {}", texts().join("; "));
         }
         return RecordRefusal::TooLarge(format!(
             "record too large for \"{}\": the log's segment for the day is over its size limit",
             append.shown
         ));
     }
-    if prefixed(RECORD_CONFINED_CHECK)
-        && reasons
-            .iter()
-            .any(|reason| reason.contains(&format!("at most {MAX_LOGS} logs")))
-    {
+    if reasons.iter().any(|reason| {
+        matches!(
+            reason,
+            LandingRefusal::Check {
+                failure: CheckFailure::TooManyLogs,
+                ..
+            }
+        )
+    }) {
         return RecordRefusal::TooManyLogs;
     }
-    other(reasons.join("; "))
+    other(texts().join("; "))
 }
