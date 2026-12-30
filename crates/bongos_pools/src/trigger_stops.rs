@@ -93,6 +93,14 @@ pub fn stop_facts(failed: &FailedRun) -> Option<StopFacts> {
         return None;
     }
     let mut extra = bongos_hosted_model::healing::StopExtra::default();
+    // The trigger is part of the cause: two triggers failing alike are two items.
+    extra.run_name = Some(failed.trigger.clone());
+    extra.subject = Some(format!(
+        "trigger:{}:{}:{}",
+        failed.trigger,
+        failed.workflow.as_deref().unwrap_or(""),
+        failed.task.as_deref().unwrap_or("")
+    ));
     if !failed.tests.is_empty() {
         (extra.tests, extra.tests_more) = cap_tests(&failed.tests);
     }
