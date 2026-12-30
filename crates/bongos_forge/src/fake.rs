@@ -10,7 +10,7 @@ use crate::{
     ActionsPermissions, BranchRule, CacheEntry, CacheUsage, CallOptions, EnvironmentInfo,
     FileContent, Forge, ForgeError, IssueInfo, IssueRequest, IssueState, JobInfo, PrInfo,
     PrRequest, PrState, RepoInfo, RepoRef, RunInfo, SecretScope, SelectedActions, TokenScope,
-    TreeBlob, WorkflowInfo, WorkflowState, truncated_tree_error,
+    TreeBlob, WorkflowInfo, WorkflowState, WriteAccess, truncated_tree_error,
 };
 
 /// One recorded call. Secret values are never recorded: the text `<redacted>` stands in their
@@ -1658,6 +1658,15 @@ impl Forge for FakeForge {
             .labels
             .insert(label.to_string());
         Ok(())
+    }
+
+    /// Allowed unless a failure was injected for `write_probe`; a failure is sorted as the real
+    /// probe sorts the host's answer.
+    fn write_probe(&self, opts: &CallOptions, repo: &RepoRef) -> Result<WriteAccess, ForgeError> {
+        match self.issue_call("write_probe", opts, v([repo.to_string()])) {
+            Ok(_) => Ok(WriteAccess::Allowed),
+            Err(error) => crate::gh::probe_answer(Err(error)).map(crate::gh::write_access),
+        }
     }
 
     fn token_probe(&self, opts: &CallOptions, repo: &RepoRef) -> Result<TokenScope, ForgeError> {

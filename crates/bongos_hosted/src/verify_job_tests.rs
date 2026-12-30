@@ -270,8 +270,8 @@ fn verify_every_check_passes_with_a_reason_and_the_record_has_each_hash() {
             CHECK_SANDBOX,
             CHECK_AGENT,
             "clone actions-host",
-            "clone app",
             "push actions-host",
+            "clone app",
             "push app",
             CHECK_PROFILE,
             CHECK_EDITED,
@@ -952,7 +952,11 @@ fn verify_a_token_that_clones_but_cannot_write_fails_its_push_check() {
         "app".into(),
         "the token of APP_TOKEN cannot write: it lacks Contents: write".into(),
     );
-    let record = run_checks(&input(plan.clone(), "n1"), &mut checks, &reader(files.clone()));
+    let record = run_checks(
+        &input(plan.clone(), "n1"),
+        &mut checks,
+        &reader(files.clone()),
+    );
     assert!(!record.passed);
     assert!(check(&record, "clone app").passed);
     let push = check(&record, "push app");

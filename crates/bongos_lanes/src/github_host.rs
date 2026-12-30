@@ -5721,6 +5721,7 @@ pub(crate) struct RanChecks {
     sandbox: Result<String, String>,
     agent: Result<String, String>,
     clones: BTreeMap<String, Result<String, FailureReason>>,
+    pushes: BTreeMap<String, Result<String, String>>,
     profile: Result<String, String>,
 }
 
@@ -5738,6 +5739,13 @@ impl RunnerChecks for RanChecks {
             .get(&repository.name)
             .cloned()
             .unwrap_or(Err(FailureReason::RepositoryUnavailable))
+    }
+
+    fn push_repository(&mut self, repository: &Repository) -> Result<String, String> {
+        self.pushes
+            .get(&repository.name)
+            .cloned()
+            .unwrap_or_else(|| Ok("the write access was not probed".into()))
     }
 
     fn profile(&mut self) -> Result<String, String> {
@@ -5798,6 +5806,7 @@ pub(crate) async fn runner_checks(
 
     let headless = std::env::current_exe().context("finding this executable")?;
     let mut clones = BTreeMap::new();
+    let mut pushes = BTreeMap::new();
     for repository in repositories {
         let outcome = checkouts::prepare(
             paths::state_dir(),
@@ -5807,6 +5816,17 @@ pub(crate) async fn runner_checks(
         .await
         .map(|_| format!("cloned {}", repository.name))
         .map_err(|error| error.failure_reason());
+        if outcome.is_ok() {
+            let probed = repository.clone();
+            let push = cx
+                .background_spawn(async move {
+                    bongos_hosted::verify_job::probe_push(&GhForge::new(), &probed, &|name| {
+                        std::env::var(name).ok()
+                    })
+                })
+                .await;
+            pushes.insert(repository.name.clone(), push);
+        }
         clones.insert(repository.name.clone(), outcome);
     }
 
@@ -5814,6 +5834,7 @@ pub(crate) async fn runner_checks(
         sandbox,
         agent,
         clones,
+        pushes,
         profile,
     })
 }

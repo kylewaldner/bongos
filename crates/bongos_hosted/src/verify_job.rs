@@ -19,7 +19,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef};
+use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef, Token, WriteAccess};
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, FileTarget, GeneratedFile, ProjectIdentity, RepositoryPart, TIMER_FILE,
     VERIFY_FILE, WARM_FILE, bodies_match, content_hash, fan_file, fan_safety_steps, header_hash,
@@ -63,13 +63,48 @@ pub fn clone_check(name: &str) -> String {
     format!("clone {name}")
 }
 
-/// The write probe of `repository` through `forge` with its token (looked up in `env`).
+/// The name of the push check of the repository `name`.
+pub fn push_check(name: &str) -> String {
+    format!("push {name}")
+}
+
+/// The write probe of `repository` through `forge`, with the default token its secret holds
+/// (looked up in `env`): a ref is created at a sha no repository has, so a token that can write
+/// is refused for the sha and one that cannot is refused for itself. `Err` names the permission a
+/// refused token lacks; a repository off GitHub, a token not set, or an answer that does not say
+/// is `Ok` with the reason the probe told nothing (the clone check already covers the token).
 pub fn probe_push(
-    _forge: &dyn Forge,
-    _repository: &Repository,
-    _env: &dyn Fn(&str) -> Option<String>,
+    forge: &dyn Forge,
+    repository: &Repository,
+    env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<String, String> {
-    Ok("not checked".into())
+    let name = &repository.name;
+    let Some(slug) = bongos_hosted_model::cache_key::github_repo(&repository.url) else {
+        return Ok(format!(
+            "{name} is not on GitHub, so its write access was not probed"
+        ));
+    };
+    let Some(token) = env(&repository.token_variable).filter(|value| !value.is_empty()) else {
+        return Ok(format!(
+            "{} is not set, so the write access of {name} was not probed",
+            repository.token_variable
+        ));
+    };
+    let options = CallOptions::with_token(Token::new(token));
+    match forge.write_probe(&options, &slug) {
+        Ok(WriteAccess::Allowed) => Ok(format!(
+            "the token of {} can write to {name}",
+            repository.token_variable
+        )),
+        Ok(WriteAccess::Missing) => Err(format!(
+            "the token of {} clones {name} but cannot write to it: it lacks the permission \
+             Contents: write (a fine-grained token) or the repo scope (a classic token)",
+            repository.token_variable
+        )),
+        Ok(WriteAccess::Unknown) | Err(_) => Ok(format!(
+            "the write access of {name} could not be told, so it was not checked"
+        )),
+    }
 }
 
 /// The checks of the runner itself. Each answers what it found (`Ok`) or why the check failed or
@@ -164,7 +199,14 @@ pub fn run_checks(
                 failure_words(reason)
             )
         });
+        let cloned = outcome.is_ok();
         out.push(result(&clone_check(&repository.name), outcome));
+        if cloned {
+            out.push(result(
+                &push_check(&repository.name),
+                checks.push_repository(&repository),
+            ));
+        }
     }
     out.push(result(CHECK_PROFILE, checks.profile()));
 

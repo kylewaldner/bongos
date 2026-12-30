@@ -2686,7 +2686,10 @@ fn fake_write_probe_sorts_the_host_answers() {
     assert_eq!(forge.write_probe(&opts, &repo()), Ok(WriteAccess::Missing));
     forge.inject_method_failure("write_probe", ForgeError::NotFound);
     assert_eq!(forge.write_probe(&opts, &repo()), Ok(WriteAccess::Missing));
-    forge.inject_method_failure("write_probe", ForgeError::Other("Validation Failed (HTTP 422)".into()));
+    forge.inject_method_failure(
+        "write_probe",
+        ForgeError::Other("Validation Failed (HTTP 422)".into()),
+    );
     assert_eq!(forge.write_probe(&opts, &repo()), Ok(WriteAccess::Allowed));
     forge.inject_method_failure("write_probe", ForgeError::Other("boom".into()));
     assert_eq!(forge.write_probe(&opts, &repo()), Ok(WriteAccess::Unknown));
@@ -2700,9 +2703,18 @@ fn gh_write_probe_posts_the_zero_sha_ref() {
     let opts = CallOptions::with_token(Token::new("t"));
     for (script, want) in [
         ("echo '{}'", Ok(WriteAccess::Allowed)),
-        ("echo 'Validation Failed (HTTP 422)' >&2; exit 1", Ok(WriteAccess::Allowed)),
-        ("echo 'Not Found (HTTP 404)' >&2; exit 1", Ok(WriteAccess::Missing)),
-        ("echo 'Resource not accessible by personal access token (HTTP 403)' >&2; exit 1", Ok(WriteAccess::Missing)),
+        (
+            "echo 'Validation Failed (HTTP 422)' >&2; exit 1",
+            Ok(WriteAccess::Allowed),
+        ),
+        (
+            "echo 'Not Found (HTTP 404)' >&2; exit 1",
+            Ok(WriteAccess::Missing),
+        ),
+        (
+            "echo 'Resource not accessible by personal access token (HTTP 403)' >&2; exit 1",
+            Ok(WriteAccess::Missing),
+        ),
     ] {
         let forge = script_forge(&dir, script, Duration::from_secs(20));
         assert_eq!(forge.write_probe(&opts, &repo()), want, "{script}");
