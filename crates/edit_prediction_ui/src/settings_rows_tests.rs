@@ -133,7 +133,7 @@ fn provider_model(cx: &mut TestAppContext) -> bongos_settings_editor::ViewModel 
     cx.update(register);
     let infos: Vec<ExtraInfo> = cx.update(|cx| {
         cx.global::<ExtraRows>()
-            .rows()
+            .rows(cx)
             .iter()
             .map(|row| ExtraInfo {
                 anchor: row.anchor,
