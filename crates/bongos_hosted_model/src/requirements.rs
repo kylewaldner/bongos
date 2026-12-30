@@ -923,3 +923,154 @@ pub fn render_grouped_labeled(list: &[Requirement], label: &str) -> String {
     }
     out
 }
+
+/// The heading of the token section of the requirements view.
+pub const TOKENS_HEADING: &str = "Tokens";
+
+/// What a token that cannot merge should be able to do, in `repository`.
+fn non_merging_scope(repository: &str) -> String {
+    format!("push non-main branches and open pull requests of {repository}")
+}
+
+/// What a merging token should be able to do, in `repository`.
+fn merging_scope(repository: &str) -> String {
+    format!("merge pull requests of {repository}, this repository only")
+}
+
+/// Where a token not bound by any profile comes from.
+pub const OWN_SIGN_IN: &str = "on this machine: your own sign-in";
+
+/// What the provider must be set up to enforce, as fixed lines.
+pub const PROVIDER_GUIDANCE: [&str; 4] = [
+    "Protect `main`: require a pull request, require the named checks to pass, and forbid direct pushes and force pushes by the `work` token.",
+    "Allow only the `ship` token (or its owner) to merge, and require approvals as the project sees fit.",
+    "Give `work` only the scope to push non-main branches and open pull requests; give `ship` the narrowest scope that still merges, limited to this repository.",
+    "Name the required checks so the merge cannot pass with a check skipped.",
+];
+
+/// One token of one repository, as the token section lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenRow {
+    pub repository: String,
+    pub name: String,
+    /// The secret's name, never its value.
+    pub secret: String,
+    pub purpose: String,
+    pub scope: String,
+    /// `every workflow`, or each grant as `<workflow> (<layer>): current` or
+    /// `<workflow> (<layer>): stale, current hash <hash>`.
+    pub holders: Vec<String>,
+    /// The lane kinds whose profile binds the secret; empty when no profile names it.
+    pub kinds: Vec<String>,
+}
+
+/// The token section: each token, the declaration warnings and the provider guidance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenRequirements {
+    pub tokens: Vec<TokenRow>,
+    pub warnings: Vec<String>,
+    pub guidance: Vec<String>,
+}
+
+/// The token requirements of `project`, from its declarations alone (so they list under local
+/// authority and without a hosted plan). `kinds` are the hosted lane kinds; `hashes(workflow,
+/// layer)` gives the current hash of a workflow version, or `None` when it is not known.
+pub fn token_requirements(
+    project: &bongos_work_model::ProjectFile,
+    profiles: &[bongos_project_profile_model::Profile],
+    kinds: &[crate::plan::PlanKind],
+    hashes: impl Fn(&str, &str) -> Option<String>,
+) -> TokenRequirements {
+    let receivers = crate::plan::receivers_by_secret(profiles, kinds);
+    let grants = bongos_project_repo_model::token_grants(project);
+    let mut tokens = Vec::new();
+    for repository in bongos_project_repo_model::declared_repositories(project) {
+        for token in &repository.named_tokens {
+            let scope = if token.merges {
+                merging_scope(&repository.name)
+            } else {
+                non_merging_scope(&repository.name)
+            };
+            let is_default =
+                token.default && repository.token.as_deref() == Some(token.secret.as_str());
+            let mut holders = Vec::new();
+            if is_default {
+                holders.push("every workflow".to_string());
+            }
+            for grant in grants
+                .iter()
+                .filter(|grant| grant.repository == repository.name && grant.token == token.name)
+            {
+                let state = match hashes(&grant.workflow, &grant.layer) {
+                    _ if grant.hash.is_empty() => "current".to_string(),
+                    Some(current) if current == grant.hash => "current".to_string(),
+                    Some(current) => format!("stale, current hash {current}"),
+                    None => "stale, current hash unknown".to_string(),
+                };
+                holders.push(format!("{} ({}): {state}", grant.workflow, grant.layer));
+            }
+            if holders.is_empty() {
+                holders.push("no workflow is granted it".to_string());
+            }
+            let mut bound: Vec<String> = Vec::new();
+            for receiver in receivers.get(&token.secret).into_iter().flatten() {
+                push_unique(&mut bound, receiver.kind.clone());
+            }
+            tokens.push(TokenRow {
+                repository: repository.name.clone(),
+                name: token.name.clone(),
+                secret: token.secret.clone(),
+                purpose: token.purpose.clone(),
+                scope,
+                holders,
+                kinds: bound,
+            });
+        }
+    }
+    TokenRequirements {
+        tokens,
+        warnings: bongos_project_repo_model::declaration_warnings(project)
+            .into_iter()
+            .map(|problem| problem.reason)
+            .collect(),
+        guidance: PROVIDER_GUIDANCE
+            .iter()
+            .map(|line| line.to_string())
+            .collect(),
+    }
+}
+
+impl TokenRequirements {
+    /// The section as text, in the style of the requirements view; empty when the project
+    /// declares no token in a `tokens` table.
+    pub fn render(&self) -> String {
+        if self.tokens.is_empty() && self.warnings.is_empty() {
+            return String::new();
+        }
+        let mut out = String::new();
+        let _ = writeln!(out, "{TOKENS_HEADING}");
+        for row in &self.tokens {
+            let _ = writeln!(
+                out,
+                "[token] {} {} ({})",
+                row.repository, row.name, row.secret
+            );
+            let _ = writeln!(out, "    purpose: {}", row.purpose);
+            let _ = writeln!(out, "    scope: {}", row.scope);
+            let _ = writeln!(out, "    holders: {}", row.holders.join(", "));
+            if row.kinds.is_empty() {
+                let _ = writeln!(out, "    where: {OWN_SIGN_IN}");
+            } else {
+                let _ = writeln!(out, "    where: lane kinds {}", row.kinds.join(", "));
+            }
+        }
+        for warning in &self.warnings {
+            let _ = writeln!(out, "warning: {warning}");
+        }
+        let _ = writeln!(out, "Provider guidance");
+        for line in &self.guidance {
+            let _ = writeln!(out, "    {line}");
+        }
+        out
+    }
+}

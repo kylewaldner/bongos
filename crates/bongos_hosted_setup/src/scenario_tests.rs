@@ -340,6 +340,7 @@ impl Machine<'_> {
                 now: 0,
                 alerts: None,
                 held: None,
+                token_section: None,
             })
         };
         Ok(
