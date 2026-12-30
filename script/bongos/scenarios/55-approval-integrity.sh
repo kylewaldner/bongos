@@ -76,7 +76,16 @@ focus_center() {
   wait_for_settled
 }
 
-# Every launch makes a new main window; MAIN_WIN is it, for refocusing after the settings window.
+# Clicks into the first editor pane, for the first command after a relaunch: the restored layout has
+# the terminal panel under focus_center's click point, and it would take the chord's keys as input.
+focus_editor() {
+  local WINDOW X Y WIDTH HEIGHT SCREEN
+  eval "$(xdo getwindowgeometry --shell "$MAIN_WIN")"
+  xdo mousemove --window "$MAIN_WIN" $((WIDTH / 4)) $((HEIGHT / 3)) click 1
+  wait_for_settled
+}
+
+# Every launch makes a new main window; MAIN_WIN is it, for giving it the focus before a palette command.
 launch_drawn() {
   launch
   wait_for_window
@@ -111,6 +120,7 @@ go_top() {
 
 view_lists() { dump_view; [ -n "$(view_title "$1")" ]; }
 wait_listed() {
+  focus_editor
   go_top
   poll 40 "$1 in the Work view" view_lists "$1" || fail "$1 is not in the Work view: $(cat "$VIEW_FILE")"
 }
@@ -150,7 +160,7 @@ copy_is_dirty() {
 # the picker to reach the screen and settle.
 land_copy() {
   wait_for_settled
-  focus_center
+  focus_editor
   wkeys g l
   choose "$1"
   wait_for_settled
@@ -176,7 +186,7 @@ has_dump() { [ -n "$(find "$DUMPS_DIR" -name '*.toml' 2>/dev/null | head -n1)" ]
 dump_approvals() {
   rm -rf "$DUMPS_DIR"
   rm -f "$VIEWS_FILE"
-  focus_center
+  focus_editor
   palette "project: dump approvals"
   poll 40 "an approvals dump" has_dump
   assert_file "$VIEWS_FILE" '^# History$'
@@ -184,7 +194,7 @@ dump_approvals() {
   cp "$(find "$DUMPS_DIR" -name '*.toml' | head -n1)" "$AUDIT"
   VIEWS="$RUN/approvals-$1.txt"
   cp "$VIEWS_FILE" "$VIEWS"
-  focus_center
+  focus_editor
 }
 
 # The lines of one section of $VIEWS: verify, landing or history.
@@ -324,8 +334,6 @@ launch_drawn
 
 # ---------------------------------------------------------------------------------------------
 step "Approval integrity 1: the Confinement section states the approvals promise and the agent steps line"
-# `act` waits for the settings to reach the screen and settle.
-act keys ctrl+comma
 rm -f "$CONFINEMENT_FILE"
 xdo windowfocus --sync "$MAIN_WIN"
 palette "settings editor: dump confinement"
@@ -346,13 +354,13 @@ launch_drawn
 
 # ---------------------------------------------------------------------------------------------
 step "Approval integrity 2: landings signed with the test key store pass the audit as weaker"
-focus_center
+focus_editor
 wkeys p n
 choose Ledger
 poll 40 "the project folder $PROJ" test -d "$PROJ/repository/.git"
 wait_commits 1 "the new project"
 wait_listed Ledger
-focus_center
+focus_editor
 wkeys shift+n
 choose ledger
 choose "Task 01"
@@ -468,7 +476,6 @@ say "smoke: the verify buffer lists: $(views_section verify | grep -F "$NO_RECOR
 
 # ---------------------------------------------------------------------------------------------
 step "Approval integrity 6: with agent steps unconfined the settings carry the caveat"
-act keys ctrl+comma
 rm -f "$CONFINEMENT_FILE"
 xdo windowfocus --sync "$MAIN_WIN"
 palette "settings editor: dump confinement"

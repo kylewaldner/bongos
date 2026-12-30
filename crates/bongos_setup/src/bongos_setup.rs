@@ -3,6 +3,7 @@
 
 mod actions;
 pub mod apply;
+mod confinement_rows;
 mod controls;
 mod flow;
 mod repository_notes;
@@ -32,10 +33,13 @@ use gpui::App;
 pub fn init(cx: &mut App) {
     actions::init(cx);
     repository_notes::init(cx);
+    confinement_rows::init(cx);
 }
 
 #[cfg(test)]
 mod apply_tests;
+#[cfg(test)]
+mod confinement_rows_tests;
 #[cfg(test)]
 mod flow_tests;
 #[cfg(test)]
