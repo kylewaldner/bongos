@@ -21,6 +21,7 @@ use crate::document_checks::{DocumentWrite, checks as document_checks, read_writ
 use crate::git::{CommitId, Git, TreeId};
 use crate::landing::LandingResult;
 use crate::landing_checks::{CheckInput, CheckRegistry, LandingCheck, LandingRules};
+use crate::outcome::LandingWait;
 use crate::pins::PinGuard;
 use crate::record_checks::{RecordAppend, checks as record_checks, read_append, touches_records};
 use crate::state::StateWriter;
@@ -182,7 +183,10 @@ pub(crate) fn verdict(results: &[CheckResult]) -> Option<LandingResult> {
     }
     results.iter().find_map(|result| match &result.outcome {
         CheckOutcome::NoVerdict { reason, .. } => Some(LandingResult::NoVerdict {
-            reason: format!("{}: {reason}", result.check),
+            reason: LandingWait::Check {
+                check: result.check.to_string(),
+                reason: reason.to_string(),
+            },
         }),
         _ => None,
     })

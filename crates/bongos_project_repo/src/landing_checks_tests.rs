@@ -42,7 +42,7 @@ fn refusals(result: LandingResult) -> Vec<String> {
 
 fn waiting(result: LandingResult) -> String {
     match result {
-        LandingResult::NoVerdict { reason } => reason,
+        LandingResult::NoVerdict { reason } => reason.to_string(),
         other => panic!("expected no verdict, got {other:?}"),
     }
 }

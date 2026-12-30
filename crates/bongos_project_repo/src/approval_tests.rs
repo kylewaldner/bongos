@@ -15,6 +15,7 @@ use futures::{FutureExt as _, StreamExt as _};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
+use crate::LandingWait;
 use crate::approval::PersonGrant;
 use crate::check_fakes::FakeAmender;
 use crate::landing::{LandingRecord, ProbePoint};
@@ -773,7 +774,7 @@ fn project_land_on_a_change_waiting_for_approval_approves_it() {
         assert_eq!(
             again,
             LandingResult::NoVerdict {
-                reason: crate::ALREADY_LANDING.to_string()
+                reason: LandingWait::AlreadyLanding
             }
         );
         landing.await.unwrap()
@@ -1238,7 +1239,7 @@ fn an_amending_check_writing_outside_definitions_gives_no_verdict() {
     ))
     .unwrap();
     assert!(
-        matches!(&result, LandingResult::NoVerdict { reason } if reason.contains("outside") && reason.contains("notes.txt")),
+        matches!(&result, LandingResult::NoVerdict { reason } if reason.to_string().contains("outside") && reason.to_string().contains("notes.txt")),
         "{result:?}"
     );
     assert_eq!(main_commit(&repo), before);

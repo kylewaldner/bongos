@@ -49,6 +49,7 @@ use crate::integrity::{
     same_approval, statement_basis,
 };
 use crate::landing::{LandMode, LandRequest, LandingResult};
+use crate::outcome::LandingWait;
 use crate::sink::{PersonClaim, RepoCommand, RepoReply};
 use crate::state::StateWriter;
 
@@ -1387,9 +1388,9 @@ impl ProjectRepo {
                         .approve_landing_through_host(change_id, grant, now)
                         .await?
                 {
-                    Some(LANDING_GOES_ON.to_string())
+                    Some(LandingWait::LandingGoesOn)
                 } else {
-                    Some(reason)
+                    Some(LandingWait::relayed(reason))
                 }
             }
             other => bail!("unexpected answer to a landing: {other:?}"),
@@ -1398,7 +1399,7 @@ impl ProjectRepo {
             return Ok(result);
         }
         Ok(LandingResult::NoVerdict {
-            reason: reason.unwrap_or_else(|| LANDING_ENDED_IN_THE_HOST.to_string()),
+            reason: reason.unwrap_or(LandingWait::EndedInTheHost),
         })
     }
 
