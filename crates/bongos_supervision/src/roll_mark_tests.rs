@@ -49,7 +49,9 @@ fn a_working_copy_that_is_not_the_persons_own_open_one_is_refused() {
         author(AuthorKind::Healer, "healer"),
         author(AuthorKind::Person, "lee"),
     ] {
-        let refused = decide_open_mark(&other, true, "kim", "why").unwrap_err();
+        let refused = decide_open_mark(&other, true, "kim", "why")
+            .unwrap_err()
+            .to_string();
         assert!(refused.contains("not yours"), "{refused}");
     }
     assert!(decide_open_mark(&kim, false, "kim", "why").is_err());
@@ -90,7 +92,8 @@ fn a_landed_change_a_person_wrote_gets_the_persons_mark_row() {
     let again = roll
         .coordinator
         .mark_safe(2, "kim", "x", Some(&author(AuthorKind::Person, "kim")))
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(again.contains("marked already"), "{again}");
 }
 
@@ -132,7 +135,8 @@ fn a_landed_change_someone_else_wrote_is_refused_with_who_wrote_it() {
         let refused = roll
             .coordinator
             .mark_safe(2, "kim", "why", recorded.as_ref())
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert_eq!(refused, expected);
     }
     assert!(roll.store.scan("roll", "mark/").unwrap().is_empty());
@@ -148,7 +152,8 @@ fn a_never_safe_change_is_refused_with_the_classifiers_message() {
     let refused = roll
         .coordinator
         .mark_safe(2, "kim", "why", Some(&author(AuthorKind::Person, "kim")))
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert_eq!(refused, never_safe_message("lanes/a.toml (lane files)"));
     assert!(roll.store.scan("roll", "mark/").unwrap().is_empty());
 }
@@ -170,6 +175,7 @@ fn a_change_a_lane_has_taken_cannot_be_marked() {
     let refused = roll
         .coordinator
         .mark_safe(2, "kim", "why", Some(&author(AuthorKind::Person, "kim")))
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(refused.contains("taken by build-1"), "{refused}");
 }
