@@ -4764,6 +4764,7 @@ impl Workspace {
         cx.subscribe_in(&pane, window, Self::handle_pane_event)
             .detach();
         self.panes.push(pane.clone());
+        log::info!("workspace: panes: {}", self.panes.len());
 
         window.focus(&pane.focus_handle(cx), cx);
 
@@ -6883,6 +6884,7 @@ impl Workspace {
     ) {
         let removing_active_pane = self.active_pane() == pane;
         self.panes.retain(|p| p != pane);
+        log::info!("workspace: panes: {}", self.panes.len());
         if let Some(focus_on) = focus_on {
             if removing_active_pane {
                 self.set_active_pane(focus_on, window, cx);
