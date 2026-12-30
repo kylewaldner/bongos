@@ -337,10 +337,7 @@ fn a_refused_enable_leaves_the_switch_off_and_a_repeat_retries_it() {
         lines.iter().any(|l| l.contains("an admin must enable")),
         "{lines:?}"
     );
-    assert!(
-        !lines.iter().any(|l| l.contains("is now on")),
-        "{lines:?}"
-    );
+    assert!(!lines.iter().any(|l| l.contains("is now on")), "{lines:?}");
     // The setting is unchanged, so the same call again enables the workflows and lands.
     let working = forge();
     let lines = run(
