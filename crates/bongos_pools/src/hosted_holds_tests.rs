@@ -201,6 +201,28 @@ fn a_dead_jobs_hold_is_released_with_its_record_in_one_swap() {
 }
 
 #[test]
+fn a_hold_whose_run_may_be_older_than_a_full_listing_stays() {
+    let remote = Arc::new(FakeRemote::default());
+    put_pool(&remote, POOL, &[(DEAD, 1)]);
+    // The newest runs of the workflow, all of slot 2, reach back one hour only.
+    let runs: Vec<RunInfo> = (0..u64::from(bongos_hosted::dispatch::RUNS_LIMIT))
+        .map(|i| lane_run(100 + i, 2, "completed", 60 + i * 60))
+        .collect();
+
+    let report = pass(
+        &remote,
+        &mut gpu_step(),
+        &acting(),
+        false,
+        &Records::new(),
+        Some(&runs),
+    );
+
+    assert!(report.holds_released.is_empty(), "{:?}", report.notes);
+    assert_eq!(tickets(&remote, POOL), [(DEAD.to_string(), 1)]);
+}
+
+#[test]
 fn a_lost_swap_releases_nothing_and_the_next_pass_does() {
     let remote = Arc::new(FakeRemote::default());
     put_pool(&remote, POOL, &[(DEAD, 1)]);

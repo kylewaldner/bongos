@@ -805,6 +805,37 @@ pub fn run_created(run: &RunInfo) -> Option<u64> {
         .and_then(|time| u64::try_from(time.timestamp()).ok())
 }
 
+/// Whether the lane listing `runs` shows every run of `kind` that can still be live, so that a
+/// slot of `kind` with no listed live run has none. A pass lists only the newest [`RUNS_LIMIT`]
+/// runs of a workflow: when that many runs of `kind` are listed, the listing is whole only if its
+/// oldest readable run was created at least `timing.provider_job_limit_minutes` plus
+/// `timing.queued_grace_minutes` before `now`, the longest a live run can have existed.
+pub fn listing_covers(runs: &[RunInfo], kind: &str, now: u64, settings: &HostedSettings) -> bool {
+    let of_kind: Vec<&RunInfo> = runs
+        .iter()
+        .filter(|run| {
+            run.name
+                .strip_prefix("bongos ")
+                .and_then(|rest| rest.rsplit_once('-'))
+                .is_some_and(|(listed, slot)| listed == kind && slot.parse::<u32>().is_ok())
+        })
+        .collect();
+    if of_kind.len() < RUNS_LIMIT as usize {
+        return true;
+    }
+    let timing = &settings.timing;
+    let window = u64::from(
+        timing
+            .provider_job_limit_minutes
+            .saturating_add(timing.queued_grace_minutes),
+    ) * 60;
+    of_kind
+        .iter()
+        .filter_map(|run| run_created(run))
+        .min()
+        .is_some_and(|oldest| oldest.saturating_add(window) <= now)
+}
+
 /// The age of a run in minutes; 0 when its time cannot be read (never a ghost on a guess).
 fn run_age(run: &RunInfo, now: u64) -> u32 {
     chrono::DateTime::parse_from_rfc3339(&run.created_at)

@@ -336,3 +336,43 @@ async fn an_own_claim_is_given_back_pending_or_settled(_cx: &mut TestAppContext)
     assert!(desk.give_back_tip(TRIGGER, "t1").await.unwrap());
     assert_eq!(mark_now(&desk).await.tip.as_deref(), Some("t0"));
 }
+
+const OLD_LAYOUT: &str = "last_run = \"2026-01-01T00:00:00Z\"\nlast_tip = \"abc\"\n\
+    [[history]]\nslot = \"2026-01-01T00:00:00Z\"\nrun = \"run-1\"\n";
+
+#[gpui::test]
+async fn an_old_layout_record_reads_as_unmarked_and_the_first_sighting_replaces_it(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = marks(&remote, "desk", &clock);
+    let key = trigger_key(TRIGGER).unwrap();
+    remote.put(key.clone(), OLD_LAYOUT);
+
+    assert_eq!(desk.read(TRIGGER).await.unwrap(), None);
+    assert_eq!(
+        desk.mark_tip(TRIGGER, "def").await.unwrap(),
+        TipOutcome::Recorded
+    );
+    let mark: TriggerMark = toml::from_str(&remote.body(&key).unwrap()).unwrap();
+    assert_eq!(mark.sequence, 1);
+    assert_eq!(mark.tip.as_deref(), Some("def"));
+}
+
+#[gpui::test]
+async fn marking_over_an_old_layout_record_wins(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let start = clock.seconds();
+    let desk = marks(&remote, "desk", &clock);
+    let key = trigger_key(TRIGGER).unwrap();
+    remote.put(key.clone(), OLD_LAYOUT);
+
+    assert_eq!(
+        desk.mark(TRIGGER, due(start, 1)).await.unwrap(),
+        MarkOutcome::Won
+    );
+    let mark: TriggerMark = toml::from_str(&remote.body(&key).unwrap()).unwrap();
+    assert_eq!(mark.sequence, 1);
+}

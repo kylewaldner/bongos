@@ -62,9 +62,12 @@ pub struct DeadHold {
 ///
 /// `slots` is `None` when the run listing is incomplete; then nothing is judged. A hold whose
 /// engine does not start with `SLOT_ENGINE_PREFIX` is never judged. A slot missing from the
-/// listing has no run and no start. A slot-engine hold is dead when:
-/// - the slot has no live run and no start within `grace_seconds` of `now` (a start exactly at
-///   the edge of the grace is kept), or
+/// listing has no run and no start. `listing_whole` says the listing shows every run that can
+/// still be live; when it does not (a bounded listing whose oldest run is too new), a slot with no
+/// listed live run may have one beyond the listing, so its absence proves nothing. A slot-engine
+/// hold is dead when:
+/// - the listing is whole and the slot has no live run and no start within `grace_seconds` of
+///   `now` (a start exactly at the edge of the grace is kept), or
 /// - the slot has a live run created strictly after the hold's `since` plus `skew_seconds`.
 ///
 /// A live run created within the skew of `since` is the hold's own job and keeps it. A slot with
@@ -73,6 +76,7 @@ pub struct DeadHold {
 pub fn judge(
     holds: &[PoolHold],
     slots: Option<&[SlotRuns]>,
+    listing_whole: bool,
     now: Timestamp,
     grace_seconds: u32,
     skew_seconds: u32,
@@ -92,7 +96,7 @@ pub fn judge(
             None => {
                 let started_recently =
                     start.is_some_and(|at| at.plus_seconds(grace_seconds) >= now);
-                if started_recently {
+                if started_recently || !listing_whole {
                     continue;
                 }
                 DeadReason::NoLiveRun
