@@ -81,8 +81,6 @@ pub const WAITING_MASTER_SPLIT: &str = "waiting: master is split";
 pub const MASTER_IS_SPLIT: &str = "master is split; resolve it first";
 /// Why a change with amend commits cannot go back to step 2 now.
 pub const UNSAVED_EDITS: &str = "working copy has unsaved edits";
-/// Why a second `land` or `check` of a change waits while the first still runs.
-pub const ALREADY_LANDING: &str = "the change is already being landed or checked";
 /// How a landing on a remote main begins its answer while another engine held the shared
 /// `landing` lock for the whole wait; the engine's id follows.
 pub const LANDING_LOCK_HELD_BY: &str = "landing lock held by";

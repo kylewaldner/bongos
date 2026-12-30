@@ -663,6 +663,62 @@ async fn a_change_naming_a_live_run_without_a_submitted_row_waits_for_a_person(
     ));
 }
 
+// A landing that finds the change already landing is awaited, not counted as a no verdict: the
+// retry policy hears the first landing's end, here the abandon of the change.
+#[gpui::test]
+async fn a_retried_landing_of_a_change_already_landing_waits_for_the_end_of_that_landing(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new(cx, Approval::Person);
+    let mut events = world.repo.landing_events();
+    let mut author = Author::workflow("planner");
+    author.step = Some("plan".to_string());
+    let copy = world
+        .repo
+        .create_working_copy("held-by-hand", "work/", &author, now())
+        .await
+        .unwrap();
+    std::fs::write(
+        copy.path.join("definitions/tasks/run/tasks/c/task.toml"),
+        task_toml("c", "Goal c by hand", ""),
+    )
+    .unwrap();
+    let request = LandRequest {
+        meta: ChangeMeta::new("held", author.clone()),
+        mode: LandMode::Land,
+    };
+    let first = cx.update(|cx| world.repo.land(&copy.change_id, request, cx));
+    wait_for_event(&mut events, |id, event| {
+        id == copy.change_id && matches!(event, LandingEvent::Waiting { .. })
+    })
+    .await;
+
+    let repo = world.repo.clone();
+    let change_id = copy.change_id.clone();
+    let second = cx.spawn(async move |mut cx| {
+        crate::edits::land_change_with(
+            &repo,
+            &change_id,
+            ChangeMeta::new("held again", author),
+            crate::edits::NoVerdictPolicy::Retry(2),
+            &mut cx,
+        )
+        .await
+    });
+    cx.update(|cx| world.repo.abandon(&copy.change_id, cx))
+        .await
+        .unwrap();
+    assert!(matches!(
+        first.await.unwrap(),
+        bongos_project_repo::LandingResult::Abandoned
+    ));
+    let second = second.await.unwrap();
+    assert!(
+        matches!(second, bongos_project_repo::LandingResult::Abandoned),
+        "{second:?}"
+    );
+}
+
 // A result that fails the node's schema is not a typed result: nothing of it is submitted, and
 // the step fails `node output invalid` with master unchanged.
 #[gpui::test]

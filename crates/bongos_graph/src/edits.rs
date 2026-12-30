@@ -859,9 +859,12 @@ pub(crate) async fn land_change_with(
                 result = cx
                     .update(|cx| repo.land(change_id, land(meta.clone()), cx))
                     .await;
-                if matches!(&result, Ok(LandingResult::NoVerdict { reason })
-                    if reason.to_string() == bongos_project_repo::ALREADY_LANDING)
-                {
+                if matches!(
+                    &result,
+                    Ok(LandingResult::NoVerdict {
+                        reason: bongos_project_repo::LandingWait::AlreadyLanding
+                    })
+                ) {
                     result = next_end(&mut ends, change_id).await;
                 }
                 if !matches!(&result, Ok(LandingResult::NoVerdict { .. })) {

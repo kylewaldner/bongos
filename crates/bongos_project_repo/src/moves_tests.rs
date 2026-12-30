@@ -1009,6 +1009,58 @@ fn a_target_landing_already_running_elsewhere_is_waited_for_not_refused() {
     assert!(claims(source).is_empty() && claims(target).is_empty());
 }
 
+#[test]
+fn a_move_that_lands_while_the_person_lands_the_same_change_waits_for_that_landing() {
+    let pair = pair(false);
+    let (source, target) = (&pair.source, &pair.target);
+    seed_state(source);
+    let coordinator = confirm(source, target);
+    block_on(coordinator.prepare(start())).unwrap();
+    let target_change = coordinator.record().unwrap().target_change.unwrap();
+    // The person's landing stops in the queue until the coordinator's landing has found it.
+    let (reached_tx, reached) = futures::channel::oneshot::channel::<()>();
+    let (go, go_rx) = futures::channel::oneshot::channel::<()>();
+    let gates = Arc::new(Mutex::new(Some((reached_tx, go_rx))));
+    let held = target_change.clone();
+    target.set_probe(Arc::new(move |point, change| {
+        let gate = (point == crate::landing::ProbePoint::InQueue && change == held)
+            .then(|| gates.lock().take())
+            .flatten();
+        async move {
+            if let Some((reached, go)) = gate {
+                reached.send(()).ok();
+                go.await.ok();
+            }
+            false
+        }
+        .boxed()
+    }));
+    let (other, ours) = block_on(async {
+        futures::join!(
+            land_as(
+                target,
+                &target_change,
+                request("land it", &person()),
+                start()
+            ),
+            async {
+                reached.await.unwrap();
+                let mut ours = Box::pin(coordinator.land_target(start()));
+                // While the person's landing is held, the coordinator's landing is not answered
+                // "already landing"; it waits.
+                assert!(futures::poll!(ours.as_mut()).is_pending());
+                go.send(()).unwrap();
+                ours.await
+            }
+        )
+    });
+    let commit = landed(other.unwrap());
+    assert_eq!(landed(ours.unwrap()), commit);
+    let record = coordinator.record().unwrap();
+    assert_eq!(record.phase, MovePhase::TargetLanded);
+    assert_eq!(record.target_commit.as_deref(), Some(commit.as_str()));
+}
+
 /// A person's change in the source adding a new child task `late` (id l9) under the moved root
 /// (and dropping `report`'s edge, which closes a cycle no landing passes).
 fn late_child(source: &ProjectRepo) -> crate::WorkingCopy {
