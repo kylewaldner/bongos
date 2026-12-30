@@ -667,16 +667,24 @@ struct ConfigurationView {
 
 impl ConfigurationView {
     pub fn new(state: Entity<State>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let api_key_editor = cx.new(|cx| InputField::new(window, cx, "63e02e...").label("API key").tab_index(0));
+        let api_key_editor = cx.new(|cx| {
+            InputField::new(window, cx, "63e02e...")
+                .label("API key")
+                .tab_index(0)
+        });
 
         let api_url_editor = cx.new(|cx| {
-            let input = InputField::new(window, cx, OLLAMA_API_URL).label("API URL").tab_index(0);
+            let input = InputField::new(window, cx, OLLAMA_API_URL)
+                .label("API URL")
+                .tab_index(0);
             input.set_text(&OllamaLanguageModelProvider::api_url(cx), window, cx);
             input
         });
 
         let context_window_editor = cx.new(|cx| {
-            let input = InputField::new(window, cx, "8192").label("Context Window").tab_index(0);
+            let input = InputField::new(window, cx, "8192")
+                .label("Context Window")
+                .tab_index(0);
             if let Some(context_window) = OllamaLanguageModelProvider::settings(cx).context_window {
                 input.set_text(&context_window.to_string(), window, cx);
             }

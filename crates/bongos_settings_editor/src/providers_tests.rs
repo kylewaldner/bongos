@@ -739,9 +739,8 @@ async fn tab_reaches_the_real_key_field_and_then_the_reset_button(cx: &mut TestA
         reached
     };
     assert!(tab_into_page(cx), "tab reached the key field");
-    let stored = cx.update(|_, cx| {
-        state.update(cx, |state, cx| state.set_api_key(Some("k".into()), cx))
-    });
+    let stored =
+        cx.update(|_, cx| state.update(cx, |state, cx| state.set_api_key(Some("k".into()), cx)));
     stored.await.unwrap();
     draw(cx);
     assert!(state.read_with(cx, |state, _| state.is_authenticated()));

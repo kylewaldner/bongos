@@ -242,7 +242,10 @@ async fn a_failing_credentials_store_keeps_the_row_unset_and_the_settings_file_u
     let load = file.update(cx, |file, cx| file.reload(fs.clone(), cx));
     load.await;
     cx.run_until_parked();
-    fixture.credentials.fail_writes.store(true, Ordering::SeqCst);
+    fixture
+        .credentials
+        .fail_writes
+        .store(true, Ordering::SeqCst);
 
     let row = open_row(&fixture, cx);
     set_token(&fixture, &row, SECRET, cx);

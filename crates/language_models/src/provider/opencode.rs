@@ -754,7 +754,9 @@ struct ConfigurationView {
 impl ConfigurationView {
     fn new(state: Entity<State>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let api_key_editor = cx.new(|cx| {
-            InputField::new(window, cx, "sk-00000000000000000000000000000000").label("API key").tab_index(0)
+            InputField::new(window, cx, "sk-00000000000000000000000000000000")
+                .label("API key")
+                .tab_index(0)
         });
 
         cx.observe(&state, |_, _, cx| {
