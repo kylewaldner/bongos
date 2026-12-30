@@ -1605,7 +1605,7 @@ fn body_lines(content: &str) -> Vec<&str> {
 }
 
 #[test]
-fn generate_alerts_on_adds_only_the_alert_token_to_the_dispatcher_env() {
+fn generate_alerts_on_adds_one_alert_token_line_to_the_dispatcher_and_verify_files() {
     for (fixture, fan_out) in [
         (host_is_project(), 0),
         (private_with_host(), 0),
@@ -1633,10 +1633,25 @@ fn generate_alerts_on_adds_only_the_alert_token_to_the_dispatcher_env() {
                 let at = on.content.find("ALERTS_TOKEN").unwrap();
                 let step = on.content[..at].rfind("      - name:").unwrap();
                 assert!(on.content[step..].starts_with("      - name: Verify\n"));
+                let without: Vec<&str> = on
+                    .content
+                    .lines()
+                    .filter(|line| !line.contains("ALERTS_TOKEN") && !line.contains("sha256="))
+                    .collect();
                 assert_eq!(
-                    body_lines(&on.content).len(),
-                    body_lines(&off.content).len() + 1
+                    on.content
+                        .lines()
+                        .filter(|line| line.contains("ALERTS_TOKEN"))
+                        .count(),
+                    1
                 );
+                // The header's body hash differs by design; every other line is the same.
+                let off_lines: Vec<&str> = off
+                    .content
+                    .lines()
+                    .filter(|line| !line.contains("sha256="))
+                    .collect();
+                assert_eq!(without, off_lines);
                 continue;
             }
             if on.path != DISPATCH_FILE {

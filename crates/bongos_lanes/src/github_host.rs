@@ -5966,6 +5966,11 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
         let project = repo.location().id.clone();
         let loaded = load(&repo, true, plan_settings_async(&cx)).await?;
 
+        // The alert hook reads the alert token in this process; no project script of the profile
+        // check may inherit it.
+        if loaded.hosted.alerts.is_on() {
+            bongos_workflow::builtin_run::withhold_from_checks(loaded.hosted.alerts.token.clone());
+        }
         let repositories = bongos_hosted::verify_job::repositories(&loaded.plan);
         let checks = runner_checks(&project, repositories, VERIFY_SANDBOX_PROBE, cx).await?;
         let project_url = loaded
