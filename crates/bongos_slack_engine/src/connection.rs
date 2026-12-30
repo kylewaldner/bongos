@@ -10,7 +10,7 @@
 //! alone, so it never touches the credential store: a secret without the file is not connected,
 //! and the next connect overwrites it. There is no environment-variable fallback.
 //!
-//! Every message built from an error passes through [`SlackToken::redact`] or [`redact`].
+//! Every message built from an error passes through [`SlackToken::redactor`] or [`redact`].
 
 use std::fmt;
 use std::fs;
@@ -264,7 +264,7 @@ fn check_error(error: ApiError, token: &SlackToken) -> ConnectError {
         ApiError::Other { code } if NOT_APPROVED_CODES.contains(&code.as_str()) => {
             ConnectError::NeedsAdmin
         }
-        _ => ConnectError::Check(token.redact(&error.to_string())),
+        _ => ConnectError::Check(token.redactor().redact_str(&error.to_string()).into_owned()),
     }
 }
 
@@ -425,6 +425,7 @@ pub fn connect(
         .connection
         .as_ref()
         .map(|connection| connection.team_id.clone());
+    let redactor = token.redactor();
     cx.spawn(async move |cx| {
         let result = async {
             let info = client
@@ -440,17 +441,22 @@ pub fn connect(
                     cx,
                 )
                 .await
-                .map_err(|error| ConnectError::SecretStore(token.redact(&format!("{error:#}"))))?;
+                .map_err(|error| {
+                    ConnectError::SecretStore(
+                        redactor.redact_str(&format!("{error:#}")).into_owned(),
+                    )
+                })?;
             let connection = Connection::new(&info, token.kind(), now);
             // The allowed list names conversations of the previous workspace: it goes before
             // the new `connection.toml` is written, and a failure stops the connect.
             if previous_team.is_some_and(|team| team != connection.team_id) {
                 remove_if_present(&allowed_path(&dir)).map_err(|error| {
-                    ConnectError::ClearAllowed(token.redact(&error.to_string()))
+                    ConnectError::ClearAllowed(redactor.redact_str(&error.to_string()).into_owned())
                 })?;
             }
-            write_connection(&dir, &connection)
-                .map_err(|error| ConnectError::File(token.redact(&error.to_string())))?;
+            write_connection(&dir, &connection).map_err(|error| {
+                ConnectError::File(redactor.redact_str(&error.to_string()).into_owned())
+            })?;
             Ok(connection)
         }
         .await;
@@ -463,7 +469,7 @@ pub fn connect(
             if let Err(error) = provider.delete_credentials(CREDENTIAL_URL, cx).await {
                 log::warn!(
                     "could not delete the Slack token of a failed connect: {}",
-                    token.redact(&format!("{error:#}"))
+                    redactor.redact_str(&format!("{error:#}"))
                 );
             }
         }

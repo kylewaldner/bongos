@@ -2,10 +2,30 @@
 //! out of every message. A `SlackToken` has no `Display`, and its `Debug` never shows the token.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::LazyLock;
+
+use bongos_integration_core::{Secret, SecretKind};
+use bongos_redact::Redactor;
+use regex::Regex;
 
 /// What every token is replaced with in text that may be shown or logged.
 pub const HIDDEN: &str = "slack token (hidden)";
+
+/// Anything shaped like a Slack token (`xox?-…`, `xoxe.…`, `xapp-…`): the prefix, then every
+/// ASCII letter, digit and `-` after it.
+const TOKEN_PATTERN: &str = r"xapp-[A-Za-z0-9-]*|xox[A-Za-z0-9][-.][A-Za-z0-9-]*";
+
+/// What makes a [`SlackToken`] a Slack token: its marker, its `Debug` text and the shape of
+/// other tokens.
+#[derive(Clone, Copy, Debug)]
+pub struct SlackKey;
+
+impl SecretKind for SlackKey {
+    const MARKER: &'static str = HIDDEN;
+    const DEBUG: &'static str = HIDDEN;
+    const PATTERNS: &'static [&'static str] = &[TOKEN_PATTERN];
+    const PATTERNS_AFTER_CONTROL: &'static [&'static str] = &[];
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TokenKind {
@@ -28,36 +48,45 @@ pub enum TokenError {
     NotAToken,
 }
 
-/// A Slack user or bot token.
-#[derive(Clone, PartialEq, Eq)]
-pub struct SlackToken(Arc<str>);
+/// A Slack user or bot token. `Debug` prints [`HIDDEN`].
+#[derive(Clone)]
+pub struct SlackToken(Secret<SlackKey>);
+
+impl fmt::Debug for SlackToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl PartialEq for SlackToken {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.expose() == other.0.expose()
+    }
+}
+
+impl Eq for SlackToken {}
 
 impl SlackToken {
     /// Checks the kind of `text` (trimmed) before any request is made.
     pub fn parse(text: &str) -> Result<Self, TokenError> {
         let text = text.trim();
         token_kind(text)?;
-        Ok(Self(Arc::from(text)))
+        Secret::new(text).map(Self).ok_or(TokenError::NotAToken)
     }
 
     pub fn kind(&self) -> TokenKind {
-        token_kind(&self.0).expect("checked on parse")
+        token_kind(self.0.expose()).expect("checked on parse")
     }
 
     /// The token itself, for the `Authorization` header and the credential store only.
     pub fn secret(&self) -> &str {
-        &self.0
+        self.0.expose()
     }
 
-    /// Replaces this token, and anything else that looks like a Slack token, in `text`.
-    pub fn redact(&self, text: &str) -> String {
-        redact(&text.replace(&*self.0, HIDDEN))
-    }
-}
-
-impl fmt::Debug for SlackToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(HIDDEN)
+    /// A redactor that replaces this token, and anything else that looks like a Slack token,
+    /// with [`HIDDEN`].
+    pub fn redactor(&self) -> Redactor {
+        self.0.redactor()
     }
 }
 
@@ -81,39 +110,15 @@ pub fn token_kind(text: &str) -> Result<TokenKind, TokenError> {
     }
 }
 
+/// Finds everything shaped like a Slack token, with no particular token in mind.
+static SHAPES: LazyLock<Redactor> = LazyLock::new(|| {
+    Redactor::new([])
+        .with_marker(HIDDEN)
+        .with_patterns([Regex::new(TOKEN_PATTERN).expect("the token pattern is a valid regex")])
+});
+
 /// Replaces everything in `text` that looks like a Slack token (`xox?-…`, `xoxe.…`, `xapp-…`)
 /// with [`HIDDEN`].
 pub fn redact(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut copied = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        let prefix = token_prefix_len(&bytes[i..]);
-        if prefix > 0 {
-            let mut end = i + prefix;
-            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'-') {
-                end += 1;
-            }
-            out.push_str(&text[copied..i]);
-            out.push_str(HIDDEN);
-            copied = end;
-            i = end;
-        } else {
-            i += 1;
-        }
-    }
-    out.push_str(&text[copied..]);
-    out
-}
-
-/// The length of the token prefix `bytes` starts with, or 0.
-fn token_prefix_len(bytes: &[u8]) -> usize {
-    if bytes.starts_with(b"xapp-") {
-        return 5;
-    }
-    match bytes {
-        [b'x', b'o', b'x', kind, b'-' | b'.', ..] if kind.is_ascii_alphanumeric() => 5,
-        _ => 0,
-    }
+    SHAPES.redact_str(text).into_owned()
 }
