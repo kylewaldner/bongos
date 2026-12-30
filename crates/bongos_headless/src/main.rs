@@ -194,6 +194,7 @@ fn main() -> ExitCode {
     }
     let custom_data_dir = data_dir_override.is_some();
     bongos_confine::init();
+    let project_hooks = std::sync::Arc::new(bongos_project_repo::ProjectHooks::new());
     bongos_approvals::init();
     reentry::run_watcher_host_if_invoked();
 
@@ -213,6 +214,7 @@ fn main() -> ExitCode {
                 project_id,
                 mode,
                 custom_data_dir,
+                project_hooks,
                 start_env,
             )
         }
@@ -220,6 +222,7 @@ fn main() -> ExitCode {
             PROGRAM,
             checkout,
             custom_data_dir,
+            project_hooks,
             start_env,
         ),
         Action::Words(words) => run_words(&words),

@@ -37,6 +37,7 @@ mod move_coordinator;
 mod moves;
 mod peer;
 mod pins;
+mod project_hooks;
 mod project_values;
 mod protected;
 mod quick_edit;
@@ -164,6 +165,7 @@ pub use move_coordinator::{MoveCoordinator, MoveOutcome};
 pub use moves::{MOVE_CLAIMS_NAMESPACE, MOVES_NAMESPACE, MovePhase, MoveRecord, MoveRole};
 pub use peer::{ClientKind, PeerIdentity, peer_identity};
 pub use pins::PinGuard;
+pub use project_hooks::{ProjectHooks, project_hooks, set_project_hooks};
 pub use project_values::{
     OVERRIDABLE_PROJECT_KEYS, ProjectValue, ProjectValueOverride, ProjectValueOverrides,
     SNAPSHOT_INTERVAL_KEY, STATE_RETRY_BASE_DELAY_KEY, STATE_RETRY_MAX_DELAY_KEY,
@@ -275,6 +277,8 @@ mod master_tests;
 mod moves_tests;
 #[cfg(test)]
 mod peer_tests;
+#[cfg(test)]
+mod project_hooks_tests;
 #[cfg(test)]
 mod project_values_tests;
 #[cfg(test)]

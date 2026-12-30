@@ -176,6 +176,9 @@ pub struct EngineInputs {
     pub fs: Arc<dyn Fs>,
     pub work_dirs: WorkDirs,
     pub mcp: bongos_mcp::McpDirs,
+    /// The project hooks the binary made before `bongos_approvals::init`; [`Part::ApprovalsWatch`]
+    /// installs this very `Arc` as the process global.
+    pub project_hooks: Arc<bongos_project_repo::ProjectHooks>,
     pub role: RoleInputs,
 }
 
@@ -259,6 +262,7 @@ struct Bodies {
     fs: Arc<dyn Fs>,
     work_dirs: Option<WorkDirs>,
     mcp: Option<bongos_mcp::McpDirs>,
+    project_hooks: Arc<bongos_project_repo::ProjectHooks>,
     window: Option<WindowParts>,
 }
 
@@ -278,6 +282,7 @@ impl Bodies {
             fs,
             work_dirs,
             mcp,
+            project_hooks,
             role,
         } = inputs;
         let window = match role {
@@ -295,6 +300,7 @@ impl Bodies {
             fs,
             work_dirs: Some(work_dirs),
             mcp: Some(mcp),
+            project_hooks,
             window,
         }
     }
@@ -313,7 +319,10 @@ impl Bodies {
 
     fn start(&mut self, part: Part, cx: &mut App) {
         match part {
-            Part::ApprovalsWatch => bongos_approvals::watch(cx),
+            Part::ApprovalsWatch => {
+                bongos_project_repo::set_project_hooks(self.project_hooks.clone(), cx);
+                bongos_approvals::watch(cx);
+            }
             Part::ApprovalSigner => {
                 if self.window(part).attached {
                     bongos_approvals::window::init_attached(cx);

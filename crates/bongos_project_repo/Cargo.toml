@@ -23,6 +23,7 @@ bongos_confine.workspace = true
 bongos_definitions_check_model.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_redact.workspace = true
+bongos_registry.workspace = true
 bongos_work_model = { workspace = true, features = ["gpui"] }
 bongos_workflow_model.workspace = true
 chrono.workspace = true

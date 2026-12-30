@@ -421,6 +421,7 @@ fn main() {
     // The job roots registry lives in the data directory, so it is opened once that is known.
     // A sandbox helper process has already been dispatched above and never opens it.
     bongos_confine::init();
+    let project_hooks = std::sync::Arc::new(bongos_project_repo::ProjectHooks::new());
     // Before any project opens: the locations no job may write, the approval keys' directory, and
     // the trusted approvers approvals are verified against. This runs before the engine host
     // starts below, so a headless host, which never signs, still verifies windows' approvals.
@@ -704,6 +705,7 @@ fn main() {
                 data_dir: paths::data_dir().clone(),
                 custom_data_dir,
             },
+            project_hooks,
             role: engine_parts::RoleInputs::Window(window_inputs),
         };
         // What the window starts between the engine's parts, after the part each follows.
