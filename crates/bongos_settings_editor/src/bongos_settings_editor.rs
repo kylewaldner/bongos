@@ -16,7 +16,10 @@ mod row_notes;
 mod settings;
 mod view;
 
-pub use actions::{ENABLED_ACTIONS, OFF_MESSAGE, SettingsEditorToast, action_types};
+pub use actions::{
+    ENABLED_ACTIONS, OFF_MESSAGE, OpenProjectSettingsFile, SettingsEditorToast, action_types,
+    set_project_settings_opener,
+};
 pub use choices::{ChoiceList, ChoiceProvider, RuntimeChoices, choice_list};
 pub use controls::*;
 pub use editor_file::{EditorFile, EditorFiles, OutsideChange};
@@ -32,6 +35,8 @@ pub use pickers::{
 };
 pub use row_notes::RowNotes;
 pub use settings::SettingsEditorSettings;
+#[cfg(any(test, feature = "test-support"))]
+pub use view::set_test_schema;
 pub use view::{
     ExtraDisplay, ExtraPlace, RowDisplay, SectionDisplay, SettingsEditorView, UnknownKeyDisplay,
     ViewModel, open_at_path, open_section, view_model, view_model_with_extras,

@@ -85,7 +85,7 @@ const NAMESPACES: &[(&str, Class)] = &[
     ("approvals", Class::Approve),
     ("mcp", Class::McpSettings),
     ("attach", Class::Attach),
-    ("settings_ui", Class::SettingsEditors),
+    ("settings", Class::SettingsEditors),
     ("settings_editor", Class::SettingsEditors),
     ("keymap_editor", Class::SettingsEditors),
 ];
@@ -226,10 +226,7 @@ mod tests {
     #[test]
     fn words_split_on_case_underscores_and_digits() {
         assert_eq!(words("pane::SplitDown"), ["pane", "split", "down"]);
-        assert_eq!(
-            words("settings_ui::MCPSettings"),
-            ["settings", "ui", "mcp", "settings"]
-        );
+        assert_eq!(words("x::MCPSettings"), ["x", "mcp", "settings"]);
         assert_eq!(words("x::approve_change"), ["x", "approve", "change"]);
         assert_eq!(words("x::Key2Fa"), ["x", "key", "2", "fa"]);
         assert!(words("").is_empty());
@@ -266,7 +263,7 @@ mod tests {
             ("mcp::Restart", Class::McpSettings),
             ("MCP::Restart", Class::McpSettings),
             ("attach::Start", Class::Attach),
-            ("settings_ui::Open", Class::SettingsEditors),
+            ("settings::OpenEditor", Class::SettingsEditors),
             ("settings_editor::Open", Class::SettingsEditors),
             ("keymap_editor::EditBinding", Class::SettingsEditors),
             ("bongos::OpenSettings", Class::SettingsEditors),

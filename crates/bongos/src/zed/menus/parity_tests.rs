@@ -56,14 +56,12 @@ fn expect(menu: &Menu, expected: &[&str]) {
     assert_eq!(menu_lines(menu), expected, "the {} menu", menu.name);
 }
 
-const SETTINGS: [&str; 15] = [
+const SETTINGS: [&str; 13] = [
     "Settings>",
-    "Settings Editor=settings::OpenEditor",
-    "Open Settings=bongos::OpenSettings",
+    "Settings Editor=bongos::OpenSettings",
     "General Settings=settings::OpenGeneral",
     "Run First-Run Setup=setup::RunFirstRunSetup",
     "Open Settings File=bongos::OpenSettingsFile",
-    "Open Project Settings=bongos::OpenProjectSettings",
     "Open Project Settings File=bongos::OpenProjectSettingsFile",
     "Open Default Settings=bongos::OpenDefaultSettings",
     "-",
