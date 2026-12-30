@@ -3691,6 +3691,7 @@ dependencies = [
  "anyhow",
  "bongos_emacs",
  "bongos_integration_core",
+ "bongos_integration_gpui",
  "bongos_minibuffer",
  "bongos_notes",
  "bongos_notes_model",
@@ -3729,6 +3730,7 @@ name = "bongos_notion_model"
 version = "0.1.0"
 dependencies = [
  "bongos_core",
+ "bongos_integration_core",
  "bongos_markdown_model",
  "bongos_notes_model",
  "futures 0.3.32",
