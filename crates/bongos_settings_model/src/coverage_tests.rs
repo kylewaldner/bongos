@@ -8,7 +8,7 @@ use collections::HashMap;
 use gpui::App;
 use serde_json::Value;
 use settings::{SettingsJsonSchemaParams, SettingsStore};
-use settings_content::ui_meta::ALL_KEYWORDS;
+use settings_content::ui_meta::{ChoicesFrom, ALL_KEYWORDS};
 
 use crate::{Control, DefaultShown, PathSegment, RowSpec, SettingPath, rows};
 
@@ -653,4 +653,81 @@ fn the_quick_project_search_style_shows_in_the_editor_with_a_description_and_mod
         row.default,
         DefaultShown::Value(Value::String("modal".into()))
     );
+}
+
+/// The keys the old notifications page listed.
+const NOTIFICATION_KEYS: &[&str] = &[
+    "notifications.enabled",
+    "notifications.lane_gates",
+    "notifications.inbox",
+    "notifications.runs",
+    "notifications.sound",
+    "notifications.when_focused",
+    "notifications.inbox_kinds.decision_default",
+    "notifications.inbox_kinds.workflow_healed",
+    "notifications.inbox_kinds.manual_check",
+    "notifications.inbox_kinds.run_finished",
+    "notifications.inbox_kinds.run_failed",
+    "notifications.inbox_kinds.run_waiting",
+    "notifications.inbox_kinds.diagram_binding_stale",
+    "notifications.inbox_kinds.rebase_needed",
+    "notifications.inbox_kinds.pr_closed_outside",
+    "notifications.inbox_kinds.other",
+];
+
+#[gpui::test]
+fn the_rows_of_the_old_custom_pages_show_in_the_editor_with_descriptions(cx: &mut App) {
+    let schema = real_schema(cx);
+    let top = rows(&schema, &defaults());
+    let flat = all_rows(&schema);
+    let find = |path: &str| {
+        flat.iter()
+            .find(|row| row.path.to_string() == path)
+            .unwrap_or_else(|| panic!("{path} has no row in the settings editor"))
+    };
+
+    let undescribed: Vec<&str> = NOTIFICATION_KEYS
+        .iter()
+        .copied()
+        .filter(|path| find(path).description.trim().is_empty())
+        .collect();
+    assert!(
+        undescribed.is_empty(),
+        "notification rows with no description: {undescribed:?}"
+    );
+
+    let positions: Vec<String> = top.iter().map(|row| row.path.to_string()).collect();
+    let buttons = positions
+        .iter()
+        .position(|path| path == "tab_bar.show_tab_bar_buttons")
+        .expect("the Show Tab Bar Buttons row");
+    assert_eq!(
+        positions.get(buttons + 1).map(String::as_str),
+        Some("tab_bar.show_split_button"),
+        "the split button row comes right after the tab bar buttons row"
+    );
+    assert!(!find("tab_bar.show_split_button").description.trim().is_empty());
+
+    for (path, from) in [
+        ("theme", ChoicesFrom::Themes),
+        ("buffer_font_family", ChoicesFrom::Fonts),
+        ("ui_font_family", ChoicesFrom::Fonts),
+    ] {
+        fn runtime(control: &Control) -> Option<ChoicesFrom> {
+            match control {
+                Control::RuntimeDropdown(from) => Some(*from),
+                Control::Variant(alternatives) => alternatives.iter().find_map(|(_, c)| runtime(c)),
+                _ => None,
+            }
+        }
+        assert_eq!(runtime(&find(path).control), Some(from), "{path}");
+    }
+
+    let device = find("audio.experimental.output_audio_device");
+    assert!(
+        matches!(device.control, Control::Text { .. }),
+        "{:?}",
+        device.control
+    );
+    assert!(!device.description.trim().is_empty());
 }
