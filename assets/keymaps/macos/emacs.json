@@ -905,4 +905,12 @@
       "ctrl-alt-right": "pane::GoForward",
     },
   },
+  {
+    // A text field in a settings editor sub page takes ctrl-g as menu::Cancel, which closes the page,
+    // not as the keyboard-quit of the `Editor` blocks above.
+    "context": "SettingsEditorSubPage > Editor",
+    "bindings": {
+      "ctrl-g": "menu::Cancel",
+    },
+  },
 ]

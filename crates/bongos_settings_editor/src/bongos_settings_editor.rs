@@ -5,6 +5,7 @@ mod actions;
 mod choices;
 mod controls;
 mod editor_file;
+pub mod extras;
 mod header;
 mod keyed_editor;
 mod list_editor;
@@ -18,6 +19,7 @@ pub use actions::{ENABLED_ACTIONS, OFF_MESSAGE, SettingsEditorToast, action_type
 pub use choices::{ChoiceList, ChoiceProvider, RuntimeChoices, choice_list};
 pub use controls::*;
 pub use editor_file::{EditorFile, EditorFiles, OutsideChange};
+pub use extras::{ExtraRow, ExtraRows, Placement, register_extra};
 pub use header::{
     HeaderModel, KEEP_MINE_TEXT, OPEN_FILE_TEXT, OUTSIDE_NOTICE, RELOAD_TEXT, SAVED_NOT_APPLIED,
     save_will_change,
@@ -28,8 +30,8 @@ pub use pickers::{
 pub use row_notes::RowNotes;
 pub use settings::SettingsEditorSettings;
 pub use view::{
-    RowDisplay, SectionDisplay, SettingsEditorView, UnknownKeyDisplay, ViewModel, open_section,
-    view_model,
+    ExtraDisplay, ExtraPlace, RowDisplay, SectionDisplay, SettingsEditorView, UnknownKeyDisplay,
+    ViewModel, open_at_path, open_section, view_model, view_model_with_extras,
 };
 
 use gpui::App;
@@ -42,6 +44,8 @@ pub fn init(cx: &mut App) {
 
 #[cfg(test)]
 mod controls_tests;
+#[cfg(test)]
+mod extras_tests;
 #[cfg(test)]
 mod list_tests;
 #[cfg(test)]
