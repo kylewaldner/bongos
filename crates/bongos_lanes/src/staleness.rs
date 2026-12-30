@@ -92,9 +92,9 @@ pub fn staleness_env(
     let edits: Vec<EnvEdit> = edits
         .iter()
         .filter(|edit| match edit {
-            EnvEdit::SetSecret { secret, .. } => !declared.iter().any(|access| {
-                *secret != access.token && access.other_tokens.contains(secret)
-            }),
+            EnvEdit::SetSecret { secret, .. } => !declared
+                .iter()
+                .any(|access| *secret != access.token && access.other_tokens.contains(secret)),
             _ => true,
         })
         .cloned()
