@@ -705,6 +705,9 @@ async fn a_retried_landing_of_a_change_already_landing_waits_for_the_end_of_that
         )
         .await
     });
+    // Park until the second land has called `repo.land` and been answered AlreadyLanding; it
+    // then waits on the first landing, so the abandon cannot reach it first.
+    cx.run_until_parked();
     cx.update(|cx| world.repo.abandon(&copy.change_id, cx))
         .await
         .unwrap();
