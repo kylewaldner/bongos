@@ -3154,3 +3154,29 @@ fn generate_bodies_match_ignores_only_the_first_header_line() {
     assert!(!bodies_match("name: x\n", content));
     assert!(!bodies_match(content, "name: x\n"));
 }
+
+#[test]
+fn generate_every_curl_retries_a_transient_failure() {
+    let mut seen = std::collections::BTreeSet::new();
+    for (_, files) in both().into_iter().chain(both_fan()) {
+        for file in &files {
+            let joined = file.content.replace("\\\n", " ");
+            for line in joined.lines().filter(|l| l.contains("curl --fail")) {
+                assert!(
+                    line.contains("--retry 3 --retry-delay 5"),
+                    "{}: {line}",
+                    file.path
+                );
+                assert!(line.contains("--proto '=https'"), "{}: {line}", file.path);
+                seen.insert(file.path.clone());
+            }
+        }
+    }
+    // The install fetch, the timer's dispatch and the wake's dispatch.
+    for path in ["bongos-dispatch.yml", "bongos-timer.yml", "bongos-wake.yml"] {
+        assert!(
+            seen.iter().any(|seen| seen.ends_with(path)),
+            "no curl in {path}: {seen:?}"
+        );
+    }
+}

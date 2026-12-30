@@ -1169,6 +1169,33 @@ fn status_has_no_fix_waits_field_or_line_when_nothing_waits() {
 }
 
 #[test]
+fn status_names_a_held_kind_with_its_reason_and_the_json_mirrors_it() {
+    use bongos_hosted_model::dispatch::{KindHold, KindHoldReason};
+    let hold = KindHold {
+        kind: "build".to_string(),
+        failed: 3,
+        reason: KindHoldReason::FailedBeforeClaim,
+    };
+    let mut loaded = loaded();
+    loaded.budget.pass = Some(PassRecord {
+        kind_holds: vec![hold.clone()],
+        ..PassRecord::default()
+    });
+    let text = status_text(&loaded, false);
+    assert!(text.contains(&format!("held: {}\n", hold.text())), "{text}");
+    assert!(text.contains("kind build is held"), "{text}");
+    let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded, true)).unwrap();
+    assert_eq!(doc["kind_holds"][0]["kind"], "build");
+    assert_eq!(doc["kind_holds"][0]["reason"], "failed_before_claim");
+    assert_eq!(doc["kind_holds"][0]["failed"], 3);
+    // Nothing held: no line and no field.
+    let plain = loaded_with_fix_waits(&[]);
+    assert!(!status_text(&plain, false).contains("held: kind"));
+    let doc: serde_json::Value = serde_json::from_str(&status_text(&plain, true)).unwrap();
+    assert!(doc.get("kind_holds").is_none(), "{doc}");
+}
+
+#[test]
 fn status_lists_a_waiting_side_index() {
     // Two items dispatched and the side node `perf` still waiting for a hosted job.
     let mut request = fan_request(2, 0);

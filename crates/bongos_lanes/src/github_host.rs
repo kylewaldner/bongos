@@ -3895,6 +3895,10 @@ impl bongos_hosted::warm_pass::WarmSeam for HostWarm {
 }
 
 impl PassSeams for HostSeams {
+    fn pause(&mut self, duration: std::time::Duration) {
+        std::thread::sleep(duration);
+    }
+
     fn health(&mut self, input: &SeamInput) -> SeamReport {
         let report = bongos_hosted::health::give_back(&mut self.health, input);
         health_step(
@@ -5208,6 +5212,7 @@ impl NeedInputsOwned<'_> {
             runs_complete: report.failure.is_none(),
             watch_complete: report.seams.watch_complete(),
             time_limits: self.after.time_limits,
+            kind_holds: report.kind_holds(),
         }
     }
 }
