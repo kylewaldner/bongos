@@ -13,8 +13,8 @@
 #   2. confinement.agent_steps set to true: the line goes while the editor stays open.
 #   3. confinement.agent_steps set to false: the line returns.
 # Deviations: the switches are changed through settings.json, which the running app reloads and
-# which redraws the open editor, instead of a click on each switch; the editor is moved to the first
-# confinement row by Tab presses for the screenshot only, and the text is read from the dump.
+# which redraws the open editor, instead of a click on each switch; the editor is scrolled
+# with the wheel towards the confinement rows for the screenshot only, and the text is read from the dump.
 # The scenario leaves the app quit and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
@@ -80,11 +80,13 @@ MAIN_WIN=$WIN
 
 palette "settings: open editor"
 wait_for_settled
-# The editor opens at its top. Tab moves from row to row; CONFINEMENT_ROW_TABS presses reach the first
-# confinement row (confinement.agent_steps), under which the confinement text is drawn.
-CONFINEMENT_ROW_TABS=${CONFINEMENT_ROW_TABS:-60}
-# shellcheck disable=SC2046
-act keys $(printf 'Tab %.0s' $(seq "$CONFINEMENT_ROW_TABS"))
+# The editor opens at its top. Its rows are not tab stops (Tab only reaches the controls inside a row,
+# and does not scroll), and no command jumps to a path, so the page is scrolled with the wheel over it
+# for the screenshot. The screenshot is best-effort: it shows whatever the scroll reached, a failed
+# scroll never fails the scenario, and the assertions read the dump, not the picture.
+CONFINEMENT_SCROLL_CLICKS=${CONFINEMENT_SCROLL_CLICKS:-40}
+xdo mousemove 210 400 click --repeat "$CONFINEMENT_SCROLL_CLICKS" --delay 40 5 || true
+wait_for_settled || true
 shot confinement-settings
 say "smoke: screenshot $RUN/confinement-settings.png"
 
