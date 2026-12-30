@@ -2940,6 +2940,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_integration_core"
+version = "0.1.0"
+dependencies = [
+ "http_client",
+]
+
+[[package]]
 name = "bongos_isearch"
 version = "0.1.0"
 dependencies = [
@@ -3289,6 +3296,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_chat",
+ "bongos_integration_core",
  "bongos_linear_model",
  "bongos_minibuffer",
  "bongos_test_support",
@@ -3639,6 +3647,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_emacs",
+ "bongos_integration_core",
  "bongos_minibuffer",
  "bongos_notes",
  "bongos_notes_model",
@@ -4530,6 +4539,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_core",
+ "bongos_integration_core",
  "bongos_slack_model",
  "bongos_test_support",
  "bongos_work_engine",

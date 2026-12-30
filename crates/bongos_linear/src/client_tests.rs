@@ -16,9 +16,7 @@ use http_client::{AsyncBody, FakeHttpClient, HttpClient, Response};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::client::{
-    ENDPOINT, HttpLinear, MAX_RESPONSE_BYTES, TIMEOUT, is_loopback_url, resolve_endpoint,
-};
+use crate::client::{ENDPOINT, HttpLinear, MAX_RESPONSE_BYTES, TIMEOUT, resolve_endpoint};
 use crate::token::Token;
 
 const SECRET: &str = "lin_api_TESTSECRET0123456789abcdef";
@@ -112,34 +110,6 @@ async fn debug_redacts_the_token(cx: &mut TestAppContext) {
     assert!(!text.contains(SECRET));
     assert!(text.contains("<redacted>"));
     assert!(text.contains(ENDPOINT));
-}
-
-#[test]
-fn the_url_override_is_for_debug_builds_and_loopback_only() {
-    let local = "http://127.0.0.1:8123/graphql";
-    assert!(resolve_endpoint(Some(local), true) == local);
-    assert!(resolve_endpoint(Some(" http://127.0.0.1:1/ "), true) == "http://127.0.0.1:1/");
-    // A release build ignores it.
-    assert!(resolve_endpoint(Some(local), false) == ENDPOINT);
-    assert!(resolve_endpoint(None, true) == ENDPOINT);
-    assert!(resolve_endpoint(None, false) == ENDPOINT);
-    for other in [
-        "http://localhost:8123/graphql",
-        "http://127.0.0.2:8123/",
-        "http://127.0.0.1/",
-        "https://127.0.0.1:8123/",
-        "http://example.com:8123/",
-        "http://127.0.0.1.example.com:8123/",
-        "http://user:pass@127.0.0.1:8123/",
-        "http://127.0.0.1:8123/?key=1",
-        "http://[::1]:8123/",
-        "https://api.linear.app/graphql",
-        "not a url",
-        "",
-    ] {
-        assert!(!is_loopback_url(other), "{other}");
-        assert!(resolve_endpoint(Some(other), true) == ENDPOINT, "{other}");
-    }
 }
 
 #[gpui::test]
@@ -449,4 +419,12 @@ async fn set_token_checks_the_token_with_one_request_over_http(cx: &mut TestAppC
     assert!(seen[0].uri == ENDPOINT);
     assert!(seen[0].headers["authorization"].is_sensitive());
     assert!(credentials.stored().is_some(), "accepted, so stored");
+}
+
+#[test]
+fn resolve_endpoint_defaults_to_the_linear_endpoint_without_a_slash() {
+    let url = Some("http://127.0.0.1:1/graphql");
+    assert_eq!(resolve_endpoint(None, true), ENDPOINT);
+    assert_eq!(resolve_endpoint(url, false), ENDPOINT);
+    assert_eq!(resolve_endpoint(url, true), "http://127.0.0.1:1/graphql");
 }
