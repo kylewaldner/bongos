@@ -101,7 +101,6 @@ recent_projects = { workspace = true, features = ["test-support"] }
 search = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 settings.workspace = true
-settings_ui.workspace = true
 snippets_ui.workspace = true
 svg_preview.workspace = true
 terminal_view = { workspace = true, features = ["test-support"] }

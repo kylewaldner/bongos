@@ -14,7 +14,6 @@ sys.dont_write_bytecode = True
 ALLOWED = [
     "bongos_work_engine/",
     "settings_content/",
-    "settings_ui/src/pages/work_repositories.rs",
     "bongos_work/src/repositories.rs",
 ]
 
