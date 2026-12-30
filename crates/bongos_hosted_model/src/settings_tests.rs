@@ -239,6 +239,18 @@ fn hosted_wrong_types_name_their_line() {
 }
 
 #[test]
+fn hosted_max_failed_starts_defaults_to_3_parses_and_must_be_at_least_1() {
+    assert_eq!(Timing::default().max_failed_starts, 3);
+    let parsed = HostedSettings::parse("schema = 1\n[timing]\nmax_failed_starts = 5\n").unwrap();
+    assert_eq!(parsed.timing.max_failed_starts, 5);
+    assert_error_at(
+        "schema = 1\n[timing]\nmax_failed_starts = 0\n",
+        3,
+        "at least 1",
+    );
+}
+
+#[test]
 fn hosted_out_of_range_numbers_name_their_line() {
     assert_error_at("schema = 1\n[timing]\ntimer_minutes = 0\n", 3, "at least 1");
     assert_error_at("schema = 1\n[timing]\n\njob_minutes = 0\n", 4, "at least 1");
