@@ -86,7 +86,6 @@ const NAMESPACES: &[(&str, Class)] = &[
     ("mcp", Class::McpSettings),
     ("attach", Class::Attach),
     ("settings", Class::SettingsEditors),
-    ("settings_editor", Class::SettingsEditors),
     ("keymap_editor", Class::SettingsEditors),
 ];
 
@@ -264,7 +263,6 @@ mod tests {
             ("MCP::Restart", Class::McpSettings),
             ("attach::Start", Class::Attach),
             ("settings::OpenEditor", Class::SettingsEditors),
-            ("settings_editor::Open", Class::SettingsEditors),
             ("keymap_editor::EditBinding", Class::SettingsEditors),
             ("bongos::OpenSettings", Class::SettingsEditors),
             ("bongos::OpenSettingsFile", Class::SettingsEditors),

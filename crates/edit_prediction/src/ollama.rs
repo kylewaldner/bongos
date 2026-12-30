@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result};
 use futures::AsyncReadExt as _;
 use gpui::{
-    App, SharedString, TaskExt,
+    App, TaskExt,
     http_client::{self, HttpClient},
 };
 use language::language_settings::OpenAiCompatibleEditPredictionSettings;
@@ -47,20 +47,6 @@ pub fn ensure_authenticated(cx: &mut App) {
     if let Some(provider) = LanguageModelRegistry::read_global(cx).provider(&PROVIDER_ID) {
         provider.authenticate(cx).detach_and_log_err(cx);
     }
-}
-
-pub fn fetch_models(cx: &mut App) -> Vec<SharedString> {
-    let Some(provider) = LanguageModelRegistry::read_global(cx).provider(&PROVIDER_ID) else {
-        return Vec::new();
-    };
-    provider.authenticate(cx).detach_and_log_err(cx);
-    let mut models: Vec<SharedString> = provider
-        .provided_models(cx)
-        .into_iter()
-        .map(|model| model.id().0)
-        .collect();
-    models.sort();
-    models
 }
 
 pub(crate) async fn make_request(
