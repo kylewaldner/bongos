@@ -38,6 +38,7 @@ use bongos_approvals_model::{
 };
 use bongos_engine_host::{ReadExit, ReadModes};
 use bongos_forge::{CallOptions, Forge, ForgeError, GhForge, RepoRef};
+use bongos_git::gh::{Credentials, GhCommand, GhPolicy, REDACTED};
 use bongos_hosted::dispatch::VERIFY_RECORD;
 use bongos_hosted::github_words::AUTHORITY_REFUSAL;
 use bongos_hosted::requirements::PresenceOptions;
@@ -635,31 +636,33 @@ pub fn gh_list_workflows(
     forge: &dyn Forge,
     repo: &RepoRef,
 ) -> Result<Vec<String>, String> {
+    gh_list_workflows_with("gh".as_ref(), call, forge, repo)
+}
+
+/// [`gh_list_workflows`] running `program` in place of `gh` from `PATH`.
+pub fn gh_list_workflows_with(
+    program: &std::ffi::OsStr,
+    call: &CallOptions,
+    forge: &dyn Forge,
+    repo: &RepoRef,
+) -> Result<Vec<String>, String> {
     let route = format!("repos/{repo}/contents/{WORKFLOWS_DIR}");
-    let mut command = smol::process::Command::new("gh");
-    command
-        .args(["api", &route, "--jq", ".[].path"])
-        .env_remove("GH_TOKEN")
-        .env_remove("GITHUB_TOKEN")
-        .env_remove("GH_ENTERPRISE_TOKEN")
-        .env_remove("GITHUB_ENTERPRISE_TOKEN")
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("NO_COLOR", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1");
-    if let Some(token) = &call.token {
-        command.env("GH_TOKEN", token.expose());
-    }
+    let credentials = match &call.token {
+        Some(token) => Credentials::Token(SecretValue::new(token.expose())),
+        None => Credentials::NoToken,
+    };
+    let mut command = GhCommand::new(program, &GhPolicy::FORGE, credentials);
+    command.args(["api", &route, "--jq", ".[].path"]);
     let redactor = match &call.token {
         Some(token) => Redactor::new([SecretValue::new(token.expose())]),
         None => Redactor::new([]),
     }
-    .with_marker("<redacted>");
+    .with_marker(REDACTED);
+    // The runner hides the token in the output and in a start error.
     let output = smol::block_on(command.output())
         .map_err(|error| format!("listing {WORKFLOWS_DIR} of {repo}: {error}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = redactor
-        .redact_str(&String::from_utf8_lossy(&output.stderr))
-        .into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr);
     workflows_of_listing(
         repo,
         &GhListing {

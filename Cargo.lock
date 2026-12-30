@@ -2860,6 +2860,7 @@ dependencies = [
  "anyhow",
  "bongos_core",
  "bongos_forge",
+ "bongos_git",
  "bongos_hosted",
  "bongos_hosted_model",
  "bongos_hosted_setup",
