@@ -1138,7 +1138,8 @@ fn plan_secrets(
                     repository.name
                 ),
                 format!(
-                    "contents and pull requests of {} and nothing else",
+                    "contents, pull requests and commit statuses of {}; changing workflow \
+                     files needs the workflows permission, which a project may leave out",
                     repository.name
                 ),
             ),
@@ -1662,7 +1663,7 @@ mod tests {
         assert_eq!(app.repository.as_deref(), Some("app"));
         assert_eq!(
             app.scope,
-            "contents and pull requests of app and nothing else"
+            "contents, pull requests and commit statuses of app; changing workflow files needs the workflows permission, which a project may leave out"
         );
         assert_eq!(
             app.receivers,

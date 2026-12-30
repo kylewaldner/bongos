@@ -2277,7 +2277,10 @@ says so. Every verb also refuses under local authority: run `project: hand over 
     Another name is a token with Actions write on the workflow host, to start and cancel runs.
   - `tokens.wake` (only with a separate host, stored in the project repository): permission to send
     a repository dispatch to the host, nothing else.
-  - each `code_repository` `token`: contents and pull requests of that repository, read and write.
+  - each `code_repository` `token`: contents, pull requests and commit statuses of that repository,
+    read and write; changing workflow files needs the workflows permission, which a project may
+    leave out. The verify job probes that the token can write and fails `push <name>` with the
+    missing permission when it cannot.
     `read_token`: contents of it, read only. Give each repository its own token, not the project's.
   - `tokens.agent`: whatever the agent's provider issues. Profile secrets: what their tools need.
 - **Worked example.** The project `acme/atlas-app` is private. Its jobs run in the public repository

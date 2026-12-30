@@ -2676,3 +2676,47 @@ fn fail_always_fails_every_call_of_the_method_and_records_them() {
         Err(ForgeError::Other("unscripted owner_is_user".into()))
     );
 }
+
+#[test]
+fn fake_write_probe_sorts_the_host_answers() {
+    let forge = FakeForge::default();
+    let opts = CallOptions::with_token(Token::new("t"));
+    assert_eq!(forge.write_probe(&opts, &repo()), Ok(WriteAccess::Allowed));
+    forge.inject_method_failure("write_probe", ForgeError::Forbidden);
+    assert_eq!(forge.write_probe(&opts, &repo()), Ok(WriteAccess::Missing));
+    forge.inject_method_failure("write_probe", ForgeError::NotFound);
+    assert_eq!(forge.write_probe(&opts, &repo()), Ok(WriteAccess::Missing));
+    forge.inject_method_failure(
+        "write_probe",
+        ForgeError::Other("Validation Failed (HTTP 422)".into()),
+    );
+    assert_eq!(forge.write_probe(&opts, &repo()), Ok(WriteAccess::Allowed));
+    forge.inject_method_failure("write_probe", ForgeError::Other("boom".into()));
+    assert_eq!(forge.write_probe(&opts, &repo()), Ok(WriteAccess::Unknown));
+    forge.inject_method_failure("write_probe", ForgeError::Offline);
+    assert_eq!(forge.write_probe(&opts, &repo()), Err(ForgeError::Offline));
+}
+
+#[test]
+fn gh_write_probe_posts_the_zero_sha_ref() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = CallOptions::with_token(Token::new("t"));
+    for (script, want) in [
+        ("echo '{}'", Ok(WriteAccess::Allowed)),
+        (
+            "echo 'Validation Failed (HTTP 422)' >&2; exit 1",
+            Ok(WriteAccess::Allowed),
+        ),
+        (
+            "echo 'Not Found (HTTP 404)' >&2; exit 1",
+            Ok(WriteAccess::Missing),
+        ),
+        (
+            "echo 'Resource not accessible by personal access token (HTTP 403)' >&2; exit 1",
+            Ok(WriteAccess::Missing),
+        ),
+    ] {
+        let forge = script_forge(&dir, script, Duration::from_secs(20));
+        assert_eq!(forge.write_probe(&opts, &repo()), want, "{script}");
+    }
+}

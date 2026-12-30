@@ -179,7 +179,7 @@ fn a_secret_lists_the_nodes_that_receive_it_and_its_scope() {
     assert_eq!(app.nodes, ["implement as GH_TOKEN", "finish as GH_TOKEN"]);
     assert_eq!(
         app.scope,
-        "contents and pull requests of app and nothing else"
+        "contents, pull requests and commit statuses of app; changing workflow files needs the workflows permission, which a project may leave out"
     );
     assert_eq!(app.location, "Actions secrets of actions-host");
     let deploy = find(&list, Kind::Secret, "DEPLOY_TOKEN");
