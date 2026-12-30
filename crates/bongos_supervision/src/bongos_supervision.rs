@@ -136,6 +136,8 @@ mod snapshot_writer_tests;
 #[cfg(test)]
 mod supervision_folders_tests;
 #[cfg(test)]
+mod supervision_source_tests;
+#[cfg(test)]
 mod test_mode_tests;
 #[cfg(test)]
 mod unattended_protected_tests;

@@ -10,7 +10,7 @@ use bongos_approvals_model::{
     FixedApprovers, FixedKey, ProofMethod, ProtectedChangeStatement, sign_protected_change_with,
 };
 use bongos_core::time::FakeClock;
-use bongos_forge::{CallOptions, FakeForge, ForgeError, PrState, RepoRef, Token};
+use bongos_forge::{CallOptions, FakeForge, ForgeError, PrState, RepoRef};
 use bongos_hosted::requirements_api::ApiLimits;
 use bongos_hosted::scrub::SECRET;
 use bongos_hosted::set_up::{BRANCH, Proposal, SetUpInput, Writes};
@@ -25,8 +25,7 @@ use chrono::{DateTime, Utc};
 use crate::apply::{ApplyOutput, ApplyRequest, NO_LINE, STALE, apply_plan, approval_policy_of};
 use crate::git_writes::GitWrites;
 use crate::plan::{
-    Call, GhListing, PlanOutput, PlanRequest, PlanVerb, compute_plan, fallback_scrub,
-    gh_list_workflows_with, parse_args, workflows_of_listing,
+    Call, PlanOutput, PlanRequest, PlanVerb, compute_plan, fallback_scrub, parse_args,
 };
 
 pub(crate) const PROJECT: &str = "owner/project";
@@ -858,61 +857,4 @@ fn the_read_mode_takes_plan_and_apply() {
     }
     // The signer's word for the verb is the one the line carries.
     assert_eq!(PlanVerb::SetUp.proof_verb().as_word(), "set-up");
-}
-
-#[test]
-fn only_a_404_of_a_readable_repository_lists_no_workflows() {
-    let repo = RepoRef::parse(PROJECT).unwrap();
-    let readable = || Ok(());
-    let unreadable = || Err("HTTP 404".to_string());
-    let answer = |success, stdout, stderr| GhListing {
-        success,
-        stdout,
-        stderr,
-    };
-    assert_eq!(
-        workflows_of_listing(
-            &repo,
-            &answer(true, ".github/workflows/a.yml\n\n", ""),
-            &readable
-        ),
-        Ok(vec![".github/workflows/a.yml".to_string()])
-    );
-    let missing = answer(false, "", "gh: Not Found (HTTP 404)\n");
-    assert_eq!(
-        workflows_of_listing(&repo, &missing, &readable),
-        Ok(Vec::new())
-    );
-    assert!(workflows_of_listing(&repo, &missing, &unreadable).is_err());
-    let other = answer(false, "", "gh: Server Error (HTTP 500), id 404\n");
-    assert!(workflows_of_listing(&repo, &other, &readable).is_err());
-}
-
-#[cfg(unix)]
-#[test]
-fn listing_workflows_with_a_token_redacts_it() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let dir = tempfile::tempdir().unwrap();
-    let program = dir.path().join("gh");
-    std::fs::write(
-        &program,
-        "#!/bin/sh\necho \"bad credentials for $GH_TOKEN (HTTP 401)\" >&2\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let token = "tok-listing-workflows-hidden";
-    let repo = RepoRef::parse(PROJECT).unwrap();
-    let error = gh_list_workflows_with(
-        program.as_os_str(),
-        &CallOptions::with_token(Token::new(token)),
-        FakeForge::new().as_ref(),
-        &repo,
-    )
-    .unwrap_err();
-    assert!(!error.contains(token), "{error}");
-    assert!(
-        error.contains("bad credentials for <redacted> (HTTP 401)"),
-        "{error}"
-    );
 }

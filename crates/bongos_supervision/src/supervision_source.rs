@@ -6,9 +6,12 @@
 //! shows them before any event arrives. Nothing here writes state: the commands go to the
 //! writer through `EngineAccess::extension` (which runs the handler in this process when this
 //! window is the writer), and a definition edit is written into a working copy the person lands.
+//! The definitions at the verified commit are read with git on the background executor and
+//! kept; a reader on the main thread only looks them up.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Result, anyhow};
 use bongos_engine_host::EngineAccesses;
@@ -29,7 +32,7 @@ use bongos_work::OpenProjectRepos;
 use bongos_work_model::Author;
 use bongos_work_model::commands::Context as WorkContext;
 use futures::channel::mpsc;
-use gpui::{App, AppContext as _, Task};
+use gpui::{App, AppContext as _, Global, Task};
 use serde_json::Value;
 use settings::Settings as _;
 
@@ -54,8 +57,13 @@ pub trait SupervisionSource {
     /// The decisions waiting for a person.
     fn decisions(&self, cx: &App) -> Result<Vec<OpenDecision>>;
     /// A file of the definitions at master's verified commit (`supervision/compatibility.toml`);
-    /// `None` when there is none.
+    /// `None` when there is none, or while they are not read yet.
     fn definition_text(&self, relative: &str) -> Option<String>;
+    /// Whether the definitions at the verified commit are read, so [`Self::definition_text`]
+    /// answering `None` means the file is not there.
+    fn definitions_read(&self) -> bool {
+        true
+    }
     /// The text of the change `commit` (`git show`).
     fn change_text(&self, commit: &str) -> Result<String>;
     /// The diff of the change a heal log row records: the commit when it landed, else the diff of
@@ -241,7 +249,70 @@ pub fn host_silent_at(
     }
 }
 
-/// The source over an open project repository.
+/// Counts the reads of definitions that finished: a reader that found them not read yet observes
+/// it to read again.
+#[derive(Default)]
+pub struct DefinitionsRead(pub u64);
+
+impl Global for DefinitionsRead {}
+
+/// The files of a repository's definitions at one commit, by path relative to the definitions
+/// folder.
+struct ReadDefinitions {
+    commit: String,
+    files: Arc<BTreeMap<String, String>>,
+}
+
+/// The definitions read so far, by repository, and the reads under way.
+#[derive(Default)]
+struct DefinitionsCache {
+    read: HashMap<PathBuf, ReadDefinitions>,
+    reading: HashSet<(PathBuf, String)>,
+}
+
+static DEFINITIONS: LazyLock<Mutex<DefinitionsCache>> = LazyLock::new(Default::default);
+
+fn definitions_cache() -> MutexGuard<'static, DefinitionsCache> {
+    DEFINITIONS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Reads every file of the definitions of `repository` at `commit` with git and keeps them; none
+/// when git cannot list them. Blocks until git ends, so it never runs on the main thread.
+fn read_definitions_blocking(git: &bongos_project_repo::Git, repository: &Path, commit: &str) {
+    let run = |args: &[&str]| {
+        bongos_git::run_blocking(git.run_raw(repository, args))
+            .ok()
+            .map(|output| String::from_utf8_lossy(&output).into_owned())
+    };
+    let prefix = format!("{DEFINITIONS_DIR}/");
+    let files = run(&["ls-tree", "-r", "-z", "--name-only", commit, "--", DEFINITIONS_DIR])
+        .map(|listing| {
+            listing
+                .split('\0')
+                .filter_map(|path| path.strip_prefix(&prefix))
+                .filter_map(|relative| {
+                    let text = run(&["show", &format!("{commit}:{prefix}{relative}")])?;
+                    Some((relative.to_string(), text))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut cache = definitions_cache();
+    cache
+        .reading
+        .remove(&(repository.to_path_buf(), commit.to_string()));
+    cache.read.insert(
+        repository.to_path_buf(),
+        ReadDefinitions {
+            commit: commit.to_string(),
+            files: Arc::new(files),
+        },
+    );
+}
+
+/// The source over an open project repository. Its definitions at the verified commit are read
+/// with git off the main thread ([`StoreSupervision::read_definitions`]) and kept per repository
+/// and commit; the readers only look them up, and find none until they are read.
 pub struct StoreSupervision {
     repo: ProjectRepo,
 }
@@ -249,6 +320,62 @@ pub struct StoreSupervision {
 impl StoreSupervision {
     pub fn new(repo: ProjectRepo) -> Self {
         Self { repo }
+    }
+
+    /// The definitions at the verified commit, when they are read.
+    fn read_files(&self) -> Option<Arc<BTreeMap<String, String>>> {
+        let commit = self.verified_commit()?;
+        definitions_cache()
+            .read
+            .get(&self.repo.location().repository)
+            .filter(|read| read.commit == commit)
+            .map(|read| read.files.clone())
+    }
+
+    /// Reads the definitions at the verified commit on the background executor, unless they are
+    /// read; the task ends once they are, after [`DefinitionsRead`] counted the read.
+    pub fn read_definitions(&self, cx: &App) -> Task<()> {
+        let Some(commit) = self.verified_commit() else {
+            return Task::ready(());
+        };
+        if self.read_files().is_some() {
+            return Task::ready(());
+        }
+        let repository = self.repo.location().repository.clone();
+        definitions_cache()
+            .reading
+            .insert((repository.clone(), commit.clone()));
+        let git = self.repo.git().clone();
+        let reading = cx.background_spawn(async move {
+            read_definitions_blocking(&git, &repository, &commit);
+        });
+        cx.spawn(async move |cx| {
+            reading.await;
+            cx.update(|cx| cx.default_global::<DefinitionsRead>().0 += 1);
+        })
+    }
+
+    /// Starts [`Self::read_definitions`] unless they are read or being read.
+    pub fn request_definitions(&self, cx: &App) {
+        let Some(commit) = self.verified_commit() else {
+            return;
+        };
+        let key = (self.repo.location().repository.clone(), commit);
+        if self.read_files().is_none() && !definitions_cache().reading.contains(&key) {
+            self.read_definitions(cx).detach();
+        }
+    }
+
+    /// Reads the definitions at the verified commit on this thread, unless they are read. Blocks
+    /// until git ends: never call it on the main thread.
+    pub fn read_definitions_here(&self) {
+        if let (Some(commit), None) = (self.verified_commit(), self.read_files()) {
+            read_definitions_blocking(
+                self.repo.git(),
+                &self.repo.location().repository,
+                &commit,
+            );
+        }
     }
 
     fn state(&self) -> Result<&bongos_project_repo::StateHandle> {
@@ -306,40 +433,29 @@ impl StoreSupervision {
     pub(crate) fn project_workflow_decls(
         &self,
     ) -> Vec<(String, Option<bongos_workflow_model::definition::HealDecl>)> {
-        let Some(commit) = self.verified_commit() else {
-            return Vec::new();
-        };
-        let tree = format!("{DEFINITIONS_DIR}/workflows");
-        let Ok(listing) = self.git(&["ls-tree", "-r", "--name-only", &commit, "--", &tree]) else {
-            return Vec::new();
-        };
-        listing
-            .lines()
-            .filter_map(|path| path.strip_prefix(&format!("{DEFINITIONS_DIR}/")))
-            .filter(|relative| {
+        self.definition_files("workflows")
+            .into_iter()
+            .filter(|(relative, _)| {
                 relative.ends_with("/workflow.toml") && relative.matches('/').count() == 2
             })
-            .filter_map(|relative| self.definition_text(relative))
-            .filter_map(|text| bongos_workflow_model::definition::parse(&text).ok())
+            .filter_map(|(_, text)| bongos_workflow_model::definition::parse(&text).ok())
             .map(|parsed| (parsed.name, parsed.heal))
             .collect()
     }
 
     /// The files of `folder` of the definitions at the verified commit, by path relative to the
-    /// definitions folder.
+    /// definitions folder; none while they are not read.
     fn definition_files(&self, folder: &str) -> BTreeMap<String, String> {
-        let Some(commit) = self.verified_commit() else {
-            return BTreeMap::new();
-        };
-        let tree = format!("{DEFINITIONS_DIR}/{folder}");
-        let Ok(listing) = self.git(&["ls-tree", "-r", "--name-only", &commit, "--", &tree]) else {
-            return BTreeMap::new();
-        };
-        listing
-            .lines()
-            .filter_map(|path| path.strip_prefix(&format!("{DEFINITIONS_DIR}/")))
-            .filter_map(|relative| Some((relative.to_string(), self.definition_text(relative)?)))
-            .collect()
+        let prefix = format!("{folder}/");
+        self.read_files()
+            .map(|files| {
+                files
+                    .iter()
+                    .filter(|(relative, _)| relative.starts_with(&prefix))
+                    .map(|(relative, text)| (relative.clone(), text.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -354,6 +470,7 @@ impl SupervisionSource for StoreSupervision {
 
     fn input(&self, now: Timestamp, cx: &App) -> Result<SectionsInput> {
         let state = self.state()?;
+        self.request_definitions(cx);
         let rows = state.read(SupervisionRows::read)?;
         let status = state.read(status_from_read)?;
         // The writer builds the waiting list from the runs it holds; every other process reads
@@ -393,9 +510,11 @@ impl SupervisionSource for StoreSupervision {
     }
 
     fn definition_text(&self, relative: &str) -> Option<String> {
-        let commit = self.verified_commit()?;
-        self.git(&["show", &format!("{commit}:{DEFINITIONS_DIR}/{relative}")])
-            .ok()
+        self.read_files()?.get(relative).cloned()
+    }
+
+    fn definitions_read(&self) -> bool {
+        self.verified_commit().is_none() || self.read_files().is_some()
     }
 
     fn change_text(&self, commit: &str) -> Result<String> {
@@ -507,7 +626,9 @@ pub fn only_source(cx: &App) -> Option<StoreSupervision> {
     let [loaded] = repos.as_slice() else {
         return None;
     };
-    Some(StoreSupervision::new(loaded.repo().clone()))
+    let source = StoreSupervision::new(loaded.repo().clone());
+    source.request_definitions(cx);
+    Some(source)
 }
 
 /// The author the project repository recorded for the landed change `seq` of the roll, from the
@@ -579,21 +700,40 @@ pub fn write_hand_off(source: &dyn SupervisionSource, now: Timestamp, cx: &App) 
     .map_err(|error| anyhow!(error))
 }
 
-/// [`write_hand_off`] for the open project `project`, on the clock of the system.
-pub fn write_hand_off_of(project: &str, cx: &App) -> Result<PathBuf> {
-    let repo = OpenProjectRepos::listed(cx)
+fn open_repo(project: &str, cx: &App) -> Result<ProjectRepo> {
+    OpenProjectRepos::listed(cx)
         .into_iter()
         .map(|loaded| loaded.repo().clone())
         .find(|repo| repo.location().id == project)
-        .ok_or_else(|| anyhow!("project {project} is not open here"))?;
+        .ok_or_else(|| anyhow!("project {project} is not open here"))
+}
+
+/// [`write_hand_off`] for the open project `project`, on the clock of the system.
+pub fn write_hand_off_of(project: &str, cx: &App) -> Result<PathBuf> {
     write_hand_off(
-        &StoreSupervision::new(repo),
+        &StoreSupervision::new(open_repo(project, cx)?),
         crate::supervision_participant::system_clock()(),
         cx,
     )
 }
 
-/// Whether the source has no compatibility declaration (the view offers to add one).
+/// [`write_hand_off_of`] once the definitions of `project` at its verified commit are read (off
+/// the main thread).
+pub fn write_hand_off_when_read(project: &str, cx: &App) -> Task<Result<PathBuf>> {
+    let repo = match open_repo(project, cx) {
+        Ok(repo) => repo,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    let reading = StoreSupervision::new(repo).read_definitions(cx);
+    let project = project.to_string();
+    cx.spawn(async move |cx| {
+        reading.await;
+        cx.update(|cx| write_hand_off_of(&project, cx))
+    })
+}
+
+/// Whether the source has no compatibility declaration (the view offers to add one); not while
+/// its definitions are not read yet.
 pub fn compatibility_missing(source: &dyn SupervisionSource) -> bool {
-    source.definition_text(DECLARATION_FILE).is_none()
+    source.definitions_read() && source.definition_text(DECLARATION_FILE).is_none()
 }

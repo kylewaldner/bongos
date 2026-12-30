@@ -149,13 +149,16 @@ pub enum GhClass {
     AssignRefused,
     /// The repository, pull request or other thing asked for does not exist.
     NotFound,
-    /// GitHub could not be reached, or answered with a transient server error (5xx).
+    /// GitHub could not be reached.
     Offline,
+    /// GitHub answered with a transient server error (5xx). Only the forge retries it as
+    /// offline; other callers ignore it.
+    ServerError,
 }
 
 impl GhClass {
     /// Every class, in order.
-    pub const ALL: [GhClass; 7] = [
+    pub const ALL: [GhClass; 8] = [
         GhClass::Missing,
         GhClass::RateLimited,
         GhClass::LoggedOut,
@@ -163,6 +166,7 @@ impl GhClass {
         GhClass::AssignRefused,
         GhClass::NotFound,
         GhClass::Offline,
+        GhClass::ServerError,
     ];
 
     fn bit(self) -> u8 {
@@ -286,14 +290,13 @@ const PHRASES: &[(GhClass, &str)] = &[
     (GhClass::Offline, "error connecting to"),
     (GhClass::Offline, "no such host"),
     (GhClass::Offline, "i/o timeout"),
-    // A transient server error is retried like an unreachable GitHub.
-    (GhClass::Offline, "http 500"),
-    (GhClass::Offline, "http 502"),
-    (GhClass::Offline, "http 503"),
-    (GhClass::Offline, "http 504"),
-    (GhClass::Offline, "bad gateway"),
-    (GhClass::Offline, "service unavailable"),
-    (GhClass::Offline, "gateway time-out"),
+    (GhClass::ServerError, "http 500"),
+    (GhClass::ServerError, "http 502"),
+    (GhClass::ServerError, "http 503"),
+    (GhClass::ServerError, "http 504"),
+    (GhClass::ServerError, "bad gateway"),
+    (GhClass::ServerError, "service unavailable"),
+    (GhClass::ServerError, "gateway time-out"),
 ];
 
 /// Classifies a failed `gh` run from its exit code (`None` when a signal stopped it) and its

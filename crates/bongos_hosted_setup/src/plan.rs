@@ -37,8 +37,7 @@ use bongos_approvals_model::{
     plan_files_digest,
 };
 use bongos_engine_host::{ReadExit, ReadModes};
-use bongos_forge::{CallOptions, Forge, ForgeError, GhForge, RepoRef};
-use bongos_git::gh::{Credentials, GhCommand, GhPolicy, REDACTED};
+use bongos_forge::{Forge, ForgeError, GhForge, RepoRef};
 use bongos_hosted::dispatch::VERIFY_RECORD;
 use bongos_hosted::github_words::AUTHORITY_REFUSAL;
 use bongos_hosted::requirements::PresenceOptions;
@@ -52,7 +51,7 @@ use bongos_hosted::set_up::{
 use bongos_hosted::setup_listing::{existing_workflows, regenerate_listing};
 use bongos_hosted::verify_wait::new_nonce;
 use bongos_hosted_model::generate::{
-    DISPATCH_FILE, FileTarget, GenerateOptions, TIMER_FILE, WORKFLOWS_DIR, bodies_match, is_edited,
+    DISPATCH_FILE, FileTarget, GenerateOptions, TIMER_FILE, bodies_match, is_edited,
 };
 use bongos_hosted_model::requirements::{Kind, Presence, Requirement, TIMER_ENVIRONMENT};
 use bongos_hosted_model::setup::{FileChange as ListedChange, PlannedWrite, SetupListing, Target};
@@ -61,7 +60,7 @@ use bongos_lanes::github_host::{PlanBuildError, actions_call, api_limits, in_tra
 use bongos_lanes::read_modes::{location, read_only_repo};
 use bongos_project_repo::ProjectRepo;
 use bongos_project_repo_model::authority::RecordKey;
-use bongos_redact::{Keys, Redactor, SecretValue, walk};
+use bongos_redact::{Keys, walk};
 use gpui::{App, AppContext as _, Task};
 use serde_json::{Value, json};
 
@@ -588,95 +587,6 @@ pub async fn read_input(
         },
         call: actions_call(),
     })
-}
-
-/// What `gh api repos/<repo>/contents/<workflows folder>` answered.
-pub struct GhListing<'a> {
-    pub success: bool,
-    pub stdout: &'a str,
-    pub stderr: &'a str,
-}
-
-/// The paths a `gh api` listing of the workflows folder gives. Only a 404 for the folder of a
-/// repository that can be read means the repository holds no workflow files; `repo_readable`
-/// tells (a 404 also answers a repository that is missing or that the token cannot see, and
-/// reading that as "no files" would drop the files the generator no longer writes from a
-/// regeneration's listing).
-pub fn workflows_of_listing(
-    repo: &RepoRef,
-    answer: &GhListing<'_>,
-    repo_readable: &dyn Fn() -> Result<(), String>,
-) -> Result<Vec<String>, String> {
-    let failed = |reason: &str| format!("listing {WORKFLOWS_DIR} of {repo}: {reason}");
-    if answer.success {
-        return Ok(answer
-            .stdout
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .collect());
-    }
-    let stderr = answer.stderr.trim();
-    if !stderr.contains("(HTTP 404)") {
-        return Err(failed(stderr));
-    }
-    match repo_readable() {
-        Ok(()) => Ok(Vec::new()),
-        Err(error) => Err(failed(&format!("{stderr}; and the repository: {error}"))),
-    }
-}
-
-/// The bongos workflow files `repo` holds now (paths), by `gh api` with the token of `call` (and
-/// no token of this process's environment, as `GhForge` calls `gh`). A repository with no
-/// workflows folder holds none; a 404 is taken for that only when `forge` can read the
-/// repository itself.
-pub fn gh_list_workflows(
-    call: &CallOptions,
-    forge: &dyn Forge,
-    repo: &RepoRef,
-) -> Result<Vec<String>, String> {
-    gh_list_workflows_with("gh".as_ref(), call, forge, repo)
-}
-
-/// [`gh_list_workflows`] running `program` in place of `gh` from `PATH`.
-pub fn gh_list_workflows_with(
-    program: &std::ffi::OsStr,
-    call: &CallOptions,
-    forge: &dyn Forge,
-    repo: &RepoRef,
-) -> Result<Vec<String>, String> {
-    let route = format!("repos/{repo}/contents/{WORKFLOWS_DIR}");
-    let credentials = match &call.token {
-        Some(token) => Credentials::Token(SecretValue::new(token.expose())),
-        None => Credentials::NoToken,
-    };
-    let mut command = GhCommand::new(program, &GhPolicy::FORGE, credentials);
-    command.args(["api", &route, "--jq", ".[].path"]);
-    let redactor = match &call.token {
-        Some(token) => Redactor::new([SecretValue::new(token.expose())]),
-        None => Redactor::new([]),
-    }
-    .with_marker(REDACTED);
-    // The runner hides the token in the output and in a start error.
-    let output = smol::block_on(command.output())
-        .map_err(|error| format!("listing {WORKFLOWS_DIR} of {repo}: {error}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    workflows_of_listing(
-        repo,
-        &GhListing {
-            success: output.status.success(),
-            stdout: &stdout,
-            stderr: &stderr,
-        },
-        &|| {
-            forge
-                .repo_view(call, repo)
-                .map(|_| ())
-                .map_err(|error| redactor.redact_str(&error.to_string()).into_owned())
-        },
-    )
 }
 
 /// Serves the read mode `hosted-setup`.
