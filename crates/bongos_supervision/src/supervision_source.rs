@@ -529,7 +529,9 @@ pub fn recorded_author_of(
         .into_iter()
         .map(|loaded| loaded.repo().clone())
         .find(|repo| repo.location().id == project)
-        .ok_or_else(|| anyhow!("project {project} is not open here"))?;
+        .ok_or_else(|| crate::heal_error::HealError::NotOpenHere {
+            project: project.to_string(),
+        })?;
     Ok(repo
         .change(&change.change_id)?
         .map(|row| crate::roll_mark::RecordedAuthor {
@@ -585,7 +587,9 @@ pub fn write_hand_off_of(project: &str, cx: &App) -> Result<PathBuf> {
         .into_iter()
         .map(|loaded| loaded.repo().clone())
         .find(|repo| repo.location().id == project)
-        .ok_or_else(|| anyhow!("project {project} is not open here"))?;
+        .ok_or_else(|| crate::heal_error::HealError::NotOpenHere {
+            project: project.to_string(),
+        })?;
     write_hand_off(
         &StoreSupervision::new(repo),
         crate::supervision_participant::system_clock()(),
