@@ -7,8 +7,8 @@
 //! files", whose `d` shows the amend commit's diff instead of the change's.
 
 use bongos_project_repo::{
-    AmendedBy, ChangeListing, ChangeState, CheckOutcome, CheckResult, LandingEvent, ListedChange,
-    MasterStatus,
+    AmendedBy, ChangeListing, ChangeState, CheckOutcome, CheckResult, LandingEnd, LandingEvent,
+    ListedChange, MasterStatus,
 };
 use chrono::{DateTime, Utc};
 
@@ -178,8 +178,8 @@ fn state_text(listed: &ListedChange) -> Option<String> {
         LandingEvent::Waiting { reason, .. } => Some(reason.to_string()),
         LandingEvent::Refused { reasons } => Some(format!("failed: {}", reasons.join("; "))),
         LandingEvent::Conflict { files } => Some(format!("conflict in {}", files.join(", "))),
-        LandingEvent::Ended { reason } if reason.starts_with("the landing failed") => {
-            Some(reason.clone())
+        LandingEvent::Ended { .. } if matches!(listed.end, Some(LandingEnd::Failed { .. })) => {
+            listed.end.as_ref().map(ToString::to_string)
         }
         LandingEvent::Ended { reason } => Some(format!("no verdict: {reason}")),
         LandingEvent::Landed { .. } => None,

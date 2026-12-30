@@ -840,10 +840,10 @@ impl ProjectRepo {
                 // The landing never started, so no landing reports its end, unless a landing
                 // of the change already runs: that one reports its own.
                 if !self.engine.is_landing(change_id) {
-                    self.engine.emit(
+                    self.engine.end(
                         change_id,
-                        crate::LandingEvent::Ended {
-                            reason: format!("the landing failed: {error:#}"),
+                        crate::LandingEnd::Failed {
+                            error: format!("{error:#}"),
                         },
                     );
                 }
