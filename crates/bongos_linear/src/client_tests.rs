@@ -361,6 +361,52 @@ async fn a_token_that_cannot_be_a_header_sends_nothing(cx: &mut TestAppContext) 
     assert!(seen.is_empty());
 }
 
+/// A body that fails when read.
+struct Failing;
+
+impl futures::AsyncRead for Failing {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &mut [u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Poll::Ready(Err(std::io::Error::other(format!("broken near {SECRET}"))))
+    }
+}
+
+#[gpui::test]
+async fn a_body_that_fails_to_read_and_a_bad_url_have_fixed_texts(cx: &mut TestAppContext) {
+    let (http, _) = FakeServer::new(|_| Reply::raw(AsyncBody::from_reader(Failing)));
+    assert!(
+        client(http, cx).viewer().await
+            == Err(ApiError::Network("could not read the response".to_string()))
+    );
+
+    let (http, seen) = FakeServer::new(|_| viewer_reply());
+    let linear = HttpLinear::new(
+        http,
+        cx.executor(),
+        Token::new(SECRET).unwrap(),
+        "http://not a url/".to_string(),
+    );
+    assert!(
+        linear.viewer().await == Err(ApiError::Network("could not build the request".to_string()))
+    );
+    assert!(seen.is_empty());
+}
+
+#[gpui::test]
+async fn a_redirect_is_not_followed_and_is_answered_like_any_status(cx: &mut TestAppContext) {
+    let (http, seen) = FakeServer::new(|_| {
+        Reply::json(json!({}))
+            .status(302)
+            .header("Location", "https://elsewhere.example/graphql")
+    });
+    let error = client(http, cx).viewer().await.unwrap_err();
+    assert!(matches!(error, ApiError::Server(_)), "{error:?}");
+    assert!(seen.len() == 1, "the redirect target is never requested");
+}
+
 #[gpui::test]
 async fn writes_go_through_the_same_path(cx: &mut TestAppContext) {
     let (http, seen) = FakeServer::new(|request| match request.index {

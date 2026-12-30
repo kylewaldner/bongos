@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use bongos_integration_core::{CommonError, IntegrationError, TransportError};
 use futures::future::BoxFuture;
 use uuid::Uuid;
 
@@ -170,6 +171,38 @@ pub enum ApiError {
     /// A create used an id that already exists.
     #[error("{0} already exists in Linear")]
     Duplicate(String),
+}
+
+impl IntegrationError for ApiError {
+    fn common(&self) -> CommonError {
+        match self {
+            Self::Unauthorized => CommonError::Unauthorized,
+            // `reset_at` is a wall-clock instant; the wait is not known here.
+            Self::RateLimited { .. } => CommonError::RateLimited { retry_after: None },
+            Self::NotFound(_) => CommonError::NotFound,
+            Self::Network(_) => CommonError::Network,
+            Self::Server(_) => CommonError::Server,
+            Self::Duplicate(_) => CommonError::Other,
+        }
+    }
+}
+
+/// The fixed text of each transport failure; none of it comes from the transport.
+impl From<TransportError> for ApiError {
+    fn from(error: TransportError) -> Self {
+        match error {
+            TransportError::Encode => Self::Server("could not encode the request".to_string()),
+            TransportError::Build => Self::Network("could not build the request".to_string()),
+            TransportError::Send | TransportError::Redirect { .. } => {
+                Self::Network("the request failed".to_string())
+            }
+            TransportError::Read => Self::Network("could not read the response".to_string()),
+            TransportError::TooLarge => {
+                Self::Server("the response is larger than 4 MB".to_string())
+            }
+            TransportError::TimedOut => Self::Network("timed out after 15 seconds".to_string()),
+        }
+    }
 }
 
 /// What bongos needs from Linear. Implemented over HTTP by the app and in memory by the fake.
