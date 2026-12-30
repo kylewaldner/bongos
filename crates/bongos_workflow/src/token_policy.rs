@@ -72,6 +72,9 @@ pub const PRIMARY_TOKEN_VARIABLE: &str = "GH_TOKEN";
 /// The names a refusal uses for a run whose record was not read, so no fact matches a grant.
 const UNKNOWN: &str = "unknown";
 
+/// The token a refusal names for a node that asks for none.
+const DEFAULT_TOKEN: &str = "default";
+
 /// A node's environment edits with exactly one token per declared repository, and which secret
 /// that is, by repository name. A repository missing from `chosen` keeps its declared default.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -145,10 +148,13 @@ impl TokenRefusal {
 /// [`TokenGrants::Unread`] only the default is held: a node or workflow that asks for a token by
 /// name is refused, naming why the grants were not read, and otherwise the edits keep no token
 /// but the defaults, as [`defaults_only`] tells them apart with `declared` (the repositories
-/// [`crate::repo_access::declared`] gives).
+/// [`crate::repo_access::declared`] gives). The run's repository is refused there only when it is
+/// neither in `declared` nor in `declared_names` (what [`crate::repo_access::declared_names`]
+/// gives): one declared without a token or a URL has no token to tell apart.
 pub fn node_edits(
     edits: Vec<EnvEdit>,
     declared: &[RepoAccess],
+    declared_names: &[String],
     grants: &TokenGrants,
     facts: Option<&GateFacts>,
     workflow_statement: Option<&str>,
@@ -161,14 +167,28 @@ pub fn node_edits(
     let (repositories, grants) = match grants {
         TokenGrants::Off => return Ok(unchanged(edits)),
         TokenGrants::Unread(reason) => {
-            return match node_statement.or(workflow_statement) {
-                Some(token) => Err(TokenRefusal::Unread {
-                    token: token.to_string(),
-                    workflow: facts.map_or(UNKNOWN, |facts| &facts.workflow).to_string(),
-                    reason: reason.clone(),
-                }),
-                None => Ok(unchanged(defaults_only(edits, declared))),
+            let refuse = |token: &str, reason: String| TokenRefusal::Unread {
+                token: token.to_string(),
+                workflow: facts.map_or(UNKNOWN, |facts| &facts.workflow).to_string(),
+                reason,
             };
+            if let Some(token) = node_statement.or(workflow_statement) {
+                return Err(refuse(token, reason.clone()));
+            }
+            // A repository whose declaration this process cannot see has tokens that cannot be
+            // told from other secrets, so its node holds no token at all: it is refused.
+            if let Some(repository) = facts.and_then(|facts| facts.repository.as_deref())
+                && !declared.iter().any(|access| access.name == repository)
+                && !declared_names.iter().any(|name| name == repository)
+            {
+                return Err(refuse(
+                    DEFAULT_TOKEN,
+                    format!(
+                        "{reason}; repository {repository} is declared by no open project and no settings"
+                    ),
+                ));
+            }
+            return Ok(unchanged(defaults_only(edits, declared)));
         }
         TokenGrants::Read {
             repositories,
@@ -283,6 +303,61 @@ fn defaults_only(edits: Vec<EnvEdit>, declared: &[RepoAccess]) -> Vec<EnvEdit> {
         .collect()
 }
 
+/// The token a node's `with.env` may not pass by the variable `name` ("token ship of app"): a
+/// declared token secret of a repository other than the one the node holds of it (`chosen`, else
+/// the default), or a variable `edits` (the profile's) binds to such a secret. `None` with the
+/// grants [`TokenGrants::Off`], and for a name that is no such token. With the grants
+/// [`TokenGrants::Unread`] every token of `declared` but the default is one.
+pub fn token_in_with_env(
+    name: &str,
+    edits: &[EnvEdit],
+    declared: &[RepoAccess],
+    grants: &TokenGrants,
+    chosen: &BTreeMap<String, String>,
+) -> Option<String> {
+    // Each token the node does not hold: its words and its secret.
+    let others: Vec<(String, String)> = match grants {
+        TokenGrants::Off => return None,
+        TokenGrants::Read { repositories, .. } => repositories
+            .iter()
+            .flat_map(|repository| {
+                let held = chosen
+                    .get(&repository.name)
+                    .cloned()
+                    .or_else(|| repository.token.clone());
+                repository
+                    .tokens()
+                    .into_iter()
+                    .filter(move |token| Some(&token.secret) != held.as_ref())
+                    .map(|token| {
+                        (
+                            format!("token {} of {}", token.name, repository.name),
+                            token.secret,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect(),
+        TokenGrants::Unread(_) => declared
+            .iter()
+            .flat_map(|access| {
+                access
+                    .other_tokens
+                    .iter()
+                    .filter(|secret| **secret != access.token)
+                    .map(|secret| (format!("token {secret} of {}", access.name), secret.clone()))
+            })
+            .collect(),
+    };
+    others.into_iter().find_map(|(words, secret)| {
+        let bound = edits.iter().any(|edit| {
+            matches!(edit, EnvEdit::SetSecret { name: variable, secret: bound, .. }
+                if variable == name && *bound == secret)
+        });
+        (name == secret || bound).then_some(words)
+    })
+}
+
 /// [`node_edits`] of `node` of `definition` in a run bound as `binding`: the run's edits, the
 /// grants read when the node started and the run's gate facts, with the workflow's and the node's
 /// `token` as the statements. The declared repositories are read only when the grants were not.
@@ -291,13 +366,17 @@ pub fn node_edits_for(
     definition: &Definition,
     node: &str,
 ) -> Result<NodeEdits, TokenRefusal> {
-    let declared = match binding.setup.token_grants {
-        TokenGrants::Unread(_) => crate::repo_access::declared(),
-        _ => Vec::new(),
+    let (declared, declared_names) = match binding.setup.token_grants {
+        TokenGrants::Unread(_) => (
+            crate::repo_access::declared(),
+            crate::repo_access::declared_names(),
+        ),
+        _ => (Vec::new(), Vec::new()),
     };
     node_edits(
         binding.setup.env_edits(),
         &declared,
+        &declared_names,
         &binding.setup.token_grants,
         binding.setup.gate.as_ref(),
         definition.token.as_ref().map(|token| token.value.as_str()),

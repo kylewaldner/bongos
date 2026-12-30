@@ -49,6 +49,7 @@ use bongos_workflow::detached::{
     DetachedClock, DetachedHost, DetachedNode, DetachedOutcome, SystemClock, deadline_for,
     poll_until, read_definition_dir,
 };
+use bongos_workflow::token_policy::TokenGrants;
 use bongos_workflow::worktrees::Git;
 use bongos_workflow::{RunFacts, WorkflowEngine, WorkflowsSettings};
 use bongos_workflow_model::branch_files::FileDecl;
@@ -555,6 +556,10 @@ fn detached_node(
             started_by: serde_json::from_value(Value::String(request.started_by.clone())).ok(),
             test_mode: false,
         },
+        // A branch job reads no token grants: its edits already hold no declared repository token
+        // at all (`fan_branch::branch_env` drops every one), so there is none left to choose.
+        gate: None,
+        token_grants: TokenGrants::Off,
         resume_session: None,
         deadline,
         clock: Some(host.clock.clone()),

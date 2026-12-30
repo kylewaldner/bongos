@@ -16,7 +16,7 @@ use crate::repo_access::{DeclaredOnThisThread, RepoAccess};
 use crate::runtime::RunBinding;
 use crate::token_policy::{
     DeclaredRepository, GrantSource, TokenGrant, TokenGrantSource, TokenGrants, TokenRefusal,
-    VerifiedTokenGrants, node_edits, node_edits_for,
+    VerifiedTokenGrants, node_edits, node_edits_for, token_in_with_env,
 };
 
 /// The value of the `work` token: fake, shaped as a real one.
@@ -239,14 +239,159 @@ fn assert_unread_keeps_the_default_and_the_api_key(edits: &[EnvEdit]) {
 }
 
 #[test]
-fn node_token_unread_for_an_undeclared_repository_keeps_unrelated_secrets() {
-    // The run's repository (`lib`) is not among the declared ones: an API key is no token of any
-    // declared repository and is kept; `app`'s other token is dropped wherever the run is.
+fn node_token_unread_for_an_undeclared_repository_is_refused() {
+    // The run's repository (`lib`) is not among the declared ones, so a profile-bound token of it
+    // cannot be told from any other secret: the node is refused rather than run with it.
     let mut facts = token_facts("plain", "project");
     facts.repository = Some("lib".to_string());
+    let mut edits = edits_with_an_api_key();
+    edits.push(EnvEdit::secret(
+        "LIB_SHIP_PAT".to_string(),
+        "LIB_SHIP_TOKEN".to_string(),
+        "lib-ship-value".to_string(),
+    ));
+    let refusal = node_edits(
+        edits,
+        &[app_access()],
+        &[],
+        &TokenGrants::Unread("not readable".to_string()),
+        Some(&facts),
+        None,
+        None,
+    )
+    .unwrap_err();
+    let TokenRefusal::Unread {
+        workflow, reason, ..
+    } = &refusal
+    else {
+        panic!("refused as unread: {refusal:?}");
+    };
+    assert_eq!(workflow, "plain");
+    assert!(reason.contains("not readable"), "{reason}");
+    assert!(reason.contains("repository lib"), "{reason}");
+    assert!(!refusal.to_string().contains("lib-ship-value"));
+}
+
+#[test]
+fn node_token_unread_for_a_repository_declared_without_a_token_is_not_refused() {
+    // `lib` is declared (by an open project or the settings) but has no token or no URL, so
+    // `declared` leaves it out: nothing of it can leak, so its node runs and keeps the API key.
+    let mut facts = token_facts("plain", "project");
+    facts.repository = Some("lib".to_string());
+    let unread = TokenGrants::Unread("not readable".to_string());
+    let names = ["app".to_string(), "lib".to_string()];
     let tokens = node_edits(
         edits_with_an_api_key(),
         &[app_access()],
+        &names,
+        &unread,
+        Some(&facts),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_unread_keeps_the_default_and_the_api_key(&tokens.edits);
+    // A repository no declaration names at all is still refused.
+    facts.repository = Some("other".to_string());
+    assert!(matches!(
+        node_edits(
+            edits_with_an_api_key(),
+            &[app_access()],
+            &names,
+            &unread,
+            Some(&facts),
+            None,
+            None,
+        ),
+        Err(TokenRefusal::Unread { reason, .. }) if reason.contains("repository other")
+    ));
+}
+
+#[test]
+fn node_token_unread_reads_the_repositories_declared_without_a_token() {
+    let root = TempDir::new().unwrap();
+    let definition = parse(SHIP_PR).unwrap();
+    let mut binding: RunBinding = crate::dispatch_tests::binding(root.path(), "ship PR");
+    binding.setup.env = edits_with_an_api_key();
+    binding.setup.repositories = vec!["lib".to_string()];
+    let mut facts = token_facts("ship PR", "shipped");
+    facts.repository = Some("lib".to_string());
+    binding.setup.gate = Some(facts);
+    binding.setup.token_grants = TokenGrants::Unread("not readable".to_string());
+    {
+        let _declared = DeclaredOnThisThread::new(vec![app_access()]);
+        assert!(matches!(
+            node_edits_for(&binding, &definition, "publish"),
+            Err(TokenRefusal::Unread { reason, .. }) if reason.contains("repository lib")
+        ));
+    }
+    let _declared = DeclaredOnThisThread::with_names(vec![app_access()], vec!["lib".to_string()]);
+    let tokens = node_edits_for(&binding, &definition, "publish").unwrap();
+    assert_unread_keeps_the_default_and_the_api_key(&tokens.edits);
+}
+
+#[test]
+fn node_token_unread_refuses_a_repository_with_named_tokens_and_no_url() {
+    let root = TempDir::new().unwrap();
+    let definition = parse(SHIP_PR).unwrap();
+    let mut binding: RunBinding = crate::dispatch_tests::binding(root.path(), "ship PR");
+    binding.setup.env = token_edits();
+    binding.setup.repositories = vec!["lib".to_string()];
+    let mut facts = token_facts("ship PR", "shipped");
+    facts.repository = Some("lib".to_string());
+    binding.setup.gate = Some(facts);
+    binding.setup.token_grants = TokenGrants::Unread("not readable".to_string());
+    {
+        let _declared =
+            DeclaredOnThisThread::with_names(vec![app_access()], vec!["lib".to_string()])
+                .with_named_tokens(vec!["lib".to_string()]);
+        assert!(matches!(
+            node_edits_for(&binding, &definition, "publish"),
+            Err(TokenRefusal::Unread { reason, .. }) if reason.contains("repository lib")
+        ));
+    }
+    let _declared = DeclaredOnThisThread::with_names(vec![app_access()], vec!["lib".to_string()]);
+    assert!(node_edits_for(&binding, &definition, "publish").is_ok());
+}
+
+#[test]
+fn token_in_with_env_names_only_a_token_not_held() {
+    let edits = token_edits();
+    let read = read_grants(Vec::new());
+    let work = BTreeMap::from([("app".to_string(), "WORK_TOKEN".to_string())]);
+    let ship = BTreeMap::from([("app".to_string(), "SHIP_TOKEN".to_string())]);
+    let check = |name: &str, grants: &TokenGrants, chosen: &BTreeMap<String, String>| {
+        token_in_with_env(name, &edits, &[app_access()], grants, chosen)
+    };
+    let not_ship = Some("token ship of app".to_string());
+    assert_eq!(check("SHIP_TOKEN", &read, &work), not_ship);
+    assert_eq!(check("SHIP_PAT", &read, &work), not_ship);
+    assert_eq!(check("SHIP_TOKEN", &read, &BTreeMap::new()), not_ship);
+    assert_eq!(check("SHIP_TOKEN", &read, &ship), None);
+    assert_eq!(
+        check("WORK_TOKEN", &read, &ship),
+        Some("token work of app".to_string())
+    );
+    assert_eq!(check("WORK_TOKEN", &read, &work), None);
+    assert_eq!(check("ORDINARY", &read, &work), None);
+    let unread = TokenGrants::Unread("not readable".to_string());
+    assert_eq!(
+        check("SHIP_PAT", &unread, &BTreeMap::new()),
+        Some("token SHIP_TOKEN of app".to_string())
+    );
+    assert_eq!(check("GH_TOKEN", &unread, &BTreeMap::new()), None);
+    assert_eq!(check("SHIP_TOKEN", &TokenGrants::Off, &work), None);
+}
+
+#[test]
+fn node_token_unread_for_a_declared_repository_keeps_unrelated_secrets() {
+    // The run's repository (`app`) is declared: an API key is no token of it and is kept, and
+    // `app`'s other token is dropped.
+    let facts = token_facts("plain", "project");
+    let tokens = node_edits(
+        edits_with_an_api_key(),
+        &[app_access()],
+        &[],
         &TokenGrants::Unread("not readable".to_string()),
         Some(&facts),
         None,
@@ -296,6 +441,7 @@ fn node_token_unread_for_a_repository_known_only_from_settings_drops_other_token
     let tokens = node_edits(
         edits_with_an_api_key(),
         &declared,
+        &[],
         &TokenGrants::Unread("not readable".to_string()),
         Some(&facts),
         None,
@@ -332,7 +478,7 @@ fn node_token_statement_names_the_primary_token_and_a_secondary_takes_its_defaul
         "lib-value".to_string(),
     ));
     let facts = token_facts("ship PR", "shipped");
-    let tokens = node_edits(edits, &[], &grants, Some(&facts), None, Some("ship")).unwrap();
+    let tokens = node_edits(edits, &[], &[], &grants, Some(&facts), None, Some("ship")).unwrap();
     assert_eq!(
         tokens.chosen,
         BTreeMap::from([
