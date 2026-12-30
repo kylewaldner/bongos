@@ -39,7 +39,7 @@ text_matches = 0
 
 [crates.bongos_checks]
 string_results = 81
-text_matches = 1
+text_matches = 0
 
 [crates.bongos_checks_model]
 string_results = 3
