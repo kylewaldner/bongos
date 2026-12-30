@@ -229,6 +229,16 @@ pub fn file_view_args(repo: &RepoRef, path: &str, git_ref: &str) -> Vec<String> 
     ]
 }
 
+/// The paths of the entries of one folder, one per line.
+pub fn list_dir_args(repo: &RepoRef, path: &str) -> Vec<String> {
+    vec![
+        s("api"),
+        format!("repos/{repo}/contents/{}", encode(path)),
+        s("--jq"),
+        s(".[].path"),
+    ]
+}
+
 /// The whole tree at `git_ref` in one call (`recursive=1`).
 pub fn tree_args(repo: &RepoRef, git_ref: &str) -> Vec<String> {
     vec![
@@ -561,16 +571,34 @@ impl GhForge {
 
     /// Runs one call and returns stdout. Failures are classified; the call's token is scrubbed
     /// from every error text.
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "GhForge runs on background threads and needs a killable child with a hard timeout"
-    )]
     pub(crate) fn run(
         &self,
         opts: &CallOptions,
         args: &[String],
         stdin: Option<&str>,
     ) -> Result<String, ForgeError> {
+        let output = self.run_output(opts, args, stdin)?;
+        if output.success {
+            return Ok(output.stdout);
+        }
+        Err(match classify(output.code, &output.stderr) {
+            ForgeError::Other(text) if text.is_empty() => ForgeError::Other(output.status_text),
+            error => error,
+        })
+    }
+
+    /// Runs one call and returns its raw output, whatever the exit status, with the call's token
+    /// scrubbed from stderr (stdout stays raw; a caller that shows it scrubs it). Only a failure to run, or a timeout, is an error.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "GhForge runs on background threads and needs a killable child with a hard timeout"
+    )]
+    pub(crate) fn run_output(
+        &self,
+        opts: &CallOptions,
+        args: &[String],
+        stdin: Option<&str>,
+    ) -> Result<GhOutput, ForgeError> {
         let mut command = Command::new(&self.program);
         command
             .args(&self.prefix_args)
@@ -635,15 +663,12 @@ impl GhForge {
         let status = child
             .wait()
             .map_err(|error| ForgeError::Other(scrub(&error.to_string())))?;
-        if status.success() {
-            return Ok(String::from_utf8_lossy(&stdout).into_owned());
-        }
-        let stderr = scrub(&String::from_utf8_lossy(&stderr));
-        Err(match classify(status.code(), &stderr) {
-            ForgeError::Other(text) if text.is_empty() => {
-                ForgeError::Other(format!("gh exited with {status}"))
-            }
-            error => error,
+        Ok(GhOutput {
+            success: status.success(),
+            code: status.code(),
+            status_text: format!("gh exited with {status}"),
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: scrub(&String::from_utf8_lossy(&stderr)),
         })
     }
 
@@ -656,6 +681,15 @@ impl GhForge {
         serde_json::from_str(&out)
             .map_err(|error| ForgeError::Other(format!("unexpected gh output: {error}")))
     }
+}
+
+/// What one `gh` call printed and how it ended.
+pub(crate) struct GhOutput {
+    success: bool,
+    code: Option<i32>,
+    status_text: String,
+    stdout: String,
+    stderr: String,
 }
 
 #[derive(Deserialize)]
@@ -1384,6 +1418,45 @@ impl Forge for GhForge {
 
     fn cache_usage(&self, opts: &CallOptions, repo: &RepoRef) -> Result<CacheUsage, ForgeError> {
         self.json(opts, &cache_usage_args(repo))
+    }
+
+    fn list_dir(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        path: &str,
+    ) -> Result<Option<Vec<String>>, ForgeError> {
+        let output = self.run_output(opts, &list_dir_args(repo, path), None)?;
+        if output.success {
+            let stdout = match &opts.token {
+                Some(token) if !token.expose().is_empty() => {
+                    output.stdout.replace(token.expose(), "<redacted>")
+                }
+                _ => output.stdout,
+            };
+            let lines = stdout
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_string)
+                .collect();
+            return Ok(Some(lines));
+        }
+        let stderr = output.stderr.trim().to_string();
+        let stderr = if stderr.is_empty() {
+            output.status_text
+        } else {
+            stderr
+        };
+        if !stderr.contains("(HTTP 404)") {
+            return Err(ForgeError::Other(stderr));
+        }
+        match self.repo_view(opts, repo) {
+            Ok(_) => Ok(None),
+            Err(error) => Err(ForgeError::Other(format!(
+                "{stderr}; and the repository: {error}"
+            ))),
+        }
     }
 
     fn tree(

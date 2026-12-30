@@ -47,6 +47,7 @@ util.workspace = true
 which.workspace = true
 
 [dev-dependencies]
+bongos_forge = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["gpui", "test-support"] }
 db = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }

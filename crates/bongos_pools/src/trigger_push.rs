@@ -37,7 +37,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use bongos_confine::safe_git::SafeGit;
-use bongos_pools_model::On;
+use bongos_pools_model::{Action, On};
 use bongos_project_repo::GithubLanesSettings;
 use gpui::{App, AsyncApp, Task};
 use settings::Settings as _;
@@ -157,10 +157,23 @@ impl Triggers {
             return Task::ready(());
         }
         let mut pushes = Vec::new();
+        let hosted_runner = self.hosted_trigger_runner();
+        let scope = bongos_lanes::EngineScope::current(cx);
         for decl in self.decls().iter() {
             let On::Push { repository, branch } = &decl.on else {
                 continue;
             };
+            if matches!(decl.action, Action::Workflow { .. })
+                && let Some(label) = hosted_runner.as_deref()
+                && scope.runner.as_deref() != Some(label)
+            {
+                log::debug!(
+                    "triggers: {}: {}: runs on hosted runner {label}, not swept here",
+                    self.project(),
+                    decl.name
+                );
+                continue;
+            }
             match self.0.parts.host.push_remote(repository, cx) {
                 Some(remote) => pushes.push((decl.name.clone(), branch.clone(), remote)),
                 None => log::warn!(
