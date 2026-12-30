@@ -319,6 +319,7 @@ fn init_engine(
     fs: Arc<RealFs>,
     locations: Option<PathBuf>,
     custom_data_dir: bool,
+    project_hooks: Arc<bongos_project_repo::ProjectHooks>,
     runner: Option<&RunnerProfile>,
     cx: &mut App,
 ) {
@@ -357,6 +358,7 @@ fn init_engine(
                 data_dir: paths::data_dir().clone(),
                 custom_data_dir,
             },
+            project_hooks,
             role: RoleInputs::Host(HostInputs),
         },
         &mut |_, _| {},
@@ -376,13 +378,15 @@ fn exit_checkout(exit: CheckoutExit) -> ! {
 /// checkout at `checkout` and never returns. The checkout's `main` says the project's authority;
 /// what it lacks ends the process with [`checkout::NOT_READY_EXIT_CODE`] before any work is
 /// taken (see [`bongos_engine_host::checkout`]). `custom_data_dir` says the data directory was
-/// given with `--user-data-dir`. `program_name` is how the messages name the program.
+/// given with `--user-data-dir`. `project_hooks` is the context the binary made before it
+/// initialized approvals. `program_name` is how the messages name the program.
 /// `start_env` is the environment the process was started with, for the shell environment
 /// service.
 pub fn run_checkout(
     program_name: &str,
     checkout: PathBuf,
     custom_data_dir: bool,
+    project_hooks: Arc<bongos_project_repo::ProjectHooks>,
     start_env: StartEnv,
 ) -> ! {
     let app_version = init_process(program_name);
@@ -432,6 +436,7 @@ pub fn run_checkout(
             fs,
             Some(prepared.record),
             custom_data_dir,
+            project_hooks,
             runner.as_ref(),
             cx,
         );
@@ -452,6 +457,7 @@ pub fn run(
     project_id: String,
     mode: Mode,
     custom_data_dir: bool,
+    project_hooks: Arc<bongos_project_repo::ProjectHooks>,
     start_env: StartEnv,
 ) -> ! {
     let app_version = init_process(program_name);
@@ -469,6 +475,7 @@ pub fn run(
             fs,
             locations.clone(),
             custom_data_dir,
+            project_hooks,
             None,
             cx,
         );

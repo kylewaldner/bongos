@@ -1,0 +1,68 @@
+//! Every point another crate registers into project repositories, held by one value that a
+//! binary makes before it starts the engine and the engine installs as the process global.
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use bongos_registry::{Registry, Slot};
+use gpui::{App, Global};
+
+use crate::authority::{
+    AfterRefresh, AuthorityDropped, AuthorityOpen, AuthoritySystem,
+};
+use bongos_approvals_model::{ApprovalSigner, TrustedApprovers};
+use crate::project_values::ProjectValueOverride;
+use crate::registries::{ActivitySource, MachineRecordSource, StateExporter};
+use crate::state_hooks::StateApplyHook;
+
+/// The hook points of project repositories, one typed field each, all empty when made.
+///
+/// Every point whose registration is a process-global static today has its field already, so a
+/// later change moves a point by reading and writing the field instead of the static. Nothing
+/// reads these fields yet: the statics they will replace stay as they are.
+#[derive(Default)]
+pub struct ProjectHooks {
+    /// Run by every project's state writer, in registration order.
+    pub state_apply_hooks: Registry<dyn StateApplyHook>,
+    /// The features whose state goes into a snapshot, in registration order.
+    pub state_exporters: Registry<dyn StateExporter>,
+    /// The work running against a project that a restore waits for.
+    pub activity_sources: Registry<dyn ActivitySource>,
+    /// The per-machine records a project removal counts and forgets.
+    pub machine_record_sources: Registry<dyn MachineRecordSource>,
+    /// Run when an opened authority system is let go.
+    pub authority_dropped: Registry<dyn AuthorityDropped>,
+    /// Run after each successful refresh of an authority system.
+    pub after_refresh: Registry<dyn AfterRefresh>,
+    /// The authority systems this process knows, by name.
+    pub authority_systems:
+        Registry<dyn Fn(AuthorityOpen) -> Result<Arc<dyn AuthoritySystem>> + Send + Sync>,
+    /// Values given in place of a project's `project.toml` keys.
+    pub project_value_overrides: Registry<dyn ProjectValueOverride>,
+    /// The signer of person approvals, set by a window and never by a headless host.
+    pub approval_signer: Slot<dyn ApprovalSigner>,
+    /// The approvers approvals are verified against.
+    pub approval_verifiers: Slot<dyn TrustedApprovers>,
+}
+
+impl ProjectHooks {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// The process's project hooks: the very `Arc` the binary passed to the engine.
+struct GlobalProjectHooks(Arc<ProjectHooks>);
+
+impl Global for GlobalProjectHooks {}
+
+/// Installs `hooks` as the project hooks of this process, replacing any earlier ones.
+pub fn set_project_hooks(hooks: Arc<ProjectHooks>, cx: &mut App) {
+    cx.set_global(GlobalProjectHooks(hooks));
+}
+
+/// The project hooks of this process, `None` until the engine installed them.
+pub fn project_hooks(cx: &App) -> Option<Arc<ProjectHooks>> {
+    cx.try_global::<GlobalProjectHooks>()
+        .map(|global| global.0.clone())
+}

@@ -278,11 +278,18 @@ fn run_engine_host(request: EngineHostRequest, start_env: StartEnv) -> ! {
     }
     let custom_data_dir = data_dir_override.is_some();
     bongos_confine::init();
+    let project_hooks = std::sync::Arc::new(bongos_project_repo::ProjectHooks::new());
     bongos_approvals::init();
 
     let project_id = match (request.project_id, request.checkout) {
         (None, Some(checkout)) => {
-            engine_host::run_checkout(program, checkout, custom_data_dir, start_env)
+            engine_host::run_checkout(
+                program,
+                checkout,
+                custom_data_dir,
+                project_hooks,
+                start_env,
+            )
         }
         (Some(project_id), None) => project_id,
         (Some(_), Some(_)) => {
@@ -299,7 +306,14 @@ fn run_engine_host(request: EngineHostRequest, start_env: StartEnv) -> ! {
         None if request.probe => Mode::Probe,
         None => Mode::Host,
     };
-    engine_host::run(program, project_id, mode, custom_data_dir, start_env)
+    engine_host::run(
+        program,
+        project_id,
+        mode,
+        custom_data_dir,
+        project_hooks,
+        start_env,
+    )
 }
 
 /// `--slack <op> ...`: sends the operation to the bongos that runs this chat, prints the answer
