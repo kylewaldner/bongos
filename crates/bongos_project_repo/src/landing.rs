@@ -67,6 +67,7 @@ use crate::landing_checks::LandingRules;
 use crate::landing_queue::{Holder, LandingLock, LockRefused, QueueSlot};
 use crate::loader::load_definition_tree;
 use crate::master::{Adoption, MasterStatus, UNCONFIRMED_AUTHORITY_CHANGE};
+use crate::outcome::LandingWait;
 use crate::router::{check_file_op, run_file_ops, staged_file_ops};
 use crate::state::StateWriter;
 use bongos_work_model::commands::Context as WorkContext;
@@ -206,7 +207,7 @@ pub enum LandingEvent {
     },
     Checking,
     Waiting {
-        reason: String,
+        reason: crate::LandingWait,
         /// How many approval rows of the change the landing had read when it announced the
         /// wait (rows are only ever added); 0 for a wait that is not for approval.
         approvals: usize,
@@ -1149,7 +1150,9 @@ impl ProjectRepo {
                     self.engine.emit(
                         change_id,
                         LandingEvent::Waiting {
-                            reason: approval.waiting_reason().unwrap_or_default(),
+                            reason: LandingWait::relayed(
+                                approval.waiting_reason().unwrap_or_default(),
+                            ),
                             approvals: rows.len(),
                         },
                     );
@@ -2216,7 +2219,7 @@ impl ProjectRepo {
                         self.engine.emit(
                             change_id,
                             LandingEvent::Waiting {
-                                reason,
+                                reason: LandingWait::relayed(reason),
                                 approvals: 0,
                             },
                         );
@@ -2243,7 +2246,7 @@ impl ProjectRepo {
                         self.engine.emit(
                             change_id,
                             LandingEvent::Waiting {
-                                reason: WAITING_MASTER_SPLIT.to_string(),
+                                reason: LandingWait::MasterSplit,
                                 approvals: 0,
                             },
                         );
@@ -2283,7 +2286,7 @@ impl ProjectRepo {
                         self.engine.emit(
                             change_id,
                             LandingEvent::Waiting {
-                                reason: WAITING_MASTER_SPLIT.to_string(),
+                                reason: LandingWait::MasterSplit,
                                 approvals: 0,
                             },
                         );

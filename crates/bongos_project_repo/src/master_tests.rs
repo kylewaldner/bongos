@@ -13,9 +13,9 @@ use crate::test_support::{
     new_copy, outside_commit, outside_document, person, reopen, request, run_git, start, verified,
 };
 use crate::{
-    HistoryKind, LandingEvent, LandingResult, MASTER_IS_SPLIT, MasterStatus, NOT_A_LANDING,
-    ProjectRepo, Recovery, RepoEvent, SplitResolution, StateApplyHooks, UNAPPROVED_OUTSIDE_CHANGE,
-    WAITING_MASTER_SPLIT, landed_ref, outside_ref,
+    HistoryKind, LandingEvent, LandingResult, LandingWait, MASTER_IS_SPLIT, MasterStatus,
+    NOT_A_LANDING, ProjectRepo, Recovery, RepoEvent, SplitResolution, StateApplyHooks,
+    UNAPPROVED_OUTSIDE_CHANGE, landed_ref, outside_ref,
 };
 
 /// A project whose first change has landed, so there is a verified commit, pushing to a bare
@@ -480,7 +480,7 @@ fn a_lane_landing_during_the_split_waits_and_resumes_after_the_resolve() {
             if change == lane_id
                 && event
                     == (LandingEvent::Waiting {
-                        reason: WAITING_MASTER_SPLIT.to_string(),
+                        reason: LandingWait::MasterSplit,
                         approvals: 0,
                     })
             {

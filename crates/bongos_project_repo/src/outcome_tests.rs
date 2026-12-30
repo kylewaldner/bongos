@@ -695,7 +695,7 @@ fn of_event_for_every_ended_kind_and_refusal() {
 fn of_event_is_none_while_the_landing_goes_on() {
     let table = [
         LandingEvent::Waiting {
-            reason: s("waiting: master is split"),
+            reason: LandingWait::MasterSplit,
             approvals: 0,
         },
         LandingEvent::Checking,

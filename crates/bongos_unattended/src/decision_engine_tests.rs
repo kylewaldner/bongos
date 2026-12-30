@@ -243,7 +243,9 @@ async fn an_overturn_from_the_command_line_waits_for_a_person(
         }
     };
     assert!(
-        reason.contains("overturned-decision: overturns decision d-1; a person approves it"),
+        reason
+            .to_string()
+            .contains("overturned-decision: overturns decision d-1; a person approves it"),
         "{reason}"
     );
     assert_eq!(main(&project), before);
@@ -310,7 +312,9 @@ async fn an_overturn_from_a_client_window_waits_for_its_persons_signed_approval(
         }
     };
     assert!(
-        reason.contains("overturned-decision: overturns decision d-1; a person approves it"),
+        reason
+            .to_string()
+            .contains("overturned-decision: overturns decision d-1; a person approves it"),
         "{reason}"
     );
     assert_eq!(main(&project), before);
@@ -348,7 +352,9 @@ async fn an_overturn_from_a_client_window_waits_for_its_persons_signed_approval(
         }
     };
     assert!(
-        reason.contains("overturned-decision: overturns decision d-2; a person approves it"),
+        reason
+            .to_string()
+            .contains("overturned-decision: overturns decision d-2; a person approves it"),
         "{reason}"
     );
     assert_eq!(main(&project), landed);
