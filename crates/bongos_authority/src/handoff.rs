@@ -312,11 +312,7 @@ pub(crate) fn group_file(group: &str) -> Result<RelPathBuf> {
 /// The trigger records of the triggers file: a mark (the hosted record's layout, never the local
 /// record) for each entry of its `trigger` table that has a last slot or tip to carry over;
 /// the other triggers get no record, so the first sighting on the remote creates it.
-fn trigger_records(
-    path: &str,
-    text: &str,
-    engine: &EngineId,
-) -> Result<Vec<(RecordKey, String)>> {
+fn trigger_records(path: &str, text: &str, engine: &EngineId) -> Result<Vec<(RecordKey, String)>> {
     if path != TRIGGERS_EXPORTER {
         bail!("{path} is not a file of the triggers state");
     }
