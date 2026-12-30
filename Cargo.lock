@@ -2950,6 +2950,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_integration_gpui"
+version = "0.1.0"
+dependencies = [
+ "bongos_core",
+ "gpui",
+]
+
+[[package]]
 name = "bongos_isearch"
 version = "0.1.0"
 dependencies = [
@@ -3113,6 +3121,7 @@ dependencies = [
  "async_zip",
  "base64 0.22.1",
  "bongos_core",
+ "bongos_integration_gpui",
  "bongos_language_status",
  "chrono",
  "collections",

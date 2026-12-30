@@ -29,6 +29,7 @@ async-trait.workspace = true
 async_zip.workspace = true
 base64.workspace = true
 bongos_core.workspace = true
+bongos_integration_gpui.workspace = true
 bongos_language_status.workspace = true
 chrono.workspace = true
 collections.workspace = true
