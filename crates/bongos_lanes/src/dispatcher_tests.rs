@@ -1318,6 +1318,22 @@ async fn another_refusal_halts_the_lane_and_its_task(cx: &mut TestAppContext) {
     assert_eq!(owner.reason.as_deref(), Some("Workflow w is not valid."));
 }
 
+// A run's own state (loaded twice, a drain, its cost cap, no try or wait to act on) is the job's,
+// not the machine's: the lane halts on it as on an I/O refusal.
+#[test]
+fn a_runtime_refusal_is_not_an_environment_refusal() {
+    for kind in [
+        RefusalKind::AlreadyLoaded,
+        RefusalKind::Draining,
+        RefusalKind::OverCap,
+        RefusalKind::NoTry,
+        RefusalKind::NotWaiting,
+        RefusalKind::Io,
+    ] {
+        assert!(!crate::dispatcher::environment_refusal(kind), "{kind:?}");
+    }
+}
+
 // A run waiting on the person keeps its lane running; a cancel pauses the lane and the owner
 // keeps the task.
 #[gpui::test]
