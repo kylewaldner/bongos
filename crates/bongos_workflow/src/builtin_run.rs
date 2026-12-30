@@ -141,14 +141,18 @@ fn follow_checkouts(checkouts: Checkouts, cx: &mut gpui::App) {
         *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
         let open = bongos_work::OpenProjectRepos::global(cx);
         let open_ships = open.clone();
+        let open_named = open.clone();
         crate::repo_access::set_open_declared(move || open_declared_access(&open));
         crate::repo_access::set_open_ships(move || open_declared_ships(&open_ships));
+        crate::repo_access::set_open_named(move || with_named_tokens(&open_named.list()));
         crate::repo_access::set_declared(declared_access(cx));
         crate::repo_access::set_ships(repository_ships(cx));
+        crate::repo_access::set_named(listed_with_named_tokens(cx));
         cx.observe_global::<::settings::SettingsStore>(move |cx| {
             *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
             crate::repo_access::set_declared(declared_access(cx));
             crate::repo_access::set_ships(repository_ships(cx));
+            crate::repo_access::set_named(listed_with_named_tokens(cx));
         })
         .detach();
     }
@@ -239,6 +243,32 @@ fn open_declared_ships(open: &bongos_work::OpenProjectRepos) -> Vec<(String, boo
         }
     }
     found
+}
+
+/// The repositories with named tokens that the listed projects declare, as the settings are read.
+fn listed_with_named_tokens(cx: &gpui::App) -> Vec<String> {
+    use ::settings::Settings as _;
+    if bongos_work::WorkSettings::try_get(cx).is_none() {
+        return Vec::new();
+    }
+    with_named_tokens(&bongos_work::OpenProjectRepos::listed(cx))
+}
+
+/// The names of the repositories the projects `loaded` declare with a `tokens` table: their
+/// other tokens are known only when [`declared_access_of`] keeps them.
+fn with_named_tokens(loaded: &[Arc<bongos_project_repo::LoadedProject>]) -> Vec<String> {
+    let mut named: Vec<String> = Vec::new();
+    for loaded in loaded {
+        let Some(project) = loaded.definitions().project.clone() else {
+            continue;
+        };
+        for declared in bongos_project_repo_model::declared_repositories(&project) {
+            if !declared.named_tokens.is_empty() && !named.contains(&declared.name) {
+                named.push(declared.name);
+            }
+        }
+    }
+    named
 }
 
 /// The repositories with a URL and a token that the projects open in `open` declare now, the first

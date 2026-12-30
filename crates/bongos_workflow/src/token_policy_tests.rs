@@ -331,6 +331,30 @@ fn node_token_unread_reads_the_repositories_declared_without_a_token() {
 }
 
 #[test]
+fn node_token_unread_refuses_a_repository_with_named_tokens_and_no_url() {
+    let root = TempDir::new().unwrap();
+    let definition = parse(SHIP_PR).unwrap();
+    let mut binding: RunBinding = crate::dispatch_tests::binding(root.path(), "ship PR");
+    binding.setup.env = token_edits();
+    binding.setup.repositories = vec!["lib".to_string()];
+    let mut facts = token_facts("ship PR", "shipped");
+    facts.repository = Some("lib".to_string());
+    binding.setup.gate = Some(facts);
+    binding.setup.token_grants = TokenGrants::Unread("not readable".to_string());
+    {
+        let _declared =
+            DeclaredOnThisThread::with_names(vec![app_access()], vec!["lib".to_string()])
+                .with_named_tokens(vec!["lib".to_string()]);
+        assert!(matches!(
+            node_edits_for(&binding, &definition, "publish"),
+            Err(TokenRefusal::Unread { reason, .. }) if reason.contains("repository lib")
+        ));
+    }
+    let _declared = DeclaredOnThisThread::with_names(vec![app_access()], vec!["lib".to_string()]);
+    assert!(node_edits_for(&binding, &definition, "publish").is_ok());
+}
+
+#[test]
 fn token_in_with_env_names_only_a_token_not_held() {
     let edits = token_edits();
     let read = read_grants(Vec::new());

@@ -358,3 +358,15 @@ fn merge_is_ship_is_the_tasks_own_then_its_repositorys_then_on() {
     assert!(!ships_on_merge(&known[..1], &[], None));
     assert!(ships_on_merge(&known, &[], None));
 }
+
+#[test]
+fn declared_names_leave_out_a_repository_with_named_tokens_not_declared() {
+    use crate::repo_access::names_of;
+    let known = vec!["app".to_string(), "lib".to_string(), "site".to_string()];
+    let named = vec!["app".to_string(), "lib".to_string()];
+    // "app" is declared, so its other tokens are known; "lib" has named tokens and no entry.
+    assert_eq!(
+        names_of(&[access("app", "T")], known, &named),
+        vec!["app".to_string(), "site".to_string()]
+    );
+}
