@@ -3123,6 +3123,7 @@ dependencies = [
  "bongos_core",
  "bongos_integration_gpui",
  "bongos_language_status",
+ "bongos_server_install",
  "chrono",
  "collections",
  "editor",
@@ -4368,6 +4369,38 @@ dependencies = [
  "workspace",
  "zbus",
  "zed_actions",
+]
+
+[[package]]
+name = "bongos_server_install"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-compression",
+ "async-fs",
+ "async-tar",
+ "async_zip",
+ "base64 0.22.1",
+ "bongos_core",
+ "bongos_integration_gpui",
+ "chrono",
+ "collections",
+ "futures 0.3.32",
+ "gpui",
+ "http_client",
+ "log",
+ "lsp",
+ "reqwest_client",
+ "ring",
+ "serde",
+ "serde_json",
+ "settings",
+ "sha2",
+ "task",
+ "tempfile",
+ "tiny_http",
+ "toml 0.8.23",
+ "util",
 ]
 
 [[package]]

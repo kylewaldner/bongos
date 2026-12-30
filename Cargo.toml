@@ -233,6 +233,7 @@ bongos_inbox_engine = { path = "crates/bongos_inbox_engine" }
 bongos_inbox_model = { path = "crates/bongos_inbox_model" }
 bongos_java = { path = "crates/bongos_java" }
 bongos_kotlin = { path = "crates/bongos_kotlin" }
+bongos_server_install = { path = "crates/bongos_server_install" }
 bongos_language_status = { path = "crates/bongos_language_status" }
 bongos_linear = { path = "crates/bongos_linear" }
 bongos_linear_model = { path = "crates/bongos_linear_model" }

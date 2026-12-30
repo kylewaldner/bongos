@@ -27,7 +27,7 @@ pub fn server_name(server: KotlinServerKind) -> &'static str {
 
 /// The contents of the marker file.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Marker {
+pub struct Marker {
     pub version: String,
     pub sha256: String,
 }
@@ -49,7 +49,7 @@ pub fn check_installed(
 }
 
 /// `check_installed` for a version directory.
-pub(crate) fn check_dir(dir: &Path, entry: &ManifestEntry) -> Option<LanguageServerBinary> {
+pub fn check_dir(dir: &Path, entry: &ManifestEntry) -> Option<LanguageServerBinary> {
     let marker: Marker = serde_json::from_str(&fs::read_to_string(dir.join(MARKER)).ok()?).ok()?;
     if marker.version != entry.version || !marker.sha256.eq_ignore_ascii_case(&entry.sha256) {
         return None;
