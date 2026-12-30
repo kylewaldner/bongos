@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bongos_integration_core::Secret;
+use bongos_integration_core::{BusyGuards, Secret};
 use bongos_integration_gpui::{CredentialSlot, ReadErrorMode, SlotSpec};
 use bongos_slack_model::scopes::{SCOPES, missing_scopes};
 use bongos_slack_model::token::SlackKey;
@@ -324,8 +324,9 @@ pub fn check_scopes(granted: &[String]) -> Result<(), ConnectError> {
 pub struct SlackConnection {
     dir: PathBuf,
     connection: Option<Connection>,
-    /// A connect or a disconnect is running.
-    busy: bool,
+    /// Held by the connect or the disconnect that runs, for as long as it runs: dropping its guard
+    /// (when it finishes, fails, or returns early) frees it.
+    busy: BusyGuards<()>,
     /// Bumped whenever `connection` changes, so a client or cache of an earlier connection is
     /// never used for a later one.
     generation: u64,
@@ -346,7 +347,7 @@ pub fn install(dir: PathBuf, cx: &mut App) {
     cx.set_global(SlackConnection {
         dir,
         connection,
-        busy: false,
+        busy: BusyGuards::new(),
         generation: next_generation(),
     });
 }
@@ -359,6 +360,13 @@ pub fn install_credentials_provider(provider: Arc<dyn CredentialsProvider>, cx: 
 
 fn credentials(cx: &App) -> Arc<dyn CredentialsProvider> {
     Slot::credentials(cx)
+}
+
+impl SlackConnection {
+    /// Whether a connect or a disconnect holds the guard now. Probes by acquiring and dropping it.
+    fn is_busy(&self) -> bool {
+        self.busy.try_acquire(()).is_err()
+    }
 }
 
 fn state_mut(cx: &mut App) -> &mut SlackConnection {
@@ -379,7 +387,7 @@ pub fn current(cx: &App) -> Option<Connection> {
 /// generation, so the service drops the client and the caches of the earlier connection.
 pub fn reload(found: Option<Connection>, cx: &mut App) {
     let state = state_mut(cx);
-    if state.busy || state.connection == found {
+    if state.is_busy() || state.connection == found {
         return;
     }
     state.connection = found;
@@ -406,7 +414,7 @@ pub fn read_token(cx: &App) -> Task<Result<Option<SlackToken>, String>> {
 /// Whether a connect or a disconnect is running.
 pub fn is_busy(cx: &App) -> bool {
     cx.try_global::<SlackConnection>()
-        .is_some_and(|state| state.busy)
+        .is_some_and(SlackConnection::is_busy)
 }
 
 /// The Slack directory installed, or the default one before [`install`].
@@ -436,15 +444,15 @@ pub fn connect(
     let Some(secret) = Secret::<SlackKey>::new(token.secret()) else {
         return Task::ready(Err(ConnectError::Token(TokenError::NotAToken)));
     };
-    if state_mut(cx).busy {
+    // Held until the connect ends; an early return below drops it and frees the next connect.
+    let Ok(busy) = state_mut(cx).busy.try_acquire(()) else {
         return Task::ready(Err(ConnectError::AlreadyRunning));
-    }
+    };
     let Ok(client) = client::client(Some(&token), cx) else {
         return Task::ready(Err(ConnectError::NoClient));
     };
     let provider = credentials(cx);
     let state = state_mut(cx);
-    state.busy = true;
     let dir = state.dir.clone();
     let previous_team = state
         .connection
@@ -493,8 +501,8 @@ pub fn connect(
             }
         }
         cx.update(|cx| {
+            drop(busy);
             let state = state_mut(cx);
-            state.busy = false;
             match &result {
                 Ok(connection) => {
                     state.connection = Some(connection.clone());
@@ -535,15 +543,14 @@ pub fn install_disconnect_hook(hook: fn(&App), cx: &mut App) {
 /// Deletes the secret, then `allowed.toml`, then `connection.toml`, then runs the disconnect hook
 /// if one is installed. A failure to delete the secret stops there and keeps the connection.
 pub fn disconnect(cx: &mut App) -> Task<Result<(), DisconnectError>> {
-    if state_mut(cx).busy {
+    let Ok(busy) = state_mut(cx).busy.try_acquire(()) else {
         return Task::ready(Err(DisconnectError::AlreadyRunning));
-    }
+    };
     if state_mut(cx).connection.is_none() {
         return Task::ready(Err(DisconnectError::NotConnected));
     }
     let provider = credentials(cx);
     let state = state_mut(cx);
-    state.busy = true;
     let dir = state.dir.clone();
     cx.spawn(async move |cx| {
         let result = async {
@@ -557,8 +564,8 @@ pub fn disconnect(cx: &mut App) -> Task<Result<(), DisconnectError>> {
         }
         .await;
         cx.update(|cx| {
+            drop(busy);
             let state = state_mut(cx);
-            state.busy = false;
             if !matches!(result, Err(DisconnectError::SecretStore(_))) {
                 state.connection = None;
                 state.generation = next_generation();
