@@ -1480,3 +1480,23 @@ fn a_snapshot_on_top_of_the_tip_is_where_a_branch_made_from_origin_starts() {
         None
     );
 }
+
+#[test]
+fn the_setup_marker_directory_is_the_work_repositorys_whatever_git_variables_are_inherited() {
+    use crate::hostile_fixture::{assert_child_passes, pair, repository, work_directory};
+
+    if bongos_git::testing::in_hostile_child() {
+        let work = work_directory();
+        let found = smol::block_on(git_dir(&work)).expect("the git directory");
+        assert_eq!(found, work.join(".git"));
+        return;
+    }
+    let (_temp, decoy, work) = pair();
+    repository(&decoy);
+    repository(&work);
+    assert_child_passes(
+        "branch_sync::tests::the_setup_marker_directory_is_the_work_repositorys_whatever_git_variables_are_inherited",
+        &decoy,
+        &work,
+    );
+}
