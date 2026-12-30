@@ -2,10 +2,11 @@
 //! in flight. Nothing here runs on a timer or in the background; every request belongs to a
 //! command, and the gate is open only inside one.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use bongos_integration_core::{BusyGuards, IntegrationStatus, Link, TokenFact};
+use bongos_integration_gpui::IntegrationStatuses;
 use bongos_notion_model::{
     ApiError, BlockId, ChildrenPage, NewBlock, NotionApi, PageId, types::Block, types::Page,
 };
@@ -49,7 +50,6 @@ pub struct Busy {
 #[derive(Default)]
 struct Shared {
     commands: Mutex<Vec<CommandKind>>,
-    busy: Mutex<HashSet<PathBuf>>,
 }
 
 /// While alive, the gate is open. Dropping it closes the command's scope.
@@ -74,20 +74,12 @@ impl Drop for CommandGuard {
 }
 
 /// Marks a document as having a command in flight until dropped.
-pub struct BusyGuard {
-    shared: Arc<Shared>,
-    path: PathBuf,
-}
-
-impl Drop for BusyGuard {
-    fn drop(&mut self) {
-        self.shared.busy.lock().unwrap().remove(&self.path);
-    }
-}
+pub type BusyGuard = bongos_integration_core::BusyGuard<PathBuf>;
 
 pub struct NotionSync {
     api: Arc<dyn NotionApi>,
-    has_token: bool,
+    link: Link,
+    busy: BusyGuards<PathBuf>,
     shared: Arc<Shared>,
 }
 
@@ -100,10 +92,33 @@ impl NotionSync {
     pub fn init(cx: &mut App, api: Arc<dyn NotionApi>) {
         let entity = cx.new(|_| NotionSync {
             api,
-            has_token: false,
+            link: Link::default(),
+            busy: BusyGuards::new(),
             shared: Arc::default(),
         });
-        cx.set_global(GlobalNotionSync(entity));
+        cx.set_global(GlobalNotionSync(entity.clone()));
+        let status = entity.read(cx).status();
+        publish_status_value(status, cx);
+    }
+
+    pub fn link(&self) -> &Link {
+        &self.link
+    }
+
+    /// What the integrations list shows for Notion.
+    pub fn status(&self) -> IntegrationStatus {
+        IntegrationStatus {
+            name: "Notion",
+            state: self.link.state(),
+            detail: None,
+            chips: Vec::new(),
+            counters: Default::default(),
+        }
+    }
+
+    /// Publishes [`NotionSync::status`] to the shared statuses.
+    pub fn publish_status(&self, cx: &mut App) {
+        publish_status_value(self.status(), cx);
     }
 
     pub fn global(cx: &App) -> Entity<NotionSync> {
@@ -120,17 +135,21 @@ impl NotionSync {
     }
 
     pub fn has_token(&self) -> bool {
-        self.has_token
+        self.link.token != TokenFact::Absent
     }
 
     /// Records whether a token is stored.
     pub fn set_has_token(&mut self, has_token: bool) {
-        self.has_token = has_token;
+        if has_token {
+            self.link.accept_token();
+        } else {
+            self.link.clear_token();
+        }
     }
 
     /// Whether a command is in flight on `path`.
     pub fn is_busy(&self, path: &Path) -> bool {
-        self.shared.busy.lock().unwrap().contains(path)
+        self.busy.is_busy(&path.to_path_buf())
     }
 
     /// Refuses while the sync is off, without a token, and outside a command.
@@ -138,7 +157,7 @@ impl NotionSync {
         if !notion_enabled(cx) {
             return Err(GateError::Disabled);
         }
-        if !self.has_token {
+        if !self.has_token() {
             return Err(GateError::NoToken);
         }
         if self.shared.commands.lock().unwrap().is_empty() {
@@ -153,7 +172,7 @@ impl NotionSync {
         if !notion_enabled(cx) {
             return Err(GateError::Disabled);
         }
-        if !self.has_token {
+        if !self.has_token() {
             return Err(GateError::NoToken);
         }
         self.shared.commands.lock().unwrap().push(kind);
@@ -166,17 +185,15 @@ impl NotionSync {
     /// Claims the document at `path` (its canonical markdown path) for one command. A second claim
     /// while the first guard lives is refused; `title` words the refusal.
     pub fn claim_document(&self, path: &Path, title: &str) -> Result<BusyGuard, Busy> {
-        let mut busy = self.shared.busy.lock().unwrap();
-        if !busy.insert(path.to_path_buf()) {
-            return Err(Busy {
-                title: title.to_string(),
-            });
-        }
-        Ok(BusyGuard {
-            shared: self.shared.clone(),
-            path: path.to_path_buf(),
+        self.busy.try_acquire(path.to_path_buf()).map_err(|_| Busy {
+            title: title.to_string(),
         })
     }
+}
+
+pub(crate) fn publish_status_value(status: IntegrationStatus, cx: &mut App) {
+    IntegrationStatuses::init(cx);
+    IntegrationStatuses::global(cx).update(cx, |statuses, cx| statuses.publish(status, cx));
 }
 
 /// The API until a client is installed: every request is refused as unauthorized.
