@@ -349,7 +349,7 @@ fn a_refused_attestation_starts_no_quick_edit() {
     let error =
         block_on(repo.quick_edit(edit, Some(PersonAtKeyboard::for_test_refused()), start()))
             .unwrap_err();
-    assert_eq!(error.to_string(), crate::approval::NEEDS_A_WINDOW);
+    assert_eq!(error.to_string(), crate::RepoError::NeedsWindow.to_string());
     assert!(repo.read_state(|read| read.changes()).unwrap().is_empty());
     assert_eq!(crate::test_support::refs(&repo), refs_before);
 

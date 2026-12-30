@@ -28,7 +28,7 @@ use futures::FutureExt as _;
 use futures::future::Either;
 use serde::Serialize;
 
-use crate::approval::{NEEDS_A_WINDOW, PersonGrant};
+use crate::approval::PersonGrant;
 use crate::changes::ChangeFilter;
 use crate::create::ProjectRepo;
 use crate::git::{CommitId, TreeRef};
@@ -38,6 +38,7 @@ use crate::moves::{
     MovePhase, MoveRecord, MoveRole, claim, holding_dir, read_record, release_claims, write_record,
 };
 use crate::outcome::LandingWait;
+use crate::repo_error::RepoError;
 use crate::working_copies::AbandonRefused;
 
 /// What a move ended as.
@@ -574,7 +575,7 @@ impl MoveCoordinator {
     pub async fn reconfirm(&self, ctx: &mut WorkContext, now: DateTime<Utc>) -> Result<()> {
         let person = PersonGrant::from_context(ctx)
             .map(PersonGrant::into_name)
-            .ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+            .ok_or(RepoError::NeedsWindow)?;
         let record = self.record()?;
         if !matches!(
             record.phase,

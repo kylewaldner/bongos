@@ -19,7 +19,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::adoption::{adoption_row, record_adoption};
-use crate::approval::{NEEDS_A_WINDOW, PersonGrant};
+use crate::approval::PersonGrant;
 use crate::authority::{AUTHORITY_NAMESPACE, FetchedMain, RemoteMain};
 use crate::changes::ChangeState;
 use crate::create::{MAIN_BRANCH, ProjectRepo};
@@ -31,6 +31,7 @@ use crate::landing::{
 use crate::landing_queue::{Holder, LandingLock, LockRefused};
 use crate::loader::load_definition_tree;
 use crate::outcome::LandingRefusal;
+use crate::repo_error::RepoError;
 use crate::state::StateWriter;
 use crate::working_copies::WorkingCopy;
 
@@ -1010,7 +1011,7 @@ impl ProjectRepo {
     ) -> Result<String> {
         let mut ctx = WorkContext::at_keyboard(marker);
         let author = ctx.author.clone();
-        let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+        let grant = PersonGrant::from_context(&mut ctx).ok_or(RepoError::NeedsWindow)?;
         if self.writer_or_error().is_err() && self.sink().is_some() {
             let outside = self
                 .outside_change()?
@@ -1115,7 +1116,7 @@ impl ProjectRepo {
     ) -> Result<Resolved> {
         let mut ctx = WorkContext::at_keyboard(marker);
         let author = ctx.author.clone();
-        let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+        let grant = PersonGrant::from_context(&mut ctx).ok_or(RepoError::NeedsWindow)?;
         if self.writer_or_error().is_err() && self.sink().is_some() {
             if keep != SplitResolution::KeepBongos {
                 bail!(

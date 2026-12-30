@@ -50,9 +50,7 @@ use futures::future::Either;
 use serde::{Deserialize, Serialize};
 
 use crate::amending::Amended;
-use crate::approval::{
-    ApprovalRow, NEEDS_A_WINDOW, NOT_A_HANDOFF_CHANGE, PersonGrant, approved_line,
-};
+use crate::approval::{ApprovalRow, NOT_A_HANDOFF_CHANGE, PersonGrant, approved_line};
 use crate::authority::{
     FetchedMain, LandingRoute, MergedRequest, RemoteLanding, RemoteLock, RemoteMain, RequestToSend,
     SentRequest, StateError,
@@ -68,6 +66,7 @@ use crate::landing_queue::{Holder, LandingLock, LockRefused, QueueSlot};
 use crate::loader::load_definition_tree;
 use crate::master::{Adoption, MasterStatus};
 use crate::outcome::{LandingEnd, LandingRefusal, LandingWait};
+use crate::repo_error::RepoError;
 use crate::router::{check_file_op, run_file_ops, staged_file_ops};
 use crate::state::StateWriter;
 use bongos_work_model::commands::Context as WorkContext;
@@ -773,7 +772,7 @@ impl ProjectRepo {
         now: DateTime<Utc>,
         checks: Option<LandingRules>,
     ) -> Result<LandingResult> {
-        let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+        let grant = PersonGrant::from_context(&mut ctx).ok_or(RepoError::NeedsWindow)?;
         self.land_person_grant(change_id, request, grant, now, checks)
             .await
     }
@@ -796,7 +795,7 @@ impl ProjectRepo {
         if !self.is_handoff_change(&row).await? {
             bail!(NOT_A_HANDOFF_CHANGE);
         }
-        let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+        let grant = PersonGrant::from_context(&mut ctx).ok_or(RepoError::NeedsWindow)?;
         self.land_person_grant(change_id, request, grant, now, None)
             .await
     }
@@ -822,7 +821,7 @@ impl ProjectRepo {
             bail!(NOT_A_HANDOFF_CHANGE);
         }
         let grant = PersonGrant::from_context(&mut ctx)
-            .ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?
+            .ok_or(RepoError::NeedsWindow)?
             .with_handoff_proof(line);
         if self.works_through_host() {
             bail!(
