@@ -1,6 +1,7 @@
 //! Installing pinned language servers: the pinned manifest, its signed remote updates, the cache of
 //! fetched manifests, the install locks, the installer itself and which build a start resolves to.
 
+mod delegate_download;
 pub mod install;
 pub mod installed;
 pub mod locks;
