@@ -160,7 +160,11 @@ impl GiveBackSeams for Fake {
             this_run: Some(&holder) == self.this_run.as_ref(),
             run: Some(holder),
             succeeded: self.succeeded,
-            usage_ends: self.record.as_ref().and_then(|r| r.note.as_ref()).map_or(0, |n| n.usage_ends),
+            usage_ends: self
+                .record
+                .as_ref()
+                .and_then(|r| r.note.as_ref())
+                .map_or(0, |n| n.usage_ends),
         });
         if self.lane_releases_after_read
             && let Some(record) = self.record.as_mut()
@@ -632,7 +636,11 @@ fn finish_a_usage_limit_writes_the_pause_and_does_not_count() {
 #[test]
 fn finish_a_usage_limit_with_no_reset_time_writes_a_default_pause_and_counts_the_end() {
     let mut fake = Fake::holding(run("7", 1), run("7", 1));
-    let done = give_back(&mut fake, &request(Caller::End, ended(EndClass::UsageLimit))).unwrap();
+    let done = give_back(
+        &mut fake,
+        &request(Caller::End, ended(EndClass::UsageLimit)),
+    )
+    .unwrap();
     let until = NOW + 30 * 60;
     assert_eq!(fake.pause, Some(until));
     assert_eq!(done.paused, Some(until));
@@ -659,7 +667,11 @@ fn finish_repeated_usage_limits_with_no_reset_time_grow_the_pause_and_end_in_a_h
     for _ in 0..3 {
         fake.record.as_mut().unwrap().owner = Some(run("7", 1));
         fake.pause = None;
-        give_back(&mut fake, &request(Caller::End, ended(EndClass::UsageLimit))).unwrap();
+        give_back(
+            &mut fake,
+            &request(Caller::End, ended(EndClass::UsageLimit)),
+        )
+        .unwrap();
         minutes.push((fake.pause.unwrap() - NOW) / 60);
     }
     assert_eq!(minutes, [30, 60, 120]);
@@ -682,7 +694,11 @@ fn finish_a_no_reset_pause_never_passes_the_longest_pause() {
         note = after(Some(&note), end, TREE);
     }
     fake.record.as_mut().unwrap().note = Some(note);
-    give_back(&mut fake, &request(Caller::End, ended(EndClass::UsageLimit))).unwrap();
+    give_back(
+        &mut fake,
+        &request(Caller::End, ended(EndClass::UsageLimit)),
+    )
+    .unwrap();
     assert_eq!(fake.pause, Some(NOW + 360 * 60));
 }
 

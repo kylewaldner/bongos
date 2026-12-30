@@ -824,10 +824,7 @@ impl HostedSettings {
                 ("queued_grace_minutes", &mut timing.queued_grace_minutes),
                 ("idle_exit_seconds", &mut timing.idle_exit_seconds),
                 ("max_pause_minutes", &mut timing.max_pause_minutes),
-                (
-                    "no_reset_pause_minutes",
-                    &mut timing.no_reset_pause_minutes,
-                ),
+                ("no_reset_pause_minutes", &mut timing.no_reset_pause_minutes),
                 ("max_attempts", &mut timing.max_attempts),
                 ("max_limit_ends", &mut timing.max_limit_ends),
                 ("max_failed_starts", &mut timing.max_failed_starts),
@@ -1126,10 +1123,7 @@ impl HostedSettings {
         }
         if timing.no_reset_pause_minutes > timing.max_pause_minutes {
             problem(
-                &[
-                    "timing.no_reset_pause_minutes",
-                    "timing.max_pause_minutes",
-                ],
+                &["timing.no_reset_pause_minutes", "timing.max_pause_minutes"],
                 format!(
                     "no_reset_pause_minutes ({}) is above max_pause_minutes ({})",
                     timing.no_reset_pause_minutes, timing.max_pause_minutes
