@@ -523,6 +523,51 @@ async fn without_the_hook_the_change_waits_for_a_person_and_the_step_stays_held(
     assert!(!working_copies_left(&world));
 }
 
+// A workflow's change landing while master is split waits for the split to resolve, and the run
+// view shows the split rather than a wait for approval.
+#[gpui::test]
+async fn a_change_landing_while_master_is_split_shows_the_split_wait(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, Approval::Hook);
+    let mut events = world.repo.landing_events();
+    world
+        .repo
+        .plant_split_master_for_test(&bongos_project_repo::SplitMaster {
+            change_id: "earlier".to_string(),
+            main: "main-commit".to_string(),
+            verified: "verified-commit".to_string(),
+            old: "old-commit".to_string(),
+        })
+        .unwrap();
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "create", "parent": RUN_TASK, "goal": "Wait for the split" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let receipt = world.submit(submission, cx);
+    let (change_id, _) = wait_for_event(&mut events, |_, event| {
+        matches!(
+            event,
+            LandingEvent::Waiting {
+                reason: bongos_project_repo::LandingWait::MasterSplit,
+                ..
+            }
+        )
+    })
+    .await;
+
+    let pending = world.sink.pending();
+    let line = cx.update(|cx| LandingStatus(pending.clone()).status(&run, &plan_key(), cx));
+    assert_eq!(
+        line.unwrap().line,
+        format!("landing: master is split in {PROJECT_TITLE}")
+    );
+
+    cx.update(|cx| world.repo.abandon(&change_id, cx))
+        .await
+        .unwrap();
+    receipt.await;
+}
+
 /// A landing check with no verdict on its first call, then a pass.
 struct NoVerdictOnce(AtomicBool);
 
