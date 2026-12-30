@@ -78,6 +78,9 @@ const KNOWN_RECORDS: [&str; 5] = [
 pub const FIRING_PREFIX: &str = "firing-";
 /// The timer workflow file the chain starts.
 pub const TIMER_WORKFLOW: &str = "bongos-timer.yml";
+
+/// How many times the pass asks for one run listing when the answer is a transient error.
+const RUNS_LIST_ATTEMPTS: u32 = 3;
 /// The failure reason a provider's rate limit gives.
 pub const HOSTING_RATE_LIMIT: &str = "HostingRateLimit";
 /// How many runs of one workflow file a pass lists.
@@ -232,6 +235,9 @@ pub trait PassSeams {
     fn fix_pass(&mut self) -> FixPass {
         FixPass::default()
     }
+    /// The pause before the pass asks again after a transient failed listing. It does nothing
+    /// until a host that can block builds it (a test never sleeps).
+    fn pause(&mut self, _duration: std::time::Duration) {}
 }
 
 /// What the fix links' plan leaves for the pass to write after its report-only return.
@@ -548,8 +554,13 @@ pub enum PassError {
     NotDispatcher(String),
     /// The shared state could not be read or written.
     State(String),
-    /// A run listing failed: nothing was started.
-    RunsList { workflow: String, error: String },
+    /// A run listing failed: nothing was started. `timer` is what became of the timer, which a
+    /// failed pass re-arms so the next pass still runs.
+    RunsList {
+        workflow: String,
+        error: String,
+        timer: TimerOutcome,
+    },
 }
 
 impl std::fmt::Display for PassError {
@@ -560,10 +571,22 @@ impl std::fmt::Display for PassError {
                 "github dispatch runs as engine {DISPATCHER_ENGINE}, not {engine}"
             ),
             PassError::State(error) => write!(f, "the shared state: {error}; nothing was started"),
-            PassError::RunsList { workflow, error } => write!(
-                f,
-                "listing the runs of {workflow} failed: {error}; nothing was started"
-            ),
+            PassError::RunsList {
+                workflow,
+                error,
+                timer,
+            } => {
+                write!(
+                    f,
+                    "listing the runs of {workflow} failed: {error}; nothing was started"
+                )?;
+                match timer {
+                    TimerOutcome::Started => write!(f, "; timer: started {TIMER_WORKFLOW}"),
+                    TimerOutcome::WouldStart => write!(f, "; timer: would start {TIMER_WORKFLOW}"),
+                    TimerOutcome::Failed(why) => write!(f, "; timer: failed: {why}"),
+                    TimerOutcome::NotNeeded | TimerOutcome::AlreadyWaiting => Ok(()),
+                }
+            }
         }
     }
 }
@@ -1093,8 +1116,24 @@ pub fn run_pass(
     let mut workflows: Vec<String> = options.kinds.iter().map(|k| workflow_file(k)).collect();
     workflows.push(TIMER_WORKFLOW.to_string());
     let mut rate_limited = false;
+    // The timer is re-armed when a listing fails for good, on the normal path's condition.
+    let early_timer_pending = records
+        .get(&hosted(PASS_RECORD))
+        .and_then(|stored| PassRecord::parse(&stored.body))
+        .and_then(|record| record.timer_started_at)
+        .filter(|at| minutes_between(*at, now) <= timing.start_grace_minutes);
     for workflow in &workflows {
-        match forge.runs_list(&options.call, &options.repo, workflow, RUNS_LIMIT) {
+        let mut attempt = 1;
+        let listing = loop {
+            match forge.runs_list(&options.call, &options.repo, workflow, RUNS_LIMIT) {
+                Err(ForgeError::Offline) if attempt < RUNS_LIST_ATTEMPTS => {
+                    seams.pause(crate::retry::BACKOFF * attempt);
+                    attempt += 1;
+                }
+                other => break other,
+            }
+        };
+        match listing {
             Ok(list) => {
                 if workflow == TIMER_WORKFLOW {
                     timer_live = list
@@ -1119,9 +1158,28 @@ pub fn run_pass(
                 break;
             }
             Err(error) => {
+                let switch_on = settings.switches.dispatch || settings.switches.health_actions;
+                let timer = match (
+                    switch_on && early_timer_pending.is_none(),
+                    options.report_only,
+                ) {
+                    (false, _) => TimerOutcome::NotNeeded,
+                    (true, true) => TimerOutcome::WouldStart,
+                    (true, false) => match forge.workflow_dispatch(
+                        &options.call,
+                        &options.repo,
+                        TIMER_WORKFLOW,
+                        &options.git_ref,
+                        &[],
+                    ) {
+                        Ok(()) => TimerOutcome::Started,
+                        Err(timer_error) => TimerOutcome::Failed(timer_error.to_string()),
+                    },
+                };
                 return Err(PassError::RunsList {
                     workflow: workflow.clone(),
                     error: error.to_string(),
+                    timer,
                 });
             }
         }

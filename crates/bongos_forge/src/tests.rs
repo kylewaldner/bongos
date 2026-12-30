@@ -358,6 +358,24 @@ fn classify_auth_not_found_other_offline() {
 }
 
 #[test]
+fn classify_a_transient_5xx_as_offline() {
+    for text in [
+        "HTTP 500: Internal Server Error",
+        "HTTP 502: Bad Gateway",
+        "HTTP 503: Service Unavailable",
+        "HTTP 504: 504 Gateway Time-out",
+        "gh: bad gateway",
+        "service unavailable",
+    ] {
+        assert_eq!(classify(Some(1), text), ForgeError::Offline, "{text}");
+    }
+    assert_eq!(
+        classify(Some(1), "gh: Not Found (HTTP 404)"),
+        ForgeError::NotFound
+    );
+}
+
+#[test]
 fn classify_a_refused_assignee_apart_from_a_missing_label() {
     assert_eq!(
         classify(Some(1), "could not assign user: 'ghost' not found\n"),
