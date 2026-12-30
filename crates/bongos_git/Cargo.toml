@@ -1,0 +1,26 @@
+[package]
+name = "bongos_git"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_git.rs"
+doctest = false
+
+[features]
+# The `testing` module: re-runs a test in a child that inherits git variables naming a decoy.
+test-support = []
+
+[dependencies]
+bongos_redact.workspace = true
+futures.workspace = true
+thiserror.workspace = true
+util.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
