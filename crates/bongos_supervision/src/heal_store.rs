@@ -9,6 +9,7 @@ use bongos_lanes_model::LaneId;
 use bongos_project_repo::StateWriter;
 use bongos_supervision_model::roll::ROLL_NAMESPACE;
 
+use crate::heal_error::HealError;
 use crate::router_store::SUPERVISION_NAMESPACE;
 
 pub use crate::heal_rows::HEAL_NAMESPACE;
@@ -92,22 +93,22 @@ pub fn json_of(value: &toml::Value) -> Option<&str> {
 /// The project's state store as the coordinator uses it.
 pub trait HealStore: Send + Sync {
     /// The rows of `namespace` whose key starts with `prefix`.
-    fn scan(&self, namespace: &str, prefix: &str) -> Result<Vec<(String, toml::Value)>, String>;
+    fn scan(&self, namespace: &str, prefix: &str) -> Result<Vec<(String, toml::Value)>, HealError>;
     /// Writes every op in one transaction: all of it or none.
-    fn commit(&self, ops: &[HealOp]) -> Result<(), String>;
+    fn commit(&self, ops: &[HealOp]) -> Result<(), HealError>;
 }
 
 /// The store over a project's state writer.
 pub struct StateWriterHealStore(pub Arc<StateWriter>);
 
 impl HealStore for StateWriterHealStore {
-    fn scan(&self, namespace: &str, prefix: &str) -> Result<Vec<(String, toml::Value)>, String> {
+    fn scan(&self, namespace: &str, prefix: &str) -> Result<Vec<(String, toml::Value)>, HealError> {
         self.0
             .read(|read| read.kv(namespace).scan(prefix))
-            .map_err(|error| format!("{error:#}"))
+            .map_err(HealError::Failed)
     }
 
-    fn commit(&self, ops: &[HealOp]) -> Result<(), String> {
+    fn commit(&self, ops: &[HealOp]) -> Result<(), HealError> {
         self.0
             .transact(|tx| {
                 for op in ops {
@@ -130,6 +131,6 @@ impl HealStore for StateWriterHealStore {
                 }
                 Ok(())
             })
-            .map_err(|error| format!("{error:#}"))
+            .map_err(HealError::Failed)
     }
 }

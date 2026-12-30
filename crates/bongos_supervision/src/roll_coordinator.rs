@@ -583,7 +583,7 @@ impl RollCoordinator {
         };
         let mut row = row.clone();
         row.restart = Some(restart);
-        self.store.commit(&[put(stop_key(seq), &row)])
+        Ok(self.store.commit(&[put(stop_key(seq), &row)])?)
     }
 
     /// Every lane is at rest (or none ran): the ask of `seq` and every older one still open are
@@ -634,7 +634,7 @@ impl RollCoordinator {
         if ops.is_empty() {
             return Ok(());
         }
-        self.store.commit(&ops)
+        Ok(self.store.commit(&ops)?)
     }
 
     /// Sets the note of the ask of `seq` to why its rollout waits, and tells a person once.
@@ -666,7 +666,7 @@ impl RollCoordinator {
         if let Some(restart) = &mut row.restart {
             restart.restarted = true;
         }
-        self.store.commit(&[put(stop_key(seq), &row)])
+        Ok(self.store.commit(&[put(stop_key(seq), &row)])?)
     }
 
     /// After a rollout: each `rerun/<run id>` row whose run is still Failed is rerun on the
@@ -1030,7 +1030,7 @@ impl RollCoordinator {
             }
         }
         ops.push(put(CANARY_KEY, &canary));
-        self.store.commit(&ops)
+        Ok(self.store.commit(&ops)?)
     }
 
     /// The commit the routing table at `path` (relative to the definitions folder) is read at:

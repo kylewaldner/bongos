@@ -147,10 +147,10 @@ impl Coordinator {
             action,
             ..HealLogRow::default()
         };
-        self.store.commit(&[HealOp::put_heal(
+        Ok(self.store.commit(&[HealOp::put_heal(
             log_key(self.next_log_number()),
             row.to_json(),
-        )])
+        )])?)
     }
 
     /// An overrun line: recorded, and the try stopped when the stop rules allow it. `Some` when
@@ -306,14 +306,14 @@ impl Coordinator {
             action: format!("overrun: dismissed by {person}"),
             ..HealLogRow::default()
         };
-        self.store.commit(&[
+        Ok(self.store.commit(&[
             HealOp::Put {
                 namespace: SUPERVISION_NAMESPACE,
                 key: dismissed_key(run_id),
                 value: json_value(serde_json::to_string(&dismissal).unwrap_or_default()),
             },
             HealOp::put_heal(log_key(self.next_log_number()), row.to_json()),
-        ])
+        ])?)
     }
 
     /// What `overrun: status` reads from the rows: whether stops are on, the recent overrun
