@@ -4,7 +4,8 @@
 
 use bongos_project_repo::{
     AmendCommit, AmendedBy, ChangeListing, ChangeRow, ChangeState, CheckOutcome, CheckResult,
-    Identity, LandMode, LandRequest, LandingEvent, ListedChange, OutsideChange, SplitMaster,
+    Identity, LandMode, LandRequest, LandingEnd, LandingEvent, ListedChange, OutsideChange,
+    SplitMaster,
 };
 use bongos_project_repo_model::ChangeMeta;
 use bongos_work_model::Author;
@@ -40,6 +41,7 @@ fn listed(row: ChangeRow, summary: &str) -> ListedChange {
         findings: Vec::new(),
         not_landed: None,
         landing: None,
+        end: None,
         checks: Vec::new(),
         amended: None,
         move_note: None,
@@ -612,4 +614,38 @@ async fn ctrl_n_and_ctrl_p_move_the_landing_selection(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-p");
     assert_eq!(modal.read_with(cx, |modal, _| modal.selected()), 0);
     assert!(modal_open(&fixture, cx));
+}
+
+#[test]
+fn an_ended_landing_shows_its_typed_end() {
+    let ended = |end: LandingEnd| {
+        let mut change = listed(row("c1", "fresh", ChangeState::Requested, 1), "adds 1 task");
+        change.landing = Some(LandingEvent::Ended {
+            reason: end.to_string(),
+        });
+        change.end = Some(end);
+        LandingView::build(&listing(vec![change]), start(), 14).lines()[1].clone()
+    };
+    let base = "  fresh (chat 1, idle 1d): adds 1 task";
+    // A failed landing, also a quick edit that failed before its landing started.
+    assert_eq!(
+        ended(LandingEnd::Failed {
+            error: "boom".to_string()
+        }),
+        format!("{base} [the landing failed: boom]")
+    );
+    assert_eq!(
+        ended(LandingEnd::Abandoned),
+        format!("{base} [no verdict: the change was abandoned]")
+    );
+    assert_eq!(
+        ended(LandingEnd::NotRequested),
+        format!("{base} [no verdict: the change was not asked to land]")
+    );
+    assert_eq!(
+        ended(LandingEnd::NoVerdict(
+            bongos_project_repo::LandingWait::relayed("the schema check timed out".to_string())
+        )),
+        format!("{base} [no verdict: the schema check timed out]")
+    );
 }

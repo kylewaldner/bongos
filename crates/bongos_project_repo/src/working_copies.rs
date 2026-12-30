@@ -264,12 +264,7 @@ impl ProjectRepo {
         self.engine.signal.notify();
         let row = marked?;
         // Heard also when no landing runs to notice it (one that ended waiting, or none started).
-        self.engine.emit(
-            change_id,
-            crate::LandingEvent::Ended {
-                reason: crate::landing::LANDING_ABANDONED.to_string(),
-            },
-        );
+        self.engine.end(change_id, crate::LandingEnd::Abandoned);
         let repository = &self.location.repository;
         let path = self.working_copy_path(&row.name);
         // A landing that was checking the working copy out when it was abandoned holds git's

@@ -1354,6 +1354,15 @@ fn an_abandoned_change_ends_its_waiting_landing_for_its_watchers() {
         }
     }
     assert!(ended >= 1);
+    assert_eq!(
+        repo.landing_status_and_end(&started.change_id),
+        Some((
+            LandingEvent::Ended {
+                reason: crate::LANDING_ABANDONED.to_string()
+            },
+            Some(crate::LandingEnd::Abandoned)
+        ))
+    );
 }
 
 #[test]
