@@ -910,3 +910,123 @@ fn a_warm_repository_converts_as_it_was_built_by_hand() {
         assert_eq!(converted.token(), TokenRef::new(token));
     }
 }
+
+/// Injects a failure into clones of `url` (a `file://` URL from [`Fixture::bare`]) with no
+/// network: the clone goes over `ssh://`, and `GIT_SSH_COMMAND` is a script that counts its runs
+/// in `<name>.count` (one line per run), fails with `message` on stderr while `failures` runs
+/// have not yet happened, and then runs the command git asked for (`git-upload-pack <path>`)
+/// locally. Returns the URL to clone, the setup variables and the counter file.
+#[cfg(unix)]
+fn failing_transport(
+    fixture: &Fixture,
+    url: &str,
+    name: &str,
+    message: &str,
+    failures: usize,
+) -> (String, Vec<(OsString, OsString)>, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let counter = fixture.base.join(format!("{name}.count"));
+    let script = fixture.base.join(format!("{name}.sh"));
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             echo run >> '{counter}'\n\
+             runs=$(wc -l < '{counter}')\n\
+             if [ \"$runs\" -le {failures} ]; then\n\
+             echo \"{message}\" >&2\n\
+             exit 128\n\
+             fi\n\
+             for argument; do command=\"$argument\"; done\n\
+             exec sh -c \"$command\"\n",
+            counter = counter.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut envs = fixture.envs();
+    for (key, value) in [
+        ("GIT_SSH_COMMAND", script.into_os_string()),
+        ("GIT_SSH_VARIANT", OsString::from("simple")),
+    ] {
+        envs.push((OsString::from(key), value));
+    }
+    let path = url.strip_prefix("file://").unwrap();
+    (format!("ssh://example.invalid{path}"), envs, counter)
+}
+
+#[cfg(unix)]
+fn prepare_with_envs(
+    fixture: &Fixture,
+    envs: Vec<(OsString, OsString)>,
+    repositories: &[Repository],
+) -> Result<Vec<PathBuf>, CheckoutError> {
+    let lookup = |name: &str| (name == SECRET).then(|| OsString::from(TOKEN));
+    let mut setup = GitSetup::new(&lookup);
+    setup.envs = envs;
+    smol::block_on(prepare_with(
+        &fixture.state_dir(),
+        &fixture.headless,
+        repositories,
+        &setup,
+    ))
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_retries_a_clone_that_fails_once() {
+    let fixture = Fixture::new();
+    let (url, source) = fixture.bare("app");
+    let (url, envs, counter) = failing_transport(
+        &fixture,
+        &url,
+        "flaky",
+        "fatal: the remote end hung up unexpectedly",
+        1,
+    );
+
+    let clones = prepare_with_envs(&fixture, envs, &[fixture.repository("app", &url)]).unwrap();
+
+    let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+    assert_eq!(clones, vec![clone.clone()]);
+    assert_eq!(fs::read_to_string(clone.join("README")).unwrap(), "one\n");
+    assert_eq!(
+        fixture.git(&clone, &["rev-parse", "HEAD"]),
+        fixture.git(&source, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(fs::read_to_string(&counter).unwrap().lines().count(), 2);
+    for file in files_below(&clone) {
+        if let Ok(text) = fs::read_to_string(&file) {
+            assert!(!text.contains(TOKEN), "{}", file.display());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_does_not_retry_an_authentication_refusal() {
+    let fixture = Fixture::new();
+    let (url, _source) = fixture.bare("app");
+    let (url, envs, counter) = failing_transport(
+        &fixture,
+        &url,
+        "refused",
+        "fatal: Authentication failed for 'https://example.invalid/x.git'",
+        1_000_000,
+    );
+
+    let error =
+        prepare_with_envs(&fixture, envs, &[fixture.repository("app", &url)]).unwrap_err();
+
+    assert_eq!(error.failure_reason(), FailureReason::RepositoryUnavailable);
+    assert_eq!(error.repository(), "app");
+    assert_eq!(fs::read_to_string(&counter).unwrap().lines().count(), 1);
+    assert!(
+        !fixture
+            .state_dir()
+            .join(REPOSITORIES_DIR)
+            .join("app")
+            .exists()
+    );
+}
