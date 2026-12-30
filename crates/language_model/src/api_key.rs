@@ -311,7 +311,7 @@ impl Display for ApiKeySource {
 
 /// The host of `url` for log lines: no scheme, credentials, port, path or query, since an API URL
 /// may carry a token.
-fn url_host(url: &str) -> &str {
+pub fn url_host(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let host_port = authority.rsplit('@').next().unwrap_or_default();
