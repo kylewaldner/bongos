@@ -15,6 +15,7 @@
 //!
 //! [`classify`] turns a failed `gh` run into a [`GhError`].
 
+use bongos_git::gh::GhClass;
 use futures::future::BoxFuture;
 
 use crate::key::{PrKey, RefName};
@@ -151,49 +152,23 @@ pub trait GitHub: Send + Sync {
 }
 
 /// Turns a failed `gh` run into an error, from its exit code (`None` when a signal stopped it)
-/// and its error output. Never panics.
+/// and its error output. The classes come from the shared `gh` classifier; a failure of several
+/// classes is the first of: not installed, logged out, unreachable, not found. Never panics.
 pub fn classify(exit: Option<i32>, stderr: &str) -> GhError {
-    let text = stderr.trim();
-    let lower = text.to_lowercase();
-    let has = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
-
-    if exit == Some(127)
-        && (text.is_empty()
-            || has(&[
-                "executable file not found",
-                "command not found",
-                "no such file or directory",
-            ]))
-    {
+    let failure = bongos_git::gh::classify(exit, stderr);
+    if failure.has(GhClass::Missing) {
         return GhError::Missing;
     }
-    if has(&[
-        "gh auth login",
-        "not logged in",
-        "authentication required",
-        "bad credentials",
-        "http 401",
-    ]) {
+    if failure.has(GhClass::LoggedOut) {
         return GhError::LoggedOut;
     }
-    if has(&[
-        "could not resolve host",
-        "dial tcp",
-        "timeout",
-        "timed out",
-        "connection refused",
-        "network is unreachable",
-        "no route to host",
-        "tls handshake",
-        "connection reset",
-        "temporary failure in name resolution",
-        "error connecting to",
-    ]) {
+    if failure.has(GhClass::Offline) {
         return GhError::Offline;
     }
-    if has(&["http 404", "not found", "could not resolve to a"]) {
+    if failure.has(GhClass::NotFound) {
         return GhError::NotFound;
     }
+    let text = stderr.trim();
     if text.is_empty() {
         return GhError::Other(match exit {
             Some(code) => format!("exited with status {code}"),
