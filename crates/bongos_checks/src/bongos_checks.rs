@@ -23,6 +23,7 @@ mod definitions;
 pub mod detached_task;
 pub mod edit;
 pub mod engine;
+mod error;
 mod evidence_store;
 mod exporter;
 mod flaky_close;
@@ -69,6 +70,7 @@ pub use engine::{
     CheckResult, ChecksEngine, ChecksEvent, ChecksStatus, PreparedRun, Refusal, RunChecksRequest,
     RunOutcome, RunReport,
 };
+pub use error::ChecksError;
 pub use evidence_store::{
     DONE_NAMESPACE, DoneRecord, EVIDENCE_NAMESPACE, LANDING_PREFIX, LAST_NAMESPACE, LIVE_NAMESPACE,
     OWED_NAMESPACE, SEQ_KEY, SEQ_NAMESPACE, delete_done, delete_record, done_record,
@@ -159,6 +161,8 @@ mod detached_task_tests;
 mod edit_checks_tests;
 #[cfg(test)]
 mod engine_tests;
+#[cfg(test)]
+mod error_tests;
 #[cfg(test)]
 mod evidence_store_tests;
 #[cfg(test)]

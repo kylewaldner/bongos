@@ -287,3 +287,31 @@ fn failing_items_are_the_union_over_parts() {
     let b = vec!["c".to_string(), "a".to_string()];
     assert_eq!(union_failing([a.as_slice(), b.as_slice()]), ["a", "b", "c"]);
 }
+
+#[test]
+fn pin_no_verdict_reason_display() {
+    let s = |text: &str| text.to_string();
+    let cases = [
+        (R::Environment { code: 3 }, "environment (exit 3)"),
+        (R::UndeclaredExit { code: 9 }, "undeclared exit code 9"),
+        (R::Killed { signal: 9 }, "killed by signal 9"),
+        (R::MissingSummary, "no summary line in the output"),
+        (R::InvalidResult(s("bad")), "invalid result file: bad"),
+        (R::ToolNotFound(s("cargo")), "tool not found: cargo"),
+        (R::StartFailed(s("nope")), "could not start: nope"),
+        (R::TimeBudgetReached, "time budget reached"),
+        (
+            R::PoolWaitLimit { pool: s("gpu") },
+            "resource never became available (pool gpu)",
+        ),
+        (R::Cancelled, "cancelled"),
+        (R::Interrupted, "interrupted"),
+        (R::InvalidScope(s("why")), "invalid scope answer: why"),
+        (R::InvalidPlan(s("why")), "invalid part plan: why"),
+        (R::TreeUnavailable(s("why")), "no tree to check: why"),
+    ];
+    for (reason, literal) in cases {
+        assert_eq!(reason.to_string(), literal);
+        assert_eq!(reason.text(), literal);
+    }
+}
