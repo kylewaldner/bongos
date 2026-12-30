@@ -1,10 +1,8 @@
 use std::any::TypeId;
-use std::sync::Arc;
 
 use collections::HashMap;
-use fs::Fs;
 use gpui::{App, BorrowAppContext, Subscription};
-use settings::{Settings, SettingsStore, update_settings_file};
+use settings::{Settings, SettingsStore};
 
 use crate::{FeatureFlag, FeatureFlagValue, FeatureFlagsSettings, ZED_DISABLE_STAFF};
 
@@ -121,41 +119,6 @@ impl FeatureFlagStore {
         for flag in flags {
             self.server_flags.insert(flag.clone(), flag);
         }
-    }
-
-    /// The user's override key for this flag, read directly from
-    /// [`FeatureFlagsSettings`].
-    pub fn override_for<'a>(flag_name: &str, cx: &'a App) -> Option<&'a str> {
-        FeatureFlagsSettings::get_global(cx)
-            .overrides
-            .get(flag_name)
-            .map(String::as_str)
-    }
-
-    /// Applies an override by writing to `settings.json`. The store's own
-    /// `overrides` field will be updated when the settings-store observer
-    /// fires. Pass the [`FeatureFlagValue::override_key`] of the variant
-    /// you want forced.
-    pub fn set_override(flag_name: &str, override_key: String, fs: Arc<dyn Fs>, cx: &App) {
-        let flag_name = flag_name.to_owned();
-        update_settings_file(fs, cx, move |content, _| {
-            content
-                .feature_flags
-                .get_or_insert_default()
-                .insert(flag_name, override_key);
-        });
-    }
-
-    /// Removes any override for the given flag from `settings.json`. Leaves
-    /// an empty `"feature_flags"` object rather than removing the key
-    /// entirely so the user can see it's still a meaningful settings surface.
-    pub fn clear_override(flag_name: &str, fs: Arc<dyn Fs>, cx: &App) {
-        let flag_name = flag_name.to_owned();
-        update_settings_file(fs, cx, move |content, _| {
-            if let Some(map) = content.feature_flags.as_mut() {
-                map.remove(&flag_name);
-            }
-        });
     }
 
     /// The resolved value of the flag for the current user, taking overrides,
