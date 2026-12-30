@@ -5,6 +5,7 @@ use std::{
 };
 
 use bongos_project_repo_model::documents::TaskFolder;
+use bongos_test_support::git::Isolation;
 use bongos_workflow_model::FailureReason;
 
 use crate::checkouts::REPOSITORIES_DIR;
@@ -22,6 +23,7 @@ struct Fixture {
     _temp: tempfile::TempDir,
     base: PathBuf,
     home: PathBuf,
+    isolation: Isolation,
 }
 
 impl Fixture {
@@ -34,31 +36,25 @@ impl Fixture {
             _temp: temp,
             base,
             home,
+            isolation: Isolation::new(),
         }
     }
 
     fn git(&self, directory: &Path, args: &[&str]) -> String {
-        let mut command = util::command::new_command("git");
-        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
-            command.env_remove(name);
-        }
-        command
-            .current_dir(directory)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("HOME", &self.home)
+        // Blocking is fine in a fixture: it runs between the steps of a test.
+        #[allow(clippy::disallowed_methods)]
+        let output = self
+            .isolation
+            .command_in(directory)
             .args([
-                "-c",
-                "user.name=test",
-                "-c",
-                "user.email=test@localhost",
                 "-c",
                 "init.defaultBranch=main",
                 "-c",
                 "commit.gpgsign=false",
             ])
-            .args(args);
-        let output = smol::block_on(command.output()).unwrap();
+            .args(args)
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "git {args:?} failed: {}",
