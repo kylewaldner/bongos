@@ -38,7 +38,12 @@ impl Fixture {
         let output = isolation
             .command_in(directory)
             .env("HOME", &self.home)
-            .args(["-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "init.defaultBranch=main",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .args(args)
             .output()
             .unwrap();

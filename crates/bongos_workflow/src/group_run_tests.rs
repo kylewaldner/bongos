@@ -5,7 +5,6 @@
 //! is refused as before. A child of the lifecycle tests, so it shares their world and runner;
 //! the remote is a bare repository in the test's own temporary directory.
 
-
 use bongos_work_model::GroupBranch;
 use bongos_workflow_model::parse;
 use gpui::TestAppContext;
