@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::{Context as _, Result, anyhow, bail};
 use async_trait::async_trait;
 use bongos_extensions_model::{Layout, RevSpec, SourceUrl, validate_relative_path};
+use bongos_git::{EnvPolicy, GitCommand};
 use util::ResultExt as _;
-use util::command::{Stdio, new_command};
 
 /// The environment every `git` process gets, on top of the inherited one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,30 +42,15 @@ pub fn git_env() -> GitEnv {
 /// an ssh command, and no inherited variable that would select another repository or inject
 /// configuration.
 pub fn git_env_for(has_var: impl Fn(&str) -> bool) -> GitEnv {
-    let mut set = vec![("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTERACTIVE", "never")];
+    let policy = &EnvPolicy::EXTENSIONS;
+    let mut set = policy.sets().to_vec();
     if !has_var("GIT_SSH_COMMAND") && !has_var("GIT_SSH") {
         set.push(("GIT_SSH_COMMAND", BATCH_SSH_COMMAND));
     }
     GitEnv {
         set,
-        remove: vec![
-            "GIT_ASKPASS",
-            "SSH_ASKPASS",
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_COMMON_DIR",
-            "GIT_NAMESPACE",
-            "GIT_CONFIG_PARAMETERS",
-            "GIT_CONFIG_COUNT",
-            "GIT_ALLOW_PROTOCOL",
-            "GIT_SHALLOW_FILE",
-            "GIT_REPLACE_REF_BASE",
-            "GIT_CEILING_DIRECTORIES",
-        ],
-        remove_prefixes: vec!["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"],
+        remove: policy.removed().to_vec(),
+        remove_prefixes: policy.removed_prefixes().to_vec(),
     }
 }
 
@@ -194,18 +179,10 @@ impl RealGit {
         args: &[&std::ffi::OsStr],
         ssh: Option<&str>,
     ) -> Result<String> {
-        let mut command = new_command("git");
-        let policy = self.env_policy();
-        for key in vars_to_remove(&policy, std::env::vars_os().map(|(key, _)| key)) {
-            command.env_remove(key);
-        }
-        for (key, value) in &policy.set {
-            command.env(key, value);
-        }
-        if let Some(ssh) = ssh
-            && policy.set.iter().any(|(key, _)| *key == "GIT_SSH_COMMAND")
-        {
-            command.env("GIT_SSH_COMMAND", ssh);
+        let mut command = GitCommand::new("git", &EnvPolicy::EXTENSIONS);
+        // The default ssh command, unless the caller chose one.
+        if !self.has_var("GIT_SSH_COMMAND") && !self.has_var("GIT_SSH") {
+            command.env("GIT_SSH_COMMAND", ssh.unwrap_or(BATCH_SSH_COMMAND));
         }
         for (key, value) in &self.extra_env {
             command.env(key, value);
@@ -213,13 +190,7 @@ impl RealGit {
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
-        command
-            .args(HARDENING)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        command.args(HARDENING).args(args).kill_on_drop(true);
         let output = command.output().await.context("could not run git")?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

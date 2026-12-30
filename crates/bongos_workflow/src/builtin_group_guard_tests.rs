@@ -5,7 +5,6 @@
 //! group branch (the pull request watch records `landed` at its merge commit).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 use bongos_project_repo::{
@@ -46,24 +45,8 @@ const GROUP: &str = "group/feature";
 
 /// Runs git in `dir` with no user or system configuration and returns its trimmed output; panics
 /// when it fails.
-// Blocking is fine here: the fixtures are made before the steps of a test.
-#[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .output()
-        .expect("git runs");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
+    bongos_test_support::git::Isolation::new().git_in(dir, args)
 }
 
 struct World {

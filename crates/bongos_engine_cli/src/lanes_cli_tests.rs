@@ -3413,3 +3413,35 @@ fn cli_process_is_matches_the_recorded_start_time() {
     assert!(!bongos_core::process::process_is(pid, None));
     assert!(!bongos_core::process::process_is(0, Some(started)));
 }
+
+const HOSTILE_CHECKOUT_TEST: &str =
+    "lanes_cli::tests::checkout_info_reads_the_named_checkout_despite_hostile_git_variables";
+
+#[test]
+fn checkout_info_reads_the_named_checkout_despite_hostile_git_variables() {
+    if bongos_git::testing::in_hostile_child() {
+        // The child: the hostile variables name the decoy, and the read still gets the id of the
+        // checkout it was given.
+        let work = PathBuf::from(
+            std::env::var_os(bongos_git::testing::WORK_VARIABLE).expect("work directory"),
+        );
+        let info = crate::lanes_cli::real::checkout_info(&work).expect("the work checkout's id");
+        assert_eq!(info.id, "work-id");
+        assert_eq!(info.path, std::fs::canonicalize(&work).unwrap());
+        return;
+    }
+    let decoy = bongos_test_support::git::TempRepo::new();
+    decoy.write("definitions/project.toml", "id = \"decoy-id\"\n");
+    decoy.commit_all("decoy commit");
+    let work = bongos_test_support::git::TempRepo::new();
+    work.write("definitions/project.toml", "id = \"work-id\"\n");
+    work.commit_all("work commit");
+    let output =
+        bongos_git::testing::hostile_child(HOSTILE_CHECKOUT_TEST, decoy.path(), work.path());
+    assert!(
+        bongos_git::testing::passed(&output),
+        "the child run failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

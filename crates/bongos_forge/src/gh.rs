@@ -1,15 +1,10 @@
 //! [`GhForge`]: the [`Forge`] implementation that runs the `gh` command line tool.
 
-use std::{
-    ffi::OsString,
-    io::{Read, Write},
-    process::{Command, Stdio},
-    sync::mpsc,
-    thread,
-    time::Duration,
-};
+use std::{ffi::OsString, time::Duration};
 
 use base64::Engine as _;
+use bongos_git::gh::{Credentials, GhCommand, GhPolicy, GhRunError};
+use bongos_redact::SecretValue;
 use serde::Deserialize;
 
 use crate::{
@@ -578,7 +573,7 @@ impl GhForge {
         self
     }
 
-    /// Runs one call and returns stdout. Failures are classified; the call's token is scrubbed
+    /// Runs one call and returns stdout. Failures are classified; the call's token is redacted
     /// from every error text.
     pub(crate) fn run(
         &self,
@@ -596,89 +591,48 @@ impl GhForge {
         })
     }
 
-    /// Runs one call and returns its raw output, whatever the exit status, with the call's token
-    /// scrubbed from stderr (stdout stays raw; a caller that shows it scrubs it). Only a failure to run, or a timeout, is an error.
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "GhForge runs on background threads and needs a killable child with a hard timeout"
-    )]
+    /// Runs one call and returns how it ended, whatever the exit status, with the call's token
+    /// hidden: the standard output of a successful call, the error output of a failed one. Only a
+    /// failure to run, or a timeout, is an error.
     pub(crate) fn run_output(
         &self,
         opts: &CallOptions,
         args: &[String],
         stdin: Option<&str>,
     ) -> Result<GhOutput, ForgeError> {
-        let mut command = Command::new(&self.program);
-        command
-            .args(&self.prefix_args)
-            .args(args)
-            .env_remove("GH_TOKEN")
-            .env_remove("GITHUB_TOKEN")
-            .env_remove("GH_ENTERPRISE_TOKEN")
-            .env_remove("GITHUB_ENTERPRISE_TOKEN")
-            .env("GH_PROMPT_DISABLED", "1")
-            .env("NO_COLOR", "1")
-            .env("GH_NO_UPDATE_NOTIFIER", "1")
-            .stdin(if stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(token) = &opts.token {
-            command.env("GH_TOKEN", token.expose());
-        }
-        let scrub = |text: &str| match &opts.token {
-            Some(token) if !token.expose().is_empty() => text.replace(token.expose(), "<redacted>"),
-            _ => text.to_string(),
+        let credentials = match &opts.token {
+            Some(token) => Credentials::Token(SecretValue::new(token.expose())),
+            None => Credentials::NoToken,
         };
-
-        let mut child = command
-            .spawn()
-            .map_err(|error| ForgeError::Other(scrub(&format!("cannot run gh: {error}"))))?;
-        if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            let text = text.to_string();
-            thread::spawn(move || {
-                let _ = pipe.write_all(text.as_bytes());
-            });
+        let mut command = GhCommand::new(&self.program, &GhPolicy::FORGE, credentials);
+        command.args(&self.prefix_args).args(args);
+        if let Some(text) = stdin {
+            command.stdin(text.to_string());
         }
-        let (out_tx, out_rx) = mpsc::channel();
-        let (err_tx, err_rx) = mpsc::channel();
-        if let Some(mut pipe) = child.stdout.take() {
-            thread::spawn(move || {
-                let mut bytes = Vec::new();
-                let _ = pipe.read_to_end(&mut bytes);
-                let _ = out_tx.send(bytes);
-            });
+        match command.run_sync(self.timeout) {
+            Ok(stdout) => Ok(GhOutput {
+                success: true,
+                code: Some(0),
+                status_text: "gh exited with exit status: 0".to_string(),
+                stdout,
+                stderr: String::new(),
+            }),
+            Err(GhRunError::Failed(failure)) => Ok(GhOutput {
+                success: false,
+                code: failure.exit,
+                status_text: match failure.exit {
+                    Some(code) => format!("gh exited with exit status: {code}"),
+                    None => "gh was stopped by a signal".to_string(),
+                },
+                stdout: String::new(),
+                stderr: failure.stderr,
+            }),
+            Err(GhRunError::TimedOut) => Err(ForgeError::Offline),
+            Err(GhRunError::Spawn(error)) => {
+                Err(ForgeError::Other(format!("cannot run gh: {error}")))
+            }
+            Err(GhRunError::Read(error)) => Err(ForgeError::Other(error.to_string())),
         }
-        if let Some(mut pipe) = child.stderr.take() {
-            thread::spawn(move || {
-                let mut bytes = Vec::new();
-                let _ = pipe.read_to_end(&mut bytes);
-                let _ = err_tx.send(bytes);
-            });
-        }
-
-        let deadline = std::time::Instant::now() + self.timeout;
-        let remaining = || deadline.saturating_duration_since(std::time::Instant::now());
-        let stdout = out_rx.recv_timeout(remaining());
-        let stderr = err_rx.recv_timeout(remaining());
-        let (Ok(stdout), Ok(stderr)) = (stdout, stderr) else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(ForgeError::Offline);
-        };
-        let status = child
-            .wait()
-            .map_err(|error| ForgeError::Other(scrub(&error.to_string())))?;
-        Ok(GhOutput {
-            success: status.success(),
-            code: status.code(),
-            status_text: format!("gh exited with {status}"),
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
-            stderr: scrub(&String::from_utf8_lossy(&stderr)),
-        })
     }
 
     fn json<T: for<'de> Deserialize<'de>>(

@@ -210,16 +210,11 @@ fn a_variable_name_git_cannot_run_makes_no_credential() {
 
 #[allow(clippy::disallowed_methods)]
 fn run_git(dir: &Path, env: &BTreeMap<String, String>, args: &[&str]) -> std::process::Output {
-    let output = std::process::Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "t")
-        .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-        .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+    let isolation = bongos_test_support::git::Isolation::new();
+    let output = isolation
+        .command_in(dir)
         .envs(env)
+        .args(args)
         .output()
         .unwrap();
     assert!(
@@ -231,7 +226,6 @@ fn run_git(dir: &Path, env: &BTreeMap<String, String>, args: &[&str]) -> std::pr
 }
 
 #[test]
-#[allow(clippy::disallowed_methods)]
 fn a_push_from_the_node_reaches_only_the_declared_url() {
     let root = tempfile::tempdir().unwrap();
     let none = BTreeMap::new();
@@ -315,13 +309,9 @@ fn origin_url(dir: &Path, env: &BTreeMap<String, String>) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-#[allow(clippy::disallowed_methods)]
 fn has_main(bare: &Path) -> bool {
-    std::process::Command::new("git")
-        .args(["rev-parse", "--verify", "-q", "refs/heads/main"])
-        .current_dir(bare)
-        .output()
-        .unwrap()
+    bongos_test_support::git::Isolation::new()
+        .output_in(bare, &["rev-parse", "--verify", "-q", "refs/heads/main"])
         .status
         .success()
 }

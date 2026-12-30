@@ -71,9 +71,8 @@ impl RepoProbe for GitProbe {
 
 /// The trimmed output of `git -C <repo> <args>`; `None` when it fails or says nothing.
 async fn git(repo: &Path, args: &[&str]) -> Option<String> {
-    let output = util::command::new_command("git")
-        .arg("-C")
-        .arg(repo)
+    let output = bongos_git::GitCommand::new("git", &bongos_git::EnvPolicy::PLAIN)
+        .current_dir(repo)
         .args(args)
         .output()
         .await

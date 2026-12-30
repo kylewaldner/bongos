@@ -112,27 +112,15 @@ pub(crate) fn land(repo: &ProjectRepo, copy: &WorkingCopy, author: &Author) -> L
 }
 
 thread_local! {
-    // The isolated git environment of this thread's tests; the repository itself is never used.
-    static ISOLATION: bongos_test_support::git::TempRepo = bongos_test_support::git::TempRepo::new();
+    // The isolated git environment of this thread's tests.
+    static ISOLATION: bongos_test_support::git::Isolation = bongos_test_support::git::Isolation::new();
 }
 
 /// Runs the system `git` in `directory` with no global or system configuration and a pinned
 /// author, committer and date, so commits never depend on the machine or the clock. Returns its
 /// trimmed standard output and panics when git fails.
 pub(crate) fn git_in(directory: &std::path::Path, args: &[&str]) -> String {
-    let mut command = util::command::new_command("git");
-    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
-        command.env_remove(name);
-    }
-    ISOLATION.with(|isolation| command.envs(isolation.env()));
-    command.current_dir(directory).args(args);
-    let output = block_on(command.output()).unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
+    ISOLATION.with(|isolation| isolation.git_in(directory, args))
 }
 
 /// A new repository on branch `main` in `directory`.

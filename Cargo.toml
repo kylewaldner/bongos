@@ -285,6 +285,7 @@ bongos_notify_macos = { path = "crates/bongos_notify_macos" }
 bongos_notify_model = { path = "crates/bongos_notify_model" }
 bongos_notion = { path = "crates/bongos_notion" }
 bongos_notion_model = { path = "crates/bongos_notion_model" }
+bongos_git = { path = "crates/bongos_git" }
 bongos_graph = { path = "crates/bongos_graph" }
 bongos_graph_ui = { path = "crates/bongos_graph_ui" }
 bongos_graph_model = { path = "crates/bongos_graph_model" }
