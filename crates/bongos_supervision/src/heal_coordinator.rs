@@ -1463,11 +1463,11 @@ impl Coordinator {
     /// The job ended: no heal starts for it after.
     pub fn job_ended(&self, job: &str) -> Result<(), HealError> {
         let _guard = self.lock();
-        Ok(self.store.commit(&[HealOp::Put {
+        self.store.commit(&[HealOp::Put {
             namespace: HEAL_NAMESPACE,
             key: bongos_supervision_model::heal::ended_key(job),
             value: json_value("{}".into()),
-        }])?)
+        }])
     }
 
     /// `heal: toggle` on a run: flips the run's override (from what healing is now), and says
@@ -1498,15 +1498,14 @@ impl Coordinator {
     /// `heal: toggle` on a workflow definition: changes its `[heal] enabled` through the
     /// definition seam.
     pub fn toggle_definition(&self, workflow: &str) -> Result<bool, HealError> {
-        Ok(self.seams.definitions.toggle(&self.project, workflow)?)
+        self.seams.definitions.toggle(&self.project, workflow)
     }
 
     /// `heal: pause`: no new heal starts; a run or a running heal goes on.
     pub fn pause(&self) -> Result<(), HealError> {
         let _guard = self.lock();
-        Ok(self
-            .store
-            .commit(&[HealOp::put_heal(PAUSED_KEY.to_string(), "{}".to_string())])?)
+        self.store
+            .commit(&[HealOp::put_heal(PAUSED_KEY.to_string(), "{}".to_string())])
     }
 
     /// `heal: resume`.
