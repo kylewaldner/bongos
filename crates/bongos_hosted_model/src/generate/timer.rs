@@ -14,7 +14,7 @@ pub(super) fn timer_body(plan: &HostedPlan) -> String {
     );
     let dispatch_name = DISPATCH_FILE.rsplit('/').next().unwrap_or(DISPATCH_FILE);
     let script = format!(
-        r#"curl --fail --silent --show-error --proto '=https' -X POST \
+        r#"curl --fail --silent --show-error --proto '=https' --retry 3 --retry-delay 5 -X POST \
   -H "Authorization: Bearer ${ACTIONS_API_ENV}" \
   -H "Accept: application/vnd.github+json" \
   "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/{dispatch_name}/dispatches" \
