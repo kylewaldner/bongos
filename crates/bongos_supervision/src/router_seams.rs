@@ -5,6 +5,8 @@ use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
 use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::snapshot::Timestamp;
 
+use crate::heal_error::HealError;
+
 /// The inbox item kind of an alert for the person.
 pub const INBOX_KIND: &str = "supervision-alert";
 
@@ -72,7 +74,7 @@ pub struct InboxAlert {
 
 /// Delivers an inbox item. A failure is logged by the router and never fails a pass.
 pub trait InboxSink: Send + Sync {
-    fn deliver(&self, project: &str, item: &InboxAlert) -> Result<(), String>;
+    fn deliver(&self, project: &str, item: &InboxAlert) -> Result<(), HealError>;
 }
 
 /// The fix queue the router files watcher stops in while self-healing is on (D13). The
@@ -86,11 +88,11 @@ pub trait FixQueueFiler: Send + Sync {
     /// item. Blocks until filed (it may reach a remote authority), so the router calls it off
     /// the UI thread and with its lock released ([`crate::alert_router::run_pass`]): the UI
     /// thread takes the router's lock and must never wait on a filing.
-    fn file(&self, project: &str, stop: &StopFacts) -> Result<Filed, String>;
+    fn file(&self, project: &str, stop: &StopFacts) -> Result<Filed, HealError>;
     /// Fires the project's halt and alert triggers for the alert `stop` of `project`, whether or
     /// not self-healing is on; what they pushed. Blocks like [`Self::file`]. By default the
     /// project declares none.
-    fn fire_triggers(&self, _project: &str, _stop: &StopFacts) -> Result<Vec<StopFired>, String> {
+    fn fire_triggers(&self, _project: &str, _stop: &StopFacts) -> Result<Vec<StopFired>, HealError> {
         Ok(Vec::new())
     }
 }
@@ -103,7 +105,7 @@ impl FixQueueFiler for FixQueueOff {
         None
     }
 
-    fn file(&self, _project: &str, _stop: &StopFacts) -> Result<Filed, String> {
-        Err("self-healing is off".to_string())
+    fn file(&self, _project: &str, _stop: &StopFacts) -> Result<Filed, HealError> {
+        Err(HealError::Refused("self-healing is off".to_string()))
     }
 }

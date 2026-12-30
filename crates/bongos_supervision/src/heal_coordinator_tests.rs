@@ -330,7 +330,7 @@ impl EnvironmentSink for Recorder {
 }
 
 impl InboxSink for Recorder {
-    fn deliver(&self, _project: &str, item: &InboxAlert) -> Result<(), String> {
+    fn deliver(&self, _project: &str, item: &InboxAlert) -> Result<(), HealError> {
         self.inbox.lock().unwrap().push(item.clone());
         Ok(())
     }

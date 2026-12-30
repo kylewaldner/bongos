@@ -332,7 +332,10 @@ fn supervision_notices_reach_the_inbox_only_while_it_is_on() {
     let off = MaildirInbox {
         root: Arc::new(|| None),
     };
-    assert_eq!(off.deliver(PROJECT, &notice), Ok(()));
+    assert_eq!(
+        off.deliver(PROJECT, &notice).map_err(|error| error.to_string()),
+        Ok(())
+    );
 
     let temp = TempDir::new().unwrap();
     let root = temp.path().join("inbox");
@@ -340,7 +343,10 @@ fn supervision_notices_reach_the_inbox_only_while_it_is_on() {
     let on = MaildirInbox {
         root: Arc::new(move || Some(on_root.clone())),
     };
-    assert_eq!(on.deliver(PROJECT, &notice), Ok(()));
+    assert_eq!(
+        on.deliver(PROJECT, &notice).map_err(|error| error.to_string()),
+        Ok(())
+    );
     let delivered: Vec<String> = walk(&root)
         .into_iter()
         .filter_map(|path| std::fs::read_to_string(path).ok())
@@ -369,7 +375,10 @@ fn a_notice_is_published_for_its_project_and_not_for_another() {
     let inbox = MaildirInbox {
         root: Arc::new(move || Some(on_root.clone())),
     };
-    assert_eq!(inbox.deliver(PROJECT, &notice), Ok(()));
+    assert_eq!(
+        inbox.deliver(PROJECT, &notice).map_err(|error| error.to_string()),
+        Ok(())
+    );
 
     let own = bongos_inbox_model::remote::local_items(&root, PROJECT).unwrap();
     assert_eq!(own.len(), 1);
