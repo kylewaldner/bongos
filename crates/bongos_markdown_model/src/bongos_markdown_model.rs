@@ -12,8 +12,6 @@ mod structure;
 mod table;
 
 #[cfg(test)]
-mod legacy;
-#[cfg(test)]
 mod perf_tests;
 #[cfg(test)]
 mod structure_tests;

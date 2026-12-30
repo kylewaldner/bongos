@@ -3740,7 +3740,6 @@ dependencies = [
  "bongos_notes_model",
  "futures 0.3.32",
  "hex",
- "pulldown-cmark 0.13.0",
  "serde",
  "serde_json",
  "sha2",
