@@ -4,9 +4,17 @@
 //! only, a loopback url from an environment variable so tests and smoke runs can point a client at
 //! a local fake server.
 
+mod busy;
+mod error;
+mod link;
 mod secret;
+mod status;
 
+pub use busy::{BusyGuard, BusyGuards};
+pub use error::{CommonError, IntegrationError};
+pub use link::{Hold, HoldScope, Link, LinkState, TokenFact};
 pub use secret::{Secret, SecretKind, clean_message};
+pub use status::{Counters, IntegrationStatus};
 
 use http_client::{Host, Url};
 
@@ -141,3 +149,8 @@ mod tests {
 
 #[cfg(test)]
 mod secret_tests;
+
+#[cfg(test)]
+mod busy_tests;
+#[cfg(test)]
+mod link_tests;

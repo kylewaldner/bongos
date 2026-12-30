@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 bongos_core.workspace = true
+bongos_integration_core.workspace = true
 gpui.workspace = true
 
 [dev-dependencies]
