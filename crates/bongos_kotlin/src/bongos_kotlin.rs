@@ -1,27 +1,24 @@
 mod adapter;
 mod commands;
 mod glue;
-mod install;
-mod installed;
 mod intellij;
 mod java;
 mod jdk;
 mod license;
-mod locks;
 mod log;
 mod manager;
-mod manifest;
-mod manifest_cache;
-pub mod pinned;
-mod remote_manifest;
 mod resolve;
 mod status;
 mod status_item;
 mod unsupported;
 mod updates;
-mod versions;
 
 use std::{path::PathBuf, sync::Arc};
+
+pub use bongos_server_install::pinned;
+use bongos_server_install::{
+    install, installed, locks, manifest, manifest_cache, remote_manifest, versions,
+};
 
 pub use adapter::{INTELLIJ_DOWNLOAD_HINT, KotlinAdapter, server_command};
 pub use commands::{check_for_server_updates, reimport_project, restart_server, switch_server};
