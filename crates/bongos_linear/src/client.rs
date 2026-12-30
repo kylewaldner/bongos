@@ -15,6 +15,10 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bongos_integration_core::{
+    Body, Endpoint, Limits, RedirectRule, Request, TrailingSlash, Transport, clean_message,
+};
+use bongos_integration_gpui::ExecutorClock;
 use bongos_linear_model::graphql::{
     BATCH_BUDGET, COMPLEXITY_LIMIT, ParsedIssue, Request as GraphqlRequest, ResponseMeta,
     apply_children_page, batch_size, children_page_request, create_request, issues_requests,
@@ -25,58 +29,27 @@ use bongos_linear_model::graphql::{
 use bongos_linear_model::{
     ApiError, Issue, IssueRef, IssueSummary, LinearApi, NewIssue, WorkflowState,
 };
-use futures::future::{self, BoxFuture, Either};
-use futures::{AsyncReadExt as _, FutureExt as _};
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use gpui::BackgroundExecutor;
-use http_client::http::{HeaderMap, HeaderValue, header};
-use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy, Url};
+use http_client::http::{HeaderValue, header};
+use http_client::{HttpClient, Method};
 use serde_json::Value;
 
-use crate::token::{ClientFactory, Token};
+use crate::token::{ClientFactory, LinearKey, Token};
 
 /// Where requests go.
 pub const ENDPOINT: &str = "https://api.linear.app/graphql";
-/// A debug build sends to this loopback url instead when it is set (see [`resolve_endpoint`]).
+/// A debug build sends to this loopback url instead when it is set.
 pub const OVERRIDE_ENV: &str = "BONGOS_LINEAR_API_URL";
 /// How long one exchange, from sending to the last byte of the response, may take.
 pub const TIMEOUT: Duration = Duration::from_secs(15);
 /// The largest response body accepted.
-pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+pub const RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
 
-/// The endpoint to use: `override_url` when this is a debug build and the url is
-/// `http://127.0.0.1:<port>/...`, else [`ENDPOINT`]. A release build ignores the override.
-pub fn resolve_endpoint(override_url: Option<&str>, is_debug: bool) -> String {
-    match override_url.and_then(loopback_url) {
-        Some(url) if is_debug => url.to_string(),
-        _ => ENDPOINT.to_string(),
-    }
-}
-
-/// [`resolve_endpoint`] with the environment and this build's profile.
+/// The endpoint to use: the environment's override in a debug build, else [`ENDPOINT`].
 pub fn endpoint() -> String {
-    resolve_endpoint(
-        std::env::var(OVERRIDE_ENV).ok().as_deref(),
-        cfg!(debug_assertions),
-    )
-}
-
-/// Whether `text` is an `http` url to `127.0.0.1` with an explicit port, no credentials, no query.
-#[cfg(test)]
-pub fn is_loopback_url(text: &str) -> bool {
-    loopback_url(text).is_some()
-}
-
-/// The parsed [`Url`] when `text` is a loopback url (see `is_loopback_url`, test only).
-fn loopback_url(text: &str) -> Option<Url> {
-    let url = Url::parse(text.trim()).ok()?;
-    let loopback = url.scheme() == "http"
-        && url.host() == Some(http_client::Host::Ipv4([127, 0, 0, 1].into()))
-        && url.port().is_some()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none();
-    loopback.then_some(url)
+    Endpoint::from_env(OVERRIDE_ENV, ENDPOINT, TrailingSlash::Keep)
 }
 
 /// A [`ClientFactory`] that builds [`HttpLinear`]s over `http`.
@@ -103,8 +76,7 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 struct Inner {
-    http: Arc<dyn HttpClient>,
-    executor: BackgroundExecutor,
+    transport: Transport,
     endpoint: String,
     token: Token,
     /// The `Authorization` value, marked sensitive. `None` when the token cannot be a header
@@ -136,14 +108,15 @@ impl HttpLinear {
         token: Token,
         endpoint: String,
     ) -> Self {
-        let authorization = HeaderValue::from_str(token.expose()).ok().map(|mut value| {
-            value.set_sensitive(true);
-            value
-        });
+        let limits = Limits {
+            max_bytes: RESPONSE_LIMIT,
+            timeout: TIMEOUT,
+        };
+        let transport = Transport::new(http, limits, Arc::new(ExecutorClock::new(executor)));
+        let authorization = token.header_value();
         Self {
             inner: Arc::new(Inner {
-                http,
-                executor,
+                transport,
                 endpoint,
                 token,
                 authorization,
@@ -153,51 +126,25 @@ impl HttpLinear {
     }
 }
 
-fn network(text: &str) -> ApiError {
-    ApiError::Network(text.to_string())
-}
-
-fn server(text: &str) -> ApiError {
-    ApiError::Server(text.to_string())
-}
-
 /// Longest message of Linear's own that is kept.
 const MAX_MESSAGE_CHARS: usize = 200;
-const KEY_PREFIXES: &[&str] = &["lin_api_", "lin_oauth_"];
+/// The response headers [`ResponseMeta::from_headers`] reads.
+const META_HEADERS: &[&str] = &[
+    "retry-after",
+    "x-ratelimit-requests-reset",
+    "x-complexity",
+    "x-ratelimit-requests-remaining",
+];
 
 /// Text from outside this module, made safe to show: cut short, free of control characters,
 /// without the token and without anything shaped like a Linear key.
-fn scrub(text: &str, token: &Token) -> String {
-    let text: String = token
-        .redact(text)
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let mut out = String::new();
-    let mut rest = text.as_str();
-    while let Some((at, prefix)) = KEY_PREFIXES
-        .iter()
-        .filter_map(|prefix| rest.find(prefix).map(|at| (at, *prefix)))
-        .min_by_key(|(at, _)| *at)
-    {
-        out.push_str(&rest[..at]);
-        out.push_str("[redacted]");
-        let tail = &rest[at + prefix.len()..];
-        let key_len = tail
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-            .unwrap_or(tail.len());
-        rest = &tail[key_len..];
-    }
-    out.push_str(rest);
-    out.chars().take(MAX_MESSAGE_CHARS).collect()
-}
-
 fn clean(error: ApiError, token: &Token) -> ApiError {
+    let text = |text: String| clean_message::<LinearKey>(&text, token, MAX_MESSAGE_CHARS);
     match error {
-        ApiError::Server(text) => ApiError::Server(scrub(&text, token)),
-        ApiError::Network(text) => ApiError::Network(scrub(&text, token)),
-        ApiError::NotFound(text) => ApiError::NotFound(scrub(&text, token)),
-        ApiError::Duplicate(text) => ApiError::Duplicate(scrub(&text, token)),
+        ApiError::Server(message) => ApiError::Server(text(message)),
+        ApiError::Network(message) => ApiError::Network(text(message)),
+        ApiError::NotFound(message) => ApiError::NotFound(text(message)),
+        ApiError::Duplicate(message) => ApiError::Duplicate(text(message)),
         other => other,
     }
 }
@@ -212,69 +159,51 @@ fn normalize_reset(meta: &mut ResponseMeta) {
     }
 }
 
-fn meta_of(status: u16, headers: &HeaderMap) -> ResponseMeta {
+fn meta_of(status: u16, headers: &[(String, String)]) -> ResponseMeta {
     let mut meta = ResponseMeta::from_headers(status, |name| {
         headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string)
+            .iter()
+            .find(|(kept, _)| kept == name)
+            .map(|(_, value)| value.clone())
     });
     normalize_reset(&mut meta);
     meta
 }
 
-/// One exchange: send, read at most [`MAX_RESPONSE_BYTES`] plus one byte, decode.
-async fn exchange_unbounded(
-    inner: &Inner,
-    body: &Value,
-) -> Result<(ResponseMeta, Value), ApiError> {
+/// One exchange: send, read at most 4 MiB plus one byte, decode.
+async fn exchange(inner: &Inner, body: &Value) -> Result<(ResponseMeta, Value), ApiError> {
     let Some(authorization) = inner.authorization.clone() else {
         return Err(ApiError::Unauthorized);
     };
-    let bytes = serde_json::to_vec(body).map_err(|_| server("could not encode the request"))?;
-    let request = http_client::Request::builder()
-        .method(Method::POST)
-        .uri(inner.endpoint.as_str())
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, authorization)
-        .follow_redirects(RedirectPolicy::NoFollow)
-        .body(AsyncBody::from(bytes))
-        .map_err(|_| network("could not build the request"))?;
-    let response = inner
-        .http
-        .send(request)
-        .await
-        .map_err(|_| network("the request failed"))?;
-    let status = response.status().as_u16();
-    let meta = meta_of(status, response.headers());
+    let request = Request {
+        method: Method::POST,
+        url: inner.endpoint.clone(),
+        headers: vec![
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            ),
+            (header::AUTHORIZATION, authorization),
+        ],
+        body: Body::Json(body.clone()),
+        keep_headers: META_HEADERS,
+    };
+    let raw = inner
+        .transport
+        .exchange(request, RedirectRule::ReadBody)
+        .await?;
+    let meta = meta_of(raw.status, &raw.headers);
     if meta.requests_remaining.is_some() {
         *inner.low_requests.lock().unwrap_or_else(|e| e.into_inner()) =
             meta.requests_low().then(|| meta.requests_reset_ms);
     }
-    let mut reader = response.into_body().take(MAX_RESPONSE_BYTES as u64 + 1);
-    let mut buffer = Vec::new();
-    reader
-        .read_to_end(&mut buffer)
-        .await
-        .map_err(|_| network("could not read the response"))?;
-    if buffer.len() > MAX_RESPONSE_BYTES {
-        return Err(server("the response is larger than 4 MB"));
-    }
-    let value = match serde_json::from_slice(&buffer) {
+    let value = match serde_json::from_slice(&raw.body) {
         Ok(value) => value,
         // A failure page (a proxy's or a gateway's) is not JSON; its status says enough.
-        Err(_) if !(200..300).contains(&status) => Value::Null,
-        Err(_) => return Err(server("malformed Linear response")),
+        Err(_) if !(200..300).contains(&raw.status) => Value::Null,
+        Err(_) => return Err(ApiError::Server("malformed Linear response".to_string())),
     };
     Ok((meta, value))
-}
-
-async fn exchange(inner: &Inner, body: &Value) -> Result<(ResponseMeta, Value), ApiError> {
-    let work = exchange_unbounded(inner, body).boxed();
-    match future::select(work, inner.executor.timer(TIMEOUT)).await {
-        Either::Left((result, _)) => result,
-        Either::Right(_) => Err(network("timed out after 15 seconds")),
-    }
 }
 
 /// Sends `request` and parses its response with `parse`.

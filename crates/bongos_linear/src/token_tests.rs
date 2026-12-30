@@ -451,7 +451,12 @@ async fn the_token_is_in_the_store_only(cx: &mut TestAppContext) {
     assert!(!format!("{token:?}").contains(SECRET));
     assert!(format!("{token:?}") == "Token(<redacted>)");
     assert!(!format!("{:?}", Some(&token)).contains(SECRET));
-    assert!(token.redact(&format!("a {SECRET} b {SECRET}")) == "a [redacted] b [redacted]");
+    assert!(
+        token
+            .redactor()
+            .redact_str(&format!("a {SECRET} b {SECRET}"))
+            == "a [redacted] b [redacted]"
+    );
 }
 
 #[gpui::test]

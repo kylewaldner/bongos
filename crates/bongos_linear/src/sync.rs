@@ -10,11 +10,21 @@
 //! It also keeps, per linked task, how the last read of its ticket went ([`ReadState`]), and the
 //! counts of requests allowed and refused, for the state dump. It holds no token: the client
 //! holds that, and the entity only knows whether one exists.
+//!
+//! What it knows about the token and a rate limit is a [`Link`], and its counts are
+//! [`Counters`]: [`LinearSync::status`] builds the integration's [`IntegrationStatus`] from them,
+//! the dump's [`Snapshot`] is derived from that status, and [`LinearSync::publish_status`] hands
+//! it to [`IntegrationStatuses`] after a change to the token or a rate limit. A rate limit holds
+//! automatic reads only ([`HoldScope::Automatic`]): an explicit command still tries. Clearing the
+//! token keeps the hold.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+use bongos_core::time::Timestamp;
+use bongos_integration_core::{Counters, HoldScope, IntegrationStatus, Link, LinkState, TokenFact};
+use bongos_integration_gpui::IntegrationStatuses;
 use bongos_linear_model::{ApiError, IssueSummary, LinearApi};
 use futures::future::BoxFuture;
 use gpui::{App, AppContext as _, Entity, Global};
@@ -112,20 +122,21 @@ pub struct Snapshot {
     pub reads: Vec<(String, ReadState)>,
 }
 
-/// Why automatic reads are paused after a rate limit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Limit {
-    /// Unix time in milliseconds when Linear lets requests through again, when it said.
-    reset_at: Option<u64>,
+/// The name the sync publishes its status under.
+pub const STATUS_NAME: &str = "linear";
+
+/// Unix milliseconds as a [`Timestamp`], saturating.
+fn timestamp(ms: u64) -> Timestamp {
+    Timestamp::from_unix_millis(i64::try_from(ms).unwrap_or(i64::MAX))
 }
 
 #[derive(Default)]
 pub struct LinearSync {
     client: Option<Arc<dyn LinearApi>>,
-    token_present: bool,
-    /// Linear answered `Unauthorized`: nothing more is sent until a token is set.
-    rejected: bool,
-    limit: Option<Limit>,
+    /// The token (absent, present, or rejected by Linear: then nothing more is sent until a token
+    /// is set) and the rate-limit hold, whose `until` is when Linear said it lets requests through
+    /// again.
+    link: Link,
     linked: BTreeSet<String>,
     reads: BTreeMap<String, ReadState>,
     /// When Linear last answered for the task's ticket (found or not), Unix milliseconds. A failed
@@ -133,18 +144,21 @@ pub struct LinearSync {
     answered: BTreeMap<String, u64>,
     /// Per linked group, the tickets under its ticket that no task links (D12).
     suggestions: BTreeMap<String, Vec<IssueSummary>>,
-    allowed: u64,
-    refused: u64,
+    counters: Counters,
+    /// The status last handed to [`IntegrationStatuses`], so an unchanged one is not sent again.
+    published: Option<IntegrationStatus>,
 }
 
 struct GlobalSync(Entity<LinearSync>);
 
 impl Global for GlobalSync {}
 
-/// Creates the global entity. Call once, after the settings are registered.
+/// Creates the global entity and publishes its first status. Call once, after the settings are
+/// registered.
 pub fn install(cx: &mut App) {
     let entity = cx.new(|_| LinearSync::default());
-    cx.set_global(GlobalSync(entity));
+    cx.set_global(GlobalSync(entity.clone()));
+    entity.update(cx, |sync, cx| sync.publish_status(cx));
 }
 
 /// The global entity, when [`install`] ran.
@@ -160,29 +174,39 @@ pub fn token_is_set(cx: &App) -> bool {
 impl LinearSync {
     /// Records what is known about the token: `None` for no token, else the client built with it.
     /// `present` without a client is a token the factory could not use.
+    /// A token that exists keeps an earlier rejection; no token clears it and keeps a rate limit.
     pub fn set_token(&mut self, present: bool, client: Option<Arc<dyn LinearApi>>) {
-        self.token_present = present;
         self.client = if present { client } else { None };
         if !present {
-            self.rejected = false;
+            self.link.clear_token();
+        } else if self.link.token == TokenFact::Absent {
+            self.link.token = TokenFact::Present;
         }
     }
 
     /// A token Linear accepted was just stored: requests may go out again.
     pub fn accept_token(&mut self, client: Arc<dyn LinearApi>) {
         self.set_token(true, Some(client));
-        self.rejected = false;
-        self.limit = None;
+        self.link.accept_token();
     }
 
-    /// Notes that Linear rejected the token. Returns true the first time, for the one toast.
+    /// Notes that Linear rejected the token. Returns true the first time, for the one toast. A
+    /// rejection that arrives after the token was removed is about a token that is gone, and
+    /// changes nothing.
     pub fn mark_rejected(&mut self) -> bool {
-        !std::mem::replace(&mut self.rejected, true)
+        if self.link.token != TokenFact::Present {
+            return false;
+        }
+        self.link.reject_token();
+        true
     }
 
-    /// Notes a rate limit, with the reset time (Unix milliseconds) when Linear sent one.
+    /// Notes a rate limit, with the reset time (Unix milliseconds) when Linear sent one. It holds
+    /// automatic reads only.
     pub fn mark_limited(&mut self, reset_at: Option<u64>) {
-        self.limit = Some(Limit { reset_at });
+        self.link
+            .hold(reset_at.map(timestamp), HoldScope::Automatic);
+        self.counters.rate_limits += 1;
     }
 
     /// Pauses automatic refreshes when the client's last response said the window is nearly used
@@ -199,28 +223,68 @@ impl LinearSync {
 
     /// A read went through: the limit, if any, is over.
     pub fn clear_limit(&mut self) {
-        self.limit = None;
+        self.link.release_hold();
     }
 
     /// When the current rate limit ends, if one is in force and Linear said when.
     pub fn limit_reset(&self) -> Option<u64> {
-        self.limit.and_then(|limit| limit.reset_at)
+        self.link
+            .hold
+            .and_then(|hold| hold.until)
+            .map(|until| u64::try_from(until.unix_millis()).unwrap_or(0))
     }
 
     /// Whether an automatic refresh may run now: not after a rejected token, and not while a
     /// rate limit is in force (only an explicit command tries then).
     pub fn auto_allowed(&self, now_ms: u64) -> bool {
-        if self.rejected {
-            return false;
+        self.link.allows(timestamp(now_ms), true)
+    }
+
+    /// True for a rejected token too: it is still stored.
+    pub fn token_present(&self) -> bool {
+        self.link.token != TokenFact::Absent
+    }
+
+    /// The state of the token and the rate limit.
+    pub fn link_state(&self) -> LinkState {
+        self.link.state()
+    }
+
+    /// What the sync shows about itself: the link's state, how many tasks are linked, the chips
+    /// of the reads that failed, and the counters.
+    pub fn status(&self) -> IntegrationStatus {
+        let mut chips: Vec<String> = Vec::new();
+        for state in self.reads.values() {
+            for chip in crate::chips::chips_for(Some(*state), 0) {
+                if !chips.iter().any(|known| *known == chip.as_ref()) {
+                    chips.push(chip.to_string());
+                }
+            }
         }
-        match self.limit {
-            None => true,
-            Some(Limit { reset_at }) => reset_at.is_some_and(|reset| now_ms >= reset),
+        let detail = match self.linked.len() {
+            0 => None,
+            1 => Some("1 linked task".to_string()),
+            n => Some(format!("{n} linked tasks")),
+        };
+        IntegrationStatus {
+            name: STATUS_NAME,
+            state: self.link.state(),
+            detail,
+            chips,
+            counters: self.counters,
         }
     }
 
-    pub fn token_present(&self) -> bool {
-        self.token_present
+    /// Hands [`Self::status`] to [`IntegrationStatuses`] when it changed since the last time.
+    /// Call after changing the token or a rate limit.
+    pub fn publish_status(&mut self, cx: &mut App) {
+        let status = self.status();
+        if self.published.as_ref() == Some(&status) {
+            return;
+        }
+        self.published = Some(status.clone());
+        IntegrationStatuses::init(cx);
+        IntegrationStatuses::global(cx).update(cx, |statuses, cx| statuses.publish(status, cx));
     }
 
     /// Replaces the ids of the tasks that are linked to a ticket.
@@ -304,12 +368,14 @@ impl LinearSync {
         }
     }
 
+    /// The dump's view, derived from [`Self::status`].
     pub fn snapshot(&self, cx: &App) -> Snapshot {
+        let status = self.status();
         Snapshot {
             enabled: LinearSettings::get_global(cx).enabled,
-            token_present: self.token_present,
-            requests_allowed: self.allowed,
-            requests_refused: self.refused,
+            token_present: status.state != LinkState::NoToken,
+            requests_allowed: status.counters.allowed,
+            requests_refused: status.counters.refused,
             linked: self.linked.iter().cloned().collect(),
             reads: self.reads.iter().map(|(id, s)| (id.clone(), *s)).collect(),
         }
@@ -319,9 +385,9 @@ impl LinearSync {
     fn gate(&mut self, scope: Scope, candidate: bool, cx: &App) -> Result<(), Refusal> {
         let verdict = if !LinearSettings::get_global(cx).enabled {
             Err(Refusal::Disabled)
-        } else if !self.token_present && !candidate {
+        } else if !self.token_present() && !candidate {
             Err(Refusal::NoToken)
-        } else if self.rejected && !candidate {
+        } else if self.link.token == TokenFact::Rejected && !candidate {
             Err(Refusal::Rejected)
         } else if !candidate && self.client.is_none() {
             Err(Refusal::NoClient)
@@ -337,8 +403,8 @@ impl LinearSync {
             Ok(())
         };
         match verdict {
-            Ok(()) => self.allowed += 1,
-            Err(_) => self.refused += 1,
+            Ok(()) => self.counters.allowed += 1,
+            Err(_) => self.counters.refused += 1,
         }
         verdict
     }

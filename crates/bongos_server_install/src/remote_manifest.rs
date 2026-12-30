@@ -456,7 +456,7 @@ fn is_debug_loopback_host(host: &str) -> bool {
 
 /// Why `url` cannot be fetched as the manifest URL, or `None` when it can: `https://`, or, in a
 /// debug build only, `http://` on `127.0.0.1` or `localhost`. A user name or password is refused.
-pub(crate) fn manifest_url_problem(url: &Url) -> Option<&'static str> {
+pub fn manifest_url_problem(url: &Url) -> Option<&'static str> {
     if !url.username().is_empty() || url.password().is_some() {
         return Some("it has a user name or password");
     }

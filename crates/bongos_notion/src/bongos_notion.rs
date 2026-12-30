@@ -27,8 +27,8 @@ use gpui::App;
 pub use actions::{NotionToast, action_types, init_palette, notion, project_actions, register};
 pub use bridge::{NotionBridgeImpl, PULL_HOST, PUSH_HOST, init_bridge};
 pub use client::{
-    ENDPOINT, HttpNotion, Limiter, MAX_RESPONSE_BYTES, NOTION_VERSION, OVERRIDE_ENV,
-    REQUEST_SPACING, TIMEOUT, resolve_endpoint,
+    ENDPOINT, HttpNotion, Limiter, NOTION_VERSION, OVERRIDE_ENV, REQUEST_SPACING, RESPONSE_LIMIT,
+    TIMEOUT,
 };
 pub use diff_view::{RemoteChanges, open_diff_view, remote_changes};
 pub use docs_home::{GIT_HOME_MESSAGE, require_notion_home};

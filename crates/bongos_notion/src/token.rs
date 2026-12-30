@@ -7,29 +7,22 @@
 //!
 //! The token never reaches a file bongos writes, a log line, a toast, the clipboard, the primary
 //! selection or the kill ring: [`Token`] has no `Display` and a redacted `Debug`, every message
-//! built from an error passes through [`Token::redact`], the `Authorization` header is marked
-//! sensitive where it is built ([`Token::authorization`]), and the modal blocks copy, cut and kill
+//! built from an error passes through the token's redactor, the `Authorization` header is marked
+//! sensitive where it is built ([`authorization`]), and the modal blocks copy, cut and kill
 //! while it is masked. The only place the bytes are kept at rest is the credential store. Every
 //! command reads the token through [`with_token`]; the sync learns from there whether one exists.
 
-use std::fmt;
+use std::rc::Rc;
 use std::sync::Arc;
 
+use bongos_integration_core::{Secret, SecretKind};
+use bongos_integration_gpui::{CredentialSlot, ReadErrorMode, SlotSpec};
+use bongos_integration_ui::{ModalSpec, Submit, check_and_store};
 use bongos_notion_model::NotionApi;
 use credentials_provider::CredentialsProvider;
-use editor::Editor;
-use editor::actions::{Copy, CopyAndTrim, Cut, CutToEndOfLine, KillRingCut};
-use gpui::{
-    App, AppContext as _, AsyncApp, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, Global, IntoElement, Render, Styled, WeakEntity, Window,
-};
+use gpui::{App, AsyncApp, Context, WeakEntity, Window};
 use http_client::http::HeaderValue;
-use ui::{
-    ActiveTheme as _, DynamicSpacing, Headline, HeadlineSize, Icon, IconName, IconSize,
-    InteractiveElement as _, Label, LabelCommon as _, LabelSize, ParentElement as _,
-    StyledExt as _, StyledTypography as _, div, h_flex, v_flex,
-};
-use workspace::{ModalView, Workspace};
+use workspace::Workspace;
 
 use crate::actions::show_toast;
 use crate::sync::NotionSync;
@@ -46,104 +39,83 @@ pub const NO_TOKEN_MESSAGE: &str = "No Notion token: run notion: set token, or s
 pub const UNAVAILABLE_MESSAGE: &str =
     "Notion is not available, so the token was not checked or saved";
 
+/// What makes a [`Token`] a Notion key: its marker and its `Debug` text.
+#[derive(Clone, Copy, Debug)]
+pub struct NotionKey;
+
+impl SecretKind for NotionKey {
+    const MARKER: &'static str = "[redacted]";
+    const DEBUG: &'static str = "Token(<redacted>)";
+    const PATTERNS: &'static [&'static str] = &[];
+    const PATTERNS_AFTER_CONTROL: &'static [&'static str] = &[];
+}
+
 /// A Notion integration token. It has no `Display`, and `Debug` redacts it.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Token(Arc<str>);
+pub type Token = Secret<NotionKey>;
 
-impl Token {
-    /// The token in `text` without surrounding white space, or `None` when nothing is left.
-    pub fn new(text: &str) -> Option<Self> {
-        let text = text.trim();
-        (!text.is_empty()).then(|| Self(Arc::from(text)))
-    }
+/// The `Authorization` header value (`Bearer <token>`), marked sensitive so it is never printed
+/// by the HTTP stack. `None` when the token cannot be a header value.
+pub fn authorization(token: &Token) -> Option<HeaderValue> {
+    let mut value = HeaderValue::from_str(&format!("Bearer {}", token.expose())).ok()?;
+    value.set_sensitive(true);
+    Some(value)
+}
 
-    /// The token itself, for the one place that sends or stores it.
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
+/// Where the Notion token lives and what the modal says.
+pub struct NotionSpec;
 
-    /// The `Authorization` header value (`Bearer <token>`), marked sensitive so it is never
-    /// printed by the HTTP stack. `None` when the token cannot be a header value.
-    pub fn authorization(&self) -> Option<HeaderValue> {
-        HeaderValue::from_str(&format!("Bearer {}", self.expose()))
-            .ok()
-            .map(|mut value| {
-                value.set_sensitive(true);
-                value
-            })
-    }
+impl SlotSpec for NotionSpec {
+    type Kind = NotionKey;
+    type Client = dyn NotionApi;
 
-    /// `text` with every occurrence of the token replaced, for messages built from errors that
-    /// might quote what was sent.
-    pub fn redact(&self, text: &str) -> String {
-        text.replace(&*self.0, "[redacted]")
+    const NAME: &'static str = "Notion";
+    const CREDENTIAL_URL: &'static str = CREDENTIAL_URL;
+    const CREDENTIAL_USER: &'static str = CREDENTIAL_USER;
+    const ENV_VAR: Option<&'static str> = Some(ENV_VAR);
+    const READ_ERRORS: ReadErrorMode = ReadErrorMode::WarnAndFallBack;
+    const NOT_TEXT: &'static str = "the stored Notion token is not text";
+}
+
+impl ModalSpec for NotionSpec {
+    const TITLE: &'static str = "Notion token";
+    const PLACEHOLDER: &'static str = "";
+    const HINT: &'static str = "Checked with Notion, then stored in the credential store";
+    const KEY_CONTEXT: &'static str = "NotionTokenPrompt";
+    const NOT_SAVED_PREFIX: &'static str = "Notion token not saved";
+    const COULD_NOT_SAVE_PREFIX: &'static str =
+        "Could not save the Notion token to the keychain; set NOTION_TOKEN instead";
+    const NOT_AVAILABLE: &'static str = UNAVAILABLE_MESSAGE;
+
+    fn saved(detail: &str) -> String {
+        format!("Notion token saved ({detail})")
     }
 }
 
-impl fmt::Debug for Token {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Token(<redacted>)")
-    }
-}
+type Slot = CredentialSlot<NotionSpec>;
+
+/// The masked one-line modal.
+pub type SetTokenModal = bongos_integration_ui::TokenModal<NotionSpec>;
 
 /// Builds the client that sends requests with a token. The HTTP client installs it; tests install
 /// one that returns a fake.
 pub type ClientFactory = Arc<dyn Fn(&Token) -> Arc<dyn NotionApi> + Send + Sync>;
 
-/// Reads an environment variable; tests replace it.
-type EnvReader = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
-
-struct InstalledClientFactory(ClientFactory);
-
-impl Global for InstalledClientFactory {}
-
 /// Installs the builder of the client that checks a new token.
 pub fn install_client_factory(factory: ClientFactory, cx: &mut App) {
-    cx.set_global(InstalledClientFactory(factory));
+    Slot::install_client_factory(factory, cx);
 }
 
-fn installed_factory(cx: &App) -> Option<ClientFactory> {
-    cx.try_global::<InstalledClientFactory>()
-        .map(|installed| installed.0.clone())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-struct InstalledCredentials(Arc<dyn CredentialsProvider>);
-#[cfg(any(test, feature = "test-support"))]
-struct InstalledEnv(EnvReader);
-
-#[cfg(any(test, feature = "test-support"))]
-impl Global for InstalledCredentials {}
-#[cfg(any(test, feature = "test-support"))]
-impl Global for InstalledEnv {}
-
-/// Replaces the credential store the token is read from and written to, for tests. Without a
-/// call the application's store is used.
+/// Replaces the credential store the token is read from and written to. Without a call the
+/// application's store is used.
 #[cfg(any(test, feature = "test-support"))]
 pub fn install_credentials_provider(provider: Arc<dyn CredentialsProvider>, cx: &mut App) {
-    cx.set_global(InstalledCredentials(provider));
+    Slot::install_credentials_provider(provider, cx);
 }
 
 /// Replaces the environment lookup, for tests.
 #[cfg(any(test, feature = "test-support"))]
 pub fn install_env(reader: impl Fn(&str) -> Option<String> + Send + Sync + 'static, cx: &mut App) {
-    cx.set_global(InstalledEnv(Arc::new(reader)));
-}
-
-fn credentials(cx: &App) -> Arc<dyn CredentialsProvider> {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(installed) = cx.try_global::<InstalledCredentials>() {
-        return installed.0.clone();
-    }
-    zed_credentials_provider::global(cx)
-}
-
-fn env_reader(_cx: &App) -> EnvReader {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(installed) = _cx.try_global::<InstalledEnv>() {
-        return installed.0.clone();
-    }
-    Arc::new(|name| std::env::var(name).ok())
+    Slot::install_env(reader, cx);
 }
 
 /// The token: the credential store first, then `NOTION_TOKEN`. `None` when neither has one.
@@ -152,16 +124,7 @@ pub async fn read_token(
     env: &(dyn Fn(&str) -> Option<String> + Send + Sync),
     cx: &AsyncApp,
 ) -> Option<Token> {
-    match provider.read_credentials(CREDENTIAL_URL, cx).await {
-        Ok(Some((_, bytes))) => {
-            if let Some(token) = String::from_utf8(bytes).ok().and_then(|t| Token::new(&t)) {
-                return Some(token);
-            }
-        }
-        Ok(None) => {}
-        Err(_) => log::warn!("could not read the Notion token from the credential store"),
-    }
-    env(ENV_VAR).and_then(|value| Token::new(&value))
+    Slot::read_token(provider, env, cx).await.ok().flatten()
 }
 
 /// Whether the sync knows of a token, for the settings page. Never the token itself.
@@ -175,13 +138,15 @@ fn set_has_token(has_token: bool, cx: &mut App) {
             sync.set_has_token(has_token);
             cx.notify();
         });
+        let status = sync.read(cx).status();
+        crate::sync::publish_status_value(status, cx);
     }
 }
 
 /// Reads the token as every command does and tells the sync whether one exists. Never the
 /// network: the credential store, then `NOTION_TOKEN`.
 pub(crate) async fn read_command_token(cx: &AsyncApp) -> Option<Token> {
-    let (provider, env) = cx.update(|cx| (credentials(cx), env_reader(cx)));
+    let (provider, env) = cx.update(|cx| (Slot::credentials(cx), Slot::env(cx)));
     let token = read_token(&*provider, &*env, cx).await;
     cx.update(|cx| set_has_token(token.is_some(), cx));
     token
@@ -190,7 +155,7 @@ pub(crate) async fn read_command_token(cx: &AsyncApp) -> Option<Token> {
 /// The API a command talks to with `token`: a client from the installed factory, else the one
 /// the sync was created with (tests create it around a fake).
 pub(crate) fn client_for(token: &Token, cx: &App) -> Option<Arc<dyn NotionApi>> {
-    match installed_factory(cx) {
+    match Slot::client_factory(cx) {
         Some(factory) => Some(factory(token)),
         None => NotionSync::try_global(cx).map(|sync| sync.read(cx).api()),
     }
@@ -199,7 +164,7 @@ pub(crate) fn client_for(token: &Token, cx: &App) -> Option<Arc<dyn NotionApi>> 
 /// Learns once whether a token exists, so the add link prompt knows whether to fetch a title.
 /// Does nothing while the sync is off or before a client factory exists.
 pub(crate) fn prime_token(cx: &mut App) {
-    if !crate::settings::notion_enabled(cx) || installed_factory(cx).is_none() {
+    if !crate::settings::notion_enabled(cx) || Slot::client_factory(cx).is_none() {
         return;
     }
     cx.spawn(async move |cx| {
@@ -215,8 +180,8 @@ pub fn with_token(
     cx: &mut Context<Workspace>,
     then: impl FnOnce(&mut Workspace, Token, &mut Context<Workspace>) + 'static,
 ) {
-    let provider = credentials(cx);
-    let env = env_reader(cx);
+    let provider = Slot::credentials(cx);
+    let env = Slot::env(cx);
     cx.spawn(async move |workspace, cx| {
         let token = read_token(&*provider, &*env, cx).await;
         workspace
@@ -234,43 +199,32 @@ pub fn with_token(
 
 /// Checks `token` with one `me()` request and stores it when Notion accepts it, then toasts the
 /// outcome. A rejected token, a failed request or a failed write stores nothing.
-fn check_and_store(workspace: WeakEntity<Workspace>, token: Token, cx: &mut App) {
-    let provider = credentials(cx);
-    let Some(factory) = installed_factory(cx) else {
+fn submit_token(workspace: WeakEntity<Workspace>, token: Token, cx: &mut App) {
+    let provider = Slot::credentials(cx);
+    let Some(factory) = Slot::client_factory(cx) else {
         workspace
             .update(cx, |workspace, cx| {
-                show_toast(workspace, UNAVAILABLE_MESSAGE.to_string(), cx)
+                show_toast(workspace, NotionSpec::NOT_AVAILABLE.to_string(), cx)
             })
             .ok();
         return;
     };
     let check = factory(&token).me();
     cx.spawn(async move |cx| {
-        let message = match check.await {
-            Ok(name) => {
-                let stored = provider
-                    .write_credentials(
-                        CREDENTIAL_URL,
-                        CREDENTIAL_USER,
-                        token.expose().as_bytes(),
-                        cx,
-                    )
-                    .await;
-                match stored {
-                    Ok(()) => {
-                        log::info!("stored the Notion token");
-                        cx.update(|cx| set_has_token(true, cx));
-                        token.redact(&format!("Notion token saved ({name})"))
-                    }
-                    Err(error) => token.redact(&format!(
-                        "Could not save the Notion token to the keychain ({error}); set NOTION_TOKEN instead"
-                    )),
-                }
-            }
-            Err(error) => token.redact(&format!("Notion token not saved: {error}")),
-        };
+        let outcome = check_and_store::<NotionSpec>(
+            &token,
+            async move { check.await.map_err(|error| error.to_string()) },
+            &*provider,
+            cx,
+        )
+        .await;
+        if outcome.saved {
+            cx.update(|cx| set_has_token(true, cx));
+        }
         workspace
-            .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+            .update(cx, |workspace, cx| {
+                show_toast(workspace, outcome.message, cx)
+            })
             .ok();
     })
     .detach();
@@ -286,16 +240,18 @@ pub(crate) fn set_token(
         workspace.hide_modal(window, cx);
     }
     let weak = cx.entity().downgrade();
+    let submit: Submit<NotionSpec> =
+        Rc::new(move |token, _, cx| submit_token(weak.clone(), token, cx));
     workspace.toggle_modal(window, cx, |window, cx| {
-        SetTokenModal::new(weak, window, cx)
+        SetTokenModal::new(submit, window, cx)
     });
 }
 
 /// Deletes the stored token. A token in `NOTION_TOKEN` stays, as bongos does not touch it.
 pub(crate) fn clear_token(_: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
-    let provider = credentials(cx);
+    let provider = Slot::credentials(cx);
     cx.spawn(async move |workspace, cx| {
-        let deleted = provider.delete_credentials(CREDENTIAL_URL, cx).await;
+        let deleted = Slot::clear(&*provider, cx).await;
         workspace
             .update(cx, |workspace, cx| {
                 let message = match deleted {
@@ -312,100 +268,4 @@ pub(crate) fn clear_token(_: &mut Workspace, _: &mut Window, cx: &mut Context<Wo
             .ok();
     })
     .detach();
-}
-
-/// The masked one-line modal. Its own view: no history, and not a picker.
-pub struct SetTokenModal {
-    editor: Entity<Editor>,
-    workspace: WeakEntity<Workspace>,
-}
-
-impl SetTokenModal {
-    fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_masked(true, cx);
-            editor
-        });
-        Self { editor, workspace }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn editor(&self) -> &Entity<Editor> {
-        &self.editor
-    }
-
-    fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor
-            .update(cx, |editor, cx| editor.clear(window, cx));
-        cx.emit(DismissEvent);
-    }
-
-    fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.editor.update(cx, |editor, cx| {
-            let text = editor.text(cx);
-            editor.clear(window, cx);
-            text
-        });
-        cx.emit(DismissEvent);
-        if let Some(token) = Token::new(&text) {
-            check_and_store(self.workspace.clone(), token, cx);
-        }
-    }
-}
-
-impl EventEmitter<DismissEvent> for SetTokenModal {}
-impl ModalView for SetTokenModal {}
-
-impl Focusable for SetTokenModal {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.focus_handle(cx)
-    }
-}
-
-impl Render for SetTokenModal {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .key_context("NotionTokenPrompt")
-            // The editor masks what it shows, not what it copies: while the token is typed, the
-            // copy, cut and Emacs kill commands do nothing, so neither the clipboard nor the kill
-            // ring can receive it. Capture runs before the editor's own handlers.
-            .capture_action(|_: &Copy, _, cx| cx.stop_propagation())
-            .capture_action(|_: &CopyAndTrim, _, cx| cx.stop_propagation())
-            .capture_action(|_: &Cut, _, cx| cx.stop_propagation())
-            .capture_action(|_: &CutToEndOfLine, _, cx| cx.stop_propagation())
-            .capture_action(|_: &KillRingCut, _, cx| cx.stop_propagation())
-            .on_action(cx.listener(Self::cancel))
-            .on_action(cx.listener(Self::confirm))
-            .elevation_2(cx)
-            .size_full()
-            .child(
-                h_flex()
-                    .font_buffer(cx)
-                    .px(DynamicSpacing::Base12.rems(cx))
-                    .pt(DynamicSpacing::Base08.rems(cx))
-                    .pb(DynamicSpacing::Base04.rems(cx))
-                    .w_full()
-                    .gap_1p5()
-                    .child(Icon::new(IconName::LockOutlined).size(IconSize::XSmall))
-                    .child(Headline::new("Notion token").size(HeadlineSize::XSmall)),
-            )
-            .child(
-                div()
-                    .font_buffer(cx)
-                    .text_buffer(cx)
-                    .py_2()
-                    .px_3()
-                    .bg(cx.theme().colors().editor_background)
-                    .border_t_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .size_full()
-                    .overflow_hidden()
-                    .child(self.editor.clone())
-                    .child(
-                        Label::new("Checked with Notion, then stored in the credential store")
-                            .size(LabelSize::Small),
-                    ),
-            )
-    }
 }
