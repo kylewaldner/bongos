@@ -390,14 +390,20 @@ pub(crate) fn real_schema() -> Value {
 }
 
 /// A schema a test gives the page in place of the small test schema.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) struct TestSchema(pub Value);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl gpui::Global for TestSchema {}
 
+/// Gives every editor opened after this call `schema` in place of the small test schema.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_schema(schema: Value, cx: &mut App) {
+    cx.set_global(TestSchema(schema));
+}
+
 fn page_schema(_cx: &App) -> Value {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(schema) = _cx.try_global::<TestSchema>() {
         return schema.0.clone();
     }
@@ -642,7 +648,6 @@ impl Focusable for SettingsEditorView {
 impl SettingsEditorView {
     /// The path text of the row that has the focus, or the anchor of the extra row that has it,
     /// in the last frame.
-    #[cfg(any(test, feature = "test-support"))]
     pub fn focused_row_path(&self, window: &Window) -> Option<String> {
         self.entries
             .iter()

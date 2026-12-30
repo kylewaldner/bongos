@@ -35,6 +35,8 @@ pub use pickers::{
 };
 pub use row_notes::RowNotes;
 pub use settings::SettingsEditorSettings;
+#[cfg(any(test, feature = "test-support"))]
+pub use view::set_test_schema;
 pub use view::{
     ExtraDisplay, ExtraPlace, RowDisplay, SectionDisplay, SettingsEditorView, UnknownKeyDisplay,
     ViewModel, open_at_path, open_section, view_model, view_model_with_extras,

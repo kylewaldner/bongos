@@ -3541,6 +3541,38 @@ mod settings_entry {
     use super::super::open_listener::{OpenRequestKind, RawOpenRequest, settings_link_action};
     use super::super::tests::{init_keymap_test, init_test};
 
+    /// A small schema with the settings the entry points name: the editor builds the whole one
+    /// only in the app, as it takes tens of seconds in a debug build.
+    fn rows_schema() -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "minimum_split_diff_width": {
+                    "type": "integer", "x-label": "Minimum split diff width",
+                    "x-section": "Editor", "description": "Columns a split diff needs."
+                },
+                "emacs": {
+                    "type": "object",
+                    "properties": {
+                        "macos_meta_key": {
+                            "type": "string", "enum": ["command", "option"],
+                            "x-label": "Meta key on macOS", "x-section": "Keymap"
+                        }
+                    }
+                },
+                "edit_predictions": {
+                    "type": "object",
+                    "properties": {
+                        "provider": {
+                            "type": "string", "enum": ["none", "copilot"],
+                            "x-label": "Provider", "x-section": "Edit Predictions"
+                        }
+                    }
+                }
+            }
+        })
+    }
+
     /// A window on a project with `/root` open, the settings editor's actions registered and
     /// `bindings` bound, with the workspace focused.
     async fn window_with(
@@ -3549,8 +3581,11 @@ mod settings_entry {
     ) -> (Entity<Workspace>, VisualTestContext) {
         let app_state = init_keymap_test(cx);
         cx.update(|cx| {
+            workspace::AppState::set_global(app_state.clone(), cx);
             command_palette_hooks::init(cx);
+            editor::init(cx);
             bongos_settings_editor::init(cx);
+            bongos_settings_editor::set_test_schema(rows_schema(), cx);
             edit_prediction_ui::init(cx);
             bongos_settings_editor::set_project_settings_opener(
                 Rc::new(super::super::open_worktree_settings_file),
@@ -3595,9 +3630,12 @@ mod settings_entry {
         })
     }
 
+    /// Draws the window twice: the first frame scrolls to the row, the second draws it.
     fn draw(cx: &mut VisualTestContext) {
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
     }
 
     /// The path of the row of the settings editor that has the focus.
