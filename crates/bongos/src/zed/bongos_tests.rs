@@ -3800,3 +3800,63 @@ mod settings_entry {
         assert_eq!(editor_items(&workspace, &mut cx), 0);
     }
 }
+
+mod retired_settings_ui {
+    use std::path::{Path, PathBuf};
+
+    /// The name of the retired crate, built in two pieces so this file does not name it.
+    fn retired_name() -> String {
+        ["settings", "_ui"].concat()
+    }
+
+    fn visit(dir: &Path, hits: &mut Vec<String>, name: &str) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut entries: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        entries.sort();
+        for path in entries {
+            let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if path.is_dir() {
+                if !matches!(file_name, "target" | ".git" | "node_modules") {
+                    visit(&path, hits, name);
+                }
+                continue;
+            }
+            let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let is_manifest = matches!(extension, "toml" | "lock");
+            if !is_manifest && !matches!(extension, "rs" | "sh" | "md" | "yml" | "yaml") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut needles = vec![
+                format!("{name}::"),
+                format!("{name} ="),
+                format!("{name}.workspace"),
+                format!("crates/{name}"),
+                format!("-p {name}"),
+            ];
+            if is_manifest {
+                needles.push(format!("\"{name}\""));
+            }
+            for needle in &needles {
+                if text.contains(needle.as_str()) {
+                    hits.push(format!("{}: {needle}", path.display()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_file_names_the_retired_settings_ui_crate() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut hits = Vec::new();
+        visit(&root, &mut hits, &retired_name());
+        assert!(
+            hits.is_empty(),
+            "files still name the retired crate: {hits:#?}"
+        );
+    }
+}
