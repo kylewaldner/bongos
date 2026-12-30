@@ -1382,15 +1382,16 @@ impl ProjectRepo {
         let reason = match reply {
             RepoReply::Done => None,
             RepoReply::Waiting { reason, .. } => {
+                let wait = LandingWait::relayed(reason);
                 if mode == LandMode::Land
-                    && reason.starts_with(APPROVAL_WAIT)
+                    && matches!(wait, LandingWait::Approval { .. })
                     && self
                         .approve_landing_through_host(change_id, grant, now)
                         .await?
                 {
                     Some(LandingWait::LandingGoesOn)
                 } else {
-                    Some(LandingWait::relayed(reason))
+                    Some(wait)
                 }
             }
             other => bail!("unexpected answer to a landing: {other:?}"),

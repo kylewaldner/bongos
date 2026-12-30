@@ -23,7 +23,7 @@ use anyhow::{Context as _, Result};
 use bongos_graph_model::{ApplyCtx, EditRefusal, GraphEditBatch, GraphOp, apply};
 use bongos_project_repo::{
     AbandonRefused, ChangeFilter, ChangeRow, ChangeState, LandMode, LandRequest, LandingEvent,
-    LandingRefusal, LandingResult, ProjectRepo, TreeRef, WAITING_MASTER_SPLIT, WorkingCopy,
+    LandingRefusal, LandingResult, LandingWait, ProjectRepo, TreeRef, WorkingCopy,
 };
 use bongos_project_repo_model::{ChangeMeta, DefinitionTree};
 use bongos_work_model::{Author, new_id};
@@ -111,14 +111,14 @@ impl PendingLanding {
     pub fn status_line(&self) -> String {
         let project = &self.project_title;
         match self.repo.landing_status(&self.change_id) {
-            Some(LandingEvent::Waiting { reason, .. }) if is_approval_wait(&reason.to_string()) => {
-                approval_wait_line(project)
-            }
-            Some(LandingEvent::Waiting { reason, .. })
-                if reason.to_string() == WAITING_MASTER_SPLIT =>
-            {
-                format!("landing: master is split in {project}")
-            }
+            Some(LandingEvent::Waiting {
+                reason: LandingWait::Approval { .. },
+                ..
+            }) => approval_wait_line(project),
+            Some(LandingEvent::Waiting {
+                reason: LandingWait::MasterSplit,
+                ..
+            }) => format!("landing: master is split in {project}"),
             Some(LandingEvent::Waiting { reason, .. }) => format!("landing: {reason}"),
             Some(LandingEvent::Queued { .. }) => {
                 format!("landing: in the landing queue of {project}")
@@ -133,13 +133,12 @@ impl PendingLanding {
     pub fn waits_for_approval(&self) -> bool {
         matches!(
             self.repo.landing_status(&self.change_id),
-            Some(LandingEvent::Waiting { reason, .. }) if is_approval_wait(&reason.to_string())
+            Some(LandingEvent::Waiting {
+                reason: LandingWait::Approval { .. },
+                ..
+            })
         )
     }
-}
-
-fn is_approval_wait(reason: &str) -> bool {
-    reason.starts_with("waiting for approval")
 }
 
 /// The status line and needs-you reason of a landing that waits for a person's approval.
