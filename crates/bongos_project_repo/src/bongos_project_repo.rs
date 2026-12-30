@@ -84,7 +84,7 @@ pub use authority::{
     REMOTE_REFS_BACKUP_OFF, RecordWrite, RefreshReport, RemoteLanding, RemoteLock, RemoteLockGuard,
     RemoteMain, RemoteRestore, RequestToSend, RetryWaiter, SOURCE_FACTS_KEY, SentRequest,
     SharedLocks, SharedState, SharedWrites, StateError, SwapOutcome, Swapped, Versioned,
-    WeakProjectRepo, local_record_key, swap_with_retry,
+    WeakProjectRepo, fresh_read_provenance, local_record_key, swap_with_retry,
 };
 pub use authority_settings::{
     AuthoritySettings, DEFAULT_FRESH_SECONDS, DEFAULT_MAX_WRITES_PER_MINUTE,

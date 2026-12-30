@@ -37,6 +37,8 @@ pub struct StatusData {
     pub verify: Option<VerifyRecord>,
     /// Where the records come from.
     pub provenance: Provenance,
+    /// The last failed refresh from the remote and when; `None` once one succeeded.
+    pub refresh_error: Option<(UnixSeconds, String)>,
     /// `github_lanes.job_budget`: the caps shown are the derived ones.
     pub job_budget: bool,
     /// The held tasks and the pause, from the same fresh read as the counts; `None` when none
@@ -85,6 +87,25 @@ fn labeled(provenance: &Provenance, now: UnixSeconds) -> String {
     }
 }
 
+/// ` (<label>; last refresh failed <age> ago: <reason>)`: the label of `provenance` with the
+/// last refresh failure, when there was one, else as [`labeled`].
+fn labeled_with_failure(
+    provenance: &Provenance,
+    refresh_error: Option<&(UnixSeconds, String)>,
+    now: UnixSeconds,
+) -> String {
+    let Some((at, reason)) = refresh_error else {
+        return labeled(provenance, now);
+    };
+    let label = provenance.label(now);
+    let failure = format!("last refresh failed {}: {reason}", ago(*at, now));
+    if label.is_empty() {
+        format!(" ({failure})")
+    } else {
+        format!(" ({label}; {failure})")
+    }
+}
+
 /// The requirements, each row with the label of where its presence comes from.
 pub fn requirements_text(
     list: &[Requirement],
@@ -112,7 +133,7 @@ pub fn holds_back(switch: &str) -> &'static str {
 /// The status: caps with live counts, each switch with what it holds back, the last pass and the
 /// last verify.
 pub fn status_text(data: &StatusData, now: UnixSeconds) -> String {
-    let label = labeled(&data.provenance, now);
+    let label = labeled_with_failure(&data.provenance, data.refresh_error.as_ref(), now);
     let caps = &data.settings.caps;
     let derived = data.job_budget.then(|| {
         let names: Vec<String> = data.kinds.iter().map(|kind| kind.name.clone()).collect();

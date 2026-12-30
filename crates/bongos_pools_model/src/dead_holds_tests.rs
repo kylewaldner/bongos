@@ -28,7 +28,40 @@ fn since() -> Timestamp {
 }
 
 fn run(holds: &[PoolHold], slots: Option<&[SlotRuns]>) -> Vec<crate::dead_holds::DeadHold> {
-    judge(holds, slots, NOW, GRACE, SKEW)
+    judge(holds, slots, true, NOW, GRACE, SKEW)
+}
+
+/// [`run`] over a listing cut short: a slot's run may be older than every listed run.
+fn run_cut(holds: &[PoolHold], slots: Option<&[SlotRuns]>) -> Vec<crate::dead_holds::DeadHold> {
+    judge(holds, slots, false, NOW, GRACE, SKEW)
+}
+
+#[test]
+fn a_slot_with_no_listed_live_run_in_a_listing_cut_short_is_not_judged() {
+    let other = SlotRuns {
+        engine: "hosted-build-2".to_string(),
+        live_run_created_at: Some(since()),
+        recent_start: None,
+    };
+    assert!(run_cut(&[hold("a", ENGINE, since())], Some(&[other])).is_empty());
+    assert!(run_cut(&[hold("a", ENGINE, since())], Some(&[])).is_empty());
+    assert!(run_cut(&[hold("a", ENGINE, since())], Some(&[slot(None, None)])).is_empty());
+}
+
+#[test]
+fn a_listed_newer_live_run_in_a_listing_cut_short_is_still_judged() {
+    let created = Timestamp(since().0 + 5_001);
+    let dead = run_cut(
+        &[hold("a", ENGINE, since())],
+        Some(&[slot(Some(created), None)]),
+    );
+    assert_eq!(dead.len(), 1);
+    assert_eq!(
+        dead[0].reason,
+        DeadReason::NewerRun {
+            run_created_at: created
+        }
+    );
 }
 
 #[test]
