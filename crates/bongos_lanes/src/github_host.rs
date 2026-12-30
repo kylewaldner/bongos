@@ -5403,8 +5403,11 @@ pub async fn read_hosted_view(repo: &ProjectRepo, settings: PlanSettings) -> Res
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
-    let provenance =
-        bongos_project_repo::fresh_read_provenance(repo.opened_authority().as_deref(), "hosted", now);
+    let provenance = bongos_project_repo::fresh_read_provenance(
+        repo.opened_authority().as_deref(),
+        "hosted",
+        now,
+    );
     Ok(desktop_hosted_view(
         records
             .iter()
