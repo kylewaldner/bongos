@@ -14,7 +14,10 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+bongos_core.workspace = true
 bongos_notify_model.workspace = true
+bongos_project_repo_model.workspace = true
 bongos_version.workspace = true
+chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true

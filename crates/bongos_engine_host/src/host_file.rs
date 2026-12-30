@@ -10,12 +10,9 @@ use bongos_core::fs::{FileMode, WriteOptions, write_atomic_with_options};
 use bongos_project_repo::Location;
 
 pub use bongos_core::process::process_is;
-pub use bongos_engine_cli::host_record::{
-    Alive, HostInfo, Moving, move_in_progress, move_in_progress_by,
+pub use bongos_engine_protocol::host_file::{
+    Alive, HOST_FILE, HostInfo, Moving, move_in_progress, move_in_progress_by,
 };
-
-/// The file's name in a project's state part.
-pub const HOST_FILE: &str = "host.json";
 
 /// An [`Alive`] to keep: [`process_is`] unless a test injects another.
 pub type ProcessCheck = Arc<dyn Fn(u32, Option<u64>) -> bool + Send + Sync>;

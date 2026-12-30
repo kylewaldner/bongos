@@ -2515,8 +2515,11 @@ name = "bongos_engine_protocol"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_core",
  "bongos_notify_model",
+ "bongos_project_repo_model",
  "bongos_version",
+ "chrono",
  "serde",
  "serde_json",
 ]
