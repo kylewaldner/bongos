@@ -247,7 +247,7 @@ fn a_failing_state_hook_rolls_the_evidence_back_with_the_landing() {
     .unwrap();
 
     assert!(
-        matches!(&result, LandingResult::NoVerdict { reason } if reason.contains("failing-hook")),
+        matches!(&result, LandingResult::NoVerdict { reason } if reason.to_string().contains("failing-hook")),
         "{result:?}"
     );
     assert_eq!(main_commit(&repo), before);

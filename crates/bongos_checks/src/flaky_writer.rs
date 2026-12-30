@@ -133,10 +133,16 @@ pub fn land_outcome(result: LandingResult) -> LandOutcome {
         LandingResult::Conflict { files } => LandOutcome::MasterMoved {
             reason: format!("conflict in {}", files.join(", ")),
         },
-        LandingResult::NoVerdict { reason } if reason.starts_with(SENT_AS_PULL_REQUEST) => {
-            LandOutcome::Sent { reason }
+        LandingResult::NoVerdict { reason }
+            if reason.to_string().starts_with(SENT_AS_PULL_REQUEST) =>
+        {
+            LandOutcome::Sent {
+                reason: reason.to_string(),
+            }
         }
-        LandingResult::NoVerdict { reason } => LandOutcome::Refused { reason },
+        LandingResult::NoVerdict { reason } => LandOutcome::Refused {
+            reason: reason.to_string(),
+        },
         LandingResult::Abandoned => LandOutcome::Refused {
             reason: "the change was abandoned".to_string(),
         },

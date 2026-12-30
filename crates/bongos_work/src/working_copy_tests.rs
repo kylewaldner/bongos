@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bongos_project_repo::{
-    ChangeFilter, ChangeState, CheckOutcome, CheckResult, LandingResult, LoadedProject,
-    ProjectRepo, ProjectRepositorySettings,
+    ChangeFilter, ChangeState, CheckOutcome, CheckResult, LandingResult, LandingWait,
+    LoadedProject, ProjectRepo, ProjectRepositorySettings,
 };
 use bongos_work_model::Author;
 use chrono::{DateTime, Duration as Days, Utc};
@@ -640,7 +640,7 @@ fn a_landing_message_says_how_the_landing_ended() {
         "Checks of copy: schema: fail, junk.txt"
     );
     let waiting = LandingResult::NoVerdict {
-        reason: "waiting: master is split".to_string(),
+        reason: LandingWait::MasterSplit,
     };
     assert!(landing_message("copy", &waiting).contains("master is split"));
 }

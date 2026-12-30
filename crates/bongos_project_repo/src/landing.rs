@@ -66,7 +66,7 @@ use crate::integrity::{APPROVAL_INTEGRITY_SINCE_KEY, APPROVAL_ROOT_KEY_ID_KEY};
 use crate::landing_checks::LandingRules;
 use crate::landing_queue::{Holder, LandingLock, LockRefused, QueueSlot};
 use crate::loader::load_definition_tree;
-use crate::master::{Adoption, MasterStatus, UNCONFIRMED_AUTHORITY_CHANGE};
+use crate::master::{Adoption, MasterStatus};
 use crate::outcome::LandingWait;
 use crate::router::{check_file_op, run_file_ops, staged_file_ops};
 use crate::state::StateWriter;
@@ -194,7 +194,7 @@ pub enum LandingResult {
     },
     /// Neither landed nor refused; the change waits with the reason.
     NoVerdict {
-        reason: String,
+        reason: LandingWait,
     },
 }
 
@@ -510,9 +510,11 @@ fn event_for(result: &Result<LandingResult>) -> Option<LandingEvent> {
         LandingResult::Conflict { files } => Some(LandingEvent::Conflict {
             files: files.clone(),
         }),
-        LandingResult::NoVerdict { reason } if reason == ALREADY_LANDING => None,
+        LandingResult::NoVerdict {
+            reason: LandingWait::AlreadyLanding,
+        } => None,
         LandingResult::NoVerdict { reason } => Some(LandingEvent::Ended {
-            reason: reason.clone(),
+            reason: reason.to_string(),
         }),
         LandingResult::Abandoned => Some(LandingEvent::Ended {
             reason: LANDING_ABANDONED.to_string(),
@@ -973,7 +975,7 @@ impl ProjectRepo {
                 self.record_land_approval(&writer, &row, grant, now).await?;
             }
             return Ok(LandingResult::NoVerdict {
-                reason: ALREADY_LANDING.to_string(),
+                reason: LandingWait::AlreadyLanding,
             });
         };
         let mut row = self
@@ -1003,7 +1005,9 @@ impl ProjectRepo {
                 || self.check_out_change(change_id).await.is_err())
         {
             return Ok(LandingResult::NoVerdict {
-                reason: format!("the working copy {} is not checked out", row.name),
+                reason: LandingWait::NotCheckedOut {
+                    name: row.name.clone(),
+                },
             });
         }
         let identity = author_identity(&request.meta.author);
@@ -1054,7 +1058,7 @@ impl ProjectRepo {
             // after an earlier landing) are never swept into an amend commit or a rebase.
             if !self.git.is_clean(&path).await? {
                 return Ok(LandingResult::NoVerdict {
-                    reason: UNSAVED_EDITS.to_string(),
+                    reason: LandingWait::UnsavedEdits,
                 });
             }
             // Step 2.
@@ -1255,7 +1259,7 @@ impl ProjectRepo {
             if rebased {
                 if !self.git.is_clean(&path).await? {
                     return Ok(LandingResult::NoVerdict {
-                        reason: UNSAVED_EDITS.to_string(),
+                        reason: LandingWait::UnsavedEdits,
                     });
                 }
                 if !row.amend_commits.is_empty() {
@@ -1338,10 +1342,9 @@ impl ProjectRepo {
             };
             let Some(in_queue) = in_queue else {
                 return Ok(LandingResult::NoVerdict {
-                    reason: format!(
-                        "the landing took longer than the queue limit of {} seconds; land again",
-                        options.queue_limit.as_secs()
-                    ),
+                    reason: LandingWait::QueueLimit {
+                        seconds: options.queue_limit.as_secs(),
+                    },
                 });
             };
             if let Some(ended) = verdict(&in_queue) {
@@ -1431,12 +1434,16 @@ impl ProjectRepo {
             Ok(RemoteLock::Taken(guard)) => guard,
             Ok(RemoteLock::HeldBy(engine)) => {
                 return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
-                    reason: format!("{LANDING_LOCK_HELD_BY} {engine}"),
+                    reason: LandingWait::LockHeldBy {
+                        engine: engine.to_string(),
+                    },
                 }));
             }
             Err(error) => {
                 return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
-                    reason: format!("the landing lock could not be taken: {error}; land again"),
+                    reason: LandingWait::LockNotTaken {
+                        error: error.to_string(),
+                    },
                 }));
             }
         };
@@ -1511,9 +1518,9 @@ impl ProjectRepo {
                 Ok(fetched) => fetched,
                 Err(error) => {
                     return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
-                        reason: format!(
-                            "the remote main could not be fetched: {error}; land again"
-                        ),
+                        reason: LandingWait::FetchFailed {
+                            error: error.to_string(),
+                        },
                     }));
                 }
             };
@@ -1538,10 +1545,7 @@ impl ProjectRepo {
                 match self.adopt_remote_main(&fetched, token).await {
                     Ok(Adoption::Held { commit, .. }) => {
                         return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
-                            reason: format!(
-                                "{UNCONFIRMED_AUTHORITY_CHANGE} {commit}; land again once the \
-                                 handoff is confirmed"
-                            ),
+                            reason: LandingWait::UnconfirmedAuthority { commit },
                         }));
                     }
                     Ok(Adoption::Adopted { .. } | Adoption::Unchanged) => {}
@@ -1555,17 +1559,17 @@ impl ProjectRepo {
                     }
                     Ok(Adoption::Deferred { reason }) => {
                         return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
-                            reason: format!(
-                                "the remote main {fetched_main} could not be adopted now \
-                                 ({reason}); land again"
-                            ),
+                            reason: LandingWait::AdoptionDeferred {
+                                main: fetched_main.to_string(),
+                                reason,
+                            },
                         }));
                     }
                     Err(error) => {
                         return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
-                            reason: format!(
-                                "the remote main could not be adopted: {error:#}; land again"
-                            ),
+                            reason: LandingWait::AdoptionFailed {
+                                error: format!("{error:#}"),
+                            },
                         }));
                     }
                 }
@@ -1575,10 +1579,10 @@ impl ProjectRepo {
                 // fetched main lands nothing.
                 if old != *fetched_main {
                     return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
-                        reason: format!(
-                            "this machine's main is {old}, short of the remote main \
-                             {fetched_main} after adopting it; land again"
-                        ),
+                        reason: LandingWait::ShortOfRemote {
+                            local: old.to_string(),
+                            remote: fetched_main.to_string(),
+                        },
                     }));
                 }
             }
@@ -1587,7 +1591,7 @@ impl ProjectRepo {
             if remote_main != based_on {
                 if !self.git.is_clean(path).await? {
                     return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
-                        reason: UNSAVED_EDITS.to_string(),
+                        reason: LandingWait::UnsavedEdits,
                     }));
                 }
                 if !row.amend_commits.is_empty() {
@@ -1664,10 +1668,9 @@ impl ProjectRepo {
             };
             let Some(in_queue) = in_queue else {
                 return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
-                    reason: format!(
-                        "the landing took longer than the queue limit of {} seconds; land again",
-                        options.queue_limit.as_secs()
-                    ),
+                    reason: LandingWait::QueueLimit {
+                        seconds: options.queue_limit.as_secs(),
+                    },
                 }));
             };
             if let Some(ended) = verdict(&in_queue) {
@@ -1737,10 +1740,9 @@ impl ProjectRepo {
                 Err(StateError::Contention { .. }) => {
                     if policy.exhausted(retries) {
                         return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
-                            reason: format!(
-                                "the remote main kept moving; gave up after {} tries; land again",
-                                retries.saturating_add(1)
-                            ),
+                            reason: LandingWait::RemoteKeptMoving {
+                                tries: retries.saturating_add(1),
+                            },
                         }));
                     }
                     remote.pause(retries).await;
@@ -1749,9 +1751,9 @@ impl ProjectRepo {
                 }
                 Err(error) => {
                     return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
-                        reason: format!(
-                            "the remote main could not be written: {error}; land again"
-                        ),
+                        reason: LandingWait::RemoteWriteFailed {
+                            error: error.to_string(),
+                        },
                     }));
                 }
             }
@@ -1799,12 +1801,15 @@ impl ProjectRepo {
                 }
             };
             let reason = if followed {
-                format!(
-                    "{LANDED_ON_REMOTE} {new}; this machine's main followed it, but the landing \
-                     is not recorded here ({why})"
-                )
+                LandingWait::LandedNotRecorded {
+                    commit: new.to_string(),
+                    why: why,
+                }
             } else {
-                format!("{LANDED_ON_REMOTE} {new}; this machine's main did not follow ({why})")
+                LandingWait::LandedNotFollowed {
+                    commit: new.to_string(),
+                    why: why,
+                }
             };
             return Ok(RemoteStep::Ended(LandingResult::NoVerdict { reason }));
         }
@@ -1847,8 +1852,7 @@ impl ProjectRepo {
     ) -> Result<LandingResult> {
         if request.title.trim().is_empty() {
             return Ok(LandingResult::NoVerdict {
-                reason: "a pull request needs a subject; give the change one and land again"
-                    .to_string(),
+                reason: LandingWait::PullRequestNeedsSubject,
             });
         }
         let key = pull_request_key(&request.change_id);
@@ -1872,10 +1876,10 @@ impl ProjectRepo {
             Ok(observed) => observed,
             Err(error) => {
                 return Ok(LandingResult::NoVerdict {
-                    reason: format!(
-                        "the branch {} could not be read on the remote: {error}; land again",
-                        request.branch
-                    ),
+                    reason: LandingWait::BranchUnreadable {
+                        branch: request.branch.to_string(),
+                        error: error.to_string(),
+                    },
                 });
             }
         };
@@ -1888,12 +1892,9 @@ impl ProjectRepo {
                     || self.same_change(&held, &sent.commit).await;
                 if !ours {
                     return Ok(LandingResult::NoVerdict {
-                        reason: format!(
-                            "the branch {} on the remote holds commits this change does not \
-                             contain; rebase the change onto it or remove the branch, then land \
-                             again",
-                            request.branch
-                        ),
+                        reason: LandingWait::BranchDiverged {
+                            branch: request.branch.to_string(),
+                        },
                     });
                 }
                 Some(Some(held))
@@ -1906,10 +1907,10 @@ impl ProjectRepo {
                 .await
         {
             return Ok(LandingResult::NoVerdict {
-                reason: format!(
-                    "the branch {} could not be pushed: {error}; land again",
-                    request.branch
-                ),
+                reason: LandingWait::BranchPushFailed {
+                    branch: request.branch.to_string(),
+                    error: error.to_string(),
+                },
             });
         }
         let record = |sent: &SentAsRequest| -> Result<()> {
@@ -1930,11 +1931,13 @@ impl ProjectRepo {
                 sent.number = Some(number);
                 record(&sent)?;
                 Ok(LandingResult::NoVerdict {
-                    reason: format!("{SENT_AS_PULL_REQUEST} #{number}"),
+                    reason: LandingWait::SentAsPullRequest { number },
                 })
             }
             Err(error) => Ok(LandingResult::NoVerdict {
-                reason: format!("the pull request could not be sent: {error}; land again"),
+                reason: LandingWait::PullRequestFailed {
+                    error: error.to_string(),
+                },
             }),
         }
     }
@@ -2328,12 +2331,7 @@ impl ProjectRepo {
                             writer.transact(|tx| tx.queue_remove(change_id))?;
                             return match refused {
                                 LockRefused::HeldBy(pid) => Ok(Err(LandingResult::NoVerdict {
-                                    reason: format!(
-                                        "another process holds the landing lock ({})",
-                                        pid.map_or("pid unknown".to_string(), |pid| format!(
-                                            "pid {pid}"
-                                        ))
-                                    ),
+                                    reason: LandingWait::ProcessHoldsLock { pid },
                                 })),
                                 LockRefused::Failed(error) => Err(error),
                             };
@@ -2511,7 +2509,9 @@ impl ProjectRepo {
             Err(error) => {
                 // Rolled back: `main` never moved and the verified commit is still `old`.
                 return Ok(Some(LandingResult::NoVerdict {
-                    reason: format!("{error:#}"),
+                    reason: LandingWait::RolledBack {
+                        error: format!("{error:#}"),
+                    },
                 }));
             }
         }

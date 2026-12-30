@@ -93,7 +93,7 @@ fn reasons_of(result: &LandingResult) -> Vec<String> {
         LandingResult::Conflict { files } => {
             vec![format!("conflicts in {}", files.join(", "))]
         }
-        LandingResult::NoVerdict { reason } => vec![reason.clone()],
+        LandingResult::NoVerdict { reason } => vec![reason.to_string()],
         LandingResult::Abandoned => vec!["the change was abandoned".to_string()],
         LandingResult::NotRequested => vec!["the change was not asked to land".to_string()],
         LandingResult::Checked { .. } => vec!["the change was only checked".to_string()],
@@ -934,7 +934,7 @@ impl MoveCoordinator {
             let result = repo
                 .land_granted(change_id, request.clone(), None, now)
                 .await?;
-            if !matches!(&result, LandingResult::NoVerdict { reason } if reason == ALREADY_LANDING)
+            if !matches!(&result, LandingResult::NoVerdict { reason } if reason.to_string() == ALREADY_LANDING)
             {
                 return Ok(result);
             }

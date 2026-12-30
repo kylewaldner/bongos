@@ -11,7 +11,7 @@ use chrono::Duration;
 use futures::executor::block_on;
 use tempfile::TempDir;
 
-use crate::approval::LANDING_GOES_ON;
+use crate::LandingWait;
 use crate::approval_tests::{
     approvals_elsewhere, commit, engine_request, handoff_copy, land_now, landing, until_event,
     waits_for_a_person, waits_for_approval,
@@ -223,7 +223,7 @@ fn a_window_land_of_a_change_already_waiting_for_approval_in_the_host_approves_i
         assert_eq!(
             again,
             LandingResult::NoVerdict {
-                reason: LANDING_GOES_ON.to_string()
+                reason: LandingWait::LandingGoesOn
             }
         );
         landing.await.unwrap()
@@ -271,7 +271,7 @@ fn a_window_handoff_lands_through_the_host_while_approvals_are_deferred() {
         assert_eq!(
             again,
             LandingResult::NoVerdict {
-                reason: LANDING_GOES_ON.to_string()
+                reason: LandingWait::LandingGoesOn
             }
         );
         landing.await.unwrap()
