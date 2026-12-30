@@ -111,7 +111,7 @@ impl ProjectRepo {
         let path = self.working_copy_path(&name);
         let repository = &self.location.repository;
         if self.git.branch_exists(repository, &branch).await || path.exists() {
-            bail!("there is already a working copy named {name}");
+            return Err(crate::RepoError::WorkingCopyExists { name }.into());
         }
         let commit = self.shown_commit().await?;
         if let Some(parent) = path.parent() {

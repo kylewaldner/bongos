@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bongos_project_repo::{ChangeFilter, ChangeState, LandingEvent, MAIN_BRANCH};
+use bongos_project_repo::{ChangeFilter, ChangeState, LandingEvent, MAIN_BRANCH, RepoError};
 use bongos_project_repo::{
     CheckInput, CheckOutcome, CheckPhase, LandMode, LandRequest, LandingCheck, LandingResult,
 };
@@ -1373,4 +1373,109 @@ async fn two_fields_of_one_key_waiting_to_land_are_both_abandoned_when_the_run_s
     assert!(pending.borrow().is_empty());
     assert_eq!(git(&world.repo, &["rev-parse", MAIN_BRANCH]), before);
     assert_eq!(open_changes(&world, &run), 0);
+}
+
+fn copy_author() -> Author {
+    let mut author = Author::workflow("planner");
+    author.run = Some("run-1".to_string());
+    author.step = Some("plan".to_string());
+    author
+}
+
+async fn make_copy(world: &World, name: &str) -> bongos_project_repo::WorkingCopy {
+    let prefix = world.repo.land_options().branch_prefix;
+    world
+        .repo
+        .create_working_copy(name, &prefix, &copy_author(), now())
+        .await
+        .unwrap()
+}
+
+fn name_taken(error: &anyhow::Error, name: &str) -> bool {
+    matches!(
+        error.downcast_ref::<RepoError>(),
+        Some(RepoError::WorkingCopyExists { name: taken }) if taken == name
+    )
+}
+
+#[gpui::test]
+async fn a_free_working_copy_name_is_used_as_it_is(cx: &mut TestAppContext) {
+    let world = World::new(cx, Approval::Hook);
+    let copy = crate::edits::working_copy_named(&world.repo, "alpha", &copy_author(), now())
+        .await
+        .unwrap();
+    assert_eq!(copy.path, world.repo.working_copy_path("alpha"));
+}
+
+#[gpui::test]
+async fn a_name_an_earlier_copy_kept_gets_the_next_number(cx: &mut TestAppContext) {
+    let world = World::new(cx, Approval::Hook);
+    let first = make_copy(&world, "alpha").await;
+    let second = crate::edits::working_copy_named(&world.repo, "alpha", &copy_author(), now())
+        .await
+        .unwrap();
+    let third = crate::edits::working_copy_named(&world.repo, "alpha", &copy_author(), now())
+        .await
+        .unwrap();
+    assert_eq!(second.path, world.repo.working_copy_path("alpha-2"));
+    assert_eq!(third.path, world.repo.working_copy_path("alpha-3"));
+    assert!(first.path.exists());
+    assert_ne!(first.change_id, second.change_id);
+}
+
+// The loser of a race for one name sees the winner's copy at its check, which is what pre-creating
+// the name stands for: it gets WorkingCopyExists by downcast, takes the next name, and the
+// winner's copy is untouched.
+#[gpui::test]
+async fn a_creator_that_loses_a_race_for_a_name_takes_the_next_one(cx: &mut TestAppContext) {
+    let world = World::new(cx, Approval::Hook);
+    let winner = make_copy(&world, "alpha").await;
+    let prefix = world.repo.land_options().branch_prefix;
+    let refused = world
+        .repo
+        .create_working_copy("alpha", &prefix, &copy_author(), now())
+        .await
+        .unwrap_err();
+    assert!(name_taken(&refused, "alpha"), "{refused:#}");
+    assert_eq!(
+        refused.to_string(),
+        "there is already a working copy named alpha"
+    );
+
+    let loser = crate::edits::working_copy_named(&world.repo, "alpha", &copy_author(), now())
+        .await
+        .unwrap();
+    assert_eq!(loser.path, world.repo.working_copy_path("alpha-2"));
+    assert_ne!(loser.change_id, winner.change_id);
+    let row = world.repo.change(&winner.change_id).unwrap().unwrap();
+    assert_eq!(row.state, ChangeState::Open);
+    assert_eq!(row.branch, winner.branch);
+    assert!(winner.path.exists());
+}
+
+#[gpui::test]
+async fn another_create_failure_is_returned_at_once(cx: &mut TestAppContext) {
+    let world = World::new(cx, Approval::Hook);
+    let error = crate::edits::working_copy_named(&world.repo, "", &copy_author(), now())
+        .await
+        .unwrap_err();
+    assert!(error.downcast_ref::<RepoError>().is_none(), "{error:#}");
+    assert!(error.to_string().contains("needs a name"), "{error:#}");
+    assert!(!working_copies_left(&world));
+}
+
+#[gpui::test]
+async fn with_all_twenty_names_taken_the_last_error_is_working_copy_exists(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new(cx, Approval::Hook);
+    make_copy(&world, "alpha").await;
+    for attempt in 2..=20 {
+        make_copy(&world, &format!("alpha-{attempt}")).await;
+    }
+    let error = crate::edits::working_copy_named(&world.repo, "alpha", &copy_author(), now())
+        .await
+        .unwrap_err();
+    assert!(name_taken(&error, "alpha-20"), "{error:#}");
+    assert!(!world.repo.working_copy_path("alpha-21").exists());
 }
