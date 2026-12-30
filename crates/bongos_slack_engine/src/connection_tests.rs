@@ -560,3 +560,46 @@ async fn slack_reads_no_environment_variable(cx: &mut TestAppContext) {
     assert_eq!(read, Ok(None));
     assert_eq!(fixture.credentials.reads.load(Ordering::SeqCst), 2);
 }
+
+#[gpui::test]
+async fn busy_guard_is_freed_after_a_failed_connect_and_an_early_return(cx: &mut TestAppContext) {
+    let fixture = setup(cx);
+    let (open_gate, gate) = oneshot::channel();
+    let gated = Arc::new(GatedSlack {
+        fake: fixture.fake.clone(),
+        gate: Mutex::new(Some(gate)),
+    });
+    fixture.fake.push_auth_test(Err(ApiError::Unauthorized {
+        reason: "invalid_auth".to_string(),
+    }));
+    cx.update(|cx| {
+        install_client_factory(
+            Arc::new(move |_: &SlackToken| gated.clone() as Arc<dyn SlackApi>),
+            cx,
+        )
+    });
+
+    // A disconnect with nothing connected takes the guard and returns early.
+    assert_eq!(disconnect(cx).await, Err(DisconnectError::NotConnected));
+    assert!(!cx.update(|cx| connection::is_busy(cx)));
+
+    let first = cx.update(|cx| connection::connect(TOKEN, now(), cx));
+    cx.run_until_parked();
+    assert!(cx.update(|cx| connection::is_busy(cx)));
+    let error = connect("xoxp-4444-OTHERSECRET", cx).await.unwrap_err();
+    assert_eq!(error.to_string(), "Slack: a connect is already running");
+    assert!(
+        cx.update(|cx| connection::is_busy(cx)),
+        "a refused connect freed the guard"
+    );
+
+    open_gate.send(()).unwrap();
+    assert!(matches!(first.await, Err(ConnectError::Check(_))));
+    assert!(!cx.update(|cx| connection::is_busy(cx)));
+
+    // The next connect runs.
+    fixture.fake.push_auth_test(Ok(auth_info("T1", SCOPES)));
+    connect(TOKEN, cx).await.unwrap();
+    assert!(!cx.update(|cx| connection::is_busy(cx)));
+    assert!(cx.update(|cx| connection::current(cx)).is_some());
+}

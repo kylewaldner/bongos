@@ -9,13 +9,14 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use bongos_integration_core::LinkState;
 use bongos_slack_model::token::redact;
 use gpui::{App, Context, Global, Window};
 use workspace::Workspace;
 
 use crate::bridge_handler::{pending_posts, waiting_reason};
 use crate::read_buffer::ReadSession;
-use crate::service::{SlackService, SlackState};
+use crate::service::SlackService;
 use crate::status_item::Shown;
 use crate::token_prompt::show_toast;
 
@@ -43,18 +44,21 @@ pub fn render(cx: &App) -> String {
     let mut text = String::from("slack state\n");
     let _ = writeln!(text, "enabled: {}", SlackService::is_enabled(cx));
     let service = SlackService::global(cx);
-    let state = service
+    let status = service.as_ref().map(|service| service.read(cx).status(cx));
+    match status
         .as_ref()
-        .map_or(SlackState::NotConnected, |service| {
-            service.read(cx).state(cx)
-        });
-    match &state {
-        SlackState::NotConnected => text.push_str("state: not connected\n"),
-        SlackState::Connected(connection) => {
-            let _ = writeln!(text, "state: connected to {}", connection.workspace);
+        .map(|status| (status.state, status.detail.as_deref()))
+    {
+        None | Some((LinkState::NoToken, _)) => text.push_str("state: not connected\n"),
+        Some((LinkState::Ready | LinkState::RateLimited { .. }, workspace)) => {
+            let _ = writeln!(
+                text,
+                "state: connected to {}",
+                workspace.unwrap_or_default()
+            );
         }
-        SlackState::Reconnect(connection) => {
-            let _ = writeln!(text, "state: reconnect {}", connection.workspace);
+        Some((LinkState::Rejected, workspace)) => {
+            let _ = writeln!(text, "state: reconnect {}", workspace.unwrap_or_default());
         }
     }
     let shown = Shown::of(cx);
