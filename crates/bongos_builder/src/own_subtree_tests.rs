@@ -12,8 +12,8 @@ use bongos_builder_model::apply::{Request, file_hash};
 use bongos_builder_model::{Choices, LiveSet, applied_summary, diff, fingerprint};
 use bongos_project_repo::{
     AmendOutcome, AmendingCheck, ApprovalHook, ApprovalInput, ApprovalOpinion, ChangeFilter,
-    ChangeState, CheckInput, Git, Identity, LoadedProject, Location, MAIN_BRANCH, NEEDS_A_WINDOW,
-    ProjectRepo, ProjectRepositorySettings, StateApplyHooks, StateHandle, StateStore,
+    ChangeState, CheckInput, Git, Identity, LoadedProject, Location, MAIN_BRANCH, ProjectRepo,
+    ProjectRepositorySettings, RepoError, StateApplyHooks, StateHandle, StateStore,
 };
 use bongos_work::model::commands::Context as WorkContext;
 use bongos_work::model::store::WorkTree;
@@ -499,7 +499,10 @@ async fn an_agent_never_receives_a_person_approval(cx: &mut TestAppContext) {
             .update(|cx| bongos_work::approve_proposal(&change_id, ctx, cx))
             .await
             .unwrap_err();
-        assert!(error.contains(NEEDS_A_WINDOW), "{error}");
+        assert!(
+            error.contains(&RepoError::NeedsWindow.to_string()),
+            "{error}"
+        );
     }
     assert!(fixture.repo.approvals(&change_id).unwrap().is_empty());
     assert_eq!(fixture.main(), before);

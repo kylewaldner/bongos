@@ -25,8 +25,8 @@ use crate::test_support::{
 };
 use crate::{
     ApprovalHook, ApprovalInput, ApprovalOpinion, AutomaticRule, ClientKind, HostBoundary,
-    LandMode, LandRequest, LandingEvent, LandingResult, NEEDS_A_WINDOW, OwnSubtreeHook,
-    PeerIdentity, PersonClaim, ProjectRepo, RepoCommand, StateApplyHooks,
+    LandMode, LandRequest, LandingEvent, LandingResult, OwnSubtreeHook, PeerIdentity, PersonClaim,
+    ProjectRepo, RepoCommand, RepoError, StateApplyHooks,
 };
 
 pub(crate) type Landing = futures::future::Fuse<BoxFuture<'static, Result<LandingResult>>>;
@@ -833,7 +833,7 @@ fn a_cloned_context_carries_no_attestation_and_approves_nothing() {
         bongos_project_repo_model::AuthorKind::Person
     );
     let error = block_on(repo.approve(&copy.change_id, clone.clone(), start())).unwrap_err();
-    assert_eq!(error.to_string(), NEEDS_A_WINDOW);
+    assert_eq!(error.to_string(), RepoError::NeedsWindow.to_string());
     let error = block_on(repo.land_as_person(
         &copy.change_id,
         request("clone", &clone.author),
@@ -841,7 +841,7 @@ fn a_cloned_context_carries_no_attestation_and_approves_nothing() {
         start(),
     ))
     .unwrap_err();
-    assert_eq!(error.to_string(), NEEDS_A_WINDOW);
+    assert_eq!(error.to_string(), RepoError::NeedsWindow.to_string());
     // Taken once, the attestation is gone.
     let mut once = keyboard();
     assert!(once.take_attestation().is_some());
@@ -864,7 +864,7 @@ fn project_approve_without_a_window_is_refused() {
         WorkContext::new("x", at).with_author(Author::workflow("run 1")),
     ] {
         let error = block_on(repo.approve(&copy.change_id, ctx, start())).unwrap_err();
-        assert_eq!(error.to_string(), NEEDS_A_WINDOW);
+        assert_eq!(error.to_string(), RepoError::NeedsWindow.to_string());
     }
     // A command from the command-line client cannot approve either.
     let boundary = HostBoundary::new(repo.clone());

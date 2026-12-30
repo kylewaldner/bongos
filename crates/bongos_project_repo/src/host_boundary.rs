@@ -19,12 +19,13 @@ use chrono::{DateTime, Utc};
 use futures::StreamExt as _;
 use futures::future::Either;
 
-use crate::approval::{NEEDS_A_WINDOW, PersonGrant};
+use crate::approval::PersonGrant;
 use crate::backup::SnapshotReason;
 use crate::create::ProjectRepo;
 use crate::landing::{LandMode, LandRequest, LandingEvent, LandingResult};
 use crate::outcome::LandingWait;
 use crate::peer::PeerIdentity;
+use crate::repo_error::RepoError;
 use crate::sink::{PersonClaim, RepoCommand, RepoReply};
 use crate::state_ops::StateOp;
 
@@ -106,9 +107,7 @@ impl HostBoundary {
                 // The claim names the person; the approval counts only by the line the window
                 // signed, which the host checks and never makes.
                 let name = person.name.clone();
-                grant(Some(person), peer).ok_or_else(|| {
-                    anyhow!("{NEEDS_A_WINDOW}; the request did not come from a verified window")
-                })?;
+                grant(Some(person), peer).ok_or(RepoError::NeedsVerifiedWindow)?;
                 self.repo
                     .approve_for_peer(&change_id, name, basis, signed.as_deref(), now)
                     .await?;
@@ -142,9 +141,7 @@ impl HostBoundary {
                 // As for an approval: the claim names the person, and the adoption goes on only
                 // by the line the window signed, which the host checks and never makes.
                 let name = person.name.clone();
-                grant(Some(person), peer).ok_or_else(|| {
-                    anyhow!("{NEEDS_A_WINDOW}; the request did not come from a verified window")
-                })?;
+                grant(Some(person), peer).ok_or(RepoError::NeedsVerifiedWindow)?;
                 let commit = self
                     .repo
                     .adopt_for_peer(&commit, split, name, signed.as_deref(), now)
@@ -191,7 +188,7 @@ impl HostBoundary {
             }
             RepoCommand::QuickEditFinish { token, signed } => {
                 if !peer.may_attest_person() {
-                    bail!("{NEEDS_A_WINDOW}; the request did not come from a verified window");
+                    bail!(RepoError::NeedsVerifiedWindow);
                 }
                 let started = self
                     .repo
