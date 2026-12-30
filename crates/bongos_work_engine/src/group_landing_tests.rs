@@ -4,7 +4,6 @@
 //! another engine would.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -19,49 +18,23 @@ const LEAF: &str = "leaf/a";
 const TASK: &str = "task-a";
 
 /// Runs git in `dir` with no user or system configuration, and returns its trimmed output.
-// Blocking is fine here: the fixtures are made before, or between, the steps of a test.
-#[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-        .args(args)
-        .output()
-        .expect("git runs");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
+    bongos_test_support::git::Isolation::new().git_in(dir, args)
 }
 
-#[allow(clippy::disallowed_methods)]
 fn tip(dir: &Path, reference: &str) -> Option<String> {
-    let output = Command::new("git")
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["rev-parse", "--verify", "--quiet", reference])
-        .output()
-        .expect("git runs");
+    let output = bongos_test_support::git::Isolation::new()
+        .output_in(dir, &["rev-parse", "--verify", "--quiet", reference]);
     output
         .status
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-#[allow(clippy::disallowed_methods)]
 fn is_ancestor(dir: &Path, ancestor: &str, of: &str) -> bool {
-    Command::new("git")
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["merge-base", "--is-ancestor", ancestor, of])
-        .status()
-        .expect("git runs")
+    bongos_test_support::git::Isolation::new()
+        .output_in(dir, &["merge-base", "--is-ancestor", ancestor, of])
+        .status
         .success()
 }
 

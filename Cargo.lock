@@ -5086,6 +5086,7 @@ dependencies = [
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_setup_model",
+ "bongos_test_support",
  "bongos_wait_graph",
  "bongos_work_model",
  "bongos_workflow_model",
