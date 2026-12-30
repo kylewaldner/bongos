@@ -51,7 +51,7 @@ pub const WORDS: [&str; 14] = [
 ];
 
 /// What the engine host answers a request with when the writer moves to another process.
-pub const MOVING_REFUSAL: &str = "the writer is moving; retry";
+pub use bongos_engine_protocol::wire::MOVING_REFUSAL;
 
 /// The text of the refusal when `lanes.enabled` is off.
 pub const LANES_OFF: &str = "lanes are off (lanes.enabled); open the project in a window";
@@ -2239,17 +2239,7 @@ fn host_command(kind: &str, verb: &str, payload: Value) -> Value {
     json!({ kind: { "verb": verb, "payload": payload } })
 }
 
-/// How long a request waits for the writer's answer.
-#[cfg_attr(not(unix), allow(dead_code))]
-const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// How long a hosted job's `github give-back` or `github prepare` waits for its answer: each
-/// pushes with git and writes the remote's shared state, and a write there waits for a slot of
-/// the write budget (a sliding minute) behind the job's own queued writes, its ledger appends
-/// among them, which takes minutes rather than [`ANSWER_TIMEOUT`]. A job's deadline leaves its
-/// give-back 20 minutes.
-#[cfg_attr(not(unix), allow(dead_code))]
-const SLOW_ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+use bongos_engine_protocol::wire::{ANSWER_TIMEOUT, SLOW_ANSWER_TIMEOUT};
 
 /// The answer timeout of `command` (a `HostCommand` as JSON).
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -2653,7 +2643,7 @@ pub(crate) mod real {
 
     const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
     const POLL: Duration = Duration::from_millis(25);
-    const MOVING_RETRY: Duration = Duration::from_millis(50);
+    use bongos_engine_protocol::wire::MOVING_RETRY;
     /// How long a caller waits for the writer that refused a started host to announce itself.
     const EXITED_GRACE: Duration = Duration::from_secs(2);
 
