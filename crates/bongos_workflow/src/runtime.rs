@@ -266,6 +266,9 @@ pub struct RunSetup {
     /// A detached branch job ([`crate::detached`]): it runs one node away from its run's attempt,
     /// so it has no files folder.
     pub detached: bool,
+    /// The token grants of the run's project, read when the node this binding is handed to
+    /// started ([`Runtime::token_grants_for`]); off for a binding not handed to a node start.
+    pub token_grants: TokenGrants,
 }
 
 /// What `run.toml` says about who is there to answer for a run: whether it runs unattended and
@@ -3647,7 +3650,28 @@ impl<R: Runner> Runtime<R> {
         let builtin = self.builtins.for_key(&self.runs[index].definition, &key);
         // A node that reads landed files never runs with one of them gone or changed.
         let files_gap = self.files_gap(index, &key, builtin.is_some());
+        // Every node start reads the grants afresh, so the nodes of one run may differ; its
+        // binding is handed on with them.
+        let token_grants = self.token_grants_for(&self.runs[index].id);
         let run = &mut self.runs[index];
+        let node_binding = match token_grants {
+            TokenGrants::Off => None,
+            grants => run.binding.clone().map(|mut binding| {
+                binding.setup.token_grants = grants;
+                binding
+            }),
+        };
+        // A built-in asking for a token the run does not hold fails before it starts; the agent
+        // and program kinds check it themselves, as they need the node's edits.
+        let files_gap = files_gap.or_else(|| {
+            let binding = node_binding
+                .as_ref()
+                .or(run.binding.as_ref())
+                .filter(|_| builtin.is_some())?;
+            crate::token_policy::node_edits_for(binding, &run.definition, &key.node)
+                .err()
+                .map(|refusal| refusal.failure(&key))
+        });
         let try_number = run.next_try(&key);
         // A key whose usage wait cleared resumes the session it stopped in, when its runner can;
         // else it reruns from its start in a new one.
@@ -3676,7 +3700,7 @@ impl<R: Runner> Runtime<R> {
                     state: &state,
                     key: &key,
                     try_number,
-                    binding: run.binding.as_ref(),
+                    binding: node_binding.as_ref().or(run.binding.as_ref()),
                     facts: run.facts(),
                     permit,
                     mode,
@@ -3754,7 +3778,7 @@ impl<R: Runner> Runtime<R> {
                     try_number,
                     state: &state,
                     budget_left_usd,
-                    binding: run.binding.as_ref(),
+                    binding: node_binding.as_ref().or(run.binding.as_ref()),
                     grant,
                     resume: resumed.as_ref().map(|(session, _, _)| session.clone()),
                     reply: state.replies.get(&key).cloned(),

@@ -1,12 +1,350 @@
 //! Tests of the token grant source: it reads what the project's verified `project.toml` declares,
-//! afresh at every call, and answers off while `workflows.scoped_tokens` is off.
+//! afresh at every call, and answers off while `workflows.scoped_tokens` is off. And of the
+//! node's edits: each node of a run gets exactly the token its statement chooses among those the
+//! run holds.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
+use bongos_project_repo_model::RepositoryToken;
+use bongos_workflow_model::{EnvEdit, parse};
 use tempfile::TempDir;
 
+use crate::gate_policy::GateFacts;
 use crate::gate_policy_tests::{RUN, set_verified, verified_project};
-use crate::token_policy::{GrantSource, TokenGrantSource, TokenGrants, VerifiedTokenGrants};
+use crate::repo_access::{DeclaredOnThisThread, RepoAccess};
+use crate::runtime::RunBinding;
+use crate::token_policy::{
+    DeclaredRepository, GrantSource, TokenGrant, TokenGrantSource, TokenGrants, TokenRefusal,
+    VerifiedTokenGrants, node_edits, node_edits_for,
+};
+
+/// The value of the `work` token: fake, shaped as a real one.
+pub(crate) const WORK_VALUE: &str = "ghp_wrk7Qd2LxN4pV9sB1mZ6cT3yH8fK5jR0aE2u";
+/// The value of the `ship` token: fake, shaped as a real one.
+pub(crate) const SHIP_VALUE: &str = "ghp_shp3Mv8KcR1nX6tB9qL4wZ2dJ7hF0sY5pA1g";
+
+/// Repository `app` with the default token `work` (secret `WORK_TOKEN`) and the merging token
+/// `ship` (secret `SHIP_TOKEN`).
+pub(crate) fn app_repository() -> DeclaredRepository {
+    let token = |name: &str, secret: &str, merges: bool, default: bool| RepositoryToken {
+        name: name.to_string(),
+        secret: secret.to_string(),
+        purpose: name.to_string(),
+        merges,
+        default,
+    };
+    DeclaredRepository {
+        name: "app".to_string(),
+        url: "https://example.test/o/app.git".to_string(),
+        default_branch: None,
+        setup_command: None,
+        merge_method: "merge".to_string(),
+        merge_is_ship: false,
+        deployments: false,
+        branch_template: None,
+        token: Some("WORK_TOKEN".to_string()),
+        read_token: None,
+        named_tokens: vec![
+            token("ship", "SHIP_TOKEN", true, false),
+            token("work", "WORK_TOKEN", false, true),
+        ],
+    }
+}
+
+/// The profile's edits: `GH_TOKEN` bound to `work`, `SHIP_PAT` to `ship`, and one more variable.
+pub(crate) fn token_edits() -> Vec<EnvEdit> {
+    vec![
+        EnvEdit::Set {
+            name: "CARGO_TERM_COLOR".to_string(),
+            value: "never".to_string(),
+        },
+        EnvEdit::secret(
+            "GH_TOKEN".to_string(),
+            "WORK_TOKEN".to_string(),
+            WORK_VALUE.to_string(),
+        ),
+        EnvEdit::secret(
+            "SHIP_PAT".to_string(),
+            "SHIP_TOKEN".to_string(),
+            SHIP_VALUE.to_string(),
+        ),
+    ]
+}
+
+/// The facts of a run of `workflow` from the `layer` layer at hash `h1`, in `app`.
+pub(crate) fn token_facts(workflow: &str, layer: &str) -> GateFacts {
+    GateFacts {
+        workflow: workflow.to_string(),
+        layer: layer.to_string(),
+        definition_hash: "h1".to_string(),
+        repository: Some("app".to_string()),
+    }
+}
+
+/// A grant of `ship` of `app` to `workflow` of `layer` at `hash`.
+pub(crate) fn ship_grant(workflow: &str, layer: &str, hash: &str) -> TokenGrant {
+    TokenGrant {
+        repository: "app".to_string(),
+        token: "ship".to_string(),
+        workflow: workflow.to_string(),
+        layer: layer.to_string(),
+        hash: hash.to_string(),
+    }
+}
+
+/// The grants as read from a project declaring [`app_repository`] and `grants`.
+pub(crate) fn read_grants(grants: Vec<TokenGrant>) -> TokenGrants {
+    TokenGrants::Read {
+        repositories: vec![app_repository()],
+        grants,
+        source: GrantSource::VerifiedProjectFile,
+    }
+}
+
+/// The environment `edits` give over an empty one.
+pub(crate) fn applied(edits: &[EnvEdit]) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    crate::runner_claude::apply_env_edits(&mut env, edits);
+    env
+}
+
+const SHIP_PR: &str = r#"
+schema = 1
+name = "ship PR"
+start = "publish"
+
+[nodes.publish]
+kind = "program"
+script = "publish.py"
+routes = [{ to = "wait" }]
+
+[nodes.wait]
+kind = "program"
+script = "wait.py"
+routes = [{ to = "merge" }]
+
+[nodes.merge]
+kind = "program"
+script = "merge.py"
+token = "ship"
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+#[test]
+fn node_token_of_ship_pr_with_a_grant_is_ship_at_the_merge_and_work_elsewhere() {
+    let root = TempDir::new().unwrap();
+    let definition = parse(SHIP_PR).unwrap();
+    let mut binding: RunBinding = crate::dispatch_tests::binding(root.path(), "ship PR");
+    binding.setup.env = token_edits();
+    binding.setup.repositories = vec!["app".to_string()];
+    binding.setup.gate = Some(token_facts("ship PR", "shipped"));
+    binding.setup.token_grants = read_grants(vec![ship_grant("ship PR", "shipped", "h1")]);
+
+    for (node, secret, value, other) in [
+        ("publish", "WORK_TOKEN", WORK_VALUE, SHIP_VALUE),
+        ("wait", "WORK_TOKEN", WORK_VALUE, SHIP_VALUE),
+        ("merge", "SHIP_TOKEN", SHIP_VALUE, WORK_VALUE),
+    ] {
+        let tokens = node_edits_for(&binding, &definition, node).unwrap();
+        assert_eq!(
+            tokens.chosen,
+            BTreeMap::from([("app".to_string(), secret.to_string())]),
+            "{node}"
+        );
+        let env = applied(&tokens.edits);
+        assert_eq!(
+            env.get("GH_TOKEN").map(String::as_str),
+            Some(value),
+            "{node}"
+        );
+        assert!(!env.contains_key("SHIP_PAT"), "{node}: {env:?}");
+        assert!(
+            env.values().all(|seen| !seen.contains(other)),
+            "{node} sees the token it did not choose"
+        );
+        assert_eq!(env["CARGO_TERM_COLOR"], "never", "{node}");
+        let token_edits = tokens
+            .edits
+            .iter()
+            .filter(|edit| matches!(edit, EnvEdit::SetSecret { .. }))
+            .count();
+        assert_eq!(token_edits, 1, "{node}: exactly one token");
+    }
+}
+
+/// `app` as [`crate::repo_access::declared`] gives it: default `WORK_TOKEN`, other `SHIP_TOKEN`.
+fn app_access() -> RepoAccess {
+    RepoAccess {
+        name: "app".to_string(),
+        url: "https://example.test/o/app.git".to_string(),
+        token: "WORK_TOKEN".to_string(),
+        other_tokens: vec!["SHIP_TOKEN".to_string()],
+    }
+}
+
+#[test]
+fn node_token_unread_without_a_statement_keeps_only_the_default() {
+    let root = TempDir::new().unwrap();
+    let definition = parse(SHIP_PR).unwrap();
+    let mut binding: RunBinding = crate::dispatch_tests::binding(root.path(), "ship PR");
+    binding.setup.env = token_edits();
+    binding.setup.repositories = vec!["app".to_string()];
+    binding.setup.gate = Some(token_facts("ship PR", "shipped"));
+    binding.setup.token_grants = TokenGrants::Unread("not readable".to_string());
+    let _declared = DeclaredOnThisThread::new(vec![app_access()]);
+
+    let tokens = node_edits_for(&binding, &definition, "publish").unwrap();
+    let env = applied(&tokens.edits);
+    assert_eq!(env.get("GH_TOKEN").map(String::as_str), Some(WORK_VALUE));
+    assert!(!env.contains_key("SHIP_PAT"), "{env:?}");
+    assert!(env.values().all(|seen| !seen.contains(SHIP_VALUE)));
+    assert_eq!(env["CARGO_TERM_COLOR"], "never");
+    // A node asking for a token by name is still refused.
+    assert!(matches!(
+        node_edits_for(&binding, &definition, "merge"),
+        Err(TokenRefusal::Unread { token, .. }) if token == "ship"
+    ));
+}
+
+/// The value of a profile's API key: fake.
+const API_VALUE: &str = "model-api-key-value-for-tests";
+
+/// [`token_edits`] with a profile-bound API key that is no repository's token.
+fn edits_with_an_api_key() -> Vec<EnvEdit> {
+    let mut edits = token_edits();
+    edits.push(EnvEdit::secret(
+        "MODEL_API_KEY".to_string(),
+        "MODEL_KEY".to_string(),
+        API_VALUE.to_string(),
+    ));
+    edits
+}
+
+/// Asserts the edits of a node whose grants were not read keep the default and the API key and
+/// drop the other token.
+fn assert_unread_keeps_the_default_and_the_api_key(edits: &[EnvEdit]) {
+    let env = applied(edits);
+    assert_eq!(env.get("GH_TOKEN").map(String::as_str), Some(WORK_VALUE));
+    assert_eq!(
+        env.get("MODEL_API_KEY").map(String::as_str),
+        Some(API_VALUE)
+    );
+    assert!(!env.contains_key("SHIP_PAT"), "{env:?}");
+    assert!(env.values().all(|seen| !seen.contains(SHIP_VALUE)));
+    assert_eq!(env["CARGO_TERM_COLOR"], "never");
+}
+
+#[test]
+fn node_token_unread_for_an_undeclared_repository_keeps_unrelated_secrets() {
+    // The run's repository (`lib`) is not among the declared ones: an API key is no token of any
+    // declared repository and is kept; `app`'s other token is dropped wherever the run is.
+    let mut facts = token_facts("plain", "project");
+    facts.repository = Some("lib".to_string());
+    let tokens = node_edits(
+        edits_with_an_api_key(),
+        &[app_access()],
+        &TokenGrants::Unread("not readable".to_string()),
+        Some(&facts),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_unread_keeps_the_default_and_the_api_key(&tokens.edits);
+}
+
+#[test]
+fn node_token_unread_for_a_run_with_no_repository_drops_other_tokens() {
+    let root = TempDir::new().unwrap();
+    let definition = parse(SHIP_PR).unwrap();
+    let mut binding: RunBinding = crate::dispatch_tests::binding(root.path(), "ship PR");
+    binding.setup.env = edits_with_an_api_key();
+    binding.setup.repositories = Vec::new();
+    binding.setup.gate = None;
+    binding.setup.token_grants = TokenGrants::Unread("not readable".to_string());
+    let _declared = DeclaredOnThisThread::new(vec![app_access()]);
+
+    let tokens = node_edits_for(&binding, &definition, "publish").unwrap();
+    assert_unread_keeps_the_default_and_the_api_key(&tokens.edits);
+}
+
+#[test]
+fn node_token_unread_for_a_repository_known_only_from_settings_drops_other_tokens() {
+    // The settings were read while the project declaring `app` was open; it has closed since, so
+    // only the settings' snapshot knows `app`, and it still names its other token.
+    let repository = bongos_work::settings::Repository {
+        name: "app".to_string(),
+        path: String::new(),
+        setup_command: None,
+        merge_is_ship: false,
+        deployments: false,
+        branch_template: "{slug}".to_string(),
+        worktree_root: None,
+        url: Some("https://example.test/o/app.git".to_string()),
+        default_branch: None,
+        merge_method: Some("merge".to_string()),
+        token: Some("WORK_TOKEN".to_string()),
+    };
+    let snapshot = crate::builtin_run::settings_access(vec![repository], &[app_access()]);
+    assert_eq!(snapshot, vec![app_access()]);
+    let declared = crate::repo_access::merge_declared(Vec::new(), snapshot);
+
+    let facts = token_facts("plain", "project");
+    let tokens = node_edits(
+        edits_with_an_api_key(),
+        &declared,
+        &TokenGrants::Unread("not readable".to_string()),
+        Some(&facts),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_unread_keeps_the_default_and_the_api_key(&tokens.edits);
+}
+
+#[test]
+fn node_token_statement_names_the_primary_token_and_a_secondary_takes_its_default() {
+    let lib = DeclaredRepository {
+        name: "lib".to_string(),
+        url: "https://example.test/o/lib.git".to_string(),
+        token: Some("LIB_TOKEN".to_string()),
+        named_tokens: vec![RepositoryToken {
+            name: "read".to_string(),
+            secret: "LIB_TOKEN".to_string(),
+            purpose: "read".to_string(),
+            merges: false,
+            default: true,
+        }],
+        ..app_repository()
+    };
+    let grants = TokenGrants::Read {
+        repositories: vec![app_repository(), lib],
+        grants: vec![ship_grant("ship PR", "shipped", "h1")],
+        source: GrantSource::VerifiedProjectFile,
+    };
+    let mut edits = token_edits();
+    edits.push(EnvEdit::secret(
+        "LIB_PAT".to_string(),
+        "LIB_TOKEN".to_string(),
+        "lib-value".to_string(),
+    ));
+    let facts = token_facts("ship PR", "shipped");
+    let tokens = node_edits(edits, &[], &grants, Some(&facts), None, Some("ship")).unwrap();
+    assert_eq!(
+        tokens.chosen,
+        BTreeMap::from([
+            ("app".to_string(), "SHIP_TOKEN".to_string()),
+            ("lib".to_string(), "LIB_TOKEN".to_string()),
+        ])
+    );
+    let env = applied(&tokens.edits);
+    assert_eq!(env.get("GH_TOKEN").map(String::as_str), Some(SHIP_VALUE));
+    assert_eq!(env.get("LIB_PAT").map(String::as_str), Some("lib-value"));
+    assert!(env.values().all(|seen| !seen.contains(WORK_VALUE)));
+}
 
 const PROJECT: &str = r#"schema = 1
 title = "P"
