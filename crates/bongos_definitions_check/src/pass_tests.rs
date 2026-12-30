@@ -405,6 +405,28 @@ fn hosted_problems_are_hosted_offline_problems() {
 }
 
 #[test]
+fn release_address_a_pin_that_the_release_source_cannot_address_is_a_hosted_offline_problem() {
+    let settings =
+        format!("release_source = \"https://example.com/files/bongos\"\n{HOSTED_SETTINGS}");
+    let texts = with(
+        clean(),
+        &[
+            ("project.toml", HOSTED_PROJECT),
+            ("github/github.toml", &settings),
+            ("lanes/lanes.toml", HOSTED_LANES),
+        ],
+    );
+    let report = run(&texts, &MachineFacts::none());
+    let problem = one(
+        &report,
+        "hosted-release-source",
+        "release pin 0.4.7 cannot be downloaded from release_source",
+    );
+    assert_eq!(problem.group, Group::HostedOffline);
+    assert_eq!(problem.file, "definitions/github/github.toml");
+}
+
+#[test]
 fn a_parse_error_in_one_file_leaves_the_others_checked() {
     let texts = with(
         clean(),

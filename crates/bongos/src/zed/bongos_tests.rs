@@ -3521,3 +3521,394 @@ async fn status_bar_and_toolbar_fit_at_800_and_1600_pixels(cx: &mut TestAppConte
         assert_in_a_row("the editor toolbar", &toolbar, width);
     }
 }
+
+/// Every settings entry point opens the settings editor item: the keys of each profile, a user's
+/// own binding, a `bongos://settings` link, `OpenSettingsAt` and the project settings file.
+mod settings_entry {
+    use std::path::Path;
+    use std::rc::Rc;
+
+    use bongos_settings_editor::SettingsEditorView;
+    use editor::Editor;
+    use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
+    use serde_json::json;
+    use settings::{BaseKeymap, KeymapFile, KeymapFileLoadResult, MetaModifier};
+    use workspace::Workspace;
+
+    use super::super::OpenRequest;
+    use super::super::open_listener::{OpenRequestKind, RawOpenRequest, settings_link_action};
+    use super::super::tests::{init_keymap_test, init_test};
+
+    /// A small schema with the settings the entry points name: the editor builds the whole one
+    /// only in the app, as it takes tens of seconds in a debug build.
+    fn rows_schema() -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "minimum_split_diff_width": {
+                    "type": "integer", "x-label": "Minimum split diff width",
+                    "x-section": "Editor", "description": "Columns a split diff needs."
+                },
+                "emacs": {
+                    "type": "object",
+                    "properties": {
+                        "macos_meta_key": {
+                            "type": "string", "enum": ["command", "option"],
+                            "x-label": "Meta key on macOS", "x-section": "Keymap"
+                        }
+                    }
+                },
+                "edit_predictions": {
+                    "type": "object",
+                    "properties": {
+                        "provider": {
+                            "type": "string", "enum": ["none", "copilot"],
+                            "x-label": "Provider", "x-section": "Edit Predictions"
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    /// A window with the settings editor's actions registered and `bindings` bound.
+    async fn window_with(
+        bindings: impl FnOnce(&gpui::App) -> Vec<gpui::KeyBinding>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, VisualTestContext) {
+        let app_state = init_keymap_test(cx);
+        cx.update(|cx| {
+            workspace::AppState::set_global(app_state.clone(), cx);
+            command_palette_hooks::init(cx);
+            editor::init(cx);
+            bongos_settings_editor::init(cx);
+            bongos_settings_editor::set_test_schema(rows_schema(), cx);
+            edit_prediction_ui::init(cx);
+            bongos_settings_editor::set_project_settings_opener(
+                Rc::new(super::super::open_worktree_settings_file),
+                cx,
+            );
+            let bindings = bindings(cx);
+            cx.bind_keys(bindings);
+        });
+        window_in(&app_state, cx).await
+    }
+
+    /// A window on a project with `/root` open, with the workspace focused.
+    async fn window_in(
+        app_state: &workspace::AppState,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, VisualTestContext) {
+        let (window, workspace, _) = super::super::surfaces_tests::open_window(app_state, cx).await;
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            window.focus(&workspace.focus_handle(cx), cx)
+        });
+        cx.run_until_parked();
+        (workspace, cx)
+    }
+
+    fn editor_items(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.items_of_type::<SettingsEditorView>(cx).count()
+        })
+    }
+
+    /// The path in its folder of the active item, when it is an editor.
+    fn active_file(
+        workspace: &Entity<Workspace>,
+        cx: &VisualTestContext,
+    ) -> Option<std::path::PathBuf> {
+        workspace.read_with(cx, |workspace, cx| {
+            let item = workspace.active_item(cx)?;
+            item.downcast::<Editor>()?;
+            Some(item.project_path(cx)?.path.as_std_path().to_path_buf())
+        })
+    }
+
+    /// Draws the window twice: the first frame scrolls to the row, the second draws it.
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+    }
+
+    /// The path of the row of the settings editor that has the focus.
+    fn focused_row(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+        let view = workspace.read_with(cx, |workspace, cx| {
+            workspace.item_of_type::<SettingsEditorView>(cx)
+        })?;
+        cx.update(|window, cx| view.read(cx).focused_row_path(window))
+    }
+
+    async fn ctrl_comma_opens_the_editor_item(
+        base: BaseKeymap,
+        vim: bool,
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, mut cx) = window_with(
+            |cx| super::super::profile_key_bindings(base, vim, false, MetaModifier::Alt, cx),
+            cx,
+        )
+        .await;
+        assert_eq!(editor_items(&workspace, &mut cx), 0);
+        cx.simulate_keystrokes("ctrl-,");
+        cx.run_until_parked();
+        assert_eq!(editor_items(&workspace, &mut cx), 1, "{base:?} vim={vim}");
+        cx.simulate_keystrokes("ctrl-,");
+        cx.run_until_parked();
+        assert_eq!(
+            editor_items(&workspace, &mut cx),
+            1,
+            "the item is focused again"
+        );
+    }
+
+    #[gpui::test]
+    async fn ctrl_comma_opens_the_editor_item_in_the_emacs_profile(cx: &mut TestAppContext) {
+        ctrl_comma_opens_the_editor_item(BaseKeymap::Emacs, false, cx).await;
+    }
+
+    #[gpui::test]
+    async fn ctrl_comma_opens_the_editor_item_in_the_vim_profile(cx: &mut TestAppContext) {
+        ctrl_comma_opens_the_editor_item(BaseKeymap::Vim, true, cx).await;
+    }
+
+    #[gpui::test]
+    async fn ctrl_comma_opens_the_editor_item_in_the_vscode_profile(cx: &mut TestAppContext) {
+        ctrl_comma_opens_the_editor_item(BaseKeymap::VSCode, false, cx).await;
+    }
+
+    #[gpui::test]
+    async fn a_user_keymap_binding_of_bongos_open_settings_opens_the_editor_item(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, mut cx) = window_with(
+            |cx| match KeymapFile::load(
+                r#"[{ "bindings": { "ctrl-alt-shift-o": "bongos::OpenSettings" } }]"#,
+                cx,
+            ) {
+                KeymapFileLoadResult::Success { key_bindings } => key_bindings,
+                _ => panic!("the user keymap loads"),
+            },
+            cx,
+        )
+        .await;
+        cx.simulate_keystrokes("ctrl-alt-shift-o");
+        cx.run_until_parked();
+        assert_eq!(editor_items(&workspace, &mut cx), 1);
+    }
+
+    #[gpui::test]
+    async fn open_settings_at_focuses_each_row(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = window_with(|_| Vec::new(), cx).await;
+        for path in [
+            "emacs.macos_meta_key",
+            "minimum_split_diff_width",
+            "edit_predictions.providers",
+        ] {
+            cx.dispatch_action(zed_actions::OpenSettingsAt {
+                path: path.into(),
+                target: None,
+            });
+            draw(&mut cx);
+            assert_eq!(editor_items(&workspace, &mut cx), 1, "{path}");
+            assert_eq!(focused_row(&workspace, &mut cx).as_deref(), Some(path));
+        }
+    }
+
+    #[gpui::test]
+    async fn a_settings_link_lands_on_its_row(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = window_with(|_| Vec::new(), cx).await;
+        let setting_path = |url: &str, cx: &mut VisualTestContext| {
+            let request = cx.update(|_, cx| {
+                OpenRequest::parse(
+                    RawOpenRequest {
+                        urls: vec![url.to_string()],
+                        ..Default::default()
+                    },
+                    cx,
+                )
+                .unwrap()
+            });
+            match request.kind {
+                Some(OpenRequestKind::Setting { setting_path }) => setting_path,
+                _ => panic!("{url} is a settings link"),
+            }
+        };
+        let action = settings_link_action(setting_path("bongos://settings", &mut cx));
+        cx.update(|window, cx| window.dispatch_action(action, cx));
+        draw(&mut cx);
+        assert_eq!(editor_items(&workspace, &mut cx), 1, "a bare link opens it");
+
+        for path in ["emacs.macos_meta_key", "minimum_split_diff_width"] {
+            let action =
+                settings_link_action(setting_path(&format!("bongos://settings/{path}"), &mut cx));
+            cx.update(|window, cx| window.dispatch_action(action, cx));
+            draw(&mut cx);
+            assert_eq!(editor_items(&workspace, &mut cx), 1, "{path}");
+            assert_eq!(focused_row(&workspace, &mut cx).as_deref(), Some(path));
+        }
+    }
+
+    #[gpui::test]
+    async fn open_project_settings_opens_the_project_file_and_no_surface(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| {
+            bongos_settings_editor::init(cx);
+        });
+        let (workspace, mut cx) = window_in(&app_state, cx).await;
+
+        cx.dispatch_action(zed_actions::OpenProjectSettings);
+        cx.run_until_parked();
+
+        assert_eq!(
+            active_file(&workspace, &cx),
+            Some(Path::new(".bongos/settings.json").to_path_buf())
+        );
+        assert_eq!(
+            editor_items(&workspace, &mut cx),
+            0,
+            "the editor stays closed"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_project_settings_file_that_cannot_be_created_opens_nothing(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| {
+            bongos_settings_editor::init(cx);
+        });
+        let (workspace, mut cx) = window_in(&app_state, cx).await;
+        // A file where the settings folder belongs, so the folder cannot be created.
+        app_state
+            .fs
+            .as_fake()
+            .insert_file("/root/.bongos", b"in the way".to_vec())
+            .await;
+        cx.run_until_parked();
+
+        cx.dispatch_action(zed_actions::OpenProjectSettings);
+        cx.run_until_parked();
+
+        assert_eq!(active_file(&workspace, &cx), None, "no editor opened");
+        assert_eq!(editor_items(&workspace, &mut cx), 0);
+        assert!(
+            !fs::Fs::is_file(
+                app_state.fs.as_ref(),
+                Path::new("/root/.bongos/settings.json")
+            )
+            .await,
+            "no settings file was made"
+        );
+    }
+
+    #[gpui::test]
+    async fn open_settings_at_a_project_target_opens_that_worktrees_file(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = window_with(|_| Vec::new(), cx).await;
+        let worktree_id = workspace.read_with(&cx, |workspace, cx| {
+            workspace
+                .project()
+                .read(cx)
+                .visible_worktrees(cx)
+                .next()
+                .expect("a folder is open")
+                .read(cx)
+                .id()
+                .to_usize()
+        });
+        cx.dispatch_action(zed_actions::OpenSettingsAt {
+            path: "theme".into(),
+            target: Some(zed_actions::OpenSettingsAtTarget::Project { worktree_id }),
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            active_file(&workspace, &cx),
+            Some(Path::new(".bongos/settings.json").to_path_buf())
+        );
+        assert_eq!(editor_items(&workspace, &mut cx), 0);
+    }
+}
+
+mod retired_settings_ui {
+    use std::path::{Path, PathBuf};
+
+    /// The name of the retired crate, built in two pieces so this file does not name it.
+    fn retired_name() -> String {
+        ["settings", "_ui"].concat()
+    }
+
+    fn visit(dir: &Path, hits: &mut Vec<String>, name: &str) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut entries: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        entries.sort();
+        for path in entries {
+            let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if path.is_dir() {
+                if !matches!(file_name, "target" | ".git" | "node_modules") {
+                    visit(&path, hits, name);
+                }
+                continue;
+            }
+            let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let is_manifest = matches!(extension, "toml" | "lock");
+            let in_script_dir = path.components().any(|part| part.as_os_str() == "script");
+            let is_script_data = extension.is_empty() && in_script_dir;
+            if !is_manifest
+                && !is_script_data
+                && !matches!(
+                    extension,
+                    "rs" | "sh" | "md" | "yml" | "yaml" | "json" | "py" | "txt"
+                )
+            {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut needles = vec![
+                format!("{name}::"),
+                format!("{name} ="),
+                format!("{name}.workspace"),
+                format!("crates/{name}"),
+                format!("-p {name}"),
+            ];
+            if is_manifest {
+                needles.push(format!("\"{name}\""));
+            }
+            for needle in &needles {
+                if text.contains(needle.as_str()) {
+                    hits.push(format!("{}: {needle}", path.display()));
+                }
+            }
+            // The bare name as a whole word, except in the one guard that asserts it is gone.
+            if !path.ends_with("src/zed/surfaces_tests.rs") && names_as_a_word(&text, name) {
+                hits.push(format!("{}: {name}", path.display()));
+            }
+        }
+    }
+
+    /// Whether `text` holds `name` with no identifier character on either side.
+    fn names_as_a_word(text: &str, name: &str) -> bool {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        text.match_indices(name).any(|(start, _)| {
+            let before = text[..start].chars().next_back();
+            let after = text[start + name.len()..].chars().next();
+            !before.is_some_and(is_word) && !after.is_some_and(is_word)
+        })
+    }
+
+    #[test]
+    fn no_file_names_the_retired_settings_ui_crate() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut hits = Vec::new();
+        visit(&root, &mut hits, &retired_name());
+        assert!(
+            hits.is_empty(),
+            "files still name the retired crate: {hits:#?}"
+        );
+    }
+}

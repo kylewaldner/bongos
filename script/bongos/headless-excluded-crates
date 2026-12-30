@@ -39,7 +39,6 @@ which_key
 file_icons
 ui_input
 markdown
-settings_ui
 search
 bongos_minibuffer
 bongos_emacs

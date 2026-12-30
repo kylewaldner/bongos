@@ -78,7 +78,7 @@ use zed::{
     initialize_workspace, open_paths_with_positions,
 };
 
-use crate::zed::{OpenRequestKind, eager_load_active_theme};
+use crate::zed::{OpenRequestKind, eager_load_active_theme, settings_link_action};
 
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
@@ -1061,7 +1061,6 @@ fn main() {
         markdown_preview::init(cx);
         csv_preview::init(cx);
         svg_preview::init(cx);
-        settings_ui::init(cx);
         keymap_editor::init(cx);
         extensions_ui::init(cx);
         edit_prediction::init(cx);
@@ -1388,15 +1387,8 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
                     let workspace =
                         workspace::get_any_active_multi_workspace(app_state, cx.clone()).await?;
 
-                    workspace.update(cx, |_, window, cx| match setting_path {
-                        None => window.dispatch_action(Box::new(zed_actions::OpenSettings), cx),
-                        Some(setting_path) => window.dispatch_action(
-                            Box::new(zed_actions::OpenSettingsAt {
-                                path: setting_path,
-                                target: None,
-                            }),
-                            cx,
-                        ),
+                    workspace.update(cx, |_, window, cx| {
+                        window.dispatch_action(settings_link_action(setting_path), cx)
                     })
                 })
                 .detach_and_log_err(cx);

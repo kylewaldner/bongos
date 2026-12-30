@@ -44,6 +44,8 @@ pub enum Refusal {
     LocalAuthority,
     /// The project has a hosted kind and `release_source` is not set.
     MissingReleaseSource,
+    /// The release pin cannot be downloaded from `release_source`; the text says why.
+    UnaddressableReleasePin(String),
     /// The plan cannot be built (a missing required key, a code repository that shares the
     /// project token, ...).
     Plan(Vec<PlanError>),
@@ -63,6 +65,7 @@ impl std::fmt::Display for Refusal {
                 "release_source is not set in definitions/github/github.toml; hosted jobs need \
                  it to download the headless binary"
             ),
+            Refusal::UnaddressableReleasePin(reason) => write!(f, "{reason}"),
             Refusal::Plan(errors) => {
                 let reasons: Vec<String> = errors.iter().map(ToString::to_string).collect();
                 write!(f, "the hosted plan is not valid: {}", reasons.join("; "))

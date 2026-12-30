@@ -40,7 +40,7 @@ const MOVED_GATES: &[&str] = &[
 ];
 
 /// Runs the `init` of every crate whose palette gate the app installs.
-fn init_every_crate(home: &Path, data: &Path, cx: &mut gpui::App) {
+pub(super) fn init_every_crate(home: &Path, data: &Path, cx: &mut gpui::App) {
     let fs: Arc<dyn fs::Fs> = fs::FakeFs::new(cx.background_executor().clone());
     let work_dirs = bongos_work::WorkDirs::for_test(home.join(".bongos"));
     bongos_inbox::init(

@@ -5,7 +5,7 @@ use anyhow::Result;
 use convert_case::{Case, Casing};
 use credentials_provider::CredentialsProvider;
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Task, TaskExt, Window};
-use language_model::{ApiKeyState, AuthenticateError, EnvVar};
+use language_model::{ApiKeyState, AuthenticateError, EnvVar, url_host};
 use settings::SettingsStore;
 use ui::{ElevationIndex, Tooltip, prelude::*};
 use ui_input::InputField;
@@ -111,7 +111,8 @@ impl<S: ApiCompatibleProviderSettings> ApiCompatibleProviderConfigurationView<S>
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let api_key_editor = cx.new(|cx| InputField::new(window, cx, placeholder_text));
+        let api_key_editor =
+            cx.new(|cx| InputField::new(window, cx, placeholder_text).tab_index(0));
 
         cx.observe(&state, |_, _, cx| {
             cx.notify();
@@ -229,7 +230,10 @@ impl<S: ApiCompatibleProviderSettings> Render for ApiCompatibleProviderConfigura
                                 if env_var_set {
                                     format!("API key set in {env_var_name} environment variable")
                                 } else {
-                                    format!("API key configured for {}", state.settings.api_url())
+                                    format!(
+                                        "API key configured for {}",
+                                        url_host(state.settings.api_url())
+                                    )
                                 },
                             )),
                         ),
@@ -238,6 +242,7 @@ impl<S: ApiCompatibleProviderSettings> Render for ApiCompatibleProviderConfigura
                     h_flex().flex_shrink_0().child(
                         Button::new("reset-api-key", "Reset API Key")
                             .label_size(LabelSize::Small)
+                            .tab_index(0isize)
                             .start_icon(Icon::new(IconName::Undo).size(IconSize::Small))
                             .layer(ElevationIndex::ModalSurface)
                             .when(env_var_set, |this| {

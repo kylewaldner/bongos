@@ -7,6 +7,7 @@
 use bongos_forge::RepoRef;
 use bongos_hosted_model::generate::{GenerateOptions, generate_checked};
 use bongos_hosted_model::plan::{HostedPlan, PlanError, WorkflowHost};
+use bongos_project_repo_model::release::release_address;
 
 use crate::requirements::repo_ref_of_url;
 use crate::set_up::Refusal;
@@ -135,9 +136,14 @@ fn plan(input: &OfflineInput<'_>) -> Vec<Refusal> {
 
 fn release_source(input: &OfflineInput<'_>) -> Vec<Refusal> {
     match input.plan {
-        Ok(plan) if !plan.is_empty() && plan.release_source.is_none() => {
-            vec![Refusal::MissingReleaseSource]
-        }
+        Ok(plan) if !plan.is_empty() => match plan.release_source.as_deref() {
+            None => vec![Refusal::MissingReleaseSource],
+            Some(source) => release_address(source, plan.release_pin.as_deref())
+                .err()
+                .map(Refusal::UnaddressableReleasePin)
+                .into_iter()
+                .collect(),
+        },
         _ => Vec::new(),
     }
 }

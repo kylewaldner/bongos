@@ -1,9 +1,7 @@
-bongos/Settings/Settings Editor=settings::OpenEditor
-bongos/Settings/Open Settings=bongos::OpenSettings
+bongos/Settings/Settings Editor=bongos::OpenSettings
 bongos/Settings/General Settings=settings::OpenGeneral
 bongos/Settings/Run First-Run Setup=setup::RunFirstRunSetup
 bongos/Settings/Open Settings File=bongos::OpenSettingsFile
-bongos/Settings/Open Project Settings=bongos::OpenProjectSettings
 bongos/Settings/Open Project Settings File=bongos::OpenProjectSettingsFile
 bongos/Settings/Open Default Settings=bongos::OpenDefaultSettings
 bongos/Settings/Open Keymap=bongos::OpenKeymap

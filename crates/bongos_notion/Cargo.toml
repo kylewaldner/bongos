@@ -21,6 +21,7 @@ bongos_integration_core.workspace = true
 bongos_integration_gpui.workspace = true
 bongos_integration_ui.workspace = true
 bongos_minibuffer.workspace = true
+bongos_settings_editor.workspace = true
 bongos_notes.workspace = true
 bongos_notes_model.workspace = true
 bongos_notion_model.workspace = true

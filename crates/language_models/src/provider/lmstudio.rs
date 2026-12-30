@@ -716,10 +716,16 @@ struct ConfigurationView {
 
 impl ConfigurationView {
     pub fn new(state: Entity<State>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let api_key_editor = cx.new(|cx| InputField::new(_window, cx, "sk-...").label("API key"));
+        let api_key_editor = cx.new(|cx| {
+            InputField::new(_window, cx, "sk-...")
+                .label("API key")
+                .tab_index(0)
+        });
 
         let api_url_editor = cx.new(|cx| {
-            let input = InputField::new(_window, cx, LMSTUDIO_API_URL).label("API URL");
+            let input = InputField::new(_window, cx, LMSTUDIO_API_URL)
+                .label("API URL")
+                .tab_index(0);
             input.set_text(&LmStudioLanguageModelProvider::api_url(cx), _window, cx);
             input
         });
@@ -848,6 +854,7 @@ impl ConfigurationView {
                 )
                 .child(
                     Button::new("reset-api-url", "Reset API URL")
+                        .tab_index(0isize)
                         .label_size(LabelSize::Small)
                         .start_icon(Icon::new(IconName::Undo).size(IconSize::Small))
                         .layer(ElevationIndex::ModalSurface)
@@ -891,6 +898,7 @@ impl ConfigurationView {
                 .into_any_element()
         } else {
             ConfiguredApiCard::new(configured_card_label)
+                .button_tab_index(0)
                 .disabled(env_var_set)
                 .on_click(cx.listener(|this, _, _window, cx| this.reset_api_key(_window, cx)))
                 .when(env_var_set, |this| {

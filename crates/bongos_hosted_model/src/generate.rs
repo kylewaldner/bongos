@@ -21,6 +21,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+use bongos_project_repo_model::release::{ReleaseAddress, release_address};
 use sha2::{Digest, Sha256};
 
 use crate::FanCache;

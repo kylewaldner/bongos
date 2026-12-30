@@ -1,4 +1,4 @@
-use crate::release::{ReleasePin, parse};
+use crate::release::{ReleaseAddress, ReleasePin, parse, release_address};
 
 fn refused_at(text: &str, line: usize) -> String {
     let error = parse(text).unwrap_err();
@@ -74,4 +74,69 @@ fn a_bad_version_beside_an_unknown_key_names_the_versions_line() {
 #[test]
 fn a_toml_syntax_error_names_the_line_it_reports() {
     refused_at("name = \"x\"\n[release\nversion = \"1.2.3\"\n", 2);
+}
+
+const RELEASES: &str = "https://example.com/owner/repo/releases";
+
+fn repository() -> ReleaseAddress {
+    ReleaseAddress::Repository {
+        releases: RELEASES.to_string(),
+    }
+}
+
+#[test]
+fn release_address_a_releases_page_in_any_of_its_forms_addresses_the_repository() {
+    for source in [
+        RELEASES.to_string(),
+        format!("{RELEASES}/"),
+        format!("{RELEASES}/latest"),
+        format!("{RELEASES}/latest/download"),
+        format!("{RELEASES}/latest/download/"),
+    ] {
+        assert_eq!(release_address(&source, None), Ok(repository()), "{source}");
+        assert_eq!(
+            release_address(&source, Some("0.4.7")),
+            Ok(repository()),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn release_address_a_tag_directory_addresses_only_its_own_pin() {
+    let base = format!("{RELEASES}/download/v0.4.7");
+    let tagged = ReleaseAddress::Tagged { base: base.clone() };
+    assert_eq!(release_address(&base, None), Ok(tagged.clone()));
+    assert_eq!(release_address(&base, Some("0.4.7")), Ok(tagged));
+    let error = release_address(&base, Some("0.5.0")).unwrap_err();
+    assert!(error.contains("release pin 0.5.0"), "{error}");
+    assert!(error.contains(&base), "{error}");
+}
+
+#[test]
+fn release_address_a_plain_directory_serves_the_newest_release_but_cannot_serve_a_pin() {
+    let directory = "https://example.com/files/bongos";
+    assert_eq!(
+        release_address(directory, None),
+        Ok(ReleaseAddress::Directory)
+    );
+    let error = release_address(directory, Some("0.4.7")).unwrap_err();
+    assert!(
+        error.starts_with("release pin 0.4.7 cannot be downloaded from release_source"),
+        "{error}"
+    );
+    assert!(error.contains(directory), "{error}");
+    assert!(
+        error.contains("https://<host>/<owner>/<repo>/releases"),
+        "{error}"
+    );
+    // A path that only looks like a releases page is a directory.
+    assert!(
+        release_address(
+            "https://example.com/owner/repo/releases/other",
+            Some("0.4.7")
+        )
+        .is_err()
+    );
+    assert!(release_address("https://example.com/owner/releases", Some("0.4.7")).is_err());
 }
