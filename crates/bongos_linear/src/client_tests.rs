@@ -16,7 +16,7 @@ use http_client::{AsyncBody, FakeHttpClient, HttpClient, Response};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::client::{ENDPOINT, HttpLinear, MAX_RESPONSE_BYTES, TIMEOUT};
+use crate::client::{ENDPOINT, HttpLinear, MAX_RESPONSE_BYTES, TIMEOUT, resolve_endpoint};
 use crate::token::Token;
 
 const SECRET: &str = "lin_api_TESTSECRET0123456789abcdef";
@@ -419,4 +419,12 @@ async fn set_token_checks_the_token_with_one_request_over_http(cx: &mut TestAppC
     assert!(seen[0].uri == ENDPOINT);
     assert!(seen[0].headers["authorization"].is_sensitive());
     assert!(credentials.stored().is_some(), "accepted, so stored");
+}
+
+#[test]
+fn resolve_endpoint_defaults_to_the_linear_endpoint_without_a_slash() {
+    let url = Some("http://127.0.0.1:1/graphql");
+    assert_eq!(resolve_endpoint(None, true), ENDPOINT);
+    assert_eq!(resolve_endpoint(url, false), ENDPOINT);
+    assert_eq!(resolve_endpoint(url, true), "http://127.0.0.1:1/graphql");
 }

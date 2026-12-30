@@ -30,7 +30,7 @@ use futures::future::{self, BoxFuture, Either};
 use futures::{AsyncReadExt as _, FutureExt as _};
 use gpui::BackgroundExecutor;
 use http_client::http::{HeaderMap, HeaderValue, header};
-use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy, Url};
+use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy};
 use serde_json::Value;
 
 use crate::token::{ClientFactory, Token};
@@ -46,6 +46,7 @@ pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 /// The endpoint to use: `override_url` when this is a debug build and the url is
 /// `http://127.0.0.1:<port>/...`, else [`ENDPOINT`]. A release build ignores the override.
+#[cfg(test)]
 pub fn resolve_endpoint(override_url: Option<&str>, is_debug: bool) -> String {
     Endpoint::resolve(override_url, ENDPOINT, is_debug, TrailingSlash::Keep)
 }

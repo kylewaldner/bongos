@@ -259,3 +259,11 @@ fn without_a_token_or_a_real_http_client_no_client_is_built(cx: &mut TestAppCont
     });
     assert!(seen.is_empty(), "building sends nothing");
 }
+
+#[test]
+fn resolve_endpoint_defaults_to_the_slack_endpoint_and_adds_a_slash_to_an_override() {
+    let url = Some("http://127.0.0.1:1/api");
+    assert_eq!(resolve_endpoint(None, true), ENDPOINT);
+    assert_eq!(resolve_endpoint(url, false), ENDPOINT);
+    assert_eq!(resolve_endpoint(url, true), "http://127.0.0.1:1/api/");
+}

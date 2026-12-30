@@ -536,3 +536,11 @@ async fn odd_retry_after_values_fall_back_safely(cx: &mut TestAppContext) {
     assert!(seen.len() == 2);
     assert!(seen[1].at.unwrap() - start == MAX_HOLD);
 }
+
+#[test]
+fn resolve_endpoint_defaults_to_the_notion_endpoint_without_a_slash() {
+    let url = Some("http://127.0.0.1:1/v1");
+    assert_eq!(resolve_endpoint(None, true), ENDPOINT);
+    assert_eq!(resolve_endpoint(url, false), ENDPOINT);
+    assert_eq!(resolve_endpoint(url, true), "http://127.0.0.1:1/v1");
+}

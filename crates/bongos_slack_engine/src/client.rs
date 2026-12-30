@@ -28,7 +28,7 @@ use futures::future::{self, BoxFuture, Either};
 use futures::{AsyncReadExt as _, FutureExt as _};
 use gpui::{App, BackgroundExecutor, Global};
 use http_client::http::{HeaderMap, HeaderValue, header};
-use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy, Url};
+use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy};
 use serde_json::json;
 
 /// Where requests go: this followed by the method name.
