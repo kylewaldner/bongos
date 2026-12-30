@@ -902,8 +902,8 @@ impl WaitNode {
         // While `workflows.scoped_tokens` is on, `with.env` passes no token but that one.
         let grants = &binding.setup.token_grants;
         let unread_declared = match grants {
-            crate::token_policy::TokenGrants::Unread(_) => crate::repo_access::declared(),
-            _ => Vec::new(),
+            crate::token_policy::TokenGrants::Off => Vec::new(),
+            _ => crate::repo_access::declared(),
         };
         let profile_edits = binding.setup.env_edits();
         if let Some(token) = names.iter().find_map(|name| {

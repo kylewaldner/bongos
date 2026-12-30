@@ -384,6 +384,31 @@ fn token_in_with_env_names_only_a_token_not_held() {
 }
 
 #[test]
+fn token_in_with_env_names_a_token_of_a_repository_only_another_project_declares() {
+    // The run's project declares `app`; `lib` is declared by another open project (or the
+    // settings), and its second token is as out of reach as `app`'s.
+    let lib = RepoAccess {
+        name: "lib".to_string(),
+        url: "https://example.test/o/lib.git".to_string(),
+        token: "LIB_WORK".to_string(),
+        other_tokens: vec!["LIB_SHIP".to_string()],
+    };
+    let read = read_grants(Vec::new());
+    let check = |name: &str| {
+        token_in_with_env(
+            name,
+            &[],
+            &[app_access(), lib.clone()],
+            &read,
+            &BTreeMap::new(),
+        )
+    };
+    assert_eq!(check("LIB_SHIP"), Some("token LIB_SHIP of lib".to_string()));
+    assert_eq!(check("LIB_WORK"), None);
+    assert_eq!(check("ORDINARY"), None);
+}
+
+#[test]
 fn node_token_unread_for_a_declared_repository_keeps_unrelated_secrets() {
     // The run's repository (`app`) is declared: an API key is no token of it and is kept, and
     // `app`'s other token is dropped.

@@ -303,11 +303,23 @@ fn defaults_only(edits: Vec<EnvEdit>, declared: &[RepoAccess]) -> Vec<EnvEdit> {
         .collect()
 }
 
+/// The tokens of a repository seen only as a declaration (no grants read for it): every token but
+/// its default, with the words that name it.
+fn other_tokens_of(access: &RepoAccess) -> Vec<(String, String)> {
+    access
+        .other_tokens
+        .iter()
+        .filter(|secret| **secret != access.token)
+        .map(|secret| (format!("token {secret} of {}", access.name), secret.clone()))
+        .collect()
+}
+
 /// The token a node's `with.env` may not pass by the variable `name` ("token ship of app"): a
 /// declared token secret of a repository other than the one the node holds of it (`chosen`, else
 /// the default), or a variable `edits` (the profile's) binds to such a secret. `None` with the
 /// grants [`TokenGrants::Off`], and for a name that is no such token. With the grants
-/// [`TokenGrants::Unread`] every token of `declared` but the default is one.
+/// [`TokenGrants::Unread`] every token of `declared` but the default is one; with them read,
+/// so is every other token of a repository in `declared` that the run's project does not declare.
 pub fn token_in_with_env(
     name: &str,
     edits: &[EnvEdit],
@@ -337,17 +349,16 @@ pub fn token_in_with_env(
                     })
                     .collect::<Vec<_>>()
             })
-            .collect(),
-        TokenGrants::Unread(_) => declared
-            .iter()
-            .flat_map(|access| {
-                access
-                    .other_tokens
+            // A repository the run's project does not declare (another open project's, or the
+            // settings') has its other tokens just as out of reach.
+            .chain(
+                declared
                     .iter()
-                    .filter(|secret| **secret != access.token)
-                    .map(|secret| (format!("token {secret} of {}", access.name), secret.clone()))
-            })
+                    .filter(|access| !repositories.iter().any(|known| known.name == access.name))
+                    .flat_map(other_tokens_of),
+            )
             .collect(),
+        TokenGrants::Unread(_) => declared.iter().flat_map(other_tokens_of).collect(),
     };
     others.into_iter().find_map(|(words, secret)| {
         let bound = edits.iter().any(|edit| {
