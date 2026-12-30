@@ -241,8 +241,8 @@ const OPTIONS: Options = Options::ENABLE_TABLES
 pub fn document(markdown: &str) -> ParsedDoc {
     let events = events(markdown);
     let structure = bongos_markdown_model::structure(markdown);
-    let spans = Tree::new(markdown, &events)
-        .and_then(|tree| Some((tree.spans(structure.blocks())?, tree)));
+    let spans =
+        Tree::new(markdown, &events).and_then(|tree| Some((tree.spans(structure.blocks())?, tree)));
     debug_assert!(
         spans.is_some(),
         "the block view and the events of {markdown:?} disagree"
@@ -848,7 +848,12 @@ fn node_matches(kind: &NodeKind, event: &Event) -> bool {
         return matches!((kind, event), (NodeKind::ThematicBreak, Event::Rule));
     };
     match (kind, tag) {
-        (NodeKind::Heading { level, .. }, Tag::Heading { level: tag_level, .. }) => {
+        (
+            NodeKind::Heading { level, .. },
+            Tag::Heading {
+                level: tag_level, ..
+            },
+        ) => {
             let tag_level = match tag_level {
                 HeadingLevel::H1 => 1,
                 HeadingLevel::H2 => 2,
