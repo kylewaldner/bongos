@@ -17,6 +17,17 @@ pub const RUN_ATTEMPT_ENV: &str = "BONGOS_HOSTED_RUN_ATTEMPT";
 /// The variable that carries the address where a person sees that run.
 pub const RUN_URL_ENV: &str = "BONGOS_HOSTED_RUN_URL";
 
+/// The start of the name of a claim marker, `claimed-<run id>`, under `hosted/`: written in the
+/// swap of a hosted run's task claim and kept after the claim is given back, so the dispatcher's
+/// next pass knows the run claimed work even when it never saw the claim held. The pass deletes
+/// it once its own record names the run.
+pub const CLAIMED_PREFIX: &str = "claimed-";
+
+/// The name, under `hosted/`, of the claim marker of the hosted run `run_id`.
+pub fn claimed_name(run_id: &str) -> String {
+    format!("{CLAIMED_PREFIX}{run_id}")
+}
+
 /// The hosted run that took a claim: its id, its attempt and where a person sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostedRun {

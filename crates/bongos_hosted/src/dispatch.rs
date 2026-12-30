@@ -52,6 +52,7 @@ use bongos_hosted_model::fan::FAN_FILE;
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, TIMER_FILE, WARM_FILE, content_hash, fan_file, header_hash, lane_file,
 };
+use bongos_hosted_model::note::{CLAIMED_PREFIX, claimed_name};
 use bongos_hosted_model::{HostedSettings, KindShare};
 use bongos_project_repo_model::authority::{EngineId, RecordKey};
 use serde::{Deserialize, Serialize};
@@ -802,6 +803,20 @@ fn run_end(run: &RunInfo) -> RunEnd {
     }
 }
 
+/// The claim markers (`hosted/claimed-<run id>`) of `records`: each run id with the version read.
+fn claimed_markers(records: &Records) -> Vec<(String, String)> {
+    records
+        .iter()
+        .filter_map(|(key, stored)| match key {
+            RecordKey::Hosted(name) => Some((
+                name.strip_prefix(CLAIMED_PREFIX)?.to_string(),
+                stored.version.clone(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
 fn listed_run(run: &RunInfo, now: u64, claimed: &BTreeSet<String>) -> ListedRun {
     let state = run_state(&run.status);
     ListedRun {
@@ -1168,10 +1183,13 @@ pub fn run_pass(
     let previous = previous_stored
         .and_then(|stored| PassRecord::parse(&stored.body))
         .unwrap_or_default();
-    // The lane runs that claimed work: those a claim names now, and those an earlier pass saw
-    // named, kept while listed.
+    // The lane runs that claimed work: those a claim names now, those whose claim left its
+    // marker (a claim given back between two passes), and those an earlier pass saw named, kept
+    // while listed.
+    let markers = claimed_markers(&records);
     let mut claimed: BTreeSet<String> = previous.claimed_runs.iter().cloned().collect();
     claimed.extend(crate::health::claimed_run_ids(&records));
+    claimed.extend(markers.iter().map(|(run_id, _)| run_id.clone()));
     if !rate_limited {
         claimed.retain(|id| lane_runs.iter().any(|run| run.id.to_string() == *id));
     }
@@ -1674,6 +1692,20 @@ pub fn run_pass(
             body: record.to_toml_string(),
         }])
         .map_err(PassError::State)?;
+    // The record now names every marked run that is still listed (the rest no pass needs): the
+    // markers go. A failed delete is noted and the next pass, which reads them again, retries.
+    if !markers.is_empty() {
+        let keys = markers
+            .into_iter()
+            .map(|(run_id, version)| (hosted(&claimed_name(&run_id)), version))
+            .collect();
+        if let Err(error) = store.delete(keys) {
+            report
+                .seams
+                .notes
+                .push(format!("claim markers were not deleted: {error}"));
+        }
+    }
     report.record = Some(record);
     report.plan = planned;
 
@@ -1795,19 +1827,36 @@ fn release_failed_firings(store: &dyn PassStore, report: &mut PassReport, refuse
         Ok(mut read) => read.remove(&key).map(|stored| stored.version),
         Err(_) => None,
     };
-    let Some(version) = version else {
-        return;
+    let written = match version {
+        Some(version) => store
+            .swap(vec![PassWrite {
+                key,
+                expected: Some(version),
+                body: record.to_toml_string(),
+            }])
+            .map_err(Some),
+        None => Err(None),
     };
-    let written = store.swap(vec![PassWrite {
-        key,
-        expected: Some(version),
-        body: record.to_toml_string(),
-    }]);
     match written {
         Ok(()) => report.record = Some(record),
-        Err(error) => report.seams.notes.push(format!(
-            "a failed start's firing (or a failed fan dispatch) was not recorded: {error}"
-        )),
+        Err(error) => {
+            if let Some(error) = error {
+                report.seams.notes.push(format!(
+                    "a failed start's firing (or a failed fan dispatch) was not recorded: {error}"
+                ));
+            }
+            // The report still states the refusals, so the status and the alerts carry them.
+            if let Some(kept) = report.record.as_mut() {
+                for hold in record
+                    .kind_holds
+                    .into_iter()
+                    .filter(|hold| hold.reason == KindHoldReason::AuthRefused)
+                {
+                    kept.skipped.push(hold.text());
+                    kept.kind_holds.push(hold);
+                }
+            }
+        }
     }
 }
 
