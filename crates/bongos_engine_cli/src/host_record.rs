@@ -10,14 +10,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// Which kind of process holds the writer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HostMode {
-    /// A window that opened the project first.
-    Window,
-    /// A separate host process.
-    Host,
-}
+pub use bongos_engine_protocol::wire::HostMode;
 
 /// Set while the writer moves to another process (the handover).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

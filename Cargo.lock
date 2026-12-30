@@ -2456,6 +2456,7 @@ dependencies = [
  "bongos_approvals",
  "bongos_approvals_model",
  "bongos_core",
+ "bongos_engine_protocol",
  "bongos_forge",
  "bongos_hosted",
  "bongos_hosted_model",
@@ -2484,6 +2485,7 @@ dependencies = [
  "bongos_checks",
  "bongos_core",
  "bongos_engine_cli",
+ "bongos_engine_protocol",
  "bongos_notify_model",
  "bongos_project_profile_model",
  "bongos_project_repo",
@@ -2506,6 +2508,17 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
  "util",
+]
+
+[[package]]
+name = "bongos_engine_protocol"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_notify_model",
+ "bongos_version",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3886,6 +3899,7 @@ dependencies = [
  "bongos_approvals_model",
  "bongos_confine",
  "bongos_definitions_check_model",
+ "bongos_engine_protocol",
  "bongos_project_repo_model",
  "bongos_redact",
  "bongos_work_model",
