@@ -9,15 +9,19 @@ use std::{
 use bongos_language_status::LanguageNotices;
 use fs::FakeFs;
 use gpui::{BorrowAppContext as _, Entity, TestAppContext};
-use language::{FakeLspAdapter, Language, LanguageConfig, LanguageMatcher};
-use project::Project;
+use language::{FakeLspAdapter, Language, LanguageConfig, LanguageMatcher, LanguageName};
+use lsp::LanguageServerName;
+use project::{LanguageServerPolicy as _, PolicyWorktree, Project};
 use serde_json::json;
 use settings::{KotlinServerKind, Settings as _, SettingsStore, WorktreeId};
 
-use super::*;
 use crate::{
     KotlinDirs, KotlinProjectManager, KotlinRegistry, KotlinSettings, attach_managers,
-    manager::FallbackReason,
+    java::{
+        JAVA_LANGUAGE, JDTLS_ADAPTER, JavaRoutes, JavaServer, JavaServerPolicy, MIXED_JVM_NOTICE,
+        MIXED_JVM_NOTICE_KEY,
+    },
+    manager::{ADAPTER_NAME, FallbackReason},
 };
 
 type Events = Arc<Mutex<Vec<String>>>;
