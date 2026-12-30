@@ -4,9 +4,9 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use bongos_lanes_model::LaneId;
+use bongos_test_support::git::Isolation;
 use bongos_workflow::builtin_merge::{MergeStyle, Merged};
 use bongos_workflow::worktrees::{Git, run_branch_name};
 use gpui::TestAppContext;
@@ -36,14 +36,14 @@ dirs = ["target"]
 trees = [{ repo = "app", mode = "persistent", base_tree = { dirs = ["target"] } }]
 "#;
 
-/// Runs real git in a test repository; blocking is fine in a test.
+/// Runs real git in a test repository, isolated from the machine's git setup; blocking is fine
+/// in a test.
 #[allow(clippy::disallowed_methods)]
 pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .current_dir(dir)
+    let isolation = Isolation::new();
+    let output = isolation
+        .command_in(dir)
         .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
         // No detached background maintenance: it leaves `.git/objects/maintenance.lock` for a
         // moment, which a byte-for-byte snapshot of the checkout would catch.
         .env("GIT_CONFIG_COUNT", "2")
@@ -51,10 +51,6 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
         .env("GIT_CONFIG_VALUE_0", "false")
         .env("GIT_CONFIG_KEY_1", "gc.auto")
         .env("GIT_CONFIG_VALUE_1", "0")
-        .env("GIT_AUTHOR_NAME", "test")
-        .env("GIT_AUTHOR_EMAIL", "test@localhost")
-        .env("GIT_COMMITTER_NAME", "test")
-        .env("GIT_COMMITTER_EMAIL", "test@localhost")
         .output()
         .unwrap();
     assert!(
