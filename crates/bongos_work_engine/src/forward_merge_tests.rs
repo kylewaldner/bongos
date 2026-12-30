@@ -3,7 +3,6 @@
 //! Git reads no user or system configuration and a home inside the temporary directory.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use bongos_confine::safe_git::SafeGit;
 use tempfile::TempDir;
@@ -62,10 +61,10 @@ impl Fixture {
     // Blocking is fine here: the fixtures are made before, or between, the steps of a test.
     #[allow(clippy::disallowed_methods)]
     fn git(&self, dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .current_dir(dir)
+        let isolation = bongos_test_support::git::Isolation::new();
+        let output = isolation
+            .command_in(dir)
             .envs(self.envs())
-            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
             .args(args)
             .output()
             .expect("git runs");

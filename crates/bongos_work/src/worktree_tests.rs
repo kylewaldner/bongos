@@ -2,7 +2,7 @@
 //! binary: the branch and its base, the exclude line, refusals, and the setup command.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::ExitStatus;
 use std::sync::Arc;
 
 use bongos_work_model::commands::default_todos;
@@ -34,22 +34,8 @@ thread_local! {
 }
 
 /// Runs git in `dir` with no user or system configuration, and returns its trimmed output.
-// Blocking is fine here: the fixtures are made before, or between, the steps of a test.
-#[allow(clippy::disallowed_methods)]
 pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
-    let mut command = Command::new("git");
-    ISOLATION.with(|isolation| isolation.isolate(&mut command));
-    let output = command
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .expect("git runs");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
+    ISOLATION.with(|isolation| isolation.git_in(dir, args))
 }
 
 /// A repository on `main` with one commit.
