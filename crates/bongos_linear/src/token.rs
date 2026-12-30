@@ -140,7 +140,10 @@ fn read_current(
 fn connect(token: Option<&Token>, cx: &mut App) {
     let client = token.and_then(|token| Slot::client_factory(cx).map(|factory| factory(token)));
     if let Some(sync) = sync::global(cx) {
-        sync.update(cx, |sync, _| sync.set_token(token.is_some(), client));
+        sync.update(cx, |sync, cx| {
+            sync.set_token(token.is_some(), client);
+            sync.publish_status(cx);
+        });
     }
 }
 
@@ -206,7 +209,10 @@ fn submit_token(workspace: WeakEntity<Workspace>, token: Token, cx: &mut App) {
         )
         .await;
         if outcome.saved {
-            sync.update(cx, |sync, _| sync.accept_token(client));
+            sync.update(cx, |sync, cx| {
+                sync.accept_token(client);
+                sync.publish_status(cx);
+            });
         }
         workspace
             .update(cx, |workspace, cx| {
@@ -241,7 +247,10 @@ pub(crate) fn clear_token(_: &mut Workspace, _: &mut Window, cx: &mut Context<Wo
                         log::info!("removed the Linear token");
                         // The next command reads the environment again and connects if it has one.
                         if let Some(sync) = sync::global(cx) {
-                            sync.update(cx, |sync, _| sync.set_token(false, None));
+                            sync.update(cx, |sync, cx| {
+                                sync.set_token(false, None);
+                                sync.publish_status(cx);
+                            });
                         }
                         "Linear token removed".to_string()
                     }
