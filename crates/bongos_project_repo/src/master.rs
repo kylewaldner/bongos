@@ -278,6 +278,15 @@ impl ProjectRepo {
         )
     }
 
+    /// Records `split` as the split master, as a landing that lost a race to an outside commit
+    /// would.
+    #[cfg(feature = "test-support")]
+    pub fn plant_split_master_for_test(&self, split: &SplitMaster) -> Result<()> {
+        let writer = self.writer_or_error()?;
+        let text = toml::to_string(split).context("serializing the split master")?;
+        writer.transact(|tx| tx.set_meta(MASTER_SPLIT_KEY, &text))
+    }
+
     /// The outside change of master waiting for approval, if one was seen.
     pub fn outside_change(&self) -> Result<Option<OutsideChange>> {
         read_toml(
