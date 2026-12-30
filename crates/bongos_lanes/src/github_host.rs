@@ -1430,6 +1430,10 @@ impl GiveBackSeams for HostGiveBack {
         self.local.clone()
     }
 
+    fn released_usage_ends(&mut self) -> Option<u32> {
+        ClaimNotes::released_usage_ends(&self.remote.engine, &self.lane)
+    }
+
     fn held(&mut self) -> Result<Option<Held>, String> {
         self.held.clone()
     }
@@ -2059,13 +2063,15 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                     .map(|done| done.text())
                     .map_err(|error| error.to_string()),
                 (None, JobOutcome::Ended(class)) => {
-                    bongos_hosted::finish::mark_end(&mut seams, class).map(|task| {
-                        if task.is_some() {
-                            "the end class of the claim's release is set".to_string()
-                        } else {
-                            "no claim to set an end class for".to_string()
-                        }
-                    })
+                    bongos_hosted::finish::mark_end(&mut seams, class, ask.pause_until).map(
+                        |task| {
+                            if task.is_some() {
+                                "the end class of the claim's release is set".to_string()
+                            } else {
+                                "no claim to set an end class for".to_string()
+                            }
+                        },
+                    )
                 }
                 (None, _) => Err("github give-back mark-end needs an end class".to_string()),
             };

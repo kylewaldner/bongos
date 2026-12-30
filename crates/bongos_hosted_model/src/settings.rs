@@ -218,7 +218,8 @@ pub struct Timing {
     pub idle_exit_seconds: u32,
     pub max_pause_minutes: u32,
     /// The minutes a usage limit with no reset time pauses the lanes for, doubled on each
-    /// repeat for the same task up to `max_pause_minutes`.
+    /// repeat for the same task; the pause never passes `max_pause_minutes` (a value above it
+    /// is used as `max_pause_minutes`).
     pub no_reset_pause_minutes: u32,
     pub max_attempts: u32,
     /// How many job-time-limit ends that made progress a task may have in a row before it is
@@ -1120,15 +1121,6 @@ impl HostedSettings {
                     format!("{key} is out of range: it must be at least 1"),
                 );
             }
-        }
-        if timing.no_reset_pause_minutes > timing.max_pause_minutes {
-            problem(
-                &["timing.no_reset_pause_minutes", "timing.max_pause_minutes"],
-                format!(
-                    "no_reset_pause_minutes ({}) is above max_pause_minutes ({})",
-                    timing.no_reset_pause_minutes, timing.max_pause_minutes
-                ),
-            );
         }
         if timing.job_minutes > timing.provider_job_limit_minutes {
             problem(

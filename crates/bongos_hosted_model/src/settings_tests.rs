@@ -304,17 +304,30 @@ fn hosted_no_reset_pause_minutes_defaults_to_30_and_parses() {
 }
 
 #[test]
-fn hosted_no_reset_pause_minutes_zero_or_above_the_max_pause_is_refused() {
+fn hosted_no_reset_pause_minutes_zero_is_refused() {
     assert_error_at(
         "schema = 1\n[timing]\nno_reset_pause_minutes = 0\n",
         3,
         "no_reset_pause_minutes is out of range: it must be at least 1",
     );
-    assert_error_at(
-        "schema = 1\n[timing]\nmax_pause_minutes = 60\nno_reset_pause_minutes = 61\n",
-        4,
-        "no_reset_pause_minutes (61) is above max_pause_minutes (60)",
+}
+
+#[test]
+fn hosted_no_reset_pause_minutes_above_the_max_pause_is_kept_for_the_give_back_to_clamp() {
+    // A file with a short longest pause and no `no_reset_pause_minutes` still parses.
+    let parsed = HostedSettings::parse("schema = 1\n[timing]\nmax_pause_minutes = 20\n").unwrap();
+    assert_eq!(
+        (
+            parsed.timing.max_pause_minutes,
+            parsed.timing.no_reset_pause_minutes
+        ),
+        (20, 30)
     );
+    let parsed = HostedSettings::parse(
+        "schema = 1\n[timing]\nmax_pause_minutes = 60\nno_reset_pause_minutes = 61\n",
+    )
+    .unwrap();
+    assert_eq!(parsed.timing.no_reset_pause_minutes, 61);
 }
 
 #[test]

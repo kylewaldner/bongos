@@ -112,8 +112,22 @@ pub struct RunEnd {
     /// A cancel record existed for the run: the end is a cancel, whatever its class. The first
     /// cancel since the tree last changed does not count; later ones do.
     pub cancel_recorded: bool,
-    /// A usage limit ([`EndClass::UsageLimit`]) ended the run and named no reset time.
-    pub no_reset_time: bool,
+    /// Whether a usage limit ([`EndClass::UsageLimit`]) that ended the run named its reset time.
+    pub reset: UsageReset,
+}
+
+/// Whether the usage limit that ended a run named when it resets, as [`after`] counts it in
+/// `usage_ends`. Read only for an [`EndClass::UsageLimit`] end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UsageReset {
+    /// It named a reset time (or the end was no usage limit): `usage_ends` is cleared.
+    #[default]
+    Named,
+    /// It named none: the end adds one to `usage_ends`.
+    NotNamed,
+    /// Whether it named one is not known (a later job gives back a dead run's claim): the end
+    /// does not count, and `usage_ends` is kept.
+    Unknown,
 }
 
 /// The note after a run that ended as `end` with the task at `tree`, given the note `prev` the
@@ -156,12 +170,12 @@ pub fn after(prev: Option<&HostedNote>, end: RunEnd, tree: &str) -> HostedNote {
         (attempts, cancels, limit_ends)
     };
     let carried_usage_ends = prev.map_or(0, |prev| prev.usage_ends);
-    let usage_ends = if end.class == EndClass::UsageLimit && end.no_reset_time {
-        carried_usage_ends.saturating_add(1)
-    } else if end.class == EndClass::FanWaited {
-        carried_usage_ends
-    } else {
-        0
+    let usage_ends = match (end.class, end.reset) {
+        (EndClass::UsageLimit, UsageReset::NotNamed) => carried_usage_ends.saturating_add(1),
+        (EndClass::UsageLimit, UsageReset::Unknown) | (EndClass::FanWaited, _) => {
+            carried_usage_ends
+        }
+        _ => 0,
     };
     HostedNote {
         attempts,
@@ -193,13 +207,13 @@ mod tests {
             class,
             usage_limit: false,
             cancel_recorded: false,
-            no_reset_time: false,
+            reset: UsageReset::Named,
         }
     }
 
     fn no_reset_limit() -> RunEnd {
         RunEnd {
-            no_reset_time: true,
+            reset: UsageReset::NotNamed,
             ..usage_limit()
         }
     }
@@ -363,6 +377,18 @@ mod tests {
         let reset = after(Some(&note), usage_limit(), "tree-a");
         assert_eq!(reset.usage_ends, 0);
         assert!(!reached(&reset, 3, 6));
+    }
+
+    #[test]
+    fn a_usage_limit_whose_reset_time_is_not_known_keeps_usage_ends_and_does_not_count() {
+        let mut note = after(None, no_reset_limit(), "tree-a");
+        note = after(Some(&note), no_reset_limit(), "tree-a");
+        let unknown = RunEnd {
+            reset: UsageReset::Unknown,
+            ..usage_limit()
+        };
+        let kept = after(Some(&note), unknown, "tree-a");
+        assert_eq!((kept.attempts, kept.usage_ends), (0, 2));
     }
 
     #[test]
