@@ -6,6 +6,7 @@ pub mod actions;
 pub mod lanes_view;
 pub mod last_window;
 mod notification_window;
+mod settings_rows;
 pub mod surfaces;
 
 pub use actions::{
@@ -37,6 +38,7 @@ pub fn init(cx: &mut gpui::App) {
     bongos_notify::TargetOpeners::register(actions::open_lanes_notification, cx);
     bongos_notify::TargetOpeners::register(actions::open_run_notification, cx);
     init_palette(cx);
+    settings_rows::register(cx);
 }
 
 #[cfg(test)]
@@ -51,3 +53,5 @@ mod lanes_view_tests;
 mod last_window_tests;
 #[cfg(test)]
 mod palette_gate_tests;
+#[cfg(test)]
+mod settings_rows_tests;
