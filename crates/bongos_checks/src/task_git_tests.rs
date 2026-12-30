@@ -403,7 +403,8 @@ fn a_linked_tree_is_read_despite_an_inherited_git_dir() {
     let work = bongos_test_support::git::TempRepo::new();
     work.write("work.txt", "work\n");
     work.commit_all("work commit");
-    let output = bongos_git::testing::hostile_child(HOSTILE_TASK_GIT_TEST, decoy.path(), work.path());
+    let output =
+        bongos_git::testing::hostile_child(HOSTILE_TASK_GIT_TEST, decoy.path(), work.path());
     assert!(
         bongos_git::testing::passed(&output),
         "the child run failed:\n{}\n{}",
