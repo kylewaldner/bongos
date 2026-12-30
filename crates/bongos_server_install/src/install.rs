@@ -270,7 +270,7 @@ pub async fn ensure_installed_with(
 /// `ensure_installed_with` for any pinned server: `name` labels errors, `keep_one` deletes the
 /// other versions under `dir` after a fresh install. Returns `<dir>/<version>`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn ensure_in(
+pub async fn ensure_in(
     mode: InstallMode,
     locks: &LockRegistry,
     name: &str,
@@ -682,37 +682,28 @@ fn recently_installed(version_dir: &Path, now: SystemTime) -> bool {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
-    use std::{
-        collections::BTreeMap,
-        pin::Pin,
-        sync::Mutex,
-        task::{Context, Poll},
-    };
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use std::collections::BTreeMap;
 
-    use futures::{AsyncRead, AsyncReadExt as _, FutureExt as _, executor::block_on, io::Cursor};
-    use gpui::TestAppContext;
-    use http_client::{AsyncBody, FakeHttpClient, Response};
+    use futures::{
+        AsyncReadExt as _,
+        executor::block_on,
+        io::{BufReader, Cursor},
+    };
     use sha2::{Digest as _, Sha256};
 
-    use super::*;
-    use crate::{
-        installed::check_installed,
-        locks::tests::thread_registry,
-        manifest_cache::{BuildId, ManifestCache},
-    };
+    use crate::manifest::{ArchiveKind, ManifestEntry};
 
-    const SERVER: KotlinServerKind = KotlinServerKind::KotlinLsp;
-    const VERSION: &str = "1.2.3";
-    const LAUNCHER_BODY: &[u8] = b"#!/bin/sh\nexit 0\n";
+    pub const VERSION: &str = "1.2.3";
+    pub const LAUNCHER_BODY: &[u8] = b"#!/bin/sh\nexit 0\n";
 
-    pub(crate) fn sha256(bytes: &[u8]) -> String {
+    pub fn sha256(bytes: &[u8]) -> String {
         format!("{:x}", Sha256::digest(bytes))
     }
 
     /// Bytes that do not compress, so the archive is about as large as the payload.
-    pub(crate) fn noise(length: usize) -> Vec<u8> {
+    pub fn noise(length: usize) -> Vec<u8> {
         let mut state = 0x2545_f491_4f6c_dd1du64;
         (0..length)
             .map(|_| {
@@ -724,7 +715,7 @@ pub(crate) mod tests {
             .collect()
     }
 
-    pub(crate) fn files(noise_length: usize, with_launcher: bool) -> Vec<(String, u32, Vec<u8>)> {
+    pub fn files(noise_length: usize, with_launcher: bool) -> Vec<(String, u32, Vec<u8>)> {
         let mut files = vec![("server-1.2.3/README".to_string(), 0o644, b"hello".to_vec())];
         if with_launcher {
             // Stored without the execute bit: the installer must set it.
@@ -740,7 +731,7 @@ pub(crate) mod tests {
         files
     }
 
-    pub(crate) fn tar_gz(files: &[(String, u32, Vec<u8>)]) -> Vec<u8> {
+    pub fn tar_gz(files: &[(String, u32, Vec<u8>)]) -> Vec<u8> {
         block_on(async {
             let mut builder = async_tar::Builder::new(Vec::new());
             for (path, mode, data) in files {
@@ -761,20 +752,7 @@ pub(crate) mod tests {
         })
     }
 
-    pub(crate) fn zip(files: &[(String, u32, Vec<u8>)]) -> Vec<u8> {
-        use async_zip::{Compression, ZipEntryBuilder, base::write::ZipFileWriter};
-        block_on(async {
-            let mut writer = ZipFileWriter::new(Vec::new());
-            for (path, mode, data) in files {
-                let entry = ZipEntryBuilder::new(path.clone().into(), Compression::Deflate)
-                    .unix_permissions(*mode as u16);
-                writer.write_entry_whole(entry, data).await.unwrap();
-            }
-            writer.close().await.unwrap()
-        })
-    }
-
-    pub(crate) fn entry_for(archive: &[u8], kind: ArchiveKind) -> ManifestEntry {
+    pub fn entry_for(archive: &[u8], kind: ArchiveKind) -> ManifestEntry {
         ManifestEntry {
             version: VERSION.into(),
             url: "http://127.0.0.1:1/server".into(),
@@ -788,6 +766,43 @@ pub(crate) mod tests {
             built: None,
             expires: None,
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::{
+        pin::Pin,
+        sync::Mutex,
+        task::{Context, Poll},
+    };
+
+    use super::{
+        test_support::{LAUNCHER_BODY, VERSION, entry_for, files, sha256, tar_gz},
+        *,
+    };
+    use crate::{
+        installed::check_installed,
+        locks::test_support::thread_registry,
+        manifest_cache::{BuildId, ManifestCache},
+    };
+    use futures::{AsyncRead, AsyncReadExt as _, FutureExt as _, executor::block_on, io::Cursor};
+    use gpui::TestAppContext;
+    use http_client::{AsyncBody, FakeHttpClient, Response};
+
+    const SERVER: KotlinServerKind = KotlinServerKind::KotlinLsp;
+
+    pub fn zip(files: &[(String, u32, Vec<u8>)]) -> Vec<u8> {
+        use async_zip::{Compression, ZipEntryBuilder, base::write::ZipFileWriter};
+        block_on(async {
+            let mut writer = ZipFileWriter::new(Vec::new());
+            for (path, mode, data) in files {
+                let entry = ZipEntryBuilder::new(path.clone().into(), Compression::Deflate)
+                    .unix_permissions(*mode as u16);
+                writer.write_entry_whole(entry, data).await.unwrap();
+            }
+            writer.close().await.unwrap()
+        })
     }
 
     /// Serves its bytes in small reads and raises `cancel` once `cancel_at` bytes went out.
@@ -819,7 +834,7 @@ pub(crate) mod tests {
 
     pub(crate) type Client = Arc<http_client::HttpClientWithUrl>;
 
-    pub(crate) fn serving(bytes: Vec<u8>, cancel: Option<(usize, Arc<AtomicBool>)>) -> Client {
+    pub fn serving(bytes: Vec<u8>, cancel: Option<(usize, Arc<AtomicBool>)>) -> Client {
         let bytes = Arc::new(bytes);
         let cancel = Mutex::new(cancel);
         FakeHttpClient::create(move |_| {

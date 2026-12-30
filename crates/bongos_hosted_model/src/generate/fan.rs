@@ -28,8 +28,9 @@ pub(super) fn fan_body(plan: &HostedPlan) -> String {
     out.push_str(DEFAULTS);
 
     // The secrets a lane job's engine holds for one task, and no more: the project token and the
-    // project repository's URL (the clone and the records), the code repositories' tokens (any of
-    // them may be the task repository the branch fetches and pushes; never their read tokens),
+    // project repository's URL (the clone and the records), the code repositories' default tokens
+    // (any of them may be the task repository the branch fetches and pushes; never another named
+    // token or a read token),
     // and the agent's credential as the lane job gives it. No profile secret a node variable
     // binds, no Actions credential and no wake token.
     let names = plan.fan_branch_env_names();

@@ -7,7 +7,7 @@ use FailureClass::{Definition, Environment, Task};
 use FailureReason::*;
 
 /// Every reason with its class when not every retry hit it, from the product's closed list.
-const EXPECTED: [(FailureReason, &str, FailureClass); 62] = [
+const EXPECTED: [(FailureReason, &str, FailureClass); 63] = [
     (NodeOutputInvalid, "node output invalid", Definition),
     (AgentExitedNonzero, "agent exited nonzero", Task),
     (ProgramExitedNonzero, "program exited nonzero", Task),
@@ -86,6 +86,7 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 62] = [
     (QueuePushRefused, "queue push refused", Task),
     (RecordRefused, "record refused", Task),
     (RecordContended, "record contended", Task),
+    (TokenNotHeld, "token not held", Task),
 ];
 
 /// Fails to compile when a reason is missing from [`FailureReason`]'s list of variants here.
@@ -153,7 +154,8 @@ fn every_variant_is_named(reason: FailureReason) {
         | DocumentConflict
         | QueuePushRefused
         | RecordRefused
-        | RecordContended => {}
+        | RecordContended
+        | TokenNotHeld => {}
     }
 }
 
@@ -208,7 +210,7 @@ fn an_overrun_stays_a_task_failure_even_when_every_retry_overran() {
 
 #[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 62);
+    assert_eq!(FailureReason::ALL.len(), 63);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();
@@ -252,6 +254,7 @@ fn serde_names_are_stable_and_distinct() {
         (QueuePushRefused, "queue_push_refused"),
         (RecordRefused, "record_refused"),
         (RecordContended, "record_contended"),
+        (TokenNotHeld, "token_not_held"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), name);
         let back: FailureReason = serde_json::from_value(serde_json::json!(name)).unwrap();
@@ -298,6 +301,13 @@ fn record_failures_are_task_failures_and_only_contention_is_retried() {
     assert_eq!(RecordContended.class(), Task);
     assert!(!crate::scheduler::is_retried(RecordRefused));
     assert!(crate::scheduler::is_retried(RecordContended));
+}
+
+#[test]
+fn a_token_not_held_is_a_task_failure_and_never_retried() {
+    assert_eq!(TokenNotHeld.label(), "token not held");
+    assert_eq!(TokenNotHeld.class(), Task);
+    assert!(!crate::scheduler::is_retried(TokenNotHeld));
 }
 
 #[test]

@@ -2644,6 +2644,7 @@ dependencies = [
  "base64 0.22.1",
  "bongos_git",
  "bongos_redact",
+ "bongos_test_support",
  "serde",
  "serde_json",
  "tempfile",
@@ -2870,6 +2871,7 @@ dependencies = [
  "bongos_notify",
  "bongos_project_repo",
  "bongos_project_repo_model",
+ "bongos_test_support",
  "bongos_work",
  "bongos_work_model",
  "bongos_workflow_ui",
@@ -2969,6 +2971,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_integration_core"
+version = "0.1.0"
+dependencies = [
+ "bongos_core",
+ "bongos_redact",
+ "bongos_test_support",
+ "futures 0.3.32",
+ "http_client",
+ "proptest",
+ "regex",
+ "serde_json",
+ "url",
+]
+
+[[package]]
+name = "bongos_integration_gpui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_core",
+ "bongos_integration_core",
+ "credentials_provider",
+ "gpui",
+ "log",
+ "zed_credentials_provider",
+]
+
+[[package]]
+name = "bongos_integration_ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_integration_core",
+ "bongos_integration_gpui",
+ "bongos_test_window",
+ "credentials_provider",
+ "editor",
+ "futures 0.3.32",
+ "gpui",
+ "log",
+ "menu",
+ "ui",
+ "workspace",
+]
+
+[[package]]
 name = "bongos_isearch"
 version = "0.1.0"
 dependencies = [
@@ -3001,8 +3049,9 @@ dependencies = [
  "async-compression",
  "async-tar",
  "async-trait",
- "bongos_kotlin",
+ "bongos_jdk",
  "bongos_language_status",
+ "bongos_server_install",
  "collections",
  "futures 0.3.32",
  "gpui",
@@ -3015,6 +3064,19 @@ dependencies = [
  "sha2",
  "tempfile",
  "util",
+]
+
+[[package]]
+name = "bongos_jdk"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "language",
+ "lsp",
+ "project",
+ "settings",
+ "tempfile",
+ "zed_actions",
 ]
 
 [[package]]
@@ -3125,14 +3187,11 @@ name = "bongos_kotlin"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-compression",
- "async-fs",
- "async-tar",
  "async-trait",
- "async_zip",
- "base64 0.22.1",
  "bongos_core",
+ "bongos_jdk",
  "bongos_language_status",
+ "bongos_server_install",
  "chrono",
  "collections",
  "editor",
@@ -3146,8 +3205,6 @@ dependencies = [
  "picker",
  "project",
  "release_channel",
- "reqwest_client",
- "ring",
  "rpc",
  "semver",
  "serde",
@@ -3156,8 +3213,6 @@ dependencies = [
  "sha2",
  "task",
  "tempfile",
- "tiny_http",
- "toml 0.8.23",
  "ui",
  "util",
  "workspace",
@@ -3319,6 +3374,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_chat",
+ "bongos_core",
+ "bongos_integration_core",
+ "bongos_integration_gpui",
+ "bongos_integration_ui",
  "bongos_linear_model",
  "bongos_minibuffer",
  "bongos_test_support",
@@ -3345,13 +3404,13 @@ dependencies = [
  "ui",
  "uuid",
  "workspace",
- "zed_credentials_provider",
 ]
 
 [[package]]
 name = "bongos_linear_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_integration_core",
  "bongos_work_model",
  "futures 0.3.32",
  "serde_json",
@@ -3669,6 +3728,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_emacs",
+ "bongos_integration_core",
+ "bongos_integration_gpui",
+ "bongos_integration_ui",
  "bongos_minibuffer",
  "bongos_notes",
  "bongos_notes_model",
@@ -3699,7 +3761,6 @@ dependencies = [
  "ui",
  "workspace",
  "zed_actions",
- "zed_credentials_provider",
 ]
 
 [[package]]
@@ -3707,10 +3768,11 @@ name = "bongos_notion_model"
 version = "0.1.0"
 dependencies = [
  "bongos_core",
+ "bongos_integration_core",
+ "bongos_markdown_model",
  "bongos_notes_model",
  "futures 0.3.32",
  "hex",
- "pulldown-cmark 0.13.0",
  "serde",
  "serde_json",
  "sha2",
@@ -4383,6 +4445,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_server_install"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-compression",
+ "async-fs",
+ "async-tar",
+ "async-trait",
+ "async_zip",
+ "base64 0.22.1",
+ "bongos_core",
+ "bongos_integration_gpui",
+ "chrono",
+ "collections",
+ "futures 0.3.32",
+ "gpui",
+ "http_client",
+ "language",
+ "log",
+ "lsp",
+ "reqwest_client",
+ "ring",
+ "semver",
+ "serde",
+ "serde_json",
+ "settings",
+ "sha2",
+ "task",
+ "tempfile",
+ "tiny_http",
+ "toml 0.8.23",
+ "util",
+]
+
+[[package]]
 name = "bongos_server_model"
 version = "0.1.0"
 dependencies = [
@@ -4536,6 +4633,9 @@ version = "0.1.0"
 dependencies = [
  "bongos_chat_engine",
  "bongos_chat_model",
+ "bongos_integration_core",
+ "bongos_integration_gpui",
+ "bongos_integration_ui",
  "bongos_minibuffer",
  "bongos_slack_engine",
  "bongos_slack_model",
@@ -4547,7 +4647,6 @@ dependencies = [
  "gpui",
  "language",
  "log",
- "menu",
  "paths",
  "scheduler",
  "serde",
@@ -4564,6 +4663,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_core",
+ "bongos_integration_core",
+ "bongos_integration_gpui",
  "bongos_slack_model",
  "bongos_test_support",
  "bongos_work_engine",
@@ -4583,14 +4684,16 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
  "url",
- "zed_credentials_provider",
 ]
 
 [[package]]
 name = "bongos_slack_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_integration_core",
+ "bongos_redact",
  "futures 0.3.32",
+ "regex",
  "serde",
  "serde_json",
  "sha2",
@@ -4781,9 +4884,9 @@ dependencies = [
  "anyhow",
  "async-trait",
  "async_zip",
- "bongos_kotlin",
  "bongos_language_status",
  "bongos_net",
+ "bongos_server_install",
  "collections",
  "futures 0.3.32",
  "gpui",

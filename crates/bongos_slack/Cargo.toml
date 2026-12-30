@@ -18,6 +18,9 @@ test-support = []
 [dependencies]
 bongos_chat_engine.workspace = true
 bongos_chat_model.workspace = true
+bongos_integration_core.workspace = true
+bongos_integration_gpui.workspace = true
+bongos_integration_ui.workspace = true
 bongos_minibuffer.workspace = true
 bongos_slack_engine.workspace = true
 bongos_slack_model.workspace = true
@@ -29,7 +32,6 @@ futures.workspace = true
 gpui.workspace = true
 language.workspace = true
 log.workspace = true
-menu.workspace = true
 paths.workspace = true
 scheduler.workspace = true
 settings.workspace = true

@@ -89,6 +89,7 @@ dest={dest}
 download="$({mktemp})"
 fetch() {{
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --retry 3 --retry-delay 5 \
     --output "$download/$1" "$source/$1"
 }}
 fetch SHA256SUMS

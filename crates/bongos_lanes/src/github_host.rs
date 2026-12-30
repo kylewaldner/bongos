@@ -691,6 +691,8 @@ pub struct PlanSettings {
     pub warm_setup: bool,
     /// `github_lanes.cache_limits`.
     pub cache_limits: bool,
+    /// `workflows.scoped_tokens`: the requirements list the tokens and their holders.
+    pub scoped_tokens: bool,
 }
 
 /// The plan settings now in `cx`.
@@ -700,6 +702,8 @@ pub fn plan_settings(cx: &App) -> PlanSettings {
         budget: settings.is_none_or(|settings| settings.job_budget),
         warm_setup: settings.is_none_or(|settings| settings.warm_setup),
         cache_limits: settings.is_none_or(|settings| settings.cache_limits),
+        scoped_tokens: bongos_workflow::WorkflowsSettings::try_get(cx)
+            .is_some_and(|settings| settings.scoped_tokens),
     }
 }
 
@@ -1430,6 +1434,10 @@ impl GiveBackSeams for HostGiveBack {
         self.local.clone()
     }
 
+    fn released_usage_ends(&mut self) -> Option<u32> {
+        ClaimNotes::released_usage_ends(&self.remote.engine, &self.lane)
+    }
+
     fn held(&mut self) -> Result<Option<Held>, String> {
         self.held.clone()
     }
@@ -1857,6 +1865,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                         runner.is_none() || run.is_none() || claim.run.as_ref() == run.as_ref();
                     Held {
                         task: task.0,
+                        usage_ends: claim.note.as_ref().map_or(0, |note| note.usage_ends),
                         run: claim.run,
                         this_run,
                         succeeded,
@@ -1894,6 +1903,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                             run: claim.run,
                             this_run,
                             succeeded: false,
+                            usage_ends: 0,
                         }
                     })
                 });
@@ -2047,6 +2057,8 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             outcome: ask.outcome,
             pause_until: ask.pause_until,
             now: unix_now(),
+            no_reset_pause_minutes: settings.timing.no_reset_pause_minutes,
+            max_pause_minutes: settings.timing.max_pause_minutes,
         });
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
@@ -2055,13 +2067,15 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                     .map(|done| done.text())
                     .map_err(|error| error.to_string()),
                 (None, JobOutcome::Ended(class)) => {
-                    bongos_hosted::finish::mark_end(&mut seams, class).map(|task| {
-                        if task.is_some() {
-                            "the end class of the claim's release is set".to_string()
-                        } else {
-                            "no claim to set an end class for".to_string()
-                        }
-                    })
+                    bongos_hosted::finish::mark_end(&mut seams, class, ask.pause_until).map(
+                        |task| {
+                            if task.is_some() {
+                                "the end class of the claim's release is set".to_string()
+                            } else {
+                                "no claim to set an end class for".to_string()
+                            }
+                        },
+                    )
                 }
                 (None, _) => Err("github give-back mark-end needs an end class".to_string()),
             };
@@ -2305,7 +2319,8 @@ pub(crate) struct EvidenceScrubSource {
 
 impl EvidenceScrubSource {
     /// The source of `loaded`: every token of the hosted settings (the job's own token when the
-    /// Actions credential is it), each code repository's tokens, and the variables the Actions
+    /// Actions credential is it), each code repository's tokens (every named one and the read
+    /// token), and the variables the Actions
     /// API is called with; the project repository (`project_repository`, from `origin`) and the
     /// code repositories of `plan`.
     pub(crate) fn of(
@@ -2327,8 +2342,9 @@ impl EvidenceScrubSource {
                 .filter(|_| !tokens.actions_uses_job_token()),
         ];
         secret_names.extend(named.into_iter().flatten().cloned());
+        // Every named token of each repository (`ship` as much as the default), and its read token.
         for repository in &plan.repositories {
-            secret_names.insert(repository.token.clone());
+            secret_names.extend(repository.token_secrets().into_iter().map(str::to_string));
             secret_names.extend(repository.read_token.clone());
         }
         secret_names.retain(|name| !name.is_empty());
@@ -3889,6 +3905,10 @@ impl bongos_hosted::warm_pass::WarmSeam for HostWarm {
 }
 
 impl PassSeams for HostSeams {
+    fn pause(&mut self, duration: std::time::Duration) {
+        std::thread::sleep(duration);
+    }
+
     fn health(&mut self, input: &SeamInput) -> SeamReport {
         let report = bongos_hosted::health::give_back(&mut self.health, input);
         health_step(
@@ -5202,6 +5222,7 @@ impl NeedInputsOwned<'_> {
             runs_complete: report.failure.is_none(),
             watch_complete: report.seams.watch_complete(),
             time_limits: self.after.time_limits,
+            kind_holds: report.kind_holds(),
         }
     }
 }
@@ -5710,6 +5731,7 @@ pub(crate) struct RanChecks {
     sandbox: Result<String, String>,
     agent: Result<String, String>,
     clones: BTreeMap<String, Result<String, FailureReason>>,
+    pushes: BTreeMap<String, Result<String, String>>,
     profile: Result<String, String>,
 }
 
@@ -5727,6 +5749,13 @@ impl RunnerChecks for RanChecks {
             .get(&repository.name)
             .cloned()
             .unwrap_or(Err(FailureReason::RepositoryUnavailable))
+    }
+
+    fn push_repository(&mut self, repository: &Repository) -> Result<String, String> {
+        self.pushes
+            .get(&repository.name)
+            .cloned()
+            .unwrap_or_else(|| Ok("the write access was not probed".into()))
     }
 
     fn profile(&mut self) -> Result<String, String> {
@@ -5787,6 +5816,7 @@ pub(crate) async fn runner_checks(
 
     let headless = std::env::current_exe().context("finding this executable")?;
     let mut clones = BTreeMap::new();
+    let mut pushes = BTreeMap::new();
     for repository in repositories {
         let outcome = checkouts::prepare(
             paths::state_dir(),
@@ -5796,6 +5826,17 @@ pub(crate) async fn runner_checks(
         .await
         .map(|_| format!("cloned {}", repository.name))
         .map_err(|error| error.failure_reason());
+        if outcome.is_ok() {
+            let probed = repository.clone();
+            let push = cx
+                .background_spawn(async move {
+                    bongos_hosted::verify_job::probe_push(&GhForge::new(), &probed, &|name| {
+                        std::env::var(name).ok()
+                    })
+                })
+                .await;
+            pushes.insert(repository.name.clone(), push);
+        }
         clones.insert(repository.name.clone(), outcome);
     }
 
@@ -5803,6 +5844,7 @@ pub(crate) async fn runner_checks(
         sandbox,
         agent,
         clones,
+        pushes,
         profile,
     })
 }
@@ -6313,18 +6355,19 @@ async fn plan_files_at(repo: &ProjectRepo, commit: &str) -> Result<DefinitionFil
 /// the job budget, warm setup and cache limits of `settings`. Pure: no Git, forge or clock. Fails as
 /// [`load`] fails, with [`PlanBuildError`] when the plan cannot be built.
 pub fn plan_from_files(files: &DefinitionFiles, settings: PlanSettings) -> Result<HostedPlan> {
-    hosted_and_plan_from_files(files, settings).map(|(_, plan)| plan)
+    hosted_and_plan_from_files(files, settings).map(|(_, plan, _, _)| plan)
 }
 
 /// [`plan_from_files`] with the hosted settings it read.
 fn hosted_and_plan_from_files(
     files: &DefinitionFiles,
     settings: PlanSettings,
-) -> Result<(HostedSettings, HostedPlan)> {
+) -> Result<(HostedSettings, HostedPlan, ProjectFile, Vec<Profile>)> {
     let PlanSettings {
         budget,
         warm_setup,
         cache_limits,
+        scoped_tokens: _,
     } = settings;
     let text = |path: &str| {
         files
@@ -6372,7 +6415,7 @@ fn hosted_and_plan_from_files(
         .with_push_branches(push_branches(&triggers))
         .with_warm_setup(warm_setup)
         .with_cache_limits(cache_limits);
-    Ok((hosted, plan))
+    Ok((hosted, plan, project, profiles))
 }
 
 /// The project's definitions at the commit it shows, as the answers read them, with the
@@ -6396,15 +6439,17 @@ pub async fn load_at(
         budget,
         warm_setup,
         cache_limits,
+        scoped_tokens,
     } = settings;
     let commit = repo.shown_commit().await?.0;
     let files = plan_files_at(repo, &commit).await?;
-    let (hosted, plan) = hosted_and_plan_from_files(
+    let (hosted, plan, project, profiles) = hosted_and_plan_from_files(
         &files,
         PlanSettings {
             budget,
             warm_setup,
             cache_limits,
+            scoped_tokens,
         },
     )?;
     // The project repository is the project's own `origin`; its owner is not known to be a person,
@@ -6434,6 +6479,20 @@ pub async fn load_at(
         user_owners: Default::default(),
     };
     let alerts = bongos_hosted::github_words::AlertsView::build(&hosted.alerts, alerts_record);
+    // The token section lists only while `workflows.scoped_tokens` is on.
+    let token_section = scoped_tokens.then(|| {
+        bongos_hosted_model::requirements::token_requirements(
+            &project,
+            &profiles,
+            &plan.kinds,
+            |workflow, layer| match layer {
+                "project" => hashes.get(workflow).cloned(),
+                "shipped" => bongos_workflow::definitions::shipped_definition_hash(workflow),
+                _ => None,
+            },
+        )
+        .render()
+    });
     Ok(Loaded {
         enabled,
         run_reporting: false,
@@ -6454,6 +6513,7 @@ pub async fn load_at(
         now,
         alerts,
         held: None,
+        token_section,
     })
 }
 

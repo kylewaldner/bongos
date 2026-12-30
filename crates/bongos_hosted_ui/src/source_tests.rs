@@ -40,6 +40,7 @@ impl HostedSource for Fake {
         Ok(RequirementsData {
             list: Vec::new(),
             provenance: Provenance::Live,
+            token_section: None,
         })
     }
 

@@ -149,7 +149,7 @@ pub enum GhClass {
     AssignRefused,
     /// The repository, pull request or other thing asked for does not exist.
     NotFound,
-    /// GitHub could not be reached.
+    /// GitHub could not be reached, or answered with a transient server error (5xx).
     Offline,
 }
 
@@ -286,6 +286,14 @@ const PHRASES: &[(GhClass, &str)] = &[
     (GhClass::Offline, "error connecting to"),
     (GhClass::Offline, "no such host"),
     (GhClass::Offline, "i/o timeout"),
+    // A transient server error is retried like an unreachable GitHub.
+    (GhClass::Offline, "http 500"),
+    (GhClass::Offline, "http 502"),
+    (GhClass::Offline, "http 503"),
+    (GhClass::Offline, "http 504"),
+    (GhClass::Offline, "bad gateway"),
+    (GhClass::Offline, "service unavailable"),
+    (GhClass::Offline, "gateway time-out"),
 ];
 
 /// Classifies a failed `gh` run from its exit code (`None` when a signal stopped it) and its

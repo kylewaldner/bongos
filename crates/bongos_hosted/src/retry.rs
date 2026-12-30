@@ -223,6 +223,16 @@ impl Forge for RetryingForge<'_> {
         self.retry(|| self.inner.file_view(opts, repo, path, git_ref))
     }
 
+    fn list_dir(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        path: &str,
+    ) -> Result<Option<Vec<String>>, ForgeError> {
+        // Only a transient error is asked again; an answer, `None` included, is final.
+        self.retry(|| self.inner.list_dir(opts, repo, path))
+    }
+
     fn environment_view(
         &self,
         opts: &CallOptions,

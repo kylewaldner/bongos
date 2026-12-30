@@ -642,7 +642,7 @@ pub(crate) async fn run(
     };
     let (_command, api) =
         closed(cx.update(|_, cx| open_command(&token, CommandKind::NewPage, cx)))?
-            .map_err(|error| token.redact(&error.to_string()))?;
+            .map_err(|error| token.redactor().redact_str(&error.to_string()).into_owned())?;
     let run = Run {
         token: &token,
         api,
@@ -653,7 +653,9 @@ pub(crate) async fn run(
         workspace,
         sync,
     };
-    run.go(cx).await.map_err(|message| token.redact(&message))
+    run.go(cx)
+        .await
+        .map_err(|message| token.redactor().redact_str(&message).into_owned())
 }
 
 /// Starts `notion: new page` on `path`, a text note of `scope_dir`, from `workspace`'s window.

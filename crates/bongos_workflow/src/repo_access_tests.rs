@@ -13,6 +13,7 @@ fn access(name: &str, token: &str) -> RepoAccess {
         name: name.to_string(),
         url: format!("https://example.test/{name}.git"),
         token: token.to_string(),
+        other_tokens: Vec::new(),
     }
 }
 
@@ -37,7 +38,7 @@ fn the_wait_takes_the_task_repositorys_token_not_the_hosts() {
     ]);
     let vars = |name: &str| (name == "APP_TOKEN").then(|| "repo-token".to_string());
     let app = [access("app", "APP_TOKEN")];
-    use_repository_token(&mut env, &app, Some(&app[0]), &vars);
+    use_repository_token(&mut env, &app, Some(&app[0]), &BTreeMap::new(), &vars);
     assert_eq!(env["GH_TOKEN"], "repo-token");
     assert!(!env.contains_key("GITHUB_TOKEN"));
     assert_eq!(env["PATH"], "/bin");
@@ -47,10 +48,12 @@ fn the_wait_takes_the_task_repositorys_token_not_the_hosts() {
 fn a_repository_token_that_is_not_set_gives_no_token() {
     let mut env = BTreeMap::from([("GH_TOKEN".to_string(), "host-token".to_string())]);
     let app = [access("app", "APP_TOKEN")];
-    use_repository_token(&mut env, &app, Some(&app[0]), &|_| None);
+    use_repository_token(&mut env, &app, Some(&app[0]), &BTreeMap::new(), &|_| None);
     assert!(!env.contains_key("GH_TOKEN"));
     let mut env = BTreeMap::from([("GH_TOKEN".to_string(), "host-token".to_string())]);
-    use_repository_token(&mut env, &app, Some(&app[0]), &|_| Some(String::new()));
+    use_repository_token(&mut env, &app, Some(&app[0]), &BTreeMap::new(), &|_| {
+        Some(String::new())
+    });
     assert!(!env.contains_key("GH_TOKEN"));
 }
 
@@ -61,7 +64,9 @@ fn with_no_declared_token_the_wait_keeps_the_hosts_environment() {
         ("GITHUB_TOKEN".to_string(), "host-github-token".to_string()),
     ]);
     let before = env.clone();
-    use_repository_token(&mut env, &[], None, &|_| Some("never".to_string()));
+    use_repository_token(&mut env, &[], None, &BTreeMap::new(), &|_| {
+        Some("never".to_string())
+    });
     assert_eq!(env, before);
 }
 
@@ -73,7 +78,9 @@ fn declared_tokens_with_no_task_repository_strip_the_hosts_tokens() {
         ("PATH".to_string(), "/bin".to_string()),
     ]);
     let declared = [access("app", "APP_TOKEN"), access("docs", "DOCS_TOKEN")];
-    use_repository_token(&mut env, &declared, None, &|_| Some("never".to_string()));
+    use_repository_token(&mut env, &declared, None, &BTreeMap::new(), &|_| {
+        Some("never".to_string())
+    });
     assert!(!env.contains_key("GH_TOKEN"));
     assert!(!env.contains_key("GITHUB_TOKEN"));
     assert_eq!(env["PATH"], "/bin");
@@ -340,4 +347,16 @@ fn merge_is_ship_is_the_tasks_own_then_its_repositorys_then_on() {
     // A task that names none is in the only repository known, else ships on merge.
     assert!(!ships_on_merge(&known[..1], &[], None));
     assert!(ships_on_merge(&known, &[], None));
+}
+
+#[test]
+fn declared_names_leave_out_a_repository_with_named_tokens_not_declared() {
+    use crate::repo_access::names_of;
+    let known = vec!["app".to_string(), "lib".to_string(), "site".to_string()];
+    let named = vec!["app".to_string(), "lib".to_string()];
+    // "app" is declared, so its other tokens are known; "lib" has named tokens and no entry.
+    assert_eq!(
+        names_of(&[access("app", "T")], known, &named),
+        vec!["app".to_string(), "site".to_string()]
+    );
 }

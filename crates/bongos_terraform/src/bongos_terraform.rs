@@ -25,13 +25,13 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
-use bongos_kotlin::{
-    InstallCancelled, LockRegistry, Manifest, ManifestEntry, current_platform,
+use bongos_language_status::LanguageNotices;
+use bongos_server_install::{
+    manifest::{Manifest, current_platform},
     pinned::{self, TERRAFORM_LS},
 };
-use bongos_language_status::LanguageNotices;
 use futures::{FutureExt as _, lock::OwnedMutexGuard};
-use gpui::{App, AppContext as _, AsyncApp};
+use gpui::{App, AsyncApp};
 use language::{
     BinaryStatus, DynLspInstaller, LanguageName, LanguageRegistry, LanguageServerBinaryLocations,
     LspAdapter, LspAdapterDelegate, Toolchain,
@@ -129,60 +129,20 @@ impl TerraformLsAdapter {
         let binary = match pinned::check_installed(TERRAFORM_LS, &entry, &self.languages_dir) {
             Some(binary) => binary,
             None => {
-                self.download(delegate, &entry, cx).await.map_err(fail)?;
+                pinned::download_with_delegate(
+                    delegate,
+                    TERRAFORM_LS,
+                    &entry,
+                    &self.languages_dir,
+                    cx,
+                )
+                .await
+                .map_err(fail)?;
                 pinned::check_installed(TERRAFORM_LS, &entry, &self.languages_dir)
                     .ok_or_else(|| fail("terraform-ls did not install correctly".into()))?
             }
         };
         Ok(with_checkpoint_disabled(binary))
-    }
-
-    /// Installs the pin, reporting progress to the delegate. The error is the status text.
-    async fn download(
-        &self,
-        delegate: &Arc<dyn LspAdapterDelegate>,
-        entry: &ManifestEntry,
-        cx: &mut AsyncApp,
-    ) -> std::result::Result<(), String> {
-        let name = LanguageServerName::new_static(ADAPTER_NAME);
-        delegate.update_status(name.clone(), BinaryStatus::Downloading);
-        let cancel = delegate.download_cancel_flag(name.clone());
-        let locks = cx.update(|cx| LockRegistry::global(cx));
-        let task = cx.update(|cx| {
-            let delegate = delegate.clone();
-            let http = delegate.http_client();
-            let entry = entry.clone();
-            let languages_dir = self.languages_dir.clone();
-            cx.background_spawn(async move {
-                let progress = {
-                    let delegate = delegate.clone();
-                    move |done, total| {
-                        delegate.report_download_progress(
-                            LanguageServerName::new_static(ADAPTER_NAME),
-                            done,
-                            total,
-                        )
-                    }
-                };
-                pinned::ensure_installed(
-                    &locks,
-                    TERRAFORM_LS,
-                    &entry,
-                    &languages_dir,
-                    http.as_ref(),
-                    &progress,
-                    &cancel,
-                )
-                .await
-            })
-        });
-        match task.await {
-            Ok(_) => Ok(()),
-            Err(error) if error.downcast_ref::<InstallCancelled>().is_some() => {
-                Err(error.to_string())
-            }
-            Err(error) => Err(format!("could not download terraform-ls\n{error:#}")),
-        }
     }
 }
 

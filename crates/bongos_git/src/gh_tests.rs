@@ -111,6 +111,13 @@ fn every_phrase_of_the_one_table_gives_its_classes() {
         ("error connecting to api.github.com", &[Offline]),
         ("lookup api.github.com: no such host", &[Offline]),
         ("read tcp: i/o timeout", &[Offline]),
+        ("HTTP 500: Internal Server Error", &[Offline]),
+        ("HTTP 502: Bad Gateway", &[Offline]),
+        ("HTTP 503: Service Unavailable", &[Offline]),
+        ("HTTP 504: Gateway Time-out", &[Offline]),
+        ("upstream answered: bad gateway", &[Offline]),
+        ("the service unavailable page", &[Offline]),
+        ("gateway time-out from the proxy", &[Offline]),
         ("You are not logged in; HTTP 404", &[LoggedOut, NotFound]),
         ("lookup x: no such host (Not Found)", &[NotFound, Offline]),
         (

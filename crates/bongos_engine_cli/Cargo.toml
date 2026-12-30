@@ -32,6 +32,7 @@ toml.workspace = true
 util.workspace = true
 
 [dev-dependencies]
+bongos_forge = { workspace = true, features = ["test-support"] }
 bongos_approvals.workspace = true
 bongos_git = { workspace = true, features = ["test-support"] }
 bongos_test_support.workspace = true

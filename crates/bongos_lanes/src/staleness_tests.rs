@@ -36,6 +36,42 @@ fn a_staleness_script_must_be_inside_the_definitions() {
     }
 }
 
+#[test]
+fn a_staleness_script_sees_no_token_but_the_default() {
+    use bongos_lanes_model::EnvEdit;
+    use bongos_workflow::repo_access::RepoAccess;
+
+    use crate::staleness::staleness_env;
+
+    let declared = vec![RepoAccess {
+        name: "app".to_string(),
+        url: "https://example.test/app".to_string(),
+        token: "WORK_TOKEN".to_string(),
+        other_tokens: vec!["SHIP_TOKEN".to_string()],
+    }];
+    let edits = vec![
+        EnvEdit::secret(
+            "GH_TOKEN".to_string(),
+            "WORK_TOKEN".to_string(),
+            "work-value".to_string(),
+        ),
+        EnvEdit::secret(
+            "SHIP_PAT".to_string(),
+            "SHIP_TOKEN".to_string(),
+            "ship-value".to_string(),
+        ),
+    ];
+    let base = vec![
+        ("PATH".to_string(), "/bin".to_string()),
+        ("SHIP_TOKEN".to_string(), "ship-value".to_string()),
+        ("WORK_TOKEN".to_string(), "work-value".to_string()),
+    ];
+    let env = staleness_env(base, &edits, &declared);
+    let names: Vec<&str> = env.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["PATH", "GH_TOKEN"]);
+    assert!(env.iter().all(|(_, value)| value != "ship-value"));
+}
+
 #[cfg(unix)]
 mod pinned {
     use std::cell::RefCell;

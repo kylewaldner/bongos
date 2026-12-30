@@ -1664,6 +1664,7 @@ fn a_node_with_a_bound_token_variable_pushes_to_the_declared_origin() {
         name: "app".to_string(),
         url,
         token: "APP_TOKEN".to_string(),
+        other_tokens: Vec::new(),
     };
     node.git_credential = crate::repo_access::git_credential(
         &access,

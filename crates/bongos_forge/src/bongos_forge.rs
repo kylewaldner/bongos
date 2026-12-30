@@ -6,23 +6,28 @@
 //! never reaches another. No method returns the value of a secret.
 
 mod classify;
+#[cfg(any(test, feature = "test-support"))]
 mod fake;
+#[cfg(any(test, feature = "test-support"))]
+mod fake_git;
 mod gh;
 mod types;
 
 pub use classify::{ForgeError, classify};
-pub use fake::{FakeForge, ForgeCall};
+#[cfg(any(test, feature = "test-support"))]
+pub use fake::{FakeForge, ForgeCall, RecordedCall};
 pub use gh::{
     GhForge, actions_permissions_args, branch_required_checks_args, branch_rules_args,
     cache_delete_args, cache_usage_args, caches_list_args, environment_create_args,
     environment_secret_names_args, environment_view_args, file_view_args, issue_close_args,
     issue_comment_args, issue_edit_body_args, issue_list_args, issue_open_args, issue_view_args,
-    label_ensure_args, owner_view_args, pr_find_args, pr_open_args, pr_set_base_args, pr_view_args,
-    probe_hooks_args, probe_issues_args, probe_ref_create_args, probe_ref_create_body,
-    probe_scopes_args, probe_secrets_key_args, repo_organization_secret_names_args, repo_view_args,
-    run_cancel_args, run_jobs_args, run_view_args, runs_list_args, secret_names_args,
-    secret_set_args, selected_actions_args, tree_args, workflow_disable_args,
-    workflow_dispatch_args, workflow_enable_args, workflow_view_args,
+    label_ensure_args, list_dir_args, owner_view_args, pr_find_args, pr_open_args,
+    pr_set_base_args, pr_view_args, probe_hooks_args, probe_issues_args, probe_ref_create_args,
+    probe_ref_create_body, probe_scopes_args, probe_secrets_key_args,
+    repo_organization_secret_names_args, repo_view_args, run_cancel_args, run_jobs_args,
+    run_view_args, runs_list_args, secret_names_args, secret_set_args, selected_actions_args,
+    tree_args, workflow_disable_args, workflow_dispatch_args, workflow_enable_args,
+    workflow_view_args,
 };
 pub use types::*;
 
@@ -228,6 +233,18 @@ pub trait Forge: Send + Sync {
     ) -> Result<Vec<TreeBlob>, ForgeError> {
         Err(ForgeError::Unsupported)
     }
+    /// The paths of the entries of the folder `path` of the repository (its root is `""`), in
+    /// the order the provider lists them. An empty folder is `Some` of an empty list; a folder
+    /// that does not exist in a repository that can be read is `None`. Being offline, rate
+    /// limited, denied, or unable to read the repository is an error, never `None`.
+    fn list_dir(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _path: &str,
+    ) -> Result<Option<Vec<String>>, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
     /// The open issues of a repository, newest first, optionally only those with `label`.
     fn issue_list(
         &self,
@@ -285,6 +302,11 @@ pub trait Forge: Send + Sync {
     }
     /// Finds what the call's token can do on one repository, with requests that change nothing.
     fn token_probe(&self, _opts: &CallOptions, _repo: &RepoRef) -> Result<TokenScope, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// Finds whether the call's token can write the repository's contents, with a request that
+    /// changes nothing (a ref created at a sha no repository has).
+    fn write_probe(&self, _opts: &CallOptions, _repo: &RepoRef) -> Result<WriteAccess, ForgeError> {
         Err(ForgeError::Unsupported)
     }
 }

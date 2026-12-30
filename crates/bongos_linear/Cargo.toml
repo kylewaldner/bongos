@@ -15,6 +15,10 @@ doctest = false
 [dependencies]
 anyhow.workspace = true
 bongos_chat.workspace = true
+bongos_core.workspace = true
+bongos_integration_core.workspace = true
+bongos_integration_gpui.workspace = true
+bongos_integration_ui.workspace = true
 bongos_linear_model.workspace = true
 bongos_minibuffer.workspace = true
 bongos_work.workspace = true
@@ -34,7 +38,6 @@ settings.workspace = true
 ui.workspace = true
 uuid.workspace = true
 workspace.workspace = true
-zed_credentials_provider.workspace = true
 
 [dev-dependencies]
 bongos_test_support.workspace = true

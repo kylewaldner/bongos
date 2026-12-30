@@ -358,6 +358,24 @@ fn classify_auth_not_found_other_offline() {
 }
 
 #[test]
+fn classify_a_transient_5xx_as_offline() {
+    for text in [
+        "HTTP 500: Internal Server Error",
+        "HTTP 502: Bad Gateway",
+        "HTTP 503: Service Unavailable",
+        "HTTP 504: 504 Gateway Time-out",
+        "gh: bad gateway",
+        "service unavailable",
+    ] {
+        assert_eq!(classify(Some(1), text), ForgeError::Offline, "{text}");
+    }
+    assert_eq!(
+        classify(Some(1), "gh: Not Found (HTTP 404)"),
+        ForgeError::NotFound
+    );
+}
+
+#[test]
 fn classify_a_refused_assignee_apart_from_a_missing_label() {
     assert_eq!(
         classify(Some(1), "could not assign user: 'ghost' not found\n"),
@@ -1975,4 +1993,776 @@ fn fake_tree_records_the_call_and_fails_once_or_as_truncated() {
         [true, false, true, true]
     );
     assert!(!format!("{calls:?}").contains("t0ken-value"));
+}
+
+#[test]
+fn fake_records_the_options_of_every_call_and_keeps_the_token_out_of_debug() {
+    let fake = FakeForge::new();
+    fake.set_tree(Vec::new());
+    fake.push_pr_find(Ok(None));
+    let with_token = CallOptions::with_token(Token::new("t0ken-value".to_string()));
+    fake.tree(&with_token, &repo(), "trunk").unwrap();
+    fake.pr_find(&CallOptions::default(), &repo(), "topic")
+        .unwrap();
+
+    let recorded = fake.recorded();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].call.method, "tree");
+    assert_eq!(
+        recorded[0].options.token.as_ref().map(Token::expose),
+        Some("t0ken-value")
+    );
+    assert_eq!(recorded[1].call.method, "pr_find");
+    assert_eq!(recorded[1].options.token, None);
+    assert_eq!(
+        recorded.iter().map(|r| r.call.clone()).collect::<Vec<_>>(),
+        fake.calls()
+    );
+    assert!(!format!("{:?}", recorded[0].options).contains("t0ken-value"));
+    assert!(!format!("{recorded:?}").contains("t0ken-value"));
+}
+
+#[test]
+fn fake_fail_nth_fails_exactly_the_nth_call_of_a_method() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    fake.default_pr_find(Ok(None));
+    fake.default_repo_view(Err(ForgeError::NotFound));
+    fake.fail_nth("pr_find", 3, ForgeError::Offline);
+    fake.fail_nth("repo_view", 2, ForgeError::Unsupported);
+
+    let pr_finds: Vec<_> = (0..5)
+        .map(|_| fake.pr_find(&opts, &repo(), "topic"))
+        .collect();
+    assert_eq!(
+        pr_finds,
+        [
+            Ok(None),
+            Ok(None),
+            Err(ForgeError::Offline),
+            Ok(None),
+            Ok(None)
+        ]
+    );
+    // Another method's calls do not move the count of `repo_view`.
+    let repo_views: Vec<_> = (0..3).map(|_| fake.repo_view(&opts, &repo())).collect();
+    assert_eq!(
+        repo_views,
+        [
+            Err(ForgeError::NotFound),
+            Err(ForgeError::Unsupported),
+            Err(ForgeError::NotFound)
+        ]
+    );
+}
+
+#[test]
+fn fake_fail_nth_covers_issue_methods_and_leaves_scripted_answers_for_later() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    fake.fail_nth("pr_view", 2, ForgeError::Offline);
+    fake.push_pr_view(Ok(pr(7)));
+    assert_eq!(fake.pr_view(&opts, &repo(), 7), Ok(pr(7)));
+    assert_eq!(fake.pr_view(&opts, &repo(), 7), Err(ForgeError::Offline));
+    // The failed call did not use up an answer: the queue is empty only now.
+    fake.push_pr_view(Ok(pr(8)));
+    assert_eq!(fake.pr_view(&opts, &repo(), 8), Ok(pr(8)));
+
+    fake.fail_nth("label_ensure", 2, ForgeError::Offline);
+    assert_eq!(fake.label_ensure(&opts, &repo(), "a"), Ok(()));
+    assert_eq!(
+        fake.label_ensure(&opts, &repo(), "b"),
+        Err(ForgeError::Offline)
+    );
+    assert_eq!(fake.label_ensure(&opts, &repo(), "c"), Ok(()));
+    assert_eq!(fake.labels(&repo()), ["a", "c"]);
+}
+
+const LIST_DIR_REPO_JSON: &str = r#"{"default_branch":"main","visibility":"public","private":false,"allow_merge_commit":true,"allow_squash_merge":true,"allow_rebase_merge":true}"#;
+
+/// A scripted `gh` that answers the folder listing with `listing` and the repository read with
+/// `repository` (each a shell snippet).
+fn list_dir_forge(dir: &tempfile::TempDir, listing: &str, repository: &str) -> GhForge {
+    script_forge(
+        dir,
+        &format!("case \"$2\" in\n  */contents/*) {listing};;\n  *) {repository};;\nesac\n"),
+        Duration::from_secs(20),
+    )
+}
+
+#[test]
+fn list_dir_args_exact() {
+    assert_eq!(
+        list_dir_args(&repo(), "a/b"),
+        strs(&["api", "repos/acme/widgets/contents/a/b", "--jq", ".[].path"])
+    );
+}
+
+#[test]
+fn list_dir_gives_the_paths_and_an_empty_folder_is_some() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = CallOptions::default();
+    let forge = list_dir_forge(&dir, "printf 'a/x\\n\\n a/y \\n'", "exit 9");
+    assert_eq!(
+        forge.list_dir(&opts, &repo(), "a"),
+        Ok(Some(strs(&["a/x", "a/y"])))
+    );
+    let empty = list_dir_forge(&dir, "exit 0", "exit 9");
+    assert_eq!(empty.list_dir(&opts, &repo(), "a"), Ok(Some(Vec::new())));
+}
+
+#[test]
+fn list_dir_404_is_none_only_when_the_repository_is_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = CallOptions::default();
+    let readable = list_dir_forge(
+        &dir,
+        "echo 'gh: Not Found (HTTP 404)' >&2; exit 1",
+        &format!("echo '{LIST_DIR_REPO_JSON}'"),
+    );
+    assert_eq!(readable.list_dir(&opts, &repo(), "a"), Ok(None));
+
+    let unreadable = list_dir_forge(
+        &dir,
+        "echo 'gh: Not Found (HTTP 404)' >&2; exit 1",
+        "echo 'gh: Not Found (HTTP 404)' >&2; exit 1",
+    );
+    assert_eq!(
+        unreadable.list_dir(&opts, &repo(), "a"),
+        Err(ForgeError::Other(
+            "gh: Not Found (HTTP 404); and the repository: not found".into()
+        ))
+    );
+}
+
+#[test]
+fn list_dir_other_failures_are_errors_never_classified() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = CallOptions::default();
+    for (stderr, expected) in [
+        ("gh: boom", "gh: boom"),
+        (
+            "gh: API rate limit exceeded (HTTP 403)",
+            "gh: API rate limit exceeded (HTTP 403)",
+        ),
+    ] {
+        let forge = list_dir_forge(&dir, &format!("echo '{stderr}' >&2; exit 1"), "exit 9");
+        assert_eq!(
+            forge.list_dir(&opts, &repo(), "a"),
+            Err(ForgeError::Other(expected.into()))
+        );
+    }
+    let silent = list_dir_forge(&dir, "exit 3", "exit 9");
+    assert!(matches!(
+        silent.list_dir(&opts, &repo(), "a"),
+        Err(ForgeError::Other(text)) if text.starts_with("gh exited with")
+    ));
+}
+
+#[test]
+fn list_dir_uses_only_the_call_token_and_redacts_it_everywhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let with = CallOptions::with_token(Token::new("tok-xyz"));
+    let env = list_dir_forge(
+        &dir,
+        "printf '[%s][%s]\\n' \"$GH_TOKEN\" \"$GITHUB_TOKEN\"",
+        "exit 9",
+    );
+    assert_eq!(
+        env.list_dir(&with, &repo(), "a"),
+        Ok(Some(strs(&["[<redacted>][]"])))
+    );
+    assert_eq!(
+        env.list_dir(&CallOptions::default(), &repo(), "a"),
+        Ok(Some(strs(&["[][]"])))
+    );
+
+    let plain = list_dir_forge(&dir, "echo \"boom $GH_TOKEN\" >&2; exit 1", "exit 9");
+    assert_eq!(
+        plain.list_dir(&with, &repo(), "a"),
+        Err(ForgeError::Other("boom <redacted>".into()))
+    );
+    let combined = list_dir_forge(
+        &dir,
+        "echo \"gh: Not Found (HTTP 404) $GH_TOKEN\" >&2; exit 1",
+        "echo \"bad $GH_TOKEN\" >&2; exit 1",
+    );
+    let Err(ForgeError::Other(text)) = combined.list_dir(&with, &repo(), "a") else {
+        panic!("expected an error");
+    };
+    assert!(!text.contains("tok-xyz"), "{text}");
+    assert!(text.contains("<redacted>"), "{text}");
+}
+
+fn pr_request(head: &str, base: &str) -> PrRequest {
+    PrRequest {
+        title: "Add x".into(),
+        body: "body".into(),
+        head: head.into(),
+        base: base.into(),
+        draft: false,
+    }
+}
+
+#[test]
+fn store_seeded_file_view_reads_the_stored_file() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    fake.put_file(&repo(), "main", "a/b.txt", "hello");
+    let file = fake.file_view(&opts, &repo(), "a/b.txt", "main").unwrap();
+    assert_eq!(file.text, "hello");
+    assert_eq!(fake.file(&repo(), "main", "a/b.txt"), Some(file.clone()));
+    fake.put_file(&repo(), "main", "c.txt", "hello");
+    assert_eq!(fake.file(&repo(), "main", "c.txt").unwrap().sha, file.sha);
+    assert_eq!(
+        fake.file_view(&opts, &repo(), "missing", "main"),
+        Err(ForgeError::NotFound)
+    );
+    assert_eq!(
+        fake.file_view(&opts, &repo(), "a/b.txt", "other"),
+        Err(ForgeError::NotFound)
+    );
+    // Reading through `file` records no call.
+    assert_eq!(fake.calls().len(), 3);
+}
+
+#[test]
+fn store_remove_file_makes_file_view_not_found() {
+    let fake = FakeForge::new();
+    fake.put_file(&repo(), "main", "a.txt", "x");
+    fake.remove_file(&repo(), "main", "a.txt");
+    assert_eq!(fake.file(&repo(), "main", "a.txt"), None);
+    assert_eq!(
+        fake.file_view(&CallOptions::default(), &repo(), "a.txt", "main"),
+        Err(ForgeError::NotFound)
+    );
+}
+
+#[test]
+fn store_seeded_repo_view_answers_default_branch_and_settings() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    fake.seed(&repo());
+    let info = fake.repo_view(&opts, &repo()).unwrap();
+    assert_eq!(info.default_branch, "main");
+    assert_eq!(info.visibility, "public");
+    assert!(!info.private);
+    assert!(info.allow_merge_commit && info.allow_squash_merge && info.allow_rebase_merge);
+    fake.set_default_branch(&repo(), "trunk");
+    assert_eq!(
+        fake.repo_view(&opts, &repo()).unwrap().default_branch,
+        "trunk"
+    );
+}
+
+#[test]
+fn store_pr_open_find_view_and_merge() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    fake.put_file(&repo(), "main", "keep.txt", "base");
+    fake.put_file(&repo(), "main", "both.txt", "old");
+    fake.put_file(&repo(), "topic", "both.txt", "new");
+    fake.put_file(&repo(), "topic", "added.txt", "added");
+    assert_eq!(fake.pr_find(&opts, &repo(), "topic").unwrap(), None);
+    let first = fake
+        .pr_open(&opts, &repo(), &pr_request("topic", "main"))
+        .unwrap();
+    assert_eq!(first.number, 1);
+    assert_eq!(first.url, "https://github.com/acme/widgets/pull/1");
+    assert_eq!(first.state, PrState::Open);
+    assert_eq!(first.head_branch, "topic");
+    assert_eq!(first.base_branch, "main");
+    assert_eq!(first.merge_commit, None);
+    let second = fake
+        .pr_open(&opts, &repo(), &pr_request("other", "main"))
+        .unwrap();
+    assert_eq!(second.number, 2);
+    assert_eq!(fake.pr_find(&opts, &repo(), "topic").unwrap(), Some(first));
+    assert_eq!(fake.pr_view(&opts, &repo(), 9), Err(ForgeError::NotFound));
+
+    let calls_before = fake.calls().len();
+    let merged = fake.merge_pr(&repo(), 1).unwrap();
+    assert_eq!(fake.calls().len(), calls_before);
+    assert_eq!(merged.state, PrState::Merged);
+    assert!(merged.merge_commit.is_some());
+    assert_eq!(fake.pr_view(&opts, &repo(), 1).unwrap(), merged);
+    let text = |path: &str| fake.file(&repo(), "main", path).map(|file| file.text);
+    assert_eq!(text("both.txt").as_deref(), Some("new"));
+    assert_eq!(text("added.txt").as_deref(), Some("added"));
+    assert_eq!(text("keep.txt").as_deref(), Some("base"));
+    assert!(fake.merge_pr(&repo(), 1).is_err());
+    assert_eq!(fake.merge_pr(&repo(), 7), Err(ForgeError::NotFound));
+}
+
+#[test]
+fn store_unseeded_repository_stays_scripted() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    assert_eq!(
+        fake.repo_view(&opts, &repo()),
+        Err(ForgeError::Other("unscripted repo_view".into()))
+    );
+    assert_eq!(
+        fake.file_view(&opts, &repo(), "a", "main"),
+        Err(ForgeError::Other("unscripted file_view".into()))
+    );
+    assert_eq!(
+        fake.list_dir(&opts, &repo(), "a"),
+        Err(ForgeError::Other("unscripted list_dir".into()))
+    );
+    fake.push_pr_view(Ok(pr(5)));
+    assert_eq!(fake.pr_view(&opts, &repo(), 1).unwrap().number, 5);
+    assert_eq!(fake.merge_pr(&repo(), 1), Err(ForgeError::NotFound));
+    // Another repository is unaffected by seeding this one.
+    let other = RepoRef::parse("acme/other").unwrap();
+    fake.seed(&other);
+    assert_eq!(
+        fake.repo_view(&opts, &repo()),
+        Err(ForgeError::Other("unscripted repo_view".into()))
+    );
+}
+
+#[test]
+fn store_failures_win_and_consume_nothing() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    fake.seed(&repo());
+    fake.push_pr_open(Ok(pr(40)));
+    fake.fail_once("pr_open", ForgeError::Other("boom".into()));
+    assert_eq!(
+        fake.pr_open(&opts, &repo(), &pr_request("topic", "main")),
+        Err(ForgeError::Other("boom".into()))
+    );
+    // The queued answer is still there, and the failed call stored no pull request.
+    assert_eq!(
+        fake.pr_open(&opts, &repo(), &pr_request("topic", "main"))
+            .unwrap()
+            .number,
+        40
+    );
+    let stored = fake
+        .pr_open(&opts, &repo(), &pr_request("topic", "main"))
+        .unwrap();
+    assert_eq!(stored.number, 1);
+    fake.fail_once("file_view", ForgeError::Other("down".into()));
+    fake.put_file(&repo(), "main", "a", "x");
+    assert_eq!(
+        fake.file_view(&opts, &repo(), "a", "main"),
+        Err(ForgeError::Other("down".into()))
+    );
+    assert!(fake.file_view(&opts, &repo(), "a", "main").is_ok());
+}
+
+#[test]
+fn store_queue_wins_then_store_then_default() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    fake.put_file(&repo(), "main", "a", "stored");
+    fake.default_file_view(Ok(FileContent {
+        text: "default".into(),
+        sha: "d".into(),
+    }));
+    fake.push_file_view(Ok(FileContent {
+        text: "queued".into(),
+        sha: "q".into(),
+    }));
+    let text = |fake: &FakeForge, path: &str| {
+        fake.file_view(&opts, &repo(), path, "main")
+            .map(|file| file.text)
+    };
+    assert_eq!(text(&fake, "a").unwrap(), "queued");
+    assert_eq!(text(&fake, "a").unwrap(), "stored");
+    // The store answers NotFound for a seeded repository; the default is for unseeded ones.
+    assert_eq!(text(&fake, "b"), Err(ForgeError::NotFound));
+    let other = RepoRef::parse("acme/other").unwrap();
+    assert_eq!(
+        fake.file_view(&opts, &other, "a", "main").unwrap().text,
+        "default"
+    );
+}
+
+#[test]
+fn store_list_dir_present_empty_and_missing_folders() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    fake.put_file(&repo(), "main", "dir/b.txt", "1");
+    fake.put_file(&repo(), "main", "dir/a.txt", "2");
+    fake.put_file(&repo(), "main", "dir/sub/c.txt", "3");
+    fake.put_file(&repo(), "main", "dirty/x.txt", "4");
+    fake.put_file(&repo(), "main", "gone/y.txt", "5");
+    fake.put_file(&repo(), "side", "onside/z.txt", "6");
+    fake.remove_file(&repo(), "main", "gone/y.txt");
+    assert_eq!(
+        fake.list_dir(&opts, &repo(), "dir").unwrap(),
+        Some(strs(&["dir/a.txt", "dir/b.txt", "dir/sub"]))
+    );
+    assert_eq!(
+        fake.list_dir(&opts, &repo(), "dir/sub").unwrap(),
+        Some(strs(&["dir/sub/c.txt"]))
+    );
+    assert_eq!(
+        fake.list_dir(&opts, &repo(), "").unwrap(),
+        Some(strs(&["dir", "dirty"]))
+    );
+    // A folder whose files were all removed is missing: git has no empty folders.
+    assert_eq!(fake.list_dir(&opts, &repo(), "gone").unwrap(), None);
+    assert_eq!(fake.list_dir(&opts, &repo(), "nowhere").unwrap(), None);
+    // Only the default branch is listed.
+    assert_eq!(fake.list_dir(&opts, &repo(), "onside").unwrap(), None);
+    fake.push_list_dir(Ok(Some(strs(&["queued"]))));
+    assert_eq!(
+        fake.list_dir(&opts, &repo(), "dir").unwrap(),
+        Some(strs(&["queued"]))
+    );
+}
+
+#[test]
+fn store_tree_lists_blobs_of_the_ref_sorted() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    fake.put_file(&repo(), "main", "z.txt", "1");
+    fake.put_file(&repo(), "main", "a.txt", "2");
+    let paths = |fake: &FakeForge| -> Result<Vec<String>, ForgeError> {
+        Ok(fake
+            .tree(&opts, &repo(), "main")?
+            .into_iter()
+            .map(|blob| blob.path)
+            .collect())
+    };
+    assert_eq!(paths(&fake).unwrap(), strs(&["a.txt", "z.txt"]));
+    fake.set_tree_truncated(true);
+    assert!(paths(&fake).is_err());
+}
+
+#[test]
+fn store_environments_and_secrets() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    fake.put_environment(&repo(), "release", Some(5));
+    fake.put_environment(&repo(), "plain", None);
+    fake.put_repo_secret(&repo(), "TOKEN");
+    fake.put_environment_secret(&repo(), "release", "KEY");
+    fake.put_organization_secret(&repo(), "ORG");
+    let view = |name: &str| fake.environment_view(&opts, &repo(), name).unwrap();
+    assert_eq!(
+        view("release"),
+        EnvironmentInfo {
+            exists: true,
+            wait_timer: Some(5)
+        }
+    );
+    assert_eq!(
+        view("plain"),
+        EnvironmentInfo {
+            exists: true,
+            wait_timer: None
+        }
+    );
+    assert!(!view("nope").exists);
+    assert_eq!(
+        fake.secret_names(&opts, &repo(), &SecretScope::Repository)
+            .unwrap(),
+        strs(&["TOKEN"])
+    );
+    assert_eq!(
+        fake.secret_names(&opts, &repo(), &SecretScope::Environment("release".into()))
+            .unwrap(),
+        strs(&["KEY"])
+    );
+    assert_eq!(
+        fake.repo_organization_secret_names(&opts, &repo()).unwrap(),
+        strs(&["ORG"])
+    );
+    fake.environment_put(&opts, &repo(), "release", "NEW", "value")
+        .unwrap();
+    assert_eq!(
+        fake.environment_secret_names(&opts, &repo(), "release")
+            .unwrap(),
+        strs(&["KEY", "NEW"])
+    );
+    assert!(
+        fake.environment_secret_names(&opts, &repo(), "plain")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn store_workflow_state() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    let path = ".github/workflows/ci.yml";
+    fake.set_workflow_state(&repo(), path, WorkflowState::Disabled);
+    let first = fake.workflow_view(&opts, &repo(), path).unwrap();
+    assert_eq!(first.path, path);
+    assert_eq!(first.state, WorkflowState::Disabled);
+    fake.workflow_enable(&opts, &repo(), path).unwrap();
+    let second = fake.workflow_view(&opts, &repo(), path).unwrap();
+    assert_eq!(second.state, WorkflowState::Enabled);
+    assert_eq!(second.id, first.id);
+    fake.workflow_disable(&opts, &repo(), path).unwrap();
+    assert_eq!(
+        fake.workflow_view(&opts, &repo(), path).unwrap().state,
+        WorkflowState::Disabled
+    );
+    // A workflow never set is enabled.
+    assert_eq!(
+        fake.workflow_view(&opts, &repo(), "other.yml")
+            .unwrap()
+            .state,
+        WorkflowState::Enabled
+    );
+}
+
+#[test]
+fn store_pr_files_and_disable_log() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    assert!(!fake.has_files());
+    let pr = PrInfo {
+        number: 41,
+        url: "https://example.com/pull/41".into(),
+        state: PrState::Open,
+        head_branch: "topic".into(),
+        base_branch: "main".into(),
+        merge_commit: None,
+    };
+    fake.put_pr(&repo(), pr.clone());
+    assert_eq!(fake.prs(&repo()), vec![pr.clone()]);
+    assert_eq!(fake.pr_find(&opts, &repo(), "topic"), Ok(Some(pr)));
+    assert!(!fake.has_files());
+    fake.put_file(&repo(), "main", "a.txt", "a");
+    assert!(fake.has_files());
+
+    // Disabling needs the file on the default branch once the repository asks for it.
+    fake.require_workflow_file_to_disable(&repo());
+    assert_eq!(
+        fake.workflow_disable(&opts, &repo(), "ci.yml"),
+        Err(ForgeError::NotFound)
+    );
+    fake.put_file(&repo(), "main", ".github/workflows/ci.yml", "x");
+    assert_eq!(fake.workflow_disable(&opts, &repo(), "ci.yml"), Ok(()));
+    fake.fail_once("workflow_disable", ForgeError::Offline);
+    assert_eq!(
+        fake.workflow_disable(&opts, &repo(), "ci.yml"),
+        Err(ForgeError::Offline)
+    );
+    assert_eq!(
+        fake.disabled_workflows(),
+        vec![(repo().to_string(), "ci.yml".to_string())]
+    );
+}
+
+#[test]
+fn note_call_records_and_takes_injected_failures() {
+    let fake = FakeForge::new();
+    fake.fail_nth("push_branch", 2, ForgeError::Offline);
+    assert_eq!(fake.note_call("push_branch", vec!["a".into()]), Ok(()));
+    assert_eq!(
+        fake.note_call("push_branch", vec!["b".into()]),
+        Err(ForgeError::Offline)
+    );
+    assert_eq!(fake.note_call("push_branch", vec![]), Ok(()));
+    let methods: Vec<_> = fake.calls().iter().map(|call| call.method).collect();
+    assert_eq!(methods, ["push_branch"; 3]);
+    assert_eq!(fake.calls()[0].args, ["a"]);
+    fake.clear_calls();
+    assert!(fake.calls().is_empty());
+    // The numbering goes on: the next failure is for the call after the three made.
+    fake.fail_once("push_branch", ForgeError::Denied);
+    assert_eq!(
+        fake.note_call("push_branch", vec![]),
+        Err(ForgeError::Denied)
+    );
+}
+
+/// Runs git with no global or system configuration and a fixed identity; panics when it fails.
+fn run_git(dir: &std::path::Path, args: &[&str]) {
+    bongos_test_support::git::Isolation::new().git_in(dir, args);
+}
+
+/// A folder of bare repositories holding `acme/widgets` with one commit on `trunk`.
+fn git_base() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let bare = root.path().join("remotes/acme/widgets.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    run_git(&bare, &["init", "--quiet", "--bare", "-b", "trunk"]);
+    let work = root.path().join("work");
+    std::fs::create_dir_all(work.join("docs")).unwrap();
+    std::fs::create_dir_all(work.join(".github/workflows")).unwrap();
+    std::fs::write(work.join(".github/workflows/ci.yml"), "on: push\n").unwrap();
+    run_git(&work, &["init", "--quiet", "-b", "trunk"]);
+    std::fs::write(work.join("README.md"), "hello\n").unwrap();
+    std::fs::write(work.join("docs/a.md"), "a\n").unwrap();
+    std::fs::write(work.join("docs/b.md"), "b\n").unwrap();
+    run_git(
+        &work,
+        &[
+            "add",
+            "README.md",
+            "docs/a.md",
+            "docs/b.md",
+            ".github/workflows/ci.yml",
+        ],
+    );
+    run_git(&work, &["commit", "--quiet", "-m", "first"]);
+    run_git(&work, &["push", "--quiet", bare.to_str().unwrap(), "trunk"]);
+    root
+}
+
+#[test]
+fn over_git_reads_a_committed_file_and_the_default_branch() {
+    let root = git_base();
+    let fake = FakeForge::over_git(&root.path().join("remotes"));
+    let opts = CallOptions::default();
+    let file = fake
+        .file_view(&opts, &repo(), "README.md", "trunk")
+        .unwrap();
+    assert_eq!(file.text, "hello\n");
+    assert_eq!(
+        fake.repo_view(&opts, &repo()).unwrap().default_branch,
+        "trunk"
+    );
+    assert_eq!(fake.calls().len(), 2);
+}
+
+#[test]
+fn over_git_lists_a_folder_and_the_root() {
+    let root = git_base();
+    let fake = FakeForge::over_git(&root.path().join("remotes"));
+    let opts = CallOptions::default();
+    assert_eq!(
+        fake.list_dir(&opts, &repo(), "docs"),
+        Ok(Some(strs(&["docs/a.md", "docs/b.md"])))
+    );
+    assert_eq!(
+        fake.list_dir(&opts, &repo(), ""),
+        Ok(Some(strs(&[".github", "README.md", "docs"])))
+    );
+}
+
+#[test]
+fn over_git_a_missing_file_or_folder_is_none_or_not_found() {
+    let root = git_base();
+    let fake = FakeForge::over_git(&root.path().join("remotes"));
+    let opts = CallOptions::default();
+    assert_eq!(
+        fake.file_view(&opts, &repo(), "nope.md", "trunk"),
+        Err(ForgeError::NotFound)
+    );
+    assert_eq!(fake.list_dir(&opts, &repo(), "nope"), Ok(None));
+}
+
+#[test]
+fn over_git_an_unreadable_repository_is_an_error() {
+    let root = git_base();
+    let fake = FakeForge::over_git(&root.path().join("remotes"));
+    let opts = CallOptions::default();
+    let other = RepoRef::parse("acme/other").unwrap();
+    assert!(fake.file_view(&opts, &other, "README.md", "trunk").is_err());
+    assert!(fake.list_dir(&opts, &other, "").is_err());
+    assert!(fake.repo_view(&opts, &other).is_err());
+}
+
+#[test]
+fn over_git_keeps_pull_requests_in_memory_without_seeding() {
+    let root = git_base();
+    let fake = FakeForge::over_git(&root.path().join("remotes"));
+    fake.set_pr_url_base("https://example.com/");
+    let opts = CallOptions::default();
+    let pr = fake
+        .pr_open(&opts, &repo(), &pr_request("topic", "trunk"))
+        .unwrap();
+    assert_eq!(pr.url, "https://example.com/acme/widgets/pull/1");
+    assert_eq!(fake.pr_find(&opts, &repo(), "topic"), Ok(Some(pr.clone())));
+    assert_eq!(fake.prs(&repo()), vec![pr.clone()]);
+    // The repository is not seeded: other answers still come from the scripts.
+    assert_eq!(
+        fake.environment_view(&opts, &repo(), "prod"),
+        Err(ForgeError::Other("unscripted environment_view".into()))
+    );
+    assert_eq!(
+        fake.pr_view(&opts, &repo(), 1),
+        Err(ForgeError::Other("unscripted pr_view".into()))
+    );
+    let merged = fake.merge_pr(&repo(), pr.number).unwrap();
+    assert_eq!(merged.state, PrState::Merged);
+}
+
+#[test]
+fn over_git_workflow_disable_needs_the_file_on_the_default_branch() {
+    let root = git_base();
+    let fake = FakeForge::over_git(&root.path().join("remotes"));
+    let opts = CallOptions::default();
+    assert_eq!(fake.workflow_disable(&opts, &repo(), "ci.yml"), Ok(()));
+    assert_eq!(
+        fake.workflow_disable(&opts, &repo(), "other.yml"),
+        Err(ForgeError::NotFound)
+    );
+}
+
+#[test]
+fn fail_always_fails_every_call_of_the_method_and_records_them() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    fake.default_repo_view(Ok(RepoInfo {
+        default_branch: "main".into(),
+        visibility: "public".into(),
+        private: false,
+        allow_merge_commit: true,
+        allow_squash_merge: true,
+        allow_rebase_merge: true,
+    }));
+    fake.fail_always("repo_view", ForgeError::Offline);
+    assert_eq!(fake.repo_view(&opts, &repo()), Err(ForgeError::Offline));
+    assert_eq!(fake.repo_view(&opts, &repo()), Err(ForgeError::Offline));
+    assert_eq!(fake.calls().len(), 2);
+    assert_eq!(
+        fake.owner_is_user(&opts, "acme"),
+        Err(ForgeError::Other("unscripted owner_is_user".into()))
+    );
+}
+
+#[test]
+fn fake_write_probe_sorts_the_host_answers() {
+    let forge = FakeForge::default();
+    let opts = CallOptions::with_token(Token::new("t"));
+    assert_eq!(forge.write_probe(&opts, &repo()), Ok(WriteAccess::Allowed));
+    forge.inject_method_failure("write_probe", ForgeError::Forbidden);
+    assert_eq!(forge.write_probe(&opts, &repo()), Ok(WriteAccess::Missing));
+    forge.inject_method_failure("write_probe", ForgeError::NotFound);
+    assert_eq!(forge.write_probe(&opts, &repo()), Ok(WriteAccess::Missing));
+    forge.inject_method_failure(
+        "write_probe",
+        ForgeError::Other("Validation Failed (HTTP 422)".into()),
+    );
+    assert_eq!(forge.write_probe(&opts, &repo()), Ok(WriteAccess::Allowed));
+    forge.inject_method_failure("write_probe", ForgeError::Other("boom".into()));
+    assert_eq!(forge.write_probe(&opts, &repo()), Ok(WriteAccess::Unknown));
+    forge.inject_method_failure("write_probe", ForgeError::Offline);
+    assert_eq!(forge.write_probe(&opts, &repo()), Err(ForgeError::Offline));
+}
+
+#[test]
+fn gh_write_probe_posts_the_zero_sha_ref() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = CallOptions::with_token(Token::new("t"));
+    for (script, want) in [
+        ("echo '{}'", Ok(WriteAccess::Allowed)),
+        (
+            "echo 'Validation Failed (HTTP 422)' >&2; exit 1",
+            Ok(WriteAccess::Allowed),
+        ),
+        (
+            "echo 'Not Found (HTTP 404)' >&2; exit 1",
+            Ok(WriteAccess::Missing),
+        ),
+        (
+            "echo 'Resource not accessible by personal access token (HTTP 403)' >&2; exit 1",
+            Ok(WriteAccess::Missing),
+        ),
+    ] {
+        let forge = script_forge(&dir, script, Duration::from_secs(20));
+        assert_eq!(forge.write_probe(&opts, &repo()), want, "{script}");
+    }
 }

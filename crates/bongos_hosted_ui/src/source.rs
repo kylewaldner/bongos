@@ -23,6 +23,8 @@ pub enum Command {
 pub struct RequirementsData {
     pub list: Vec<Requirement>,
     pub provenance: Provenance,
+    /// The token section, filled only while `workflows.scoped_tokens` is on.
+    pub token_section: Option<String>,
 }
 
 /// What the commands read. Every method may block: a source is used off the main thread.
@@ -82,9 +84,13 @@ fn produce_buffer(
     let (title, read) = match command {
         Command::Requirements => (
             REQUIREMENTS_TITLE,
-            source
-                .requirements()
-                .map(|data| requirements_text(&data.list, &data.provenance, now)),
+            source.requirements().map(|data| {
+                let mut text = requirements_text(&data.list, &data.provenance, now);
+                if let Some(section) = &data.token_section {
+                    text.push_str(section);
+                }
+                text
+            }),
         ),
         Command::Status => (
             STATUS_TITLE,

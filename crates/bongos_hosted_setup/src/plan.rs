@@ -49,7 +49,7 @@ use bongos_hosted::set_up::{
     FileChange, Proposal, RegeneratePlan, SetUpInput, declared_branch, default_branch,
     plan_regenerate, propose,
 };
-use bongos_hosted::setup_listing::regenerate_listing;
+use bongos_hosted::setup_listing::{existing_workflows, regenerate_listing};
 use bongos_hosted::verify_wait::new_nonce;
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, FileTarget, GenerateOptions, TIMER_FILE, WORKFLOWS_DIR, bodies_match, is_edited,
@@ -258,7 +258,7 @@ fn listing_json(listing: &SetupListing) -> Value {
 
 /// The files the plan writes, as `(target, path, content digest)`, and what the repositories hold
 /// now for each file the plan looks at, as `(key, current text)`.
-struct Digests {
+pub(crate) struct Digests {
     written: Vec<(String, String, String)>,
     before: Vec<(String, Option<String>)>,
 }
@@ -278,7 +278,7 @@ fn listed_target(target: FileTarget) -> Target {
 /// listing (with the comparison set up's apply makes: as generated, missing, edited by hand or
 /// changed) and the digests from that one read. A failed read refuses the plan: a statement
 /// cannot bind a state that is not known.
-fn set_up_reads(
+pub(crate) fn set_up_reads(
     proposal: &Proposal,
     input: &SetUpInput,
     forge: &dyn Forge,
@@ -775,7 +775,7 @@ fn hosted_setup_mode(
             forge: &forge,
             clock: &SystemClock::new(),
             limits,
-            list_workflows: &|repo| gh_list_workflows(&input.call, &forge, repo),
+            list_workflows: &|repo| existing_workflows(&forge, &input.call, repo),
             env: &env,
         })
         .map_err(|refusal| anyhow::Error::new(ReadExit::message(1, refusal.to_string())))?;

@@ -53,6 +53,7 @@ util.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+bongos_forge = { workspace = true, features = ["test-support"] }
 bongos_project_repo = { workspace = true, features = ["test-support"] }
 bongos_builder_model.workspace = true
 bongos_git = { workspace = true, features = ["test-support"] }
