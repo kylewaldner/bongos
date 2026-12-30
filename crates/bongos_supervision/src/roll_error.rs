@@ -8,6 +8,36 @@ pub enum RollError {
     /// A heal step under the roll failed.
     #[error("{0}")]
     Heal(#[from] HealError),
+    /// Supervision is off, so no roll command runs.
+    #[error("supervision is off")]
+    SupervisionOff,
+    /// The change asked for no stop.
+    #[error("change {seq} asks for no stop")]
+    NoStopAsked {
+        /// The change.
+        seq: u64,
+    },
+    /// The change has no row.
+    #[error("change {seq} is not classified")]
+    NotClassified {
+        /// The change.
+        seq: u64,
+    },
+    /// The lanes could not be counted; the inner error says why.
+    #[error("the lanes cannot be read: {0}")]
+    LanesUnreadable(Box<RollError>),
+    /// The lane state could not be read.
+    #[error("{0}")]
+    LaneCount(String),
+    /// A git command of the roll failed.
+    #[error("{0}")]
+    Git(String),
+    /// The landing history could not be read.
+    #[error("{0}")]
+    History(String),
+    /// A person-only step or a mark was refused, with the reason it gives.
+    #[error("{0}")]
+    Refused(String),
 }
 
 #[cfg(test)]
