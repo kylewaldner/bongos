@@ -304,11 +304,12 @@ fn switch_a_failed_write_is_reported_and_the_file_is_unchanged() {
     );
     assert_eq!(world.hub.snapshot(), before);
     assert_eq!(file(&world), Some(text));
-    assert_eq!(world.hub.count("workflow_enable"), 0);
+    // The workflows are enabled before the write; with the setting still off they run nothing.
+    assert_eq!(world.hub.count("workflow_enable"), 2);
 }
 
 #[test]
-fn switch_a_failed_workflow_enable_is_reported_after_the_write() {
+fn switch_a_failed_workflow_enable_is_reported_and_the_setting_stays_off() {
     let world = world_with(&settings_text(false, false));
     world
         .hub
@@ -317,18 +318,18 @@ fn switch_a_failed_workflow_enable_is_reported_after_the_write() {
     let output = apply(&world, "health_actions", true, Some(&line));
     assert_eq!(output.code, 1, "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
-    let written = output
-        .stdout
-        .iter()
-        .position(|l| l.starts_with("health_actions is now on"))
-        .expect("the write is reported");
-    let failed = output
-        .stdout
-        .iter()
-        .position(|l| l.starts_with("FAILED, enabling"))
-        .expect("the enable failure is reported");
-    assert!(written < failed, "{output:?}");
-    assert_eq!(switch_in_file(&world, "health_actions"), Some(true));
+    assert!(
+        output
+            .stdout
+            .iter()
+            .any(|l| l.starts_with("FAILED, enabling")),
+        "the enable failure is reported: {output:?}"
+    );
+    assert!(
+        !output.stdout.iter().any(|l| l.contains("is now on")),
+        "{output:?}"
+    );
+    assert_eq!(switch_in_file(&world, "health_actions"), Some(false));
 }
 
 #[test]
