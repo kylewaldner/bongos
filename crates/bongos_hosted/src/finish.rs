@@ -31,7 +31,11 @@
 //!    `hosted/cancel-<run id>`; one that cannot is reported, and the record is left for the
 //!    next give-back or the dispatcher's pass.
 //! 3. Pause: a usage limit writes `hosted/pause` with the reset time, so the dispatcher starts no
-//!    lane job before it. A usage limit is never counted as a try.
+//!    lane job before it. A usage limit is never counted as a try. One that names no reset time
+//!    writes a default pause of `timing.no_reset_pause_minutes`, doubled for each earlier such
+//!    end of the task in a row and never above `timing.max_pause_minutes`, and is counted in the
+//!    note's `usage_ends` by the claim's one release (the lane's own, with the class
+//!    [`mark_end`] set, or this one); `timing.max_attempts` of them keep the task halted.
 //! 4. Refresh, which publishes the engine's inbox items and mirrors its ledger rows.
 //! 5. Dispatch of the dispatcher workflow, so its next pass does not wait for the timer.
 //!
@@ -43,7 +47,7 @@
 //! leaves the claim for the dispatcher's health pass or the slot's next job.
 
 use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
-use bongos_hosted_model::note::{EndClass, HostedRun, RunEnd};
+use bongos_hosted_model::note::{EndClass, HostedRun, RunEnd, UsageReset};
 
 use crate::dispatch::PauseRecord;
 
@@ -125,6 +129,11 @@ pub struct GiveBackRequest {
     pub pause_until: Option<u64>,
     /// The time of the give-back, in unix seconds: when a pause it writes was set.
     pub now: u64,
+    /// `timing.no_reset_pause_minutes`: the pause of a usage limit with no reset time, doubled
+    /// for each earlier such end of the same task.
+    pub no_reset_pause_minutes: u32,
+    /// `timing.max_pause_minutes`: the longest such a pause grows to.
+    pub max_pause_minutes: u32,
 }
 
 /// The claim the engine's lane holds on the remote.
@@ -137,6 +146,8 @@ pub struct Held {
     pub this_run: bool,
     /// Whether the task is done by this engine's own state: its release clears the note.
     pub succeeded: bool,
+    /// The usage-limit ends with no reset time in a row the claim's note records; 0 when none.
+    pub usage_ends: u32,
 }
 
 /// How a claim is released.
@@ -191,6 +202,12 @@ pub trait GiveBackSeams {
     fn set_class(&mut self, task: &str, release: Release);
     /// Releases the claim on `task` in one compare-and-swap; whether a record was written.
     fn release(&mut self, task: &str, release: Release) -> Result<bool, String>;
+    /// The `usage_ends` of the note the lane's own release of its claim wrote for a usage limit
+    /// with no reset time (the class [`mark_end`] set), that end included: the claim was gone
+    /// before the give-back read it. `None` when the lane made no such release. By default none.
+    fn released_usage_ends(&mut self) -> Option<u32> {
+        None
+    }
     /// Deletes `hosted/cancel-<run id>` of the hosted run this job belongs to, in one swap at the
     /// version read; whether a record was deleted (none to delete, or a job with no run identity,
     /// is `false`).
@@ -343,6 +360,17 @@ fn release_of(
             // A fan that waited for a hosted job gives back uncounted, as a usage limit does.
             usage_limit: matches!(class, EndClass::UsageLimit | EndClass::FanWaited),
             cancel_recorded: class == EndClass::Cancelled,
+            // Whether the usage limit named its reset time: a start cannot know, so the dead
+            // run's end neither counts nor clears the count.
+            reset: if class != EndClass::UsageLimit {
+                UsageReset::Named
+            } else if request.caller == Caller::Start {
+                UsageReset::Unknown
+            } else if request.pause_until.is_none() {
+                UsageReset::NotNamed
+            } else {
+                UsageReset::Named
+            },
         })
     };
     if request.caller == Caller::Start {
@@ -433,14 +461,23 @@ fn hold_filed(seams: &mut dyn GiveBackSeams, task: &str, item: String, done: &mu
 
 /// The class a job's end sets before it cancels its live run at the deadline: the claim's
 /// release, whoever makes it (the dispatcher's own, once the cancelled job ended), writes the
-/// note of `class`. Answers the task it was set for.
-pub fn mark_end(seams: &mut dyn GiveBackSeams, class: EndClass) -> Result<Option<String>, String> {
+/// note of `class`. For a usage limit, `pause_until` is its reset time: one that names none is
+/// counted in the note's `usage_ends` by that release, the lane's own as it comes to rest
+/// included, and only by it (a release finds the claim gone once it was made). Answers the task
+/// it was set for.
+pub fn mark_end(
+    seams: &mut dyn GiveBackSeams,
+    class: EndClass,
+    pause_until: Option<u64>,
+) -> Result<Option<String>, String> {
     let request = GiveBackRequest {
         caller: Caller::End,
         outcome: JobOutcome::Ended(class),
-        pause_until: None,
+        pause_until,
         // No pause is written here, so the time is never read.
         now: 0,
+        no_reset_pause_minutes: 0,
+        max_pause_minutes: 0,
     };
     let Some(held) = seams.held()? else {
         return Ok(None);
@@ -557,6 +594,9 @@ pub fn give_back(
     }
     let held = held.map_err(GiveBackError::Remote)?;
     let reason = pause_reason(held.as_ref());
+    // The usage-limit ends with no reset time before this one: the held claim's note, read
+    // before this end is counted (a release of it counts the end once, whoever makes it).
+    let usage_ends_before = held.as_ref().map(|held| held.usage_ends);
     if let Some(held) = held {
         let release = release_of(request, &held, seams, &mut done.notes);
         seams.set_class(&held.task, release.clone());
@@ -604,9 +644,34 @@ pub fn give_back(
                     done.paused = Some(until);
                 }
             }
-            None => done
-                .notes
-                .push("a usage limit with no reset time: no pause was written".to_string()),
+            None => {
+                // No reset time: a default pause, doubled for each earlier such end of the
+                // task and never above the longest pause, so the task does not restart at once.
+                // A claim the lane released before the read already counts this end in the
+                // note its release wrote.
+                let usage_ends = usage_ends_before.unwrap_or_else(|| {
+                    seams
+                        .released_usage_ends()
+                        .map_or(0, |ends| ends.saturating_sub(1))
+                });
+                let minutes = request
+                    .no_reset_pause_minutes
+                    .checked_shl(usage_ends)
+                    .filter(|shifted| shifted >> usage_ends == request.no_reset_pause_minutes)
+                    .unwrap_or(u32::MAX)
+                    .min(request.max_pause_minutes);
+                let until = request.now.saturating_add(u64::from(minutes) * 60);
+                let pause = PauseRecord {
+                    until,
+                    reason: Some(format!(
+                        "{reason}; no reset time: default pause of {minutes} minutes"
+                    )),
+                    since: Some(request.now),
+                };
+                if seams.write_pause(pause).map_err(GiveBackError::Remote)? {
+                    done.paused = Some(until);
+                }
+            }
         }
     }
 
