@@ -923,7 +923,7 @@ impl ConfigurationView {
                 )
                 .child(
                     Button::new("reset-context-window", "Reset")
-                        .tab_index(0)
+                        .tab_index(0isize)
                         .label_size(LabelSize::Small)
                         .start_icon(Icon::new(IconName::Undo).size(IconSize::Small))
                         .layer(ElevationIndex::ModalSurface)
@@ -969,7 +969,7 @@ impl ConfigurationView {
                 )
                 .child(
                     Button::new("reset-api-url", "Reset API URL")
-                        .tab_index(0)
+                        .tab_index(0isize)
                         .label_size(LabelSize::Small)
                         .start_icon(Icon::new(IconName::Undo).size(IconSize::Small))
                         .layer(ElevationIndex::ModalSurface)
