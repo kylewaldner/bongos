@@ -740,3 +740,22 @@ fn a_failed_warm_run_is_retried_after_ten_minutes_but_a_successful_one_is_not() 
         assert_eq!(warm_dispatches(&forge).len(), dispatches, "{conclusion}");
     }
 }
+
+#[test]
+fn a_failed_warm_run_is_retried_when_the_tip_is_unchanged_since_it_was_dispatched() {
+    let forge = forge();
+    forge.seed_cache(entry(key_of("old")));
+    let store = verified_store(&forge);
+    record_tip(&store, "tip-2");
+    let mut seams = seams("tip-2", "new");
+    script_runs(
+        &forge,
+        Vec::new(),
+        Ok(vec![
+            concluded_run("old", "success", 2 * 3600),
+            concluded_run("new", "failure", 20 * 60),
+        ]),
+    );
+    pass_with(&store, &forge, &mut seams, &[], &options(4));
+    assert_eq!(warm_dispatches(&forge).len(), 1);
+}

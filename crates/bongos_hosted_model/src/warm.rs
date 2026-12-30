@@ -96,6 +96,22 @@ impl ProfileWarm {
         u64::from(self.every_hours.unwrap_or(DEFAULT_EVERY_HOURS)) * 3600
     }
 
+    /// Whether a failed run started within `every_secs` of `now` and after the newest
+    /// non-failed run (of any key set), so it may still need a retry.
+    fn recent_failure(&self, now: u64) -> bool {
+        let newest_ok = self
+            .completed
+            .iter()
+            .filter(|run| run.outcome != RunOutcome::Failed)
+            .map(|run| run.started_at)
+            .max();
+        self.completed.iter().any(|run| {
+            run.outcome == RunOutcome::Failed
+                && now.saturating_sub(run.started_at) < self.every_secs()
+                && newest_ok.is_none_or(|ok| run.started_at > ok)
+        })
+    }
+
     fn timer_due(&self, now: u64) -> bool {
         let newest = self
             .completed
@@ -151,7 +167,7 @@ pub fn needs_keys(profile: &ProfileWarm, now: u64) -> bool {
         (&profile.recorded_tip, &profile.current_tip),
         (Some(recorded), Ok(current)) if recorded == current
     );
-    !(unchanged && !profile.timer_due(now))
+    !(unchanged && !profile.timer_due(now) && !profile.recent_failure(now))
 }
 
 /// Decides which profiles start a warm run.

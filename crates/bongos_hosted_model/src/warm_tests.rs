@@ -276,3 +276,19 @@ fn warm_a_failed_run_does_not_hide_a_due_timer_and_is_retried() {
     assert_eq!(out.starts.len(), 1);
     assert_eq!(out.starts[0].reason, "timer");
 }
+
+#[test]
+fn warm_a_failed_run_is_retried_when_the_tip_is_unchanged() {
+    let keys = [key("target", true, false)];
+    let mut p = profile("p");
+    p.keys = Some(Ok(keys.to_vec()));
+    p.completed = vec![
+        run_for(&[key("old", true, true)], 2),
+        run_with(&keys, 20 * 60, RunOutcome::Failed),
+    ];
+    assert_eq!(p.recorded_tip, p.current_tip.clone().ok());
+    assert!(needs_keys(&p, NOW));
+    let out = decide(&input(vec![p], 1));
+    assert_eq!(out.starts.len(), 1);
+    assert_eq!(out.starts[0].reason, "key changed");
+}
