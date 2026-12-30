@@ -7,15 +7,15 @@
 //!
 //! The token never reaches a file bongos writes, a log line, a toast, the clipboard, the primary
 //! selection or the kill ring: [`Token`] has no `Display` and a redacted `Debug`, every message built from an error
-//! passes through [`Token::redact`] (the HTTP client scrubs its own errors by construction, see
+//! passes through the token's redactor (the HTTP client scrubs its own errors by construction, see
 //! `client`), and the modal blocks copy, cut and kill while it is masked, and a masked editor
 //! never writes its selection to the primary selection. The only place the
 //! bytes are kept at rest is the credential store. Every command reads the token through
 //! [`with_token`]; the sync learns from there whether one exists.
 
-use std::fmt;
 use std::sync::Arc;
 
+use bongos_integration_core::{Secret, SecretKind};
 use bongos_linear_model::LinearApi;
 use credentials_provider::CredentialsProvider;
 use editor::Editor;
@@ -43,34 +43,21 @@ pub const ENV_VAR: &str = "LINEAR_API_KEY";
 /// The toast of a command that needs a token when there is none.
 pub const NO_TOKEN_MESSAGE: &str = "No Linear token: run linear: set token, or set LINEAR_API_KEY";
 
+/// What makes a [`Token`] a Linear key: its marker, its `Debug` text and the shape of other keys.
+#[derive(Clone, Copy, Debug)]
+pub struct LinearKey;
+
+impl SecretKind for LinearKey {
+    const MARKER: &'static str = "[redacted]";
+    const DEBUG: &'static str = "Token(<redacted>)";
+    const PATTERNS: &'static [&'static str] = &[];
+    // After the control characters became spaces, a key broken by one is whole again.
+    const PATTERNS_AFTER_CONTROL: &'static [&'static str] =
+        &[r"(?:lin_api_|lin_oauth_)[A-Za-z0-9_-]*"];
+}
+
 /// A Linear API key. It has no `Display`, and `Debug` redacts it.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Token(Arc<str>);
-
-impl Token {
-    /// The token in `text` without surrounding white space, or `None` when nothing is left.
-    pub fn new(text: &str) -> Option<Self> {
-        let text = text.trim();
-        (!text.is_empty()).then(|| Self(Arc::from(text)))
-    }
-
-    /// The token itself, for the one place that sends or stores it.
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-
-    /// `text` with every occurrence of the token replaced, for messages built from errors that
-    /// might quote what was sent.
-    pub fn redact(&self, text: &str) -> String {
-        text.replace(&*self.0, "[redacted]")
-    }
-}
-
-impl fmt::Debug for Token {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Token(<redacted>)")
-    }
-}
+pub type Token = Secret<LinearKey>;
 
 /// Builds the client that sends requests with a token. The HTTP client installs it; tests install
 /// one that returns a fake.
@@ -224,6 +211,7 @@ fn check_and_store(workspace: WeakEntity<Workspace>, token: Token, cx: &mut App)
             return;
         }
     };
+    let redactor = token.redactor();
     cx.spawn(async move |cx| {
         let message = match check.await {
             Ok(organization) => {
@@ -241,12 +229,14 @@ fn check_and_store(workspace: WeakEntity<Workspace>, token: Token, cx: &mut App)
                         sync.update(cx, |sync, _| sync.accept_token(client));
                         format!("Linear token saved ({organization})")
                     }
-                    Err(error) => {
-                        token.redact(&format!("Could not save the Linear token: {error}"))
-                    }
+                    Err(error) => redactor
+                        .redact_str(&format!("Could not save the Linear token: {error}"))
+                        .into_owned(),
                 }
             }
-            Err(error) => token.redact(&format!("Linear token not saved: {error}")),
+            Err(error) => redactor
+                .redact_str(&format!("Linear token not saved: {error}"))
+                .into_owned(),
         };
         workspace
             .update(cx, |workspace, cx| show_toast(workspace, message, cx))
