@@ -13,15 +13,16 @@ use bongos_forge::{
 use bongos_hosted::dispatch::VerifyRecord;
 use bongos_hosted::job::JobClock;
 use bongos_hosted::offline::{HostedRule, OfflineInput, Origin, RULES, refusals_with};
-use bongos_hosted::set_up::{Proposal, Refusal, Writes, propose_with};
+use bongos_hosted::set_up::{Outcome, Proposal, Refusal, Report, Step, Writes, propose_with};
 use bongos_hosted::verify_wait::{VerifyKind, VerifyTimes};
 use bongos_hosted_model::generate::{FileTarget, content_hash};
 use bongos_hosted_model::plan::fixtures::{host_is_project, private_with_host};
+use bongos_hosted_model::requirements::{Kind, Presence, Requirement};
 
 use crate::apply::{ApplyOutput, ApplyRequest, apply_plan_with};
 use crate::apply_tests::{HOST, PROJECT, PROJECT_ID, TestWrites, World, clock, has_line, now};
 use crate::plan::PlanVerb;
-use crate::set_up::{SetUpVerify, run_verify};
+use crate::set_up::{PolicyInput, SetUpVerify, VerifyStep, run_verify, verify_after_apply};
 
 /// A clock that only moves when the code under test sleeps.
 pub(crate) struct StepClock {
@@ -149,7 +150,7 @@ fn apply_verifying(
             project_id: PROJECT_ID,
             line: Some(line),
             input: &world.input,
-            forge: &**hub,
+            forge: hub.forge(),
             writes_for: writes,
             clock: &clock(),
             limits: Default::default(),
@@ -329,7 +330,7 @@ fn another_nonces_record_is_ignored() {
     assert_eq!(output.code, 5, "{output:?}");
 
     // A second wait of the same files, over the same store, takes only its own nonce's record.
-    let forge = &*world.hub;
+    let forge = world.hub.forge();
     let call = world.input.call.clone();
     let host = RepoRef::parse(PROJECT).unwrap();
     let proposal_files = world.plan(PlanVerb::SetUp).proposal.files;
@@ -544,7 +545,7 @@ fn a_host_read_that_keeps_failing_exits_1_after_a_bounded_retry() {
     let files = world.plan(PlanVerb::SetUp).proposal.files;
     world.hub.fail("repo_view", ForgeError::Offline);
     let clock = StepClock::new();
-    let forge = &*world.hub;
+    let forge = world.hub.forge();
     let host = RepoRef::parse(PROJECT).unwrap();
     let mut read = || -> Result<Option<String>, String> { panic!("no record is read") };
     let outcome = run_verify(
@@ -659,7 +660,7 @@ fn a_regenerate_starts_no_verify() {
             project_id: PROJECT_ID,
             line: Some(&line),
             input: &world.input,
-            forge: &**hub,
+            forge: hub.forge(),
             writes_for: &*writes,
             clock: &clock(),
             limits: Default::default(),
@@ -720,7 +721,7 @@ fn verify_refuses_offline_before_any_forge_call() {
     };
     let (outcome, calls) = verify_offline(&offline, RULES);
     assert!(calls.is_empty(), "{calls:?}");
-    assert_eq!(outcome.kind, VerifyKind::Failed);
+    assert_eq!(outcome.kind, VerifyKind::Refused);
     assert_eq!(
         outcome.lines,
         [format!("verify: REFUSED, {}", Refusal::LocalAuthority)]
@@ -754,6 +755,128 @@ fn a_rule_added_to_the_list_shows_in_set_up_verify_and_refusals() {
 
     let (outcome, calls) = verify_offline(&world.input.offline(), &rules);
     assert!(calls.is_empty(), "{calls:?}");
-    assert_eq!(outcome.kind, VerifyKind::Failed);
+    assert_eq!(outcome.kind, VerifyKind::Refused);
     assert_eq!(outcome.lines, [format!("verify: REFUSED, {expected}")]);
+}
+
+fn requirement(kind: Kind, presence: Presence) -> Requirement {
+    Requirement {
+        kind,
+        name: "policy-test".into(),
+        purpose: "a requirement for the policy tests".into(),
+        scope: "none".into(),
+        location: "somewhere".into(),
+        presence,
+        nodes: Vec::new(),
+        notes: Vec::new(),
+        gate: None,
+    }
+}
+
+fn failed_report() -> Report {
+    Report {
+        steps: vec![Step {
+            name: "a step".into(),
+            outcome: Outcome::Failed("it failed".into()),
+        }],
+        ..Report::default()
+    }
+}
+
+/// The policy over `report`, `open_pr` and `requirements`, with a verify that reads no record.
+/// Returns the step and the methods the forge was called with.
+fn policy(
+    offline: Option<OfflineInput<'_>>,
+    report: &Report,
+    open_pr: bool,
+    requirements: &[Requirement],
+    ask: bool,
+) -> (VerifyStep, Vec<String>) {
+    let world = green(true);
+    let proposal = world.plan(PlanVerb::SetUp).proposal;
+    let forge = bongos_forge::FakeForge::new();
+    let clock = StepClock::new();
+    let mut read = || -> Result<Option<String>, String> { panic!("no record is read") };
+    let mut verify = SetUpVerify {
+        times: times(),
+        nonce: "n-policy".into(),
+        no_wait: false,
+        clock: &clock,
+        read_record: &mut read,
+        rules: RULES,
+    };
+    let offline = offline.unwrap_or_else(|| world.input.offline());
+    let step = verify_after_apply(
+        &*forge,
+        &bongos_forge::CallOptions::default(),
+        &proposal,
+        &PolicyInput {
+            report,
+            open_pr,
+            requirements,
+            offline: &offline,
+        },
+        ask.then_some(&mut verify),
+    );
+    assert_eq!(clock.sleeps(), 0);
+    let calls = forge
+        .calls()
+        .into_iter()
+        .map(|call| call.method.to_string())
+        .collect();
+    (step, calls)
+}
+
+#[test]
+fn no_verify_given_is_not_asked() {
+    let (step, calls) = policy(None, &Report::default(), false, &[], false);
+    assert_eq!(step, VerifyStep::NotAsked);
+    assert!(calls.is_empty(), "{calls:?}");
+}
+
+#[test]
+fn a_failed_step_skips_the_verify_and_dispatches_nothing() {
+    let (step, calls) = policy(None, &failed_report(), false, &[], true);
+    assert_eq!(step, VerifyStep::Skipped);
+    assert!(calls.is_empty(), "{calls:?}");
+}
+
+#[test]
+fn a_missing_requirement_skips_the_verify() {
+    let missing = [requirement(Kind::Secret, Presence::Missing)];
+    let (step, calls) = policy(None, &Report::default(), false, &missing, true);
+    assert_eq!(step, VerifyStep::Skipped);
+    assert!(calls.is_empty(), "{calls:?}");
+}
+
+#[test]
+fn a_missing_workflow_file_the_open_pull_request_carries_does_not_skip() {
+    let missing = [requirement(Kind::WorkflowFile, Presence::Missing)];
+    let (step, _) = policy(None, &Report::default(), true, &missing, true);
+    let VerifyStep::Ran(outcome) = step else {
+        panic!("the verify did not run: {step:?}");
+    };
+    assert_eq!(outcome.kind, VerifyKind::NotStarted);
+    assert_eq!(outcome.lines.len(), 1, "{outcome:?}");
+    assert!(outcome.lines[0].starts_with("verify:"), "{outcome:?}");
+
+    // Without the open pull request the same requirement skips.
+    let (step, _) = policy(None, &Report::default(), false, &missing, true);
+    assert_eq!(step, VerifyStep::Skipped);
+}
+
+#[test]
+fn an_offline_refusal_ends_the_policy_before_any_forge_call() {
+    let world = green(false);
+    let offline = OfflineInput {
+        local_authority: true,
+        origin: Origin::NotGiven,
+        ..world.input.offline()
+    };
+    let (step, calls) = policy(Some(offline), &Report::default(), false, &[], true);
+    let VerifyStep::Ran(outcome) = step else {
+        panic!("the verify did not run: {step:?}");
+    };
+    assert_eq!(outcome.kind, VerifyKind::Refused);
+    assert!(calls.is_empty(), "{calls:?}");
 }

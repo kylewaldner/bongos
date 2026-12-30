@@ -93,6 +93,7 @@ fn record_body(nonce: &str, passed: bool) -> String {
     .unwrap()
 }
 
+/// The lines of the wait's outcome, as one text.
 fn run(
     forge: &FakeForge,
     read: &mut dyn FnMut() -> Result<Option<String>, String>,
@@ -100,7 +101,7 @@ fn run(
     nonce: &str,
     no_wait: bool,
 ) -> String {
-    after_set_up(
+    let outcome = after_set_up_outcome(
         forge,
         &CallOptions::default(),
         &host(),
@@ -112,7 +113,10 @@ fn run(
             nonce,
             no_wait,
         },
-    )
+    );
+    let mut text = outcome.lines.join("\n");
+    text.push('\n');
+    text
 }
 
 #[test]
@@ -312,7 +316,7 @@ fn a_dispatch_that_keeps_failing_ends_pending() {
     assert_eq!(dispatches(&forge).len(), DISPATCH_ATTEMPTS as usize);
     assert_eq!(clock.now(), BACKOFF * 3);
     assert!(
-        text.starts_with("verify: PENDING, bongos-verify.yml could not be dispatched"),
+        text.starts_with("verify: FAILED, bongos-verify.yml could not be dispatched"),
         "{text}"
     );
 }
@@ -417,31 +421,6 @@ fn a_host_read_that_fails_transiently_is_retried_a_bounded_number_of_times() {
     assert_eq!(failed.kind, VerifyKind::Failed);
     assert!(failed.lines[0].starts_with("verify: FAILED, reading the files on"));
     assert_eq!(clock.sleeps.get(), READ_ATTEMPTS - 1);
-}
-
-#[test]
-fn the_window_text_does_not_retry_a_transient_host_read() {
-    let forge = forge_on_main();
-    forge.push_repo_view(Err(ForgeError::Offline));
-    let clock = clock();
-    let mut read = || -> Result<Option<String>, String> { panic!("no record is read") };
-    let text = run(&forge, &mut read, &clock, "n-window", false);
-    assert!(
-        text.starts_with("verify: FAILED, reading the default branch"),
-        "{text}"
-    );
-    assert_eq!(clock.sleeps.get(), 0);
-    assert!(dispatches(&forge).is_empty());
-
-    let files_down = forge_on_main();
-    files_down.default_file_view(Err(ForgeError::Offline));
-    let clock = self::clock();
-    let text = run(&files_down, &mut read, &clock, "n-window", false);
-    assert!(
-        text.starts_with("verify: FAILED, reading the files on"),
-        "{text}"
-    );
-    assert_eq!(clock.sleeps.get(), 0);
 }
 
 #[test]

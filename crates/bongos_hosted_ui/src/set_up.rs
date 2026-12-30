@@ -1,25 +1,40 @@
-//! `github: set up`: the window half. It loads what set up reads, asks the person to confirm the
-//! list of files (nothing is written before the yes), then applies on a background thread and
-//! opens the report in a read-only buffer. The choices are in `bongos_hosted::set_up`.
+//! `github: set up`: the window half. The set up itself is the session of
+//! `bongos_hosted_setup::session` (confirm, apply, requirements, verify policy), the same one the
+//! headless apply runs; this module is its window front end.
 //!
-//! The window then waits, for a bounded time, for the files to be on the host's default branch (a
-//! pull request merged, a queued landing done); once they are, it dispatches `bongos-verify.yml`
-//! with a nonce of its own and waits for the `hosted/verify` record of that nonce, ignoring a record of
-//! another one (another window's verify, or an earlier one); see `bongos_hosted::verify_job`.
+//! The action reads what set up needs and the listing on a background thread, then runs the
+//! session on a blocking thread (its forge calls and its waits block for minutes) and keeps one
+//! task on the window that answers the session's asks: a [`WindowAsk::Confirm`] opens the
+//! confirmation (nothing is written before the yes), a [`WindowAsk::Report`] opens a read-only
+//! buffer. A closed window drops the asks: a pending confirmation is a no, and later reports are
+//! dropped. Every line shown goes through the plan's scrub, with the call's own token as a secret.
+//!
+//! After the writes, the session verifies only when no step failed and no requirement is missing,
+//! the offline rules pass and no pull request that carries the files is open; it then dispatches
+//! `bongos-verify.yml` with a nonce of its own and waits for the `hosted/verify` record of that
+//! nonce, ignoring a record of another one (another window's verify, or an earlier one); see
+//! `bongos_hosted::verify_job`.
 
-use bongos_forge::{CallOptions, Forge};
+use std::future::Future;
+use std::pin::Pin;
+use std::time::{Duration, Instant};
+
+use bongos_forge::CallOptions;
 use bongos_hosted::dispatch::VERIFY_RECORD;
+use bongos_hosted::job::JobClock;
+use bongos_hosted::retry::Clock;
 use bongos_hosted::scrub::{Scrub, for_plan};
-use bongos_hosted::set_up::{Proposal, Refusal, Report, SetUpInput, apply, propose};
-use bongos_hosted::setup_listing::listing;
-use bongos_hosted::verify_wait::{RealClock, WaitOptions, after_set_up, new_nonce};
+use bongos_hosted::set_up::{Proposal, Refusal, Report, SetUpInput, propose};
 pub use bongos_hosted::verify_wait::{VerifyTimes, files_not_landed_line};
-use bongos_hosted_model::generate::GenerateOptions;
-use bongos_lanes::github_host::{PlanBuildError, PlanSettings, actions_call, in_transaction, load};
-use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
+use bongos_hosted_model::setup::SetupListing;
+use bongos_hosted_setup::session::{
+    Finished, ProposeError, ReportPart, SetUpFrontEnd, verify_lines,
+};
+pub use bongos_hosted_setup::set_up::verify_times;
+use bongos_lanes::github_host::PlanSettings;
+use bongos_project_repo::ProjectRepo;
 use bongos_project_repo_model::authority::RecordKey;
-use gpui::App;
-use settings::Settings as _;
+use smol::channel;
 
 /// The title of the verify buffer.
 pub const VERIFY_TITLE: &str = "GitHub verify";
@@ -33,66 +48,47 @@ pub const CONFIRM_QUESTION: &str = "Set up GitHub-hosted lanes? These files are 
 pub use crate::git_writes::GitWrites;
 
 /// What set up reads, from the project repository, with the plan under `settings`
-/// (`github_lanes.job_budget`, `github_lanes.warm_setup` and `github_lanes.cache_limits`).
-/// Blocks; use it off the main thread.
+/// (`github_lanes.job_budget`, `github_lanes.warm_setup` and `github_lanes.cache_limits`): the
+/// headless read. Blocks; use it off the main thread.
 pub fn read_input(repo: &ProjectRepo, settings: PlanSettings) -> Result<SetUpInput, String> {
-    if smol::block_on(in_transaction(repo)) {
-        return Ok(SetUpInput {
-            local_authority: true,
-            plan: Err(Vec::new()),
-            options: GenerateOptions::default(),
-            call: actions_call(),
-            project_repository: None,
-        });
-    }
-    let loaded = match smol::block_on(load(repo, true, settings)) {
-        Ok(loaded) => loaded,
-        // An unbuildable plan is the refusal that names its reasons, not a failed read.
-        Err(error) => match error.downcast_ref::<PlanBuildError>() {
-            Some(PlanBuildError(errors)) => {
-                return Ok(SetUpInput {
-                    local_authority: false,
-                    plan: Err(errors.clone()),
-                    options: GenerateOptions::default(),
-                    call: actions_call(),
-                    project_repository: None,
-                });
-            }
-            None => return Err(format!("{error:#}")),
-        },
-    };
-    let commit = smol::block_on(repo.shown_commit())
-        .map_err(|error| format!("reading the definitions commit: {error:#}"))?
-        .0;
-    Ok(SetUpInput {
-        local_authority: false,
-        project_repository: loaded.options.project_repository.clone(),
-        plan: Ok(loaded.plan),
-        options: GenerateOptions {
-            definitions_commit: commit,
-        },
-        call: actions_call(),
-    })
+    smol::block_on(bongos_hosted_setup::plan::read_input(repo, settings))
 }
 
-/// The text the confirmation shows: the listing of what set up writes, read from the default
-/// branch of each repository. Blocks; use it off the main thread.
-pub fn confirmation_detail(proposal: &Proposal, forge: &dyn Forge) -> String {
-    confirmation_detail_with(proposal, forge, &actions_call())
+/// The body of the `hosted/verify` record of `repo`, read fresh through the project's authority.
+/// Blocks; use it off the main thread.
+pub fn read_verify_record(repo: &ProjectRepo) -> Result<Option<String>, String> {
+    let records = smol::block_on(bongos_hosted_setup::switch::read_verify_records(repo))?;
+    Ok(records
+        .get(&RecordKey::Hosted(VERIFY_RECORD.to_string()))
+        .map(|stored| stored.body.clone()))
 }
 
-/// [`confirmation_detail`] over `forge`.
-pub fn confirmation_detail_with(
-    proposal: &Proposal,
-    forge: &dyn Forge,
-    call: &CallOptions,
-) -> String {
-    listing(proposal, forge, call).lines().join("\n")
+/// The text the confirmation shows: the listing of what set up writes, each line through
+/// `scrub`.
+pub fn confirmation_detail(listing: &SetupListing, scrub: &Scrub) -> String {
+    listing
+        .lines()
+        .iter()
+        .map(|line| scrub.text(line))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The report buffer's text, each line through `scrub`.
 pub fn report_text(report: &Report, scrub: &Scrub) -> String {
-    let lines: Vec<String> = report.lines().iter().map(|line| scrub.text(line)).collect();
+    text_of(report.lines(), scrub)
+}
+
+/// The verify buffer's text: the verify's lines (or the line that says it was not started), then
+/// the lines of the requirements that are missing or not known, each through `scrub`.
+pub fn verify_text(finished: &Finished, scrub: &Scrub) -> String {
+    let mut lines = verify_lines(&finished.verify);
+    lines.extend(finished.requirement_lines.iter().cloned());
+    text_of(lines, scrub)
+}
+
+fn text_of(lines: Vec<String>, scrub: &Scrub) -> String {
+    let lines: Vec<String> = lines.iter().map(|line| scrub.text(line)).collect();
     let mut text = lines.join("\n");
     text.push('\n');
     text
@@ -106,67 +102,132 @@ pub fn scrub_for(proposal: &Proposal) -> Scrub {
     })
 }
 
+/// The scrub of what set up shows about `input`: the plan's (the usual token variables when the
+/// plan cannot be built), with the token of `input.call` as one more secret.
+pub fn scrub_for_input(input: &SetUpInput) -> Scrub {
+    let env = |name: &str| std::env::var(name).ok();
+    with_call_token(
+        bongos_hosted_setup::plan::input_scrub(input, &env),
+        &input.call,
+    )
+}
+
+/// `scrub` with the token of `call`, when it has one, as one more secret.
+pub fn with_call_token(scrub: Scrub, call: &CallOptions) -> Scrub {
+    match &call.token {
+        Some(token) => scrub.with_secret(token),
+        None => scrub,
+    }
+}
+
 /// The text of a refusal.
 pub fn refusal_text(refusal: &Refusal) -> String {
     format!("{refusal}\n")
 }
 
-/// Proposes for `repo` under `budget` (`github_lanes.job_budget`): the proposal, or the text to
-/// show instead.
+/// The text shown when there is nothing to propose: the refusal, or the read that failed (which
+/// never reads as an unknown repository).
+pub fn propose_error_text(error: &ProposeError) -> String {
+    format!("{error}\n")
+}
+
+/// Proposes for `repo` under `settings`: the proposal, or the text to show instead.
 pub fn proposal_for(repo: &ProjectRepo, settings: PlanSettings) -> Result<Proposal, String> {
     let input = read_input(repo, settings)?;
     propose(&input).map_err(|refusal| refusal_text(&refusal))
 }
 
-/// Applies a confirmed proposal for real. Blocks.
-pub fn apply_confirmed(proposal: &Proposal, forge: &dyn Forge) -> Report {
-    apply(
-        proposal,
-        &actions_call(),
-        forge,
-        &GitWrites::for_proposal(proposal),
-    )
+/// What the session asks of the window.
+pub enum WindowAsk {
+    /// Show the listing and send whether the person said yes.
+    Confirm(SetupListing, channel::Sender<bool>),
+    /// Open a read-only buffer: title and text, already scrubbed.
+    Report(String, String),
 }
 
-/// The times of the waits after set up, from the `github_lanes.setup` settings.
-pub fn verify_times(cx: &App) -> VerifyTimes {
-    GithubLanesSettings::try_get(cx).map_or_else(VerifyTimes::default, |settings| {
-        let setup = &settings.setup;
-        VerifyTimes::from_seconds(
-            setup.files_wait_seconds,
-            setup.verify_wait_seconds,
-            setup.poll_seconds,
-        )
-    })
+/// The window's front end of the set up session: every question and report goes to the task on
+/// the window as a [`WindowAsk`]. Once that task is gone (the window closed), a confirmation is a
+/// no and a report is dropped.
+pub struct WindowFrontEnd {
+    asks: channel::Sender<WindowAsk>,
+    scrub: Scrub,
 }
 
-/// After set up: waits for every host file to be on the host's default branch as generated
-/// (a pull request to merge, a landing in the queue), then dispatches the verify workflow with a
-/// new nonce and waits for its record, each for up to the time `times` gives (see
-/// [`bongos_hosted::verify_wait`]). Blocks; use it on a blocking thread.
-pub fn verify_after_set_up(
-    proposal: &Proposal,
-    repo: &ProjectRepo,
-    times: &VerifyTimes,
-    forge: &dyn Forge,
-) -> String {
-    let key = RecordKey::Hosted(VERIFY_RECORD.to_string());
-    let mut read = || {
-        let fresh = smol::block_on(repo.read_fresh(std::slice::from_ref(&key)))
-            .map_err(|error| format!("{error:#}"))?;
-        Ok(fresh.get(&key).map(|record| record.body.clone()))
-    };
-    after_set_up(
-        forge,
-        &actions_call(),
-        &proposal.host,
-        &proposal.files,
-        &mut read,
-        &RealClock::new(),
-        &WaitOptions {
-            times,
-            nonce: &new_nonce(),
-            no_wait: false,
-        },
-    )
+impl WindowFrontEnd {
+    /// A front end sending its asks on `asks`, its lines through `scrub`.
+    pub fn new(asks: channel::Sender<WindowAsk>, scrub: Scrub) -> Self {
+        Self { asks, scrub }
+    }
+}
+
+impl SetUpFrontEnd for WindowFrontEnd {
+    fn confirm(&self, listing: &SetupListing) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        // One answer at most; a dropped sender (the window closed) is a no.
+        let (answer, answered) = channel::bounded(1);
+        let asked = self
+            .asks
+            .try_send(WindowAsk::Confirm(listing.clone(), answer))
+            .is_ok();
+        Box::pin(async move { asked && answered.recv().await.unwrap_or(false) })
+    }
+
+    fn progress(&self, _line: &str) {}
+
+    fn report(&self, part: ReportPart<'_>) {
+        let ask = match part {
+            ReportPart::Applied(report) => {
+                WindowAsk::Report(SET_UP_TITLE.to_string(), report_text(report, &self.scrub))
+            }
+            ReportPart::Finished(finished) => {
+                WindowAsk::Report(VERIFY_TITLE.to_string(), verify_text(finished, &self.scrub))
+            }
+        };
+        self.asks.try_send(ask).ok();
+    }
+}
+
+/// The clock of the waits after set up, over the clock of the seam.
+pub struct WaitClock<'a> {
+    clock: &'a dyn Clock,
+    start: Instant,
+}
+
+impl<'a> WaitClock<'a> {
+    /// A wait clock that reads zero now.
+    pub fn new(clock: &'a dyn Clock) -> Self {
+        Self {
+            start: clock.monotonic(),
+            clock,
+        }
+    }
+}
+
+impl JobClock for WaitClock<'_> {
+    fn now(&self) -> Duration {
+        self.clock.monotonic().saturating_duration_since(self.start)
+    }
+
+    fn sleep(&self, duration: Duration) {
+        self.clock.sleep(duration)
+    }
+}
+
+/// What a set up did, for a test that waits on it: each step of the window's task and the end of
+/// the session. Unset, nothing is noted.
+#[derive(Clone, Default)]
+pub struct SetUpEvents(pub Option<channel::Sender<String>>);
+
+impl gpui::Global for SetUpEvents {}
+
+impl SetUpEvents {
+    /// The installed events, else none.
+    pub fn current(cx: &gpui::App) -> Self {
+        cx.try_global::<Self>().cloned().unwrap_or_default()
+    }
+
+    pub fn note(&self, event: &str) {
+        if let Some(events) = &self.0 {
+            events.try_send(event.to_string()).ok();
+        }
+    }
 }

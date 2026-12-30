@@ -371,101 +371,164 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
         show_toast(workspace, ONE_PROJECT_MESSAGE, cx);
         return;
     };
-    let repo = project.repo().clone();
+    set_up_for(project.repo().clone(), workspace, window, cx);
+}
+
+/// `github: set up` for `repo`: reads the input and the listing on a background thread, then runs
+/// the set up session on a blocking thread while one task on the window answers its asks (the
+/// confirmation, the set up buffer, the verify buffer). Once the window closes no ask is answered:
+/// a pending confirmation is a no and nothing is written.
+pub fn set_up_for(
+    repo: ProjectRepo,
+    _workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    use crate::set_up::{
+        CONFIRM_QUESTION, SET_UP_TITLE, SetUpEvents, WaitClock, WindowAsk, WindowFrontEnd,
+        confirmation_detail, propose_error_text, scrub_for_input, with_call_token,
+    };
+    use bongos_hosted_setup::session::{SetUpEnding, SetUpSession, propose};
+    use bongos_hosted_setup::set_up::SetUpVerify;
+
     let settings = bongos_lanes::github_host::plan_settings(cx);
     let seam = Seam::current(cx);
+    let times = crate::set_up::verify_times(cx);
+    let limits = bongos_lanes::github_host::api_limits(cx);
+    let events = SetUpEvents::current(cx);
+    let window_id = window.window_handle().window_id();
+    let (closed_tx, closed) = smol::channel::bounded::<()>(1);
+    let closing = cx.on_window_closed(move |_, closed_id| {
+        if closed_id == window_id {
+            closed_tx.try_send(()).ok();
+        }
+    });
     cx.spawn_in(window, async move |workspace, cx| {
-        let for_proposal = repo.clone();
-        let reader = seam.proposal.clone();
-        let proposal = cx
-            .background_spawn(async move { reader(&for_proposal, settings) })
+        let _closing = closing;
+        let open = |title: &str, text: String, cx: &mut gpui::AsyncWindowContext| {
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    open_result(title.to_string(), text, workspace, window, cx)
+                })
+                .is_ok()
+        };
+        let for_read = seam.clone();
+        let for_repo = repo.clone();
+        let read = cx
+            .background_spawn(async move {
+                let call = (for_read.call)();
+                let mut input = match (for_read.input)(&for_repo, settings) {
+                    Ok(input) => input,
+                    Err(error) => {
+                        let env = |name: &str| std::env::var(name).ok();
+                        let scrub =
+                            with_call_token(bongos_hosted_setup::plan::fallback_scrub(&env), &call);
+                        return Err(scrub.text(&error));
+                    }
+                };
+                input.call = call;
+                let scrub = scrub_for_input(&input);
+                match propose(&input, &*for_read.forge) {
+                    Ok(proposed) => Ok((input, proposed, scrub)),
+                    Err(error) => Err(scrub.text(&propose_error_text(&error))),
+                }
+            })
             .await;
-        let proposal = match proposal {
-            Ok(proposal) => proposal,
+        let (input, proposed, scrub) = match read {
+            Ok(read) => read,
             Err(text) => {
                 let text = if text.ends_with('\n') {
                     text
                 } else {
                     format!("{text}\n")
                 };
-                workspace
-                    .update_in(cx, |workspace, window, cx| {
-                        open_text_buffer(
-                            crate::set_up::SET_UP_TITLE.to_string(),
-                            text,
-                            workspace,
-                            window,
-                            cx,
-                        )
-                    })
-                    .ok();
+                open(SET_UP_TITLE, text, cx);
+                events.note("done");
                 return;
             }
         };
-        let for_detail = proposal.clone();
-        let forge = seam.forge.clone();
-        let detail = cx
-            .background_spawn(
-                async move { crate::set_up::confirmation_detail(&for_detail, &*forge) },
-            )
-            .await;
-        let answer = workspace.update_in(cx, |_, window, cx| {
-            window.prompt(
-                gpui::PromptLevel::Info,
-                crate::set_up::CONFIRM_QUESTION,
-                Some(&detail),
-                &["Set up", "Cancel"],
-                cx,
-            )
-        });
-        let Ok(answer) = answer else { return };
-        if answer.await != Ok(0) {
-            return;
-        }
-        let for_apply = proposal.clone();
-        let forge = seam.forge.clone();
-        let text = cx
-            .background_spawn(async move {
-                crate::set_up::report_text(
-                    &crate::set_up::apply_confirmed(&for_apply, &*forge),
-                    &crate::set_up::scrub_for(&for_apply),
-                )
-            })
-            .await;
-        workspace
-            .update_in(cx, |workspace, window, cx| {
-                open_text_buffer(
-                    crate::set_up::SET_UP_TITLE.to_string(),
-                    text,
-                    workspace,
-                    window,
-                    cx,
-                )
-            })
-            .ok();
-        // Once the files are on the host's default branch (a pull request merged, a landing
-        // done, within a bound): the verify job, and its record.
-        let times = cx
-            .update(|_, cx| crate::set_up::verify_times(cx))
-            .unwrap_or_default();
-        let forge = seam.forge.clone();
-        let text = smol::unblock(move || {
-            crate::set_up::verify_after_set_up(&proposal, &repo, &times, &*forge)
+
+        let (asks, answers) = smol::channel::unbounded();
+        let front = WindowFrontEnd::new(asks, scrub.clone());
+        let session_events = events.clone();
+        smol::unblock(move || {
+            let writes = (seam.writes)(&proposed.proposal);
+            let mut read_record = || (seam.record)(&repo);
+            let wait_clock = WaitClock::new(&*seam.clock);
+            let ending = smol::block_on(
+                SetUpSession {
+                    input: &input,
+                    forge: &*seam.forge,
+                    writes: &*writes,
+                    limits,
+                    clock: &*seam.clock,
+                    verify: Some(SetUpVerify {
+                        times,
+                        nonce: bongos_hosted::verify_wait::new_nonce(),
+                        no_wait: false,
+                        clock: &wait_clock,
+                        read_record: &mut read_record,
+                        rules: bongos_hosted::offline::RULES,
+                    }),
+                }
+                .run(&proposed, &front),
+            );
+            drop(front);
+            session_events.note(match ending {
+                SetUpEnding::Declined => "session declined",
+                SetUpEnding::Finished(_) => "session finished",
+            });
         })
-        .await;
-        workspace
-            .update_in(cx, |workspace, window, cx| {
-                open_text_buffer(
-                    crate::set_up::VERIFY_TITLE.to_string(),
-                    text,
-                    workspace,
-                    window,
-                    cx,
-                )
-            })
-            .ok();
+        .detach();
+
+        // Answers until the session drops its front end, or the window closes.
+        while let Some(Ok(ask)) = unless_closed(answers.recv(), &closed).await {
+            match ask {
+                WindowAsk::Confirm(listing, answer) => {
+                    let detail = confirmation_detail(&listing, &scrub);
+                    let prompt = workspace.update_in(cx, |_, window, cx| {
+                        window.prompt(
+                            gpui::PromptLevel::Info,
+                            CONFIRM_QUESTION,
+                            Some(&detail),
+                            &["Set up", "Cancel"],
+                            cx,
+                        )
+                    });
+                    let Ok(prompt) = prompt else { break };
+                    events.note("prompt");
+                    let Some(response) = unless_closed(prompt, &closed).await else {
+                        break;
+                    };
+                    answer.try_send(response == Ok(0)).ok();
+                }
+                WindowAsk::Report(title, text) => {
+                    if !open(&title, text, cx) {
+                        break;
+                    }
+                    events.note(&format!("report {title}"));
+                }
+            }
+        }
+        events.note("done");
     })
     .detach();
+}
+
+/// `future`'s output, or `None` once the window closed (`closed` received, or its sender is gone).
+/// A close that comes with the output wins.
+async fn unless_closed<T>(
+    future: impl std::future::Future<Output = T>,
+    closed: &smol::channel::Receiver<()>,
+) -> Option<T> {
+    smol::future::or(
+        async {
+            closed.recv().await.ok();
+            None
+        },
+        async { Some(future.await) },
+    )
+    .await
 }
 
 fn regenerate(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -480,12 +543,18 @@ fn regenerate(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
     };
     let repo = project.repo().clone();
     let settings = bongos_lanes::github_host::plan_settings(cx);
+    let seam = Seam::current(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let for_plan = repo.clone();
+        let reader = seam.proposal.clone();
+        let forge = seam.forge.clone();
+        let call = (seam.call)();
+        let for_forge = forge.clone();
+        let for_call = call.clone();
         let planned = cx
             .background_spawn(async move {
-                let proposal = crate::set_up::proposal_for(&for_plan, settings)?;
-                let plan = crate::regenerate::plan_for(&proposal)?;
+                let proposal = reader(&for_plan, settings)?;
+                let plan = crate::regenerate::plan_for(&proposal, &*for_forge, &for_call)?;
                 Ok::<_, String>((proposal, plan))
             })
             .await;
@@ -547,7 +616,8 @@ fn regenerate(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         }
         let text = cx
             .background_spawn(async move {
-                let report = crate::regenerate::apply_chosen(&proposal, &plan, &choices);
+                let report =
+                    crate::regenerate::apply_chosen(&proposal, &plan, &choices, &*forge, &call);
                 crate::regenerate::report_text(&plan, &report, &crate::set_up::scrub_for(&proposal))
             })
             .await;
@@ -568,6 +638,7 @@ fn switch(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
     };
     let repo = project.repo().clone();
     let settings = bongos_lanes::github_host::plan_settings(cx);
+    let seam = Seam::current(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let open = |text: String, cx: &mut gpui::AsyncWindowContext| {
             workspace
@@ -583,14 +654,12 @@ fn switch(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
                 .ok();
         };
         let for_read = repo.clone();
+        let reader = seam.proposal.clone();
+        let call = (seam.call)();
         let context = cx
             .background_spawn(async move {
-                let proposal = crate::set_up::proposal_for(&for_read, settings)?;
-                crate::switch::read_context(
-                    &for_read,
-                    proposal,
-                    bongos_lanes::github_host::actions_call(),
-                )
+                let proposal = reader(&for_read, settings)?;
+                crate::switch::read_context(&for_read, proposal, call)
             })
             .await;
         let context = match context {
@@ -655,13 +724,8 @@ fn switch(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
                     records: &context.records,
                     options: &context.options,
                 };
-                let lines = crate::switch::change_switch(
-                    &input,
-                    key,
-                    on,
-                    &bongos_forge::GhForge::new(),
-                    &context.writes,
-                );
+                let lines =
+                    crate::switch::change_switch(&input, key, on, &*seam.forge, &context.writes);
                 crate::switch::report_text(&lines)
             })
             .await;

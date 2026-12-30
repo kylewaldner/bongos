@@ -98,6 +98,18 @@ fn the_wait_ends_in_the_exit_class_of_its_kind() {
     assert_eq!(code(VerifyKind::Verified { passed: false }), 1);
     assert_eq!(code(VerifyKind::DispatchFailed), 1);
     assert_eq!(code(VerifyKind::Failed), 1);
+    assert_eq!(code(VerifyKind::Refused), 1);
+}
+
+#[test]
+fn every_kind_has_its_label() {
+    assert_eq!(VerifyKind::Verified { passed: true }.label(), "passed");
+    assert_eq!(VerifyKind::Verified { passed: false }.label(), "FAILED");
+    assert_eq!(VerifyKind::Pending.label(), "PENDING");
+    assert_eq!(VerifyKind::NotStarted.label(), "NOT STARTED");
+    assert_eq!(VerifyKind::DispatchFailed.label(), "FAILED");
+    assert_eq!(VerifyKind::Failed.label(), "FAILED");
+    assert_eq!(VerifyKind::Refused.label(), "REFUSED");
 }
 
 #[test]
