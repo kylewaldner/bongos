@@ -101,11 +101,9 @@ impl GhPullRequests {
             return Ok(repository);
         }
         let url = if plain(&remote).is_ok() && !remote.contains(':') {
-            let output = util::command::new_command("git")
+            let output = bongos_git::GitCommand::new("git", &bongos_git::EnvPolicy::PLAIN)
                 .current_dir(&directory)
                 .args(["remote", "get-url", remote.as_str()])
-                .stdin(util::command::Stdio::null())
-                .kill_on_drop(true)
                 .output()
                 .await
                 .map_err(|error| StateError::Denied(format!("running git: {error}")))?;

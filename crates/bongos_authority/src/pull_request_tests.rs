@@ -657,3 +657,47 @@ async fn a_document_write_is_refused_on_an_authority_that_lands_by_pull_request(
     assert!(forge.opened.lock().is_empty());
     assert_eq!(remote.main().as_deref(), Some(remote.initial.as_str()));
 }
+
+// The remote's address is read from the named directory's repository, whatever git variables the
+// process inherited.
+#[cfg(unix)]
+#[test]
+fn the_remote_url_is_the_named_directorys_whatever_git_variables_are_inherited() {
+    let test = "pull_request_tests::the_remote_url_is_the_named_directorys_whatever_git_variables_are_inherited";
+    if bongos_git::testing::in_hostile_child() {
+        let work = std::path::PathBuf::from(
+            std::env::var_os(bongos_git::testing::WORK_VARIABLE).expect("the work directory"),
+        );
+        let (directory, program) = fake_gh(r#"{"mergedAt":null,"state":"OPEN"}"#, false);
+        let requests = GhPullRequests::new(work, "origin".to_string()).with_program(program);
+        futures::executor::block_on(requests.state(42)).unwrap();
+        assert_eq!(
+            recorded_arguments(&directory),
+            view_arguments("github.com/owner/work", 42)
+        );
+        return;
+    }
+    let decoy = bongos_test_support::git::TempRepo::new();
+    decoy.commit_all("decoy");
+    decoy.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/owner/decoy.git",
+    ]);
+    let work = bongos_test_support::git::TempRepo::new();
+    work.commit_all("work");
+    work.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/owner/work.git",
+    ]);
+    let output = bongos_git::testing::hostile_child(test, decoy.path(), work.path());
+    assert!(
+        bongos_git::testing::passed(&output),
+        "the child run failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
