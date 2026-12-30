@@ -4424,8 +4424,11 @@ name = "bongos_setup"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_approvals_model",
  "bongos_buffers",
  "bongos_buffers_core",
+ "bongos_confine",
+ "bongos_core",
  "bongos_minibuffer",
  "bongos_project_repo",
  "bongos_settings_editor",

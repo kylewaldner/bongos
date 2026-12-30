@@ -76,7 +76,7 @@ focus_center() {
   wait_for_settled
 }
 
-# Every launch makes a new main window; MAIN_WIN is it, for refocusing after the settings window.
+# Every launch makes a new main window; MAIN_WIN is it, for giving it the focus before a palette command.
 launch_drawn() {
   launch
   wait_for_window
@@ -324,8 +324,6 @@ launch_drawn
 
 # ---------------------------------------------------------------------------------------------
 step "Approval integrity 1: the Confinement section states the approvals promise and the agent steps line"
-# `act` waits for the settings to reach the screen and settle.
-act keys ctrl+comma
 rm -f "$CONFINEMENT_FILE"
 xdo windowfocus --sync "$MAIN_WIN"
 palette "settings editor: dump confinement"
@@ -468,7 +466,6 @@ say "smoke: the verify buffer lists: $(views_section verify | grep -F "$NO_RECOR
 
 # ---------------------------------------------------------------------------------------------
 step "Approval integrity 6: with agent steps unconfined the settings carry the caveat"
-act keys ctrl+comma
 rm -f "$CONFINEMENT_FILE"
 xdo windowfocus --sync "$MAIN_WIN"
 palette "settings editor: dump confinement"
