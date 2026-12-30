@@ -128,6 +128,35 @@ async fn setting_and_clearing_leave_the_settings_file_and_the_editor_untouched(
 }
 
 #[gpui::test]
+async fn a_failing_credentials_store_keeps_the_row_unset_and_the_settings_file_untouched(
+    cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(cx.executor());
+    let path = Path::new("/config/settings.json");
+    fs.insert_tree("/config", json!({ "settings.json": SETTINGS }))
+        .await;
+    let (fixture, cx) = fixture(cx).await;
+    let file = cx.update(|_, cx| EditorFile::shared(path, cx));
+    let load = file.update(cx, |file, cx| file.reload(fs.clone(), cx));
+    load.await;
+    cx.run_until_parked();
+    fixture.credentials.fail_writes.store(true, Ordering::SeqCst);
+
+    let row = open_row(&fixture, cx);
+    set_token(&fixture, &row, SECRET, cx);
+
+    assert_eq!(status(&row, cx), TOKEN_NOT_SET);
+    assert!(fixture.credentials.stored().is_none());
+    assert!(!lines(&row, cx).join("\n").contains(SECRET));
+    assert_eq!(fs.load(path).await.unwrap(), SETTINGS);
+    file.read_with(cx, |file, _| {
+        assert!(file.loaded);
+        assert_eq!(file.draft.base, SETTINGS);
+        assert!(file.draft.staged.is_empty(), "no unsaved changes");
+    });
+}
+
+#[gpui::test]
 async fn the_row_redraws_when_a_toast_hook_consumes_the_toasts(cx: &mut TestAppContext) {
     let (fixture, cx) = fixture(cx).await;
     // The minibuffer takes every toast, so the workspace never redraws for one.

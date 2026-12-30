@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bongos_linear_model::fake::{Call, FakeLinear};
@@ -32,6 +32,7 @@ type Entries = HashMap<String, (String, Vec<u8>)>;
 pub(crate) struct FakeCredentials {
     entries: Mutex<Entries>,
     writes: AtomicUsize,
+    pub(crate) fail_writes: AtomicBool,
 }
 
 impl FakeCredentials {
@@ -64,6 +65,9 @@ impl CredentialsProvider for FakeCredentials {
     ) -> Local<'a, ()> {
         async move {
             self.writes.fetch_add(1, Ordering::SeqCst);
+            if self.fail_writes.load(Ordering::SeqCst) {
+                anyhow::bail!("the keychain is locked");
+            }
             self.entries
                 .lock()
                 .unwrap()

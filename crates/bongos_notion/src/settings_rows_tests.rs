@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bongos_notion_model::NotionApi;
@@ -31,6 +31,7 @@ const SECRET: &str = "ntn_TESTSECRET0123456789abcdef";
 #[derive(Default)]
 struct TestCredentials {
     stored: Mutex<HashMap<String, Vec<u8>>>,
+    fail_writes: AtomicBool,
 }
 
 impl TestCredentials {
@@ -65,6 +66,9 @@ impl CredentialsProvider for TestCredentials {
         _: &'a AsyncApp,
     ) -> Local<'a, ()> {
         Box::pin(async move {
+            if self.fail_writes.load(Ordering::SeqCst) {
+                anyhow::bail!("the keychain is locked");
+            }
             self.stored
                 .lock()
                 .unwrap()
@@ -217,6 +221,35 @@ async fn setting_and_clearing_leave_the_settings_file_and_the_editor_untouched(
     clear_token(&row, cx);
     assert_eq!(status(&row, cx), TOKEN_NOT_SET);
 
+    assert_eq!(fs.load(path).await.unwrap(), SETTINGS);
+    file.read_with(cx, |file, _| {
+        assert!(file.loaded);
+        assert_eq!(file.draft.base, SETTINGS);
+        assert!(file.draft.staged.is_empty(), "no unsaved changes");
+    });
+}
+
+#[gpui::test]
+async fn a_failing_credentials_store_keeps_the_row_unset_and_the_settings_file_untouched(
+    cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(cx.executor());
+    let path = Path::new("/config/settings.json");
+    fs.insert_tree("/config", json!({ "settings.json": SETTINGS }))
+        .await;
+    let (fixture, cx) = fixture(cx).await;
+    let file = cx.update(|_, cx| EditorFile::shared(path, cx));
+    let load = file.update(cx, |file, cx| file.reload(fs.clone(), cx));
+    load.await;
+    cx.run_until_parked();
+    fixture.credentials.fail_writes.store(true, Ordering::SeqCst);
+
+    let row = open_row(&fixture, cx);
+    set_token(&fixture, &row, SECRET, cx);
+
+    assert_eq!(status(&row, cx), TOKEN_NOT_SET);
+    assert!(!fixture.credentials.is_stored());
+    assert!(!lines(&row, cx).join("\n").contains(SECRET));
     assert_eq!(fs.load(path).await.unwrap(), SETTINGS);
     file.read_with(cx, |file, _| {
         assert!(file.loaded);
