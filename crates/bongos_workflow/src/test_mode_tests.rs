@@ -8,7 +8,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 use bongos_unattended_model::enforcement::{PolicyFiles, Proof, Tally};
@@ -116,20 +115,11 @@ kind = "success"
 /// Runs git in `dir` with no system or global configuration.
 #[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-        ])
+    let isolation = bongos_test_support::git::Isolation::new();
+    let output = isolation
+        .command_in(dir)
+        .args(["-c", "commit.gpgsign=false"])
         .args(args)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()
         .unwrap();
     assert!(
