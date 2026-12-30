@@ -148,7 +148,6 @@ bongos_avy.workspace = true
 bongos_buffer_list.workspace = true
 bongos_buffers.workspace = true
 bongos_buffers_core.workspace = true
-bongos_buffers_model.workspace = true
 bongos_builder.workspace = true
 bongos_authority.workspace = true
 bongos_chat.workspace = true
@@ -309,6 +308,7 @@ workspace = { workspace = true, features = ["test-support"] }
 image.workspace = true
 search = { workspace = true, features = ["test-support"] }
 bongos_inbox_model.workspace = true
+bongos_buffers_model.workspace = true
 tempfile.workspace = true
 ttf-parser = "0.25"
 

@@ -113,7 +113,7 @@ use {
         time::Duration,
     },
     util::ResultExt as _,
-    workspace::{AppState, MultiWorkspace, Workspace},
+    workspace::{AppState, Workspace},
 };
 
 // All macOS-specific constants grouped together
@@ -161,7 +161,7 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
     // Create AppState using the test initialization
     let app_state = cx.update(|cx| init_app_state(cx));
 
-    // Set the global app state so settings_ui and other subsystems can find it
+    // Set the global app state so subsystems can find it
     cx.update(|cx| {
         AppState::set_global(app_state.clone(), cx);
     });
