@@ -29,8 +29,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_project_repo::{
-    AbandonRefused, ChangeFilter, ChangeRow, ChangeState, CommitId, DOCUMENT_CHANGED,
-    LANDING_ABANDONED, LandingResult, ProjectRepo,
+    AbandonRefused, ChangeFilter, ChangeRow, ChangeState, CheckFailure, CommitId,
+    LANDING_ABANDONED, LandingRefusal, LandingResult, ProjectRepo,
 };
 use bongos_project_repo_model::checks::{
     BINARY_SNIFF_BYTES, CheckOutcome, FileFacts, IMAGE_EXTENSIONS, SizeLimits, size_and_kind,
@@ -395,7 +395,7 @@ async fn receipt(
 
 /// The refusal of a landing that ended without landing the document. The change touches only the
 /// document, so a rebase conflict is always one in it.
-fn landing_refusal(
+pub(crate) fn landing_refusal(
     request: &DocumentWrite,
     result: &anyhow::Result<LandingResult>,
 ) -> DocumentRefusal {
@@ -404,9 +404,15 @@ fn landing_refusal(
     };
     match result {
         Ok(LandingResult::Refused { reasons })
-            if reasons
-                .iter()
-                .any(|reason| reason.to_string().contains(DOCUMENT_CHANGED)) =>
+            if reasons.iter().any(|reason| {
+                matches!(
+                    reason,
+                    LandingRefusal::Check {
+                        failure: CheckFailure::DocumentChanged,
+                        ..
+                    }
+                )
+            }) =>
         {
             conflict()
         }

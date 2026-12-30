@@ -75,7 +75,7 @@ text_matches = 0
 
 [crates.bongos_graph]
 string_results = 29
-text_matches = 7
+text_matches = 2
 
 [crates.bongos_graph_model]
 string_results = 16
