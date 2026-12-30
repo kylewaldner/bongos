@@ -23,7 +23,7 @@ use anyhow::{Context as _, Result};
 use bongos_graph_model::{ApplyCtx, EditRefusal, GraphEditBatch, GraphOp, apply};
 use bongos_project_repo::{
     AbandonRefused, ChangeFilter, ChangeRow, ChangeState, LandMode, LandRequest, LandingEvent,
-    LandingRefusal, LandingResult, LandingWait, ProjectRepo, TreeRef, WorkingCopy,
+    LandingRefusal, LandingResult, LandingWait, ProjectRepo, RepoError, TreeRef, WorkingCopy,
 };
 use bongos_project_repo_model::{ChangeMeta, DefinitionTree};
 use bongos_work_model::{Author, new_id};
@@ -565,7 +565,15 @@ pub(crate) async fn working_copy_named(
         match repo.create_working_copy(&name, &prefix, author, now).await {
             Ok(copy) => return Ok(copy),
             // An earlier copy of the same step kept the name: take the next one.
-            Err(error) if error.to_string().contains("already a working copy") => {
+            // `downcast_ref` sees the value through `.context` layers, but not through `{e:#}`
+            // text. On this path `create_working_copy` and `create_working_copy_as` add no
+            // context around it, so the typed error arrives as the root.
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<RepoError>(),
+                    Some(RepoError::WorkingCopyExists { .. })
+                ) =>
+            {
                 last = Some(error);
             }
             Err(error) => return Err(error),
