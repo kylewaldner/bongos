@@ -7,14 +7,14 @@
 //!
 //! The token never reaches a file bongos writes, a log line, a toast, the clipboard, the primary
 //! selection or the kill ring: [`Token`] has no `Display` and a redacted `Debug`, every message
-//! built from an error passes through [`Token::redact`], the `Authorization` header is marked
-//! sensitive where it is built ([`Token::authorization`]), and the modal blocks copy, cut and kill
+//! built from an error passes through the token's redactor, the `Authorization` header is marked
+//! sensitive where it is built ([`authorization`]), and the modal blocks copy, cut and kill
 //! while it is masked. The only place the bytes are kept at rest is the credential store. Every
 //! command reads the token through [`with_token`]; the sync learns from there whether one exists.
 
-use std::fmt;
 use std::sync::Arc;
 
+use bongos_integration_core::{Secret, SecretKind};
 use bongos_notion_model::NotionApi;
 use credentials_provider::CredentialsProvider;
 use editor::Editor;
@@ -46,44 +46,26 @@ pub const NO_TOKEN_MESSAGE: &str = "No Notion token: run notion: set token, or s
 pub const UNAVAILABLE_MESSAGE: &str =
     "Notion is not available, so the token was not checked or saved";
 
-/// A Notion integration token. It has no `Display`, and `Debug` redacts it.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Token(Arc<str>);
+/// What makes a [`Token`] a Notion key: its marker and its `Debug` text.
+#[derive(Clone, Copy, Debug)]
+pub struct NotionKey;
 
-impl Token {
-    /// The token in `text` without surrounding white space, or `None` when nothing is left.
-    pub fn new(text: &str) -> Option<Self> {
-        let text = text.trim();
-        (!text.is_empty()).then(|| Self(Arc::from(text)))
-    }
-
-    /// The token itself, for the one place that sends or stores it.
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-
-    /// The `Authorization` header value (`Bearer <token>`), marked sensitive so it is never
-    /// printed by the HTTP stack. `None` when the token cannot be a header value.
-    pub fn authorization(&self) -> Option<HeaderValue> {
-        HeaderValue::from_str(&format!("Bearer {}", self.expose()))
-            .ok()
-            .map(|mut value| {
-                value.set_sensitive(true);
-                value
-            })
-    }
-
-    /// `text` with every occurrence of the token replaced, for messages built from errors that
-    /// might quote what was sent.
-    pub fn redact(&self, text: &str) -> String {
-        text.replace(&*self.0, "[redacted]")
-    }
+impl SecretKind for NotionKey {
+    const MARKER: &'static str = "[redacted]";
+    const DEBUG: &'static str = "Token(<redacted>)";
+    const PATTERNS: &'static [&'static str] = &[];
+    const PATTERNS_AFTER_CONTROL: &'static [&'static str] = &[];
 }
 
-impl fmt::Debug for Token {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Token(<redacted>)")
-    }
+/// A Notion integration token. It has no `Display`, and `Debug` redacts it.
+pub type Token = Secret<NotionKey>;
+
+/// The `Authorization` header value (`Bearer <token>`), marked sensitive so it is never printed
+/// by the HTTP stack. `None` when the token cannot be a header value.
+pub fn authorization(token: &Token) -> Option<HeaderValue> {
+    let mut value = HeaderValue::from_str(&format!("Bearer {}", token.expose())).ok()?;
+    value.set_sensitive(true);
+    Some(value)
 }
 
 /// Builds the client that sends requests with a token. The HTTP client installs it; tests install
@@ -242,6 +224,7 @@ fn check_and_store(workspace: WeakEntity<Workspace>, token: Token, cx: &mut App)
         return;
     };
     let check = factory(&token).me();
+    let redactor = token.redactor();
     cx.spawn(async move |cx| {
         let message = match check.await {
             Ok(name) => {
@@ -257,14 +240,20 @@ fn check_and_store(workspace: WeakEntity<Workspace>, token: Token, cx: &mut App)
                     Ok(()) => {
                         log::info!("stored the Notion token");
                         cx.update(|cx| set_has_token(true, cx));
-                        token.redact(&format!("Notion token saved ({name})"))
+                        redactor
+                            .redact_str(&format!("Notion token saved ({name})"))
+                            .into_owned()
                     }
-                    Err(error) => token.redact(&format!(
-                        "Could not save the Notion token to the keychain ({error}); set NOTION_TOKEN instead"
-                    )),
+                    Err(error) => redactor
+                        .redact_str(&format!(
+                            "Could not save the Notion token to the keychain ({error}); set NOTION_TOKEN instead"
+                        ))
+                        .into_owned(),
                 }
             }
-            Err(error) => token.redact(&format!("Notion token not saved: {error}")),
+            Err(error) => redactor
+                .redact_str(&format!("Notion token not saved: {error}"))
+                .into_owned(),
         };
         workspace
             .update(cx, |workspace, cx| show_toast(workspace, message, cx))
