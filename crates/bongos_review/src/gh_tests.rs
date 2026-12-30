@@ -494,6 +494,34 @@ mod cli {
     }
 
     #[test]
+    fn the_childs_token_variables_are_exactly_the_parents() {
+        // SAFETY: nextest runs each test in a process of its own, and this test sets the
+        // variable before it starts any thread.
+        unsafe { std::env::set_var("GH_TOKEN", "parent-token-value-5c1e") };
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("gh");
+        std::fs::write(&script, "#!/bin/sh\nenv > \"$(dirname \"$0\")/env.out\"\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = GhCli::new(script.to_string_lossy().into_owned(), HANG_GUARD, never);
+        smol::block_on(cli.auth_status()).unwrap();
+
+        let printed = std::fs::read_to_string(dir.path().join("env.out")).unwrap();
+        let child = |name: &str| {
+            printed
+                .lines()
+                .find_map(|line| line.strip_prefix(&format!("{name}=")))
+                .map(str::to_string)
+        };
+        assert_eq!(
+            child("GH_TOKEN").as_deref(),
+            Some("parent-token-value-5c1e")
+        );
+        for name in bongos_git::gh::TOKEN_VARIABLES {
+            assert_eq!(child(name), std::env::var(name).ok(), "{name}");
+        }
+    }
+
+    #[test]
     fn the_ready_path_parses_the_answer() {
         let gh = FakeGh::new("ok", PR_JSON);
         let pr = smol::block_on(gh.cli().fetch_pr(key())).unwrap();
