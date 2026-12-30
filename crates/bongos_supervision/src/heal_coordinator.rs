@@ -816,7 +816,9 @@ impl Coordinator {
                     facts.job
                 );
             }
-            return Ok(Outcome::Refused { reason: error });
+            return Ok(Outcome::Refused {
+                reason: error.to_string(),
+            });
         }
         Ok(Outcome::Started { heal_id })
     }
@@ -1489,7 +1491,7 @@ impl Coordinator {
     /// `heal: toggle` on a workflow definition: changes its `[heal] enabled` through the
     /// definition seam.
     pub fn toggle_definition(&self, workflow: &str) -> Result<bool, String> {
-        self.seams.definitions.toggle(&self.project, workflow)
+        Ok(self.seams.definitions.toggle(&self.project, workflow)?)
     }
 
     /// `heal: pause`: no new heal starts; a run or a running heal goes on.

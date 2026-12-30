@@ -27,6 +27,15 @@ pub enum HealError {
     /// The heal run names no project.
     #[error("heal run {run} has no project")]
     RunHasNoProject { run: String },
+    /// No engine stops tries in this process.
+    #[error("no engine stops tries in this process")]
+    NoTryStops,
+    /// Editing a workflow definition's `[heal] enabled` is not wired up.
+    #[error("editing a workflow definition's [heal] enabled is not available yet")]
+    DefinitionEditUnavailable,
+    /// A refusal that carries its own text (a lower layer still gives it as a string).
+    #[error("{0}")]
+    Refused(String),
     /// Anything else that went wrong, with its context chain.
     #[error("{0:#}")]
     Failed(#[from] anyhow::Error),
