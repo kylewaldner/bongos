@@ -1,19 +1,20 @@
 # Scenario for feature 54-sandbox-confinement. Sourced by script/bongos/smoke after the base flow
 # (the app is quit, final.png exists), inside the bwrap sandbox, with set -euo pipefail, RUN, HOME,
-# DISPLAY, the proxy and the helpers of lib.sh. It reads the Confinement section of the Work page of
-# the settings window through `settings editor: dump confinement` (<logs>/settings-confinement.txt),
-# as the other scenarios read their views through a dump action.
+# DISPLAY, the proxy and the helpers of lib.sh. It reads the Confinement text of the settings editor
+# through `settings editor: dump confinement` (<logs>/settings-confinement.txt), as the other
+# scenarios read their views through a dump action. The dump needs no window.
 #
-#   1. The settings window opens (ctrl+comma) on settings.json `{}`. The section shows the Linux
-#      promise "Jobs are confined" and the beginning of its body, the two switches, and the line
-#      "Agent steps are not confined (confinement.agent_steps is off)" (agent_steps is off by
-#      default); `confinement.task_checks` is on and has no line. The scenario fails if Bubblewrap
-#      cannot run here (the title would read "Jobs are not confined"); it is never skipped.
-#   2. confinement.agent_steps set to true: the line goes while the window stays open.
+#   1. The settings editor opens from the palette (`settings: open editor`) on settings.json `{}`
+#      and a screenshot shows its confinement rows. The text shows the Linux promise "Jobs are
+#      confined" and the beginning of its body, the two switches, and the line "Agent steps are not
+#      confined (confinement.agent_steps is off)" (agent_steps is off by default);
+#      `confinement.task_checks` is on and has no line. The scenario fails if Bubblewrap cannot run
+#      here (the title would read "Jobs are not confined"); it is never skipped.
+#   2. confinement.agent_steps set to true: the line goes while the editor stays open.
 #   3. confinement.agent_steps set to false: the line returns.
 # Deviations: the switches are changed through settings.json, which the running app reloads and
-# which rebuilds the open page, instead of a click on each switch; the Work entry of the window is
-# clicked by position for the screenshot only, and the text is read from the dump.
+# which redraws the open editor, instead of a click on each switch; the editor is scrolled
+# with the wheel towards the confinement rows for the screenshot only, and the text is read from the dump.
 # The scenario leaves the app quit and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
@@ -77,9 +78,15 @@ poll 60 "a rendered frame" ui_rendered
 wait_for_settled
 MAIN_WIN=$WIN
 
-act keys ctrl+comma
-# The settings window opens over the app at a fixed place; click its Work entry for the screenshot.
-act xdo mousemove 252 521 click 1
+palette "settings: open editor"
+wait_for_settled
+# The editor opens at its top. Its rows are not tab stops (Tab only reaches the controls inside a row,
+# and does not scroll), and no command jumps to a path, so the page is scrolled with the wheel over it
+# for the screenshot. The screenshot is best-effort: it shows whatever the scroll reached, a failed
+# scroll never fails the scenario, and the assertions read the dump, not the picture.
+CONFINEMENT_SCROLL_CLICKS=${CONFINEMENT_SCROLL_CLICKS:-40}
+xdo mousemove 210 400 click --repeat "$CONFINEMENT_SCROLL_CLICKS" --delay 40 5 || true
+wait_for_settled || true
 shot confinement-settings
 say "smoke: screenshot $RUN/confinement-settings.png"
 

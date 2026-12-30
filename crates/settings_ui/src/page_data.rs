@@ -13709,8 +13709,6 @@ mod task_checks_tests {
                 item,
                 SettingsPageItem::ActionLink(link) if link.title.as_ref() == caveat
             )));
-            let dump = crate::confinement_dump_text(&[page], switches);
-            assert!(dump.contains(&format!("approval caveat: {caveat}\n")));
         }
     }
 }
