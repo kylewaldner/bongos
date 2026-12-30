@@ -779,8 +779,9 @@ pub(crate) fn hosted_trigger_runner_of(
 ) -> Option<String> {
     let kind = trigger_kind?;
     let table = match lanes {
-        Some(text) => bongos_lanes_model::parse_accepting(text, &crate::references::LANE_TABLE_KEYS)
-            .ok()?,
+        Some(text) => {
+            bongos_lanes_model::parse_accepting(text, &crate::references::LANE_TABLE_KEYS).ok()?
+        }
         None => bongos_lanes_model::LaneTable::implicit(),
     };
     let declared = table.kinds.iter().find(|declared| declared.name == kind)?;
