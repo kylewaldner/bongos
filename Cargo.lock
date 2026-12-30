@@ -3692,6 +3692,7 @@ dependencies = [
  "bongos_emacs",
  "bongos_integration_core",
  "bongos_integration_gpui",
+ "bongos_integration_ui",
  "bongos_minibuffer",
  "bongos_notes",
  "bongos_notes_model",
@@ -3722,7 +3723,6 @@ dependencies = [
  "ui",
  "workspace",
  "zed_actions",
- "zed_credentials_provider",
 ]
 
 [[package]]
