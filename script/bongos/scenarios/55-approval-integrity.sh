@@ -76,6 +76,15 @@ focus_center() {
   wait_for_settled
 }
 
+# Clicks into the first editor pane, for the first command after a relaunch: the restored layout has
+# the terminal panel under focus_center's click point, and it would take the chord's keys as input.
+focus_editor() {
+  local WINDOW X Y WIDTH HEIGHT SCREEN
+  eval "$(xdo getwindowgeometry --shell "$MAIN_WIN")"
+  xdo mousemove --window "$MAIN_WIN" $((WIDTH / 4)) $((HEIGHT / 3)) click 1
+  wait_for_settled
+}
+
 # Every launch makes a new main window; MAIN_WIN is it, for giving it the focus before a palette command.
 launch_drawn() {
   launch
@@ -344,7 +353,7 @@ launch_drawn
 
 # ---------------------------------------------------------------------------------------------
 step "Approval integrity 2: landings signed with the test key store pass the audit as weaker"
-focus_center
+focus_editor
 wkeys p n
 choose Ledger
 poll 40 "the project folder $PROJ" test -d "$PROJ/repository/.git"
