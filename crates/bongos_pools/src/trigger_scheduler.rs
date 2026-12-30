@@ -22,8 +22,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bongos_pools_model::{
-    Action, EffectiveSchedule, On, Schedule, TriggerDecl, decide_slots, effective_schedule, missed_note,
-    next_slot,
+    Action, EffectiveSchedule, On, Schedule, TriggerDecl, decide_slots, effective_schedule,
+    missed_note, next_slot,
 };
 use chrono::{DateTime, FixedOffset, Local, TimeZone, Utc};
 use gpui::{App, Task};
