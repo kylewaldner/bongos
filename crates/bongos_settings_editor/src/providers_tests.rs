@@ -352,6 +352,8 @@ async fn open_editor<'a>(
         .await;
     let providers = cx.update(|_, cx| {
         language_model::init(cx);
+        // Registers the editor factory the real key field's input needs.
+        editor::init(cx);
         let providers: Vec<Arc<TestProvider>> = providers
             .iter()
             .map(|(id, name, sub_page)| TestProvider::new(id, name, *sub_page, cx))
@@ -718,7 +720,10 @@ async fn tab_reaches_the_real_key_field_and_then_the_reset_button(cx: &mut TestA
     });
     cx.run_until_parked();
     draw(cx);
-    open_at(&workspace, anchor_of(&compatible.id), cx);
+    let anchor = anchor_of(&compatible.id);
+    open_at(&workspace, anchor, cx);
+    let configure = bounds(&configure_selector(anchor), cx);
+    cx.simulate_click(configure.center(), Modifiers::none());
     cx.run_until_parked();
     draw(cx);
     let (state, page) = {
