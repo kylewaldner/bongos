@@ -2945,9 +2945,13 @@ version = "0.1.0"
 dependencies = [
  "bongos_core",
  "bongos_redact",
+ "bongos_test_support",
+ "futures 0.3.32",
  "http_client",
  "proptest",
  "regex",
+ "serde_json",
+ "url",
 ]
 
 [[package]]
