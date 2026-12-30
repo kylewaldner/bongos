@@ -180,6 +180,62 @@ async fn reads_are_recorded_per_task(cx: &mut TestAppContext) {
     assert!(snapshot.reads == vec![("a".to_string(), ReadState::Fresh { at: 42 })]);
 }
 
+#[gpui::test]
+async fn the_published_status_follows_the_token_and_the_rate_limit(cx: &mut TestAppContext) {
+    use bongos_core::time::Timestamp;
+    use bongos_integration_core::LinkState;
+    use bongos_integration_gpui::IntegrationStatuses;
+
+    let fixture = fixture(cx, true, false);
+    let published = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            IntegrationStatuses::global(cx)
+                .read(cx)
+                .get("linear")
+                .map(|status| status.state)
+        })
+    };
+    let step = |cx: &mut TestAppContext, change: &dyn Fn(&mut LinearSync)| {
+        fixture.sync.update(cx, |sync, cx| {
+            change(sync);
+            sync.publish_status(cx);
+        });
+        published(cx)
+    };
+    let client = || Some(Arc::new(fixture.fake.clone()) as Arc<dyn LinearApi>);
+    let reset = 5_000;
+
+    assert_eq!(published(cx), Some(LinkState::NoToken));
+    assert_eq!(
+        step(cx, &|sync| sync.set_token(true, client())),
+        Some(LinkState::Ready)
+    );
+    assert_eq!(
+        step(cx, &|sync| {
+            sync.mark_rejected();
+        }),
+        Some(LinkState::Rejected)
+    );
+    assert_eq!(
+        step(cx, &|sync| sync.accept_token(client().unwrap())),
+        Some(LinkState::Ready)
+    );
+    assert_eq!(
+        step(cx, &|sync| sync.mark_limited(Some(reset))),
+        Some(LinkState::RateLimited {
+            until: Some(Timestamp::from_unix_millis(5_000))
+        })
+    );
+    fixture.sync.read_with(cx, |sync, _| {
+        assert!(!sync.auto_allowed(reset - 1) && sync.auto_allowed(reset));
+        assert_eq!(sync.status().counters.rate_limits, 1);
+    });
+    assert_eq!(
+        step(cx, &|sync| sync.accept_token(client().unwrap())),
+        Some(LinkState::Ready)
+    );
+}
+
 #[test]
 fn refusals_say_what_is_missing() {
     assert!(Refusal::Disabled.to_string() == "Linear sync is off (linear.enabled)");

@@ -2,8 +2,8 @@
 //! pinned archive and launched through `java` directly (the archive's `bin/jdtls` needs Python).
 //!
 //! Two JDKs are involved and chosen apart. The server JDK runs jdtls itself and must be new enough
-//! for the pinned build (`bongos_kotlin::server_jdk`); none is a start failure with the exact cause
-//! and a notice. The import JDK is the one `bongos_kotlin::detect` picks for the project (Gradle
+//! for the pinned build (`bongos_jdk::server_jdk`); none is a start failure with the exact cause
+//! and a notice. The import JDK is the one `bongos_jdk::detect` picks for the project (Gradle
 //! toolchain, Maven level, `JAVA_HOME`, candidates) and reaches jdtls through its initialization
 //! options. Failing to find an import JDK never fails a start: jdtls then uses its own default.
 //!
@@ -18,15 +18,14 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use async_trait::async_trait;
-use bongos_kotlin::{
-    InstallCancelled, JdkInputs, LockRegistry, Manifest, ManifestEntry, ServerJdkChoice,
-    current_platform, default_candidate_patterns, detect,
-    pinned::{self, JDTLS},
-    server_jdk,
-};
+use bongos_jdk::{Jdk, JdkInputs, ServerJdkChoice, default_candidate_patterns, detect, server_jdk};
 use bongos_language_status::LanguageNotices;
+use bongos_server_install::{
+    manifest::{Manifest, ManifestEntry, current_platform},
+    pinned::{self, JDTLS},
+};
 use futures::{FutureExt as _, lock::OwnedMutexGuard};
-use gpui::{App, AppContext as _, AsyncApp};
+use gpui::{App, AsyncApp};
 use language::{
     BinaryStatus, DynLspInstaller, LanguageName, LanguageRegistry, LanguageServerBinaryLocations,
     LspAdapter, LspAdapterDelegate, Toolchain,
@@ -199,60 +198,15 @@ impl JdtlsAdapter {
         let install = if pinned::check_installed(JDTLS, &entry, &self.languages_dir).is_some() {
             JDTLS.version_dir(&self.languages_dir, &entry.version)
         } else {
-            self.download(delegate, &entry, cx).await.map_err(fail)?
+            pinned::download_with_delegate(delegate, JDTLS, &entry, &self.languages_dir, cx)
+                .await
+                .map_err(fail)?
+                .dir
         };
 
         let workspace = workspace_dir(&self.languages_dir, &root);
         jdtls_command(&jdk.home, &install, &entry, platform, &workspace)
             .map_err(|error| fail(format!("{error:#}")))
-    }
-
-    /// Installs the pin, reporting progress to the delegate. The error is the status text.
-    async fn download(
-        &self,
-        delegate: &Arc<dyn LspAdapterDelegate>,
-        entry: &ManifestEntry,
-        cx: &mut AsyncApp,
-    ) -> std::result::Result<PathBuf, String> {
-        let name = LanguageServerName::new_static(ADAPTER_NAME);
-        delegate.update_status(name.clone(), BinaryStatus::Downloading);
-        let cancel = delegate.download_cancel_flag(name.clone());
-        let locks = cx.update(|cx| LockRegistry::global(cx));
-        let task = cx.update(|cx| {
-            let delegate = delegate.clone();
-            let http = delegate.http_client();
-            let entry = entry.clone();
-            let languages_dir = self.languages_dir.clone();
-            cx.background_spawn(async move {
-                let progress = {
-                    let delegate = delegate.clone();
-                    move |done, total| {
-                        delegate.report_download_progress(
-                            LanguageServerName::new_static(ADAPTER_NAME),
-                            done,
-                            total,
-                        )
-                    }
-                };
-                pinned::ensure_installed(
-                    &locks,
-                    JDTLS,
-                    &entry,
-                    &languages_dir,
-                    http.as_ref(),
-                    &progress,
-                    &cancel,
-                )
-                .await
-            })
-        });
-        match task.await {
-            Ok(installed) => Ok(installed.dir),
-            Err(error) if error.downcast_ref::<InstallCancelled>().is_some() => {
-                Err(error.to_string())
-            }
-            Err(error) => Err(format!("could not download jdtls\n{error:#}")),
-        }
     }
 }
 
@@ -313,7 +267,7 @@ impl DynLspInstaller for JdtlsAdapter {
 }
 
 /// The initialization options for an import JDK, or the bare minimum without one.
-pub fn initialization_options(import_jdk: Option<&bongos_kotlin::Jdk>) -> Value {
+pub fn initialization_options(import_jdk: Option<&Jdk>) -> Value {
     let mut java = json!({
         // Kept for the LSP side; Maven projects also need the JVM property of the same name (see
         // `jdtls_command`), because without it jdtls writes `.project` and `.settings/` there.

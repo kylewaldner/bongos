@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use bongos_integration_core::{Endpoint, TrailingSlash};
 use bongos_notion_model::{ApiError, BlockId, BlockKind, NewBlock, NotionApi};
 use bongos_test_support::http::{FakeServer, Reply, Seen};
 use futures::FutureExt as _;
@@ -13,8 +14,8 @@ use http_client::{AsyncBody, HttpClient, RedirectPolicy};
 use serde_json::{Value, json};
 
 use crate::client::{
-    ENDPOINT, HttpNotion, Limiter, MAX_HOLD, MAX_RESPONSE_BYTES, NOTION_VERSION, REQUEST_SPACING,
-    TIMEOUT, resolve_endpoint,
+    ENDPOINT, HttpNotion, Limiter, MAX_HOLD, NOTION_VERSION, REQUEST_SPACING, RESPONSE_LIMIT,
+    TIMEOUT,
 };
 use crate::token::Token;
 
@@ -110,29 +111,6 @@ async fn the_authorization_header_is_sensitive_and_nothing_prints_the_token(
     let text = format!("{notion:?}");
     assert!(!text.contains(SECRET), "the client prints no token");
     assert!(text.contains("<redacted>"));
-}
-
-#[test]
-fn the_url_override_is_for_debug_builds_and_loopback_only() {
-    let local = "http://127.0.0.1:8123/v1";
-    assert!(resolve_endpoint(Some(local), true) == local);
-    // A release build ignores it.
-    assert!(resolve_endpoint(Some(local), false) == ENDPOINT);
-    assert!(resolve_endpoint(None, true) == ENDPOINT);
-    for other in [
-        "https://127.0.0.1:8123/",
-        "http://127.0.0.1/",
-        "http://localhost:8123/",
-        "http://127.0.0.2:8123/",
-        "http://example.com:8123/",
-        "http://user:pass@127.0.0.1:8123/",
-        "http://127.0.0.1:8123/?next=https://example.com",
-        "http://127.0.0.1:8123/#x",
-        "not a url",
-        "",
-    ] {
-        assert!(resolve_endpoint(Some(other), true) == ENDPOINT, "{other}");
-    }
 }
 
 #[gpui::test]
@@ -305,18 +283,18 @@ async fn a_body_over_eight_megabytes_is_refused(cx: &mut TestAppContext) {
         body.resize(len, b' ');
         body
     };
-    assert!(MAX_RESPONSE_BYTES == 8 * 1024 * 1024);
+    assert!(RESPONSE_LIMIT == 8 * 1024 * 1024);
 
     // Exactly the limit is read.
     let (http, _) = server(cx, move |_| {
-        Reply::raw(AsyncBody::from(padding(MAX_RESPONSE_BYTES)))
+        Reply::raw(AsyncBody::from(padding(RESPONSE_LIMIT)))
     });
     assert!(drive(cx, client(http, cx).me()) == Ok("acme".to_string()));
 
     // One byte more is refused as Notion's fault, not the request's, and a read is not retried
     // for it.
     let (http, seen) = server(cx, move |_| {
-        Reply::raw(AsyncBody::from(padding(MAX_RESPONSE_BYTES + 1)))
+        Reply::raw(AsyncBody::from(padding(RESPONSE_LIMIT + 1)))
     });
     let error = drive(cx, client(http, cx).me()).unwrap_err();
     assert!(
@@ -558,4 +536,21 @@ async fn odd_retry_after_values_fall_back_safely(cx: &mut TestAppContext) {
     let seen = seen.all();
     assert!(seen.len() == 2);
     assert!(seen[1].at.unwrap() - start == MAX_HOLD);
+}
+
+#[test]
+fn resolve_endpoint_defaults_to_the_notion_endpoint_without_a_slash() {
+    let url = Some("http://127.0.0.1:1/v1");
+    assert_eq!(
+        Endpoint::resolve(None, ENDPOINT, true, TrailingSlash::Keep),
+        ENDPOINT
+    );
+    assert_eq!(
+        Endpoint::resolve(url, ENDPOINT, false, TrailingSlash::Keep),
+        ENDPOINT
+    );
+    assert_eq!(
+        Endpoint::resolve(url, ENDPOINT, true, TrailingSlash::Keep),
+        "http://127.0.0.1:1/v1"
+    );
 }

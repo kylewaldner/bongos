@@ -24,24 +24,33 @@ use crate::{
     manifest::{Manifest, ManifestEntry},
 };
 
-/// A pinned server: its table name in `servers.toml` and where it installs under the languages
-/// directory.
+pub use crate::delegate_download::download_with_delegate;
+
+/// A pinned server: its table name in `servers.toml`, where it installs under the languages
+/// directory, the name its download error shows and the language server name of its adapter (the
+/// name its status and progress are reported under).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PinnedServer {
     pub name: &'static str,
     pub install_subdir: &'static str,
+    pub display_name: &'static str,
+    pub adapter_name: &'static str,
 }
 
 /// The Eclipse JDT Language Server. One archive serves every platform; it needs a JDK to run.
 pub const JDTLS: PinnedServer = PinnedServer {
     name: "jdtls",
     install_subdir: "java/jdtls",
+    display_name: "jdtls",
+    adapter_name: "jdtls",
 };
 
 /// HashiCorp's Terraform language server, one binary per platform.
 pub const TERRAFORM_LS: PinnedServer = PinnedServer {
     name: "terraform-ls",
     install_subdir: "terraform/terraform-ls",
+    display_name: "terraform-ls",
+    adapter_name: "terraform-ls",
 };
 
 /// Every server this module installs.
@@ -140,9 +149,10 @@ mod tests {
     use crate::{
         install::{
             InstallCancelled,
-            tests::{Client, entry_for, files, serving, sha256, tar_gz, zip},
+            test_support::{entry_for, files, sha256, tar_gz},
+            tests::{Client, serving, zip},
         },
-        locks::tests::thread_registry,
+        locks::test_support::thread_registry,
         manifest::{ArchiveKind, EMBEDDED, USER_FILE_NAME},
     };
 

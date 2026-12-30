@@ -18,7 +18,7 @@ use lsp::LanguageServerBinary;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use crate::resolve::write_atomic;
+use bongos_server_install::write_atomic;
 
 /// The agreement at the root of the IntelliJ bundle.
 pub const EULA_FILE: &str = "EULA.txt";
