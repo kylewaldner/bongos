@@ -30,11 +30,12 @@ use crate::detached_task_tests::{linked_tree, stateless};
 use crate::engine::{Refusal, RunChecksRequest};
 use crate::engine_tests::{TASK, World, finish, settle_until};
 use crate::evidence_store::{delete_record, record_key, scan_records, store_record, task_prefix};
-use crate::flaky_file_tests::FakeQueue;
+use crate::flaky_file_tests::filing_queue;
 use crate::flaky_history::{append_outcomes_in, history_for};
 use crate::flaky_seams::{FlakyItemState, FlakyQueueRegistry};
 use crate::flaky_state::scan_pending;
 use crate::pools_tests::FakeClock;
+use crate::test_support::fakes::FakeQueue;
 use crate::test_support::{commit_everything, record};
 use crate::workflow_node::ChecksNode;
 
@@ -131,7 +132,7 @@ pub(crate) fn world(cx: &mut TestAppContext) -> (World, Rc<FakeClock>, FakeQueue
             });
         });
     });
-    let queue = FakeQueue::default()
+    let queue = filing_queue()
         .with_item(&signature("suite"), FlakyItemState::Open)
         .with_item(&signature("shard"), FlakyItemState::Open);
     cx.update(|cx| FlakyQueueRegistry::set(Rc::new(queue.clone()), cx));

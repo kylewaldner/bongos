@@ -45,7 +45,8 @@ fn only_editor(
 
 #[gpui::test]
 async fn two_panes_give_candidates_and_the_nearer_ranks_first(cx: &mut TestAppContext) {
-    let (workspace, cx) = setup(cx).await;
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
     let (center, left, right) = cx.update(|window, cx| {
         let center = split_center(&workspace, 2, window, cx);
         let left = add_text_editor(&workspace, &center[0], "alpha beta\ngamma beta", window, cx);
@@ -104,7 +105,8 @@ async fn two_panes_give_candidates_and_the_nearer_ranks_first(cx: &mut TestAppCo
 async fn soft_wrap_gives_a_slice_per_row_and_line_starts_only_at_column_zero(
     cx: &mut TestAppContext,
 ) {
-    let (workspace, cx) = setup(cx).await;
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
     let first = "wrap me ".repeat(60);
     let text = format!("{first}\nsecond line");
     let editor = only_editor(&workspace, &text, cx);
@@ -158,7 +160,8 @@ async fn soft_wrap_gives_a_slice_per_row_and_line_starts_only_at_column_zero(
 
 #[gpui::test]
 async fn a_fold_inside_a_row_labels_both_sides_and_nothing_under_it(cx: &mut TestAppContext) {
-    let (workspace, cx) = setup(cx).await;
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
     let text = "left (inner stuff) right\nnext";
     let editor = only_editor(&workspace, text, cx);
     cx.update(|window, cx| {
@@ -202,7 +205,8 @@ async fn a_fold_inside_a_row_labels_both_sides_and_nothing_under_it(cx: &mut Tes
 
 #[gpui::test]
 async fn excerpt_headers_and_block_rows_get_no_candidates(cx: &mut TestAppContext) {
-    let (workspace, cx) = setup(cx).await;
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
     let editor = cx.update(|window, cx| {
         let buffer = MultiBuffer::build_multi(
             [
@@ -277,7 +281,8 @@ async fn excerpt_headers_and_block_rows_get_no_candidates(cx: &mut TestAppContex
 
 #[gpui::test]
 async fn partially_visible_rows_and_unpainted_editors_get_no_candidates(cx: &mut TestAppContext) {
-    let (workspace, cx) = setup(cx).await;
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
     let text = (0..60)
         .map(|i| format!("line {i}"))
         .collect::<Vec<_>>()
@@ -313,7 +318,8 @@ async fn partially_visible_rows_and_unpainted_editors_get_no_candidates(cx: &mut
 
 #[gpui::test]
 async fn a_zoomed_window_lists_only_the_zoomed_pane(cx: &mut TestAppContext) {
-    let (workspace, cx) = setup(cx).await;
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
     let (center, editors) = cx.update(|window, cx| {
         let center = split_center(&workspace, 3, window, cx);
         let editors: Vec<_> = center
@@ -345,7 +351,8 @@ async fn a_zoomed_window_lists_only_the_zoomed_pane(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn terminals_and_search_results_are_skipped(cx: &mut TestAppContext) {
-    let (workspace, cx) = setup(cx).await;
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
     let (main, results, side_editor) = cx.update(|window, cx| {
         let center = split_center(&workspace, 4, window, cx);
         let main = add_text_editor(&workspace, &center[0], "main text", window, cx);
@@ -377,7 +384,8 @@ async fn terminals_and_search_results_are_skipped(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn the_match_under_the_cursor_is_dropped(cx: &mut TestAppContext) {
-    let (workspace, cx) = setup(cx).await;
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
     let editor = only_editor(&workspace, "abc abc\nabc", cx);
     cx.update(|window, cx| move_cursor(&editor, 4, window, cx));
     paint(cx);
@@ -408,7 +416,8 @@ async fn the_match_under_the_cursor_is_dropped(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn matches_outside_the_visible_columns_get_no_candidates(cx: &mut TestAppContext) {
-    let (workspace, cx) = setup(cx).await;
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
     let text = format!("zz{}zz", " ".repeat(300));
     let end = text.len() - 2;
     let editor = only_editor(&workspace, &text, cx);

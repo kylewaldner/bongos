@@ -8,19 +8,6 @@ license = "GPL-3.0-or-later"
 [lints]
 workspace = true
 
-[features]
-test-support = [
-    "dep:multi_buffer",
-    "dep:project",
-    "dep:theme_settings",
-    "bongos_window/test-support",
-    "editor/test-support",
-    "gpui/test-support",
-    "multi_buffer/test-support",
-    "project/test-support",
-    "workspace/test-support",
-]
-
 [lib]
 path = "src/bongos_avy.rs"
 doctest = false
@@ -35,11 +22,9 @@ gpui.workspace = true
 settings.workspace = true
 theme.workspace = true
 workspace.workspace = true
-multi_buffer = { workspace = true, optional = true }
-project = { workspace = true, optional = true }
-theme_settings = { workspace = true, optional = true }
 
 [dev-dependencies]
+bongos_test_window = { workspace = true, features = ["test-support"] }
 bongos_window = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }

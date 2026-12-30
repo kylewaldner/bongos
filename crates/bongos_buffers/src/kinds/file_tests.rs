@@ -4,6 +4,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 
 use bongos_buffers_core::live::{self, BufferRow, LiveBuffersEvent};
 use bongos_buffers_model::{KillCheck, Location, ModeName, RestoreRecord};
+use bongos_test_window::{Options, app_with_window};
 use bongos_window::actions::MoveBufferToPane;
 use editor::{Editor, MultiBuffer, MultiBufferOffset, PathKey, SelectionEffects};
 use gpui::{
@@ -12,12 +13,8 @@ use gpui::{
 };
 use language::{Buffer, Capability, Language, LanguageConfig, LanguageMatcher, Point};
 use project::Project;
-use serde_json::json;
 use settings::SettingsStore;
-use workspace::{
-    AppState, ItemHandle as _, MultiWorkspace, OpenOptions, Pane, SaveIntent, SplitDirection,
-    Workspace,
-};
+use workspace::{ItemHandle as _, OpenOptions, Pane, SaveIntent, SplitDirection, Workspace};
 
 struct World {
     workspace: Entity<Workspace>,
@@ -27,41 +24,35 @@ struct World {
 
 /// A window on `/root` with `a.kt`, `b.kt` and `notes.dat`, where Kotlin is the only language.
 async fn setup(cx: &mut TestAppContext) -> World {
-    let params = cx.update(|cx| {
-        let params = AppState::test(cx);
-        theme_settings::init(theme::LoadThemes::JustBase, cx);
-        command_palette_hooks::init(cx);
-        editor::init(cx);
-        bongos_emacs::init(cx);
-        bongos_minibuffer::init(cx);
-        bongos_window::init(cx);
-        bongos_buffers_core::init(cx);
-        crate::init(cx);
-        params
-    });
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                // An emptied window would show `*scratch*`, which these tests do not look at.
-                content.scratch_buffers.get_or_insert_default().enabled = Some(false);
-            });
-        });
-    });
-    params
-        .fs
-        .as_fake()
-        .insert_tree(
-            "/root",
-            json!({
-                "a.kt": "fun a() {}\n",
-                "b.kt": "fun b() {}\n",
-                "notes.dat": "notes\n",
-                "sub": { "c.kt": "fun c() {}\n" },
+    let world = app_with_window(
+        cx,
+        Options::default()
+            .files(&[
+                ("a.kt", "fun a() {}\n"),
+                ("b.kt", "fun b() {}\n"),
+                ("notes.dat", "notes\n"),
+                ("sub/c.kt", "fun c() {}\n"),
+            ])
+            .before(|cx| {
+                command_palette_hooks::init(cx);
+                bongos_emacs::init(cx);
+                bongos_minibuffer::init(cx);
+                bongos_window::init(cx);
+                bongos_buffers_core::init(cx);
+                crate::init(cx);
+                cx.update_global::<SettingsStore, _>(|store, cx| {
+                    store.update_user_settings(cx, |content| {
+                        // An emptied window would show `*scratch*`, which these tests do not look at.
+                        content.scratch_buffers.get_or_insert_default().enabled = Some(false);
+                    });
+                });
             }),
-        )
-        .await;
-    let project = Project::test(params.fs.clone(), ["/root".as_ref()], cx).await;
-    project.read_with(cx, |project, _| {
+    )
+    .await;
+    let project = world
+        .workspace
+        .read_with(&world.cx, |workspace, _| workspace.project().clone());
+    project.read_with(&world.cx, |project, _| {
         project.languages().add(Arc::new(Language::new(
             LanguageConfig {
                 name: "Kotlin".into(),
@@ -74,15 +65,10 @@ async fn setup(cx: &mut TestAppContext) -> World {
             None,
         )));
     });
-    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-    let workspace = window
-        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
-        .expect("the window holds a workspace");
-    let cx = VisualTestContext::from_window(window.into(), cx);
     World {
-        workspace,
+        workspace: world.workspace,
         project,
-        cx,
+        cx: world.cx,
     }
 }
 

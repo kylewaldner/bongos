@@ -1377,62 +1377,16 @@ fn whitespace_changed_inside_a_line_after_approval_needs_a_person_again() {
     );
 }
 
-/// The local system of the test's engine, except that approvals are given elsewhere (as under a
-/// github authority): what every deferred-approval test opens for its project.
-pub(crate) struct ApprovalsElsewhere(crate::LocalAuthority);
-
-impl ApprovalsElsewhere {
-    pub(crate) fn open(repo: &ProjectRepo) {
-        let engine = bongos_project_repo_model::authority::EngineId::new("laptop").unwrap();
-        let record = bongos_project_repo_model::authority::AuthorityRecord::default();
-        repo.use_authority(Arc::new(Self(crate::LocalAuthority::new(engine, record))));
-    }
-}
-
-impl crate::AuthoritySystem for ApprovalsElsewhere {
-    fn engine_id(&self) -> &bongos_project_repo_model::authority::EngineId {
-        self.0.engine_id()
-    }
-
-    fn record(&self) -> &bongos_project_repo_model::authority::AuthorityRecord {
-        self.0.record()
-    }
-
-    fn sentence(&self) -> String {
-        "approvals are given in a verified window elsewhere".to_string()
-    }
-
-    fn shared(&self) -> crate::SharedWrites {
-        self.0.shared()
-    }
-
-    fn landing(&self) -> crate::LandingRoute {
-        self.0.landing()
-    }
-
-    fn locks(&self) -> Option<Arc<dyn crate::SharedLocks>> {
-        None
-    }
-
-    fn provenance(&self, namespace: &str) -> bongos_project_repo_model::authority::Provenance {
-        self.0.provenance(namespace)
-    }
-
-    fn approvals_here(&self) -> bool {
-        false
-    }
-
-    fn readiness(&self, env: &crate::EngineEnvironment) -> gpui::Task<Vec<crate::Missing>> {
-        self.0.readiness(env)
-    }
-
-    fn refresh(&self) -> gpui::Task<Result<crate::RefreshReport>> {
-        self.0.refresh()
-    }
-
-    fn handoff(&self) -> Arc<dyn crate::HandoffSide> {
-        self.0.handoff()
-    }
+/// Opens the local system of the test's engine for `repo`, except that approvals are given
+/// elsewhere (as under a github authority): what every deferred-approval test opens.
+pub(crate) fn approvals_elsewhere(repo: &ProjectRepo) {
+    let engine = bongos_project_repo_model::authority::EngineId::new("laptop").unwrap();
+    let record = bongos_project_repo_model::authority::AuthorityRecord::default();
+    repo.use_authority(Arc::new(
+        crate::test_support::FakeAuthority::new(crate::LocalAuthority::new(engine, record))
+            .sentence("approvals are given in a verified window elsewhere")
+            .approvals_here(false),
+    ));
 }
 
 // Under an authority that gives approvals elsewhere, `project: approve` and a verified window's
@@ -1446,7 +1400,7 @@ fn approving_here_is_refused_while_approvals_are_deferred() {
     let copy = new_copy(&repo, "amber-otter-0001", &agent);
     add_task(&copy, "alpha", "a1");
     commit(&repo, &copy, "add alpha");
-    ApprovalsElsewhere::open(&repo);
+    approvals_elsewhere(&repo);
     assert!(!repo.approvals_here());
 
     let error = block_on(repo.approve(&copy.change_id, keyboard(), start())).unwrap_err();
@@ -1487,7 +1441,7 @@ fn project_land_writes_no_approval_while_approvals_are_deferred() {
     let own = new_copy(&repo, "amber-otter-0001", &author);
     add_task(&own, "alpha", "a1");
     commit(&repo, &own, "add alpha");
-    ApprovalsElsewhere::open(&repo);
+    approvals_elsewhere(&repo);
     let before = main_commit(&repo);
     let state = repo.change(&own.change_id).unwrap().unwrap().state;
 
@@ -1578,7 +1532,7 @@ fn landing_a_change_that_is_no_handoff_as_one_is_refused() {
 
     for (copy, deferred) in [(&ordinary, false), (&mixed, false), (&mismatched, true)] {
         if deferred {
-            ApprovalsElsewhere::open(&repo);
+            approvals_elsewhere(&repo);
         }
         let error = block_on(repo.land_handoff_as_person(
             &copy.change_id,
@@ -1673,7 +1627,7 @@ fn hosted_with_settings(repo: &ProjectRepo, name: &str, text: &str) {
         ))
         .unwrap(),
     );
-    ApprovalsElsewhere::open(repo);
+    approvals_elsewhere(repo);
 }
 
 /// The landing record of `change_id`.
@@ -1932,7 +1886,7 @@ fn with_unattended_approvals_off_or_unreadable_a_jobs_change_waits_as_deferred()
         let repo = bare_fixture_project(&root);
         match settings {
             Some(text) => hosted_with_settings(&repo, "eager-gull-0009", text),
-            None => ApprovalsElsewhere::open(&repo),
+            None => approvals_elsewhere(&repo),
         }
         let agent = Author::agent("chat 3f2a").with_chat("3f2a");
         let copy = new_copy(&repo, "amber-otter-0001", &agent);

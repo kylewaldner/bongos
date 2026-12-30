@@ -1377,7 +1377,7 @@ fn a_person_quick_edit_writes_no_approval_while_approvals_are_deferred() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
     let loaded = loaded(&repo);
-    crate::approval_tests::ApprovalsElsewhere::open(&repo);
+    crate::approval_tests::approvals_elsewhere(&repo);
     let rows_before = repo.read_state(|read| read.changes()).unwrap().len();
     let refs_before = crate::test_support::refs(&repo);
 

@@ -3,8 +3,6 @@
 //! under the scratch folder and removed after), once per key, and keeps the trees with refs.
 //! Checks run through the engine on real git trees; time is a counter, never the wall clock.
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,8 +29,8 @@ use crate::owed::{ChecksOwedHook, FolderSets, LastRow, OwedMarker, put_marker};
 use crate::pin::master_definitions;
 use crate::pools_tests::FakeClock;
 use crate::settings::TaskChecksSettings;
-use crate::task_source::{TaskChecks, TaskSource};
-use crate::task_tree::RunWorktrees;
+use crate::task_source::TaskChecks;
+use crate::test_support::fakes::{FakeTaskSource, NoRuns};
 use crate::test_support::{
     FakeSecond, FakeTrees, commit_everything, definition_toml, fixture_project_with_git, git_in,
     init_git_repo, land, main_commit, new_copy, person, write_definition, write_file,
@@ -46,38 +44,6 @@ const TESTS: &str = "\n[[checks.check]]\nname = \"tests\"\ncommand = [\"true\"]\
 const CLOSING: &str =
     "\n[[checks.closing]]\nname = \"full\"\ncommand = [\"test\", \"-f\", \"src/lib.rs\"]\n";
 const FAILING_CLOSING: &str = "\n[[checks.closing]]\nname = \"full\"\ncommand = [\"false\"]\n";
-
-#[derive(Default)]
-struct Source {
-    tasks: RefCell<BTreeMap<String, TaskChecks>>,
-    repositories: RefCell<BTreeMap<String, PathBuf>>,
-}
-
-impl TaskSource for Source {
-    fn task(&self, task_id: &str, _: &gpui::App) -> Option<TaskChecks> {
-        self.tasks.borrow().get(task_id).cloned()
-    }
-
-    fn done_tasks(&self, _: &gpui::App) -> HashSet<String> {
-        HashSet::new()
-    }
-
-    fn code_repository(&self, name: &str, _: &gpui::App) -> Option<PathBuf> {
-        self.repositories.borrow().get(name).cloned()
-    }
-}
-
-struct NoRuns;
-
-impl RunWorktrees for NoRuns {
-    fn active(&self, _: &str, _: &gpui::App) -> Option<(String, PathBuf)> {
-        None
-    }
-
-    fn last_ended(&self, _: &str, _: &gpui::App) -> Option<(String, PathBuf)> {
-        None
-    }
-}
 
 /// A git that runs the real one, except that while `filter/arm` exists in `root` a
 /// `checkout-index` first creates `filter/writing` and waits for `filter/go`: git is slow writing
@@ -106,7 +72,7 @@ fn slow_git(root: &Path) -> Git {
 struct World {
     engine: Entity<ChecksEngine>,
     clock: Rc<FakeClock>,
-    source: Rc<Source>,
+    source: Rc<FakeTaskSource>,
     repo: ProjectRepo,
     /// The primary checkout of the code repository `app`, where every task's tree lives.
     app: PathBuf,
@@ -150,7 +116,7 @@ impl World {
         write_file(&app, "src/lib.rs", "pub fn one() {}\n");
         commit_everything(&app, "start");
         let scratch = root.path().join("scratch");
-        let source = Rc::new(Source::default());
+        let source = Rc::new(FakeTaskSource::default());
         source
             .repositories
             .borrow_mut()
@@ -386,7 +352,7 @@ impl World {
 /// seconds after a fixed hour, never from the wall clock.
 fn new_engine(
     cx: &mut TestAppContext,
-    source: &Rc<Source>,
+    source: &Rc<FakeTaskSource>,
     clock: &Rc<FakeClock>,
     start: u64,
 ) -> Entity<ChecksEngine> {
