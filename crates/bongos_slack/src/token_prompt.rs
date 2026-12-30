@@ -1,26 +1,24 @@
 //! `slack: connect` and `slack: disconnect` in a window: the three-way choice, the masked
-//! [`TokenPrompt`], the replace confirmation and the toasts.
+//! [`TokenModal`], the replace confirmation and the toasts.
 //!
-//! The token is typed only into [`TokenPrompt`], its own masked view (not a prompt of the
+//! The token is typed only into [`TokenModal`], the shared masked view (not a prompt of the
 //! minibuffer, so it has no history), which blocks copy, cut and kill while the token is in it,
 //! so neither the clipboard nor the kill ring can receive it.
 
+use std::rc::Rc;
+
+use bongos_integration_core::Secret;
+use bongos_integration_gpui::{ReadErrorMode, SlotSpec};
+use bongos_integration_ui::{ModalSpec, Submit};
+use bongos_slack_engine::connection::SlackSpec;
 use bongos_slack_model::scopes::admin_request_text;
+use bongos_slack_model::token::SlackKey;
 use chrono::Utc;
-use editor::actions::{Copy, CopyAndTrim, Cut, CutToEndOfLine, KillRingCut};
 use editor::{Editor, MultiBuffer};
-use gpui::{
-    App, AppContext as _, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, IntoElement, Render, Styled, WeakEntity, Window,
-};
+use gpui::{App, AppContext as _, ClipboardItem, Context, Entity, WeakEntity, Window};
 use language::Capability;
-use ui::{
-    ActiveTheme as _, DynamicSpacing, Headline, HeadlineSize, Icon, IconName, IconSize,
-    InteractiveElement as _, Label, LabelCommon as _, LabelSize, ParentElement as _,
-    StyledExt as _, StyledTypography as _, div, h_flex, v_flex,
-};
 use workspace::notifications::NotificationId;
-use workspace::{ModalView, Toast, Workspace};
+use workspace::{Toast, Workspace};
 
 use crate::actions::slack;
 use crate::connection::{self, ConnectError};
@@ -28,6 +26,43 @@ use crate::service::NOT_CONNECTED_MESSAGE;
 
 /// The host name of the Slack prompts in the minibuffer.
 const HOST: &str = "slack";
+
+/// The texts of the Slack token modal. The token is stored where [`SlackSpec`] says, by
+/// [`connection::connect`].
+pub struct SlackPrompt;
+
+impl SlotSpec for SlackPrompt {
+    type Kind = SlackKey;
+    type Client = <SlackSpec as SlotSpec>::Client;
+
+    const NAME: &'static str = SlackSpec::NAME;
+    const CREDENTIAL_URL: &'static str = SlackSpec::CREDENTIAL_URL;
+    const CREDENTIAL_USER: &'static str = SlackSpec::CREDENTIAL_USER;
+    const ENV_VAR: Option<&'static str> = SlackSpec::ENV_VAR;
+    const READ_ERRORS: ReadErrorMode = SlackSpec::READ_ERRORS;
+    const NOT_TEXT: &'static str = SlackSpec::NOT_TEXT;
+
+    // `parse` keeps the default: any non-blank text reaches `connection::connect`, which refuses
+    // a token of the wrong kind with its own message.
+}
+
+impl ModalSpec for SlackPrompt {
+    const TITLE: &'static str = "Slack token";
+    const PLACEHOLDER: &'static str = "";
+    const HINT: &'static str = "Checked with Slack, then stored in the secret store";
+    const KEY_CONTEXT: &'static str = "SlackTokenPrompt";
+    const NOT_SAVED_PREFIX: &'static str = "Slack token not saved";
+    const COULD_NOT_SAVE_PREFIX: &'static str = "Could not save the Slack token";
+    const NOT_AVAILABLE: &'static str =
+        "The Slack client is not available, so the token was not checked or saved";
+
+    fn saved(detail: &str) -> String {
+        format!("Connected to Slack: {detail}")
+    }
+}
+
+/// The masked one-line modal the token is typed into.
+pub type TokenModal = bongos_integration_ui::TokenModal<SlackPrompt>;
 
 /// A toast of the Slack commands.
 pub struct SlackToast;
@@ -147,7 +182,9 @@ fn copy_admin_text(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
 
 fn open_token_prompt(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let weak = cx.entity().downgrade();
-    workspace.toggle_modal(window, cx, |window, cx| TokenPrompt::new(weak, window, cx));
+    let submit: Submit<SlackPrompt> =
+        Rc::new(move |token, _, cx| check_and_store(weak.clone(), token, cx));
+    workspace.toggle_modal(window, cx, |window, cx| TokenModal::new(submit, window, cx));
 }
 
 /// Opens `text` in a read-only buffer titled `title`; nothing is written to disk.
@@ -203,19 +240,16 @@ pub(crate) fn add_read_only_editor(
 
 /// Checks and stores the token typed in the prompt, then says how it went. When the workspace
 /// has not approved the app, offers to copy the admin request text.
-fn check_and_store(workspace: WeakEntity<Workspace>, text: String, cx: &mut App) {
-    let task = connection::connect(&text, Utc::now(), cx);
-    drop(text);
+fn check_and_store(workspace: WeakEntity<Workspace>, token: Secret<SlackKey>, cx: &mut App) {
+    let task = connection::connect(token.expose(), Utc::now(), cx);
+    drop(token);
     cx.spawn(async move |cx| {
         let result = task.await;
         workspace
             .update_in(cx, |workspace, window, cx| match result {
                 Ok(connection) => show_toast(
                     workspace,
-                    format!(
-                        "Connected to Slack: {} as {}",
-                        connection.workspace, connection.user
-                    ),
+                    SlackPrompt::saved(&format!("{} as {}", connection.workspace, connection.user)),
                     cx,
                 ),
                 Err(ConnectError::NeedsAdmin) => {
@@ -256,95 +290,4 @@ pub(crate) fn disconnect(_: &mut Workspace, _: &mut Window, cx: &mut Context<Wor
         cx.update(|cx| toast(&workspace, message, cx));
     })
     .detach();
-}
-
-/// The masked one-line modal the token is typed into.
-pub struct TokenPrompt {
-    editor: Entity<Editor>,
-    workspace: WeakEntity<Workspace>,
-}
-
-impl TokenPrompt {
-    fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_masked(true, cx);
-            editor
-        });
-        Self { editor, workspace }
-    }
-
-    fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor
-            .update(cx, |editor, cx| editor.clear(window, cx));
-        cx.emit(DismissEvent);
-    }
-
-    fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.editor.update(cx, |editor, cx| {
-            let text = editor.text(cx);
-            editor.clear(window, cx);
-            text
-        });
-        cx.emit(DismissEvent);
-        if !text.trim().is_empty() {
-            check_and_store(self.workspace.clone(), text, cx);
-        }
-    }
-}
-
-impl EventEmitter<DismissEvent> for TokenPrompt {}
-impl ModalView for TokenPrompt {}
-
-impl Focusable for TokenPrompt {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.focus_handle(cx)
-    }
-}
-
-impl Render for TokenPrompt {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .key_context("SlackTokenPrompt")
-            // The editor masks what it shows, not what it copies: while the token is typed, the
-            // copy, cut and Emacs kill commands do nothing. Capture runs before the editor's own
-            // handlers.
-            .capture_action(|_: &Copy, _, cx| cx.stop_propagation())
-            .capture_action(|_: &CopyAndTrim, _, cx| cx.stop_propagation())
-            .capture_action(|_: &Cut, _, cx| cx.stop_propagation())
-            .capture_action(|_: &CutToEndOfLine, _, cx| cx.stop_propagation())
-            .capture_action(|_: &KillRingCut, _, cx| cx.stop_propagation())
-            .on_action(cx.listener(Self::cancel))
-            .on_action(cx.listener(Self::confirm))
-            .elevation_2(cx)
-            .size_full()
-            .child(
-                h_flex()
-                    .font_buffer(cx)
-                    .px(DynamicSpacing::Base12.rems(cx))
-                    .pt(DynamicSpacing::Base08.rems(cx))
-                    .pb(DynamicSpacing::Base04.rems(cx))
-                    .w_full()
-                    .gap_1p5()
-                    .child(Icon::new(IconName::LockOutlined).size(IconSize::XSmall))
-                    .child(Headline::new("Slack token").size(HeadlineSize::XSmall)),
-            )
-            .child(
-                div()
-                    .font_buffer(cx)
-                    .text_buffer(cx)
-                    .py_2()
-                    .px_3()
-                    .bg(cx.theme().colors().editor_background)
-                    .border_t_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .size_full()
-                    .overflow_hidden()
-                    .child(self.editor.clone())
-                    .child(
-                        Label::new("Checked with Slack, then stored in the secret store")
-                            .size(LabelSize::Small),
-                    ),
-            )
-    }
 }
