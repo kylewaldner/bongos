@@ -2954,9 +2954,13 @@ dependencies = [
 name = "bongos_integration_gpui"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bongos_core",
  "bongos_integration_core",
+ "credentials_provider",
  "gpui",
+ "log",
+ "zed_credentials_provider",
 ]
 
 [[package]]

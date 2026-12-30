@@ -1,5 +1,9 @@
 //! GPUI adapters for the integration crates, which stay free of GPUI themselves.
 
+mod credential_slot;
+
+pub use credential_slot::{ClientFactory, CredentialSlot, EnvReader, ReadErrorMode, SlotSpec};
+
 use std::{
     future::Future,
     pin::Pin,
@@ -154,3 +158,6 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+mod credential_slot_tests;
