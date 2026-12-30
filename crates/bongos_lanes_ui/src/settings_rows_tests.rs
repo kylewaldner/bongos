@@ -7,8 +7,8 @@ use bongos_lanes_model::{parse, pipeline_edit::set_pipeline_enabled};
 use bongos_pools::EffectiveLines;
 use bongos_settings_editor::{ExtraRows, Placement};
 use gpui::{
-    App, AppContext as _, Context, IntoElement, Modifiers, Render, TestAppContext,
-    VisualTestContext, Window, WindowHandle, point, px,
+    App, Context, IntoElement, Modifiers, Render, TestAppContext, VisualTestContext, Window,
+    WindowHandle, point, px,
 };
 use tempfile::TempDir;
 use ui::prelude::*;
