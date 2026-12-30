@@ -162,7 +162,7 @@ mod tests {
             template: Some("~/trees/{repo}".into()),
             source: RootSource::Own,
         };
-        let notes = info_notes(&[row.clone()], &[winner], true);
+        let notes = info_notes(std::slice::from_ref(&row), &[winner], true);
         let label = RootSource::Own.label();
         let expected = format!(
             "Worktree root: ~/trees/{{repo}} ({label})\nNew worktrees go to: ~/trees/app/<task>\nchecked every 5 minutes\nfix-it (old root)"
@@ -170,7 +170,10 @@ mod tests {
         assert_eq!(
             notes,
             vec![
-                ("work.repositories".to_string(), OLD_WORKTREE_NOTICE.to_string()),
+                (
+                    "work.repositories".to_string(),
+                    OLD_WORKTREE_NOTICE.to_string()
+                ),
                 ("work.repositories.#0".to_string(), expected),
             ]
         );

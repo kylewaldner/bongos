@@ -8,7 +8,7 @@ use collections::HashMap;
 use gpui::App;
 use serde_json::Value;
 use settings::{SettingsJsonSchemaParams, SettingsStore};
-use settings_content::ui_meta::{ChoicesFrom, ALL_KEYWORDS};
+use settings_content::ui_meta::{ALL_KEYWORDS, ChoicesFrom};
 
 use crate::{Control, DefaultShown, PathSegment, RowSpec, SettingPath, rows};
 
@@ -697,8 +697,8 @@ fn the_rows_of_the_old_custom_pages_show_in_the_editor_with_descriptions(cx: &mu
     );
 
     // The rows come in the schema's property order, which puts the split button first in the
-    // tab bar block; what matters is that both rows sit in the one block, next to each other's
-    // neighbors, so the two switches show together.
+    // tab bar block; what matters is that both rows sit in the one block, so the two switches
+    // show together.
     let positions: Vec<String> = top.iter().map(|row| row.path.to_string()).collect();
     let block: Vec<usize> = positions
         .iter()
@@ -712,8 +712,17 @@ fn the_rows_of_the_old_custom_pages_show_in_the_editor_with_descriptions(cx: &mu
     );
     let buttons = find("tab_bar.show_tab_bar_buttons");
     assert_eq!(buttons.label, "Show tab bar buttons");
-    assert!(positions.iter().any(|path| path == "tab_bar.show_split_button"));
-    assert!(!find("tab_bar.show_split_button").description.trim().is_empty());
+    assert!(
+        positions
+            .iter()
+            .any(|path| path == "tab_bar.show_split_button")
+    );
+    assert!(
+        !find("tab_bar.show_split_button")
+            .description
+            .trim()
+            .is_empty()
+    );
 
     for (path, from) in [
         ("theme", ChoicesFrom::Themes),
@@ -729,6 +738,14 @@ fn the_rows_of_the_old_custom_pages_show_in_the_editor_with_descriptions(cx: &mu
         }
         assert_eq!(runtime(&find(path).control), Some(from), "{path}");
     }
+
+    let repositories = find("work.repositories");
+    assert!(
+        matches!(repositories.control, Control::List { .. }),
+        "{:?}",
+        repositories.control
+    );
+    assert!(!repositories.description.trim().is_empty());
 
     let device = find("audio.experimental.output_audio_device");
     assert!(
