@@ -48,7 +48,11 @@ mod diff_tests;
 #[cfg(test)]
 mod id_tests;
 #[cfg(test)]
+mod legacy;
+#[cfg(test)]
 mod merge_tests;
+#[cfg(test)]
+mod parse_differential_tests;
 #[cfg(test)]
 mod parse_tests;
 #[cfg(test)]
