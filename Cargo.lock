@@ -2184,6 +2184,7 @@ dependencies = [
  "bongos_checks_model",
  "bongos_confine",
  "bongos_core",
+ "bongos_git",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_test_support",
@@ -2267,6 +2268,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_core",
+ "bongos_git",
+ "bongos_redact",
+ "bongos_test_support",
  "futures 0.3.32",
  "git",
  "gpui",
