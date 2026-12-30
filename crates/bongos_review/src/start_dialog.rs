@@ -17,6 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use bongos_git::{EnvPolicy, GitCommand, run_blocking};
 use bongos_work::{LiveModesRegistry, REVIEW_HEAD_FILE};
 use bongos_work_model::PersonAtKeyboard;
 use bongos_work_model::TodoState;
@@ -30,7 +31,6 @@ use gpui::{
 use settings::Settings as _;
 use theme::ActiveTheme as _;
 use ui::{StyledExt as _, StyledTypography as _, h_flex, v_flex};
-use util::command::new_command;
 use workspace::{ModalView, Workspace};
 
 use crate::settings::ReviewSettings;
@@ -111,15 +111,14 @@ fn short(oid: &str) -> String {
 }
 
 fn git(worktree: &Path, args: &[&str]) -> Result<String, String> {
-    let output = smol::block_on(
-        new_command("git")
-            .arg("--no-optional-locks")
-            .arg("-C")
-            .arg(worktree)
-            .args(args)
-            .output(),
-    )
-    .map_err(|error| format!("could not run git: {error}"))?;
+    let mut command = GitCommand::new("git", &EnvPolicy::PLAIN);
+    command
+        .arg("--no-optional-locks")
+        .arg("-C")
+        .arg(worktree)
+        .args(args);
+    let output =
+        run_blocking(command.output()).map_err(|error| format!("could not run git: {error}"))?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(format!("git {} failed: {message}", args.join(" ")));
@@ -128,12 +127,12 @@ fn git(worktree: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 /// The file that records the head the worktree was last moved to.
-fn record_path(worktree: &Path) -> Result<PathBuf, String> {
+pub(crate) fn record_path(worktree: &Path) -> Result<PathBuf, String> {
     let git_dir = git(worktree, &["rev-parse", "--git-dir"])?;
     Ok(worktree.join(git_dir.trim()).join(REVIEW_HEAD_FILE))
 }
 
-fn write_record(worktree: &Path, oid: &str) -> Result<(), String> {
+pub(crate) fn write_record(worktree: &Path, oid: &str) -> Result<(), String> {
     let path = record_path(worktree)?;
     bongos_core::fs::write_atomic_with_options(
         &path,
