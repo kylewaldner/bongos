@@ -208,16 +208,50 @@ pub fn change_switch(
         target: FileTarget::ProjectRepository,
     };
     let message = format!("turn the {key} switch {}", word(on));
-    if let Err(error) = writes.land(&[file], &message) {
-        return vec![format!("FAILED, writing {SETTINGS_PATH}: {error}")];
+    let mut steps = workflow_steps(key, &before, &after);
+    let mut lines = Vec::new();
+    if steps.enable {
+        // A disabled workflow ignores every trigger: enable first, and leave the setting alone
+        // when that is refused, so the project never says dispatch is on while nothing can run.
+        let (enable_lines, enabled) = enable_workflows(input.options, forge);
+        lines.extend(enable_lines);
+        if !enabled {
+            lines.push(format!(
+                "{key} stays {}: an admin must enable {} and {} on {}; nothing was written",
+                word(current),
+                switched_workflows()[0],
+                switched_workflows()[1],
+                input.options.repo
+            ));
+            return lines;
+        }
+        steps.enable = false;
     }
-    let mut lines = vec![format!("{key} is now {} in {SETTINGS_PATH}", word(on))];
-    lines.extend(apply_steps(
-        workflow_steps(key, &before, &after),
-        input.options,
-        forge,
-    ));
+    if let Err(error) = writes.land(&[file], &message) {
+        lines.push(format!("FAILED, writing {SETTINGS_PATH}: {error}"));
+        return lines;
+    }
+    lines.push(format!("{key} is now {} in {SETTINGS_PATH}", word(on)));
+    lines.extend(apply_steps(steps, input.options, forge));
     lines
+}
+
+/// Enables the timer and dispatcher workflows; every one is tried. The lines, and whether all
+/// were enabled.
+fn enable_workflows(options: &PassOptions, forge: &dyn Forge) -> (Vec<String>, bool) {
+    let repo: &RepoRef = &options.repo;
+    let mut all = true;
+    let mut lines = Vec::new();
+    for workflow in switched_workflows() {
+        lines.push(match forge.workflow_enable(&options.call, repo, workflow) {
+            Ok(()) => format!("{workflow} enabled on {repo}"),
+            Err(error) => {
+                all = false;
+                format!("FAILED, enabling {workflow} on {repo}: {error}")
+            }
+        });
+    }
+    (lines, all)
 }
 
 fn word(on: bool) -> &'static str {
