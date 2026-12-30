@@ -3035,6 +3035,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_jdk"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "tempfile",
+ "zed_actions",
+]
+
+[[package]]
 name = "bongos_keymap_tests"
 version = "0.1.0"
 dependencies = [
@@ -3142,14 +3151,9 @@ name = "bongos_kotlin"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-compression",
- "async-fs",
- "async-tar",
  "async-trait",
- "async_zip",
- "base64 0.22.1",
  "bongos_core",
- "bongos_integration_gpui",
+ "bongos_jdk",
  "bongos_language_status",
  "bongos_server_install",
  "chrono",
@@ -3165,8 +3169,6 @@ dependencies = [
  "picker",
  "project",
  "release_channel",
- "reqwest_client",
- "ring",
  "rpc",
  "semver",
  "serde",
@@ -3175,8 +3177,6 @@ dependencies = [
  "sha2",
  "task",
  "tempfile",
- "tiny_http",
- "toml 0.8.23",
  "ui",
  "util",
  "workspace",
