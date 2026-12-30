@@ -3339,6 +3339,7 @@ dependencies = [
  "bongos_chat",
  "bongos_integration_core",
  "bongos_integration_gpui",
+ "bongos_integration_ui",
  "bongos_linear_model",
  "bongos_minibuffer",
  "bongos_test_support",
@@ -3365,7 +3366,6 @@ dependencies = [
  "ui",
  "uuid",
  "workspace",
- "zed_credentials_provider",
 ]
 
 [[package]]
