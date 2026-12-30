@@ -6,6 +6,27 @@ pub enum HealError {
     /// The project is not open in this window.
     #[error("project {project} is not open here")]
     NotOpenHere { project: String },
+    /// No change of the healer's working copy is known.
+    #[error("{}: {}", crate::heal_recovery::NO_WORKING_COPY, .0)]
+    NoWorkingCopy(String),
+    /// The change could not be abandoned.
+    #[error("{0}")]
+    Abandon(#[from] bongos_project_repo::AbandonRefused),
+    /// A git command failed.
+    #[error("{0}")]
+    Git(#[from] bongos_project_repo::GitError),
+    /// The text is not a node key.
+    #[error("{key} is not a node key")]
+    NotANodeKey { key: String },
+    /// The process does not hold the project's writer.
+    #[error("this process does not hold the writer of project {project}")]
+    NotTheWriter { project: String },
+    /// No workflow engine runs in this process.
+    #[error("no workflow engine runs in this process")]
+    NoEngine,
+    /// The heal run names no project.
+    #[error("heal run {run} has no project")]
+    RunHasNoProject { run: String },
     /// Anything else that went wrong, with its context chain.
     #[error("{0:#}")]
     Failed(#[from] anyhow::Error),
@@ -49,6 +70,43 @@ mod tests {
         let error = HealError::from(anyhow!("inner").context("outer"));
         assert_eq!(error.to_string(), "outer: inner");
         assert_eq!(String::from(error), "outer: inner");
+    }
+
+    #[test]
+    fn wiring_variants_keep_their_text() {
+        use bongos_project_repo::AbandonRefused;
+
+        let text = |error: HealError| error.to_string();
+        assert_eq!(
+            text(HealError::NoWorkingCopy("c1".into())),
+            format!("{}: c1", crate::heal_recovery::NO_WORKING_COPY)
+        );
+        assert_eq!(
+            text(HealError::Abandon(AbandonRefused::Landing)),
+            "the change is being landed"
+        );
+        assert_eq!(
+            text(HealError::Git(bongos_project_repo::GitError::GitMissing)),
+            "git is not installed (needed for project repositories); install git and try again"
+        );
+        assert_eq!(
+            text(HealError::NotANodeKey { key: "x".into() }),
+            "x is not a node key"
+        );
+        assert_eq!(
+            text(HealError::NotTheWriter {
+                project: "alpha".into()
+            }),
+            "this process does not hold the writer of project alpha"
+        );
+        assert_eq!(
+            text(HealError::NoEngine),
+            "no workflow engine runs in this process"
+        );
+        assert_eq!(
+            text(HealError::RunHasNoProject { run: "r1".into() }),
+            "heal run r1 has no project"
+        );
     }
 
     #[test]
