@@ -384,7 +384,7 @@ fn a_linked_tree_is_read_despite_an_inherited_git_dir() {
             &["worktree", "add", "-q", "--detach", task.to_str().unwrap()],
         );
         let git = TaskGit::new(Git::locate().unwrap().isolated(), PathBuf::new())
-            .with_trusted_repositories([work.clone()]);
+            .with_trusted_repositories([work]);
         let run = |args: &[&str]| block_on(git.run(&task, args)).unwrap();
         assert_eq!(run(&["log", "-1", "--format=%s"]), "work commit");
         assert_eq!(run(&["ls-files"]), "work.txt");
@@ -403,7 +403,8 @@ fn a_linked_tree_is_read_despite_an_inherited_git_dir() {
     let work = bongos_test_support::git::TempRepo::new();
     work.write("work.txt", "work\n");
     work.commit_all("work commit");
-    let output = bongos_git::testing::hostile_child(HOSTILE_TASK_GIT_TEST, decoy.path(), work.path());
+    let output =
+        bongos_git::testing::hostile_child(HOSTILE_TASK_GIT_TEST, decoy.path(), work.path());
     assert!(
         bongos_git::testing::passed(&output),
         "the child run failed:\n{}\n{}",

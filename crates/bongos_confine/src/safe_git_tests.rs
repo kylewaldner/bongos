@@ -1282,7 +1282,8 @@ fn safe_git_reads_its_recorded_git_directory_despite_hostile_git_variables() {
     let work = bongos_test_support::git::TempRepo::new();
     work.write("work.txt", "work\n");
     work.commit_all("work commit");
-    let output = bongos_git::testing::hostile_child(HOSTILE_SAFE_GIT_TEST, decoy.path(), work.path());
+    let output =
+        bongos_git::testing::hostile_child(HOSTILE_SAFE_GIT_TEST, decoy.path(), work.path());
     assert!(
         bongos_git::testing::passed(&output),
         "the child run failed:\n{}\n{}",
