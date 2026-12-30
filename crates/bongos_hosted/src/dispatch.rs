@@ -44,13 +44,15 @@ use bongos_hosted_model::alerts::ALERTS_RECORD;
 use bongos_hosted_model::budget::{Derived, derive};
 use bongos_hosted_model::changed::changed_key;
 use bongos_hosted_model::dispatch::{
-    FairInput, Firing, Hold, KindInput, LaneRef, ListedRun, PauseInput, Plan, PlanInput,
-    RecentStart, RunState, VerifyState, WaitReason, WorkClass, WorkItem, plan, workflow_file,
+    FairInput, Firing, Hold, KindHold, KindHoldReason, KindInput, LaneRef, ListedRun, PauseInput,
+    Plan, PlanInput, RecentStart, RunEnd, RunState, VerifyState, WaitReason, WorkClass, WorkItem,
+    plan, workflow_file,
 };
 use bongos_hosted_model::fan::FAN_FILE;
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, TIMER_FILE, WARM_FILE, content_hash, fan_file, header_hash, lane_file,
 };
+use bongos_hosted_model::note::{CLAIMED_PREFIX, claimed_name};
 use bongos_hosted_model::{HostedSettings, KindShare};
 use bongos_project_repo_model::authority::{EngineId, RecordKey};
 use serde::{Deserialize, Serialize};
@@ -431,6 +433,15 @@ pub struct PassRecord {
     /// What each waiting fix waits on at this pass, one text per fix.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fix_waits: Vec<String>,
+    /// The kinds held by their own runs' failures, and the kinds whose start the provider refused
+    /// for authentication this pass.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kind_holds: Vec<KindHold>,
+    /// The ids of the listed lane runs a pass saw named by a task claim: a claim is given back
+    /// once its run ends, so it is kept here to tell a run that claimed work from one that failed
+    /// before any claim.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claimed_runs: Vec<String>,
 }
 
 impl PassRecord {
@@ -802,13 +813,42 @@ fn run_age(run: &RunInfo, now: u64) -> u32 {
         .map_or(0, |created| minutes_between(created, now))
 }
 
-fn listed_run(run: &RunInfo, now: u64) -> ListedRun {
+/// How a completed run ended: a failure is `failure`, `startup_failure` or `timed_out`; a
+/// cancelled run is no failure.
+fn run_end(run: &RunInfo) -> RunEnd {
+    if run_state(&run.status) != RunState::Completed {
+        return RunEnd::Other;
+    }
+    match run.conclusion.as_deref() {
+        Some("success") => RunEnd::Success,
+        Some("failure" | "startup_failure" | "timed_out") => RunEnd::Failed,
+        _ => RunEnd::Other,
+    }
+}
+
+/// The claim markers (`hosted/claimed-<run id>`) of `records`: each run id with the version read.
+fn claimed_markers(records: &Records) -> Vec<(String, String)> {
+    records
+        .iter()
+        .filter_map(|(key, stored)| match key {
+            RecordKey::Hosted(name) => Some((
+                name.strip_prefix(CLAIMED_PREFIX)?.to_string(),
+                stored.version.clone(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn listed_run(run: &RunInfo, now: u64, claimed: &BTreeSet<String>) -> ListedRun {
     let state = run_state(&run.status);
     ListedRun {
         name: run.name.clone(),
         state,
         age_minutes: run_age(run, now),
         has_job: state != RunState::Queued,
+        end: run_end(run),
+        claimed: claimed.contains(&run.id.to_string()),
     }
 }
 
@@ -949,6 +989,10 @@ fn wait_text(reason: WaitReason, kind: Option<&str>) -> String {
             "the room left is kept for other kinds' minimums".to_string()
         }
         (WaitReason::FanRoomFull, _) => "total is full".to_string(),
+        (WaitReason::KindHeld, Some(kind)) => {
+            format!("kind {kind} is held: its runs keep failing before a claim")
+        }
+        (WaitReason::KindHeld, None) => "its kind is held".to_string(),
     }
 }
 
@@ -1104,8 +1148,6 @@ pub fn run_pass(
             .map_err(PassError::State)?
     };
 
-    // The runs of every generated workflow file the pass starts.
-    let mut runs = Vec::new();
     // The lane workflows' runs as listed, for the seams.
     let mut lane_runs: Vec<RunInfo> = Vec::new();
     // Name and creation time (unix seconds) of every listed run whose time can be read.
@@ -1140,7 +1182,6 @@ pub fn run_pass(
                         .iter()
                         .any(|run| run_state(&run.status) != RunState::Completed);
                 } else {
-                    runs.extend(list.iter().map(|run| listed_run(run, now)));
                     live_run_ids.extend(
                         list.iter()
                             .filter(|run| run_state(&run.status) != RunState::Completed)
@@ -1200,6 +1241,21 @@ pub fn run_pass(
     let previous = previous_stored
         .and_then(|stored| PassRecord::parse(&stored.body))
         .unwrap_or_default();
+    // The lane runs that claimed work: those a claim names now, those whose claim left its
+    // marker (a claim given back between two passes), and those an earlier pass saw named, kept
+    // while listed.
+    let markers = claimed_markers(&records);
+    let mut claimed: BTreeSet<String> = previous.claimed_runs.iter().cloned().collect();
+    claimed.extend(crate::health::claimed_run_ids(&records));
+    claimed.extend(markers.iter().map(|(run_id, _)| run_id.clone()));
+    if !rate_limited {
+        claimed.retain(|id| lane_runs.iter().any(|run| run.id.to_string() == *id));
+    }
+    // The runs of every generated workflow file the pass starts.
+    let runs: Vec<ListedRun> = lane_runs
+        .iter()
+        .map(|run| listed_run(run, now, &claimed))
+        .collect();
 
     // The warm runs, listed once beside the lane lists when the plan has a warm profile. A failed
     // or rate-limited listing means no warm decision and the unmodified total cap.
@@ -1438,6 +1494,7 @@ pub fn run_pass(
             .as_ref()
             .map_or(settings.caps.fan_out, |derived| derived.fan_out.number),
         fair,
+        max_failed_starts: timing.max_failed_starts,
     };
     let mut planned = if rate_limited {
         Plan::default()
@@ -1502,6 +1559,7 @@ pub fn run_pass(
     if let Some(hold) = planned.held {
         skipped.push(hold_text(hold));
     }
+    skipped.extend(planned.kind_holds.iter().map(KindHold::text));
     if let Some(note) = &report.verify_note
         && planned.held == Some(Hold::VerifyNotPassed)
     {
@@ -1682,6 +1740,8 @@ pub fn run_pass(
         warm_tips,
         stops_fired: report.seams.stops_fired.clone(),
         fix_waits: fix_pass.waits,
+        kind_holds: planned.kind_holds.clone(),
+        claimed_runs: claimed.into_iter().collect(),
     };
     store
         .swap(vec![PassWrite {
@@ -1690,12 +1750,28 @@ pub fn run_pass(
             body: record.to_toml_string(),
         }])
         .map_err(PassError::State)?;
+    // The record now names every marked run that is still listed (the rest no pass needs): the
+    // markers go. A failed delete is noted and the next pass, which reads them again, retries.
+    if !markers.is_empty() {
+        let keys = markers
+            .into_iter()
+            .map(|(run_id, version)| (hosted(&claimed_name(&run_id)), version))
+            .collect();
+        if let Err(error) = store.delete(keys) {
+            report
+                .seams
+                .notes
+                .push(format!("claim markers were not deleted: {error}"));
+        }
+    }
     report.record = Some(record);
     report.plan = planned;
 
     // The dispatch calls, after the record of what they start: the fans first, as the plan
     // served them first.
     let mut limited = false;
+    // The kinds whose start the provider refused for authentication.
+    let mut refused: Vec<String> = Vec::new();
     if let Some(failure) = fan_pass::dispatch(forge, options, &fans, &mut fan_started, &mut limited)
     {
         report.failure = Some(failure);
@@ -1725,11 +1801,16 @@ pub fn run_pass(
                     limited = true;
                     report.failure = Some(HOSTING_RATE_LIMIT.to_string());
                 }
+                if matches!(error, ForgeError::Denied | ForgeError::Forbidden)
+                    && !refused.contains(&start.kind)
+                {
+                    refused.push(start.kind.clone());
+                }
                 report.failed.push((start, error.to_string()));
             }
         }
     }
-    release_failed_firings(store, &mut report);
+    release_failed_firings(store, &mut report, &refused);
     if report.timer == TimerOutcome::Started {
         if limited {
             report.timer = TimerOutcome::Failed("not dispatched: the provider's rate limit".into());
@@ -1752,12 +1833,28 @@ pub fn run_pass(
 /// A start whose dispatch failed stays pending (its slot counts until the grace ends), but its
 /// firing was never handed to a job: the record is rewritten without the firing, so the next pass
 /// dispatches it again. A failed rewrite leaves the firing held until the grace ends. A fan whose
-/// dispatch failed is noted in the same rewrite, so the record says why its round has no run.
-fn release_failed_firings(store: &dyn PassStore, report: &mut PassReport) {
+/// dispatch failed is noted in the same rewrite, so the record says why its round has no run. So is
+/// each kind of `refused`, whose start the provider refused for authentication.
+fn release_failed_firings(store: &dyn PassStore, report: &mut PassReport, refused: &[String]) {
     let Some(mut record) = report.record.clone() else {
         return;
     };
     let mut changed = false;
+    for kind in refused {
+        record.kind_holds.push(KindHold {
+            kind: kind.clone(),
+            failed: 0,
+            reason: KindHoldReason::AuthRefused,
+        });
+        record.skipped.push(
+            record
+                .kind_holds
+                .last()
+                .map(KindHold::text)
+                .unwrap_or_default(),
+        );
+        changed = true;
+    }
     for failed in report.fan_started.iter().filter(|fan| fan.failed.is_some()) {
         for entry in record
             .fan_started
@@ -1788,23 +1885,48 @@ fn release_failed_firings(store: &dyn PassStore, report: &mut PassReport) {
         Ok(mut read) => read.remove(&key).map(|stored| stored.version),
         Err(_) => None,
     };
-    let Some(version) = version else {
-        return;
+    let written = match version {
+        Some(version) => store
+            .swap(vec![PassWrite {
+                key,
+                expected: Some(version),
+                body: record.to_toml_string(),
+            }])
+            .map_err(Some),
+        None => Err(None),
     };
-    let written = store.swap(vec![PassWrite {
-        key,
-        expected: Some(version),
-        body: record.to_toml_string(),
-    }]);
     match written {
         Ok(()) => report.record = Some(record),
-        Err(error) => report.seams.notes.push(format!(
-            "a failed start's firing (or a failed fan dispatch) was not recorded: {error}"
-        )),
+        Err(error) => {
+            if let Some(error) = error {
+                report.seams.notes.push(format!(
+                    "a failed start's firing (or a failed fan dispatch) was not recorded: {error}"
+                ));
+            }
+            // The report still states the refusals, so the status and the alerts carry them.
+            if let Some(kept) = report.record.as_mut() {
+                for hold in record
+                    .kind_holds
+                    .into_iter()
+                    .filter(|hold| hold.reason == KindHoldReason::AuthRefused)
+                {
+                    kept.skipped.push(hold.text());
+                    kept.kind_holds.push(hold);
+                }
+            }
+        }
     }
 }
 
 impl PassReport {
+    /// The kinds held by their own runs' failures, with those whose start the provider refused
+    /// for authentication: the record's when one was written, else the plan's.
+    pub fn kind_holds(&self) -> &[KindHold] {
+        self.record
+            .as_ref()
+            .map_or(&self.plan.kind_holds, |record| &record.kind_holds)
+    }
+
     /// The pass's answer, one line each.
     pub fn text(&self) -> String {
         let mut out = String::new();
@@ -1872,6 +1994,9 @@ impl PassReport {
         }
         for (id, cap) in &self.plan.fan_waits {
             line(format!("fan request {id} waits: cap {cap} is full"));
+        }
+        for hold in self.kind_holds() {
+            line(hold.text());
         }
         if self.plan.starts.is_empty()
             && self.plan.fan_starts.is_empty()

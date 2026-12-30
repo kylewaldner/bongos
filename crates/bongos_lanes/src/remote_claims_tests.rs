@@ -2688,6 +2688,34 @@ async fn a_claim_taken_with_the_three_variables_carries_the_run(_cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn a_hosted_runs_claim_leaves_its_marker_after_the_release(_cx: &mut TestAppContext) {
+    let _notes = ClaimNotes::scoped();
+    let remote = Arc::new(FakeRemote::default());
+    let marker = RecordKey::Hosted("claimed-r1".to_string());
+
+    let outcome = claim_on(&remote, &hosted(1, &["t1"], "r1")).await;
+    assert!(
+        matches!(outcome, ClaimOutcome::Claimed { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(remote.body(&marker).as_deref(), Some("task = \"t1\"\n"));
+
+    assert_eq!(
+        release_from(&remote, &runner_engine(), 1, "t1", None).await,
+        Ok(true)
+    );
+    assert_eq!(remote.body(&marker).as_deref(), Some("task = \"t1\"\n"));
+
+    // The same run's next claim rewrites its marker at the version read.
+    let outcome = claim_on(&remote, &hosted(1, &["t2"], "r1")).await;
+    assert!(
+        matches!(outcome, ClaimOutcome::Claimed { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(remote.body(&marker).as_deref(), Some("task = \"t2\"\n"));
+}
+
+#[gpui::test]
 async fn a_release_writes_the_seams_note_in_one_swap_and_a_success_clears_it(
     _cx: &mut TestAppContext,
 ) {

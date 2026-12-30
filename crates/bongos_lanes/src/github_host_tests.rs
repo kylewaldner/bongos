@@ -1072,6 +1072,7 @@ fn a_free_fix_counts_for_the_kind_that_pulls_its_queue_and_starts_a_lane() {
         fan_live: 0,
         fan_cap: 0,
         fair: None,
+        max_failed_starts: 3,
     };
     assert_eq!(
         plan(&input).starts,
@@ -5677,6 +5678,7 @@ mod alerts_after_pass {
             runs_complete: true,
             watch_complete: true,
             time_limits: true,
+            kind_holds: &[],
         })
         .needs
     }
