@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use bongos_project_repo::router::{self, Routed};
 use bongos_project_repo::{
-    ApprovalRow, AuthoritySettings, BACKUP_TICK, LandOptions, LandingEvent, LoadedProject,
-    PersonClaim, ProjectRepo, ProjectRepositorySettings, QuickEdit, Recovery, StateEvent,
-    check_fresh, written_tasks,
+    ApprovalRow, AuthoritySettings, BACKUP_TICK, LandOptions, LandingEvent, LandingWait,
+    LoadedProject, PersonClaim, ProjectRepo, ProjectRepositorySettings, QuickEdit, Recovery,
+    StateEvent, check_fresh, written_tasks,
 };
 use bongos_project_repo_model::ChangeMeta;
 use bongos_work_model::PersonAtKeyboard;
@@ -308,7 +308,7 @@ pub fn watch_landings(cx: &App) -> LandingWatch {
 pub fn is_passed_wait(event: &(String, LandingEvent), change_id: &str, rows: usize) -> bool {
     event.0 == change_id
         && matches!(&event.1, LandingEvent::Waiting { reason, approvals }
-            if reason.to_string().starts_with("waiting for approval") && *approvals < rows)
+            if matches!(reason, LandingWait::Approval { .. }) && *approvals < rows)
 }
 
 impl LandingWatch {
