@@ -7,7 +7,6 @@ use std::{
     fmt::{Display, Formatter},
     sync::Arc,
 };
-use util::ResultExt as _;
 
 use crate::AuthenticateError;
 
@@ -110,15 +109,26 @@ impl ApiKeyState {
             )));
         }
         cx.spawn(async move |ent, cx| {
+            let host = url_host(&url);
             if let Some(key) = &key {
-                log::info!("credentials: writing an API key for {url}");
-                provider
+                match provider
                     .write_credentials(&url, "Bearer", key.as_bytes(), cx)
                     .await
-                    .log_err();
+                {
+                    Ok(()) => log::info!("credentials: stored the API key for {host}"),
+                    Err(error) => {
+                        log::warn!("credentials: could not store the API key for {host}: {error:#}")
+                    }
+                }
             } else {
-                log::info!("credentials: deleting the API key for {url}");
-                provider.delete_credentials(&url, cx).await.log_err();
+                match provider.delete_credentials(&url, cx).await {
+                    Ok(()) => log::info!("credentials: deleted the API key for {host}"),
+                    Err(error) => {
+                        log::warn!(
+                            "credentials: could not delete the API key for {host}: {error:#}"
+                        )
+                    }
+                }
             }
             ent.update(cx, |ent, cx| {
                 let this = get_this(ent);
@@ -296,5 +306,35 @@ impl Display for ApiKeySource {
             ApiKeySource::EnvVar(var) => write!(f, "environment variable {}", var),
             ApiKeySource::SystemKeychain => write!(f, "system keychain"),
         }
+    }
+}
+
+/// The host of `url` for log lines: no scheme, credentials, port, path or query, since an API URL
+/// may carry a token.
+fn url_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    if host_port.starts_with('[') {
+        return host_port
+            .split_once(']')
+            .map_or(host_port, |(host, _)| &host_port[..host.len() + 1]);
+    }
+    host_port.split(':').next().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::url_host;
+
+    #[test]
+    fn url_host_drops_everything_but_the_host() {
+        assert_eq!(
+            url_host("https://api.example.com/v1?token=abc"),
+            "api.example.com"
+        );
+        assert_eq!(url_host("http://user:pw@127.0.0.1:8080/v1"), "127.0.0.1");
+        assert_eq!(url_host("http://[::1]:9/v1"), "[::1]");
+        assert_eq!(url_host("localhost"), "localhost");
     }
 }
