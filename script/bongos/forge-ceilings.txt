@@ -1,0 +1,5 @@
+# Ceilings for script/bongos/forge-check, over crates/ outside crates/bongos_forge and the excluded crates.
+# Lower a ceiling when the check says to; never raise one.
+excluded_crates =
+forge_impls = 1
+gh_spawns = 1

@@ -66,6 +66,17 @@ pub fn classify(exit: Option<i32>, stderr: &str) -> ForgeError {
         return ForgeError::NotFound;
     }
     if has(&[
+        "http 500",
+        "http 502",
+        "http 503",
+        "http 504",
+        "bad gateway",
+        "service unavailable",
+        "gateway time-out",
+    ]) {
+        return ForgeError::Offline;
+    }
+    if has(&[
         "error connecting to",
         "dial tcp",
         "no such host",

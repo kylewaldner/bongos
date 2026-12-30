@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use bongos_hosted_model::alerts::{NeedKind, PAUSE_OVER_LIMIT, VERIFY_SUBJECT};
-use bongos_hosted_model::dispatch::{Hold, PauseInput};
+use bongos_hosted_model::dispatch::{Hold, KindHold, KindHoldReason, PauseInput};
 use bongos_hosted_model::{HostedSettings, SelfHealing};
 use bongos_project_repo_model::authority::RecordKey;
 
@@ -118,6 +118,7 @@ fn inputs<'a>(records: &'a Records, settings: &'a HostedSettings) -> NeedInputs<
         runs_complete: true,
         watch_complete: true,
         time_limits: false,
+        kind_holds: &[],
     }
 }
 
@@ -893,4 +894,38 @@ fn alert_needs_queue_close_set_up_and_cancel_run_window_routes_are_on() {
         .find(|need| need.key() == "verify-failed/verify")
         .unwrap();
     assert_eq!(verify.window.as_deref(), Some(SET_UP_ROUTE));
+}
+
+#[test]
+fn needs_a_kind_held_by_failures_before_a_claim_is_one_dispatch_held_need_with_a_steady_key() {
+    let records = Records::new();
+    let settings = settings(false);
+    let holds = vec![
+        KindHold {
+            kind: "feature".to_string(),
+            failed: 3,
+            reason: KindHoldReason::FailedBeforeClaim,
+        },
+        KindHold {
+            kind: "feature".to_string(),
+            failed: 3,
+            reason: KindHoldReason::FailedBeforeClaim,
+        },
+    ];
+    let mut input = inputs(&records, &settings);
+    input.kind_holds = &holds;
+    let first = collect(&input);
+    assert_eq!(keys(&first), vec!["dispatch-held/kind-feature".to_string()]);
+    assert_eq!(first.needs[0].kind, NeedKind::DispatchHeld);
+    assert!(
+        first.needs[0].evidence[0].contains("failed before claiming any work"),
+        "{:?}",
+        first.needs[0]
+    );
+    let second = collect(&input);
+    assert_eq!(keys(&second), keys(&first));
+    assert_eq!(second.needs, first.needs);
+    // No hold, no need.
+    input.kind_holds = &[];
+    assert!(collect(&input).needs.is_empty());
 }

@@ -186,6 +186,14 @@ definition_rules() {
 }
 run_check "definition rules guard" definition_rules
 
+run_check "forge check self-test" python3 "$here/fixtures/forge_check_test.py"
+
+# The code-hosting provider stays behind bongos_forge; the ceilings are in script/bongos/forge-ceilings.txt.
+forge_check() {
+  python3 "$here/forge-check" "$BONGOS_ROOT"
+}
+run_check "forge ceilings and deny patterns" forge_check
+
 run_check "install-headless self-test" python3 "$here/fixtures/install_headless_test.py"
 
 run_check "headless-verify self-test" python3 "$here/fixtures/headless_verify_test.py"

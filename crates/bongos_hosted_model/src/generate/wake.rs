@@ -12,7 +12,7 @@ pub(super) fn wake_body(plan: &HostedPlan) -> String {
     let host = wake_host(plan).map(|(owner, name)| format!("{owner}/{name}"));
     let script = match host {
         Some(host) => format!(
-            r#"curl --fail --silent --show-error --proto '=https' -X POST \
+            r#"curl --fail --silent --show-error --proto '=https' --retry 3 --retry-delay 5 -X POST \
   -H "Authorization: Bearer ${WAKE_ENV}" \
   -H "Accept: application/vnd.github+json" \
   "$GITHUB_API_URL/repos/{host}/dispatches" \

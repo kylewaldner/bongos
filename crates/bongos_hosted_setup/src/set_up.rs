@@ -26,12 +26,14 @@
 use bongos_forge::{CallOptions, Forge, RepoRef};
 use bongos_hosted::job::JobClock;
 use bongos_hosted::offline::{self, HostedRule, OfflineInput};
-use bongos_hosted::set_up::Refusal;
+use bongos_hosted::set_up::{Proposal, Refusal, Report};
 use bongos_hosted::verify_wait::{
     VerifyKind, VerifyOutcome, VerifyTimes, WaitOptions, after_set_up_outcome,
     files_not_landed_line,
 };
 use bongos_hosted_model::generate::GeneratedFile;
+use bongos_hosted_model::requirements::{Kind, Presence, Requirement};
+use bongos_hosted_model::setup::ExitClass;
 
 use crate::verify::{host_files_now, record_for_files};
 
@@ -51,15 +53,17 @@ pub struct SetUpVerify<'a> {
 
 /// The line shown when a step failed or a requirement is missing: the verify was not started.
 pub fn skipped_line() -> String {
-    "verify: NOT STARTED, a step failed or a requirement is missing; fix it and run set up again"
-        .to_string()
+    format!(
+        "verify: {}, a step failed or a requirement is missing; fix it and run set up again",
+        VerifyKind::NotStarted.label()
+    )
 }
 
 /// The lines of a verify the offline rules refuse: one per refusal.
 pub fn refused_lines(refusals: &[Refusal]) -> Vec<String> {
     refusals
         .iter()
-        .map(|refusal| format!("verify: REFUSED, {refusal}"))
+        .map(|refusal| format!("verify: {}, {refusal}", VerifyKind::Refused.label()))
         .collect()
 }
 
@@ -79,7 +83,7 @@ pub fn run_verify(
     let refusals = offline::refusals_with(verify.rules, offline);
     if !refusals.is_empty() {
         return VerifyOutcome {
-            kind: VerifyKind::Failed,
+            kind: VerifyKind::Refused,
             lines: refused_lines(&refusals),
         };
     }
@@ -125,19 +129,138 @@ pub fn run_verify(
     if let Some(line) = earlier {
         outcome.lines.insert(0, line);
     }
-    if outcome.kind == VerifyKind::DispatchFailed {
-        // The window calls it pending (its record may still come); here the command says no verify
-        // is running and exits 1.
-        for line in &mut outcome.lines {
-            *line = line.replacen("verify: PENDING, ", "verify: FAILED, ", 1);
+    outcome
+}
+
+/// What the verify did after an apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifyStep {
+    /// No verify was asked for (a regeneration, or no verify given).
+    NotAsked,
+    /// Asked for, and not started: a step failed or a requirement is missing.
+    Skipped,
+    Ran(VerifyOutcome),
+}
+
+/// What decides whether the verify runs after an apply.
+pub struct PolicyInput<'a> {
+    pub report: &'a Report,
+    /// Whether a pull request that carries the files is open.
+    pub open_pr: bool,
+    /// The requirements that are missing or not known, read after the writes.
+    pub requirements: &'a [Requirement],
+    pub offline: &'a OfflineInput<'a>,
+}
+
+/// Whether the open pull request carries `requirement`: a workflow file is there once it merges.
+pub(crate) fn waits_for_pr(open_pr: bool, requirement: &Requirement) -> bool {
+    open_pr && requirement.kind == Kind::WorkflowFile
+}
+
+/// The one verify policy: no verify given is [`VerifyStep::NotAsked`]; a failed step or a missing
+/// requirement the open pull request does not carry is [`VerifyStep::Skipped`] (a failure wins
+/// over pending: no time is spent waiting for a verify of a set up that did not finish);
+/// otherwise the verify runs.
+pub fn verify_after_apply(
+    forge: &dyn Forge,
+    call: &CallOptions,
+    proposal: &Proposal,
+    input: &PolicyInput<'_>,
+    verify: Option<&mut SetUpVerify<'_>>,
+) -> VerifyStep {
+    let Some(verify) = verify else {
+        return VerifyStep::NotAsked;
+    };
+    let requirements_fail = input
+        .requirements
+        .iter()
+        .any(|r| matches!(r.presence, Presence::Missing) && !waits_for_pr(input.open_pr, r));
+    if input.report.has_failures() || requirements_fail {
+        return VerifyStep::Skipped;
+    }
+    VerifyStep::Ran(run_verify(
+        forge,
+        call,
+        &proposal.host,
+        &proposal.files,
+        input.open_pr,
+        input.offline,
+        verify,
+    ))
+}
+
+/// The lines the verify and the failing requirements add to `lines_so_far` (which only take part
+/// in the dedup of the requirement lines), and the exit class.
+pub fn finish(
+    report: &Report,
+    requirements: Vec<Requirement>,
+    open_pr: bool,
+    step: &VerifyStep,
+    lines_so_far: &[String],
+) -> (Vec<String>, ExitClass) {
+    let mut added: Vec<String> = Vec::new();
+    let mut requirements_fail = requirements
+        .iter()
+        .any(|r| matches!(r.presence, Presence::Missing) && !waits_for_pr(open_pr, r));
+    let mut requirements_wait = false;
+    let verified = match step {
+        VerifyStep::Ran(outcome) => {
+            added.extend(outcome.lines.iter().cloned());
+            Some(outcome.kind)
+        }
+        VerifyStep::Skipped => {
+            added.push(skipped_line());
+            None
+        }
+        VerifyStep::NotAsked => None,
+    };
+    for requirement in requirements {
+        match (&requirement.presence, verified) {
+            // The verify of this very child (or a record of the files now) answered it.
+            (_, Some(VerifyKind::Verified { passed: true }))
+                if requirement.kind == Kind::Verify =>
+            {
+                continue;
+            }
+            // The line "verify: FAILED" already says it.
+            (_, Some(VerifyKind::Verified { passed: false }))
+                if requirement.kind == Kind::Verify =>
+            {
+                requirements_fail = true;
+                continue;
+            }
+            (Presence::Missing, _) if waits_for_pr(open_pr, &requirement) => {
+                requirements_wait = true;
+            }
+            (Presence::Missing, _) => requirements_fail = true,
+            // Not checkable now (the verify has not answered, or the forge cannot tell): it
+            // waits, it does not fail.
+            _ => requirements_wait = true,
+        }
+        let line = crate::apply::requirement_line(&requirement);
+        if !lines_so_far.contains(&line) && !added.contains(&line) {
+            added.push(line);
         }
     }
-    outcome
+    let verify_class = verified.map(crate::verify::exit_class);
+
+    let class =
+        if report.has_failures() || requirements_fail || verify_class == Some(ExitClass::Refused) {
+            ExitClass::Refused
+        } else if requirements_wait
+            || crate::apply::is_pending(report)
+            || verify_class == Some(ExitClass::Pending)
+        {
+            ExitClass::Pending
+        } else {
+            ExitClass::Done
+        };
+    (added, class)
 }
 
 /// The times of the waits after set up, from the `github_lanes.setup` settings (the same mapping
 /// the window makes).
-pub(crate) fn verify_times(cx: &gpui::App) -> VerifyTimes {
+pub fn verify_times(cx: &gpui::App) -> VerifyTimes {
     use settings::Settings as _;
     bongos_project_repo::GithubLanesSettings::try_get(cx).map_or_else(
         VerifyTimes::default,

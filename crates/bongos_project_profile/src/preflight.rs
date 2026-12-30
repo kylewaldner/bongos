@@ -44,7 +44,9 @@ use futures::future::BoxFuture;
 use gpui::{App, AsyncApp, Task};
 use settings::Settings as _;
 
-use crate::confirmation::{ConfirmedCopy, Ran, Scripts, run_confirmed, untrusted_text};
+use crate::confirmation::{
+    ConfirmedCopy, Ran, RunOptions, Scripts, run_confirmed, run_confirmed_with, untrusted_text,
+};
 use crate::exporter::KV_NAMESPACE;
 use crate::lane_source::{ProfileLaneSource, VerifyInputs, global_source};
 use crate::profile_settings::ProjectProfileSettings;
@@ -235,12 +237,29 @@ pub(crate) async fn run_install_command(
             return Ok(());
         }
     }
-    let ran = run_confirmed(program, command.args.clone(), cwd, timeout).await;
+    let started = std::time::Instant::now();
+    let options = RunOptions {
+        output_tail: INSTALL_FAILURE_TAIL_BYTES,
+        ..RunOptions::default()
+    };
+    let ran = run_confirmed_with(program, command.args.clone(), cwd, timeout, options).await;
+    let mut output_tail = Vec::new();
     let failure = match ran {
-        Ran::Exited { success: true, .. } => return Ok(()),
+        Ran::Exited { success: true, .. } => {
+            log::info!(
+                "project profile: {project}: install action {id} ({}) finished in {:?}",
+                command.script,
+                started.elapsed()
+            );
+            return Ok(());
+        }
         Ran::Exited {
-            code, first_line, ..
+            code,
+            first_line,
+            tail,
+            ..
         } => {
+            output_tail = tail;
             let code = code.map_or("a signal".to_string(), |code| format!("{code}"));
             match first_line {
                 Some(line) => format!("{} exited with {code}: {line}", command.script),
@@ -248,7 +267,8 @@ pub(crate) async fn run_install_command(
             }
         }
         Ran::CouldNotStart(error) => format!("{} could not start: {error}", command.script),
-        Ran::TimedOut { .. } => {
+        Ran::TimedOut { tail } => {
+            output_tail = tail;
             let secs = timeout.as_secs();
             let limit = if secs.is_multiple_of(60) {
                 format!("{} min", secs / 60)
@@ -261,6 +281,7 @@ pub(crate) async fn run_install_command(
             )
         }
     };
+    let failure = with_output_tail(failure, &output_tail);
     if command.continue_on_failure {
         log::warn!(
             "project profile: {project}: install action {id}: {failure}; it continues on failure"
@@ -268,6 +289,25 @@ pub(crate) async fn run_install_command(
         return Ok(());
     }
     Err(failure)
+}
+
+/// How many bytes of a failed install command's output the failure keeps.
+const INSTALL_FAILURE_TAIL_BYTES: usize = 8 * 1024;
+/// How many lines of that output the failure shows.
+const INSTALL_FAILURE_TAIL_LINES: usize = 20;
+
+/// `failure` followed by the last lines of the command's output, when it wrote any.
+fn with_output_tail(failure: String, tail: &[u8]) -> String {
+    let text = String::from_utf8_lossy(tail);
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    if lines.is_empty() {
+        return failure;
+    }
+    let shown = &lines[lines.len().saturating_sub(INSTALL_FAILURE_TAIL_LINES)..];
+    format!("{failure}\nlast output:\n{}", shown.join("\n"))
 }
 
 /// The requirement a failed install action of a runner is reported under: `install:<id>`.
@@ -451,12 +491,33 @@ impl ProfileLaneSource {
         pinned: Option<String>,
         cx: &mut AsyncApp,
     ) -> Result<(), Vec<Problem>> {
+        let installs_here = matches!(scope, PreflightScope::Run | PreflightScope::Dispatcher);
         let prepared = cx.update(|cx| {
             let Some(inputs) = self.verify_inputs(project) else {
                 // The project has a pointer but master is not read (no verified commit, or its
                 // read failed): nothing can be checked, so the start is refused rather than
                 // let through. A read master that lacks the profile runs as if none is active.
-                return (!self.master_is_read(project)).then_some(Err(()));
+                if !self.master_is_read(project) {
+                    return Some(Err(crate::lane_source::unreadable(format!(
+                        "the project profile of {project} is not read yet"
+                    ))));
+                }
+                // A hosted runner with no pointer whose label picks no profile refuses a start
+                // that would install: it has nothing to install or check.
+                return installs_here
+                    .then(|| self.runner_unselected(project))
+                    .flatten()
+                    .map(|why| {
+                        Err(Problem {
+                            requirement: NOT_ACTIVE_REQUIREMENT.to_string(),
+                            message: why,
+                            hint: Some(
+                                "list the runner label in the [runner] labels of exactly one \
+                                 profile"
+                                    .to_string(),
+                            ),
+                        })
+                    });
             };
             // A participant labeled as one of the profile's runners starts a run or a
             // dispatcher by installing (once per profile and set of install actions in this
@@ -477,7 +538,6 @@ impl ProfileLaneSource {
                 Vec::new()
             };
             let reader = (!wanted_secrets.is_empty()).then(|| self.secret_reader(project, cx));
-            let installs_here = matches!(scope, PreflightScope::Run | PreflightScope::Dispatcher);
             let actions = if installs_here {
                 install_steps(&plan, &inputs.profile)
             } else {
@@ -542,11 +602,7 @@ impl ProfileLaneSource {
         let (requirements, checker, budget, mut problems, install, wanted_secrets, reader) =
             match prepared {
                 None => return Ok(()),
-                Some(Err(())) => {
-                    return Err(vec![crate::lane_source::unreadable(format!(
-                        "the project profile of {project} is not read yet"
-                    ))]);
-                }
+                Some(Err(problem)) => return Err(vec![problem]),
                 Some(Ok(prepared)) => prepared,
             };
 

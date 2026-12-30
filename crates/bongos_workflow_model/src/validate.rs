@@ -14,9 +14,9 @@ use crate::branch_files::{
     BranchRole, FILE_BYTES_MAX, FILES_PER_NODE_MAX, FileDecl, roles as branch_roles,
 };
 use crate::definition::{
-    AgentKind, CHECKS_PROGRAM, Definition, EndKind, FanOut, FieldType, NO_VERDICT, Node, NodeKind,
-    Outcome, OutputField, OverLimit, Route, SLACK_POST_PROGRAM, SLACK_READ_PROGRAM, Scope, Target,
-    Width, checks_output, slack_post_output, slack_read_output,
+    AgentKind, CHECKS_PROGRAM, Definition, EndKind, FanOut, FieldType, Located, NO_VERDICT, Node,
+    NodeKind, Outcome, OutputField, OverLimit, Route, SLACK_POST_PROGRAM, SLACK_READ_PROGRAM,
+    Scope, Target, Width, checks_output, slack_post_output, slack_read_output,
 };
 use crate::failure::{FailureClass, FailureReason};
 use crate::template;
@@ -578,6 +578,10 @@ impl<'a> Validator<'a> {
             self.warning(warning.node.as_deref(), warning.line, warning.message);
         }
 
+        if let Some(token) = &definition.token {
+            self.check_token_name(None, token);
+        }
+
         if !self.context.dir_exists {
             self.error(None, 1, "the definition directory is missing");
         }
@@ -750,6 +754,24 @@ impl<'a> Validator<'a> {
         }
     }
 
+    fn check_token_name(&mut self, node: Option<&str>, token: &Located<String>) {
+        let name = token.value.as_str();
+        let valid = name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+        if !valid {
+            self.error(
+                node,
+                token.line,
+                format!(
+                    "token name '{name}' is not valid; use lowercase letters, digits, '-' and \
+                     '_', starting with a letter"
+                ),
+            );
+        }
+    }
+
     fn check_node(&mut self, node: &'a Node) {
         let name = node.name.as_str();
         if !is_safe_node_name(name) {
@@ -761,6 +783,9 @@ impl<'a> Validator<'a> {
                      starting with a letter or digit (it names branches and directories)"
                 ),
             );
+        }
+        if let Some(token) = &node.token {
+            self.check_token_name(Some(name), token);
         }
         match node.kind.value {
             NodeKind::Agent => self.check_agent(node),

@@ -1100,6 +1100,8 @@
     "show_nav_history_buttons": true,
     // Whether or not to show the tab bar buttons.
     "show_tab_bar_buttons": true,
+    // Whether or not to show the split button; shown only when both this and show_tab_bar_buttons are true.
+    "show_split_button": true,
     // Whether or not to show pinned tabs in a separate row.
     // When enabled, pinned tabs appear in a top row and unpinned tabs in a bottom row.
     // When disabled, all tabs appear in a single row (default behavior).
@@ -2839,6 +2841,9 @@
     // Whether a node may declare `files`, the files it collects from a fan-out's branches. On by
     // default.
     "branch_files": true,
+    // Whether a run's merge and push steps use the narrowest token a repository declares for
+    // them (`tokens` of a code repository) instead of its one `token`. On by default.
+    "scoped_tokens": true,
     // The most a single run may cost, in US dollars. Null means no cap; a value at or
     // below 0 also means no cap.
     "run_max_cost_usd": null,

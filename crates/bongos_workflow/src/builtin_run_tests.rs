@@ -437,6 +437,119 @@ fn wait_env_refuses_a_project_declared_token_name() {
     assert!(looked_up.iter().any(|n| n == "MY_PAT"), "{looked_up:?}");
 }
 
+/// Repository `app` whose `ship` token is in the secret `APP_SHIP_TOKEN`, as read with a grant of
+/// it to workflow `t` of the project layer.
+fn app_ship_grants() -> crate::token_policy::TokenGrants {
+    let mut app = crate::token_policy_tests::app_repository();
+    for token in &mut app.named_tokens {
+        if token.name == "ship" {
+            token.secret = "APP_SHIP_TOKEN".to_string();
+        }
+    }
+    crate::token_policy::TokenGrants::Read {
+        repositories: vec![app],
+        grants: vec![crate::token_policy_tests::ship_grant("t", "project", "h1")],
+        source: crate::token_policy::GrantSource::VerifiedProjectFile,
+    }
+}
+
+/// Starts a wait of workflow `t` passing `name` in `with.env`, its node asking for `token`, with
+/// `grants` and a profile binding `SHIP_PAT` to `APP_SHIP_TOKEN`; the start's answer.
+fn start_wait_with_token_env(
+    name: &str,
+    token: Option<&str>,
+    grants: crate::token_policy::TokenGrants,
+) -> Result<(), bongos_workflow_model::Failure> {
+    let repo = repo();
+    let marker = repo.dir.join("ready");
+    fs::write(&marker, "").unwrap();
+    let node = WaitNode::new(FakeClock::new(|_| {}), "gh")
+        .with_vars(Arc::new(|_| Some("secret-value".to_string())));
+    let mut binding = binding(&repo.dir);
+    binding.setup.env = vec![
+        bongos_workflow_model::EnvEdit::secret(
+            "GH_TOKEN".to_string(),
+            "WORK_TOKEN".to_string(),
+            "work-value".to_string(),
+        ),
+        bongos_workflow_model::EnvEdit::secret(
+            "SHIP_PAT".to_string(),
+            "APP_SHIP_TOKEN".to_string(),
+            "ship-value".to_string(),
+        ),
+    ];
+    binding.setup.repositories = vec!["app".to_string()];
+    binding.setup.gate = Some(crate::token_policy_tests::token_facts("t", "project"));
+    binding.setup.token_grants = grants;
+    let token = token.map_or(String::new(), |token| format!("token = \"{token}\"\n"));
+    let with = wait_with(&marker, &format!(", env = [\"{name}\"]"));
+    let definition = parse(&format!(
+        r#"
+schema = 1
+name = "t"
+start = "wait"
+
+[nodes.wait]
+kind = "program"
+use = "wait"
+{token}with = {with}
+routes = [{{ to = "done" }}]
+
+[ends.done]
+kind = "success"
+"#
+    ))
+    .unwrap();
+    let state = RunState::default();
+    let key = NodeKey::new("wait", 1);
+    let result = node
+        .start(BuiltinStart {
+            run: RUN,
+            definition: &definition,
+            state: &state,
+            key: &key,
+            try_number: 1,
+            binding: Some(&binding),
+            facts: crate::runtime::RunFacts::default(),
+            permit: Default::default(),
+            mode: Default::default(),
+            unattended_approvals: false,
+        })
+        .map(|_| ());
+    if result.is_ok() {
+        node.wait_finished(1);
+    }
+    result
+}
+
+#[test]
+fn wait_env_refuses_a_token_the_node_did_not_choose() {
+    for name in ["APP_SHIP_TOKEN", "SHIP_PAT"] {
+        let failure = start_wait_with_token_env(name, None, app_ship_grants()).unwrap_err();
+        assert_eq!(
+            failure.reason,
+            FailureReason::ProgramResultInvalid,
+            "{name}"
+        );
+        assert!(
+            failure
+                .detail
+                .contains("`with.env` cannot pass token ship of app"),
+            "{name}: {}",
+            failure.detail
+        );
+    }
+    // The node that chose `ship` may pass it.
+    start_wait_with_token_env("APP_SHIP_TOKEN", Some("ship"), app_ship_grants()).unwrap();
+}
+
+#[test]
+fn wait_env_passes_any_token_with_the_setting_off() {
+    let off = crate::token_policy::TokenGrants::Off;
+    start_wait_with_token_env("APP_SHIP_TOKEN", None, off.clone()).unwrap();
+    start_wait_with_token_env("APP_SHIP_TOKEN", Some("ship"), off).unwrap();
+}
+
 #[test]
 fn wait_env_copies_an_ordinary_name() {
     let (result, looked_up, _repo) = start_wait_with_env("ORDINARY_VAR");

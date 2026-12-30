@@ -36,7 +36,7 @@ pub(super) fn verify_body(plan: &HostedPlan) -> String {
         condition: None,
         runs_on: control_label(plan),
         environment: None,
-        timeout_minutes: Some(15),
+        timeout_minutes: Some(plan.timing.verify_minutes),
         env,
         steps,
         ..Job::default()

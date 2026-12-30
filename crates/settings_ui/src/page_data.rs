@@ -7523,7 +7523,7 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
-    fn tab_bar_section() -> [SettingsPageItem; 9] {
+    fn tab_bar_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader("Tab Bar"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -7628,7 +7628,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Tab Bar Buttons",
-                description: "Show the tab bar buttons (New, Split Pane, Zoom).",
+                description: "Show the tab bar buttons (New, Split Pane, Zoom). The split button is shown only when both this and Show Split Button are on.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("tab_bar.show_tab_bar_buttons"),
@@ -7644,6 +7644,29 @@ fn window_and_layout_page() -> SettingsPage {
                             .tab_bar
                             .get_or_insert_default()
                             .show_tab_bar_buttons = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Show Split Button",
+                description: "Show the split button in the tab bar buttons. It is shown only when both this and Show Tab Bar Buttons are on.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("tab_bar.show_split_button"),
+                    pick: |settings_content| {
+                        settings_content
+                            .tab_bar
+                            .as_ref()?
+                            .show_split_button
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .tab_bar
+                            .get_or_insert_default()
+                            .show_split_button = value;
                     },
                 }),
                 metadata: None,
@@ -12609,6 +12632,23 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_tab_bar_page_lists_split_button_after_tab_bar_buttons() {
+        let paths: Vec<_> = window_and_layout_page()
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                _ => None,
+            })
+            .collect();
+        let buttons = paths
+            .iter()
+            .position(|path| *path == "tab_bar.show_tab_bar_buttons")
+            .unwrap();
+        assert_eq!(paths[buttons + 1], "tab_bar.show_split_button");
+    }
 
     /// Vim and Helix are chosen through the Base Keymap, never through their own toggles.
     #[test]

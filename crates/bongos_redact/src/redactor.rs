@@ -60,6 +60,19 @@ impl Redactor {
         }
     }
 
+    /// This redactor, also redacting every form of `value` (an empty value, or one already
+    /// stored, changes nothing).
+    pub fn with_value(mut self, value: &SecretValue) -> Self {
+        let value = value.expose();
+        if value.is_empty() {
+            return self;
+        }
+        self.values.extend(escape::forms(value));
+        self.values.sort();
+        self.values.dedup();
+        self
+    }
+
     /// This redactor, reading `marker` where it redacts.
     pub fn with_marker(mut self, marker: impl Into<String>) -> Self {
         self.marker = Some(marker.into());
