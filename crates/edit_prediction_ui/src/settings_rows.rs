@@ -184,10 +184,12 @@ impl KeyRow {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn error(&self) -> Option<&SharedString> {
         self.error.as_ref()
     }
 
+    #[cfg(test)]
     pub(crate) fn field(&self) -> &Entity<Editor> {
         &self.field
     }

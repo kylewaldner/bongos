@@ -129,10 +129,7 @@ async fn reset(window: &WindowHandle<KeyRow>, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-#[gpui::test]
-fn the_copilot_row_and_the_three_key_rows_draw_after_the_active_provider_row(
-    cx: &mut TestAppContext,
-) {
+fn provider_model(cx: &mut TestAppContext) -> bongos_settings_editor::ViewModel {
     cx.update(register);
     let infos: Vec<ExtraInfo> = cx.update(|cx| {
         cx.global::<ExtraRows>()
@@ -160,7 +157,14 @@ fn the_copilot_row_and_the_three_key_rows_draw_after_the_active_provider_row(
             }
         }
     });
-    let model = view_model_with_extras(&schema, &json!({}), &Default::default(), &infos);
+    view_model_with_extras(&schema, &json!({}), &Default::default(), &infos)
+}
+
+#[gpui::test]
+fn the_copilot_row_and_the_three_key_rows_draw_after_the_active_provider_row(
+    cx: &mut TestAppContext,
+) {
+    let model = provider_model(cx);
     let anchors: Vec<&str> = model.extras.iter().map(|e| e.anchor.as_str()).collect();
     // The first row carries the anchor the toolbar button opens the editor at.
     assert_eq!(
@@ -193,10 +197,42 @@ fn the_copilot_row_and_the_three_key_rows_draw_after_the_active_provider_row(
 }
 
 #[gpui::test]
-async fn the_first_row_is_the_target_of_the_providers_path(cx: &mut TestAppContext) {
-    cx.update(register);
-    let first = cx.update(|cx| cx.global::<ExtraRows>().rows()[0].anchor);
-    assert_eq!(first, "edit_predictions.providers");
+fn the_first_row_is_the_target_of_the_providers_path(cx: &mut TestAppContext) {
+    let model = provider_model(cx);
+    let entries = model.entries();
+    // Resolve the path as the editor does: a row with that path, or an extra with that anchor.
+    let target = entries
+        .iter()
+        .position(|entry| {
+            let text = format!("{entry:?}");
+            if let Some(extra) = text
+                .strip_prefix("Extra(")
+                .and_then(|rest| rest.strip_suffix(')'))
+            {
+                let extra: usize = extra.parse().unwrap();
+                model.extras[extra].anchor == "edit_predictions.providers"
+            } else if let Some(row) = text
+                .strip_prefix("Row(")
+                .and_then(|rest| rest.strip_suffix(')'))
+            {
+                let (section, row) = row.split_once(", ").unwrap();
+                model.sections[section.parse::<usize>().unwrap()].rows
+                    [row.parse::<usize>().unwrap()]
+                .path
+                .to_string()
+                    == "edit_predictions.providers"
+            } else {
+                false
+            }
+        })
+        .expect("the path resolves to an entry");
+    assert_eq!(format!("{:?}", entries[target]), "Extra(0)");
+    assert_eq!(format!("{:?}", entries[target - 1]), "Row(0, 0)");
+    assert_eq!(
+        model.sections[0].rows[0].path.to_string(),
+        "edit_predictions.provider"
+    );
+    assert_eq!(model.extras[0].label, "GitHub Copilot");
 }
 
 #[gpui::test]
@@ -204,10 +240,14 @@ async fn confirming_a_key_stores_it_through_the_credentials_provider(cx: &mut Te
     let credentials = Arc::new(TestCredentials::default());
     let (window, key_state) = open_row(None, credentials.clone(), cx);
     assert_eq!(row_state(&window, cx), RowState::Missing);
-    let placeholder_empty = window
-        .read_with(cx, |row, cx| row.field().read(cx).text(cx).is_empty())
+    let (text, placeholder) = window
+        .update(cx, |row, _, cx| {
+            row.field()
+                .update(cx, |field, cx| (field.text(cx), field.placeholder_text(cx)))
+        })
         .unwrap();
-    assert!(placeholder_empty, "the field starts empty: {NO_KEY_TEXT}");
+    assert!(text.is_empty(), "the field starts empty");
+    assert_eq!(placeholder.as_deref(), Some(NO_KEY_TEXT));
 
     confirm(&window, "sekret", cx).await;
 
