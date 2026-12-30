@@ -591,7 +591,10 @@ impl Refresher {
                 step.error = Some(error);
             }
         }
-        linear.update(cx, |linear, _| linear.note_low_requests());
+        linear.update(cx, |linear, cx| {
+            linear.note_low_requests();
+            linear.publish_status(cx);
+        });
         crate::chips::changed(cx);
         step
     }
