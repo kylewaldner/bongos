@@ -1,5 +1,5 @@
 use crate::{
-    Alignment, CodeBlockStyle, ListKind, Node, NodeKind, Structure, legacy, parse,
+    Alignment, CodeBlockStyle, InlineRun, ListKind, Node, NodeKind, Structure, legacy, parse,
     parse_with_structure, structure,
 };
 
@@ -96,7 +96,18 @@ fn every_block_kind_has_its_node() {
         ]
     );
     for node in tree.nodes() {
-        assert!(node.inlines.is_empty());
+        if !matches!(
+            node.kind,
+            NodeKind::Paragraph | NodeKind::Heading { .. } | NodeKind::ListItem { .. }
+        ) {
+            assert!(node.inlines.is_empty());
+        }
+        if !matches!(
+            node.kind,
+            NodeKind::TableHead { .. } | NodeKind::TableRow { .. }
+        ) {
+            assert!(node.cell_inlines.is_empty());
+        }
         if !matches!(node.kind, NodeKind::ListItem { .. }) {
             assert_eq!(node.marker, None);
             assert_eq!(node.content_column, None);
@@ -515,4 +526,319 @@ fn parse_gives_the_legacy_index_on_fixtures_and_generated_texts() {
         assert_eq!(both_tree, tree, "{text:?}");
         check_tree(text, tree.blocks(), 0..text.len());
     }
+}
+
+fn text_run(text: &str, source: &str, needle: &str) -> InlineRun {
+    let start = source.find(needle).expect("needle in source");
+    InlineRun::Text {
+        range: start..start + needle.len(),
+        text: text.to_string(),
+    }
+}
+
+/// The inline runs of the first node of the given kind of `source`.
+fn first_inlines(source: &str) -> Vec<InlineRun> {
+    structure(source).blocks()[0].inlines.clone()
+}
+
+#[test]
+fn text_run_is_plain_text() {
+    assert_eq!(
+        first_inlines("hello world"),
+        vec![text_run("hello world", "hello world", "hello world")]
+    );
+}
+
+#[test]
+fn code_run_holds_the_span_content() {
+    let source = "a `b c` d";
+    assert_eq!(
+        first_inlines(source),
+        vec![
+            text_run("a ", source, "a "),
+            InlineRun::Code {
+                range: 2..7,
+                text: "b c".into()
+            },
+            text_run(" d", source, " d"),
+        ]
+    );
+}
+
+#[test]
+fn strong_run_has_children() {
+    let source = "x **bold** y";
+    let runs = first_inlines(source);
+    assert_eq!(
+        runs[1],
+        InlineRun::Strong {
+            range: 2..10,
+            children: vec![text_run("bold", source, "bold")]
+        }
+    );
+}
+
+#[test]
+fn emphasis_run_has_children() {
+    let source = "x *it* y";
+    assert_eq!(
+        first_inlines(source)[1],
+        InlineRun::Emphasis {
+            range: 2..6,
+            children: vec![text_run("it", source, "it")]
+        }
+    );
+}
+
+#[test]
+fn strikethrough_run_has_children() {
+    let source = "x ~~gone~~ y";
+    assert_eq!(
+        first_inlines(source)[1],
+        InlineRun::Strikethrough {
+            range: 2..10,
+            children: vec![text_run("gone", source, "gone")]
+        }
+    );
+}
+
+#[test]
+fn link_run_has_dest_title_and_children() {
+    let source = "see [the *docs*](http://a.b/c \"T\") now";
+    let runs = first_inlines(source);
+    let InlineRun::Link {
+        range,
+        dest,
+        title,
+        children,
+    } = &runs[1]
+    else {
+        panic!("expected a link, got {:?}", runs[1]);
+    };
+    assert_eq!(&source[range.clone()], "[the *docs*](http://a.b/c \"T\")");
+    assert_eq!(dest, "http://a.b/c");
+    assert_eq!(title, "T");
+    assert_eq!(children.len(), 2);
+    assert_eq!(children[0], text_run("the ", source, "the "));
+    assert!(matches!(children[1], InlineRun::Emphasis { .. }));
+}
+
+#[test]
+fn image_run_has_alt_children() {
+    let source = "![alt text](p.png)";
+    assert_eq!(
+        first_inlines(source),
+        vec![InlineRun::Image {
+            range: 0..source.len(),
+            dest: "p.png".into(),
+            title: String::new(),
+            children: vec![text_run("alt text", source, "alt text")]
+        }]
+    );
+}
+
+#[test]
+fn soft_break_run() {
+    let source = "one\ntwo";
+    assert_eq!(
+        first_inlines(source),
+        vec![
+            text_run("one", source, "one"),
+            InlineRun::SoftBreak { range: 3..4 },
+            text_run("two", source, "two"),
+        ]
+    );
+}
+
+#[test]
+fn hard_break_runs_from_spaces_and_backslash() {
+    for source in ["one  \ntwo", "one\\\ntwo"] {
+        let runs = first_inlines(source);
+        assert_eq!(runs.len(), 3, "{source:?}: {runs:?}");
+        assert!(matches!(runs[1], InlineRun::HardBreak { .. }));
+        assert_eq!(runs[0], text_run("one", source, "one"));
+        assert_eq!(runs[2], text_run("two", source, "two"));
+    }
+}
+
+#[test]
+fn inline_html_run() {
+    let source = "a <b>x</b> c";
+    let runs = first_inlines(source);
+    assert_eq!(
+        runs[1],
+        InlineRun::Html {
+            range: 2..5,
+            html: "<b>".into()
+        }
+    );
+    assert_eq!(
+        runs[3],
+        InlineRun::Html {
+            range: 6..10,
+            html: "</b>".into()
+        }
+    );
+}
+
+#[test]
+fn escapes_and_entities_are_decoded_into_one_text_run() {
+    let source = "a\\*b &amp; &copy;";
+    let runs = first_inlines(source);
+    assert_eq!(
+        runs,
+        vec![InlineRun::Text {
+            range: 0..source.len(),
+            text: "a*b & \u{a9}".into()
+        }]
+    );
+}
+
+#[test]
+fn runs_nest() {
+    let source = "**a *b `c` d* e**";
+    let runs = first_inlines(source);
+    assert_eq!(runs.len(), 1);
+    let InlineRun::Strong { children, range } = &runs[0] else {
+        panic!("{runs:?}");
+    };
+    assert_eq!(*range, 0..source.len());
+    assert_eq!(children.len(), 3);
+    let InlineRun::Emphasis { children, .. } = &children[1] else {
+        panic!("{children:?}");
+    };
+    assert_eq!(children.len(), 3);
+    assert_eq!(
+        children[1],
+        InlineRun::Code {
+            range: 7..10,
+            text: "c".into()
+        }
+    );
+}
+
+#[test]
+fn code_and_html_blocks_have_no_runs() {
+    let tree = structure("```\n*x*\n```\n\n<div>\n*y*\n</div>\n\n    z\n");
+    for node in tree.nodes() {
+        assert!(node.inlines.is_empty(), "{:?}", node.kind);
+    }
+}
+
+#[test]
+fn tight_list_items_hold_runs_directly() {
+    let source = "- a *b*\n  - c\n- d\n";
+    let tree = structure(source);
+    let found: Vec<(usize, Vec<InlineRun>)> = items(&tree)
+        .into_iter()
+        .map(|item| (item.list_depth, item.inlines.clone()))
+        .collect();
+    assert_eq!(found.len(), 3);
+    assert_eq!(found[0].0, 1);
+    assert_eq!(found[0].1.len(), 2);
+    assert_eq!(found[0].1[0], text_run("a ", source, "a "));
+    assert!(matches!(found[0].1[1], InlineRun::Emphasis { .. }));
+    assert_eq!(found[1], (2, vec![text_run("c", source, "c")]));
+    assert_eq!(found[2], (1, vec![text_run("d", source, "d")]));
+}
+
+#[test]
+fn loose_list_items_hold_runs_in_paragraphs() {
+    let source = "- a\n\n  - b\n\n  - e\n\n- c\n";
+    let tree = structure(source);
+    for item in items(&tree) {
+        assert!(item.inlines.is_empty());
+    }
+    let paragraphs: Vec<Vec<InlineRun>> = tree
+        .nodes()
+        .filter(|node| node.kind == NodeKind::Paragraph)
+        .map(|node| node.inlines.clone())
+        .collect();
+    assert_eq!(
+        paragraphs,
+        vec![
+            vec![text_run("a", source, "a")],
+            vec![text_run("b", source, "b")],
+            vec![text_run("e", source, "e")],
+            vec![text_run("c", source, "c")],
+        ]
+    );
+}
+
+#[test]
+fn headings_and_block_quotes_hold_runs() {
+    let source = "# *h* t\n\n> q **s**\n\nSetext `c`\n===\n";
+    let tree = structure(source);
+    let heading = &tree.blocks()[0];
+    assert!(matches!(heading.inlines[0], InlineRun::Emphasis { .. }));
+    assert_eq!(heading.inlines[1], text_run(" t", source, " t"));
+    let quote = &tree.blocks()[1];
+    assert!(quote.inlines.is_empty());
+    let para = &quote.children[0];
+    assert_eq!(para.inlines[0], text_run("q ", source, "q "));
+    assert!(matches!(para.inlines[1], InlineRun::Strong { .. }));
+    let setext = &tree.blocks()[2];
+    assert_eq!(setext.inlines[0], text_run("Setext ", source, "Setext "));
+    assert!(matches!(setext.inlines[1], InlineRun::Code { .. }));
+}
+
+#[test]
+fn table_cells_hold_runs() {
+    let source = "| a *b* | `c` |\n|---|---|\n| d | **e** &amp; |\n";
+    let tree = structure(source);
+    let table = &tree.blocks()[0];
+    let head = &table.children[0];
+    let row = &table.children[1];
+    assert!(head.inlines.is_empty() && row.inlines.is_empty());
+    let NodeKind::TableHead { cells } = &head.kind else {
+        panic!()
+    };
+    assert_eq!(head.cell_inlines.len(), cells.len());
+    assert_eq!(head.cell_inlines[0].len(), 2);
+    assert_eq!(head.cell_inlines[0][0], text_run("a ", source, "a "));
+    assert!(matches!(
+        head.cell_inlines[0][1],
+        InlineRun::Emphasis { .. }
+    ));
+    assert!(matches!(head.cell_inlines[1][0], InlineRun::Code { .. }));
+    let NodeKind::TableRow { cells } = &row.kind else {
+        panic!()
+    };
+    assert_eq!(row.cell_inlines.len(), cells.len());
+    assert_eq!(row.cell_inlines[0], vec![text_run("d", source, "d")]);
+    assert!(matches!(row.cell_inlines[1][0], InlineRun::Strong { .. }));
+    assert!(matches!(
+        &row.cell_inlines[1][1],
+        InlineRun::Text { text, .. } if text == " &"
+    ));
+}
+
+fn check_ranges(source: &str, runs: &[InlineRun]) {
+    for run in runs {
+        let range = run.range();
+        assert!(range.start <= range.end && range.end <= source.len());
+        assert!(
+            source.is_char_boundary(range.start) && source.is_char_boundary(range.end),
+            "{run:?}"
+        );
+        check_ranges(source, run.children());
+    }
+}
+
+#[test]
+fn every_run_range_is_on_char_boundaries() {
+    let source = "# h\u{e9}llo *\u{4e16}\u{754c}*\n\n\
+        caf\u{e9} **b\u{f6}ld** `c\u{e0}` [l\u{fc}](u \"t\u{e9}\") ![\u{e4}](i)\\\n\
+        x &copy; \u{1f600} <i>y</i>  \nz ~~s~~\n\n\
+        - \u{e9} *a*\n- b\n\n| \u{e9} | *b* |\n|-|-|\n| \u{1f600} | `c` |\n";
+    let tree = structure(source);
+    let mut seen = 0;
+    for node in tree.nodes() {
+        check_ranges(source, &node.inlines);
+        for cell in &node.cell_inlines {
+            check_ranges(source, cell);
+        }
+        seen += node.inlines.len() + node.cell_inlines.iter().map(Vec::len).sum::<usize>();
+    }
+    assert!(seen > 15, "{seen}");
 }
