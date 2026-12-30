@@ -4,24 +4,50 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, LinkType, Options, Pars
 use smallvec::SmallVec;
 
 use crate::index::{CodeFences, Element, ElementKind, MarkdownIndex, TableRow};
+use crate::structure::{self, Structure};
+
+/// The pulldown-cmark options of every parse: only tables, task lists and strikethrough are
+/// enabled beyond CommonMark, so no model ever claims characters the text does not have.
+pub(crate) const OPTIONS: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::ENABLE_STRIKETHROUGH);
+
+/// A consumer of the parser's events, each with its byte range into the text.
+pub(crate) trait Sink {
+    fn event(&mut self, event: &Event<'_>, range: Range<usize>);
+}
+
+/// The one walk over `text`: every event goes to every sink, in order.
+fn walk(text: &str, sinks: &mut [&mut dyn Sink]) {
+    for (event, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
+        for sink in sinks.iter_mut() {
+            sink.event(&event, range.clone());
+        }
+    }
+}
 
 /// Parses `text` into an index of byte ranges into `text`. Only tables, task
 /// lists and strikethrough are enabled beyond CommonMark, so the index never
 /// claims characters the text does not have.
 pub fn parse(text: &str) -> MarkdownIndex {
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
-    let mut builder = Builder {
-        text,
-        elements: Vec::new(),
-        stack: Vec::new(),
-        table: None,
-        row: None,
-    };
-    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
-        builder.event(event, range);
-    }
+    let mut builder = Builder::new(text);
+    walk(text, &mut [&mut builder]);
     builder.finish()
+}
+
+/// Parses `text` into its tree of blocks (see [`Structure`]).
+pub fn structure(text: &str) -> Structure {
+    let mut builder = structure::Builder::new(text);
+    walk(text, &mut [&mut builder]);
+    builder.finish()
+}
+
+/// Both [`parse`] and [`structure`] of `text`, from one walk.
+pub fn parse_with_structure(text: &str) -> (MarkdownIndex, Structure) {
+    let mut index = Builder::new(text);
+    let mut tree = structure::Builder::new(text);
+    walk(text, &mut [&mut index, &mut tree]);
+    (index.finish(), tree.finish())
 }
 
 #[derive(Default)]
@@ -42,7 +68,23 @@ struct Builder<'a> {
     row: Option<TableRow>,
 }
 
-impl Builder<'_> {
+impl Sink for Builder<'_> {
+    fn event(&mut self, event: &Event<'_>, range: Range<usize>) {
+        self.on_event(event, range);
+    }
+}
+
+impl<'a> Builder<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            elements: Vec::new(),
+            stack: Vec::new(),
+            table: None,
+            row: None,
+        }
+    }
+
     fn byte(&self, offset: usize) -> Option<u8> {
         self.text.as_bytes().get(offset).copied()
     }
@@ -89,7 +131,7 @@ impl Builder<'_> {
         }
     }
 
-    fn event(&mut self, event: Event<'_>, range: Range<usize>) {
+    fn on_event(&mut self, event: &Event<'_>, range: Range<usize>) {
         if !matches!(event, Event::End(_))
             && let Some(top) = self.stack.last_mut()
         {
@@ -97,9 +139,9 @@ impl Builder<'_> {
         }
         match event {
             Event::Start(tag) => self.start(tag, range),
-            Event::End(end) => self.end(end),
+            Event::End(end) => self.end(*end),
             Event::Code(code) => {
-                self.add_alt(&code);
+                self.add_alt(code);
                 let n = self.run(range.start, range.end, b'`');
                 let mut markup = SmallVec::new();
                 if n > 0 && range.len() >= 2 * n {
@@ -113,7 +155,7 @@ impl Builder<'_> {
                     line_level: false,
                 });
             }
-            Event::Text(text) => self.add_alt(&text),
+            Event::Text(text) => self.add_alt(text),
             Event::SoftBreak | Event::HardBreak => self.add_alt(" "),
             Event::Rule => {
                 let range = self.trim_end(range);
@@ -126,7 +168,7 @@ impl Builder<'_> {
                     line_level: true,
                 });
             }
-            Event::TaskListMarker(checked) => self.task(checked, range),
+            Event::TaskListMarker(checked) => self.task(*checked, range),
             _ => {}
         }
     }
@@ -169,7 +211,7 @@ impl Builder<'_> {
         }
     }
 
-    fn start(&mut self, tag: Tag<'_>, range: Range<usize>) {
+    fn start(&mut self, tag: &Tag<'_>, range: Range<usize>) {
         let mut frame = Frame {
             content_end: range.start,
             ..Frame::default()
@@ -337,7 +379,7 @@ impl Builder<'_> {
                 ..
             } => {
                 frame.is_image = true;
-                if link_type == LinkType::Inline {
+                if *link_type == LinkType::Inline {
                     frame.element = Some(self.push(
                         ElementKind::Image {
                             alt: String::new(),
