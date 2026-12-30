@@ -4,6 +4,10 @@
 //! only, a loopback url from an environment variable so tests and smoke runs can point a client at
 //! a local fake server.
 
+mod secret;
+
+pub use secret::{Secret, SecretKind, clean_message};
+
 use http_client::{Host, Url};
 
 /// How the resolved endpoint ends.
@@ -134,3 +138,6 @@ mod tests {
         assert!(Endpoint::from_env(var, DEFAULT, TrailingSlash::Add) == DEFAULT);
     }
 }
+
+#[cfg(test)]
+mod secret_tests;
