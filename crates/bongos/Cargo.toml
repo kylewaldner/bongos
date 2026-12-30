@@ -225,7 +225,6 @@ serde_json.workspace = true
 session.workspace = true
 settings.workspace = true
 settings_profile_selector.workspace = true
-settings_ui.workspace = true
 shellexpand.workspace = true
 smol.workspace = true
 snippet_provider.workspace = true
@@ -286,6 +285,7 @@ image.workspace = true
 [dev-dependencies]
 bongos_buffers = { workspace = true, features = ["test-support"] }
 bongos_server = { workspace = true, features = ["test-support"] }
+bongos_settings_editor = { workspace = true, features = ["test-support"] }
 bongos_settings_model.workspace = true
 bongos_shell_env = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["gpui"] }
@@ -307,6 +307,7 @@ workspace = { workspace = true, features = ["test-support"] }
 image.workspace = true
 search = { workspace = true, features = ["test-support"] }
 bongos_inbox_model.workspace = true
+bongos_buffers_model.workspace = true
 tempfile.workspace = true
 ttf-parser = "0.25"
 

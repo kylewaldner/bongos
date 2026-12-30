@@ -132,11 +132,23 @@ never shows, and the setup commands and General Settings say that setup is off.
 
 ## Settings editor
 
-The settings editor is a page in the center pane that shows every setting with its description, its
-default and a control to change it. Open it from the bongos menu (Settings, then Settings Editor) or
-run `settings: open editor` from the command palette. The palette also has `settings: save`,
+The settings editor is the one settings screen: a page in the center pane that shows every setting
+with its description, its default and a control to change it. There is no second settings window.
+Open it with `ctrl-,` (`cmd-,` on macOS), from the bongos menu (Settings, then Settings Editor) or by running
+`settings: open editor` from the command palette. The palette also has `settings: save`,
 `settings: apply` and `settings: revert`. The editor is on by default; set `settings_editor.enabled`
-to `false` to turn it off, and the four commands leave the palette.
+to `false` to turn it off. The four commands leave the palette, and opening the editor shows a line
+that says it is off and how to turn it on.
+
+**Links.** `bongos://settings/<path>` opens the editor at one setting, for example
+`bongos://settings/emacs.macos_meta_key`. A path that names no setting shows "No setting named" and
+the path.
+
+**Language Models.** This section lists the language model providers. Sign-in and keys here take
+effect at once and are not staged. An API key, for an OpenAI-compatible provider or any other, is kept
+in the system credentials store, never in your settings file. The edit prediction providers have
+their key rows in the editor too, with the same storage. A provider's Configure sub page closes with `C-g`, and every key field and
+Reset button on it is reachable with Tab.
 
 **Save versus Apply.** Changes are staged in the editor until you save them. Save writes your
 settings file and nothing else; the header then says "Saved, not yet applied". Apply writes the file
@@ -164,6 +176,8 @@ an unknown key) is listed as a problem, and its row shows the raw value.
   with it;
 - `x-hidden` only with a non-empty reason, and the setting added to the pinned list in
   `coverage_tests.rs`.
+
+A schema entry is all a setting needs: the settings page builds its row from it, with no page code to write.
 
 ## Importing settings
 
@@ -4777,17 +4791,6 @@ A few files that every feature once edited by hand each have one source:
 - `script/bongos/shared-files-check` fails on a hand-written copy of the palette gate (use `command_palette_hooks::FeatureGate`), on a `settings_content()` literal in the settings importer that does not end with `..Default::default()`, on an explicit `crates/<name>` workspace member the `crates/*` glob already covers, and on a tracked folder under `crates/` with no `Cargo.toml`.
 
 To regenerate, edit the source and run `script/bongos/assemble-settings` or `script/bongos/emacs-macos-keymap`; each writes only when the output changes. With `--check` each writes nothing and exits 1 with a diff when the output is stale, which is what `script/bongos/check` runs. A leftover folder under `crates/` with no `Cargo.toml` stops cargo; delete it.
-
-### Settings row guards
-
-The settings page has tests, in `crates/settings_ui/src/row_guard_tests.rs`, that stop removed settings
-from coming back as rows:
-
-- every row's key must be read by code outside the `settings`, `settings_content`, `settings_json` and
-  `settings_ui` crates, or be listed in `ROWS_WITHOUT_READER` with a reason;
-- no key may appear on two pages, unless it is listed in `KEYS_ON_TWO_PAGES` with a reason.
-
-Run them with `BONGOS_TEST_FILTER=row_guard script/bongos/test settings_ui`.
 
 ## Layout
 

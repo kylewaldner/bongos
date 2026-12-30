@@ -2,10 +2,7 @@
 //! hidden `project-tree-mode` buffer over a `ProjectPanel`, an `outline-mode` buffer over an `OutlinePanel`, a `debugger-mode` buffer over a
 //! `DebugPanel` and a `git-mode` buffer over a `GitPanel` instead of the docked panels, and the
 //! show commands put them in a side window at their default width (the tree, outline and git panel
-//! on the right). The
-//! settings are a `settings-mode` buffer over the settings view: the open-settings command shows
-//! it in the active window, and makes it only then, so no workspace
-//! holds one until the command is run.
+//! on the right).
 
 use std::{rc::Rc, sync::Arc};
 
@@ -13,14 +10,11 @@ use bongos_buffers_core::surface::{self, Side, SurfaceSize, SurfaceSpec};
 use collections::HashMap;
 use debugger_ui::debugger_panel::DebugPanel;
 use git_ui::{git_panel::GitPanel, git_panel_settings::GitPanelSettings};
-use gpui::{
-    App, AppContext as _, Context, Entity, EntityId, Global, Pixels, WeakEntity, Window, actions,
-};
+use gpui::{App, Context, Entity, EntityId, Global, Pixels, WeakEntity, Window, actions};
 use outline_panel::{OutlinePanel, outline_panel_settings::OutlinePanelSettings};
 use project::{Fs, Project, ProjectEntryId, WorktreeId};
 use project_panel::{ProjectPanel, project_panel_settings::ProjectPanelSettings};
 use settings::{Settings as _, SettingsStore};
-use settings_ui::SettingsWindow;
 use workspace::{ModeName, ShowRule, Workspace, buffers::SurfaceEvent};
 
 actions!(
@@ -62,15 +56,6 @@ mod debugger {
 
 pub use debugger::Show as ShowDebugger;
 
-/// The share of the window the settings take on their side.
-const SETTINGS_SHARE: f32 = 0.6;
-
-/// Set while the open-settings command shows the settings, so the surface's constructor makes the
-/// view then and not when a workspace is set up.
-struct SettingsRequested;
-
-impl Global for SettingsRequested {}
-
 /// The height the debugger takes along the bottom, where the panel docked before.
 const DEBUGGER_SIZE: f32 = 300.;
 
@@ -105,8 +90,6 @@ impl Global for Surfaces {}
 pub fn init(cx: &mut App) {
     cx.default_global::<Surfaces>();
     register_surfaces(cx);
-    register_settings(cx);
-    settings_ui::set_embed_hook(Rc::new(show_settings), cx);
     cx.observe_global::<SettingsStore>(register_surfaces)
         .detach();
     cx.observe_new(
@@ -145,36 +128,6 @@ pub fn init(cx: &mut App) {
         },
     )
     .detach();
-}
-
-/// Shows the settings as a buffer in the workspace's window.
-fn show_settings(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    cx.set_global(SettingsRequested);
-    workspace::buffers::show_surface::<SettingsWindow>(workspace, true, window, cx);
-    cx.remove_global::<SettingsRequested>();
-}
-
-fn register_settings(cx: &mut App) {
-    surface::register_surface(
-        SurfaceSpec::<SettingsWindow> {
-            title: "Settings".into(),
-            mode: ModeName::new("settings-mode"),
-            side: Side::Right,
-            size: SurfaceSize::Fraction(SETTINGS_SHARE),
-            constructor: Rc::new(|_, window, cx| {
-                if !cx.has_global::<SettingsRequested>() {
-                    return None;
-                }
-                let original_window = window
-                    .window_handle()
-                    .downcast::<workspace::MultiWorkspace>();
-                Some(cx.new(|cx| SettingsWindow::new_embedded(original_window, window, cx)))
-            }),
-            on_active: None,
-            show_rule: ShowRule::Moves,
-        },
-        cx,
-    );
 }
 
 /// The side the project tree, outline and git surfaces open on.

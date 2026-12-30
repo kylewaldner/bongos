@@ -143,6 +143,7 @@ fn connect(token: Option<&Token>, cx: &mut App) {
         sync.update(cx, |sync, cx| {
             sync.set_token(token.is_some(), client);
             sync.publish_status(cx);
+            cx.notify();
         });
     }
 }
@@ -212,6 +213,7 @@ fn submit_token(workspace: WeakEntity<Workspace>, token: Token, cx: &mut App) {
             sync.update(cx, |sync, cx| {
                 sync.accept_token(client);
                 sync.publish_status(cx);
+                cx.notify();
             });
         }
         workspace
@@ -250,6 +252,7 @@ pub(crate) fn clear_token(_: &mut Workspace, _: &mut Window, cx: &mut Context<Wo
                             sync.update(cx, |sync, cx| {
                                 sync.set_token(false, None);
                                 sync.publish_status(cx);
+                                cx.notify();
                             });
                         }
                         "Linear token removed".to_string()

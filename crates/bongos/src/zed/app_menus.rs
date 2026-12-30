@@ -76,10 +76,13 @@ mod tests {
         match settings.items.first() {
             Some(MenuItem::Action { name, action, .. }) => {
                 assert_eq!(name.as_ref(), "Settings Editor");
-                assert_eq!(action.name(), "settings::OpenEditor");
+                assert_eq!(action.name(), "bongos::OpenSettings");
             }
             _ => panic!("the first Settings item is an action"),
         }
+        let mut names = Vec::new();
+        item_names(&settings.items, &mut names);
+        assert!(!names.iter().any(|name| name == "Open Settings"));
     }
 
     #[gpui::test]

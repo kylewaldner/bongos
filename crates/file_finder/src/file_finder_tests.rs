@@ -4918,7 +4918,7 @@ async fn test_filename_preferred_over_directory_match(cx: &mut TestAppContext) {
             "/src",
             json!({
                 "crates": {
-                    "settings_ui": {
+                    "settings_pages": {
                         "src": {
                             "pages": {
                                 "audio_test_window.rs": "",

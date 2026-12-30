@@ -75,8 +75,13 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
         "ProjectSearchBar in_replace",
         "Editor mode=single_line",
     ],
-    &["Workspace", "Pane", "SettingsWindow"],
-    &["Workspace", "Pane", "SettingsWindow", "NavigationMenu"],
+    &["Workspace", "Pane", "SettingsEditor"],
+    &[
+        "Workspace",
+        "Pane",
+        "SettingsEditor",
+        "SettingsEditorSubPage",
+    ],
     &["Workspace", "Pane", "Terminal"],
     &[
         "Workspace",
