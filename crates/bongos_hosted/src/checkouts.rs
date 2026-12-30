@@ -478,8 +478,10 @@ async fn clone_fresh(
         let Err(stderr) = result else {
             return Ok(());
         };
-        if fs::symlink_metadata(clone).is_ok() {
-            let _ = remove(clone);
+        // A clone that cannot be removed would make the next attempt fail with "already exists",
+        // hiding the real failure; so the removal is tried twice and the original failure wins.
+        if fs::symlink_metadata(clone).is_ok() && remove(clone).is_err() && remove(clone).is_err() {
+            return Err(stderr);
         }
         let retry = attempt < setup.clone_attempts
             && classify_git_failure(&stderr) != FailureReason::HostingRateLimit
@@ -513,10 +515,13 @@ pub(crate) fn is_transient_git_failure(stderr: &str) -> bool {
         "operation timed out",
         "transfer closed",
         "unexpected disconnect",
-        "ssl",
+        "ssl_read",
+        "ssl_error_syscall",
+        "ssl connection",
+        "gnutls",
         "index-pack failed",
         "returned error: 50",
-        "stalled",
+        "git clone stalled",
     ];
     const REFUSED: &[&str] = &[
         "authentication failed",
@@ -722,8 +727,11 @@ async fn run_until(
     command
         .stdin(util::command::Stdio::null())
         .stdout(util::command::Stdio::piped())
-        .stderr(util::command::Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(util::command::Stdio::piped());
+    if deadline.is_some() {
+        // Only a command with a deadline is dropped while it runs; stop git then.
+        command.kill_on_drop(true);
+    }
     let output = match deadline {
         None => command.output().await,
         Some(limit) => {

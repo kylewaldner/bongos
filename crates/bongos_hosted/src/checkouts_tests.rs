@@ -1050,6 +1050,8 @@ fn transient_git_failures_are_told_from_refusals() {
         "fatal: early EOF\nfatal: index-pack failed",
         "fatal: unable to access 'https://x/y.git/': Could not resolve host: x",
         "git clone stalled: no end within 1800s; stopped",
+        "error: RPC failed; curl 56 GnuTLS recv error (-54): Error in the pull function.",
+        "fatal: unable to access 'https://x/y.git/': GnuTLS recv error (-110)",
     ] {
         assert!(is_transient_git_failure(transient), "{transient}");
     }
@@ -1059,6 +1061,8 @@ fn transient_git_failures_are_told_from_refusals() {
         "fatal: unable to access 'https://x/y.git/': The requested URL returned error: 403",
         "fatal: '/no/such/path' does not appear to be a git repository",
         "fatal: could not read Username for 'https://x': terminal prompts disabled",
+        "fatal: unable to access 'https://x/y.git/': SSL certificate problem: unable to get local issuer certificate",
+        "fatal: the helper is installed but the clone failed",
         "",
     ] {
         assert!(!is_transient_git_failure(refused), "{refused}");
