@@ -4,8 +4,8 @@
 //! The grants are read when a step asks for a token, from the project's verified definitions as
 //! they are then, so a grant withdrawn or added while a run is live is seen at the next call; the
 //! source keeps nothing between calls. A read that cannot be made answers [`TokenGrants::Unread`]
-//! and the run holds only its repositories' default tokens. The whole of it is off while
-//! `workflows.scoped_tokens` is off.
+//! and the run holds only its repositories' default tokens. `workflows.scoped_tokens` is on by
+//! default; turned off, none of this runs and every step uses its repository's one token.
 //!
 //! Each node start reads the grants afresh (so nodes of one run may differ), and
 //! [`node_edits`] leaves the node's environment exactly one token of each repository: the one its
@@ -47,10 +47,12 @@ impl GrantSource {
 }
 
 /// The token grants of a run's project as its verified `project.toml` holds them now. The
-/// default, which a binding never handed to a node start holds, is off.
+/// `Default` value is [`TokenGrants::Off`], held only by a binding no node start has filled in
+/// yet: a node start reads the grants while `workflows.scoped_tokens` is on (its default).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum TokenGrants {
-    /// `workflows.scoped_tokens` is off: a step uses the token it always did.
+    /// `workflows.scoped_tokens` was turned off: a step uses its repository's one token and the
+    /// statements are ignored.
     #[default]
     Off,
     /// What the project declares; both lists are empty when it declares neither.
@@ -146,8 +148,11 @@ impl TokenRefusal {
 /// With the grants [`TokenGrants::Off`], or for a repository without a `tokens` table, the edits
 /// are returned unchanged and the statements ignored. With the grants
 /// [`TokenGrants::Unread`] only the default is held: a node or workflow that asks for a token by
-/// name is refused, naming why the grants were not read, and otherwise the edits keep no token
-/// but the defaults, as [`defaults_only`] tells them apart with `declared` (the repositories
+/// name is refused, naming why the grants were not read, unless the run's repository is in
+/// `declared` with no other token and not in `named_tokens` (what
+/// [`crate::repo_access::declared_with_named_tokens`] gives), that is with one `token` and no
+/// `tokens` table, where the statement falls back to that default. Otherwise the edits keep no
+/// token but the defaults, as [`defaults_only`] tells them apart with `declared` (the repositories
 /// [`crate::repo_access::declared`] gives). The run's repository is refused there only when it is
 /// neither in `declared` nor in `declared_names` (what [`crate::repo_access::declared_names`]
 /// gives): one declared without a token or a URL has no token to tell apart.
@@ -155,6 +160,7 @@ pub fn node_edits(
     edits: Vec<EnvEdit>,
     declared: &[RepoAccess],
     declared_names: &[String],
+    named_tokens: &[String],
     grants: &TokenGrants,
     facts: Option<&GateFacts>,
     workflow_statement: Option<&str>,
@@ -172,8 +178,26 @@ pub fn node_edits(
                 workflow: facts.map_or(UNKNOWN, |facts| &facts.workflow).to_string(),
                 reason,
             };
+            // A statement names a token of the run's repository. One declared with its one `token`
+            // and no `tokens` table holds no token but that default, so the statement falls back
+            // to it, as it did before statements were read. Any other repository (one with a
+            // `tokens` table, one this process cannot see, or none known) is refused: which secret
+            // the statement names cannot be told without the grants.
             if let Some(token) = node_statement.or(workflow_statement) {
-                return Err(refuse(token, reason.clone()));
+                let single_token = facts
+                    .and_then(|facts| facts.repository.as_deref())
+                    .is_some_and(|repository| {
+                        let mut entries = declared
+                            .iter()
+                            .filter(|access| access.name == repository)
+                            .peekable();
+                        entries.peek().is_some()
+                            && entries.all(|access| access.other_tokens.is_empty())
+                            && !named_tokens.iter().any(|name| name == repository)
+                    });
+                if !single_token {
+                    return Err(refuse(token, reason.clone()));
+                }
             }
             // A repository whose declaration this process cannot see has tokens that cannot be
             // told from other secrets, so its node holds no token at all: it is refused.
@@ -303,11 +327,23 @@ fn defaults_only(edits: Vec<EnvEdit>, declared: &[RepoAccess]) -> Vec<EnvEdit> {
         .collect()
 }
 
+/// The tokens of a repository seen only as a declaration (no grants read for it): every token but
+/// its default, with the words that name it.
+fn other_tokens_of(access: &RepoAccess) -> Vec<(String, String)> {
+    access
+        .other_tokens
+        .iter()
+        .filter(|secret| **secret != access.token)
+        .map(|secret| (format!("token {secret} of {}", access.name), secret.clone()))
+        .collect()
+}
+
 /// The token a node's `with.env` may not pass by the variable `name` ("token ship of app"): a
 /// declared token secret of a repository other than the one the node holds of it (`chosen`, else
 /// the default), or a variable `edits` (the profile's) binds to such a secret. `None` with the
 /// grants [`TokenGrants::Off`], and for a name that is no such token. With the grants
-/// [`TokenGrants::Unread`] every token of `declared` but the default is one.
+/// [`TokenGrants::Unread`] every token of `declared` but the default is one; with them read,
+/// so is every other token of a repository in `declared` that the run's project does not declare.
 pub fn token_in_with_env(
     name: &str,
     edits: &[EnvEdit],
@@ -337,17 +373,16 @@ pub fn token_in_with_env(
                     })
                     .collect::<Vec<_>>()
             })
-            .collect(),
-        TokenGrants::Unread(_) => declared
-            .iter()
-            .flat_map(|access| {
-                access
-                    .other_tokens
+            // A repository the run's project does not declare (another open project's, or the
+            // settings') has its other tokens just as out of reach.
+            .chain(
+                declared
                     .iter()
-                    .filter(|secret| **secret != access.token)
-                    .map(|secret| (format!("token {secret} of {}", access.name), secret.clone()))
-            })
+                    .filter(|access| !repositories.iter().any(|known| known.name == access.name))
+                    .flat_map(other_tokens_of),
+            )
             .collect(),
+        TokenGrants::Unread(_) => declared.iter().flat_map(other_tokens_of).collect(),
     };
     others.into_iter().find_map(|(words, secret)| {
         let bound = edits.iter().any(|edit| {
@@ -366,17 +401,19 @@ pub fn node_edits_for(
     definition: &Definition,
     node: &str,
 ) -> Result<NodeEdits, TokenRefusal> {
-    let (declared, declared_names) = match binding.setup.token_grants {
+    let (declared, declared_names, named_tokens) = match binding.setup.token_grants {
         TokenGrants::Unread(_) => (
             crate::repo_access::declared(),
             crate::repo_access::declared_names(),
+            crate::repo_access::declared_with_named_tokens(),
         ),
-        _ => (Vec::new(), Vec::new()),
+        _ => (Vec::new(), Vec::new(), Vec::new()),
     };
     node_edits(
         binding.setup.env_edits(),
         &declared,
         &declared_names,
+        &named_tokens,
         &binding.setup.token_grants,
         binding.setup.gate.as_ref(),
         definition.token.as_ref().map(|token| token.value.as_str()),

@@ -63,11 +63,11 @@ fn branch_files_is_on_unless_the_user_turns_it_off(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn scoped_tokens_is_off_unless_the_user_turns_it_on(cx: &mut TestAppContext) {
+fn scoped_tokens_is_on_unless_the_user_turns_it_off(cx: &mut TestAppContext) {
     let default = cx.update(|cx| read("{}", cx));
-    assert!(!default.scoped_tokens);
-    let on = cx.update(|cx| read(&workflows(r#""scoped_tokens": true"#), cx));
-    assert!(on.scoped_tokens);
+    assert!(default.scoped_tokens);
+    let off = cx.update(|cx| read(&workflows(r#""scoped_tokens": false"#), cx));
+    assert!(!off.scoped_tokens);
 }
 
 #[gpui::test]

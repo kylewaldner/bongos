@@ -3024,7 +3024,7 @@ pub struct WorkflowsSettingsContent {
     /// Whether a run's merge and push steps use the narrowest token a repository declares for
     /// them (`tokens` of a code repository) instead of its one `token`.
     ///
-    /// Default: false
+    /// Default: true
     pub scoped_tokens: Option<bool>,
     /// The most a single run may cost, in US dollars. Null means no cap; a value at or below 0
     /// also means no cap.

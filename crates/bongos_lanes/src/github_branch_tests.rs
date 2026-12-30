@@ -830,3 +830,25 @@ fn a_taskless_branch_clones_and_reads_what_a_task_branch_of_its_repository_does(
         (None, Some("T-7"))
     );
 }
+
+#[test]
+fn a_node_that_asks_for_a_named_token_is_left_to_the_starting_job() {
+    let text = |workflow_token: &str, node_token: &str| {
+        format!(
+            "schema = 1\nname = \"w\"\ndescription = \"d\"\nstart = \"a\"\n{workflow_token}\n\
+             [nodes.a]\nkind = \"program\"\npurpose = \"p\"\nscript = \"a.py\"\nlanguage = \"python\"\n{node_token}\n\
+             permissions = {{ commands = [], network = [], mcp = [] }}\nroutes = [{{ to = \"done\" }}]\n\n\
+             [ends.done]\nkind = \"success\"\n"
+        )
+    };
+    let parse = |text: String| bongos_workflow_model::parse(&text).unwrap();
+    assert_eq!(named_token_ask(&parse(text("", "")), "a"), None);
+    assert_eq!(
+        named_token_ask(&parse(text("", "token = \"ship\"")), "a").as_deref(),
+        Some("ship")
+    );
+    assert_eq!(
+        named_token_ask(&parse(text("token = \"ship\"", "")), "a").as_deref(),
+        Some("ship")
+    );
+}

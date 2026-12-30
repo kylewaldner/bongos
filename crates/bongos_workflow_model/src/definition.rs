@@ -268,7 +268,8 @@ pub struct Definition {
     /// The first node. Always set on a definition that is not a dispatcher (parse requires it);
     /// a dispatcher has none.
     pub start: Option<Located<String>>,
-    /// The workflow's token name; nothing reads it yet.
+    /// The name of the token of the run's repository every node asks for unless it names its own;
+    /// a node start chooses its token by it while `workflows.scoped_tokens` is on.
     pub token: Option<Located<String>>,
     /// A dispatcher definition: it declares no nodes or ends and is never driven by the scheduler.
     pub dispatcher: bool,
@@ -686,7 +687,8 @@ pub struct Node {
     pub language: Option<String>,
     /// The shipped program node named by `use`.
     pub use_node: Option<Located<String>>,
-    /// The node's token name; nothing reads it yet.
+    /// The name of the token of the run's repository this node asks for, over the workflow's
+    /// `token`; its start chooses the token by it while `workflows.scoped_tokens` is on.
     pub token: Option<Located<String>>,
     pub with: toml::Table,
     pub permissions: Option<Permissions>,
