@@ -15,6 +15,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bongos_integration_core::{Endpoint, TrailingSlash};
 use bongos_linear_model::graphql::{
     BATCH_BUDGET, COMPLEXITY_LIMIT, ParsedIssue, Request as GraphqlRequest, ResponseMeta,
     apply_children_page, batch_size, children_page_request, create_request, issues_requests,
@@ -29,7 +30,7 @@ use futures::future::{self, BoxFuture, Either};
 use futures::{AsyncReadExt as _, FutureExt as _};
 use gpui::BackgroundExecutor;
 use http_client::http::{HeaderMap, HeaderValue, header};
-use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy, Url};
+use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy};
 use serde_json::Value;
 
 use crate::token::{ClientFactory, Token};
@@ -45,38 +46,14 @@ pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 /// The endpoint to use: `override_url` when this is a debug build and the url is
 /// `http://127.0.0.1:<port>/...`, else [`ENDPOINT`]. A release build ignores the override.
+#[cfg(test)]
 pub fn resolve_endpoint(override_url: Option<&str>, is_debug: bool) -> String {
-    match override_url.and_then(loopback_url) {
-        Some(url) if is_debug => url.to_string(),
-        _ => ENDPOINT.to_string(),
-    }
+    Endpoint::resolve(override_url, ENDPOINT, is_debug, TrailingSlash::Keep)
 }
 
 /// [`resolve_endpoint`] with the environment and this build's profile.
 pub fn endpoint() -> String {
-    resolve_endpoint(
-        std::env::var(OVERRIDE_ENV).ok().as_deref(),
-        cfg!(debug_assertions),
-    )
-}
-
-/// Whether `text` is an `http` url to `127.0.0.1` with an explicit port, no credentials, no query.
-#[cfg(test)]
-pub fn is_loopback_url(text: &str) -> bool {
-    loopback_url(text).is_some()
-}
-
-/// The parsed [`Url`] when `text` is a loopback url (see `is_loopback_url`, test only).
-fn loopback_url(text: &str) -> Option<Url> {
-    let url = Url::parse(text.trim()).ok()?;
-    let loopback = url.scheme() == "http"
-        && url.host() == Some(http_client::Host::Ipv4([127, 0, 0, 1].into()))
-        && url.port().is_some()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none();
-    loopback.then_some(url)
+    Endpoint::from_env(OVERRIDE_ENV, ENDPOINT, TrailingSlash::Keep)
 }
 
 /// A [`ClientFactory`] that builds [`HttpLinear`]s over `http`.
