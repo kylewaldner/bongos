@@ -23,8 +23,9 @@ use crate::changes::{AmendCommit, ChangeRow};
 use crate::check_run::CheckRun;
 use crate::create::ProjectRepo;
 use crate::git::{Identity, RebaseOutcome};
-use crate::landing::{LandingResult, UNSAVED_EDITS};
+use crate::landing::LandingResult;
 use crate::landing_checks::AmendingCheck;
+use crate::outcome::LandingWait;
 use crate::state::StateWriter;
 
 /// The folder under `state/` that holds the scratch copies the amending checks run in.
@@ -41,7 +42,7 @@ pub(crate) enum Amended {
         stamps: BTreeMap<String, Stamp>,
         run: CheckRun,
     },
-    NoVerdict(String),
+    NoVerdict(LandingWait),
 }
 
 impl ProjectRepo {
@@ -88,16 +89,15 @@ impl ProjectRepo {
                         .await?;
                 } else {
                     return Ok(Some(LandingResult::NoVerdict {
-                        reason: format!(
-                            "{} has commits on top of its amendments and no working copy",
-                            row.branch
-                        ),
+                        reason: LandingWait::AmendedNoWorkingCopy {
+                            branch: row.branch.to_string(),
+                        },
                     }));
                 }
             } else {
                 if !self.git.is_clean(path).await? {
                     return Ok(Some(LandingResult::NoVerdict {
-                        reason: UNSAVED_EDITS.to_string(),
+                        reason: LandingWait::UnsavedEdits,
                     }));
                 }
                 if tip == last {
@@ -199,7 +199,7 @@ impl ProjectRepo {
         meta: &ChangeMeta,
     ) -> Result<Amended> {
         if !self.git.is_clean(path).await? {
-            return Ok(Amended::NoVerdict(UNSAVED_EDITS.to_string()));
+            return Ok(Amended::NoVerdict(LandingWait::UnsavedEdits));
         }
         let author_tip = self.git.rev_parse(path, "HEAD").await?;
         let Ok(author_tree) = author_run.facts.new.definitions.clone() else {
@@ -225,9 +225,7 @@ impl ProjectRepo {
         'rounds: loop {
             rounds += 1;
             if rounds > checks.len() * 2 + 2 {
-                return Ok(Amended::NoVerdict(
-                    "the amending checks keep amending each other".to_string(),
-                ));
+                return Ok(Amended::NoVerdict(LandingWait::AmendingLoop));
             }
             for check in &checks {
                 let name = check.name().to_string();
@@ -242,12 +240,17 @@ impl ProjectRepo {
                         continue;
                     }
                     AmendOutcome::NoVerdict { reason, .. } => {
-                        return Ok(Amended::NoVerdict(format!("{name}: {reason}")));
+                        return Ok(Amended::NoVerdict(LandingWait::Check {
+                            check: name,
+                            reason,
+                        }));
                     }
                     AmendOutcome::Amended { message } => message,
                 };
                 if last.as_deref() == Some(name.as_str()) {
-                    return Ok(Amended::NoVerdict(format!("{name}: {KEEPS_AMENDING}")));
+                    return Ok(Amended::NoVerdict(LandingWait::KeepsAmending {
+                        check: name,
+                    }));
                 }
                 let bounded = self
                     .bound(
@@ -263,7 +266,10 @@ impl ProjectRepo {
                 let message = match bounded {
                     AmendOutcome::Amended { message } => message,
                     AmendOutcome::NoVerdict { reason, .. } => {
-                        return Ok(Amended::NoVerdict(format!("{name}: {reason}")));
+                        return Ok(Amended::NoVerdict(LandingWait::Check {
+                            check: name,
+                            reason,
+                        }));
                     }
                     AmendOutcome::Unchanged => continue,
                 };
@@ -279,7 +285,7 @@ impl ProjectRepo {
                 // nothing meanwhile and has no file in the way; their other edits stay as
                 // they are.
                 if self.git.rev_parse(path, "HEAD").await? != head {
-                    return Ok(Amended::NoVerdict(UNSAVED_EDITS.to_string()));
+                    return Ok(Amended::NoVerdict(LandingWait::UnsavedEdits));
                 }
                 // Recorded before the branch moves, so a crash in between never leaves an amend
                 // commit on the branch that the change does not list (a listed commit that is
@@ -292,7 +298,7 @@ impl ProjectRepo {
                 if self.git.merge_ff_only(path, &commit).await.is_err() {
                     row.amend_commits.pop();
                     writer.transact(|tx| tx.set_change(row))?;
-                    return Ok(Amended::NoVerdict(UNSAVED_EDITS.to_string()));
+                    return Ok(Amended::NoVerdict(LandingWait::UnsavedEdits));
                 }
                 head = commit;
                 last = Some(name);
@@ -312,7 +318,7 @@ impl ProjectRepo {
         }
         // Edits typed while the checks ran are still in the working copy, uncommitted.
         if !self.git.is_clean(path).await? {
-            return Ok(Amended::NoVerdict(UNSAVED_EDITS.to_string()));
+            return Ok(Amended::NoVerdict(LandingWait::UnsavedEdits));
         }
         self.pin(&mut current).await?;
         let stamps = checks

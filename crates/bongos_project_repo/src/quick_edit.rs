@@ -862,7 +862,7 @@ impl ProjectRepo {
                 Some(reasons.join("; "))
             }
             LandingResult::Conflict { files } => Some(format!("conflict in {}", files.join(", "))),
-            LandingResult::NoVerdict { reason } if reason != ALREADY_LANDING => {
+            LandingResult::NoVerdict { reason } if reason.to_string() != ALREADY_LANDING => {
                 Some(format!("no verdict: {reason}"))
             }
             _ => None,

@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use bongos_checks_model::flaky::{self, Entry};
-use bongos_project_repo::LandingResult;
+use bongos_project_repo::{LandingResult, LandingWait};
 use bongos_project_repo_model::{Author, AuthorKind};
 use futures::channel::oneshot;
 use gpui::{App, TestAppContext};
@@ -451,7 +451,7 @@ fn a_moved_master_is_told_apart_from_other_refusals() {
     );
     assert_eq!(
         land_outcome(LandingResult::NoVerdict {
-            reason: "sent as pull request #7".to_string(),
+            reason: LandingWait::SentAsPullRequest { number: 7 },
         }),
         LandOutcome::Sent {
             reason: "sent as pull request #7".to_string(),
@@ -459,7 +459,7 @@ fn a_moved_master_is_told_apart_from_other_refusals() {
     );
     assert_eq!(
         land_outcome(LandingResult::NoVerdict {
-            reason: "the landing engine is busy".to_string(),
+            reason: LandingWait::relayed("the landing engine is busy".to_string()),
         }),
         LandOutcome::Refused {
             reason: "the landing engine is busy".to_string(),

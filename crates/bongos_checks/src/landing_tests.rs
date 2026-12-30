@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::{
     ApprovalHook as _, ApprovalInput, ApprovalOpinion, CheckOutcome, FolderValidator, LandMode,
-    LandRequest, LandingResult, LiveFacts, LiveSource, ProjectRepo,
+    LandRequest, LandingResult, LandingWait, LiveFacts, LiveSource, ProjectRepo,
 };
 use bongos_project_repo_model::{ChangeMeta, ChangeSummary, DefinitionTree};
 use futures::channel::oneshot;
@@ -458,7 +458,10 @@ fn landing_no_verdict_leaves_the_change_waiting_as_could_not_check(cx: &mut Test
     assert_eq!(
         result,
         LandingResult::NoVerdict {
-            reason: "validate: undeclared exit code 3".to_string()
+            reason: LandingWait::Check {
+                check: "validate".to_string(),
+                reason: "undeclared exit code 3".to_string(),
+            }
         }
     );
     assert_eq!(main_commit(&world.repo), old);
@@ -498,7 +501,10 @@ fn landing_with_the_feature_off_the_kind_answers_no_verdict(cx: &mut TestAppCont
     assert_eq!(
         result,
         LandingResult::NoVerdict {
-            reason: format!("validate: {CHECKS_OFF}")
+            reason: LandingWait::Check {
+                check: "validate".to_string(),
+                reason: CHECKS_OFF.to_string(),
+            }
         }
     );
     assert_eq!(main_commit(&world.repo), old);
