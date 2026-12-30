@@ -16,10 +16,10 @@ use gpui::{App, AsyncApp, Global};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadErrorMode {
     /// A store error is logged and the environment variable is read; a stored value that is not
-    /// usable text falls back to the environment variable silently.
+    /// usable text (or text that does not parse) falls back to the environment variable silently.
     WarnAndFallBack,
     /// A store error, or a stored value that is not text, is returned as an error. A stored text
-    /// that is not a token reads as missing.
+    /// that does not parse reads as missing. The environment variable is never read.
     Fail,
 }
 
@@ -36,12 +36,20 @@ pub trait SlotSpec: 'static {
     const CREDENTIAL_URL: &'static str;
     /// The user name the token is stored under.
     const CREDENTIAL_USER: &'static str;
-    /// The environment variable read when the store has no token, if any.
+    /// The environment variable read when the store has no token, if any. Only
+    /// [`ReadErrorMode::WarnAndFallBack`] reads it; [`ReadErrorMode::Fail`] never does, so it
+    /// should be `None` with `Fail`.
     const ENV_VAR: Option<&'static str>;
     /// What a store read does when it cannot give a token.
     const READ_ERRORS: ReadErrorMode;
     /// The error of a [`ReadErrorMode::Fail`] read whose stored value is not text.
     const NOT_TEXT: &'static str;
+
+    /// Parses stored or environment text into a token; `None` when it is not one. A stored text
+    /// that does not parse reads as missing. The default is [`Secret::new`].
+    fn parse(text: &str) -> Option<Secret<Self::Kind>> {
+        Secret::new(text)
+    }
 
     /// The error of a [`ReadErrorMode::Fail`] read the store failed, made from the store's error
     /// text. It must not show a token. The default drops the store's text.
@@ -78,7 +86,9 @@ impl<P: SlotSpec> CredentialSlot<P> {
         cx.set_global(InstalledCredentials::<P>(provider, PhantomData));
     }
 
-    /// Replaces the environment lookup, for tests. Does nothing when `P` reads no variable.
+    /// Replaces the environment lookup, for tests. Does nothing when `P` reads no variable
+    /// (`ENV_VAR` is `None`), which includes every [`ReadErrorMode::Fail`] spec: `Fail` never
+    /// reads the variable.
     pub fn install_env(
         reader: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
         cx: &mut App,
@@ -127,7 +137,10 @@ impl<P: SlotSpec> CredentialSlot<P> {
             ReadErrorMode::WarnAndFallBack => {
                 match stored {
                     Ok(Some((_, bytes))) => {
-                        if let Some(secret) = String::from_utf8(bytes).ok().and_then(Secret::new) {
+                        if let Some(secret) = String::from_utf8(bytes)
+                            .ok()
+                            .and_then(|text| P::parse(&text))
+                        {
                             return Ok(Some(secret));
                         }
                     }
@@ -137,7 +150,9 @@ impl<P: SlotSpec> CredentialSlot<P> {
                         P::NAME
                     ),
                 }
-                Ok(P::ENV_VAR.and_then(|name| env(name)).and_then(Secret::new))
+                Ok(P::ENV_VAR
+                    .and_then(|name| env(name))
+                    .and_then(|text| P::parse(&text)))
             }
             ReadErrorMode::Fail => {
                 let stored = stored.map_err(|error| P::read_error(&format!("{error:#}")))?;
@@ -147,7 +162,7 @@ impl<P: SlotSpec> CredentialSlot<P> {
                 let Ok(text) = String::from_utf8(bytes) else {
                     return Err(P::NOT_TEXT.to_string());
                 };
-                Ok(Secret::new(text))
+                Ok(P::parse(&text))
             }
         }
     }

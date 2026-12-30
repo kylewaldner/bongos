@@ -58,6 +58,60 @@ impl SlotSpec for Beta {
     }
 }
 
+fn parse_tok(text: &str) -> Option<Secret<AlphaKind>> {
+    Secret::new(text).filter(|secret| secret.expose().starts_with("tok-"))
+}
+
+/// A failing store whose parse rejects text without a `tok-` prefix.
+struct Delta;
+
+impl SlotSpec for Delta {
+    type Kind = AlphaKind;
+    type Client = str;
+    const NAME: &'static str = "Delta";
+    const CREDENTIAL_URL: &'static str = "https://delta.example";
+    const CREDENTIAL_USER: &'static str = "delta-user";
+    const ENV_VAR: Option<&'static str> = None;
+    const READ_ERRORS: ReadErrorMode = ReadErrorMode::Fail;
+    const NOT_TEXT: &'static str = "the stored Delta token is not text";
+
+    fn parse(text: &str) -> Option<Secret<AlphaKind>> {
+        parse_tok(text)
+    }
+}
+
+/// A falling-back store whose parse rejects text without a `tok-` prefix.
+struct Epsilon;
+
+impl SlotSpec for Epsilon {
+    type Kind = AlphaKind;
+    type Client = str;
+    const NAME: &'static str = "Epsilon";
+    const CREDENTIAL_URL: &'static str = "https://epsilon.example";
+    const CREDENTIAL_USER: &'static str = "epsilon-user";
+    const ENV_VAR: Option<&'static str> = Some("ALPHA_TOKEN");
+    const READ_ERRORS: ReadErrorMode = ReadErrorMode::WarnAndFallBack;
+    const NOT_TEXT: &'static str = "the stored Epsilon token is not text";
+
+    fn parse(text: &str) -> Option<Secret<AlphaKind>> {
+        parse_tok(text)
+    }
+}
+
+/// A falling-back store that reads no variable.
+struct Zeta;
+
+impl SlotSpec for Zeta {
+    type Kind = AlphaKind;
+    type Client = str;
+    const NAME: &'static str = "Zeta";
+    const CREDENTIAL_URL: &'static str = "https://zeta.example";
+    const CREDENTIAL_USER: &'static str = "zeta-user";
+    const ENV_VAR: Option<&'static str> = None;
+    const READ_ERRORS: ReadErrorMode = ReadErrorMode::WarnAndFallBack;
+    const NOT_TEXT: &'static str = "the stored Zeta token is not text";
+}
+
 #[derive(Clone)]
 enum Stored {
     Text(&'static str),
@@ -237,7 +291,35 @@ async fn fail_returns_store_errors_redacted_and_never_reads_the_environment(
 }
 
 #[gpui::test]
-async fn the_default_read_error_drops_the_store_text(_: &mut TestAppContext) {
+async fn a_stored_text_that_does_not_parse_reads_as_missing_in_fail_mode(cx: &mut TestAppContext) {
+    let garbage = read::<Delta>(Stored::Text("garbage"), &never_read, cx).await;
+    assert_eq!(garbage, Ok(None));
+    let valid = read::<Delta>(Stored::Text(" tok-1 "), &never_read, cx).await;
+    assert_eq!(valid, Ok(Some("tok-1".to_string())));
+}
+
+#[gpui::test]
+async fn unparsable_stored_text_falls_back_to_the_environment(cx: &mut TestAppContext) {
+    let env = env_with(Some("tok-env"));
+    let fallback = read::<Epsilon>(Stored::Text("garbage"), &env, cx).await;
+    assert_eq!(fallback, Ok(Some("tok-env".to_string())));
+    let stored = read::<Epsilon>(Stored::Text("tok-store"), &env, cx).await;
+    assert_eq!(stored, Ok(Some("tok-store".to_string())));
+    let bad_env = read::<Epsilon>(Stored::Missing, &env_with(Some("garbage")), cx).await;
+    assert_eq!(bad_env, Ok(None));
+}
+
+#[gpui::test]
+async fn warn_and_fall_back_without_a_variable_reads_none(cx: &mut TestAppContext) {
+    for stored in [Stored::Missing, Stored::Text(" "), Stored::Fails("locked")] {
+        assert_eq!(read::<Zeta>(stored, &never_read, cx).await, Ok(None));
+    }
+    let stored = read::<Zeta>(Stored::Text("alpha-token"), &never_read, cx).await;
+    assert_eq!(stored, Ok(Some("alpha-token".to_string())));
+}
+
+#[test]
+fn the_default_read_error_drops_the_store_text() {
     struct Gamma;
     impl SlotSpec for Gamma {
         type Kind = BetaKind;
@@ -274,10 +356,22 @@ async fn store_writes_the_exact_url_user_and_bytes(cx: &mut TestAppContext) {
     let failing = FakeProvider::failing_writes();
     let stored = CredentialSlot::<Alpha>::store(&*failing, &secret, &cx.to_async()).await;
     assert_eq!(stored.unwrap_err().to_string(), "the keychain is locked");
-    // Nothing is kept: the next read goes to the store, which has no token.
+    // Nothing is kept: only the write was attempted, and the next read goes to the store.
+    assert_eq!(
+        failing.calls(),
+        [Call::Write(
+            "https://alpha.example".to_string(),
+            "alpha-user".to_string(),
+            b"alpha-token".to_vec(),
+        )]
+    );
     let read =
         CredentialSlot::<Alpha>::read_token(&*failing, &env_with(None), &cx.to_async()).await;
     assert!(read.unwrap().is_none());
+    assert_eq!(
+        failing.calls().last(),
+        Some(&Call::Read("https://alpha.example".to_string()))
+    );
 }
 
 #[gpui::test]
@@ -325,9 +419,10 @@ async fn two_specs_never_share_a_global(cx: &mut TestAppContext) {
             CredentialSlot::<Alpha>::client_factory(cx).unwrap(),
         )
     });
-    let (beta_provider, beta_factory) = cx.update(|cx| {
+    let (beta_provider, beta_env, beta_factory) = cx.update(|cx| {
         (
             CredentialSlot::<Beta>::credentials(cx),
+            CredentialSlot::<Beta>::env(cx),
             CredentialSlot::<Beta>::client_factory(cx).unwrap(),
         )
     });
@@ -353,4 +448,6 @@ async fn two_specs_never_share_a_global(cx: &mut TestAppContext) {
         [Call::Read("https://beta.example".to_string())]
     );
     assert_eq!(alpha_env("ALPHA_TOKEN").as_deref(), Some("alpha-env"));
+    // Beta's reader is the process environment, not Alpha's installed one.
+    assert_ne!(beta_env("ALPHA_TOKEN").as_deref(), Some("alpha-env"));
 }
