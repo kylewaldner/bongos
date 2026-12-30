@@ -3,11 +3,11 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use bongos_test_window::{Options, app_with_window};
 use command_palette_hooks::CommandPaletteFilter;
-use gpui::{BorrowAppContext as _, TestAppContext, VisualTestContext, WindowHandle};
-use project::Project;
+use gpui::{BorrowAppContext as _, TestAppContext};
 use settings::{Settings as _, SettingsStore};
-use workspace::{AppState, MinibufferRouting, MultiWorkspace};
+use workspace::MinibufferRouting;
 
 use bongos_graph::GraphEditsSettings;
 use bongos_graph::rebalance_host::OFF_MESSAGE;
@@ -65,29 +65,23 @@ fn the_palette_gate_refreshes_once_per_settings_change(cx: &mut TestAppContext) 
 
 #[gpui::test]
 async fn the_rebalance_action_says_which_setting_is_off(cx: &mut TestAppContext) {
-    let app_state = cx.update(|cx| {
-        let app_state = AppState::test(cx);
-        theme_settings::init(theme::LoadThemes::JustBase, cx);
-        command_palette_hooks::init(cx);
-        GraphEditsSettings::register(cx);
-        app_state
-    });
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.graph_edits.get_or_insert_default().enabled = Some(false);
+    let mut world = app_with_window(
+        cx,
+        Options::default().paint(false).before(|cx| {
+            command_palette_hooks::init(cx);
+            GraphEditsSettings::register(cx);
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.graph_edits.get_or_insert_default().enabled = Some(false);
+                });
             });
-        });
-    });
-    let project = Project::test(app_state.fs.clone(), [], cx).await;
-    let window: WindowHandle<MultiWorkspace> =
-        cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-    let workspace = window
-        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
-        .unwrap();
-    workspace.update(cx, |workspace, _| crate::register(workspace));
-    let mut owned = VisualTestContext::from_window(window.into(), cx);
-    let cx = &mut owned;
+        }),
+    )
+    .await;
+    world
+        .workspace
+        .update(&mut world.cx, |workspace, _| crate::register(workspace));
+    let cx = &mut world.cx;
     cx.run_until_parked();
     let seen = Rc::new(RefCell::new(Vec::<String>::new()));
     cx.update(|_, cx| {

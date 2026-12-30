@@ -1240,6 +1240,7 @@ struct Recorded {
     location: bongos_project_repo::Location,
     record: std::path::PathBuf,
     _temp: TempDir,
+    _repository: bongos_test_support::git::TempRepo,
 }
 
 impl Recorded {
@@ -1274,17 +1275,6 @@ impl Recorded {
     }
 }
 
-// Blocking is fine here: the fixture is made before the test starts its steps.
-#[allow(clippy::disallowed_methods)]
-fn init_git(dir: &Path) {
-    let status = std::process::Command::new("git")
-        .args(["init", "--quiet"])
-        .arg(dir)
-        .status()
-        .expect("git runs");
-    assert!(status.success());
-}
-
 fn init_recorded(cx: &mut TestAppContext) -> Recorded {
     let temp = TempDir::new().unwrap();
     let base = temp.path().canonicalize().unwrap();
@@ -1300,9 +1290,9 @@ fn init_recorded(cx: &mut TestAppContext) -> Recorded {
         std::fs::create_dir_all(&path).unwrap();
         path
     };
-    let repository = part("repository");
     // The removal prunes the working copies out of the repository, which needs a real one.
-    init_git(&repository);
+    let git = bongos_test_support::git::TempRepo::new();
+    let repository = git.path().to_path_buf();
     let location = bongos_project_repo::Location {
         id: UUID.to_string(),
         repository,
@@ -1318,6 +1308,7 @@ fn init_recorded(cx: &mut TestAppContext) -> Recorded {
         location,
         record,
         _temp: temp,
+        _repository: git,
     }
 }
 

@@ -10,17 +10,12 @@ use bongos_window::test_support::split_center;
 use editor::Editor;
 use fs::FakeFs;
 use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Context, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, Render, SharedString, Task,
-    TestAppContext, VisualTestContext, Window, WindowHandle, div,
+    App, AppContext as _, BorrowAppContext as _, Entity, EntityId, Focusable, SharedString, Task,
+    TestAppContext, VisualTestContext, Window,
 };
-use project::{Fs as _, Project, ProjectPath};
-use serde_json::json;
+use project::{Fs as _, ProjectPath};
 use settings::{KeymapFile, SettingsStore};
-use workspace::{
-    AppState, MinibufferRouting, MultiWorkspace, Pane, SaveIntent, Workspace, WorkspaceHandle as _,
-    item::{Item, ItemEvent},
-};
+use workspace::{MinibufferRouting, Pane, SaveIntent, Workspace, WorkspaceHandle as _};
 use zed_actions::minibuffer;
 
 use crate::actions::KillBuffer;
@@ -30,48 +25,44 @@ use crate::switcher::{HOST, candidates, start};
 use crate::switcher_kill::current;
 
 async fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext, Arc<FakeFs>) {
-    let params = cx.update(|cx| {
-        let params = AppState::test(cx);
-        theme_settings::init(theme::LoadThemes::JustBase, cx);
-        command_palette_hooks::init(cx);
-        editor::init(cx);
-        bongos_minibuffer::init(cx);
-        crate::init(cx);
-        let bindings =
-            KeymapFile::load_asset_allow_partial_failure("keymaps/specific-overrides.json", cx)
+    let files = [
+        ("a.txt", "a\n"),
+        ("b.txt", "b\n"),
+        ("c.txt", "c\n"),
+        ("keep1.txt", "keep one\n"),
+        ("keep2.txt", "keep two\n"),
+        ("moved.txt", "moved\n"),
+    ];
+    let world = bongos_test_window::app_with_window(
+        cx,
+        bongos_test_window::Options::default()
+            .files(&files)
+            .minibuffer_hosts(&[HOST])
+            .before(|cx| {
+                command_palette_hooks::init(cx);
+                bongos_minibuffer::init(cx);
+                crate::init(cx);
+                let bindings = KeymapFile::load_asset_allow_partial_failure(
+                    "keymaps/specific-overrides.json",
+                    cx,
+                )
                 .expect("the overrides keymap loads");
-        cx.bind_keys(bindings);
-        params
-    });
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                let minibuffer = content.minibuffer.get_or_insert_default();
-                minibuffer.enabled_for = Some(vec![HOST.to_string()]);
-                minibuffer.style = Some(settings::MinibufferStyleContent::Minibuffer);
-            });
-        });
-    });
-    let fs = params.fs.as_fake();
-    fs.insert_tree(
-        "/root",
-        json!({
-            "a.txt": "a\n",
-            "b.txt": "b\n",
-            "c.txt": "c\n",
-            "keep1.txt": "keep one\n",
-            "keep2.txt": "keep two\n",
-            "moved.txt": "moved\n",
-        }),
+                cx.bind_keys(bindings);
+                cx.update_global::<SettingsStore, _>(|store, cx| {
+                    store.update_user_settings(cx, |content| {
+                        content.minibuffer.get_or_insert_default().style =
+                            Some(settings::MinibufferStyleContent::Minibuffer);
+                    });
+                });
+            }),
     )
     .await;
-    let project = Project::test(params.fs.clone(), ["/root".as_ref()], cx).await;
-    let window: WindowHandle<MultiWorkspace> =
-        cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-    let workspace = window
-        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
-        .expect("the window holds a workspace");
-    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    let bongos_test_window::World {
+        workspace,
+        mut cx,
+        fs,
+        ..
+    } = world;
     workspace.update_in(&mut cx, |workspace, window, cx| {
         window.focus(&workspace.focus_handle(cx), cx);
     });
@@ -599,38 +590,6 @@ async fn closing_the_window_after_the_switcher_closed_releases_its_preview(
     assert!(preview, "the preview is released");
 }
 
-/// The one clean view of a [`FakeKind`] buffer.
-struct FakeItem {
-    name: &'static str,
-    focus_handle: FocusHandle,
-}
-
-impl EventEmitter<ItemEvent> for FakeItem {}
-
-impl Focusable for FakeItem {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl Render for FakeItem {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().track_focus(&self.focus_handle)
-    }
-}
-
-impl Item for FakeItem {
-    type Event = ItemEvent;
-
-    fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(ItemEvent)) {
-        f(*event)
-    }
-
-    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
-        self.name.into()
-    }
-}
-
 /// A buffer of the live buffer registry.
 struct FakeKind {
     name: &'static str,
@@ -678,11 +637,8 @@ impl BufferKind for FakeKind {
         _: &mut Window,
         cx: &mut App,
     ) -> Option<Box<dyn workspace::ItemHandle>> {
-        let name = self.name;
-        Some(Box::new(cx.new(|cx| FakeItem {
-            name,
-            focus_handle: cx.focus_handle(),
-        })))
+        let item = bongos_test_window::FakeItem::new(self.name, cx);
+        Some(Box::new(cx.new(|_| item)))
     }
 
     fn kill_check(&self, _: &App) -> KillCheck {

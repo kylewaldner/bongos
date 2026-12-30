@@ -17,11 +17,12 @@ use crate::detached_task_tests::linked_tree;
 use crate::engine::{PreparedRun, Refusal, RunChecksRequest, RunReport};
 use crate::engine_tests::{TASK, World, finish, flaky_world, settle_until, when_blocked};
 use crate::evidence_store::{done_record, scan_records, task_prefix};
-use crate::flaky_file_tests::FakeQueue;
+use crate::flaky_file_tests::filing_queue;
 use crate::flaky_seams::FlakyQueueRegistry;
 use crate::project_run::{NO_CODE_TREE, TREE_NOT_MADE, open};
 use crate::subject::run_subject;
 use crate::task_tree::ProjectRunTree;
+use crate::test_support::fakes::FakeQueue;
 use crate::test_support::{commit_everything, write_file};
 
 const RUN: &str = "r1";
@@ -418,7 +419,7 @@ fn table_world(
     });
     *world.runs.workflow.borrow_mut() = Some("verify".to_string());
     world.open_project_task(PROJECT);
-    let queue = FakeQueue::default();
+    let queue = filing_queue();
     cx.update(|cx| FlakyQueueRegistry::set(Rc::new(queue.clone()), cx));
     (world, pool, queue)
 }

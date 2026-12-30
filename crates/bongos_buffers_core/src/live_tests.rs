@@ -7,64 +7,22 @@ use std::{
 
 use anyhow::Result;
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
+use bongos_test_window::{FakeItem, Options, app_with_window};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Context, Entity, EntityId,
-    EventEmitter, FocusHandle, Focusable, IntoElement, Render, SharedString, Task, TestAppContext,
-    Window,
+    AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Entity, EntityId, SharedString,
+    Task, TestAppContext, Window,
 };
 use project::{FakeFs, Project};
 use settings::SettingsStore;
-use theme::LoadThemes;
 use workspace::{
     Pane, SaveIntent, SplitDirection, Workspace,
-    item::{Item, ItemBufferKind, ItemHandle},
+    item::{ItemBufferKind, ItemHandle},
 };
 
 use crate::live::{
     self, BufferKind, CANNOT_KILL_HERE, LiveBuffers, LiveBuffersEvent, NO_SUCH_BUFFER,
     cannot_show_message, echo_id,
 };
-
-struct TestView {
-    focus_handle: FocusHandle,
-    point: usize,
-    dirty: bool,
-}
-
-impl EventEmitter<()> for TestView {}
-
-impl Focusable for TestView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl Render for TestView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
-}
-
-impl Item for TestView {
-    type Event = ();
-
-    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
-        "test".into()
-    }
-
-    fn is_dirty(&self, _: &App) -> bool {
-        self.dirty
-    }
-
-    // A savable singleton, so that closing it while modified asks to save.
-    fn buffer_kind(&self, _: &App) -> ItemBufferKind {
-        ItemBufferKind::Singleton
-    }
-
-    fn can_save(&self, _: &App) -> bool {
-        true
-    }
-}
 
 struct TestKind {
     name: &'static str,
@@ -122,12 +80,9 @@ impl BufferKind for TestKind {
             on_new_view(cx);
         }
         self.views_made.set(self.views_made.get() + 1);
-        let view = cx.new(|cx| TestView {
-            focus_handle: cx.focus_handle(),
-            point: 0,
-            dirty: false,
-        });
-        Some(Box::new(view))
+        // A savable singleton, so that closing it while modified asks to save.
+        let item = FakeItem::new("test", cx).buffer_kind(ItemBufferKind::Singleton);
+        Some(Box::new(cx.new(|_| item)))
     }
 
     fn kill_check(&self, _: &App) -> KillCheck {
@@ -156,15 +111,32 @@ impl BufferKind for TestKind {
     }
 }
 
-fn init_test(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        let store = SettingsStore::test(cx);
-        cx.set_global(store);
-        theme_settings::init(LoadThemes::JustBase, cx);
-        crate::init(cx);
-    });
+/// The registry and the first window, built by the shared bootstrap and not painted.
+async fn init_test(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
+    init_test_with(cx, |_| {}).await
 }
 
+/// Like [`init_test`], running `before` after the registry is installed and before the window.
+async fn init_test_with(
+    cx: &mut TestAppContext,
+    before: impl FnOnce(&mut App) + 'static,
+) -> (AnyWindowHandle, Entity<Workspace>) {
+    let world = app_with_window(
+        cx,
+        Options::default()
+            .multi_workspace(false)
+            .paint(false)
+            .before(move |cx| {
+                crate::init(cx);
+                before(cx);
+            }),
+    )
+    .await;
+    let window = world.cx.windows()[0];
+    (window, world.workspace)
+}
+
+/// A further window, in the same app.
 async fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
     let fs = FakeFs::new(cx.executor());
     let project = Project::test(fs, None, cx).await;
@@ -238,8 +210,8 @@ fn held_items(id: BufferId, cx: &mut TestAppContext) -> Vec<Box<dyn ItemHandle>>
     })
 }
 
-fn test_view(item: &dyn ItemHandle) -> Entity<TestView> {
-    item.downcast::<TestView>().expect("a test view")
+fn test_view(item: &dyn ItemHandle) -> Entity<FakeItem> {
+    item.downcast::<FakeItem>().expect("a test view")
 }
 
 fn hide(item: &dyn ItemHandle, window: AnyWindowHandle, cx: &mut TestAppContext) {
@@ -288,8 +260,7 @@ fn has_echo(workspace: &Entity<Workspace>, message: &str, cx: &mut TestAppContex
 
 #[gpui::test]
 async fn register_then_hide_keeps_the_model_and_the_held_view(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let pane = active_pane(&workspace, cx);
     let kind = TestKind::new("a", ShowRule::Twice);
     let id = register(&kind, cx);
@@ -311,21 +282,20 @@ async fn register_then_hide_keeps_the_model_and_the_held_view(cx: &mut TestAppCo
 
 #[gpui::test]
 async fn show_in_the_same_window_reuses_the_held_view_with_its_point(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let pane = active_pane(&workspace, cx);
     let kind = TestKind::new("a", ShowRule::Twice);
     let id = register(&kind, cx);
     show(id, &workspace, &pane, window, cx);
     let item = held_items(id, cx).remove(0);
-    test_view(item.as_ref()).update(cx, |view, _| view.point = 7);
+    test_view(item.as_ref()).update(cx, |view, _| view.set_point(7));
     hide(item.as_ref(), window, cx);
     assert!(items(&pane, cx).is_empty());
 
     show(id, &workspace, &pane, window, cx);
     assert_eq!(items(&pane, cx), vec![item.item_id()]);
     assert_eq!(
-        test_view(item.as_ref()).read_with(cx, |view, _| view.point),
+        test_view(item.as_ref()).read_with(cx, |view, _| view.point()),
         7
     );
     assert_eq!(kind.views_made.get(), 1);
@@ -338,8 +308,7 @@ async fn show_in_the_same_window_reuses_the_held_view_with_its_point(cx: &mut Te
 
 #[gpui::test]
 async fn list_gives_hidden_and_shown_most_recent_first(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let pane = active_pane(&workspace, cx);
     let a = register(&TestKind::new("a", ShowRule::Twice), cx);
     let b = register(&TestKind::new("b", ShowRule::Twice), cx);
@@ -388,8 +357,7 @@ async fn list_gives_hidden_and_shown_most_recent_first(cx: &mut TestAppContext) 
 
 #[gpui::test]
 async fn moves_buffer_shown_in_a_second_pane_leaves_the_first(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let first = active_pane(&workspace, cx);
     let second = split(&workspace, window, cx);
     let fallbacks = count_fallbacks(cx);
@@ -398,14 +366,14 @@ async fn moves_buffer_shown_in_a_second_pane_leaves_the_first(cx: &mut TestAppCo
 
     show(id, &workspace, &first, window, cx);
     let item = held_items(id, cx).remove(0);
-    test_view(item.as_ref()).update(cx, |view, _| view.point = 3);
+    test_view(item.as_ref()).update(cx, |view, _| view.set_point(3));
     show(id, &workspace, &second, window, cx);
 
     assert!(items(&first, cx).is_empty());
     assert_eq!(items(&second, cx), vec![item.item_id()]);
     assert_eq!(kind.views_made.get(), 1);
     assert_eq!(
-        test_view(item.as_ref()).read_with(cx, |view, _| view.point),
+        test_view(item.as_ref()).read_with(cx, |view, _| view.point()),
         3
     );
     assert_eq!(*fallbacks.borrow(), vec![workspace.entity_id()]);
@@ -414,8 +382,7 @@ async fn moves_buffer_shown_in_a_second_pane_leaves_the_first(cx: &mut TestAppCo
 
 #[gpui::test]
 async fn twice_buffer_gets_a_second_view(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let first = active_pane(&workspace, cx);
     let second = split(&workspace, window, cx);
     let fallbacks = count_fallbacks(cx);
@@ -424,7 +391,7 @@ async fn twice_buffer_gets_a_second_view(cx: &mut TestAppContext) {
 
     show(id, &workspace, &first, window, cx);
     let first_item = held_items(id, cx).remove(0);
-    test_view(first_item.as_ref()).update(cx, |view, _| view.point = 5);
+    test_view(first_item.as_ref()).update(cx, |view, _| view.set_point(5));
     show(id, &workspace, &second, window, cx);
 
     assert_eq!(kind.views_made.get(), 2);
@@ -437,11 +404,11 @@ async fn twice_buffer_gets_a_second_view(cx: &mut TestAppContext) {
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].item_id(), second_items[0]);
     assert_eq!(
-        test_view(held[0].as_ref()).read_with(cx, |view, _| view.point),
+        test_view(held[0].as_ref()).read_with(cx, |view, _| view.point()),
         0
     );
     assert_eq!(
-        test_view(first_item.as_ref()).read_with(cx, |view, _| view.point),
+        test_view(first_item.as_ref()).read_with(cx, |view, _| view.point()),
         5
     );
     // Both views belong to the buffer.
@@ -455,8 +422,7 @@ async fn twice_buffer_gets_a_second_view(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn closing_an_os_window_keeps_the_model(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window_1, workspace_1) = open_window(cx).await;
+    let (window_1, workspace_1) = init_test(cx).await;
     let (window_2, workspace_2) = open_window(cx).await;
     let pane_1 = active_pane(&workspace_1, cx);
     let pane_2 = active_pane(&workspace_2, cx);
@@ -511,19 +477,23 @@ async fn closing_an_os_window_keeps_the_model(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn a_removed_buffers_enabled_key_in_user_settings_is_ignored(cx: &mut TestAppContext) {
-    init_test(cx);
-    let parsed = cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.set_user_settings(r#"{"buffers": {"enabled": false}}"#, cx)
-        })
-    });
-    assert_eq!(parsed.parse_error(), None);
-    let (window, workspace) = open_window(cx).await;
+    let parse_error = Rc::new(RefCell::new(Some("not parsed".to_string())));
+    let (window, workspace) = init_test_with(cx, {
+        let parse_error = parse_error.clone();
+        move |cx| {
+            let parsed = cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.set_user_settings(r#"{"buffers": {"enabled": false}}"#, cx)
+            });
+            *parse_error.borrow_mut() = parsed.parse_error();
+        }
+    })
+    .await;
+    assert_eq!(*parse_error.borrow(), None);
     let pane = active_pane(&workspace, cx);
     let id = register(&TestKind::new("file", ShowRule::Twice), cx);
     show(id, &workspace, &pane, window, cx);
     let item = held_items(id, cx).remove(0);
-    test_view(item.as_ref()).update(cx, |view, _| view.dirty = true);
+    test_view(item.as_ref()).update(cx, |view, _| view.set_dirty(true));
 
     // The buffer list stays on: closing only hides the buffer, with no prompt.
     assert!(cx.update(|cx| workspace::buffers::should_hide(item.as_ref(), cx)));
@@ -540,13 +510,12 @@ async fn a_removed_buffers_enabled_key_in_user_settings_is_ignored(cx: &mut Test
 
 #[gpui::test]
 async fn with_the_default_settings_closing_a_tab_hides_the_buffer(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let pane = active_pane(&workspace, cx);
     let id = register(&TestKind::new("file", ShowRule::Twice), cx);
     show(id, &workspace, &pane, window, cx);
     let item = held_items(id, cx).remove(0);
-    test_view(item.as_ref()).update(cx, |view, _| view.dirty = true);
+    test_view(item.as_ref()).update(cx, |view, _| view.set_dirty(true));
 
     let close = in_window(cx, window, |window, cx| {
         pane.update(cx, |pane, cx| {
@@ -562,8 +531,7 @@ async fn with_the_default_settings_closing_a_tab_hides_the_buffer(cx: &mut TestA
 
 #[gpui::test]
 async fn events_fire_once_per_change(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let first = active_pane(&workspace, cx);
     let second = split(&workspace, window, cx);
     let (events, _subscription) = record_events(cx);
@@ -598,14 +566,13 @@ async fn events_fire_once_per_change(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn empty_registry_lists_nothing(cx: &mut TestAppContext) {
-    init_test(cx);
+    init_test(cx).await;
     assert!(cx.update(|cx| live::list(cx)).is_empty());
 }
 
 #[gpui::test]
 async fn showing_an_unknown_id_echoes_and_changes_nothing(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let pane = active_pane(&workspace, cx);
     let (events, _subscription) = record_events(cx);
     show(BufferId::new(99), &workspace, &pane, window, cx);
@@ -617,8 +584,7 @@ async fn showing_an_unknown_id_echoes_and_changes_nothing(cx: &mut TestAppContex
 
 #[gpui::test]
 async fn a_kind_that_cannot_make_a_view_leaves_the_entry_unchanged(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let pane = active_pane(&workspace, cx);
     let kind = TestKind::new("chat", ShowRule::Twice);
     kind.can_show.set(false);
@@ -634,8 +600,7 @@ async fn a_kind_that_cannot_make_a_view_leaves_the_entry_unchanged(cx: &mut Test
 
 #[gpui::test]
 async fn two_shows_of_a_moves_buffer_in_one_turn_end_with_one_view(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let first = active_pane(&workspace, cx);
     let second = split(&workspace, window, cx);
     let kind = TestKind::new("term", ShowRule::Moves);
@@ -652,8 +617,7 @@ async fn two_shows_of_a_moves_buffer_in_one_turn_end_with_one_view(cx: &mut Test
 
 #[gpui::test]
 async fn kill_forwards_to_the_handler_or_echoes(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let id = register(&TestKind::new("a", ShowRule::Twice), cx);
 
     in_window(cx, window, |window, cx| {
@@ -687,8 +651,7 @@ async fn kill_forwards_to_the_handler_or_echoes(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn twice_show_in_a_pane_with_an_older_view_activates_it(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let first = active_pane(&workspace, cx);
     let second = split(&workspace, window, cx);
     let kind = TestKind::new("file", ShowRule::Twice);
@@ -722,8 +685,7 @@ async fn twice_show_in_a_pane_with_an_older_view_activates_it(cx: &mut TestAppCo
 
 #[gpui::test]
 async fn leaving_a_non_empty_pane_emits_one_changed(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let first = active_pane(&workspace, cx);
     let second = split(&workspace, window, cx);
     let other = register(&TestKind::new("other", ShowRule::Twice), cx);
@@ -758,8 +720,7 @@ async fn leaving_a_non_empty_pane_emits_one_changed(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn a_hide_that_empties_a_pane_calls_the_empty_window_fallback(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let pane = active_pane(&workspace, cx);
     let fallbacks = count_fallbacks(cx);
     let id = register(&TestKind::new("term", ShowRule::Moves), cx);
@@ -799,8 +760,7 @@ fn active_item(pane: &Entity<Pane>, cx: &mut TestAppContext) -> Option<EntityId>
 async fn a_moves_buffer_requested_in_another_os_window_leaves_the_first_before_its_new_view(
     cx: &mut TestAppContext,
 ) {
-    init_test(cx);
-    let (window_a, workspace_a) = open_window(cx).await;
+    let (window_a, workspace_a) = init_test(cx).await;
     let (window_b, workspace_b) = open_window(cx).await;
     let pane_a = active_pane(&workspace_a, cx);
     let pane_b = active_pane(&workspace_b, cx);
@@ -869,8 +829,7 @@ async fn a_moves_buffer_requested_in_another_os_window_leaves_the_first_before_i
 
 #[gpui::test]
 async fn an_os_window_the_move_empties_shows_its_most_recent_other_buffer(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window_a, workspace_a) = open_window(cx).await;
+    let (window_a, workspace_a) = init_test(cx).await;
     let (window_b, workspace_b) = open_window(cx).await;
     let pane_a = active_pane(&workspace_a, cx);
     let pane_b = active_pane(&workspace_b, cx);
@@ -895,8 +854,7 @@ async fn an_os_window_the_move_empties_shows_its_most_recent_other_buffer(cx: &m
 async fn an_os_window_the_move_empties_with_no_other_buffer_gets_the_fallback(
     cx: &mut TestAppContext,
 ) {
-    init_test(cx);
-    let (window_a, workspace_a) = open_window(cx).await;
+    let (window_a, workspace_a) = init_test(cx).await;
     let (window_b, workspace_b) = open_window(cx).await;
     let pane_a = active_pane(&workspace_a, cx);
     let pane_b = active_pane(&workspace_b, cx);
@@ -916,8 +874,7 @@ async fn an_os_window_the_move_empties_with_no_other_buffer_gets_the_fallback(
 
 #[gpui::test]
 async fn a_twice_buffer_gets_a_view_in_each_os_window(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window_a, workspace_a) = open_window(cx).await;
+    let (window_a, workspace_a) = init_test(cx).await;
     let (window_b, workspace_b) = open_window(cx).await;
     let pane_a = active_pane(&workspace_a, cx);
     let pane_b = active_pane(&workspace_b, cx);
@@ -943,8 +900,7 @@ async fn a_twice_buffer_gets_a_view_in_each_os_window(cx: &mut TestAppContext) {
 async fn both_os_windows_asking_for_one_moves_buffer_in_one_turn_the_later_wins(
     cx: &mut TestAppContext,
 ) {
-    init_test(cx);
-    let (window_a, workspace_a) = open_window(cx).await;
+    let (window_a, workspace_a) = init_test(cx).await;
     let (window_b, workspace_b) = open_window(cx).await;
     let pane_a = active_pane(&workspace_a, cx);
     let pane_b = active_pane(&workspace_b, cx);
@@ -989,8 +945,7 @@ async fn both_os_windows_asking_for_one_moves_buffer_in_one_turn_the_later_wins(
 
 #[gpui::test]
 async fn with_one_os_window_no_cross_window_path_runs(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let first = active_pane(&workspace, cx);
     let second = split(&workspace, window, cx);
     let kind = TestKind::new("term", ShowRule::Moves);
@@ -1009,8 +964,7 @@ async fn with_one_os_window_no_cross_window_path_runs(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn a_buffer_hidden_in_one_os_window_shows_in_the_other(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window_a, workspace_a) = open_window(cx).await;
+    let (window_a, workspace_a) = init_test(cx).await;
     let (window_b, workspace_b) = open_window(cx).await;
     let pane_a = active_pane(&workspace_a, cx);
     let pane_b = active_pane(&workspace_b, cx);
@@ -1038,8 +992,7 @@ async fn a_buffer_hidden_in_one_os_window_shows_in_the_other(cx: &mut TestAppCon
 async fn a_move_whose_new_view_cannot_be_made_still_fills_the_pane_it_emptied(
     cx: &mut TestAppContext,
 ) {
-    init_test(cx);
-    let (window_a, workspace_a) = open_window(cx).await;
+    let (window_a, workspace_a) = init_test(cx).await;
     let (window_b, workspace_b) = open_window(cx).await;
     let pane_a = active_pane(&workspace_a, cx);
     let pane_b = active_pane(&workspace_b, cx);
@@ -1059,8 +1012,7 @@ async fn a_move_whose_new_view_cannot_be_made_still_fills_the_pane_it_emptied(
 
 #[gpui::test]
 async fn the_quit_asks_once_about_a_modified_buffer_no_window_can_show(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let kind = TestKind::new("unshowable", ShowRule::Twice);
     kind.can_show.set(false);
     kind.modified.set(true);
@@ -1110,7 +1062,7 @@ async fn the_quit_asks_once_about_a_modified_buffer_no_window_can_show(cx: &mut 
 
 #[gpui::test]
 async fn a_watch_callback_emits_one_updated_and_no_changed(cx: &mut TestAppContext) {
-    init_test(cx);
+    init_test(cx).await;
     let (events, _subscription) = record_events(cx);
     let kind = TestKind::new("a", ShowRule::Twice);
     let id = register(&kind, cx);
@@ -1127,8 +1079,7 @@ async fn a_watch_callback_emits_one_updated_and_no_changed(cx: &mut TestAppConte
 
 #[gpui::test]
 async fn row_equals_the_matching_list_row(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let pane = active_pane(&workspace, cx);
     let first = register(&TestKind::new("a", ShowRule::Twice), cx);
     let second = register(&TestKind::new("b", ShowRule::Twice), cx);
@@ -1150,8 +1101,7 @@ async fn row_equals_the_matching_list_row(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn showing_a_buffer_advances_its_visited_time(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (window, workspace) = open_window(cx).await;
+    let (window, workspace) = init_test(cx).await;
     let pane = active_pane(&workspace, cx);
     let id = register(&TestKind::new("a", ShowRule::Twice), cx);
     let before = cx.update(|cx| live::row(id, cx)).expect("row").visited;

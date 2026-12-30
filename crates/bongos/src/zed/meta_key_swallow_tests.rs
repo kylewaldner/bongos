@@ -10,7 +10,7 @@ use settings::{BaseKeymap, KeymapFile, KeymapPart, MetaModifier, PartTransform};
 use std::collections::HashSet;
 
 use super::keybinding_profile_tests::{EDITOR, PANE_TERMINAL, WORKSPACE, first, stack};
-use super::meta_key_keymap_tests::{mac_emacs, rows};
+use super::keymap_test_helpers::{mac_emacs, rows};
 use super::tests::init_keymap_test;
 
 const PICKER: [&str; 3] = ["Workspace", "Picker", "Editor mode=single_line"];
