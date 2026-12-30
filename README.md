@@ -2207,7 +2207,11 @@ says so. Every verb also refuses under local authority: run `project: hand over 
     `read_token`, `default_branch` and `merge_method`, and optional `[[gates]]` rules.
   - `definitions/github/github.toml`: `schema = 1`, `workflow_host` (a code repository name; leave it
     out to host in the project repository), `release_source` (where hosted jobs download
-    `bongos-headless`), `trigger_kind`, `[switches]`, `[caps]` (`account_jobs` 20, `reserve_jobs` 4,
+    `bongos-headless`: a GitHub releases address, `https://<host>/<owner>/<repo>/releases`, also
+    with `/latest` or `/latest/download`, or one tag's `.../releases/download/v<version>`; a job
+    resolves the release once, to its tag `v<X.Y.Z>`, and downloads `SHA256SUMS` and the archive
+    from `<releases>/download/<tag>/`. A release pin in `project.toml` needs such an address, and
+    the definitions check refuses a pin that a plain directory source cannot serve), `trigger_kind`, `[switches]`, `[caps]` (`account_jobs` 20, `reserve_jobs` 4,
     `total` 16, `kind = { implement = 4 }`, 1 per kind otherwise), `[tokens]` (secret names only:
     `project`, `project_repository`, `actions`, `wake`, `agent`) and `[timing]` (`job_minutes` 330,
     `verify_minutes` 60, the length of the verify job, at least 1 and within

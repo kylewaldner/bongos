@@ -368,15 +368,77 @@ fn generate_install_checks_the_sum_of_the_pinned_or_newest_release() {
     let (_, files) = solo();
     let lane = &get(&files, &lane_file("implement")).content;
     assert!(lane.contains("version='0.4.7'\n"));
-    assert!(lane.contains("source='https://example.com/owner/repo/releases'\n"));
+    assert!(lane.contains("base='https://example.com/owner/repo/releases/download/v0.4.7'\n"));
     let check = lane.find("sha256sum --check --strict").unwrap();
     let unpack = lane.find("tar -xzf").unwrap();
     assert!(check < unpack);
     assert!(lane.contains("archive=\"bongos-headless-$version-linux-x86_64.tar.gz\""));
     let (_, files) = private();
     let lane = &get(&files, &lane_file("implement")).content;
-    assert!(lane.contains("version=''\n"));
-    assert!(lane.contains("sort -V | tail -n 1"));
+    assert!(lane.contains("version=\"${tag#v}\"\n"));
+    assert!(lane.contains("tag=\"${url##*/}\""));
+}
+
+/// The install step of the lane of `kind` in `plan`.
+fn install_script(plan: &HostedPlan) -> String {
+    let files = generate(plan, &options());
+    let lane = &get(&files, &lane_file("implement")).content;
+    let start = lane.find("Install bongos-headless").expect("install step");
+    let end = lane[start..].find("\n      - name:").expect("end") + start;
+    lane[start..end].to_string()
+}
+
+#[test]
+fn release_address_generate_install_downloads_a_pinned_release_from_its_tag() {
+    let (plan, _) = solo();
+    let script = install_script(&plan);
+    assert!(
+        script.contains("base='https://example.com/owner/repo/releases/download/v0.4.7'\n"),
+        "{script}"
+    );
+    assert!(script.contains("\"$base/$1\""), "{script}");
+    assert!(!script.contains("source="), "{script}");
+    assert!(!script.contains("/latest"), "{script}");
+    assert!(
+        script.contains("--retry 3 --retry-delay 5 --max-time 300"),
+        "{script}"
+    );
+}
+
+#[test]
+fn release_address_generate_install_resolves_the_newest_release_once_and_downloads_from_its_tag() {
+    let (plan, _) = private();
+    let script = install_script(&plan);
+    assert!(
+        script.contains("'https://example.com/owner/repo/releases/latest'"),
+        "{script}"
+    );
+    assert!(
+        script.contains("--write-out '%{url_effective}'"),
+        "{script}"
+    );
+    assert!(script.contains("tag=\"${url##*/}\""), "{script}");
+    assert!(
+        script.contains("base='https://example.com/owner/repo/releases/download'\"/$tag\""),
+        "{script}"
+    );
+    assert!(script.contains("\"$base/$1\""), "{script}");
+    assert!(!script.contains("sort -V"), "{script}");
+    assert_eq!(script.matches("--max-time 300").count(), 2, "{script}");
+    let check = script.find("sha256sum --check --strict").unwrap();
+    assert!(script.find("fetch SHA256SUMS").unwrap() < check);
+}
+
+#[test]
+fn release_address_generate_install_of_an_unaddressable_pin_fails_with_its_reason() {
+    let (mut plan, _) = solo();
+    plan.release_source = Some("https://example.com/files/bongos".into());
+    let script = install_script(&plan);
+    assert!(
+        script.contains("::error::release pin 0.4.7 cannot be downloaded"),
+        "{script}"
+    );
+    assert!(!script.contains("curl"), "{script}");
 }
 
 #[test]
