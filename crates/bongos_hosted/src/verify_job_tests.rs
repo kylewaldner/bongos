@@ -56,6 +56,9 @@ struct Checks {
     unclonable: BTreeMap<String, FailureReason>,
     profile: Result<String, String>,
     cloned: Vec<String>,
+    /// Repositories (by name) whose token cannot write, with why.
+    unwritable: BTreeMap<String, String>,
+    pushed: Vec<String>,
 }
 
 impl Default for Checks {
@@ -66,6 +69,8 @@ impl Default for Checks {
             unclonable: BTreeMap::new(),
             profile: Ok("installed; verify --deep passed".into()),
             cloned: Vec::new(),
+            unwritable: BTreeMap::new(),
+            pushed: Vec::new(),
         }
     }
 }
@@ -82,6 +87,13 @@ impl RunnerChecks for Checks {
         match self.unclonable.get(&repository.name) {
             Some(reason) => Err(*reason),
             None => Ok(format!("cloned {}", repository.name)),
+        }
+    }
+    fn push_repository(&mut self, repository: &Repository) -> Result<String, String> {
+        self.pushed.push(repository.name.clone());
+        match self.unwritable.get(&repository.name) {
+            Some(why) => Err(why.clone()),
+            None => Ok(format!("{} can be written", repository.name)),
         }
     }
     fn profile(&mut self) -> Result<String, String> {
@@ -258,7 +270,9 @@ fn verify_every_check_passes_with_a_reason_and_the_record_has_each_hash() {
             CHECK_SANDBOX,
             CHECK_AGENT,
             "clone actions-host",
+            "push actions-host",
             "clone app",
+            "push app",
             CHECK_PROFILE,
             CHECK_EDITED,
             CHECK_SAFETY,
@@ -266,6 +280,7 @@ fn verify_every_check_passes_with_a_reason_and_the_record_has_each_hash() {
         ]
     );
     assert_eq!(checks.cloned, ["actions-host", "app"]);
+    assert_eq!(checks.pushed, ["actions-host", "app"]);
     let paths: Vec<&String> = record.hashes.keys().collect();
     let mut expected: Vec<String> = host_paths(&plan);
     expected.sort();
@@ -926,4 +941,66 @@ fn verify_files_on_host_ignores_a_header_only_difference() {
         sha: "s".into(),
     }));
     assert!(!files_on_host(&*forge, &call, &host, "main", &newer).unwrap());
+}
+
+#[test]
+fn verify_a_token_that_clones_but_cannot_write_fails_its_push_check() {
+    let plan = plan_private();
+    let files = host_files(&plan);
+    let mut checks = Checks::default();
+    checks.unwritable.insert(
+        "app".into(),
+        "the token of APP_TOKEN cannot write: it lacks Contents: write".into(),
+    );
+    let record = run_checks(
+        &input(plan.clone(), "n1"),
+        &mut checks,
+        &reader(files.clone()),
+    );
+    assert!(!record.passed);
+    assert!(check(&record, "clone app").passed);
+    let push = check(&record, "push app");
+    assert!(!push.passed, "{push:?}");
+    assert!(push.reason.contains("Contents: write"), "{push:?}");
+    assert!(check(&record, "push actions-host").passed);
+
+    // A repository that does not clone is not probed for writing.
+    let mut checks = Checks::default();
+    checks
+        .unclonable
+        .insert("app".into(), FailureReason::RepositoryUnavailable);
+    let record = run_checks(&input(plan, "n2"), &mut checks, &reader(files));
+    assert!(!check(&record, "clone app").passed);
+    assert_eq!(checks.pushed, ["actions-host"]);
+}
+
+#[test]
+fn verify_the_write_probe_names_the_permission_and_uses_the_default_token() {
+    use bongos_forge::FakeForge;
+    let plan = plan_private();
+    let mut repository = repositories(&plan).remove(1);
+    assert_eq!(repository.name, "app");
+    repository.url = "https://github.com/acme/app.git".into();
+    let env = |name: &str| (name == repository.token_variable).then(|| "secret-value".to_string());
+    let forge = FakeForge::default();
+    let ok = probe_push(&forge, &repository, &env);
+    assert!(ok.is_ok(), "{ok:?}");
+    // The call carried the repository's token, not another one.
+    let calls = forge.calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].method, "write_probe");
+    assert!(calls[0].had_token);
+    assert_eq!(calls[0].args, ["acme/app"]);
+    forge.inject_method_failure("write_probe", ForgeError::Forbidden);
+    let why = probe_push(&forge, &repository, &env).unwrap_err();
+    assert!(why.contains("Contents: write"), "{why}");
+    assert!(why.contains(&repository.token_variable), "{why}");
+    assert!(!why.contains("secret-value"), "{why}");
+    // An answer that says nothing about the token does not fail the check.
+    forge.inject_method_failure("write_probe", ForgeError::Unsupported);
+    assert!(probe_push(&forge, &repository, &env).is_ok());
+    // A token not set, or a repository off GitHub, is not probed.
+    assert!(probe_push(&forge, &repository, &|_| None).is_ok());
+    repository.url = "/some/path".into();
+    assert!(probe_push(&forge, &repository, &env).is_ok());
 }

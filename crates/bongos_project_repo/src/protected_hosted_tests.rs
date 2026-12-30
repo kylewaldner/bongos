@@ -181,6 +181,103 @@ fn hosted_a_gates_rule_is_a_persons_to_change() {
     refused_but_a_person_lands(&master, &with(&master, PROJECT, &project), "[[gates]]");
 }
 
+const GRANT_A: &str = "[[token_grants]]\nhash = \"a1b2c3\"\nworkflow = \"review\"\n";
+const GRANT_B: &str = "[[token_grants]]\nhash = \"d4e5f6\"\nworkflow = \"release\"\n";
+const GRANTS_NAMED: &str = "definitions/project.toml [[token_grants]]";
+const REPOSITORY_NAMED: &str = "definitions/project.toml [code_repository.app]";
+
+/// The hosted project's file with `grants` after its gates.
+fn hosted_project_with(grants: &str) -> String {
+    format!("{PROJECT_TEXT}{CODE_REPOSITORY}{GATES}{grants}")
+}
+
+/// The hosted project's file with `tokens` (the sub-tables of `[code_repository.app]`).
+fn hosted_project_with_tokens(tokens: &str) -> String {
+    format!("{PROJECT_TEXT}{CODE_REPOSITORY}{tokens}{GATES}")
+}
+
+#[test]
+fn hosted_a_token_grant_or_a_repository_token_is_a_persons_to_change() {
+    let master = with(&hosted(), PROJECT, &hosted_project_with(GRANT_A));
+    let grants = |grants: &str| with(&master, PROJECT, &hosted_project_with(grants));
+    let both = format!("{GRANT_A}{GRANT_B}");
+    // Added, removed, its hash edited, its workflow edited.
+    refused_but_a_person_lands(&master, &grants(&both), GRANTS_NAMED);
+    refused_but_a_person_lands(&master, &grants(""), GRANTS_NAMED);
+    refused_but_a_person_lands(
+        &master,
+        &grants(&GRANT_A.replace("a1b2c3", "a1b2c4")),
+        GRANTS_NAMED,
+    );
+    refused_but_a_person_lands(
+        &master,
+        &grants(&GRANT_A.replace("review", "deploy")),
+        GRANTS_NAMED,
+    );
+    // Reordered.
+    let master_both = grants(&both);
+    refused_but_a_person_lands(
+        &master_both,
+        &with(
+            &master,
+            PROJECT,
+            &hosted_project_with(&format!("{GRANT_B}{GRANT_A}")),
+        ),
+        GRANTS_NAMED,
+    );
+
+    // The `tokens` sub-tables of a code repository are part of its table.
+    let read = "[code_repository.app.tokens.read]\nscope = \"contents:read\"\n";
+    let write = "[code_repository.app.tokens.write]\nscope = \"contents:write\"\n";
+    let master = with(&hosted(), PROJECT, &hosted_project_with_tokens(read));
+    let tokens = |tokens: &str| with(&master, PROJECT, &hosted_project_with_tokens(tokens));
+    refused_but_a_person_lands(
+        &master,
+        &tokens(&format!("{read}{write}")),
+        REPOSITORY_NAMED,
+    );
+    refused_but_a_person_lands(
+        &master,
+        &tokens(&read.replace("contents:read", "contents:write")),
+        REPOSITORY_NAMED,
+    );
+    refused_but_a_person_lands(&master, &tokens(""), REPOSITORY_NAMED);
+}
+
+#[test]
+fn hosted_a_job_cannot_add_the_first_token_grant() {
+    // The check takes no setting (no scoped-tokens switch among its input), so the first grant
+    // is refused in a plain project as in a hosted one.
+    let plain_master = plain();
+    let first = format!("{PROJECT_TEXT}{GRANT_A}");
+    refused_but_a_person_lands(
+        &plain_master,
+        &with(&plain_master, PROJECT, &first),
+        GRANTS_NAMED,
+    );
+    let hosted_master = hosted();
+    refused_but_a_person_lands(
+        &hosted_master,
+        &with(&hosted_master, PROJECT, &hosted_project_with(GRANT_A)),
+        GRANTS_NAMED,
+    );
+
+    // A change that leaves the grants alone lands as before, with grants or without.
+    let renamed = "schema = 1\nid = \"p\"\ntitle = \"Renamed\"\n";
+    lands_for_everyone(&plain_master, &with(&plain_master, PROJECT, renamed));
+    let plain_granted = with(&plain_master, PROJECT, &first);
+    lands_for_everyone(
+        &plain_granted,
+        &with(&plain_granted, PROJECT, &format!("{renamed}{GRANT_A}")),
+    );
+    let hosted_granted = with(&hosted_master, PROJECT, &hosted_project_with(GRANT_A));
+    let renamed_hosted = format!("{renamed}{CODE_REPOSITORY}{GATES}{GRANT_A}");
+    lands_for_everyone(
+        &hosted_granted,
+        &with(&hosted_granted, PROJECT, &renamed_hosted),
+    );
+}
+
 #[test]
 fn hosted_a_runner_key_added_removed_or_changed_is_a_persons_to_change() {
     let master = hosted();

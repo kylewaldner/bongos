@@ -86,6 +86,17 @@ A new box is anything the user can see, switch to or kill: a view, a list, a log
 
 The test `claude_md_states_the_every_surface_is_a_buffer_rule` keeps this section in place.
 
+## Hosted set up and the forge
+
+Hosted set up runs as one session with a front end, so the window and the headless path share it:
+
+* The session code lives in `crates/bongos_hosted_setup`; a front end only shows its steps and answers its prompts. Never write a second set up flow.
+* GitHub is reached only through the `Forge` trait (`crates/bongos_forge`), from the `bongos_hosted*` crates. Never spawn `gh` there; `script/bongos/forge-check` guards this.
+* Out of scope, and still spawning `gh` themselves: `bongos_work_engine` (`pr_watch`), `bongos_review` (`gh_command`), `bongos_unattended` (`run_checks`), `bongos_authority` (`pull_request`) and `bongos_workflow` (the wait node).
+* Tests use `FakeForge` through the `test-support` feature of `bongos_forge`, enabled only under `[dev-dependencies]`. Extend `FakeForge` instead of writing another `Forge` impl.
+
+The test `claude_md_states_the_one_set_up_session_rule` keeps this section in place.
+
 # Test support
 
 Three shared crates hold what tests need in common; they are used as dev-dependencies only.

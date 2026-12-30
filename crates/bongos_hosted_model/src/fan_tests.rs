@@ -438,6 +438,7 @@ fn repository(name: &str, token: &str, read_token: Option<&str>) -> DeclaredRepo
         branch_template: None,
         token: Some(token.to_string()),
         read_token: read_token.map(str::to_string),
+        named_tokens: Vec::new(),
     }
 }
 
@@ -499,6 +500,37 @@ fn fan_branch_dropped_drops_repository_and_engine_only_tokens() {
     );
     assert!(split.dropped.is_empty());
     assert_eq!(split.kept.len(), 1);
+}
+
+#[test]
+fn fan_branch_dropped_drops_a_variable_bound_to_ship_for_every_kind() {
+    let fixture = crate::plan::fixtures::named_tokens();
+    let plan = fixture.build().unwrap();
+    // The repositories as the hosted branch job reads them: from the plan.
+    let from_plan: Vec<DeclaredRepository> = plan
+        .repositories
+        .iter()
+        .map(|repository| repository.to_declared())
+        .collect();
+    let from_project = bongos_project_repo_model::declared_repositories(&fixture.project);
+    assert_eq!(from_plan, from_project);
+    let variables = [
+        variable("GH_TOKEN", Some("APP_WORK_TOKEN")),
+        variable("SHIP_TOKEN", Some("APP_SHIP_TOKEN")),
+        variable("NPM_TOKEN", Some("NPM_TOKEN")),
+    ];
+    let names = |list: &[Variable]| list.iter().map(|v| v.name.clone()).collect::<Vec<_>>();
+    for kind in [BranchKind::Agent, BranchKind::Program, BranchKind::Checks] {
+        for repositories in [&from_plan, &from_project] {
+            let split = branch_dropped(&fixture.hosted, repositories, &variables, kind);
+            assert_eq!(
+                names(&split.dropped),
+                ["GH_TOKEN", "SHIP_TOKEN"],
+                "{kind:?}"
+            );
+            assert_eq!(names(&split.kept), ["NPM_TOKEN"], "{kind:?}");
+        }
+    }
 }
 
 #[test]

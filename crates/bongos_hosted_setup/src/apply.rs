@@ -44,10 +44,11 @@ use bongos_hosted::requirements_api::ApiLimits;
 use bongos_hosted::retry::{Clock, SystemClock};
 use bongos_hosted::scrub::Scrub;
 use bongos_hosted::set_up::{
-    Choices, Outcome, Proposal, Report, SetUpInput, Writes, apply, apply_regenerate,
+    Choices, Outcome, Proposal, Report, SetUpInput, Writes, apply_regenerate,
 };
-use bongos_hosted::verify_wait::{RealClock, VerifyKind, new_nonce};
-use bongos_hosted_model::requirements::{Kind, Presence, Requirement};
+use bongos_hosted::setup_listing::existing_workflows;
+use bongos_hosted::verify_wait::{RealClock, new_nonce};
+use bongos_hosted_model::requirements::{Presence, Requirement};
 use bongos_hosted_model::setup::ExitClass;
 use bongos_lanes::read_modes::{location, read_only_repo};
 use bongos_project_repo::{ApprovalPolicy, ProjectRepo};
@@ -60,11 +61,11 @@ use gpui::{App, AppContext as _, Task};
 use crate::git_writes::GitWrites;
 use crate::plan::{
     ListWorkflows, PlanRequest, PlanVerb, compute_plan, failing_requirements, fallback_scrub,
-    gh_list_workflows, input_scrub, read_input,
+    input_scrub, read_input,
 };
-use crate::set_up::{SetUpVerify, run_verify};
+use crate::session::{HeadlessFrontEnd, Proposed, SetUpEnding, SetUpSession, pull_request_line};
+use crate::set_up::{PolicyInput, SetUpVerify, finish, verify_after_apply};
 use crate::switch::read_verify_records;
-use crate::verify::exit_class;
 
 /// What apply says when the statement it makes now is not the signed one.
 pub const STALE: &str = "the project or a repository changed since the plan; run the command again";
@@ -158,7 +159,7 @@ pub(crate) fn mode_line(mode: ProofMode, approver: &str) -> String {
     acquired.line(approver)
 }
 
-fn requirement_line(requirement: &Requirement) -> String {
+pub(crate) fn requirement_line(requirement: &Requirement) -> String {
     match &requirement.presence {
         Presence::Unknown { reason } => format!(
             "requirement not known: {} ({}): {reason}",
@@ -171,7 +172,7 @@ fn requirement_line(requirement: &Requirement) -> String {
     }
 }
 
-fn is_pending(report: &Report) -> bool {
+pub(crate) fn is_pending(report: &Report) -> bool {
     report
         .steps
         .iter()
@@ -258,109 +259,96 @@ pub fn apply_plan_with(
         }
     };
 
-    let mut lines = vec![mode_line(proof.mode(), proof.approver())];
+    let mode = mode_line(proof.mode(), proof.approver());
     let writes = (request.writes_for)(&plan.proposal);
-    let report = match &plan.regenerate {
+    if let Some(regenerate) = &plan.regenerate {
         // No question is asked: no edited file is replaced and none is deleted, so exactly the
-        // created and stale files the statement names are written.
-        Some(regenerate) => apply_regenerate(
+        // created and stale files the statement names are written. A regeneration asks for no
+        // verify and does not go through the set up session.
+        let report = apply_regenerate(
             &plan.proposal,
             regenerate,
             &Choices::default(),
             &input.call,
             request.forge,
             &*writes,
-        ),
-        None => apply(&plan.proposal, &input.call, request.forge, &*writes),
-    };
-    lines.extend(report.lines());
-    if let Some(pr) = &report.pull_request {
-        lines.push(format!("pull request #{}: {}", pr.number, pr.url));
-    }
-    let open_pr = report
-        .pull_request
-        .as_ref()
-        .is_some_and(|pr| pr.state == PrState::Open);
-    let failing = failing_requirements(
-        &plan.proposal,
-        input,
-        request.forge,
-        request.limits,
-        request.clock,
-    );
-    // A workflow file the open pull request carries is there once it merges.
-    let waits_for_pr =
-        |requirement: &Requirement| open_pr && requirement.kind == Kind::WorkflowFile;
-    let mut requirements_fail = failing
-        .iter()
-        .any(|r| matches!(r.presence, Presence::Missing) && !waits_for_pr(r));
-    let mut requirements_wait = false;
-    let verified = match verify {
-        Some(verify)
-            if request.verb == PlanVerb::SetUp && !report.has_failures() && !requirements_fail =>
-        {
-            let outcome = run_verify(
-                request.forge,
-                &input.call,
-                &plan.proposal.host,
-                &plan.proposal.files,
+        );
+        let mut lines = vec![mode];
+        lines.extend(report.lines());
+        lines.extend(pull_request_line(&report));
+        let open_pr = report
+            .pull_request
+            .as_ref()
+            .is_some_and(|pr| pr.state == PrState::Open);
+        let failing = failing_requirements(
+            &plan.proposal,
+            input,
+            request.forge,
+            request.limits,
+            request.clock,
+        );
+        let offline = input.offline();
+        let step = verify_after_apply(
+            request.forge,
+            &input.call,
+            &plan.proposal,
+            &PolicyInput {
+                report: &report,
                 open_pr,
-                &input.offline(),
-                verify,
-            );
-            lines.extend(outcome.lines);
-            Some(outcome.kind)
-        }
-        // A failure wins over pending: no time is spent waiting for a verify of a set up that
-        // did not finish.
-        Some(_) if request.verb == PlanVerb::SetUp => {
-            lines.push(crate::set_up::skipped_line());
-            None
-        }
-        _ => None,
-    };
-    for requirement in failing {
-        match (&requirement.presence, verified) {
-            // The verify of this very child (or a record of the files now) answered it.
-            (_, Some(VerifyKind::Verified { passed: true }))
-                if requirement.kind == Kind::Verify =>
-            {
-                continue;
-            }
-            // The line "verify: FAILED" already says it.
-            (_, Some(VerifyKind::Verified { passed: false }))
-                if requirement.kind == Kind::Verify =>
-            {
-                requirements_fail = true;
-                continue;
-            }
-            (Presence::Missing, _) if waits_for_pr(&requirement) => requirements_wait = true,
-            (Presence::Missing, _) => requirements_fail = true,
-            // Not checkable now (the verify has not answered, or the forge cannot tell): it
-            // waits, it does not fail.
-            _ => requirements_wait = true,
-        }
-        let line = requirement_line(&requirement);
-        if !lines.contains(&line) {
-            lines.push(line);
-        }
+                requirements: &failing,
+                offline: &offline,
+            },
+            None,
+        );
+        let (added, code) = finish(&report, failing, open_pr, &step, &lines);
+        lines.extend(added);
+        return ApplyOutput {
+            stdout: lines.iter().map(|line| scrub.text(line)).collect(),
+            stderr: Vec::new(),
+            code: code.code(),
+        };
     }
-    let verify_class = verified.map(exit_class);
 
-    let code = if report.has_failures()
-        || requirements_fail
-        || verify_class == Some(ExitClass::Refused)
-    {
-        ExitClass::Refused
-    } else if requirements_wait || is_pending(&report) || verify_class == Some(ExitClass::Pending) {
-        ExitClass::Pending
-    } else {
-        ExitClass::Done
+    // The same listing the plan read is the one the session confirms (always, headless).
+    let proposed = Proposed {
+        proposal: plan.proposal.clone(),
+        listing: plan.listing.clone(),
     };
+    // The session owns its verify; lend it the caller's.
+    let verify = verify.filter(|_| request.verb == PlanVerb::SetUp);
+    let session_verify = verify.map(|verify| SetUpVerify {
+        times: verify.times,
+        nonce: verify.nonce.clone(),
+        no_wait: verify.no_wait,
+        clock: verify.clock,
+        read_record: &mut *verify.read_record,
+        rules: verify.rules,
+    });
+    let front = HeadlessFrontEnd::new();
+    let ending = smol::block_on(
+        SetUpSession {
+            input,
+            forge: request.forge,
+            writes: &*writes,
+            limits: request.limits,
+            clock: request.clock,
+            verify: session_verify,
+        }
+        .run(&proposed, &front),
+    );
+    let finished = match ending {
+        SetUpEnding::Finished(finished) => finished,
+        // Headless confirms at once, so this does not happen; it is refused, nothing was written.
+        SetUpEnding::Declined => {
+            return ApplyOutput::refused(scrub, "Refused: the set up was not confirmed.");
+        }
+    };
+    let mut lines = vec![mode];
+    lines.extend(front.into_lines());
     ApplyOutput {
         stdout: lines.iter().map(|line| scrub.text(line)).collect(),
         stderr: Vec::new(),
-        code: code.code(),
+        code: finished.class.code(),
     }
 }
 
@@ -464,7 +452,7 @@ pub(crate) fn apply_mode(
                 writes_for: &|proposal| Box::new(GitWrites::for_proposal(proposal)),
                 clock: &SystemClock::new(),
                 limits,
-                list_workflows: &|repo| gh_list_workflows(&input.call, &forge, repo),
+                list_workflows: &|repo| existing_workflows(&forge, &input.call, repo),
                 env: &env,
                 trusted: &trusted,
                 pinned_root: pinned_root.as_deref(),

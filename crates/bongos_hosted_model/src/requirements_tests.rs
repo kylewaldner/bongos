@@ -1,4 +1,4 @@
-use crate::plan::fixtures::{host_is_project, private_with_host};
+use crate::plan::fixtures::{host_is_project, named_tokens, private_with_host};
 use crate::plan::{HostedPlan, PlanSecret, SecretHome, SecretReceiver, SecretRole};
 use crate::requirements::*;
 use bongos_project_profile_model::scope::VariableScope;
@@ -179,7 +179,7 @@ fn a_secret_lists_the_nodes_that_receive_it_and_its_scope() {
     assert_eq!(app.nodes, ["implement as GH_TOKEN", "finish as GH_TOKEN"]);
     assert_eq!(
         app.scope,
-        "contents and pull requests of app and nothing else"
+        "contents, pull requests and commit statuses of app; changing workflow files needs the workflows permission, which a project may leave out"
     );
     assert_eq!(app.location, "Actions secrets of actions-host");
     let deploy = find(&list, Kind::Secret, "DEPLOY_TOKEN");
@@ -268,6 +268,7 @@ fn secret(name: &str, role: SecretRole, repository: Option<&str>, kind: &str) ->
         purpose: format!("purpose of {}", repository.unwrap_or("agent")),
         scope: format!("scope of {}", repository.unwrap_or("agent")),
         repository: repository.map(str::to_string),
+        token: None,
         home: SecretHome::Host,
         in_lane_env: true,
         engine_only: false,
@@ -663,4 +664,100 @@ fn list_holds_the_alert_token_only_with_alerts_on() {
         assert_eq!(rest, off);
         assert_eq!(list.len(), off.len() + 1);
     }
+}
+
+const TOKEN_REPOSITORY: &str = r#"
+title = "Named"
+repositories = ["app"]
+[code_repository.app]
+url = "https://example.com/owner/app.git"
+[code_repository.app.tokens.work]
+secret = "APP_WORK_TOKEN"
+purpose = "branches and review requests"
+default = true
+[code_repository.app.tokens.ship]
+secret = "APP_SHIP_TOKEN"
+purpose = "lands changes"
+merges = true
+"#;
+
+const SHIP_GRANT: &str = r#"
+[[token_grants]]
+repository = "app"
+token = "ship"
+workflow = "ship PR"
+layer = "shipped"
+hash = "h1"
+"#;
+
+fn token_section(project: &str, bind: bool, current: &'static str) -> (TokenRequirements, String) {
+    let fixture = named_tokens();
+    let plan = fixture.build().unwrap();
+    let profiles = if bind { fixture.profiles } else { Vec::new() };
+    let project: bongos_work_model::ProjectFile = toml::from_str(project).unwrap();
+    let section = token_requirements(&project, &profiles, &plan.kinds, |workflow, layer| {
+        (workflow == "ship PR" && layer == "shipped").then(|| current.to_string())
+    });
+    let text = section.render();
+    (section, text)
+}
+
+fn token_row<'a>(section: &'a TokenRequirements, name: &str) -> &'a TokenRow {
+    section.tokens.iter().find(|row| row.name == name).unwrap()
+}
+
+#[test]
+fn work_and_ship_list_with_their_scopes_and_holders() {
+    let (section, text) = token_section(&format!("{TOKEN_REPOSITORY}{SHIP_GRANT}"), true, "h1");
+    let ship = token_row(&section, "ship");
+    let work = token_row(&section, "work");
+    assert_eq!(
+        work.scope,
+        "push non-main branches and open pull requests of app"
+    );
+    assert_eq!(
+        ship.scope,
+        "merge pull requests of app, this repository only"
+    );
+    assert_eq!(work.holders, vec!["every workflow".to_string()]);
+    assert_eq!(ship.holders, vec!["ship PR (shipped): current".to_string()]);
+    assert_eq!(ship.kinds, vec!["finish".to_string()]);
+    assert!(text.contains("holders: every workflow"));
+    assert!(text.contains("Protect `main`: require a pull request"));
+    assert!(section.warnings.is_empty());
+}
+
+#[test]
+fn a_stale_grant_prints_the_current_hash() {
+    let (section, text) = token_section(&format!("{TOKEN_REPOSITORY}{SHIP_GRANT}"), true, "h2");
+    assert_eq!(
+        token_row(&section, "ship").holders,
+        vec!["ship PR (shipped): stale, current hash h2".to_string()]
+    );
+    assert!(text.contains("stale, current hash h2"));
+}
+
+#[test]
+fn a_repository_no_profile_binds_says_your_own_sign_in() {
+    let (section, text) = token_section(TOKEN_REPOSITORY, false, "h1");
+    assert!(section.tokens.iter().all(|row| row.kinds.is_empty()));
+    assert_eq!(text.matches(OWN_SIGN_IN).count(), 2);
+}
+
+#[test]
+fn a_repository_with_tokens_and_no_ship_prints_the_warning() {
+    let project = r#"
+title = "Named"
+repositories = ["app"]
+[code_repository.app]
+url = "https://example.com/owner/app.git"
+[code_repository.app.tokens.work]
+secret = "APP_WORK_TOKEN"
+purpose = "branches and review requests"
+default = true
+"#;
+    let (section, text) = token_section(project, true, "h1");
+    assert_eq!(section.warnings.len(), 1);
+    assert!(text.contains("warning: code_repository.app: "));
+    assert!(text.contains("token ship"));
 }

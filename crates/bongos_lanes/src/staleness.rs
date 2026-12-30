@@ -77,8 +77,33 @@ pub fn staleness_program(root: &Path, script: &str) -> Result<PathBuf, String> {
     Ok(root.join(DEFINITIONS_DIR).join(relative))
 }
 
+/// The environment of a staleness script: only the passed variables of `base`
+/// ([`bongos_workflow::runner_claude::PASSED_ENV`]), then `edits` without any `SetSecret` of a
+/// declared repository's token other than its default, so the script (which a job can rewrite)
+/// never holds a token that merges or ships.
+pub fn staleness_env(
+    base: impl IntoIterator<Item = (String, String)>,
+    edits: &[EnvEdit],
+    declared: &[bongos_workflow::repo_access::RepoAccess],
+) -> Vec<(String, String)> {
+    let base = base
+        .into_iter()
+        .filter(|(name, _)| bongos_workflow::runner_claude::PASSED_ENV.contains(&name.as_str()));
+    let edits: Vec<EnvEdit> = edits
+        .iter()
+        .filter(|edit| match edit {
+            EnvEdit::SetSecret { secret, .. } => !declared
+                .iter()
+                .any(|access| *secret != access.token && access.other_tokens.contains(secret)),
+            _ => true,
+        })
+        .cloned()
+        .collect();
+    apply_env(base, &edits)
+}
+
 /// Runs `check`'s script from the pinned copy `pinned` of its definitions, in the lane's tree,
-/// with the process environment and the lane's edits; a run past `timeout` is killed and fails.
+/// with the passed process variables and the lane's edits ([`staleness_env`]); a run past `timeout` is killed and fails.
 /// The copy is kept until the script ended.
 pub fn run_staleness_script(
     check: StalenessCheck,
@@ -93,7 +118,11 @@ pub fn run_staleness_script(
         Ok(program) => program,
         Err(error) => return Task::ready(Err(error)),
     };
-    let env = apply_env(std::env::vars(), &check.env);
+    let env = staleness_env(
+        std::env::vars(),
+        &check.env,
+        &bongos_workflow::repo_access::declared(),
+    );
     let mut command = util::command::new_command(&program);
     command
         .arg(&check.task.0)

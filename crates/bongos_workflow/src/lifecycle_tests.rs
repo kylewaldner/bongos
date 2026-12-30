@@ -1431,6 +1431,8 @@ mod start_preflight_tests;
 mod start_refusal_tests;
 #[path = "task_link_tests.rs"]
 mod task_link_tests;
+#[path = "token_preflight_tests.rs"]
+mod token_preflight_tests;
 #[path = "verify_tests.rs"]
 mod verify_tests;
 #[path = "wait_arrival_tests.rs"]

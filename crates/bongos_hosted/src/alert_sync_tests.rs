@@ -1483,6 +1483,7 @@ fn collect_time_limits(items: Result<Vec<FixItem>, String>) -> Collected {
         runs_complete: true,
         watch_complete: true,
         time_limits: true,
+        kind_holds: &[],
     });
     Collected {
         needs: collected.needs,

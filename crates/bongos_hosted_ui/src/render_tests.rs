@@ -377,6 +377,7 @@ fn the_window_and_the_word_agree_on_one_read() {
         now: 0,
         alerts: None,
         held: None,
+        token_section: None,
     };
     let word_text = word(&loaded, false);
     let total = fixture.hosted.caps.total;

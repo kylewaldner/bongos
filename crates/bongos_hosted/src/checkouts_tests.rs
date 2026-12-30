@@ -11,7 +11,8 @@ use bongos_workflow_model::FailureReason;
 use crate::cache_words::WarmRepository;
 use crate::checkouts::{
     CheckoutError, GitSetup, REPOSITORIES_DIR, Repository, classify_git_failure,
-    configure_checkout, credential_helper, prepare_at_tip_with, prepare_with,
+    configure_checkout, credential_helper, is_transient_git_failure, prepare_at_tip_with,
+    prepare_with,
 };
 
 const TOKEN: &str = "tok-91c2e7-secret-value";
@@ -865,6 +866,7 @@ fn plan_repository(token: &str) -> PlanRepository {
         token: token.into(),
         read_token: Some("APP_READ_TOKEN".into()),
         is_host: false,
+        tokens: Vec::new(),
     }
 }
 
@@ -908,4 +910,218 @@ fn a_warm_repository_converts_as_it_was_built_by_hand() {
         );
         assert_eq!(converted.token(), TokenRef::new(token));
     }
+}
+
+/// Injects a failure into clones of `url` (a `file://` URL from [`Fixture::bare`]) with no
+/// network: the clone goes over `ssh://`, and `GIT_SSH_COMMAND` is a script that counts its runs
+/// in `<name>.count` (one line per run), fails with `message` on stderr while `failures` runs
+/// have not yet happened, and then runs the command git asked for (`git-upload-pack <path>`)
+/// locally. Returns the URL to clone, the setup variables and the counter file.
+#[cfg(unix)]
+fn failing_transport(
+    fixture: &Fixture,
+    url: &str,
+    name: &str,
+    message: &str,
+    failures: usize,
+) -> (String, Vec<(OsString, OsString)>, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let counter = fixture.base.join(format!("{name}.count"));
+    let script = fixture.base.join(format!("{name}.sh"));
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             echo run >> '{counter}'\n\
+             runs=$(wc -l < '{counter}')\n\
+             if [ \"$runs\" -le {failures} ]; then\n\
+             echo \"{message}\" >&2\n\
+             exit 128\n\
+             fi\n\
+             for argument; do command=\"$argument\"; done\n\
+             exec sh -c \"$command\"\n",
+            counter = counter.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut envs = fixture.envs();
+    for (key, value) in [
+        ("GIT_SSH_COMMAND", script.into_os_string()),
+        ("GIT_SSH_VARIANT", OsString::from("simple")),
+    ] {
+        envs.push((OsString::from(key), value));
+    }
+    let path = url.strip_prefix("file://").unwrap();
+    (format!("ssh://example.invalid{path}"), envs, counter)
+}
+
+/// Like [`failing_transport`], but the transport never answers: it reads its standard input
+/// (which git holds open while it waits for the greeting) until the end, so it ends only when
+/// git is killed. Returns the URL to clone and the setup variables.
+#[cfg(unix)]
+fn stalling_transport(
+    fixture: &Fixture,
+    url: &str,
+    name: &str,
+) -> (String, Vec<(OsString, OsString)>) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let script = fixture.base.join(format!("{name}.sh"));
+    // Standard output stays open and silent, so git waits for a greeting that never comes.
+    fs::write(&script, "#!/bin/sh\nIFS= read -r line\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut envs = fixture.envs();
+    for (key, value) in [
+        ("GIT_SSH_COMMAND", script.into_os_string()),
+        ("GIT_SSH_VARIANT", OsString::from("simple")),
+    ] {
+        envs.push((OsString::from(key), value));
+    }
+    let path = url.strip_prefix("file://").unwrap();
+    (format!("ssh://example.invalid{path}"), envs)
+}
+
+#[cfg(unix)]
+fn prepare_with_envs(
+    fixture: &Fixture,
+    envs: Vec<(OsString, OsString)>,
+    repositories: &[Repository],
+) -> Result<Vec<PathBuf>, CheckoutError> {
+    prepare_with_setup(fixture, envs, repositories, |_| {})
+}
+
+/// [`prepare_with`] with no wait between clone attempts, and `adjust` applied to the setup.
+#[cfg(unix)]
+fn prepare_with_setup(
+    fixture: &Fixture,
+    envs: Vec<(OsString, OsString)>,
+    repositories: &[Repository],
+    adjust: impl FnOnce(&mut GitSetup<'_>),
+) -> Result<Vec<PathBuf>, CheckoutError> {
+    let lookup = |name: &str| (name == SECRET).then(|| OsString::from(TOKEN));
+    let mut setup = GitSetup::new(&lookup);
+    setup.envs = envs;
+    setup.clone_pause = std::time::Duration::ZERO;
+    adjust(&mut setup);
+    smol::block_on(prepare_with(
+        &fixture.state_dir(),
+        &fixture.headless,
+        repositories,
+        &setup,
+    ))
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_retries_a_clone_that_fails_once() {
+    let fixture = Fixture::new();
+    let (url, source) = fixture.bare("app");
+    let (url, envs, counter) = failing_transport(
+        &fixture,
+        &url,
+        "flaky",
+        "fatal: the remote end hung up unexpectedly",
+        1,
+    );
+
+    let clones = prepare_with_envs(&fixture, envs, &[fixture.repository("app", &url)]).unwrap();
+
+    let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+    assert_eq!(clones, vec![clone.clone()]);
+    assert_eq!(fs::read_to_string(clone.join("README")).unwrap(), "one\n");
+    assert_eq!(
+        fixture.git(&clone, &["rev-parse", "HEAD"]),
+        fixture.git(&source, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(fs::read_to_string(&counter).unwrap().lines().count(), 2);
+    for file in files_below(&clone) {
+        if let Ok(text) = fs::read_to_string(&file) {
+            assert!(!text.contains(TOKEN), "{}", file.display());
+        }
+    }
+}
+
+#[test]
+fn transient_git_failures_are_told_from_refusals() {
+    for transient in [
+        "fatal: the remote end hung up unexpectedly\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",
+        "fatal: early EOF\nfatal: index-pack failed",
+        "fatal: unable to access 'https://x/y.git/': Could not resolve host: x",
+        "git clone stalled: no end within 1800s; stopped",
+        "error: RPC failed; curl 56 GnuTLS recv error (-54): Error in the pull function.",
+        "fatal: unable to access 'https://x/y.git/': GnuTLS recv error (-110)",
+    ] {
+        assert!(is_transient_git_failure(transient), "{transient}");
+    }
+    for refused in [
+        "fatal: Authentication failed for 'https://x/y.git/'",
+        "remote: Repository not found.\nfatal: repository 'https://x/y.git/' not found",
+        "fatal: unable to access 'https://x/y.git/': The requested URL returned error: 403",
+        "fatal: '/no/such/path' does not appear to be a git repository",
+        "fatal: could not read Username for 'https://x': terminal prompts disabled",
+        "fatal: unable to access 'https://x/y.git/': SSL certificate problem: unable to get local issuer certificate",
+        "fatal: the helper is installed but the clone failed",
+        "",
+    ] {
+        assert!(!is_transient_git_failure(refused), "{refused}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_stops_a_clone_that_stalls() {
+    let fixture = Fixture::new();
+    let (url, _source) = fixture.bare("app");
+    let (url, envs) = stalling_transport(&fixture, &url, "stalled");
+
+    // The transport never answers, so the deadline always ends the clone; it is no race.
+    let error = prepare_with_setup(
+        &fixture,
+        envs,
+        &[fixture.repository("app", &url)],
+        |setup| {
+            setup.clone_attempts = 1;
+            setup.clone_deadline = Some(std::time::Duration::from_millis(300));
+        },
+    )
+    .unwrap_err();
+
+    assert_eq!(error.failure_reason(), FailureReason::RepositoryUnavailable);
+    assert!(error.detail().contains("stalled"), "{}", error.detail());
+    assert!(
+        !fixture
+            .state_dir()
+            .join(REPOSITORIES_DIR)
+            .join("app")
+            .exists()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_does_not_retry_an_authentication_refusal() {
+    let fixture = Fixture::new();
+    let (url, _source) = fixture.bare("app");
+    let (url, envs, counter) = failing_transport(
+        &fixture,
+        &url,
+        "refused",
+        "fatal: Authentication failed for 'https://example.invalid/x.git'",
+        1_000_000,
+    );
+
+    let error = prepare_with_envs(&fixture, envs, &[fixture.repository("app", &url)]).unwrap_err();
+
+    assert_eq!(error.failure_reason(), FailureReason::RepositoryUnavailable);
+    assert_eq!(error.repository(), "app");
+    assert_eq!(fs::read_to_string(&counter).unwrap().lines().count(), 1);
+    assert!(
+        !fixture
+            .state_dir()
+            .join(REPOSITORIES_DIR)
+            .join("app")
+            .exists()
+    );
 }

@@ -96,6 +96,8 @@ struct FakeHost {
     secrets: Vec<String>,
     /// Text appended to the failure of the step named by `fail`.
     fail_detail: String,
+    /// The reset time each `mark-end` carried, in order.
+    mark_end_until: Vec<Option<u64>>,
 }
 
 /// The host side of the evidence while self-healing is on: the real writer over a store that
@@ -213,6 +215,8 @@ impl JobHost for FakeHost {
                         outcome,
                         pause_until,
                         now: 0,
+                        no_reset_pause_minutes: 30,
+                        max_pause_minutes: 360,
                     };
                     give_back(seams, &request).map_err(|error| error.to_string())?;
                 }
@@ -228,8 +232,14 @@ impl JobHost for FakeHost {
         }
     }
 
-    fn mark_end(&mut self, kind: &str, class: EndClass) -> Result<String, String> {
+    fn mark_end(
+        &mut self,
+        kind: &str,
+        class: EndClass,
+        pause_until: Option<u64>,
+    ) -> Result<String, String> {
         assert_eq!(kind, "build");
+        self.mark_end_until.push(pause_until);
         self.answer(&format!("mark-end {}", class_word(class)))
     }
 
@@ -1409,6 +1419,8 @@ fn job_at_a_usage_limit_gives_back_its_task_and_pauses_lane_starts_until_the_res
             "host stop",
         ]
     );
+    // The class the lane's own release writes knows the reset time.
+    assert_eq!(host.mark_end_until, [Some(1_700)]);
     let seams = host.seams.as_ref().unwrap();
     assert_eq!(seams.pause, Some(1_700), "the pause is written");
     let record = seams.record.clone().unwrap();
