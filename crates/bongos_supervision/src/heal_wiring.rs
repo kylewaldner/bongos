@@ -703,7 +703,10 @@ impl HealContext {
                     }
                     let ended = !status.is_active() || status == RunStatus::Failed;
                     if result.is_ok() && ended {
-                        result = coordinator.heal_run_ended(&heal_id, &run).map(|_| ());
+                        result = coordinator
+                            .heal_run_ended(&heal_id, &run)
+                            .map(|_| ())
+                            .map_err(String::from);
                     }
                     result
                 }
@@ -1793,28 +1796,30 @@ impl RepoLanding {
 }
 
 impl HealLandingSeam for RepoLanding {
-    fn run(&self, _project: &str, heal_run: &str) -> Result<HealRunRecord, String> {
-        let engine = self
-            .0
-            .engine()
-            .ok_or_else(|| "no workflow engine runs in this process".to_string())?;
+    fn run(&self, _project: &str, heal_run: &str) -> Result<HealRunRecord, HealError> {
+        let engine = self.0.engine().ok_or(HealError::NoEngine)?;
         let lifecycle = engine.lifecycle();
         let record = lifecycle
             .record(heal_run)
-            .ok_or_else(|| format!("the heal run {heal_run} has no record here"))?;
+            .ok_or_else(|| HealError::RunHasNoRecord {
+                run: heal_run.to_string(),
+            })?;
         let state = lifecycle
             .state(heal_run)
-            .ok_or_else(|| format!("the state of heal run {heal_run} cannot be read"))?;
+            .ok_or_else(|| HealError::RunStateUnreadable {
+                run: heal_run.to_string(),
+            })?;
         Ok(HealRunRecord {
             state,
             pass_limits: record.pass_limits.clone(),
         })
     }
 
-    fn change(&self, project: &str, heal_id: &str) -> Result<HealChange, String> {
+    fn change(&self, project: &str, heal_id: &str) -> Result<HealChange, HealError> {
         let repo = self.repo(project)?;
-        let row = healer_change(&repo, heal_id)
-            .ok_or_else(|| format!("the working copy of {heal_id} has no open change"))?;
+        let row = healer_change(&repo, heal_id).ok_or_else(|| HealError::NoOpenChange {
+            heal: heal_id.to_string(),
+        })?;
         let copy = repo.working_copy_path(&row.name);
         let master = definitions_at(&repo, &shown_commit(&repo)?);
         let files = file_changes(&master, &definitions_in(&copy));
@@ -1825,7 +1830,7 @@ impl HealLandingSeam for RepoLanding {
         })
     }
 
-    fn land(&self, project: &str, change_id: &str, meta: ChangeMeta) -> Result<(), String> {
+    fn land(&self, project: &str, change_id: &str, meta: ChangeMeta) -> Result<(), HealError> {
         let repo = self.repo(project)?;
         let change_id = change_id.to_string();
         self.0.queue.run(move |cx| {
@@ -1864,10 +1869,10 @@ impl HealLandingSeam for RepoLanding {
             .is_ok_and(|repo| !repo.landing_in_process(change_id))
     }
 
-    fn review_again(&self, _: &str, _: &ActiveHeal, change_id: &str) -> Result<(), String> {
-        Err(format!(
-            "the heal workflow has no review-only start, so the rebased change {change_id} is not reviewed again"
-        ))
+    fn review_again(&self, _: &str, _: &ActiveHeal, change_id: &str) -> Result<(), HealError> {
+        Err(HealError::NoReviewOnlyStart {
+            change: change_id.to_string(),
+        })
     }
 
     fn heal_run_alive(&self, project: &str, heal_id: &str) -> bool {
