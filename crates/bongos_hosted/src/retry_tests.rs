@@ -94,3 +94,30 @@ fn a_write_is_never_repeated() {
     assert_eq!(result, Err(ForgeError::Offline));
     assert_eq!(forge.calls().len(), 1);
 }
+
+#[test]
+fn a_read_that_failed_with_a_classified_5xx_is_retried() {
+    let error = bongos_forge::classify(Some(1), "HTTP 502: Bad Gateway");
+    let forge = FakeForge::new();
+    forge.push_repo_view(Err(error));
+    forge.push_repo_view(Ok(info()));
+    let clock = FakeClock::new();
+    let retrying = RetryingForge::new(forge.as_ref(), &clock, 3, 0);
+    let result = retrying.repo_view(&CallOptions::default(), &slug());
+    assert_eq!(result, Ok(info()));
+    assert_eq!(repo_view_calls(&forge), 2);
+    assert_eq!(clock.sleeps(), [BACKOFF]);
+}
+
+#[test]
+fn a_write_that_failed_with_a_classified_5xx_is_not_repeated() {
+    let error = bongos_forge::classify(Some(1), "HTTP 503: Service Unavailable");
+    let forge = FakeForge::new();
+    forge.default_workflow_enable(Err(error.clone()));
+    let clock = FakeClock::new();
+    let retrying = RetryingForge::new(forge.as_ref(), &clock, 5, 0);
+    let result = retrying.workflow_enable(&CallOptions::default(), &slug(), "lane.yml");
+    assert_eq!(result, Err(error));
+    assert_eq!(forge.calls().len(), 1);
+    assert!(clock.sleeps().is_empty());
+}
