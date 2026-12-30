@@ -164,6 +164,33 @@ async fn two_reads_during_one_wait_share_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_zero_retry_after_still_waits_a_second(cx: &mut TestAppContext) {
+    let fixture = setup(true, cx);
+    fixture.fake.push_history(Err(limited(0)));
+    fixture.fake.push_history(Ok(page("one")));
+
+    let read = call(&fixture, history("C1"), cx);
+    let read = track(read, cx);
+    cx.run_until_parked();
+    assert_eq!(
+        fixture
+            .service
+            .read_with(cx, |service, _| service.wait_left()),
+        Some(Duration::from_secs(1))
+    );
+    assert_eq!(history_calls(&fixture.fake).len(), 1, "no burst after a 0");
+
+    cx.executor().advance_clock(Duration::from_millis(999));
+    cx.run_until_parked();
+    assert!(finished(&read).is_none(), "repeated inside the second");
+
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert!(finished(&read).expect("finished").is_ok());
+    assert_eq!(history_calls(&fixture.fake).len(), 2);
+}
+
+#[gpui::test]
 async fn repeated_read_within_five_seconds_makes_one_call(cx: &mut TestAppContext) {
     let fixture = setup(true, cx);
     fixture.fake.push_history(Ok(page("first")));

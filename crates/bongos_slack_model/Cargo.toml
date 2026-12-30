@@ -16,7 +16,10 @@ doctest = false
 test-support = []
 
 [dependencies]
+bongos_integration_core.workspace = true
+bongos_redact.workspace = true
 futures.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
