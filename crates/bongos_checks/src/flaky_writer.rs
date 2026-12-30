@@ -22,7 +22,7 @@ use std::rc::Rc;
 
 use bongos_checks_model::decl::Severity;
 use bongos_checks_model::flaky::{self, Entry};
-use bongos_project_repo::{LandingRefusal, LandingResult, SENT_AS_PULL_REQUEST};
+use bongos_project_repo::{LandingRefusal, LandingResult, LandingWait};
 use bongos_project_repo_model::{Author, ChangeMeta};
 use futures::lock::Mutex;
 use gpui::{App, Task};
@@ -32,8 +32,6 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 pub const WRITER: &str = "checks-flaky";
 /// The refusal of every change while master has no registry file.
 pub const NO_REGISTRY: &str = "no flaky.toml in the definitions";
-/// How the landing begins the refusal of a change whose master moved under it.
-pub const MASTER_MOVED_PREFIX: &str = "master moved to ";
 
 /// One change to the registry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,13 +132,11 @@ pub fn land_outcome(result: LandingResult) -> LandOutcome {
         LandingResult::Conflict { files } => LandOutcome::MasterMoved {
             reason: format!("conflict in {}", files.join(", ")),
         },
-        LandingResult::NoVerdict { reason }
-            if reason.to_string().starts_with(SENT_AS_PULL_REQUEST) =>
-        {
-            LandOutcome::Sent {
-                reason: reason.to_string(),
-            }
-        }
+        LandingResult::NoVerdict {
+            reason: reason @ LandingWait::SentAsPullRequest { .. },
+        } => LandOutcome::Sent {
+            reason: reason.to_string(),
+        },
         LandingResult::NoVerdict { reason } => LandOutcome::Refused {
             reason: reason.to_string(),
         },
