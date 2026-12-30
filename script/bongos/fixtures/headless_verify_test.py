@@ -104,6 +104,18 @@ def hosted_stand_in(marker, generate_exit=0, github=None):
         'echo "$0|$HOME|${DISPLAY-unset}|${WAYLAND_DISPLAY-unset}|$XDG_DATA_HOME|$*" >>%s\n' % marker
         + "if [ \"$1\" = --version ]; then\n  echo 'bongos-headless 1.2.3'\n  exit 0\nfi\n"
         'if [ "$1" = github ]; then\n'
+        # As the real command selects a project: a path that no location record names is a checkout (its main holds
+        # a project.toml with an id); a registered project is not, and would start an engine host.
+        '  if [ "$2" != generate-files ]; then\n'
+        '    p=""; for a in "$@"; do [ "$prev" = --project ] && p=$a; prev=$a; done\n'
+        '    [ -n "$p" ] && [ -d "$p/.git" ] || { echo "probe: --project is not a git checkout: $p"; exit 3; }\n'
+        '    git -C "$p" show main:definitions/project.toml | grep -q "^id = " ||\n'
+        '      { echo "probe: the checkout has no project id"; exit 3; }\n'
+        '    git -C "$p" show main:definitions/project.toml | grep -q authority &&\n'
+        '      { echo "probe: the checkout names an authority"; exit 3; }\n'
+        '    [ ! -e "$XDG_STATE_HOME/bongos/project-repositories.toml" ] ||\n'
+        '      { echo "probe: a project is registered"; exit 3; }\n'
+        "  fi\n"
         '  case "$2" in\n'
         "    generate-files)\n"
         "      if [ %d -ne 0 ]; then echo 'boom: cannot generate'; exit %d; fi\n"

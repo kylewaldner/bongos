@@ -25,10 +25,11 @@
 #     runs as generated (its dest line aside) against a release-shaped archive of this binary
 #     (bongos-headless-<version>-<platform>.tar.gz with the top directory bundle-linux makes, and SHA256SUMS) that a
 #     stand-in curl serves; the installed binary must report the same `--version`;
-#   - github commands: `github dispatch`, `github job --kind build` and `github verify-job --nonce <x>` on the fixture
-#     project (under local authority, with a stand-in gh) must each start, parse their arguments, read the checkout
-#     and refuse it with "hosted lanes need GitHub authority"; a crash, a usage error, an unknown command or any other
-#     text fails and names the command.
+#   - github commands: `github dispatch`, `github job --kind build` and `github verify-job --nonce <x>` on a minimal
+#     checkout that no location record names (under local authority, with a stand-in gh) must each start, parse their
+#     arguments, read the checkout's authority and refuse it with "hosted lanes need GitHub authority"; the refusal
+#     comes before verify-job's nonce parse and job's --kind check, so only clap parsing and that read are exercised.
+#     A crash, a usage error, an unknown command or any other text fails and names the command.
 #
 # Everything runs with DISPLAY and WAYLAND_DISPLAY unset, its own HOME and its own XDG data, state, config and
 # cache directories, all under one mktemp -d in TMPDIR (or RUNNER_TEMP, or ~/.cache, never under /tmp, which the engine's sandbox
@@ -448,7 +449,7 @@ EOF
 
   local -a CLI_ENV=(PATH="$fake:$PATH" FAKE_CURL_SOURCE="$source" FAKE_CURL_SRC="$src")
   binary=bash
-  cli -euo pipefail "$base/install.sh"
+  cli -e -o pipefail "$base/install.sh"
   if [ "$CLI_CODE" -ne 0 ]; then
     say_failure "install step: exited $CLI_CODE: $(tail_of "$CLI_OUT")"
     return 1
@@ -465,15 +466,21 @@ EOF
 
 # hosted_one: the `github` commands the hosted workflows run start and parse their arguments. A project under local
 # authority is refused by each with the authority words (bongos_hosted::github_words::AUTHORITY_REFUSAL), after the
-# command started, parsed its arguments and read the checkout; anything else is a startup failure.
+# command started, parsed its arguments (clap only: the refusal comes before verify-job's nonce parse and job's --kind
+# check) and read the checkout's authority; anything else is a startup failure.
 hosted_one() {
   local binary=$headless base="$scratch/g" refusal
-  local fixture="$base/fixture" run_home="$base/home" run_tmp="$base/tmp" checkout="$base/fixture/project"
+  local fixture="$base/fixture" run_home="$base/home" run_tmp="$base/tmp" checkout="$base/checkout"
   refusal="hosted lanes need GitHub authority"
-  mkdir -p "$run_home" "$run_tmp" "$base/bin"
+  mkdir -p "$run_home" "$run_tmp" "$base/bin" "$checkout/definitions"
   printf '[user]\n\tname = bongos\n\temail = bongos@example.invalid\n' >"$run_home/.gitconfig"
-  if ! "$fixture_script" "$fixture" >"$base/fixture.log" 2>&1; then
-    say_failure "github commands: the fixture could not be built: $(tail -n1 "$base/fixture.log")"
+  # A checkout no location record names (the XDG state below is empty), so the command selects it by its path with
+  # the checkout known; its project.toml carries an id and no [authority], which is local authority.
+  printf 'schema = 1\nid = "headless-verify-probe"\ntitle = "Hosted probe"\n' >"$checkout/definitions/project.toml"
+  if ! { scrubbed git init -q -b main "$checkout" &&
+    scrubbed git -C "$checkout" add definitions/project.toml &&
+    scrubbed git -C "$checkout" commit -qm "the probe project"; } >"$base/checkout.log" 2>&1; then
+    say_failure "github commands: the probe checkout could not be built: $(tail -n1 "$base/checkout.log")"
     return 1
   fi
   cli --version
