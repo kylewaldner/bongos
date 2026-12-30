@@ -133,6 +133,10 @@ pub struct Loaded {
     /// The held tasks and the pause, from the one fresh read of `status`; `None` when none was
     /// read.
     pub held: Option<HeldView>,
+    /// The token section of the requirements ([`bongos_hosted_model::requirements::token_requirements`],
+    /// rendered), filled only while `workflows.scoped_tokens` is on; `None` leaves the output as
+    /// it was.
+    pub token_section: Option<String>,
 }
 
 /// The name prefix of a released-hold decision record (`hosted/released-...`).
@@ -519,7 +523,11 @@ fn requirements_answer(loaded: &Loaded, forge: &dyn Forge, json: bool) -> Result
     } else if list.is_empty() {
         "no hosted lane kind is declared; nothing is required\n".to_string()
     } else {
-        bongos_hosted_model::requirements::render_grouped(&list)
+        let mut grouped = bongos_hosted_model::requirements::render_grouped(&list);
+        if let Some(section) = &loaded.token_section {
+            grouped.push_str(section);
+        }
+        grouped
     });
     // The last verify is not read here (no record of it is passed in), so it never decides.
     let decided: Vec<Requirement> = list

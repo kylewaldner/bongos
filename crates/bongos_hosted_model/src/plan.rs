@@ -997,7 +997,7 @@ fn scope_reaching(scope: &str, kind: &str) -> Option<VariableScope> {
 }
 
 /// The nodes that receive each secret: the hosted kinds on a profile, by the profile's variables.
-fn receivers_by_secret(
+pub(crate) fn receivers_by_secret(
     profiles: &[Profile],
     kinds: &[PlanKind],
 ) -> BTreeMap<String, Vec<SecretReceiver>> {

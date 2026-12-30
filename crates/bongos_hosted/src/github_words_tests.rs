@@ -36,6 +36,7 @@ fn loaded() -> Loaded {
         now: NOW,
         alerts: None,
         held: None,
+        token_section: None,
     }
 }
 
@@ -578,6 +579,7 @@ fn private_host_loaded() -> Loaded {
         now: NOW,
         alerts: None,
         held: None,
+        token_section: None,
     }
 }
 
