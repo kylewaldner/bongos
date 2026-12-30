@@ -20,6 +20,11 @@ path = "src/bin/fake_kotlin_server.rs"
 name = "bongos-kotlin-manifest"
 path = "src/bin/manifest_tool.rs"
 
+[features]
+# Exposes the `test_support` modules (fixtures other crates' tests build on). Every dependency they
+# use is a normal dependency already.
+test-support = []
+
 [dependencies]
 anyhow.workspace = true
 async-compression.workspace = true

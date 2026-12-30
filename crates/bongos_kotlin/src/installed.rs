@@ -85,14 +85,20 @@ pub fn not_installed(server: KotlinServerKind) -> anyhow::Error {
     anyhow::anyhow!("{} is not installed", server_name(server))
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
-    use std::collections::BTreeMap;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use std::{
+        collections::BTreeMap,
+        fs,
+        path::{Path, PathBuf},
+    };
 
-    use super::*;
-    use crate::manifest::ArchiveKind;
+    use settings::KotlinServerKind;
 
-    pub(crate) fn entry(version: &str, sha256: &str) -> ManifestEntry {
+    use super::{MARKER, Marker, version_dir};
+    use crate::manifest::{ArchiveKind, ManifestEntry};
+
+    pub fn entry(version: &str, sha256: &str) -> ManifestEntry {
         ManifestEntry {
             version: version.into(),
             url: "http://127.0.0.1/unused".into(),
@@ -108,10 +114,8 @@ pub(crate) mod tests {
         }
     }
 
-    const DIGEST: &str = "ae0c4b01e17ab73a4a5227a78ea99e6dcbe3e499600315b22759a4e4cddd11df";
-
     /// Lays out an installed server the way the installer leaves it.
-    pub(crate) fn install(root: &Path, entry: &ManifestEntry) -> PathBuf {
+    pub fn install(root: &Path, entry: &ManifestEntry) -> PathBuf {
         let dir = version_dir(root, KotlinServerKind::KotlinLsp, &entry.version);
         let launcher = dir.join(&entry.launcher);
         fs::create_dir_all(launcher.parent().unwrap()).unwrap();
@@ -128,6 +132,14 @@ pub(crate) mod tests {
         fs::write(dir.join(MARKER), serde_json::to_string(&marker).unwrap()).unwrap();
         dir
     }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::test_support::{entry, install};
+    use super::*;
+
+    const DIGEST: &str = "ae0c4b01e17ab73a4a5227a78ea99e6dcbe3e499600315b22759a4e4cddd11df";
 
     #[test]
     fn test_missing_server_is_not_installed() {

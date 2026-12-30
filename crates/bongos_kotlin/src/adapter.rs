@@ -901,8 +901,10 @@ mod tests {
             install_root: temp.path().join("languages"),
             config_dir: temp.path().join("config"),
         };
-        let archive =
-            crate::install::tests::tar_gz(&crate::install::tests::files(2 * 1024 * 1024, true));
+        let archive = crate::install::test_support::tar_gz(&crate::install::test_support::files(
+            2 * 1024 * 1024,
+            true,
+        ));
         let manifest = Manifest::parse(&format!(
             r#"
 [kotlin-lsp]
@@ -922,7 +924,7 @@ launcher = "bin/launcher"
 "#,
             args = PINNED_ARGS,
             platform = current_platform().unwrap(),
-            sha = crate::install::tests::sha256(&archive),
+            sha = crate::install::test_support::sha256(&archive),
         ))
         .unwrap();
         let entry = manifest
@@ -1294,7 +1296,7 @@ launcher = "bin/launcher"
             version: "9.9.9".into(),
             ..fixture.entry.clone()
         };
-        crate::installed::tests::install(&fixture.dirs.install_root, &downloaded);
+        crate::installed::test_support::install(&fixture.dirs.install_root, &downloaded);
         let manifest_dir = fixture.dirs.install_root.join(crate::locks::MANIFEST_DIR);
         fs::create_dir_all(&manifest_dir).unwrap();
         fs::write(
@@ -1388,7 +1390,7 @@ launcher = "bin/launcher"
             ran = scratch.join("license-ran").display(),
             exit = scratch.join("license-exit").display(),
         );
-        fixture.archive = crate::install::tests::tar_gz(&[
+        fixture.archive = crate::install::test_support::tar_gz(&[
             (
                 "server-1.2.3/EULA.txt".to_string(),
                 0o644,
@@ -1431,7 +1433,7 @@ launcher = "bin/launcher"
             args = PINNED_ARGS,
             expires = days_from_today(SOON),
             platform = current_platform().unwrap(),
-            sha = crate::install::tests::sha256(&fixture.archive),
+            sha = crate::install::test_support::sha256(&fixture.archive),
             lsp_sha = "0".repeat(64),
         ))
         .unwrap();
@@ -1938,7 +1940,7 @@ launcher = "bin/launcher"
     fn seed_trial(cx: &mut TestAppContext, fixture: &Fixture) -> (ManifestEntry, ManifestEntry) {
         use crate::manifest_cache::{
             Claim, ManifestCache,
-            tests::{key_pair, now, release_keys, signed_with},
+            test_support::{key_pair, now, release_keys, signed_with},
         };
         set_user_settings(
             cx,
@@ -1968,7 +1970,7 @@ launcher = "bin/launcher"
         let url = http_client::Url::parse(MANIFEST_URL).unwrap();
         let cache = ManifestCache::new(
             &fixture.dirs.install_root,
-            crate::locks::tests::thread_registry(),
+            crate::locks::test_support::thread_registry(),
         );
         let Claim::Claimed(lease) = futures::executor::block_on(cache.claim_fetch(
             now(),
@@ -1995,7 +1997,7 @@ launcher = "bin/launcher"
             .collect();
         let (active, trial) = (entries[0].clone(), entries[1].clone());
         for entry in [&active, &trial] {
-            crate::installed::tests::install(&fixture.dirs.install_root, entry);
+            crate::installed::test_support::install(&fixture.dirs.install_root, entry);
         }
         futures::executor::block_on(cache.with_state(|state| {
             state.kotlin_lsp.active = Some(build_id(&active));
@@ -2009,7 +2011,7 @@ launcher = "bin/launcher"
         fn builds(&self) -> crate::manifest_cache::KotlinLspBuilds {
             crate::manifest_cache::ManifestCache::new(
                 &self.dirs.install_root,
-                crate::locks::tests::thread_registry(),
+                crate::locks::test_support::thread_registry(),
             )
             .read_state()
             .kotlin_lsp
@@ -2141,7 +2143,7 @@ launcher = "bin/launcher"
         futures::executor::block_on(
             crate::manifest_cache::ManifestCache::new(
                 &fixture.dirs.install_root,
-                crate::locks::tests::thread_registry(),
+                crate::locks::test_support::thread_registry(),
             )
             .with_state(|state| state.kotlin_lsp.trial = Some(build_id(&trial))),
         )
