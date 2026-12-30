@@ -67,7 +67,7 @@ use crate::landing_checks::LandingRules;
 use crate::landing_queue::{Holder, LandingLock, LockRefused, QueueSlot};
 use crate::loader::load_definition_tree;
 use crate::master::{Adoption, MasterStatus};
-use crate::outcome::{LandingRefusal, LandingWait};
+use crate::outcome::{LandingEnd, LandingRefusal, LandingWait};
 use crate::router::{check_file_op, run_file_ops, staged_file_ops};
 use crate::state::StateWriter;
 use bongos_work_model::commands::Context as WorkContext;
@@ -486,40 +486,42 @@ pub(crate) type Probe = Arc<dyn Fn(ProbePoint, String) -> BoxFuture<'static, boo
 /// The error of a simulated crash.
 pub(crate) const SIMULATED_CRASH: &str = "simulated crash";
 
+/// What a landing's result announces: an event, or the end of a landing without a verdict.
+enum Announcement {
+    Event(LandingEvent),
+    End(LandingEnd),
+}
+
 /// The event a landing that returned `result` ends with. Every way a landing of the change can
 /// end has one, so a watcher never waits on a landing that is over; a call that found the change
 /// already landing has none, since that landing reports its own end.
-fn event_for(result: &Result<LandingResult>) -> Option<LandingEvent> {
+fn event_for(result: &Result<LandingResult>) -> Option<Announcement> {
     let result = match result {
         Ok(result) => result,
         Err(error) => {
-            return Some(LandingEvent::Ended {
-                reason: format!("the landing failed: {error:#}"),
-            });
+            return Some(Announcement::End(LandingEnd::Failed {
+                error: format!("{error:#}"),
+            }));
         }
     };
     match result {
-        LandingResult::Landed { commit } => Some(LandingEvent::Landed {
+        LandingResult::Landed { commit } => Some(Announcement::Event(LandingEvent::Landed {
             commit: commit.clone(),
-        }),
-        LandingResult::Refused { reasons } => Some(LandingEvent::Refused {
+        })),
+        LandingResult::Refused { reasons } => Some(Announcement::Event(LandingEvent::Refused {
             reasons: reasons.iter().map(ToString::to_string).collect(),
-        }),
-        LandingResult::Conflict { files } => Some(LandingEvent::Conflict {
+        })),
+        LandingResult::Conflict { files } => Some(Announcement::Event(LandingEvent::Conflict {
             files: files.clone(),
-        }),
+        })),
         LandingResult::NoVerdict {
             reason: LandingWait::AlreadyLanding,
         } => None,
-        LandingResult::NoVerdict { reason } => Some(LandingEvent::Ended {
-            reason: reason.to_string(),
-        }),
-        LandingResult::Abandoned => Some(LandingEvent::Ended {
-            reason: LANDING_ABANDONED.to_string(),
-        }),
-        LandingResult::NotRequested => Some(LandingEvent::Ended {
-            reason: "the change was not asked to land".to_string(),
-        }),
+        LandingResult::NoVerdict { reason } => {
+            Some(Announcement::End(LandingEnd::NoVerdict(reason.clone())))
+        }
+        LandingResult::Abandoned => Some(Announcement::End(LandingEnd::Abandoned)),
+        LandingResult::NotRequested => Some(Announcement::End(LandingEnd::NotRequested)),
         LandingResult::Checked { .. } => None,
     }
 }
@@ -667,6 +669,19 @@ impl ProjectRepo {
 
     /// The last landing event of `change_id` in this process, if one was announced.
     pub fn landing_status(&self, change_id: &str) -> Option<LandingEvent> {
+        self.engine
+            .last_events
+            .lock()
+            .get(change_id)
+            .map(|(event, _)| event.clone())
+    }
+
+    /// The last landing event of `change_id` and the end it reports (when it is an `Ended`
+    /// event), read under one lock.
+    pub fn landing_status_and_end(
+        &self,
+        change_id: &str,
+    ) -> Option<(LandingEvent, Option<LandingEnd>)> {
         self.engine.last_events.lock().get(change_id).cloned()
     }
 
@@ -894,8 +909,11 @@ impl ProjectRepo {
         };
         // A call that found the change already landing reports nothing, not even its own error:
         // the running landing reports its end.
-        if !running_elsewhere && let Some(event) = event_for(&result) {
-            self.engine.emit(change_id, event);
+        if !running_elsewhere && let Some(announcement) = event_for(&result) {
+            match announcement {
+                Announcement::Event(event) => self.engine.emit(change_id, event),
+                Announcement::End(end) => self.engine.end(change_id, end),
+            }
         }
         self.engine.signal.notify();
         result
