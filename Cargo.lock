@@ -2638,6 +2638,8 @@ name = "bongos_forge"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "bongos_git",
+ "bongos_redact",
  "serde",
  "serde_json",
  "tempfile",
