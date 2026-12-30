@@ -7,6 +7,50 @@ use std::{
 };
 
 use bongos_core::time::{AsyncClock, Clock, Timestamp};
+use bongos_integration_core::IntegrationStatus;
+use gpui::{App, AppContext as _, Context, Entity, Global};
+
+struct GlobalStatuses(Entity<IntegrationStatuses>);
+
+impl Global for GlobalStatuses {}
+
+/// The latest status each integration published, one per name.
+#[derive(Default)]
+pub struct IntegrationStatuses {
+    statuses: Vec<IntegrationStatus>,
+}
+
+impl IntegrationStatuses {
+    /// Registers the global; a second call keeps the first.
+    pub fn init(cx: &mut App) {
+        if cx.has_global::<GlobalStatuses>() {
+            return;
+        }
+        let entity = cx.new(|_| Self::default());
+        cx.set_global(GlobalStatuses(entity));
+    }
+
+    pub fn global(cx: &App) -> Entity<Self> {
+        cx.global::<GlobalStatuses>().0.clone()
+    }
+
+    /// Replaces the status with the same name, or adds it, and notifies observers.
+    pub fn publish(&mut self, status: IntegrationStatus, cx: &mut Context<Self>) {
+        match self.statuses.iter_mut().find(|s| s.name == status.name) {
+            Some(existing) => *existing = status,
+            None => self.statuses.push(status),
+        }
+        cx.notify();
+    }
+
+    pub fn get(&self, name: &str) -> Option<&IntegrationStatus> {
+        self.statuses.iter().find(|s| s.name == name)
+    }
+
+    pub fn all(&self) -> &[IntegrationStatus] {
+        &self.statuses
+    }
+}
 
 /// `bongos_core`'s clock traits for the GPUI background executor, which core cannot name.
 pub struct ExecutorClock(pub gpui::BackgroundExecutor);
@@ -73,5 +117,40 @@ mod tests {
         cx.executor().run_until_parked();
         assert!(done.load(Ordering::SeqCst));
         task.await;
+    }
+
+    fn status(name: &'static str, detail: &str) -> bongos_integration_core::IntegrationStatus {
+        bongos_integration_core::IntegrationStatus {
+            name,
+            state: bongos_integration_core::LinkState::Ready,
+            detail: Some(detail.to_string()),
+            chips: Vec::new(),
+            counters: Default::default(),
+        }
+    }
+
+    #[gpui::test]
+    fn statuses_publish_by_name_and_notify(cx: &mut TestAppContext) {
+        cx.update(IntegrationStatuses::init);
+        let statuses = cx.update(|cx| IntegrationStatuses::global(cx));
+        let notified = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = notified.clone();
+        let _subscription = cx.update(|cx| {
+            cx.observe(&statuses, move |_, _| {
+                count.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+
+        statuses.update(cx, |s, cx| s.publish(status("linear", "one"), cx));
+        statuses.update(cx, |s, cx| s.publish(status("notion", "two"), cx));
+        statuses.update(cx, |s, cx| s.publish(status("linear", "three"), cx));
+
+        assert_eq!(notified.load(Ordering::SeqCst), 3);
+        statuses.read_with(cx, |s, _| {
+            assert_eq!(s.all().len(), 2);
+            assert_eq!(s.get("linear").unwrap().detail.as_deref(), Some("three"));
+            assert_eq!(s.get("notion").unwrap().detail.as_deref(), Some("two"));
+            assert!(s.get("slack").is_none());
+        });
     }
 }

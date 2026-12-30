@@ -2943,6 +2943,7 @@ dependencies = [
 name = "bongos_integration_core"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "bongos_redact",
  "http_client",
  "proptest",
@@ -2954,6 +2955,7 @@ name = "bongos_integration_gpui"
 version = "0.1.0"
 dependencies = [
  "bongos_core",
+ "bongos_integration_core",
  "gpui",
 ]
 
