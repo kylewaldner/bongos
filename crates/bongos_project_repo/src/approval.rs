@@ -50,15 +50,13 @@ use crate::integrity::{
 };
 use crate::landing::{LandMode, LandRequest, LandingResult};
 use crate::outcome::LandingWait;
+use crate::repo_error::RepoError;
 use crate::sink::{PersonClaim, RepoCommand, RepoReply};
 use crate::state::StateWriter;
 
 /// The `kv` namespace where the move coordinator records the rollbacks it makes, keyed by the
 /// rollback's change id. Nothing a caller supplies writes it.
 pub const MOVE_ROLLBACK_NAMESPACE: &str = "move-rollback";
-
-/// Why `project: approve` and `project: land` refuse without a person.
-pub const NEEDS_A_WINDOW: &str = "approving needs a person at a bongos window";
 
 /// Why the host refuses a window's approval that carries no signed approval it takes.
 pub const NEEDS_A_SIGNED_APPROVAL: &str =
@@ -1009,7 +1007,7 @@ impl ProjectRepo {
         now: DateTime<Utc>,
     ) -> Result<ApprovalRow> {
         self.refuse_deferred_approval()?;
-        let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+        let grant = PersonGrant::from_context(&mut ctx).ok_or(RepoError::NeedsWindow)?;
         if self.writer_or_error().is_ok() || self.sink().is_none() {
             return self.approve_with(change_id, grant, now).await;
         }
@@ -1043,7 +1041,7 @@ impl ProjectRepo {
         now: DateTime<Utc>,
     ) -> Result<ApprovalRow> {
         self.refuse_deferred_approval()?;
-        let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+        let grant = PersonGrant::from_context(&mut ctx).ok_or(RepoError::NeedsWindow)?;
         let name = grant.into_name();
         if signed.statement.approver != name {
             return Err(PresignedRefused::OtherApprover {

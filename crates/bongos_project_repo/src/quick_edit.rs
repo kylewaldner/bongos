@@ -312,7 +312,7 @@ impl ProjectRepo {
             .as_ref()
             .is_some_and(PersonAtKeyboard::is_refused)
         {
-            bail!(crate::approval::NEEDS_A_WINDOW);
+            bail!(crate::repo_error::RepoError::NeedsWindow);
         }
         let grant =
             attestation.and_then(|marker| PersonGrant::from_marker(&edit.meta.author, marker));

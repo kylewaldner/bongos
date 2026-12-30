@@ -48,6 +48,7 @@ mod remove;
 mod remove_checks;
 mod remove_exec;
 mod remove_paths;
+mod repo_error;
 mod restore;
 pub mod router;
 mod rules;
@@ -69,8 +70,8 @@ pub use adoption::{ADOPTED_APPROVALS_NAMESPACE, AdoptionRow};
 pub use amending::KEEPS_AMENDING;
 pub use approval::{
     APPROVALS_DEFERRED, ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalRow, ChatTaskLookup,
-    MOVE_NEEDS_A_SIGNATURE, MOVE_ROLLBACK_NAMESPACE, NEEDS_A_SIGNED_APPROVAL, NEEDS_A_WINDOW,
-    OwnSubtreeHook, PresignedRefused,
+    MOVE_NEEDS_A_SIGNATURE, MOVE_ROLLBACK_NAMESPACE, NEEDS_A_SIGNED_APPROVAL, OwnSubtreeHook,
+    PresignedRefused,
 };
 pub use approval_audit::{
     ADOPTED_MERGE_DIFFERS, AUDIT_PROGRESS_EVERY, ApprovalAudit, AuditedLanding,
@@ -191,6 +192,7 @@ pub use remove::{
 pub use remove_checks::{LiveWriter, PlanError, RemoveFacts, plan_removal};
 pub use remove_exec::{CHANGED_SINCE_LISTING, execute_removal};
 pub use remove_paths::{is_within, resolve as resolve_path};
+pub use repo_error::RepoError;
 pub use restore::{
     FORMAT_KIND, FORMAT_VERSION, MissingRunRecord, MissingWorktree, NamespaceChange,
     REMOTE_STATE_REF, REPLACED_DIR, RUN_RECORD_MISSING, RestoreCandidate, RestoreCandidates,
