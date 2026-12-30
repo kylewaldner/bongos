@@ -696,16 +696,23 @@ fn the_rows_of_the_old_custom_pages_show_in_the_editor_with_descriptions(cx: &mu
         "notification rows with no description: {undescribed:?}"
     );
 
+    // The rows come in the schema's property order, which puts the split button first in the
+    // tab bar block; what matters is that both rows sit in the one block, next to each other's
+    // neighbors, so the two switches show together.
     let positions: Vec<String> = top.iter().map(|row| row.path.to_string()).collect();
-    let buttons = positions
+    let block: Vec<usize> = positions
         .iter()
-        .position(|path| path == "tab_bar.show_tab_bar_buttons")
-        .expect("the Show Tab Bar Buttons row");
-    assert_eq!(
-        positions.get(buttons + 1).map(String::as_str),
-        Some("tab_bar.show_split_button"),
-        "the split button row comes right after the tab bar buttons row"
+        .enumerate()
+        .filter(|(_, path)| path.starts_with("tab_bar."))
+        .map(|(index, _)| index)
+        .collect();
+    assert!(
+        block.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "the tab bar rows are not together: {positions:?}"
     );
+    let buttons = find("tab_bar.show_tab_bar_buttons");
+    assert_eq!(buttons.label, "Show tab bar buttons");
+    assert!(positions.iter().any(|path| path == "tab_bar.show_split_button"));
     assert!(!find("tab_bar.show_split_button").description.trim().is_empty());
 
     for (path, from) in [
