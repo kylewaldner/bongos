@@ -220,6 +220,29 @@ fn for_alerts_the_plans_secrets_and_the_alert_token_read_secret() {
 }
 
 #[test]
+fn with_secret_adds_the_call_token_and_keeps_the_rest() {
+    let plan = private_with_host().build().unwrap();
+    let scrub = for_plan(&plan, RepoRef::parse("owner/project").as_ref(), |name| {
+        (name == "APP_TOKEN").then(|| "ghp_app123".to_string())
+    });
+    let token = bongos_forge::Token::new("ghp_call456");
+    let extended = scrub.clone().with_secret(&token);
+    assert_eq!(
+        extended.text("ghp_call456 ghp_app123 owner/project"),
+        format!("{SECRET} {SECRET} <repository 1>")
+    );
+    // A token that is already a secret, or an empty one, changes nothing.
+    let again = scrub
+        .clone()
+        .with_secret(&bongos_forge::Token::new("ghp_app123"));
+    assert_eq!(again, scrub);
+    assert_eq!(
+        scrub.clone().with_secret(&bongos_forge::Token::new("")),
+        scrub
+    );
+}
+
+#[test]
 fn a_document_scrubs_repository_names_and_split_secrets_inside_its_strings() {
     let scrub = Scrub::new(["hunter2"], ["owner/app"], Some("owner/host"));
     let document = "id = \"run-7\"\nnote = \"cloned owner/app with hunter\\u0032\"\n";

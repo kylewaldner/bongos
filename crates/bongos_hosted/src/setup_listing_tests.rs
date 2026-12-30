@@ -4,7 +4,7 @@ use bongos_hosted_model::plan::fixtures::{host_is_project, private_with_host};
 use bongos_hosted_model::setup::{FileChange, Target};
 
 use crate::set_up::{Proposal, SetUpInput, propose};
-use crate::setup_listing::{listing, regenerate_listing};
+use crate::setup_listing::{existing_workflows, listing, regenerate_listing};
 
 fn proposal_of(fixture: &bongos_hosted_model::plan::fixtures::Fixture) -> Proposal {
     propose(&SetUpInput {
@@ -232,5 +232,60 @@ fn the_regenerate_plan_lists_with_the_same_words() {
     assert_eq!(
         regenerate_listing(&unchanged).lines(),
         vec!["Nothing to change."]
+    );
+}
+
+fn workflows_repo() -> RepoRef {
+    RepoRef::parse("owner/workflows").unwrap()
+}
+
+#[test]
+fn existing_workflows_lists_the_full_paths_of_the_files_of_the_folder() {
+    let forge = FakeForge::new();
+    let repo = workflows_repo();
+    let dir = bongos_hosted_model::generate::WORKFLOWS_DIR;
+    forge.put_file(&repo, "main", &format!("{dir}/a.yml"), "a");
+    forge.put_file(&repo, "main", &format!("{dir}/b.yml"), "b");
+    forge.put_file(&repo, "main", "README.md", "x");
+    assert_eq!(
+        existing_workflows(&*forge, &CallOptions::default(), &repo),
+        Ok(vec![format!("{dir}/a.yml"), format!("{dir}/b.yml")])
+    );
+}
+
+#[test]
+fn existing_workflows_of_a_readable_repository_without_the_folder_is_empty() {
+    let forge = FakeForge::new();
+    let repo = workflows_repo();
+    forge.put_file(&repo, "main", "README.md", "x");
+    assert_eq!(
+        existing_workflows(&*forge, &CallOptions::default(), &repo),
+        Ok(Vec::new())
+    );
+}
+
+#[test]
+fn existing_workflows_of_an_unreadable_repository_is_an_error() {
+    let forge = FakeForge::new();
+    let repo = workflows_repo();
+    let dir = bongos_hosted_model::generate::WORKFLOWS_DIR;
+    let error = existing_workflows(&*forge, &CallOptions::default(), &repo).unwrap_err();
+    assert!(
+        error.starts_with(&format!("listing {dir} of {repo}: ")),
+        "{error}"
+    );
+}
+
+#[test]
+fn existing_workflows_reports_any_other_failure_as_an_error() {
+    let forge = FakeForge::new();
+    let repo = workflows_repo();
+    forge.put_file(&repo, "main", "README.md", "x");
+    forge.fail_always("list_dir", ForgeError::Unsupported);
+    let dir = bongos_hosted_model::generate::WORKFLOWS_DIR;
+    let error = existing_workflows(&*forge, &CallOptions::default(), &repo).unwrap_err();
+    assert!(
+        error.starts_with(&format!("listing {dir} of {repo}: ")),
+        "{error}"
     );
 }

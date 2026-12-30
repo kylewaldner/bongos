@@ -1,10 +1,6 @@
-use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use bongos_forge::{
-    CallOptions, EnvironmentInfo, FileContent, Forge, ForgeError, JobInfo, PrInfo, PrRequest,
-    PrState, RepoInfo, RepoRef, RunInfo, SecretScope, WorkflowInfo,
-};
+use bongos_forge::{CallOptions, FakeForge, ForgeError, PrInfo, PrState, RepoRef};
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, FileTarget, GenerateOptions, GeneratedFile, HASH_MARKER, TIMER_FILE, WAKE_FILE,
 };
@@ -28,378 +24,134 @@ const MUTATING: &[&str] = &[
     "workflow_disable",
 ];
 
-#[derive(Default)]
-struct State {
-    /// (repository, ref, path) to text.
-    files: BTreeMap<(String, String, String), String>,
-    defaults: BTreeMap<String, String>,
-    prs: Vec<(String, PrInfo)>,
-    secrets: Vec<String>,
-    /// The calls, by method name.
-    calls: Vec<String>,
-    /// Failures to return on the next calls of a method.
-    failures: BTreeMap<String, VecDeque<Option<ForgeError>>>,
-    /// `pr_find` answers "none" this many times although a pull request exists.
-    blind_finds: u32,
-    next_pr: u64,
-    /// What `environment_view` answers; `None` keeps it unsupported.
-    environment: Option<EnvironmentInfo>,
+fn repo(name: &str) -> RepoRef {
+    RepoRef::parse(name).expect("a repository name")
 }
 
-/// An in-memory forge and git host in one: files by (repository, ref, path), pull requests,
-/// scripted failures and a log of every call.
-#[derive(Default)]
-struct World {
-    state: Mutex<State>,
+/// The shared fake forge with the two repositories of the tests seeded: the host's default
+/// branch is `trunk`, the project's is `main`, and a workflow can be disabled only once its file
+/// is on the default branch.
+fn world() -> Arc<FakeForge> {
+    let world = FakeForge::new();
+    for name in [HOST, PROJECT] {
+        world.seed(&repo(name));
+        world.require_workflow_file_to_disable(&repo(name));
+    }
+    world.set_default_branch(&repo(HOST), "trunk");
+    world
 }
 
-impl World {
-    fn new() -> Arc<Self> {
-        let world = Arc::new(Self::default());
-        {
-            let mut state = world.state();
-            state.defaults.insert(HOST.into(), "trunk".into());
-            state.secrets = vec![];
-        }
-        world
-    }
-
-    fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap()
-    }
-
-    fn fail(&self, method: &str, error: ForgeError) {
-        self.fail_nth(method, 0, error);
-    }
-
-    /// Makes call number `nth` (from 0, counting from now) of `method` fail.
-    fn fail_nth(&self, method: &str, nth: usize, error: ForgeError) {
-        let mut state = self.state();
-        let queue = state.failures.entry(method.to_string()).or_default();
-        queue.extend(std::iter::repeat_n(None, nth));
-        queue.push_back(Some(error));
-    }
-
-    fn enter(&self, method: &str) -> Result<(), ForgeError> {
-        let mut state = self.state();
-        state.calls.push(method.to_string());
-        match state
-            .failures
-            .get_mut(method)
-            .and_then(VecDeque::pop_front)
-            .flatten()
-        {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
-    }
-
-    fn count(&self, method: &str) -> usize {
-        self.state().calls.iter().filter(|c| *c == method).count()
-    }
-
-    fn mutating(&self) -> Vec<String> {
-        self.state()
-            .calls
-            .iter()
-            .filter(|call| MUTATING.contains(&call.as_str()))
-            .cloned()
-            .collect()
-    }
-
-    fn clear_calls(&self) {
-        self.state().calls.clear();
-    }
-
-    fn default_branch_of(state: &State, repo: &str) -> String {
-        state
-            .defaults
-            .get(repo)
-            .cloned()
-            .unwrap_or_else(|| "main".into())
-    }
-
-    fn put(&self, repo: &str, git_ref: &str, path: &str, text: &str) {
-        self.state()
-            .files
-            .insert((repo.into(), git_ref.into(), path.into()), text.to_string());
-    }
-
-    fn remove(&self, repo: &str, git_ref: &str, path: &str) {
-        self.state()
-            .files
-            .remove(&(repo.into(), git_ref.into(), path.into()));
-    }
-
-    fn get(&self, repo: &str, git_ref: &str, path: &str) -> Option<String> {
-        self.state()
-            .files
-            .get(&(repo.into(), git_ref.into(), path.into()))
-            .cloned()
-    }
-
-    fn open_prs(&self) -> Vec<PrInfo> {
-        self.state().prs.iter().map(|(_, pr)| pr.clone()).collect()
-    }
-
-    fn pr(&self, repo: &str, number: u64) {
-        let mut state = self.state();
-        state.next_pr = state.next_pr.max(number);
-        state.prs.push((
-            repo.into(),
-            PrInfo {
-                number,
-                url: format!("https://example.com/{repo}/pull/{number}"),
-                state: PrState::Open,
-                head_branch: BRANCH.into(),
-                base_branch: String::new(),
-                merge_commit: None,
-            },
-        ));
-    }
+/// The default branch of a repository of the tests.
+fn base_of(name: &str) -> &'static str {
+    if name == HOST { "trunk" } else { "main" }
 }
 
-fn unscripted<T>(method: &str) -> Result<T, ForgeError> {
-    Err(ForgeError::Other(format!("unscripted {method}")))
+fn fail(world: &FakeForge, method: &'static str, error: ForgeError) {
+    fail_nth(world, method, 0, error);
 }
 
-impl Forge for World {
-    fn pr_open(
-        &self,
-        _: &CallOptions,
-        repo: &RepoRef,
-        request: &PrRequest,
-    ) -> Result<PrInfo, ForgeError> {
-        self.enter("pr_open")?;
-        let mut state = self.state();
-        if state
-            .prs
-            .iter()
-            .any(|(r, pr)| r == repo.as_str() && pr.head_branch == request.head)
-        {
-            return Err(ForgeError::Other("a pull request already exists".into()));
-        }
-        state.next_pr += 1;
-        let pr = PrInfo {
-            number: state.next_pr,
-            url: format!("https://example.com/{repo}/pull/{}", state.next_pr),
+/// Makes call number `nth` (from 0, counting from now) of `method` fail.
+fn fail_nth(world: &FakeForge, method: &'static str, nth: u64, error: ForgeError) {
+    world.fail_nth(method, nth + 1, error);
+}
+
+fn count(world: &FakeForge, method: &str) -> usize {
+    world
+        .calls()
+        .iter()
+        .filter(|call| call.method == method)
+        .count()
+}
+
+fn mutating(world: &FakeForge) -> Vec<String> {
+    world
+        .calls()
+        .iter()
+        .filter(|call| MUTATING.contains(&call.method))
+        .map(|call| call.method.to_string())
+        .collect()
+}
+
+fn put(world: &FakeForge, name: &str, git_ref: &str, path: &str, text: &str) {
+    world.put_file(&repo(name), git_ref, path, text);
+}
+
+fn get(world: &FakeForge, name: &str, git_ref: &str, path: &str) -> Option<String> {
+    world.file(&repo(name), git_ref, path).map(|file| file.text)
+}
+
+/// Every pull request of the two repositories, whatever its state.
+fn open_prs(world: &FakeForge) -> Vec<PrInfo> {
+    let mut prs = world.prs(&repo(HOST));
+    prs.extend(world.prs(&repo(PROJECT)));
+    prs
+}
+
+/// A pull request for the branch exists on the repository.
+fn pr(world: &FakeForge, name: &str, number: u64) {
+    world.put_pr(
+        &repo(name),
+        PrInfo {
+            number,
+            url: format!("https://example.com/{name}/pull/{number}"),
             state: PrState::Open,
-            head_branch: request.head.clone(),
-            base_branch: request.base.clone(),
+            head_branch: BRANCH.into(),
+            base_branch: String::new(),
             merge_commit: None,
-        };
-        state.prs.push((repo.to_string(), pr.clone()));
-        Ok(pr)
-    }
-
-    fn pr_find(
-        &self,
-        _: &CallOptions,
-        repo: &RepoRef,
-        head_branch: &str,
-    ) -> Result<Option<PrInfo>, ForgeError> {
-        self.enter("pr_find")?;
-        let mut state = self.state();
-        if state.blind_finds > 0 {
-            state.blind_finds -= 1;
-            return Ok(None);
-        }
-        Ok(state
-            .prs
-            .iter()
-            .rev()
-            .find(|(r, pr)| r == repo.as_str() && pr.head_branch == head_branch)
-            .map(|(_, pr)| pr.clone()))
-    }
-
-    fn pr_view(&self, _: &CallOptions, _: &RepoRef, _: u64) -> Result<PrInfo, ForgeError> {
-        unscripted("pr_view")
-    }
-
-    fn workflow_dispatch(
-        &self,
-        _: &CallOptions,
-        _: &RepoRef,
-        _: &str,
-        _: &str,
-        _: &[(String, String)],
-    ) -> Result<(), ForgeError> {
-        unscripted("workflow_dispatch")
-    }
-
-    fn workflow_enable(&self, _: &CallOptions, _: &RepoRef, _: &str) -> Result<(), ForgeError> {
-        unscripted("workflow_enable")
-    }
-
-    fn workflow_disable(
-        &self,
-        _: &CallOptions,
-        repo: &RepoRef,
-        workflow: &str,
-    ) -> Result<(), ForgeError> {
-        self.enter("workflow_disable")?;
-        // A workflow exists for the forge only when its file is on the default branch.
-        let base = Self::default_branch_of(&self.state(), repo.as_str());
-        if self
-            .get(
-                repo.as_str(),
-                &base,
-                &format!(".github/workflows/{workflow}"),
-            )
-            .is_none()
-        {
-            return Err(ForgeError::NotFound);
-        }
-        self.state()
-            .calls
-            .push(format!("disabled {repo} {workflow}"));
-        Ok(())
-    }
-
-    fn workflow_view(
-        &self,
-        _: &CallOptions,
-        _: &RepoRef,
-        _: &str,
-    ) -> Result<WorkflowInfo, ForgeError> {
-        unscripted("workflow_view")
-    }
-
-    fn runs_list(
-        &self,
-        _: &CallOptions,
-        _: &RepoRef,
-        _: &str,
-        _: u32,
-    ) -> Result<Vec<RunInfo>, ForgeError> {
-        unscripted("runs_list")
-    }
-
-    fn run_view(&self, _: &CallOptions, _: &RepoRef, _: u64) -> Result<RunInfo, ForgeError> {
-        unscripted("run_view")
-    }
-
-    fn run_cancel(&self, _: &CallOptions, _: &RepoRef, _: u64) -> Result<(), ForgeError> {
-        unscripted("run_cancel")
-    }
-
-    fn run_jobs(&self, _: &CallOptions, _: &RepoRef, _: u64) -> Result<Vec<JobInfo>, ForgeError> {
-        Ok(Vec::new())
-    }
-
-    fn secret_names(
-        &self,
-        _: &CallOptions,
-        _: &RepoRef,
-        _: &SecretScope,
-    ) -> Result<Vec<String>, ForgeError> {
-        self.enter("secret_names")?;
-        Ok(self.state().secrets.clone())
-    }
-
-    fn environment_put(
-        &self,
-        _: &CallOptions,
-        repo: &RepoRef,
-        environment: &str,
-        _: &str,
-        _: &str,
-    ) -> Result<(), ForgeError> {
-        self.enter("environment_put")?;
-        self.state()
-            .calls
-            .push(format!("environment {repo} {environment}"));
-        Ok(())
-    }
-
-    fn environment_view(
-        &self,
-        _: &CallOptions,
-        _: &RepoRef,
-        _: &str,
-    ) -> Result<EnvironmentInfo, ForgeError> {
-        self.enter("environment_view")?;
-        self.state()
-            .environment
-            .clone()
-            .ok_or(ForgeError::Unsupported)
-    }
-
-    fn repo_view(&self, _: &CallOptions, repo: &RepoRef) -> Result<RepoInfo, ForgeError> {
-        self.enter("repo_view")?;
-        let default_branch = Self::default_branch_of(&self.state(), repo.as_str());
-        Ok(RepoInfo {
-            default_branch,
-            visibility: "private".into(),
-            private: true,
-            allow_merge_commit: true,
-            allow_squash_merge: true,
-            allow_rebase_merge: true,
-        })
-    }
-
-    fn owner_is_user(&self, _: &CallOptions, _: &str) -> Result<bool, ForgeError> {
-        unscripted("owner_is_user")
-    }
-
-    fn file_view(
-        &self,
-        _: &CallOptions,
-        repo: &RepoRef,
-        path: &str,
-        git_ref: &str,
-    ) -> Result<FileContent, ForgeError> {
-        self.enter("file_view")?;
-        self.get(repo.as_str(), git_ref, path)
-            .map(|text| FileContent {
-                text,
-                sha: "sha".into(),
-            })
-            .ok_or(ForgeError::NotFound)
-    }
+        },
+    );
 }
 
 /// Git writes on the same world: a pushed branch holds the files; a landing puts them on the
 /// default branch of the project repository.
-struct GitWrites(Arc<World>);
+struct GitWrites(Arc<FakeForge>);
 
 impl Writes for GitWrites {
     fn push_branch(
         &self,
-        repo: &RepoRef,
+        name: &RepoRef,
         _base: &str,
         branch: &str,
         files: &[GeneratedFile],
         _message: &str,
     ) -> Result<(), String> {
-        self.0.enter("push_branch").map_err(|e| e.to_string())?;
+        self.0
+            .note_call("push_branch", vec![name.to_string(), branch.to_string()])
+            .map_err(|e| e.to_string())?;
         for file in files {
-            self.0.put(repo.as_str(), branch, &file.path, &file.content);
+            self.0.put_file(name, branch, &file.path, &file.content);
         }
         Ok(())
     }
 
     fn land(&self, files: &[GeneratedFile], _message: &str) -> Result<(), String> {
-        self.0.enter("land").map_err(|e| e.to_string())?;
-        let base = World::default_branch_of(&self.0.state(), PROJECT);
+        self.0
+            .note_call("land", vec![PROJECT.to_string()])
+            .map_err(|e| e.to_string())?;
         for file in files {
-            self.0.put(PROJECT, &base, &file.path, &file.content);
+            put(
+                &self.0,
+                PROJECT,
+                base_of(PROJECT),
+                &file.path,
+                &file.content,
+            );
         }
         Ok(())
     }
 
     fn push_branch_removing(
         &self,
-        repo: &RepoRef,
+        name: &RepoRef,
         base: &str,
         branch: &str,
         files: &[GeneratedFile],
         removals: &[String],
         message: &str,
     ) -> Result<(), String> {
-        self.push_branch(repo, base, branch, files, message)?;
+        self.push_branch(name, base, branch, files, message)?;
         for path in removals {
-            self.0.remove(repo.as_str(), branch, path);
+            self.0.remove_file(name, branch, path);
         }
         Ok(())
     }
@@ -411,9 +163,8 @@ impl Writes for GitWrites {
         message: &str,
     ) -> Result<(), String> {
         self.land(files, message)?;
-        let base = World::default_branch_of(&self.0.state(), PROJECT);
         for path in removals {
-            self.0.remove(PROJECT, &base, path);
+            self.0.remove_file(&repo(PROJECT), base_of(PROJECT), path);
         }
         Ok(())
     }
@@ -443,23 +194,32 @@ fn proposal_of(input: &SetUpInput) -> Proposal {
     propose(input).expect("a proposal")
 }
 
-fn all_secrets(world: &World) {
-    world.state().secrets = [
-        "PROJECT_TOKEN",
-        "PROJECT_REPOSITORY",
-        "ACTIONS_TOKEN",
-        "WAKE_TOKEN",
-        "HOST_TOKEN",
-        "APP_TOKEN",
-        "APP_READ_TOKEN",
-        "DEPLOY_TOKEN",
-        "AGENT_TOKEN",
-    ]
-    .map(String::from)
-    .to_vec();
+fn set_secrets(world: &FakeForge, names: &[&str]) {
+    for name in [HOST, PROJECT] {
+        for secret in names {
+            world.put_repo_secret(&repo(name), secret);
+        }
+    }
 }
 
-fn apply_to(world: &Arc<World>, proposal: &Proposal) -> Report {
+fn all_secrets(world: &FakeForge) {
+    set_secrets(
+        world,
+        &[
+            "PROJECT_TOKEN",
+            "PROJECT_REPOSITORY",
+            "ACTIONS_TOKEN",
+            "WAKE_TOKEN",
+            "HOST_TOKEN",
+            "APP_TOKEN",
+            "APP_READ_TOKEN",
+            "DEPLOY_TOKEN",
+            "AGENT_TOKEN",
+        ],
+    );
+}
+
+fn apply_to(world: &Arc<FakeForge>, proposal: &Proposal) -> Report {
     apply(
         proposal,
         &CallOptions::default(),
@@ -477,26 +237,21 @@ fn failed_steps(report: &Report) -> Vec<String> {
         .collect()
 }
 
-fn disabled(world: &World) -> Vec<String> {
+fn disabled(world: &FakeForge) -> Vec<String> {
     world
-        .state()
-        .calls
-        .iter()
-        .filter_map(|call| call.strip_prefix("disabled ").map(str::to_string))
+        .disabled_workflows()
+        .into_iter()
+        .map(|(name, workflow)| format!("{name} {workflow}"))
         .collect()
 }
 
-/// Merges the pull request: the files of the branch are on the base.
-fn merge(world: &World, repo: &str, base: &str) {
-    let files: Vec<_> = world
-        .state()
-        .files
-        .iter()
-        .filter(|((r, git_ref, _), _)| r == repo && git_ref == BRANCH)
-        .map(|((_, _, path), text)| (path.clone(), text.clone()))
-        .collect();
-    for (path, text) in files {
-        world.put(repo, base, &path, &text);
+/// Merges the pull request of the repository, if it has one open: the files of the branch are on
+/// the base.
+fn merge(world: &FakeForge, name: &str) {
+    for pr in world.prs(&repo(name)) {
+        if pr.state == PrState::Open {
+            world.merge_pr(&repo(name), pr.number).unwrap();
+        }
     }
 }
 
@@ -531,7 +286,7 @@ fn the_separate_host_gets_a_pull_request_and_the_project_a_landing() {
         "{lines:?}"
     );
 
-    let world = World::new();
+    let world = world();
     all_secrets(&world);
     let report = apply_to(&world, &proposal);
     assert!(!report.has_failures(), "{:?}", report.lines());
@@ -542,15 +297,15 @@ fn the_separate_host_gets_a_pull_request_and_the_project_a_landing() {
         .filter(|f| f.target == FileTarget::WorkflowHost)
     {
         assert_eq!(
-            world.get(HOST, BRANCH, &file.path).as_deref(),
+            get(&world, HOST, BRANCH, &file.path).as_deref(),
             Some(file.content.as_str())
         );
-        assert_eq!(world.get(HOST, "trunk", &file.path), None);
+        assert_eq!(get(&world, HOST, "trunk", &file.path), None);
     }
     // The wake workflow was landed in the project repository.
-    assert!(world.get(PROJECT, "main", WAKE_FILE).is_some());
-    assert_eq!(world.open_prs().len(), 1);
-    assert_eq!(report.pull_request, world.open_prs().first().cloned());
+    assert!(get(&world, PROJECT, "main", WAKE_FILE).is_some());
+    assert_eq!(open_prs(&world).len(), 1);
+    assert_eq!(report.pull_request, open_prs(&world).first().cloned());
 }
 
 #[test]
@@ -574,16 +329,16 @@ fn the_project_repository_as_host_gets_a_landing_and_no_pull_request() {
         "{:?}",
         proposal.lines()
     );
-    let world = World::new();
+    let world = world();
     all_secrets(&world);
     let report = apply_to(&world, &proposal);
     assert!(!report.has_failures(), "{:?}", report.lines());
-    assert_eq!(world.count("land"), 1);
-    assert_eq!(world.count("push_branch"), 0);
-    assert_eq!(world.count("pr_open"), 0);
+    assert_eq!(count(&world, "land"), 1);
+    assert_eq!(count(&world, "push_branch"), 0);
+    assert_eq!(count(&world, "pr_open"), 0);
     for file in &proposal.files {
         assert_eq!(
-            world.get(PROJECT, "main", &file.path).as_deref(),
+            get(&world, PROJECT, "main", &file.path).as_deref(),
             Some(file.content.as_str())
         );
     }
@@ -592,7 +347,7 @@ fn the_project_repository_as_host_gets_a_landing_and_no_pull_request() {
 #[test]
 fn nothing_is_written_before_the_confirmation() {
     for input in [separate(), in_project()] {
-        let world = World::new();
+        let world = world();
         let writes = GitWrites(world.clone());
         let asked = Mutex::new(Vec::new());
         let outcome = run(
@@ -606,9 +361,9 @@ fn nothing_is_written_before_the_confirmation() {
         );
         assert_eq!(outcome, Ok(None));
         assert_eq!(asked.lock().unwrap().len(), 1, "the person was asked once");
-        assert!(world.state().calls.is_empty(), "{:?}", world.state().calls);
-        assert!(world.state().files.is_empty());
-        assert!(world.open_prs().is_empty());
+        assert!(world.calls().is_empty(), "{:?}", world.calls());
+        assert!(!world.has_files());
+        assert!(open_prs(&world).is_empty());
     }
 }
 
@@ -622,7 +377,7 @@ fn propose_reads_and_writes_nothing() {
 
 #[test]
 fn a_yes_applies_and_a_no_does_not() {
-    let world = World::new();
+    let world = world();
     all_secrets(&world);
     let report = run(
         &separate(),
@@ -633,13 +388,13 @@ fn a_yes_applies_and_a_no_does_not() {
     .unwrap()
     .expect("a report after a yes");
     assert!(!report.has_failures(), "{:?}", report.lines());
-    assert_eq!(world.open_prs().len(), 1);
+    assert_eq!(open_prs(&world).len(), 1);
 }
 
 #[test]
 fn a_second_run_with_unchanged_files_opens_nothing() {
-    for (input, base, repo) in [(separate(), "trunk", HOST), (in_project(), "main", PROJECT)] {
-        let world = World::new();
+    for (input, repo) in [(separate(), HOST), (in_project(), PROJECT)] {
+        let world = world();
         all_secrets(&world);
         let proposal = proposal_of(&input);
         let first = apply_to(&world, &proposal);
@@ -648,30 +403,30 @@ fn a_second_run_with_unchanged_files_opens_nothing() {
         // Before the merge: the branch holds the files and the pull request is open.
         world.clear_calls();
         let second = apply_to(&world, &proposal);
-        let calls = world.mutating();
+        let calls = mutating(&world);
         for call in ["push_branch", "pr_open", "land"] {
             assert!(!calls.iter().any(|c| c == call), "{call} in {calls:?}");
         }
         assert!(!second.has_failures(), "{:?}", second.lines());
 
         // After the merge: the files are on the base; nothing is pushed, opened or landed.
-        merge(&world, repo, base);
+        merge(&world, repo);
         world.clear_calls();
         let third = apply_to(&world, &proposal);
-        let calls = world.mutating();
+        let calls = mutating(&world);
         for call in ["push_branch", "pr_open", "land"] {
             assert!(!calls.iter().any(|c| c == call), "{call} in {calls:?}");
         }
-        assert_eq!(world.open_prs().len(), usize::from(repo == HOST));
+        assert_eq!(open_prs(&world).len(), usize::from(repo == HOST));
         assert!(!third.has_failures(), "{:?}", third.lines());
     }
 }
 
 #[test]
 fn a_denied_environment_call_is_reported_and_set_up_goes_on() {
-    let world = World::new();
+    let world = world();
     all_secrets(&world);
-    world.fail("environment_put", ForgeError::Denied);
+    fail(&world, "environment_put", ForgeError::Denied);
     let report = apply_to(&world, &proposal_of(&separate()));
     assert_eq!(failed_steps(&report), ["timer environment"]);
     let line = report
@@ -691,18 +446,15 @@ fn a_denied_environment_call_is_reported_and_set_up_goes_on() {
         "the disables were still tried: {:?}",
         report.lines()
     );
-    assert_eq!(world.open_prs().len(), 1, "the pull request was opened");
+    assert_eq!(open_prs(&world).len(), 1, "the pull request was opened");
 }
 
 #[test]
 fn an_existing_timer_environment_is_left_alone_without_admin_rights() {
-    let world = World::new();
+    let world = world();
     all_secrets(&world);
-    world.state().environment = Some(EnvironmentInfo {
-        exists: true,
-        wait_timer: Some(5),
-    });
-    world.fail("environment_put", ForgeError::Forbidden);
+    world.put_environment(&repo(HOST), "bongos-timer", Some(5));
+    fail(&world, "environment_put", ForgeError::Forbidden);
     let report = apply_to(&world, &proposal_of(&separate()));
     assert!(failed_steps(&report).is_empty(), "{:?}", report.lines());
     let line = report
@@ -711,18 +463,14 @@ fn an_existing_timer_environment_is_left_alone_without_admin_rights() {
         .find(|line| line.starts_with("timer environment"))
         .unwrap();
     assert!(line.contains("left as is"), "{line}");
-    assert_eq!(world.count("environment_put"), 0);
+    assert_eq!(count(&world, "environment_put"), 0);
 }
 
 #[test]
 fn a_forbidden_environment_put_names_the_admin_action() {
-    let world = World::new();
+    let world = world();
     all_secrets(&world);
-    world.state().environment = Some(EnvironmentInfo {
-        exists: false,
-        wait_timer: None,
-    });
-    world.fail("environment_put", ForgeError::Forbidden);
+    fail(&world, "environment_put", ForgeError::Forbidden);
     let report = apply_to(&world, &proposal_of(&separate()));
     assert_eq!(failed_steps(&report), ["timer environment"]);
     let line = report
@@ -747,14 +495,14 @@ fn a_forbidden_environment_put_names_the_admin_action() {
 #[test]
 fn both_workflows_end_disabled() {
     for input in [separate(), in_project()] {
-        let world = World::new();
+        let world = world();
         all_secrets(&world);
         let proposal = proposal_of(&input);
         let mut report = apply_to(&world, &proposal);
         if proposal.via == Via::PullRequest {
             // The workflows reach the default branch when the pull request merges; the rerun
             // then disables them.
-            merge(&world, HOST, "trunk");
+            merge(&world, HOST);
             world.clear_calls();
             report = apply_to(&world, &proposal);
         }
@@ -769,11 +517,10 @@ fn both_workflows_end_disabled() {
         );
         assert_eq!(
             world
-                .state()
-                .calls
+                .calls()
                 .iter()
-                .filter(|c| c.starts_with("environment "))
-                .cloned()
+                .filter(|c| c.method == "environment_put")
+                .map(|c| format!("environment {} {}", c.args[0], c.args[1]))
                 .collect::<Vec<_>>(),
             [format!("environment {host} bongos-timer")]
         );
@@ -842,7 +589,7 @@ fn assert_refused(input: &SetUpInput, expected: Refusal, words: &str) {
 /// `run` refuses without asking, and without a single call to the forge or the writes: no switch
 /// or file changes.
 fn assert_nothing_changes(input: &SetUpInput) {
-    let world = World::new();
+    let world = world();
     let asked = Mutex::new(false);
     let outcome = run(
         input,
@@ -855,13 +602,13 @@ fn assert_nothing_changes(input: &SetUpInput) {
     );
     assert!(outcome.is_err());
     assert!(!*asked.lock().unwrap(), "a refusal asks nothing");
-    assert!(world.state().calls.is_empty());
-    assert!(world.state().files.is_empty());
+    assert!(world.calls().is_empty());
+    assert!(!world.has_files());
 }
 
 #[test]
 fn first_use_with_no_workflow_file_on_the_host_proposes_every_file() {
-    let world = World::new();
+    let world = world();
     all_secrets(&world);
     let proposal = proposal_of(&separate());
     let report = apply_to(&world, &proposal);
@@ -890,11 +637,11 @@ fn first_use_with_no_workflow_file_on_the_host_proposes_every_file() {
 
 #[test]
 fn only_the_files_that_differ_are_pushed() {
-    let world = World::new();
+    let world = world();
     all_secrets(&world);
     let proposal = proposal_of(&separate());
     let same = &proposal.files[0];
-    world.put(HOST, "trunk", &same.path, &same.content);
+    put(&world, HOST, "trunk", &same.path, &same.content);
     let report = apply_to(&world, &proposal);
     let pushed = report
         .steps
@@ -909,15 +656,15 @@ fn only_the_files_that_differ_are_pushed() {
 
 #[test]
 fn a_file_edited_by_hand_is_left_alone_and_reported() {
-    let world = World::new();
+    let world = world();
     all_secrets(&world);
     let proposal = proposal_of(&separate());
     let edited = &proposal.files[0];
     let hand = edited.content.replacen("name:", "name: edited", 1);
-    world.put(HOST, "trunk", &edited.path, &hand);
+    put(&world, HOST, "trunk", &edited.path, &hand);
     let report = apply_to(&world, &proposal);
     assert_eq!(failed_steps(&report), [format!("read {}", edited.path)]);
-    assert_eq!(world.get(HOST, BRANCH, &edited.path), None);
+    assert_eq!(get(&world, HOST, BRANCH, &edited.path), None);
 }
 
 #[test]
@@ -935,9 +682,9 @@ fn a_transient_failure_of_each_call_is_reported_with_its_step_and_a_rerun_contin
         ("land", "land wake workflow"),
     ];
     for (method, step) in cases {
-        let world = World::new();
+        let world = world();
         all_secrets(&world);
-        world.fail(method, ForgeError::Offline);
+        fail(&world, method, ForgeError::Offline);
         // The host of the first case has a declared default branch; reading the project's
         // default branch fails for `repo_view`, which the separate host does not read.
         let proposal = proposal_of(&separate());
@@ -953,14 +700,17 @@ fn a_transient_failure_of_each_call_is_reported_with_its_step_and_a_rerun_contin
         // The rerun finds everything it needs and ends clean.
         let rerun = apply_to(&world, &proposal);
         assert!(!rerun.has_failures(), "{method}: {:?}", rerun.lines());
-        assert_eq!(world.open_prs().len(), 1, "{method}");
-        assert!(world.get(PROJECT, "main", WAKE_FILE).is_some(), "{method}");
+        assert_eq!(open_prs(&world).len(), 1, "{method}");
+        assert!(
+            get(&world, PROJECT, "main", WAKE_FILE).is_some(),
+            "{method}"
+        );
         for file in proposal
             .files
             .iter()
             .filter(|f| f.target == FileTarget::WorkflowHost)
         {
-            assert!(world.get(HOST, BRANCH, &file.path).is_some(), "{method}");
+            assert!(get(&world, HOST, BRANCH, &file.path).is_some(), "{method}");
         }
     }
 }
@@ -968,9 +718,9 @@ fn a_transient_failure_of_each_call_is_reported_with_its_step_and_a_rerun_contin
 #[test]
 fn a_transient_failure_of_the_host_default_branch_read_is_reported() {
     // The project as host has no declared default branch, so it reads the repository.
-    let world = World::new();
+    let world = world();
     all_secrets(&world);
-    world.fail("repo_view", ForgeError::Offline);
+    fail(&world, "repo_view", ForgeError::Offline);
     let proposal = proposal_of(&in_project());
     let report = apply_to(&world, &proposal);
     assert_eq!(
@@ -981,10 +731,10 @@ fn a_transient_failure_of_the_host_default_branch_read_is_reported() {
             "disable bongos-timer.yml"
         ]
     );
-    assert_eq!(world.count("land"), 0);
+    assert_eq!(count(&world, "land"), 0);
     let rerun = apply_to(&world, &proposal);
     assert!(!rerun.has_failures(), "{:?}", rerun.lines());
-    assert_eq!(world.count("land"), 1);
+    assert_eq!(count(&world, "land"), 1);
 }
 
 #[test]
@@ -993,10 +743,10 @@ fn each_workflow_disable_failing_is_reported_by_its_step() {
         (0, "disable bongos-dispatch.yml", "bongos-timer.yml"),
         (1, "disable bongos-timer.yml", "bongos-dispatch.yml"),
     ] {
-        let world = World::new();
+        let world = world();
         all_secrets(&world);
         let proposal = proposal_of(&in_project());
-        world.fail_nth("workflow_disable", nth, ForgeError::Offline);
+        fail_nth(&world, "workflow_disable", nth, ForgeError::Offline);
         let first = apply_to(&world, &proposal);
         assert_eq!(failed_steps(&first), [step]);
         assert_eq!(disabled(&world), [format!("{PROJECT} {other}")]);
@@ -1008,7 +758,7 @@ fn each_workflow_disable_failing_is_reported_by_its_step() {
 
 #[test]
 fn a_branch_pushed_with_no_pull_request_is_reused_by_the_rerun() {
-    let world = World::new();
+    let world = world();
     all_secrets(&world);
     let proposal = proposal_of(&separate());
     // The crash: the branch was pushed, then nothing.
@@ -1017,75 +767,78 @@ fn a_branch_pushed_with_no_pull_request_is_reused_by_the_rerun() {
         .iter()
         .filter(|f| f.target == FileTarget::WorkflowHost)
     {
-        world.put(HOST, BRANCH, &file.path, &file.content);
+        put(&world, HOST, BRANCH, &file.path, &file.content);
     }
     let report = apply_to(&world, &proposal);
     assert!(!report.has_failures(), "{:?}", report.lines());
     assert_eq!(
-        world.count("push_branch"),
+        count(&world, "push_branch"),
         0,
         "the branch is not pushed again"
     );
-    assert_eq!(world.count("pr_open"), 1);
-    assert_eq!(world.open_prs().len(), 1);
+    assert_eq!(count(&world, "pr_open"), 1);
+    assert_eq!(open_prs(&world).len(), 1);
 
     // And when the pull request exists too, it is found, not opened again.
     world.clear_calls();
     let again = apply_to(&world, &proposal);
     assert!(!again.has_failures(), "{:?}", again.lines());
-    assert_eq!(world.count("pr_open"), 0);
-    assert_eq!(world.count("push_branch"), 0);
-    assert_eq!(world.open_prs().len(), 1);
+    assert_eq!(count(&world, "pr_open"), 0);
+    assert_eq!(count(&world, "push_branch"), 0);
+    assert_eq!(open_prs(&world).len(), 1);
 }
 
 #[test]
 fn a_crash_between_the_push_and_the_pull_request_is_found_by_pr_find() {
-    let world = World::new();
+    let world = world();
     all_secrets(&world);
-    world.fail("pr_open", ForgeError::Offline);
+    fail(&world, "pr_open", ForgeError::Offline);
     let proposal = proposal_of(&separate());
     let first = apply_to(&world, &proposal);
     assert!(failed_steps(&first).contains(&"open the pull request".to_string()));
-    assert_eq!(world.count("push_branch"), 1);
-    assert!(world.open_prs().is_empty());
+    assert_eq!(count(&world, "push_branch"), 1);
+    assert!(open_prs(&world).is_empty());
     let second = apply_to(&world, &proposal);
     assert!(!second.has_failures(), "{:?}", second.lines());
-    assert_eq!(world.count("push_branch"), 1, "pushed once in all");
-    assert_eq!(world.open_prs().len(), 1);
+    assert_eq!(count(&world, "push_branch"), 1, "pushed once in all");
+    assert_eq!(open_prs(&world).len(), 1);
 }
 
 #[test]
 fn two_windows_with_the_same_branch_open_one_pull_request() {
-    let world = World::new();
+    let world = world();
     all_secrets(&world);
     let proposal = proposal_of(&separate());
     let first = apply_to(&world, &proposal);
     assert!(!first.has_failures(), "{:?}", first.lines());
     let second = apply_to(&world, &proposal);
     assert!(!second.has_failures(), "{:?}", second.lines());
-    assert_eq!(world.open_prs().len(), 1);
+    assert_eq!(open_prs(&world).len(), 1);
     assert_eq!(first.pull_request, second.pull_request);
-    assert_eq!(world.count("pr_open"), 1);
+    assert_eq!(count(&world, "pr_open"), 1);
 }
 
 #[test]
 fn a_pull_request_opened_between_the_find_and_the_open_is_adopted() {
-    let world = World::new();
+    let world = world();
     all_secrets(&world);
     let proposal = proposal_of(&separate());
     // The other window opened its pull request after this window's find answered.
-    world.pr(HOST, 41);
-    world.state().blind_finds = 1;
+    pr(&world, HOST, 41);
+    world.push_pr_find(Ok(None));
+    world.push_pr_open(Err(ForgeError::Other(
+        "a pull request already exists".into(),
+    )));
     let report = apply_to(&world, &proposal);
     assert!(!report.has_failures(), "{:?}", report.lines());
-    assert_eq!(world.open_prs().len(), 1, "no second pull request");
+    assert_eq!(open_prs(&world).len(), 1, "no second pull request");
     assert_eq!(report.pull_request.map(|pr| pr.number), Some(41));
 }
 
 #[test]
 fn the_missing_secrets_are_listed_by_name_only() {
-    let world = World::new();
-    world.state().secrets = vec!["PROJECT_TOKEN".into(), "ACTIONS_TOKEN".into()];
+    let world = world();
+    set_secrets(&world, &["PROJECT_TOKEN", "ACTIONS_TOKEN"]);
     let proposal = proposal_of(&separate());
     let report = apply_to(&world, &proposal);
     assert!(!report.has_failures(), "{:?}", report.lines());
@@ -1134,7 +887,7 @@ fn a_plan_that_cannot_be_written_safely_is_refused_with_its_reason() {
 #[test]
 fn on_the_pull_request_path_the_first_run_reports_the_disables_as_pending() {
     let proposal = proposal_of(&separate());
-    let world = World::new();
+    let world = world();
     all_secrets(&world);
     let report = apply_to(&world, &proposal);
     assert!(!report.has_failures(), "{:?}", report.lines());
@@ -1157,16 +910,16 @@ fn on_the_pull_request_path_the_first_run_reports_the_disables_as_pending() {
         }
     }
     // The steps after the disables still ran.
-    assert_eq!(world.open_prs().len(), 1);
+    assert_eq!(open_prs(&world).len(), 1);
 }
 
 #[test]
 fn a_rerun_after_the_pull_request_merges_disables_both_workflows() {
     let proposal = proposal_of(&separate());
-    let world = World::new();
+    let world = world();
     all_secrets(&world);
     apply_to(&world, &proposal);
-    merge(&world, HOST, "trunk");
+    merge(&world, HOST);
     let report = apply_to(&world, &proposal);
     assert!(!report.has_failures(), "{:?}", report.lines());
     assert!(
@@ -1189,7 +942,7 @@ fn a_rerun_after_the_pull_request_merges_disables_both_workflows() {
 #[test]
 fn the_landing_path_disables_in_the_same_run() {
     let proposal = proposal_of(&in_project());
-    let world = World::new();
+    let world = world();
     all_secrets(&world);
     let report = apply_to(&world, &proposal);
     assert!(!report.has_failures(), "{:?}", report.lines());
@@ -1199,14 +952,14 @@ fn the_landing_path_disables_in_the_same_run() {
 const OLD_FILE: &str = ".github/workflows/bongos-retired.yml";
 
 /// Puts every generated file of `proposal` on the default branch of its repository.
-fn put_generated(world: &World, proposal: &Proposal) {
+fn put_generated(world: &FakeForge, proposal: &Proposal) {
     for file in &proposal.files {
         let repo = match file.target {
             FileTarget::WorkflowHost => proposal.host.as_str(),
             FileTarget::ProjectRepository => PROJECT,
         };
-        let base = World::default_branch_of(&world.state(), repo);
-        world.put(repo, &base, &file.path, &file.content);
+        let base = base_of(repo).to_string();
+        put(&world, repo, &base, &file.path, &file.content);
     }
 }
 
@@ -1224,7 +977,7 @@ fn stale_of(content: &str) -> String {
 }
 
 fn regenerate(
-    world: &Arc<World>,
+    world: &Arc<FakeForge>,
     proposal: &Proposal,
     existing: &[(FileTarget, String)],
     choices: &Choices,
@@ -1252,7 +1005,7 @@ fn change_of(plan: &crate::set_up::RegeneratePlan, path: &str) -> FileChange {
 
 #[test]
 fn an_unedited_stale_file_is_replaced() {
-    let world = World::new();
+    let world = world();
     let proposal = proposal_of(&in_project());
     put_generated(&world, &proposal);
     let new = proposal
@@ -1260,20 +1013,26 @@ fn an_unedited_stale_file_is_replaced() {
         .iter()
         .find(|f| f.path == DISPATCH_FILE)
         .unwrap();
-    let base = World::default_branch_of(&world.state(), PROJECT);
-    world.put(PROJECT, &base, DISPATCH_FILE, &stale_of(&new.content));
+    let base = base_of(PROJECT).to_string();
+    put(
+        &world,
+        PROJECT,
+        &base,
+        DISPATCH_FILE,
+        &stale_of(&new.content),
+    );
     let (plan, report) = regenerate(&world, &proposal, &[], &Choices::default());
     assert_eq!(change_of(&plan, DISPATCH_FILE), FileChange::Replace);
-    assert_eq!(world.mutating(), vec!["land"], "{:?}", report.lines());
+    assert_eq!(mutating(&world), vec!["land"], "{:?}", report.lines());
     assert_eq!(
-        world.get(PROJECT, &base, DISPATCH_FILE).unwrap(),
+        get(&world, PROJECT, &base, DISPATCH_FILE).unwrap(),
         new.content
     );
 }
 
 #[test]
 fn an_edited_file_is_shown_and_kept_unless_the_person_replaces_it() {
-    let world = World::new();
+    let world = world();
     let proposal = proposal_of(&in_project());
     put_generated(&world, &proposal);
     let new = proposal
@@ -1281,9 +1040,9 @@ fn an_edited_file_is_shown_and_kept_unless_the_person_replaces_it() {
         .iter()
         .find(|f| f.path == TIMER_FILE)
         .unwrap();
-    let base = World::default_branch_of(&world.state(), PROJECT);
+    let base = base_of(PROJECT).to_string();
     let edited = format!("{}# by hand\n", new.content);
-    world.put(PROJECT, &base, TIMER_FILE, &edited);
+    put(&world, PROJECT, &base, TIMER_FILE, &edited);
 
     let (plan, report) = regenerate(&world, &proposal, &[], &Choices::default());
     assert_eq!(change_of(&plan, TIMER_FILE), FileChange::KeepEdited);
@@ -1291,23 +1050,32 @@ fn an_edited_file_is_shown_and_kept_unless_the_person_replaces_it() {
     let shown = plan.files.iter().find(|f| f.path == TIMER_FILE).unwrap();
     assert!(shown.shows_diff());
     assert_eq!(shown.current.as_deref(), Some(edited.as_str()));
-    assert!(world.mutating().is_empty(), "{:?}", report.lines());
-    assert_eq!(world.get(PROJECT, &base, TIMER_FILE).unwrap(), edited);
+    assert!(mutating(&world).is_empty(), "{:?}", report.lines());
+    assert_eq!(get(&world, PROJECT, &base, TIMER_FILE).unwrap(), edited);
 
     let mut choices = Choices::default();
     choices.replace_edited.insert(TIMER_FILE.to_string());
     let (_, report) = regenerate(&world, &proposal, &[], &choices);
-    assert_eq!(world.mutating(), vec!["land"], "{:?}", report.lines());
-    assert_eq!(world.get(PROJECT, &base, TIMER_FILE).unwrap(), new.content);
+    assert_eq!(mutating(&world), vec!["land"], "{:?}", report.lines());
+    assert_eq!(
+        get(&world, PROJECT, &base, TIMER_FILE).unwrap(),
+        new.content
+    );
 }
 
 #[test]
 fn a_file_the_generator_no_longer_writes_is_offered_and_never_deleted_silently() {
-    let world = World::new();
+    let world = world();
     let proposal = proposal_of(&in_project());
     put_generated(&world, &proposal);
-    let base = World::default_branch_of(&world.state(), PROJECT);
-    world.put(PROJECT, &base, OLD_FILE, "# bongos-generated: gone\n");
+    let base = base_of(PROJECT).to_string();
+    put(
+        &world,
+        PROJECT,
+        &base,
+        OLD_FILE,
+        "# bongos-generated: gone\n",
+    );
     let existing = [
         (FileTarget::WorkflowHost, OLD_FILE.to_string()),
         (
@@ -1323,51 +1091,54 @@ fn a_file_the_generator_no_longer_writes_is_offered_and_never_deleted_silently()
         1,
         "a file bongos did not write is not offered"
     );
-    assert!(world.mutating().is_empty(), "{:?}", report.lines());
-    assert!(world.get(PROJECT, &base, OLD_FILE).is_some());
+    assert!(mutating(&world).is_empty(), "{:?}", report.lines());
+    assert!(get(&world, PROJECT, &base, OLD_FILE).is_some());
 
     let mut choices = Choices::default();
     choices.delete.insert(OLD_FILE.to_string());
     let (_, report) = regenerate(&world, &proposal, &existing, &choices);
-    assert_eq!(world.mutating(), vec!["land"], "{:?}", report.lines());
-    assert!(world.get(PROJECT, &base, OLD_FILE).is_none());
+    assert_eq!(mutating(&world), vec!["land"], "{:?}", report.lines());
+    assert!(get(&world, PROJECT, &base, OLD_FILE).is_none());
 }
 
 #[test]
 fn nothing_changed_opens_nothing() {
     for input in [in_project(), separate()] {
-        let world = World::new();
+        let world = world();
         let proposal = proposal_of(&input);
         put_generated(&world, &proposal);
         let (plan, report) = regenerate(&world, &proposal, &[], &Choices::default());
         assert!(!plan.has_changes());
-        assert!(world.mutating().is_empty(), "{:?}", report.lines());
-        assert!(world.open_prs().is_empty());
+        assert!(mutating(&world).is_empty(), "{:?}", report.lines());
+        assert!(open_prs(&world).is_empty());
         assert!(matches!(report.steps[0].outcome, Outcome::Unchanged(_)));
     }
 }
 
 #[test]
 fn a_separate_host_gets_one_pull_request_for_the_stale_files() {
-    let world = World::new();
+    let world = world();
     let proposal = proposal_of(&separate());
     put_generated(&world, &proposal);
-    let base = World::default_branch_of(&world.state(), HOST);
+    let base = base_of(HOST).to_string();
     let new = proposal
         .files
         .iter()
         .find(|f| f.path == DISPATCH_FILE)
         .unwrap();
-    world.put(HOST, &base, DISPATCH_FILE, &stale_of(&new.content));
-    world.put(HOST, &base, OLD_FILE, "# bongos-generated: gone\n");
+    put(&world, HOST, &base, DISPATCH_FILE, &stale_of(&new.content));
+    put(&world, HOST, &base, OLD_FILE, "# bongos-generated: gone\n");
     let existing = [(FileTarget::WorkflowHost, OLD_FILE.to_string())];
     let mut choices = Choices::default();
     choices.delete.insert(OLD_FILE.to_string());
     let (_, report) = regenerate(&world, &proposal, &existing, &choices);
-    assert_eq!(world.count("pr_open"), 1, "{:?}", report.lines());
-    assert_eq!(world.count("push_branch"), 1);
-    assert_eq!(world.get(HOST, BRANCH, DISPATCH_FILE).unwrap(), new.content);
-    assert!(world.get(HOST, BRANCH, OLD_FILE).is_none());
+    assert_eq!(count(&world, "pr_open"), 1, "{:?}", report.lines());
+    assert_eq!(count(&world, "push_branch"), 1);
+    assert_eq!(
+        get(&world, HOST, BRANCH, DISPATCH_FILE).unwrap(),
+        new.content
+    );
+    assert!(get(&world, HOST, BRANCH, OLD_FILE).is_none());
 }
 
 #[test]
@@ -1397,19 +1168,19 @@ fn with_commit(mut input: SetUpInput, commit: &str) -> SetUpInput {
 
 #[test]
 fn a_new_definitions_commit_with_the_same_bodies_opens_nothing() {
-    for (input, base, repo) in [(separate(), "trunk", HOST), (in_project(), "main", PROJECT)] {
-        let world = World::new();
+    for (input, repo) in [(separate(), HOST), (in_project(), PROJECT)] {
+        let world = world();
         all_secrets(&world);
         let old = proposal_of(&input);
         let first = apply_to(&world, &old);
         assert!(!first.has_failures(), "{:?}", first.lines());
-        merge(&world, repo, base);
+        merge(&world, repo);
 
         let new = proposal_of(&with_commit(input, OTHER_COMMIT));
         assert_ne!(new.files[0].content, old.files[0].content);
         world.clear_calls();
         let report = apply_to(&world, &new);
-        let calls = world.mutating();
+        let calls = mutating(&world);
         for call in ["push_branch", "pr_open", "land"] {
             assert!(!calls.iter().any(|c| c == call), "{call} in {calls:?}");
         }
@@ -1419,7 +1190,7 @@ fn a_new_definitions_commit_with_the_same_bodies_opens_nothing() {
 
 #[test]
 fn a_new_definitions_commit_with_the_same_bodies_regenerates_as_unchanged() {
-    let world = World::new();
+    let world = world();
     let old = proposal_of(&in_project());
     put_generated(&world, &old);
     let new = proposal_of(&with_commit(in_project(), OTHER_COMMIT));
@@ -1428,20 +1199,26 @@ fn a_new_definitions_commit_with_the_same_bodies_regenerates_as_unchanged() {
         assert_eq!(change_of(&plan, &file.path), FileChange::Unchanged);
     }
     assert!(!plan.has_changes());
-    assert!(world.mutating().is_empty(), "{:?}", report.lines());
+    assert!(mutating(&world).is_empty(), "{:?}", report.lines());
 }
 
 #[test]
 fn a_new_definitions_commit_still_replaces_a_changed_body_and_keeps_a_hand_edit() {
-    let world = World::new();
+    let world = world();
     let old = proposal_of(&in_project());
     put_generated(&world, &old);
-    let base = World::default_branch_of(&world.state(), PROJECT);
+    let base = base_of(PROJECT);
     let stale = old.files.iter().find(|f| f.path == DISPATCH_FILE).unwrap();
-    world.put(PROJECT, &base, DISPATCH_FILE, &stale_of(&stale.content));
+    put(
+        &world,
+        PROJECT,
+        base,
+        DISPATCH_FILE,
+        &stale_of(&stale.content),
+    );
     let hand = old.files.iter().find(|f| f.path == TIMER_FILE).unwrap();
     let edited = hand.content.replacen("name:", "name: edited", 1);
-    world.put(PROJECT, &base, TIMER_FILE, &edited);
+    put(&world, PROJECT, base, TIMER_FILE, &edited);
 
     let new = proposal_of(&with_commit(in_project(), OTHER_COMMIT));
     let (plan, _) = regenerate(&world, &new, &[], &Choices::default());
