@@ -138,6 +138,13 @@ pub(crate) struct KeyRow {
 }
 
 impl KeyRow {
+    /// The focus handle of the key field as a Tab stop, so the keyboard reaches it.
+    pub(crate) fn field_handle(&self, cx: &App) -> gpui::FocusHandle {
+        gpui::Focusable::focus_handle(self.field.read(cx), cx)
+            .tab_index(0)
+            .tab_stop(true)
+    }
+
     pub(crate) fn new(
         title: &'static str,
         key_state: Entity<ApiKeyState>,
@@ -261,6 +268,7 @@ impl Render for KeyRow {
                     .into_any_element()
             }
             RowState::Configured => ConfiguredApiCard::new("API key configured")
+                .button_tab_index(0)
                 .button_label("Reset Key")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.reset(window, cx).detach();
@@ -273,7 +281,11 @@ impl Render for KeyRow {
                         .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
                             this.confirm(window, cx).detach();
                         }))
-                        .child(self.field.clone()),
+                        .child(
+                            div()
+                                .track_focus(&self.field_handle(cx))
+                                .child(self.field.clone()),
+                        ),
                 )
                 .child(
                     Label::new(format!("Or set the {env_name} env var and restart bongos."))

@@ -340,3 +340,35 @@ async fn storing_and_resetting_leave_the_settings_file_and_the_editor_untouched(
         assert!(file.draft.staged.is_empty(), "no unsaved changes");
     });
 }
+
+#[gpui::test]
+async fn the_key_field_and_the_reset_button_are_tab_stops(cx: &mut TestAppContext) {
+    let credentials = Arc::new(TestCredentials::default());
+    let (window, _key_state) = open_row(None, credentials.clone(), cx);
+    let field_handle = window
+        .read_with(cx, |row, cx| row.field_handle(cx))
+        .unwrap();
+    assert!(field_handle.tab_stop, "the key field is a tab stop");
+    window
+        .update(cx, |_, window, cx| window.focus_next(cx))
+        .unwrap();
+    cx.run_until_parked();
+    let focused_field = window
+        .update(cx, |row, window, cx| {
+            row.field_handle(cx).is_focused(window)
+        })
+        .unwrap();
+    assert!(focused_field, "Tab reaches the key field");
+
+    confirm(&window, "sekret", cx).await;
+    assert_eq!(row_state(&window, cx), RowState::Configured);
+    window
+        .update(cx, |row, window, cx| {
+            window.focus_next(cx);
+            assert!(
+                window.focused(cx).is_some() && !row.field_handle(cx).is_focused(window),
+                "Tab reaches the Reset Key button"
+            );
+        })
+        .unwrap();
+}

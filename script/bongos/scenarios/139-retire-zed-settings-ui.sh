@@ -10,7 +10,7 @@
 #      the "No setting named" line.
 #   4. The Language Models section lists the providers, a seeded OpenAI-compatible one among them.
 #   5. An API key is stored and reset through that provider's sub page (the link and Tab reach its
-#      Configure button; the key field and Reset button are clicked); settings.json never holds it.
+#      Configure button; Tab reaches the key field and Reset button, and the keyboard alone drives them); settings.json never holds it.
 #   6. The kill switch off shows the off message, on from the file opens the editor again.
 # Every stage polls the app log for the line the editor writes ("settings editor: ..."); the screenshots
 # of the stages are kept for a person to read. The scenario leaves the app quit.

@@ -134,7 +134,7 @@ never shows, and the setup commands and General Settings say that setup is off.
 
 The settings editor is the one settings screen: a page in the center pane that shows every setting
 with its description, its default and a control to change it. There is no second settings window.
-Open it with `ctrl-,`, from the bongos menu (Settings, then Settings Editor) or by running
+Open it with `ctrl-,` (`cmd-,` on macOS), from the bongos menu (Settings, then Settings Editor) or by running
 `settings: open editor` from the command palette. The palette also has `settings: save`,
 `settings: apply` and `settings: revert`. The editor is on by default; set `settings_editor.enabled`
 to `false` to turn it off. The four commands leave the palette, and opening the editor shows a line
@@ -147,7 +147,8 @@ the path.
 **Language Models.** This section lists the language model providers. Sign-in and keys here take
 effect at once and are not staged. An API key, for an OpenAI-compatible provider or any other, is kept
 in the system credentials store, never in your settings file. The edit prediction providers have
-their key rows in the editor too, with the same storage.
+their key rows in the editor too, with the same storage. A provider's Configure sub page closes with `C-g`, and every key field and
+Reset button on it is reachable with Tab.
 
 **Save versus Apply.** Changes are staged in the editor until you save them. Save writes your
 settings file and nothing else; the header then says "Saved, not yet applied". Apply writes the file

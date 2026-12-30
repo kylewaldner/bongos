@@ -608,7 +608,8 @@ impl ConfigurationView {
         }));
 
         Self {
-            api_key_editor: cx.new(|cx| InputField::new(window, cx, Self::PLACEHOLDER_TEXT)),
+            api_key_editor: cx
+                .new(|cx| InputField::new(window, cx, Self::PLACEHOLDER_TEXT).tab_index(0)),
             state,
             load_credentials_task,
             target_agent,
@@ -662,7 +663,10 @@ impl Render for ConfigurationView {
             if api_url == ANTHROPIC_API_URL {
                 "API key configured".to_string()
             } else {
-                format!("API key configured for {}", api_url)
+                format!(
+                    "API key configured for {}",
+                    language_model::url_host(&api_url)
+                )
             }
         };
 
