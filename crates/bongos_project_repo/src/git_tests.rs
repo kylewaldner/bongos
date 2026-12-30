@@ -1070,11 +1070,14 @@ mod hostile_environment {
             )
             .await
             .unwrap();
-            // The upload-pack program waits (the shell comment drops the path git appends); only
-            // the timeout ends it.
-            git.run(&work, &["config", "remote.slow.uploadpack", "sleep 600 #"])
-                .await
-                .unwrap();
+            // The upload-pack program waits on stdin (the shell comment drops the path git
+            // appends); only the timeout ends it, and it exits when git's pipe closes.
+            git.run(
+                &work,
+                &["config", "remote.slow.uploadpack", "cat >/dev/null #"],
+            )
+            .await
+            .unwrap();
             let error = git
                 .fetch_refspecs(
                     &work,

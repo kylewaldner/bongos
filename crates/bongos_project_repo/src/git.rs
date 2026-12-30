@@ -190,6 +190,7 @@ impl Git {
     ) -> Result<Vec<u8>, GitError> {
         refuse_job_written_repository(directory, &self.job_roots)?;
         let mut command = self.command(directory, index, args);
+        command.kill_on_drop(false);
         if let Some(input) = stdin {
             command.stdin(input);
         }
