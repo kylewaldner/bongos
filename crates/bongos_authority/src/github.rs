@@ -512,6 +512,10 @@ impl AuthoritySystem for GithubAuthority {
             .provenance(namespace, unix_seconds(self.clock.as_ref()))
     }
 
+    fn last_refresh_error(&self) -> Option<(UnixSeconds, String)> {
+        self.cache.last_refresh_error()
+    }
+
     fn remote_unreachable(&self) -> Option<Option<UnixSeconds>> {
         match self.connection.state() {
             Connection::Unreachable { last_good, .. } => Some(last_good),
