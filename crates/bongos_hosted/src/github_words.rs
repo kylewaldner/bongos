@@ -521,7 +521,11 @@ fn requirements_answer(loaded: &Loaded, forge: &dyn Forge, json: bool) -> Result
     let text = scrub.text(&if json {
         render_json_by_hand(&list)
     } else if list.is_empty() {
-        "no hosted lane kind is declared; nothing is required\n".to_string()
+        let mut empty = "no hosted lane kind is declared; nothing is required\n".to_string();
+        if let Some(section) = &loaded.token_section {
+            empty.push_str(section);
+        }
+        empty
     } else {
         let mut grouped = bongos_hosted_model::requirements::render_grouped(&list);
         if let Some(section) = &loaded.token_section {

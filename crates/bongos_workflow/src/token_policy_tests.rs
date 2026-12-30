@@ -246,6 +246,30 @@ fn unread_shipped_binding(root: &std::path::Path, dir: &str) -> RunBinding {
 }
 
 #[test]
+fn node_token_read_shipped_merge_with_a_grant_receives_ship() {
+    let root = TempDir::new().unwrap();
+    for dir in SHIPPED_MERGING {
+        let definition = shipped_definition(dir);
+        let mut binding = unread_shipped_binding(root.path(), dir);
+        binding.setup.env = token_edits();
+        binding.setup.token_grants = read_grants(vec![ship_grant(dir, "shipped", "h1")]);
+        let tokens = node_edits_for(&binding, &definition, "merge")
+            .unwrap_or_else(|refusal| panic!("{dir}: {refusal}"));
+        assert_eq!(
+            tokens.chosen,
+            BTreeMap::from([("app".to_string(), "SHIP_TOKEN".to_string())]),
+            "{dir}"
+        );
+        let env = applied(&tokens.edits);
+        assert_eq!(
+            env.get("GH_TOKEN").map(String::as_str),
+            Some(SHIP_VALUE),
+            "{dir}"
+        );
+    }
+}
+
+#[test]
 fn node_token_unread_shipped_merge_of_a_single_token_repository_takes_the_default() {
     let root = TempDir::new().unwrap();
     let _declared = DeclaredOnThisThread::new(vec![single_token_access()]);

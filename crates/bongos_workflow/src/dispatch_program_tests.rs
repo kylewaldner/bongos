@@ -361,20 +361,25 @@ fn start_probe(
     .map(|_| ())
 }
 
+/// Polls `kind` until a node finishes and returns how it finished.
+fn wait_finish(kind: &mut ProgramNodes) -> Finish {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(finish) = kind.poll().pop() {
+            return finish;
+        }
+        assert!(Instant::now() < deadline, "the program did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Runs [`PROBE_SCRIPT`] as the `check` node of `binding` and returns how it finished, what it
 /// saw and what its writes did.
 fn probe(binding: &RunBinding, snapshot: &RunnerSnapshot) -> (Finish, Value, String) {
     let mut kind = kind();
     start_probe(&mut kind, binding, snapshot).unwrap();
     let key = NodeKey::new("check", 1);
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let finish = loop {
-        if let Some(finish) = kind.poll().pop() {
-            break finish;
-        }
-        assert!(Instant::now() < deadline, "the program did not finish");
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let finish = wait_finish(&mut kind);
     let scratch = binding
         .worktree
         .run_dir
@@ -785,15 +790,7 @@ fn node_token_work_alone_reaches_a_program_and_its_git_helper_names_it() {
 
     let mut kind = kind();
     start_flow(&mut kind, &binding, &snapshot, TOKEN_FLOW, PUSH_SCRIPT).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let finish = loop {
-        if let Some(finish) = kind.poll().pop() {
-            break finish;
-        }
-        // A hang guard only: the loop ends as soon as the program finishes.
-        assert!(Instant::now() < deadline, "the program did not finish");
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let finish = wait_finish(&mut kind);
     assert_eq!(finish.outcome, Ok(json!({ "status": "ready" })));
 
     let scratch = binding
