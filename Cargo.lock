@@ -3897,6 +3897,7 @@ dependencies = [
  "bongos_approvals_model",
  "bongos_confine",
  "bongos_definitions_check_model",
+ "bongos_git",
  "bongos_project_repo_model",
  "bongos_redact",
  "bongos_work_model",

@@ -965,3 +965,132 @@ mod remote_swap {
         );
     }
 }
+
+mod hostile_environment {
+    use super::*;
+    use bongos_git::testing::{WORK_VARIABLE, hostile_child, in_hostile_child, passed};
+    use futures::future::{pending, ready};
+
+    const TEST: &str = "git_tests::hostile_environment::runner_acts_on_its_own_repository";
+
+    /// Regression pin: the runner's entry points, run in a child whose environment really holds
+    /// variables naming a decoy repository, act on the repository they are given.
+    #[test]
+    fn runner_acts_on_its_own_repository() {
+        if in_hostile_child() {
+            let work = std::path::PathBuf::from(std::env::var_os(WORK_VARIABLE).unwrap());
+            let remote = work.parent().unwrap().join("remote");
+            let index_dir = TempDir::new().unwrap();
+            let index = index_dir.path().join("index");
+            let job = TempDir::new().unwrap();
+            let job = std::fs::canonicalize(job.path()).unwrap();
+            let roots = std::sync::Arc::new(util::job_roots::JobRoots::new(
+                &job.join("registry").join("roots.json"),
+            ));
+            let git = git().with_job_roots(roots.clone());
+            block_on(async {
+                let top = git.run(&work, &["rev-parse", "--show-toplevel"]).await;
+                let expected = work.canonicalize().unwrap();
+                assert_eq!(
+                    std::path::Path::new(&top.unwrap()).canonicalize().unwrap(),
+                    expected
+                );
+
+                git.run_on_index(&work, &index, &["read-tree", "HEAD"], None)
+                    .await
+                    .unwrap();
+                let listed = git
+                    .run_on_index(&work, &index, &["ls-files"], None)
+                    .await
+                    .unwrap();
+                assert_eq!(String::from_utf8_lossy(&listed).trim(), "a.txt");
+
+                let refspecs = ["+refs/heads/main:refs/remotes/up/main".to_string()];
+                git.fetch_refspecs(&work, &remote.to_string_lossy(), &refspecs, pending())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    git.rev_parse(&work, "refs/remotes/up/main").await.unwrap(),
+                    git.rev_parse(&remote, "main").await.unwrap()
+                );
+
+                let refused = job.join("repository");
+                std::fs::create_dir_all(&refused).unwrap();
+                git.init_repo(&refused, "main").await.unwrap();
+                roots
+                    .register(&job, &[], util::job_roots::RootLifetime::Permanent)
+                    .unwrap();
+                let error = git.run(&refused, &["status"]).await.unwrap_err();
+                assert!(matches!(error, GitError::Refused { .. }), "{error}");
+                let error = git
+                    .run_on_index(&refused, &index, &["ls-files"], None)
+                    .await
+                    .unwrap_err();
+                assert!(matches!(error, GitError::Refused { .. }), "{error}");
+                let error = git
+                    .fetch_refspecs(&refused, "origin", &refspecs, pending())
+                    .await
+                    .unwrap_err();
+                assert!(matches!(error, GitError::Refused { .. }), "{error}");
+            });
+            return;
+        }
+        let dir = TempDir::new().unwrap();
+        let [work, decoy, remote] = ["work", "decoy", "remote"].map(|name| dir.path().join(name));
+        block_on(async {
+            for path in [&work, &decoy, &remote] {
+                std::fs::create_dir_all(path).unwrap();
+                git().init_repo(path, "main").await.unwrap();
+                commit_files(&git(), path, &[("a.txt", "a\n")]).await;
+            }
+        });
+        let output = hostile_child(TEST, &decoy, &work);
+        assert!(
+            passed(&output),
+            "the child run failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn a_bounded_run_whose_timeout_resolves_is_stopped_and_reported() {
+        let dir = TempDir::new().unwrap();
+        let work = dir.path().join("work");
+        let remote = dir.path().join("remote");
+        let git = git();
+        block_on(async {
+            for path in [&work, &remote] {
+                std::fs::create_dir_all(path).unwrap();
+                git.init_repo(path, "main").await.unwrap();
+            }
+            git.run(
+                &work,
+                &["config", "remote.slow.url", &remote.to_string_lossy()],
+            )
+            .await
+            .unwrap();
+            // The upload-pack program waits on stdin (the shell comment drops the path git
+            // appends); only the timeout ends it, and it exits when git's pipe closes.
+            git.run(
+                &work,
+                &["config", "remote.slow.uploadpack", "cat >/dev/null #"],
+            )
+            .await
+            .unwrap();
+            let error = git
+                .fetch_refspecs(
+                    &work,
+                    "slow",
+                    &["+refs/heads/*:refs/remotes/slow/*".to_string()],
+                    ready(()),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "git -c protocol.ext.allow=never fetch -q --no-tags -- slow +refs/heads/*:refs/remotes/slow/* failed: timed out; the git process was stopped"
+            );
+        });
+    }
+}
