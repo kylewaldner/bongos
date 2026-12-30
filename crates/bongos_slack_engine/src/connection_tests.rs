@@ -12,6 +12,7 @@ use bongos_slack_model::types::{Conversation, ConversationId, Cursor, Message, P
 use bongos_slack_model::{
     ApiError, AuthInfo, PostRequest, PostedMessage, SlackApi, SlackToken, TokenError, User,
 };
+use bongos_integration_gpui::{ReadErrorMode, SlotSpec as _};
 use chrono::{DateTime, Utc};
 use futures::FutureExt as _;
 use futures::channel::oneshot;
@@ -22,7 +23,7 @@ use crate::allowed_list as allowed;
 use crate::client::install_client_factory;
 use crate::connection::{
     self, ALLOWED_FILE, CONNECTION_FILE, CREDENTIAL_URL, CREDENTIAL_USER, ConnectError,
-    DisconnectError, StoredKind,
+    DisconnectError, SlackSpec, Slot, StoredKind,
 };
 use crate::test_support::{FakeCredentials, TOKEN, auth_info};
 
@@ -542,4 +543,21 @@ fn a_connection_write_gives_a_new_file_the_mode_file_create_gives() {
     fs::File::create(&reference).unwrap();
     connection::write_atomic(dir.path(), "data.toml", b"x = 1\n").unwrap();
     assert_eq!(mode_of(&dir.path().join("data.toml")), mode_of(&reference));
+}
+
+#[gpui::test]
+async fn slack_reads_no_environment_variable(cx: &mut TestAppContext) {
+    let fixture = setup(cx);
+    assert_eq!(SlackSpec::ENV_VAR, None);
+    assert_eq!(SlackSpec::READ_ERRORS, ReadErrorMode::Fail);
+
+    let never_read = |name: &str| -> Option<String> {
+        panic!("Slack read the environment variable {name}")
+    };
+    let read = Slot::read_token(&*fixture.credentials, &never_read, &cx.to_async()).await;
+    assert_eq!(read.map(|token| token.is_none()), Ok(true));
+
+    let read = cx.update(connection::read_token).await;
+    assert_eq!(read, Ok(None));
+    assert_eq!(fixture.credentials.reads.load(Ordering::SeqCst), 2);
 }

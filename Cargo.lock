@@ -4589,6 +4589,9 @@ version = "0.1.0"
 dependencies = [
  "bongos_chat_engine",
  "bongos_chat_model",
+ "bongos_integration_core",
+ "bongos_integration_gpui",
+ "bongos_integration_ui",
  "bongos_minibuffer",
  "bongos_slack_engine",
  "bongos_slack_model",
