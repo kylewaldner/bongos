@@ -197,17 +197,19 @@ pub fn read_definition_dir(dir: &Path) -> Result<Definition, String> {
 /// [`crate::token_policy::node_edits`] of the request's node over its own copy of the edits: the
 /// grants and facts the caller gave, the workflow's and the node's `token` as the statements.
 fn node_tokens(request: &DetachedNode) -> Result<NodeEdits, TokenRefusal> {
-    let (declared, declared_names) = match request.token_grants {
+    let (declared, declared_names, named_tokens) = match request.token_grants {
         TokenGrants::Unread(_) => (
             crate::repo_access::declared(),
             crate::repo_access::declared_names(),
+            crate::repo_access::declared_with_named_tokens(),
         ),
-        _ => (Vec::new(), Vec::new()),
+        _ => (Vec::new(), Vec::new(), Vec::new()),
     };
     crate::token_policy::node_edits(
         request.env.clone(),
         &declared,
         &declared_names,
+        &named_tokens,
         &request.token_grants,
         request.gate.as_ref(),
         request

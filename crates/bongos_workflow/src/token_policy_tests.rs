@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use bongos_project_repo_model::RepositoryToken;
-use bongos_workflow_model::{EnvEdit, parse};
+use bongos_workflow_model::{Definition, EnvEdit, parse};
 use tempfile::TempDir;
 
 use crate::gate_policy::GateFacts;
@@ -210,6 +210,113 @@ fn node_token_unread_without_a_statement_keeps_only_the_default() {
     ));
 }
 
+/// The shipped workflows whose merge node asks for `ship`.
+const SHIPPED_MERGING: [&str; 3] = ["ship-pr", "babysit-pr", "ship-group"];
+
+/// The shipped definition in `dir`.
+fn shipped_definition(dir: &str) -> Definition {
+    let path = format!("{dir}/{}", bongos_workflow_model::layers::DEFINITION_FILE);
+    let file = crate::shipped::FILES
+        .iter()
+        .find(|file| file.path == path)
+        .unwrap_or_else(|| panic!("{path} is not shipped"));
+    parse(file.contents).unwrap()
+}
+
+/// `app` declared with its one `token` (`WORK_TOKEN`) and no `tokens` table.
+fn single_token_access() -> RepoAccess {
+    RepoAccess {
+        other_tokens: Vec::new(),
+        ..app_access()
+    }
+}
+
+/// A binding of a run of the shipped `dir` in `app` whose grants were not read, with the profile
+/// binding `GH_TOKEN` to `WORK_TOKEN`.
+fn unread_shipped_binding(root: &std::path::Path, dir: &str) -> RunBinding {
+    let mut binding: RunBinding = crate::dispatch_tests::binding(root, dir);
+    binding.setup.env = token_edits()
+        .into_iter()
+        .filter(|edit| !matches!(edit, EnvEdit::SetSecret { secret, .. } if secret == "SHIP_TOKEN"))
+        .collect();
+    binding.setup.repositories = vec!["app".to_string()];
+    binding.setup.gate = Some(token_facts(dir, "shipped"));
+    binding.setup.token_grants = TokenGrants::Unread("not readable".to_string());
+    binding
+}
+
+#[test]
+fn node_token_unread_shipped_merge_of_a_single_token_repository_takes_the_default() {
+    let root = TempDir::new().unwrap();
+    let _declared = DeclaredOnThisThread::new(vec![single_token_access()]);
+    for dir in SHIPPED_MERGING {
+        let definition = shipped_definition(dir);
+        let merge = definition.node("merge").expect("a merge node");
+        assert_eq!(
+            merge.token.as_ref().map(|token| token.value.as_str()),
+            Some("ship"),
+            "{dir}"
+        );
+        let binding = unread_shipped_binding(root.path(), dir);
+        let tokens = node_edits_for(&binding, &definition, "merge")
+            .unwrap_or_else(|refusal| panic!("{dir}: {refusal}"));
+        assert!(tokens.chosen.is_empty(), "{dir}: {:?}", tokens.chosen);
+        let env = applied(&tokens.edits);
+        assert_eq!(
+            env.get("GH_TOKEN").map(String::as_str),
+            Some(WORK_VALUE),
+            "{dir}"
+        );
+        assert_eq!(env["CARGO_TERM_COLOR"], "never", "{dir}");
+    }
+}
+
+#[test]
+fn node_token_unread_shipped_merge_of_a_repository_with_a_tokens_table_is_refused() {
+    let root = TempDir::new().unwrap();
+    let refused = |binding: &RunBinding, definition: &Definition, dir: &str| {
+        let refusal = node_edits_for(binding, definition, "merge").unwrap_err();
+        let TokenRefusal::Unread { token, reason, .. } = &refusal else {
+            panic!("{dir}: refused as unread: {refusal:?}");
+        };
+        assert_eq!(token, "ship", "{dir}");
+        assert!(reason.contains("not readable"), "{dir}: {reason}");
+        assert!(!refusal.to_string().contains(SHIP_VALUE), "{dir}");
+    };
+    for dir in SHIPPED_MERGING {
+        let definition = shipped_definition(dir);
+        let binding = unread_shipped_binding(root.path(), dir);
+        // `app` declares a `tokens` table with a second token.
+        {
+            let _declared = DeclaredOnThisThread::new(vec![app_access()]);
+            refused(&binding, &definition, dir);
+        }
+        // `app` declares a `tokens` table holding only its default.
+        {
+            let _declared = DeclaredOnThisThread::new(vec![single_token_access()])
+                .with_named_tokens(vec!["app".to_string()]);
+            refused(&binding, &definition, dir);
+        }
+        // Another declaration of `app` (the settings') has a second token.
+        {
+            let _declared = DeclaredOnThisThread::new(vec![single_token_access(), app_access()]);
+            refused(&binding, &definition, dir);
+        }
+        // `app` is known only by name (no token or no URL), so its tokens cannot be seen.
+        {
+            let _declared = DeclaredOnThisThread::with_names(Vec::new(), vec!["app".to_string()]);
+            refused(&binding, &definition, dir);
+        }
+        // The run's repository is not known.
+        {
+            let _declared = DeclaredOnThisThread::new(vec![single_token_access()]);
+            let mut binding = unread_shipped_binding(root.path(), dir);
+            binding.setup.gate = None;
+            refused(&binding, &definition, dir);
+        }
+    }
+}
+
 /// The value of a profile's API key: fake.
 const API_VALUE: &str = "model-api-key-value-for-tests";
 
@@ -254,6 +361,7 @@ fn node_token_unread_for_an_undeclared_repository_is_refused() {
         edits,
         &[app_access()],
         &[],
+        &[],
         &TokenGrants::Unread("not readable".to_string()),
         Some(&facts),
         None,
@@ -284,6 +392,7 @@ fn node_token_unread_for_a_repository_declared_without_a_token_is_not_refused() 
         edits_with_an_api_key(),
         &[app_access()],
         &names,
+        &[],
         &unread,
         Some(&facts),
         None,
@@ -298,6 +407,7 @@ fn node_token_unread_for_a_repository_declared_without_a_token_is_not_refused() 
             edits_with_an_api_key(),
             &[app_access()],
             &names,
+            &[],
             &unread,
             Some(&facts),
             None,
@@ -417,6 +527,7 @@ fn node_token_unread_for_a_declared_repository_keeps_unrelated_secrets() {
         edits_with_an_api_key(),
         &[app_access()],
         &[],
+        &[],
         &TokenGrants::Unread("not readable".to_string()),
         Some(&facts),
         None,
@@ -467,6 +578,7 @@ fn node_token_unread_for_a_repository_known_only_from_settings_drops_other_token
         edits_with_an_api_key(),
         &declared,
         &[],
+        &[],
         &TokenGrants::Unread("not readable".to_string()),
         Some(&facts),
         None,
@@ -503,7 +615,17 @@ fn node_token_statement_names_the_primary_token_and_a_secondary_takes_its_defaul
         "lib-value".to_string(),
     ));
     let facts = token_facts("ship PR", "shipped");
-    let tokens = node_edits(edits, &[], &[], &grants, Some(&facts), None, Some("ship")).unwrap();
+    let tokens = node_edits(
+        edits,
+        &[],
+        &[],
+        &[],
+        &grants,
+        Some(&facts),
+        None,
+        Some("ship"),
+    )
+    .unwrap();
     assert_eq!(
         tokens.chosen,
         BTreeMap::from([

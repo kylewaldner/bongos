@@ -121,6 +121,15 @@ pub fn set_open_named(read: impl Fn() -> Vec<String> + Send + Sync + 'static) {
     *OPEN_NAMED.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(read));
 }
 
+/// The names of the repositories the open projects or the settings declare with a `tokens` table.
+pub fn declared_with_named_tokens() -> Vec<String> {
+    #[cfg(test)]
+    if TEST_DECLARED.with(|declared| declared.borrow().is_some()) {
+        return TEST_NAMED.with(|named| named.borrow().clone());
+    }
+    with_named_tokens()
+}
+
 /// The repositories that declare named tokens: those of the open projects now, then the snapshot.
 fn with_named_tokens() -> Vec<String> {
     let open = OPEN_NAMED.read().unwrap_or_else(|e| e.into_inner()).clone();
@@ -143,7 +152,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     /// The names [`declared_names`] adds to those of `TEST_DECLARED` on this thread.
     static TEST_NAMES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// The names of `TEST_NAMES` that declare named tokens, which [`declared_names`] leaves out.
+    /// The names that declare named tokens on this thread: [`declared_names`] leaves those of
+    /// `TEST_NAMES` out, and [`declared_with_named_tokens`] answers them.
     static TEST_NAMED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -166,8 +176,8 @@ impl DeclaredOnThisThread {
         Self(())
     }
 
-    /// Marks `named` as repositories that declare named tokens, as one declared with a `tokens`
-    /// table and no URL.
+    /// Marks `named` as repositories that declare named tokens (a `tokens` table), with or without
+    /// a URL.
     pub(crate) fn with_named_tokens(self, named: Vec<String>) -> Self {
         TEST_NAMED.with(|cell| *cell.borrow_mut() = named);
         self

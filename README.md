@@ -2984,6 +2984,11 @@ not held by workflow <name> (<layer> layer)`. A name the repository does not dec
 the run starts. A job that changes a repository, its tokens or `[[token_grants]]` is refused by the
 landing checks: only a person can change them.
 
+A repository with its one `token` and no `tokens` table works as before: a node that asks for a
+token by name uses that token, even while the engine cannot read the grants. For a repository with a
+`tokens` table, a node that asks for a token by name while the grants cannot be read (the engine does
+not hold the project's verified definitions) fails before it starts, naming why.
+
 The shipped merge step of "ship PR", "babysit PR" and "ship group" asks for `ship`. A project that
 uses them writes three grants, each at the definition hash that `github requirements` shows as
 `current hash`, so editing a workflow (or copying it into the project layer) takes its grant away
