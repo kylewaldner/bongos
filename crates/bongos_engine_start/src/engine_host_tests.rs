@@ -346,3 +346,31 @@ fn the_engine_host_sets_the_document_and_queue_push_sinks(cx: &mut TestAppContex
         assert!(queue_push_sink(cx).is_some(), "the queue push sink is set");
     });
 }
+
+// The nodes a host launches reach the host's own MCP server, whose socket is named after the host
+// process. A test app cannot start that server (it binds a socket and fills the process-wide node
+// seam), so this checks what `init_headless` builds it from: the host's inputs name this process's
+// own `mcp-host-<pid>.sock` under the data directory, with no chat seam and a memory-only log.
+#[cfg(unix)]
+#[test]
+fn the_host_mcp_server_listens_on_a_socket_named_after_the_host_process() {
+    use bongos_mcp::{LogChoice, McpDirs, ServerOptions};
+    use bongos_mcp_model::host_socket_file_name;
+
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let dirs = McpDirs {
+        data_dir: temp.path().to_path_buf(),
+        custom_data_dir: true,
+    };
+    let options = ServerOptions::from_env(dirs, true);
+    assert!(options.socket.host);
+    assert_eq!(options.socket.pid, std::process::id());
+    assert!(!options.chat_seam);
+    assert_eq!(options.log, LogChoice::Memory);
+    let socket_dir = options.socket.candidates().remove(0).expect("a directory");
+    assert_eq!(socket_dir, temp.path().join("run"));
+    assert_eq!(
+        options.socket.kind().file_name(options.socket.pid),
+        host_socket_file_name(std::process::id())
+    );
+}

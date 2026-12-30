@@ -40,11 +40,11 @@ const HOST: &[Part] = &[
     Part::InboxEngine,
     Part::Work,
     Part::Workflow,
-    Part::Mcp,
     Part::Checks,
     Part::Lanes,
     Part::Notify,
     Part::Authority,
+    Part::Mcp,
     Part::NotifyHost,
     Part::HostedSetup,
     Part::Graph,
@@ -108,6 +108,20 @@ fn authority_starts_right_after_notify_in_both_orders() {
             .position(|p| *p == Part::Notify)
             .expect("notify");
         assert_eq!(parts.get(notify + 1), Some(&Part::Authority), "{role:?}");
+    }
+}
+
+// The MCP server starts right after the authority system in both kinds of process, so a node
+// launched after start finds the process's own server.
+#[test]
+fn mcp_starts_right_after_authority_in_both_orders() {
+    for role in [EngineRole::Window, EngineRole::Host] {
+        let parts = order(role);
+        let authority = parts
+            .iter()
+            .position(|p| *p == Part::Authority)
+            .expect("authority");
+        assert_eq!(parts.get(authority + 1), Some(&Part::Mcp), "{role:?}");
     }
 }
 
