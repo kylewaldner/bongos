@@ -51,6 +51,13 @@ impl From<HealError> for String {
     }
 }
 
+/// Bridge for `?` over a lower layer that still gives its refusal as a string.
+impl From<String> for HealError {
+    fn from(text: String) -> Self {
+        HealError::Refused(text)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use anyhow::anyhow;
