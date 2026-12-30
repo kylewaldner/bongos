@@ -441,6 +441,7 @@ pub struct SettingsEditorView {
     _file_changed: Subscription,
     _notes_changed: Subscription,
     _extras_changed: Subscription,
+    _providers_changed: Vec<Subscription>,
 }
 
 /// A page opened over the list by [`SettingsEditorView::open_sub_page`].
@@ -471,7 +472,9 @@ impl SettingsEditorView {
         let specs = rows(&schema, &defaults);
         let focus_handle = cx.focus_handle();
         cx.set_global(controls::PageFocus(focus_handle.clone()));
+        let providers_changed = crate::providers::subscribe(cx);
         Self {
+            _providers_changed: providers_changed,
             specs,
             found: Default::default(),
             focus_handle,
@@ -558,6 +561,36 @@ impl SettingsEditorView {
                 .unwrap_or_else(|| self.focus_handle.clone());
             window.focus(&target, cx);
             cx.notify();
+        }
+    }
+
+    /// Builds the page again on the next draw, for extra rows that came or went.
+    pub(crate) fn extras_changed(&mut self, cx: &mut Context<Self>) {
+        self.model_stale = true;
+        cx.notify();
+    }
+
+    /// Focuses the extra row anchored at `anchor`, when the last draw placed it.
+    pub(crate) fn focus_extra(&self, anchor: &str, window: &mut Window, cx: &mut App) {
+        let handle = self
+            .entries
+            .iter()
+            .zip(&self.entry_focus)
+            .find_map(|(entry, handle)| {
+                let Entry::Extra(extra) = *entry else {
+                    return None;
+                };
+                self.model
+                    .extras
+                    .get(extra)
+                    .is_some_and(|extra| extra.anchor == anchor)
+                    .then(|| handle.clone())
+                    .flatten()
+            });
+        if let Some(handle) = handle
+            && !handle.contains_focused(window, cx)
+        {
+            window.focus(&handle, cx);
         }
     }
 

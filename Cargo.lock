@@ -4367,6 +4367,7 @@ dependencies = [
  "anyhow",
  "bongos_settings_model",
  "command_palette_hooks",
+ "credentials_provider",
  "db",
  "editor",
  "fs",
