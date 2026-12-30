@@ -117,7 +117,7 @@ fn a_refused_marker_approves_no_outside_change() {
 
     let error =
         block_on(repo.approve_outside(PersonAtKeyboard::for_test_refused(), start())).unwrap_err();
-    assert_eq!(error.to_string(), crate::approval::NEEDS_A_WINDOW);
+    assert_eq!(error.to_string(), crate::RepoError::NeedsWindow.to_string());
     assert_eq!(verified(&repo).as_deref(), Some(before.as_str()));
     assert_eq!(hook.call_count(), calls);
     assert_eq!(repo.outside_change().unwrap().unwrap().commit, outside);
@@ -142,7 +142,7 @@ fn a_refused_marker_resolves_no_split() {
         start(),
     ))
     .unwrap_err();
-    assert_eq!(error.to_string(), crate::approval::NEEDS_A_WINDOW);
+    assert_eq!(error.to_string(), crate::RepoError::NeedsWindow.to_string());
     assert_eq!(
         repo.split_master().unwrap().unwrap().change_id,
         split.change_id

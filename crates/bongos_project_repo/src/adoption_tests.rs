@@ -15,9 +15,8 @@ use crate::test_support::{
     FakeSigner, client_of, fake_approvers, main_commit, outside_document, person, start, verified,
 };
 use crate::{
-    ClientKind, HostBoundary, MasterStatus, NEEDS_A_SIGNED_APPROVAL, NEEDS_A_WINDOW,
-    NeedsSignature, PeerIdentity, PersonClaim, ProjectRepo, RepoCommand, RepoReply,
-    SplitResolution, StateApplyHooks,
+    ClientKind, HostBoundary, MasterStatus, NEEDS_A_SIGNED_APPROVAL, NeedsSignature, PeerIdentity,
+    PersonClaim, ProjectRepo, RepoCommand, RepoError, RepoReply, SplitResolution, StateApplyHooks,
 };
 
 fn verified_window() -> PeerIdentity {
@@ -177,7 +176,12 @@ fn a_peers_unsigned_adoption_claim_over_the_socket_is_refused() {
     let cli = PeerIdentity::for_test(4242, ClientKind::Cli, true);
     let error =
         block_on(boundary.accept_now(adopt_command(&tip, None), &cli, start())).unwrap_err();
-    assert!(error.to_string().starts_with(NEEDS_A_WINDOW), "{error:#}");
+    assert!(
+        error
+            .to_string()
+            .starts_with(RepoError::NeedsWindow.to_string().as_str()),
+        "{error:#}"
+    );
 
     assert_eq!(verified(&host).as_deref(), Some(base.as_str()));
     assert_eq!(host.adopted_approval(&tip).unwrap(), None);
