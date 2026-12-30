@@ -14,6 +14,7 @@ use futures::future::BoxFuture;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
+use crate::LandingWait;
 use crate::landing::ProbePoint;
 use crate::landing_queue::LandingLock;
 use crate::test_support::{
@@ -484,7 +485,9 @@ fn a_failing_hook_leaves_verified_and_main_and_ends_as_no_verdict_naming_it() {
     match &result {
         LandingResult::NoVerdict { reason } => {
             assert!(
-                reason.contains("state hook failing-hook failed"),
+                reason
+                    .to_string()
+                    .contains("state hook failing-hook failed"),
                 "{reason}"
             )
         }
@@ -811,7 +814,10 @@ fn a_killed_queue_holder_releases_the_lock() {
 
     match land(&repo, &copy, &author) {
         LandingResult::NoVerdict { reason } => {
-            assert!(reason.contains(&format!("pid {}", child.id())), "{reason}")
+            assert!(
+                reason.to_string().contains(&format!("pid {}", child.id())),
+                "{reason}"
+            )
         }
         other => panic!("expected no verdict, got {other:?}"),
     }
@@ -896,7 +902,7 @@ fn a_second_land_of_a_change_being_landed_waits_and_the_first_lands() {
     assert_eq!(
         seen.lock().clone(),
         Some(LandingResult::NoVerdict {
-            reason: crate::ALREADY_LANDING.to_string()
+            reason: LandingWait::AlreadyLanding
         })
     );
     assert_eq!(main_commit(&repo), commit);
@@ -965,7 +971,7 @@ fn edits_typed_while_a_landing_waits_for_a_split_master_are_never_discarded() {
     assert_eq!(
         land(&repo, &copy, &author),
         LandingResult::NoVerdict {
-            reason: crate::UNSAVED_EDITS.to_string()
+            reason: LandingWait::UnsavedEdits
         }
     );
     assert_eq!(std::fs::read_to_string(&typed).unwrap(), "my notes\n");
@@ -1009,7 +1015,7 @@ fn land_typing_into(file: &str) {
     assert_eq!(
         land(&repo, &copy, &author),
         LandingResult::NoVerdict {
-            reason: crate::UNSAVED_EDITS.to_string()
+            reason: LandingWait::UnsavedEdits
         },
         "{file}"
     );

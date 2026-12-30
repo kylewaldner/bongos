@@ -22,7 +22,8 @@ use futures::future::Either;
 use crate::approval::{NEEDS_A_WINDOW, PersonGrant};
 use crate::backup::SnapshotReason;
 use crate::create::ProjectRepo;
-use crate::landing::{ALREADY_LANDING, LandMode, LandRequest, LandingEvent, LandingResult};
+use crate::landing::{LandMode, LandRequest, LandingEvent, LandingResult};
+use crate::outcome::LandingWait;
 use crate::peer::PeerIdentity;
 use crate::sink::{PersonClaim, RepoCommand, RepoReply};
 use crate::state_ops::StateOp;
@@ -366,10 +367,12 @@ impl HostBoundary {
             // The change was already landing here: that landing goes on and reports its end, so
             // the window is told what it waits for now (for approval, the window then sends the
             // person's signed approval), never that it ended.
-            Either::Left(Ok(LandingResult::NoVerdict { reason })) if reason == ALREADY_LANDING => {
+            Either::Left(Ok(LandingResult::NoVerdict {
+                reason: reason @ LandingWait::AlreadyLanding,
+            })) => {
                 let reason = match self.repo.landing_status(&change_id) {
                     Some(LandingEvent::Waiting { reason, .. }) => reason.to_string(),
-                    _ => reason,
+                    _ => reason.to_string(),
                 };
                 Ok(RepoReply::Waiting { change_id, reason })
             }

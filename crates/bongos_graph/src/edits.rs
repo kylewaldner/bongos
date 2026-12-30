@@ -738,7 +738,9 @@ fn landing_end(event: LandingEvent) -> Option<LandingResult> {
         LandingEvent::Ended { reason } if reason == bongos_project_repo::LANDING_ABANDONED => {
             Some(LandingResult::Abandoned)
         }
-        LandingEvent::Ended { reason } => Some(LandingResult::NoVerdict { reason }),
+        LandingEvent::Ended { reason } => Some(LandingResult::NoVerdict {
+            reason: bongos_project_repo::LandingWait::relayed(reason),
+        }),
         LandingEvent::Queued { .. } | LandingEvent::Checking | LandingEvent::Waiting { .. } => None,
     }
 }
@@ -841,7 +843,9 @@ pub(crate) async fn land_change_with(
         }
         NoVerdictPolicy::Retry(landings) => {
             let mut result = Ok(LandingResult::NoVerdict {
-                reason: "the landing did not run".to_string(),
+                reason: bongos_project_repo::LandingWait::relayed(
+                    "the landing did not run".to_string(),
+                ),
             });
             for _ in 0..landings.max(1) {
                 // Taken before each landing starts, so only an end after it is heard.
@@ -850,7 +854,7 @@ pub(crate) async fn land_change_with(
                     .update(|cx| repo.land(change_id, land(meta.clone()), cx))
                     .await;
                 if matches!(&result, Ok(LandingResult::NoVerdict { reason })
-                    if reason == bongos_project_repo::ALREADY_LANDING)
+                    if reason.to_string() == bongos_project_repo::ALREADY_LANDING)
                 {
                     result = next_end(&mut ends, change_id).await;
                 }

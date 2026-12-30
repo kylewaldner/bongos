@@ -338,7 +338,7 @@ fn a_hung_in_queue_check_gives_no_verdict_at_the_queue_limit_and_the_next_change
     let LandingResult::NoVerdict { reason } = first_result.unwrap() else {
         panic!("expected no verdict");
     };
-    assert!(reason.contains("queue limit"), "{reason}");
+    assert!(reason.to_string().contains("queue limit"), "{reason}");
     let commit = landed(second_result.unwrap());
     assert_eq!(main_commit(&repo), commit);
     let files = run_git(&repo, &["ls-tree", "-r", "--name-only", "main"]);

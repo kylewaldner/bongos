@@ -692,7 +692,7 @@ async fn land(
         }
         Ok(LandingResult::Refused { reasons }) => Try::Done(Err(refusal_of(reasons, append))),
         Ok(LandingResult::NoVerdict { reason }) => {
-            Try::Done(Err(RecordRefusal::Unreachable(reason.clone())))
+            Try::Done(Err(RecordRefusal::Unreachable(reason.to_string())))
         }
         other_result => Try::Done(Err(other(landing_cause(other_result)))),
     };
