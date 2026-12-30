@@ -3533,7 +3533,6 @@ mod settings_entry {
     use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
     use serde_json::json;
     use settings::{BaseKeymap, KeymapFile, KeymapFileLoadResult, MetaModifier};
-    use settings_ui::SettingsWindow;
     use workspace::Workspace;
 
     use super::super::OpenRequest;
@@ -3758,7 +3757,6 @@ mod settings_entry {
         let app_state = init_test(cx);
         cx.update(|cx| {
             bongos_settings_editor::init(cx);
-            settings_ui::init(cx);
         });
         let (workspace, mut cx) = window_in(&app_state, cx).await;
 
@@ -3774,17 +3772,6 @@ mod settings_entry {
             0,
             "the editor stays closed"
         );
-        let surface = workspace.read_with(&cx, |workspace, cx| {
-            workspace::buffers::surface::<SettingsWindow>(workspace, cx)
-        });
-        assert!(surface.is_none(), "no settings surface is made");
-        let windows = cx.update(|_, cx| {
-            cx.windows()
-                .into_iter()
-                .filter(|window| window.downcast::<SettingsWindow>().is_some())
-                .count()
-        });
-        assert_eq!(windows, 0, "no settings window opens");
     }
 
     #[gpui::test]

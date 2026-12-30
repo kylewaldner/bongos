@@ -308,6 +308,7 @@ workspace = { workspace = true, features = ["test-support"] }
 image.workspace = true
 search = { workspace = true, features = ["test-support"] }
 bongos_inbox_model.workspace = true
+bongos_buffers_model.workspace = true
 tempfile.workspace = true
 ttf-parser = "0.25"
 

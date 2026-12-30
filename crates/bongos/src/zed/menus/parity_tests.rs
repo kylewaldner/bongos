@@ -295,7 +295,6 @@ pub(super) fn init_handlers(cx: &mut TestAppContext) {
         recent_projects::init(cx);
         diagnostics::init(cx);
         theme_selector::init(cx);
-        settings_ui::init(cx);
         keymap_editor::init(cx);
         bongos_minibuffer::init(cx);
         bongos_settings_editor::init(cx);

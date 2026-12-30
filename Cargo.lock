@@ -1585,6 +1585,7 @@ dependencies = [
  "bongos_buffer_list",
  "bongos_buffers",
  "bongos_buffers_core",
+ "bongos_buffers_model",
  "bongos_builder",
  "bongos_chat",
  "bongos_checks",
