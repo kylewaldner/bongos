@@ -1434,6 +1434,10 @@ impl GiveBackSeams for HostGiveBack {
         self.local.clone()
     }
 
+    fn released_usage_ends(&mut self) -> Option<u32> {
+        ClaimNotes::released_usage_ends(&self.remote.engine, &self.lane)
+    }
+
     fn held(&mut self) -> Result<Option<Held>, String> {
         self.held.clone()
     }
@@ -1861,6 +1865,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                         runner.is_none() || run.is_none() || claim.run.as_ref() == run.as_ref();
                     Held {
                         task: task.0,
+                        usage_ends: claim.note.as_ref().map_or(0, |note| note.usage_ends),
                         run: claim.run,
                         this_run,
                         succeeded,
@@ -1898,6 +1903,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                             run: claim.run,
                             this_run,
                             succeeded: false,
+                            usage_ends: 0,
                         }
                     })
                 });
@@ -2051,6 +2057,8 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             outcome: ask.outcome,
             pause_until: ask.pause_until,
             now: unix_now(),
+            no_reset_pause_minutes: settings.timing.no_reset_pause_minutes,
+            max_pause_minutes: settings.timing.max_pause_minutes,
         });
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
@@ -2059,13 +2067,15 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                     .map(|done| done.text())
                     .map_err(|error| error.to_string()),
                 (None, JobOutcome::Ended(class)) => {
-                    bongos_hosted::finish::mark_end(&mut seams, class).map(|task| {
-                        if task.is_some() {
-                            "the end class of the claim's release is set".to_string()
-                        } else {
-                            "no claim to set an end class for".to_string()
-                        }
-                    })
+                    bongos_hosted::finish::mark_end(&mut seams, class, ask.pause_until).map(
+                        |task| {
+                            if task.is_some() {
+                                "the end class of the claim's release is set".to_string()
+                            } else {
+                                "no claim to set an end class for".to_string()
+                            }
+                        },
+                    )
                 }
                 (None, _) => Err("github give-back mark-end needs an end class".to_string()),
             };

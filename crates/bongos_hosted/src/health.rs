@@ -62,7 +62,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_forge::{ForgeError, RunInfo};
 use bongos_hosted_model::healing::{Ending, Filed, HealthStop, StopFacts, StopFired, StopSource};
-use bongos_hosted_model::note::{self, EndClass, HostedNote, HostedRun, RunEnd};
+use bongos_hosted_model::note::{self, EndClass, HostedNote, HostedRun, RunEnd, UsageReset};
 use bongos_inbox_model::format::{Item, SUPPORTED_VERSION, render};
 use bongos_project_repo_model::authority::{EngineId, LockRecord, RecordKey};
 
@@ -1086,6 +1086,7 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
             class,
             usage_limit: false,
             cancel_recorded,
+            reset: UsageReset::Named,
         };
         let prev = note_of(&claim.table);
         let tree = seams

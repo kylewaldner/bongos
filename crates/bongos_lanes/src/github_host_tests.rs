@@ -2409,6 +2409,7 @@ mod held_by_fix {
             run: None,
             this_run: true,
             succeeded: false,
+            usage_ends: 0,
         };
         give_back_over(
             authority,
@@ -2426,6 +2427,8 @@ mod held_by_fix {
                 outcome: JobOutcome::Halted,
                 pause_until: None,
                 now: 0,
+                no_reset_pause_minutes: 30,
+                max_pause_minutes: 360,
             },
         )
         .unwrap()
@@ -2440,6 +2443,7 @@ mod held_by_fix {
             held_by: None,
             ending: None,
             limit_ends: 0,
+            usage_ends: 0,
         }
     }
 
@@ -3162,6 +3166,7 @@ mod evidence_writes {
             run: None,
             this_run: true,
             succeeded: false,
+            usage_ends: 0,
         };
         let kept = BTreeMap::from([(
             TASK.to_string(),
@@ -3188,6 +3193,8 @@ mod evidence_writes {
                 outcome: JobOutcome::Halted,
                 pause_until: None,
                 now: 0,
+                no_reset_pause_minutes: 30,
+                max_pause_minutes: 360,
             },
         )
         .unwrap()

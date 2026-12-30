@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bongos_forge::{CallOptions, FakeForge, ForgeError, RepoRef, RunInfo};
 use bongos_hosted_model::dispatch::WorkItem;
 use bongos_hosted_model::healing::{Ending, Filed, HealthStop, StopFacts, StopFired, StopSource};
-use bongos_hosted_model::note::{self, EndClass, HostedNote, RunEnd};
+use bongos_hosted_model::note::{self, EndClass, HostedNote, RunEnd, UsageReset};
 use bongos_hosted_model::{HostedSettings, SelfHealing};
 use bongos_project_repo_model::authority::{EngineId, LockRecord, RecordKey};
 
@@ -115,6 +115,7 @@ fn prev_note(attempts: u32) -> HostedNote {
         held_by: None,
         ending: None,
         limit_ends: 0,
+        usage_ends: 0,
     }
 }
 
@@ -551,6 +552,7 @@ fn end(class: EndClass) -> RunEnd {
         class,
         usage_limit: false,
         cancel_recorded: class == EndClass::Cancelled,
+        reset: UsageReset::Named,
     }
 }
 

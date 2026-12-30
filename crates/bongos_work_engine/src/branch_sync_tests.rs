@@ -1093,6 +1093,7 @@ impl bongos_hosted::finish::GiveBackSeams for GuardedSeams {
             run: None,
             this_run: true,
             succeeded: false,
+            usage_ends: 0,
         }))
     }
     fn push(&mut self, _task: &str) -> Result<(), String> {
@@ -1170,6 +1171,8 @@ fn a_give_back_whose_snapshot_holds_a_written_document_fails_with_the_claim_held
         outcome: JobOutcome::AtRest,
         pause_until: None,
         now: 0,
+        no_reset_pause_minutes: 30,
+        max_pause_minutes: 360,
     };
 
     let error = bongos_hosted::finish::give_back(&mut seams, &request).unwrap_err();

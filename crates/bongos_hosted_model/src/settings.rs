@@ -85,6 +85,7 @@ const TIMING_KEYS: &[&str] = &[
     "queued_grace_minutes",
     "idle_exit_seconds",
     "max_pause_minutes",
+    "no_reset_pause_minutes",
     "max_attempts",
     "max_limit_ends",
     "max_failed_starts",
@@ -216,6 +217,10 @@ pub struct Timing {
     pub queued_grace_minutes: u32,
     pub idle_exit_seconds: u32,
     pub max_pause_minutes: u32,
+    /// The minutes a usage limit with no reset time pauses the lanes for, doubled on each
+    /// repeat for the same task; the pause never passes `max_pause_minutes` (a value above it
+    /// is used as `max_pause_minutes`).
+    pub no_reset_pause_minutes: u32,
     pub max_attempts: u32,
     /// How many job-time-limit ends that made progress a task may have in a row before it is
     /// kept halted.
@@ -243,6 +248,7 @@ impl Default for Timing {
             queued_grace_minutes: 30,
             idle_exit_seconds: 120,
             max_pause_minutes: 360,
+            no_reset_pause_minutes: 30,
             max_attempts: 3,
             max_limit_ends: 6,
             max_failed_starts: 3,
@@ -819,6 +825,7 @@ impl HostedSettings {
                 ("queued_grace_minutes", &mut timing.queued_grace_minutes),
                 ("idle_exit_seconds", &mut timing.idle_exit_seconds),
                 ("max_pause_minutes", &mut timing.max_pause_minutes),
+                ("no_reset_pause_minutes", &mut timing.no_reset_pause_minutes),
                 ("max_attempts", &mut timing.max_attempts),
                 ("max_limit_ends", &mut timing.max_limit_ends),
                 ("max_failed_starts", &mut timing.max_failed_starts),
@@ -1103,6 +1110,7 @@ impl HostedSettings {
             ("queued_grace_minutes", timing.queued_grace_minutes),
             ("idle_exit_seconds", timing.idle_exit_seconds),
             ("max_pause_minutes", timing.max_pause_minutes),
+            ("no_reset_pause_minutes", timing.no_reset_pause_minutes),
             ("max_attempts", timing.max_attempts),
             ("max_limit_ends", timing.max_limit_ends),
             ("max_failed_starts", timing.max_failed_starts),

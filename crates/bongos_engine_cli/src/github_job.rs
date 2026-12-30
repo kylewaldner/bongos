@@ -155,10 +155,20 @@ impl JobHost for CliJobHost<'_> {
         )
     }
 
-    fn mark_end(&mut self, kind: &str, class: EndClass) -> Result<String, String> {
+    fn mark_end(
+        &mut self,
+        kind: &str,
+        class: EndClass,
+        pause_until: Option<u64>,
+    ) -> Result<String, String> {
         self.github(
             "give-back",
-            json!({ "kind": kind, "caller": "mark-end", "outcome": class_word(class) }),
+            json!({
+                "kind": kind,
+                "caller": "mark-end",
+                "outcome": class_word(class),
+                "until": pause_until,
+            }),
         )
     }
 
