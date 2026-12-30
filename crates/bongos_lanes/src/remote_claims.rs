@@ -1229,6 +1229,15 @@ fn worked_ahead_by_other(
     (!claim.owned_by(&request.engine, &request.lane)).then_some(owner)
 }
 
+/// The key of the claim marker `hosted/claimed-<run id>` of the request's hosted run; `None` for
+/// a claim asked outside a hosted run.
+fn claimed_marker_key(request: &ClaimRequest) -> Option<RecordKey> {
+    let run = request.run.as_ref()?;
+    Some(RecordKey::Hosted(bongos_hosted_model::note::claimed_name(
+        &run.run_id,
+    )))
+}
+
 /// The two writes that give `task` (at `key`) to the request's lane, each at the version read,
 /// and, when the request replaces the lane's previous task, the delete of that task's ref while
 /// it still names this lane (read in `fresh`, whose keys are `keys`), so no ref is left naming a
@@ -1241,6 +1250,15 @@ fn claim_writes(
     fresh: &Fresh,
 ) -> Result<Vec<RecordWrite>, String> {
     let mut writes = take_writes(request, task, key, fresh)?;
+    // A hosted run's claim leaves its marker, kept after the claim is given back, so the
+    // dispatcher counts the run as one that claimed work even when no pass saw the claim held.
+    if let Some(marker) = claimed_marker_key(request) {
+        writes.push(RecordWrite {
+            expected: fresh.version(&marker),
+            key: marker,
+            body: Some(format!("task = {}\n", toml::Value::String(task.0.clone()))),
+        });
+    }
     if let Some(previous) = request.previous(fresh)
         && &previous != task
         && let Ok(previous_key) = task_key(&previous)
@@ -1403,7 +1421,14 @@ pub async fn claim_passing(
     let previous_ahead = request
         .previous_work_ahead(&first)
         .and_then(|child| work_ahead_key(&child).ok());
-    for key in owners.into_iter().chain(previous).chain(previous_ahead) {
+    // The claim marker of a hosted run, so the swap writes it at the version read.
+    let marker = claimed_marker_key(request);
+    for key in owners
+        .into_iter()
+        .chain(previous)
+        .chain(previous_ahead)
+        .chain(marker)
+    {
         if !keys.contains(&key) {
             keys.push(key);
         }

@@ -5210,6 +5210,7 @@ impl NeedInputsOwned<'_> {
             runs_complete: report.failure.is_none(),
             watch_complete: report.seams.watch_complete(),
             time_limits: self.after.time_limits,
+            kind_holds: report.kind_holds(),
         }
     }
 }
