@@ -1,29 +1,16 @@
 use std::path::{Path, PathBuf};
 
 use bongos_forge::RepoRef;
+use bongos_git::testing::{hostile_child, in_hostile_child, passed};
 use bongos_hosted::set_up::Writes;
 use bongos_hosted_model::generate::{FileTarget, GeneratedFile};
 use bongos_hosted_model::tokens::TokenRef;
-use smol::process::Command;
+use bongos_test_support::git::Isolation;
 
 use crate::git_writes::GitWrites;
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = smol::block_on(
-        Command::new("git")
-            .current_dir(dir)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .args(args)
-            .output(),
-    )
-    .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
+    Isolation::new().git_in(dir, args)
 }
 
 struct Remote {
@@ -327,4 +314,58 @@ fn the_credential_helper_names_the_flag_the_executables_answer() {
             bongos_engine_cli::git_credential::FLAG
         )
     );
+}
+
+const HOSTILE_PUBLISH_TEST: &str =
+    "git_writes_tests::a_publish_commits_in_the_staging_clone_despite_hostile_git_variables";
+
+#[test]
+fn a_publish_commits_in_the_staging_clone_despite_hostile_git_variables() {
+    if in_hostile_child() {
+        // The child: GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and a numbered configuration entry
+        // name the decoy repository, and the write still commits in its own clone.
+        let remote = remote();
+        writes(&remote, false)
+            .push_branch(&repo(), "main", "set-up", &[file("b.txt", "b\n")], "add")
+            .unwrap();
+        assert_eq!(shown(&remote, "set-up", "b.txt"), "b");
+        assert_eq!(commits_ahead(&remote, "set-up"), 1);
+        let decoy = PathBuf::from(std::env::var_os("GIT_WORK_TREE").unwrap());
+        let branches = Isolation::new().git_in(&decoy, &["branch", "--list", "set-up"]);
+        assert!(branches.is_empty(), "the decoy got a branch: {branches}");
+        assert!(!decoy.join("b.txt").exists());
+        return;
+    }
+    let (decoy, work) = (
+        bongos_test_support::git::TempRepo::new(),
+        bongos_test_support::git::TempRepo::new(),
+    );
+    let output = hostile_child(HOSTILE_PUBLISH_TEST, decoy.path(), work.path());
+    assert!(
+        passed(&output),
+        "the child run failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn the_token_value_is_in_no_argument_and_no_command_text() {
+    let token = "ghp_Zx9SECRETvalue0123456789";
+    let remote = remote();
+    let writes = writes(&remote, false);
+    let secret = Some(("APP_TOKEN".to_string(), std::ffi::OsString::from(token)));
+    let command = writes
+        .command(Path::new("."), &["status"], &secret, "git status")
+        .unwrap();
+    let shown = command.shown();
+    assert!(shown.contains("credential.helper="), "{shown}");
+    assert!(shown.contains("APP_TOKEN"), "{shown}");
+    assert!(!shown.contains(token), "{shown}");
+    let debug = format!("{command:?}");
+    assert!(debug.contains("set secret APP_TOKEN"), "{debug}");
+    assert!(!debug.contains(token), "{debug}");
+    // The failure text a person sees repeats git's stderr, which can hold the token.
+    let failure = crate::git_writes::redact(&format!("git push: fatal: {token} rejected"), &secret);
+    assert_eq!(failure, "git push: fatal: <redacted> rejected");
 }
