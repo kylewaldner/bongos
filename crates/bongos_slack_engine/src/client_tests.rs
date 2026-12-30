@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use bongos_integration_core::{Endpoint, TrailingSlash};
 use bongos_slack_model::types::{ConversationId, Ts};
 use bongos_slack_model::{ApiError, PostRequest, SlackApi, SlackToken};
 use bongos_test_support::http::{FakeServer, Reply};
@@ -13,8 +14,8 @@ use http_client::{AsyncBody, FakeHttpClient, HttpClient, RedirectPolicy, Respons
 use serde_json::{Value, json};
 
 use crate::client::{
-    ENDPOINT, HttpSlack, MAX_RESPONSE_BYTES, REDIRECT_CODE, TIMEOUT, TOO_LARGE_CODE, client,
-    http_factory, install_client_factory, resolve_endpoint,
+    ENDPOINT, HttpSlack, REDIRECT_CODE, RESPONSE_LIMIT, TIMEOUT, TOO_LARGE_CODE, client,
+    http_factory, install_client_factory,
 };
 
 const SECRET: &str = "xoxp-1111-2222-TESTSECRET";
@@ -138,15 +139,14 @@ async fn a_body_over_four_megabytes_is_refused(cx: &mut TestAppContext) {
         body
     };
 
-    let (http, _) =
-        FakeServer::new(move |_| Reply::raw(AsyncBody::from(padded(MAX_RESPONSE_BYTES))));
+    let (http, _) = FakeServer::new(move |_| Reply::raw(AsyncBody::from(padded(RESPONSE_LIMIT))));
     assert!(
         slack(http, cx).auth_test().await.is_ok(),
         "the limit itself is read"
     );
 
     let (http, _) =
-        FakeServer::new(move |_| Reply::raw(AsyncBody::from(padded(MAX_RESPONSE_BYTES + 1))));
+        FakeServer::new(move |_| Reply::raw(AsyncBody::from(padded(RESPONSE_LIMIT + 1))));
     let error = slack(http, cx).auth_test().await.unwrap_err();
     assert!(
         error
@@ -336,7 +336,16 @@ async fn a_retry_after_is_kept_between_a_second_and_an_hour(cx: &mut TestAppCont
 #[test]
 fn resolve_endpoint_defaults_to_the_slack_endpoint_and_adds_a_slash_to_an_override() {
     let url = Some("http://127.0.0.1:1/api");
-    assert_eq!(resolve_endpoint(None, true), ENDPOINT);
-    assert_eq!(resolve_endpoint(url, false), ENDPOINT);
-    assert_eq!(resolve_endpoint(url, true), "http://127.0.0.1:1/api/");
+    assert_eq!(
+        Endpoint::resolve(None, ENDPOINT, true, TrailingSlash::Add),
+        ENDPOINT
+    );
+    assert_eq!(
+        Endpoint::resolve(url, ENDPOINT, false, TrailingSlash::Add),
+        ENDPOINT
+    );
+    assert_eq!(
+        Endpoint::resolve(url, ENDPOINT, true, TrailingSlash::Add),
+        "http://127.0.0.1:1/api/"
+    );
 }

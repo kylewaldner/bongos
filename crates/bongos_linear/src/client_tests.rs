@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
+use bongos_integration_core::{Endpoint, TrailingSlash};
 use bongos_linear_model::graphql::{BATCH_BUDGET, CHILDREN_CAP, batch_size, shrink_budget};
 use bongos_linear_model::ident::parse_identifier;
 use bongos_linear_model::{ApiError, IssueRef, LinearApi, NewIssue};
@@ -16,7 +17,7 @@ use http_client::{AsyncBody, FakeHttpClient, HttpClient, Response};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::client::{ENDPOINT, HttpLinear, MAX_RESPONSE_BYTES, TIMEOUT, resolve_endpoint};
+use crate::client::{ENDPOINT, HttpLinear, RESPONSE_LIMIT, TIMEOUT};
 use crate::token::Token;
 
 const SECRET: &str = "lin_api_TESTSECRET0123456789abcdef";
@@ -211,13 +212,12 @@ async fn a_body_over_four_megabytes_is_refused(cx: &mut TestAppContext) {
     };
 
     // Exactly the limit is read.
-    let (http, _) =
-        FakeServer::new(move |_| Reply::raw(AsyncBody::from(padding(MAX_RESPONSE_BYTES))));
+    let (http, _) = FakeServer::new(move |_| Reply::raw(AsyncBody::from(padding(RESPONSE_LIMIT))));
     assert!(client(http, cx).viewer().await == Ok("acme".to_string()));
 
     // One byte more is refused.
     let (http, _) =
-        FakeServer::new(move |_| Reply::raw(AsyncBody::from(padding(MAX_RESPONSE_BYTES + 1))));
+        FakeServer::new(move |_| Reply::raw(AsyncBody::from(padding(RESPONSE_LIMIT + 1))));
     let error = client(http, cx).viewer().await.unwrap_err();
     assert!(matches!(&error, ApiError::Server(text) if text.contains("4 MB")));
 }
@@ -249,7 +249,7 @@ async fn an_endless_body_is_never_buffered_unboundedly(cx: &mut TestAppContext) 
     let error = client(http, cx).viewer().await.unwrap_err();
     assert!(matches!(error, ApiError::Server(_)));
     // `take` hands the reader buffers no larger than what is left of MAX + 1.
-    assert!(read.load(Ordering::SeqCst) <= MAX_RESPONSE_BYTES + 1);
+    assert!(read.load(Ordering::SeqCst) <= RESPONSE_LIMIT + 1);
 }
 
 #[gpui::test]
@@ -470,7 +470,16 @@ async fn set_token_checks_the_token_with_one_request_over_http(cx: &mut TestAppC
 #[test]
 fn resolve_endpoint_defaults_to_the_linear_endpoint_without_a_slash() {
     let url = Some("http://127.0.0.1:1/graphql");
-    assert_eq!(resolve_endpoint(None, true), ENDPOINT);
-    assert_eq!(resolve_endpoint(url, false), ENDPOINT);
-    assert_eq!(resolve_endpoint(url, true), "http://127.0.0.1:1/graphql");
+    assert_eq!(
+        Endpoint::resolve(None, ENDPOINT, true, TrailingSlash::Keep),
+        ENDPOINT
+    );
+    assert_eq!(
+        Endpoint::resolve(url, ENDPOINT, false, TrailingSlash::Keep),
+        ENDPOINT
+    );
+    assert_eq!(
+        Endpoint::resolve(url, ENDPOINT, true, TrailingSlash::Keep),
+        "http://127.0.0.1:1/graphql"
+    );
 }
