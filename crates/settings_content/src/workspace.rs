@@ -455,10 +455,16 @@ pub struct TabBarSettingsContent {
     ///
     /// Default: true
     pub show_nav_history_buttons: Option<bool>,
-    /// Whether or not to show the tab bar buttons.
+    /// Whether or not to show the tab bar buttons. The split button is shown
+    /// only when both this and `show_split_button` are true.
     ///
     /// Default: true
     pub show_tab_bar_buttons: Option<bool>,
+    /// Whether or not to show the split button in the tab bar buttons. The split
+    /// button is shown only when both `show_tab_bar_buttons` and this are true.
+    ///
+    /// Default: true
+    pub show_split_button: Option<bool>,
     /// Whether or not to show pinned tabs in a separate row.
     /// When enabled, pinned tabs appear in a top row and unpinned tabs in a bottom row.
     ///
