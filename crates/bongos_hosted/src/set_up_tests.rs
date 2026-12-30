@@ -1168,19 +1168,19 @@ fn with_commit(mut input: SetUpInput, commit: &str) -> SetUpInput {
 
 #[test]
 fn a_new_definitions_commit_with_the_same_bodies_opens_nothing() {
-    for (input, base, repo) in [(separate(), "trunk", HOST), (in_project(), "main", PROJECT)] {
-        let world = World::new();
+    for (input, repo) in [(separate(), HOST), (in_project(), PROJECT)] {
+        let world = world();
         all_secrets(&world);
         let old = proposal_of(&input);
         let first = apply_to(&world, &old);
         assert!(!first.has_failures(), "{:?}", first.lines());
-        merge(&world, repo, base);
+        merge(&world, repo);
 
         let new = proposal_of(&with_commit(input, OTHER_COMMIT));
         assert_ne!(new.files[0].content, old.files[0].content);
         world.clear_calls();
         let report = apply_to(&world, &new);
-        let calls = world.mutating();
+        let calls = mutating(&world);
         for call in ["push_branch", "pr_open", "land"] {
             assert!(!calls.iter().any(|c| c == call), "{call} in {calls:?}");
         }
@@ -1190,7 +1190,7 @@ fn a_new_definitions_commit_with_the_same_bodies_opens_nothing() {
 
 #[test]
 fn a_new_definitions_commit_with_the_same_bodies_regenerates_as_unchanged() {
-    let world = World::new();
+    let world = world();
     let old = proposal_of(&in_project());
     put_generated(&world, &old);
     let new = proposal_of(&with_commit(in_project(), OTHER_COMMIT));
@@ -1199,20 +1199,26 @@ fn a_new_definitions_commit_with_the_same_bodies_regenerates_as_unchanged() {
         assert_eq!(change_of(&plan, &file.path), FileChange::Unchanged);
     }
     assert!(!plan.has_changes());
-    assert!(world.mutating().is_empty(), "{:?}", report.lines());
+    assert!(mutating(&world).is_empty(), "{:?}", report.lines());
 }
 
 #[test]
 fn a_new_definitions_commit_still_replaces_a_changed_body_and_keeps_a_hand_edit() {
-    let world = World::new();
+    let world = world();
     let old = proposal_of(&in_project());
     put_generated(&world, &old);
-    let base = World::default_branch_of(&world.state(), PROJECT);
+    let base = base_of(PROJECT);
     let stale = old.files.iter().find(|f| f.path == DISPATCH_FILE).unwrap();
-    world.put(PROJECT, &base, DISPATCH_FILE, &stale_of(&stale.content));
+    put(
+        &world,
+        PROJECT,
+        base,
+        DISPATCH_FILE,
+        &stale_of(&stale.content),
+    );
     let hand = old.files.iter().find(|f| f.path == TIMER_FILE).unwrap();
     let edited = hand.content.replacen("name:", "name: edited", 1);
-    world.put(PROJECT, &base, TIMER_FILE, &edited);
+    put(&world, PROJECT, base, TIMER_FILE, &edited);
 
     let new = proposal_of(&with_commit(in_project(), OTHER_COMMIT));
     let (plan, _) = regenerate(&world, &new, &[], &Choices::default());

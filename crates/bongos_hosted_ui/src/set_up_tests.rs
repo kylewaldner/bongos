@@ -1,13 +1,12 @@
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
+use bongos_core::time::FakeClock;
 use bongos_forge::{
     ActionsPermissions, CallOptions, FakeForge, FileContent, ForgeError, RepoInfo, RepoRef,
     SelectedActions, Token, WorkflowInfo, WorkflowState,
 };
 use bongos_hosted::dispatch::VerifyRecord;
 use bongos_hosted::github_words::AUTHORITY_REFUSAL;
-use bongos_hosted::retry::Clock;
 use bongos_hosted::scrub::{SECRET, Scrub, for_plan};
 use bongos_hosted::set_up::{
     Outcome, Proposal, Refusal, Report, SetUpInput, Step, Writes, propose,
@@ -292,20 +291,6 @@ impl Writes for StoreWrites {
     }
 }
 
-/// A clock that only moves when the code under test sleeps.
-#[derive(Default)]
-struct StepClock(Mutex<Duration>);
-
-impl Clock for StepClock {
-    fn now(&self) -> Duration {
-        *self.0.lock().unwrap()
-    }
-
-    fn sleep(&self, duration: Duration) {
-        *self.0.lock().unwrap() += duration;
-    }
-}
-
 /// What a test sets up: the input, the forge, whether the landing fails and the verify record.
 struct Setting {
     fixture: Fixture,
@@ -353,7 +338,7 @@ impl Setting {
                 })
             }),
             record: Arc::new(move |_| Ok(record.clone())),
-            clock: Arc::new(StepClock::default()),
+            clock: Arc::new(FakeClock::new()),
             ..Seam::default()
         }
     }
@@ -714,8 +699,8 @@ fn session_of_a_window(forge: &Arc<FakeForge>, nonce: &str, confirm: Option<bool
         project: RepoRef::parse(PROJECT).unwrap(),
         fail_land: false,
     };
-    let clock = StepClock::default();
-    let wait_clock = crate::set_up::WaitClock(&clock);
+    let clock = FakeClock::new();
+    let wait_clock = crate::set_up::WaitClock::new(&clock);
     let verified = record(nonce, true, &host_files(&fixture));
     let mut read_record = move || Ok(Some(verified.clone()));
     let (asks, answers) = smol::channel::unbounded();

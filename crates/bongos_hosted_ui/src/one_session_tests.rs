@@ -4,12 +4,11 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
+use bongos_core::time::FakeClock;
 use bongos_forge::{CallOptions, FakeForge, Forge, RepoRef};
 use bongos_hosted::requirements_api::ApiLimits;
-use bongos_hosted::retry::Clock;
 use bongos_hosted::scrub::Scrub;
 use bongos_hosted::set_up::{
     Choices, Outcome, Proposal, RegeneratePlan, SetUpInput, apply_regenerate, plan_regenerate,
@@ -29,20 +28,6 @@ use crate::set_up::{WindowAsk, WindowFrontEnd};
 const PROJECT: &str = "owner/project";
 const HOST: &str = "owner/actions-host";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
-
-/// A clock that only moves when the code under test sleeps; it never reads the wall clock.
-#[derive(Default)]
-struct FakeClock(Mutex<Duration>);
-
-impl Clock for FakeClock {
-    fn now(&self) -> Duration {
-        *self.0.lock().unwrap()
-    }
-
-    fn sleep(&self, duration: Duration) {
-        *self.0.lock().unwrap() += duration;
-    }
-}
 
 fn isolated() -> Vec<(&'static str, &'static str)> {
     vec![
@@ -246,7 +231,7 @@ fn set_up_in_window(copy: &Copy, input: &SetUpInput, proposed: &Proposed) -> Vec
     let front = WindowFrontEnd::new(asks, Scrub::default());
     let writes = copy.writes();
     let forge: &dyn Forge = &*copy.forge;
-    let clock = FakeClock::default();
+    let clock = FakeClock::new();
     let mut opened = Vec::new();
     std::thread::scope(|scope| {
         let session = scope.spawn(move || {
@@ -287,7 +272,7 @@ fn set_up_headless(copy: &Copy, input: &SetUpInput, proposed: &Proposed) -> Vec<
             forge: &*copy.forge,
             writes: &writes,
             limits: ApiLimits::default(),
-            clock: &FakeClock::default(),
+            clock: &FakeClock::new(),
             verify: None,
         }
         .run(proposed, &front),

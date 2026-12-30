@@ -454,7 +454,7 @@ pub fn set_up_for(
         smol::unblock(move || {
             let writes = (seam.writes)(&proposed.proposal);
             let mut read_record = || (seam.record)(&repo);
-            let wait_clock = WaitClock(&*seam.clock);
+            let wait_clock = WaitClock::new(&*seam.clock);
             let ending = smol::block_on(
                 SetUpSession {
                     input: &input,

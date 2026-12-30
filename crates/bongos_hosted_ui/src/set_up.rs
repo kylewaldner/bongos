@@ -17,7 +17,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bongos_forge::CallOptions;
 use bongos_hosted::dispatch::VERIFY_RECORD;
@@ -187,15 +187,28 @@ impl SetUpFrontEnd for WindowFrontEnd {
 }
 
 /// The clock of the waits after set up, over the clock of the seam.
-pub struct WaitClock<'a>(pub &'a dyn Clock);
+pub struct WaitClock<'a> {
+    clock: &'a dyn Clock,
+    start: Instant,
+}
+
+impl<'a> WaitClock<'a> {
+    /// A wait clock that reads zero now.
+    pub fn new(clock: &'a dyn Clock) -> Self {
+        Self {
+            start: clock.monotonic(),
+            clock,
+        }
+    }
+}
 
 impl JobClock for WaitClock<'_> {
     fn now(&self) -> Duration {
-        self.0.now()
+        self.clock.monotonic().saturating_duration_since(self.start)
     }
 
     fn sleep(&self, duration: Duration) {
-        self.0.sleep(duration)
+        self.clock.sleep(duration)
     }
 }
 
