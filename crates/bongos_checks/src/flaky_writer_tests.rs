@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use bongos_checks_model::flaky::{self, Entry};
-use bongos_project_repo::{LandingResult, LandingWait};
+use bongos_project_repo::{CheckFailure, LandingRefusal, LandingResult, LandingWait};
 use bongos_project_repo_model::{Author, AuthorKind};
 use futures::channel::oneshot;
 use gpui::{App, TestAppContext};
@@ -420,7 +420,9 @@ fn an_invalid_registry_or_result_is_refused() {
 #[test]
 fn a_moved_master_is_told_apart_from_other_refusals() {
     let moved = land_outcome(LandingResult::Refused {
-        reasons: vec!["master moved to abc during the landing; land again".to_string()],
+        reasons: vec![LandingRefusal::MasterMoved {
+            commit: "abc".to_string(),
+        }],
     });
     assert!(
         matches!(moved, LandOutcome::MasterMoved { .. }),
@@ -435,7 +437,16 @@ fn a_moved_master_is_told_apart_from_other_refusals() {
     );
     assert_eq!(
         land_outcome(LandingResult::Refused {
-            reasons: vec!["secrets: a key".to_string(), "size".to_string()],
+            reasons: vec![
+                LandingRefusal::Check {
+                    check: "secrets".to_string(),
+                    message: "a key".to_string(),
+                    failure: CheckFailure::Other,
+                },
+                LandingRefusal::Relayed {
+                    text: "size".to_string(),
+                },
+            ],
         }),
         LandOutcome::Refused {
             reason: "secrets: a key; size".to_string(),

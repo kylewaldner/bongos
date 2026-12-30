@@ -67,7 +67,7 @@ use crate::landing_checks::LandingRules;
 use crate::landing_queue::{Holder, LandingLock, LockRefused, QueueSlot};
 use crate::loader::load_definition_tree;
 use crate::master::{Adoption, MasterStatus};
-use crate::outcome::LandingWait;
+use crate::outcome::{LandingRefusal, LandingWait};
 use crate::router::{check_file_op, run_file_ops, staged_file_ops};
 use crate::state::StateWriter;
 use bongos_work_model::commands::Context as WorkContext;
@@ -186,7 +186,7 @@ pub enum LandingResult {
         checks: Vec<CheckResult>,
     },
     Refused {
-        reasons: Vec<String>,
+        reasons: Vec<LandingRefusal>,
     },
     /// A textual conflict, left in the working copy with markers. No check ran.
     Conflict {
@@ -505,7 +505,7 @@ fn event_for(result: &Result<LandingResult>) -> Option<LandingEvent> {
             commit: commit.clone(),
         }),
         LandingResult::Refused { reasons } => Some(LandingEvent::Refused {
-            reasons: reasons.clone(),
+            reasons: reasons.iter().map(ToString::to_string).collect(),
         }),
         LandingResult::Conflict { files } => Some(LandingEvent::Conflict {
             files: files.clone(),
@@ -1379,9 +1379,7 @@ impl ProjectRepo {
             let main = self.git.rev_parse(repository, MAIN_BRANCH).await?;
             if main != based_on {
                 return Ok(LandingResult::Refused {
-                    reasons: vec![format!(
-                        "master moved to {main} during the landing; land again"
-                    )],
+                    reasons: vec![LandingRefusal::MasterMoved { commit: main }],
                 });
             }
 
@@ -1531,10 +1529,10 @@ impl ProjectRepo {
                 && !self.git.is_ancestor(repository, &old, fetched_main).await
             {
                 return Ok(RemoteStep::Ended(LandingResult::Refused {
-                    reasons: vec![format!(
-                        "{MAIN_DIVERGED} (this machine's main is {old}, the remote main is \
-                         {fetched_main}); bring the two together, then land again"
-                    )],
+                    reasons: vec![LandingRefusal::MainDiverged {
+                        local: old.to_string(),
+                        remote: fetched_main.to_string(),
+                    }],
                 }));
             }
             // The remote main is the truth: what other engines landed (or a landing of this
@@ -1551,10 +1549,7 @@ impl ProjectRepo {
                     Ok(Adoption::Adopted { .. } | Adoption::Unchanged) => {}
                     Ok(Adoption::Rewritten { main, verified }) => {
                         return Ok(RemoteStep::Ended(LandingResult::Refused {
-                            reasons: vec![format!(
-                                "{MAIN_DIVERGED} (this machine's verified commit is {verified}, \
-                                 the main is {main}); bring the two together, then land again"
-                            )],
+                            reasons: vec![LandingRefusal::MainRewritten { verified, main }],
                         }));
                     }
                     Ok(Adoption::Deferred { reason }) => {
@@ -1702,9 +1697,7 @@ impl ProjectRepo {
             let main = self.git.rev_parse(repository, MAIN_BRANCH).await?;
             if main != old {
                 return Ok(RemoteStep::Ended(LandingResult::Refused {
-                    reasons: vec![format!(
-                        "master moved to {main} during the landing; land again"
-                    )],
+                    reasons: vec![LandingRefusal::MasterMoved { commit: main }],
                 }));
             }
 
@@ -2300,7 +2293,7 @@ impl ProjectRepo {
                 }
                 writer.transact(|tx| tx.queue_remove(change_id))?;
                 return Ok(Err(LandingResult::Refused {
-                    reasons: vec![MASTER_IS_SPLIT.to_string()],
+                    reasons: vec![LandingRefusal::MasterSplit],
                 }));
             }
             let queue = writer.read(|read| read.landing_queue())?;
@@ -2440,7 +2433,9 @@ impl ProjectRepo {
             .try_for_each(|op| check_file_op(&self.location.files, op))
         {
             return Ok(Some(LandingResult::Refused {
-                reasons: vec![format!("{error:#}")],
+                reasons: vec![LandingRefusal::FileOperation {
+                    error: format!("{error:#}"),
+                }],
             }));
         }
         let in_flight = InFlight {

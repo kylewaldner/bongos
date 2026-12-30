@@ -30,6 +30,7 @@ use crate::landing::{
 };
 use crate::landing_queue::{Holder, LandingLock, LockRefused};
 use crate::loader::load_definition_tree;
+use crate::outcome::LandingRefusal;
 use crate::state::StateWriter;
 use crate::working_copies::WorkingCopy;
 
@@ -112,17 +113,15 @@ pub enum MasterStatus {
 
 impl MasterStatus {
     /// Why a landing is refused in this state.
-    pub fn refusal(&self) -> String {
+    pub fn refusal(&self) -> LandingRefusal {
         match self {
-            MasterStatus::Clean => "master is clean".to_string(),
-            MasterStatus::InFlight => {
-                "a landing is still in flight; land again in a moment".to_string()
-            }
-            MasterStatus::Split(_) => MASTER_IS_SPLIT.to_string(),
-            MasterStatus::Outside(_) => UNAPPROVED_OUTSIDE_CHANGE.to_string(),
-            MasterStatus::Rewritten { verified, .. } => format!(
-                "master was rewritten outside bongos; reset it to {verified} or run project: add existing"
-            ),
+            MasterStatus::Clean => LandingRefusal::MasterClean,
+            MasterStatus::InFlight => LandingRefusal::LandingInFlight,
+            MasterStatus::Split(_) => LandingRefusal::MasterSplit,
+            MasterStatus::Outside(_) => LandingRefusal::UnapprovedOutsideChange,
+            MasterStatus::Rewritten { verified, .. } => LandingRefusal::MasterRewritten {
+                verified: verified.clone(),
+            },
         }
     }
 
@@ -140,7 +139,7 @@ impl MasterStatus {
                 "master was changed outside landing; using the verified commit until {} is approved",
                 short(&outside.commit)
             )),
-            MasterStatus::Rewritten { .. } => Some(self.refusal()),
+            MasterStatus::Rewritten { .. } => Some(self.refusal().to_string()),
         }
     }
 }

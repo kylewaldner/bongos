@@ -387,7 +387,7 @@ fn a_file_move_onto_an_existing_destination_is_refused_with_nothing_moved() {
     assert!(
         reasons
             .iter()
-            .any(|reason| reason.contains("already exists")),
+            .any(|reason| reason.to_string().contains("already exists")),
         "{reasons:?}"
     );
     assert_eq!(main_commit(&repo), before);

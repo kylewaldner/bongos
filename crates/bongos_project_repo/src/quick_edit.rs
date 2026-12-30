@@ -859,7 +859,13 @@ impl ProjectRepo {
                     }
                     Ok(())
                 })?;
-                Some(reasons.join("; "))
+                Some(
+                    reasons
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                )
             }
             LandingResult::Conflict { files } => Some(format!("conflict in {}", files.join(", "))),
             LandingResult::NoVerdict { reason } if reason.to_string() != ALREADY_LANDING => {

@@ -55,7 +55,7 @@ fn lines(seqs: impl IntoIterator<Item = u64>) -> String {
 
 fn refusals(result: LandingResult) -> Vec<String> {
     match result {
-        LandingResult::Refused { reasons } => reasons,
+        LandingResult::Refused { reasons } => reasons.iter().map(ToString::to_string).collect(),
         other => panic!("expected a refusal, got {other:?}"),
     }
 }

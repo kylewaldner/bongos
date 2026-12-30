@@ -686,11 +686,15 @@ async fn land(
         Ok(LandingResult::Refused { reasons })
             if reasons
                 .iter()
+                .map(ToString::to_string)
                 .any(|reason| reason.contains(RECORD_CHANGED) || reason.contains(MASTER_MOVED)) =>
         {
             Try::Lost
         }
-        Ok(LandingResult::Refused { reasons }) => Try::Done(Err(refusal_of(reasons, append))),
+        Ok(LandingResult::Refused { reasons }) => Try::Done(Err(refusal_of(
+            &reasons.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            append,
+        ))),
         Ok(LandingResult::NoVerdict { reason }) => {
             Try::Done(Err(RecordRefusal::Unreachable(reason.to_string())))
         }
