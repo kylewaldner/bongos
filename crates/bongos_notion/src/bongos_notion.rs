@@ -14,6 +14,7 @@ pub mod new_page;
 pub mod pull;
 pub mod push;
 mod settings;
+mod settings_rows;
 pub mod sync;
 mod token;
 pub mod visibility;
@@ -49,6 +50,7 @@ pub fn init(cx: &mut App) {
     sync::NotionSync::init(cx, Arc::new(sync::UnconfiguredNotion));
     bridge::init_bridge(cx);
     init_palette(cx);
+    settings_rows::register(cx);
 }
 
 /// Installs the builder of the client that talks to Notion over the application's HTTP client, so
@@ -79,6 +81,8 @@ mod pull_tests;
 mod push_tests;
 #[cfg(test)]
 mod repull_tests;
+#[cfg(test)]
+mod settings_rows_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]

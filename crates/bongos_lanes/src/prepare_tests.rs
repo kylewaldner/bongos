@@ -3,11 +3,11 @@
 //! trees, and the `after_tree_created` hooks run once per new tree.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use bongos_lanes_model::table::LaneTable;
 use bongos_lanes_model::{LaneId, LaneRecord, LaneState, Problem, WaitReason};
+use bongos_test_support::git::Isolation;
 use bongos_work_model::worktree_path::TemplateLayer;
 use gpui::{App, AppContext as _, Task, TestAppContext};
 use tempfile::TempDir;
@@ -21,27 +21,9 @@ use crate::prepare::{
 };
 use crate::profile::LaneProfileSource;
 
-/// Runs real git in a test repository; blocking is fine in a test.
-#[allow(clippy::disallowed_methods)]
+/// Runs real git in a test repository, isolated from the machine's git setup.
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "test")
-        .env("GIT_AUTHOR_EMAIL", "test@localhost")
-        .env("GIT_COMMITTER_NAME", "test")
-        .env("GIT_COMMITTER_EMAIL", "test@localhost")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
+    Isolation::new().git_in(dir, args)
 }
 
 /// A machine in `temp`: the project folder, bongos's data directory and a repository `app`

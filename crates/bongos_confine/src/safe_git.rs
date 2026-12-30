@@ -69,6 +69,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use bongos_redact::SecretValue;
 
 /// Commands that only read the repository; they run with `--no-optional-locks`, so they never
 /// rewrite the index behind another git process.
@@ -95,32 +96,6 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "show",
     "show-ref",
     "status",
-];
-
-/// The environment variables that would point git at another repository, index, object store or
-/// configuration than the one given, or read objects and pathspecs differently. Removed from every
-/// command's inherited environment.
-const REDIRECTING_VARIABLES: &[&str] = &[
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_INDEX_FILE",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_NAMESPACE",
-    "GIT_PREFIX",
-    "GIT_ATTR_SOURCE",
-    "GIT_SHALLOW_FILE",
-    "GIT_GRAFT_FILE",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_EXTERNAL_DIFF",
-    "GIT_DIFF_OPTS",
-    "GIT_LITERAL_PATHSPECS",
-    "GIT_GLOB_PATHSPECS",
-    "GIT_NOGLOB_PATHSPECS",
-    "GIT_ICASE_PATHSPECS",
 ];
 
 /// The message of a refusal, followed by the refused path.
@@ -354,11 +329,10 @@ impl SafeGit {
             Vec::new()
         };
 
-        let mut command = self.base_command(&program);
         if let Some(token) = &self.token {
             check_token_name(&token.name)?;
-            command.env(&token.name, &token.value);
         }
+        let mut command = self.base_command(&program, self.token.as_ref());
         let subcommand_text = subcommand.to_string_lossy();
         if READ_ONLY_COMMANDS.contains(&subcommand_text.as_ref()) {
             command.arg("--no-optional-locks");
@@ -450,29 +424,32 @@ impl SafeGit {
         Ok(Program { binary, path })
     }
 
-    /// A git command for this repository with the inherited redirecting variables removed, the
-    /// caller's environment and configuration set, then the protections every command gets (the
+    /// A git command for this repository over [`bongos_git::EnvPolicy::CONFINED`] (the inherited
+    /// redirecting variables removed), the caller's environment and `token` (whose name the
+    /// caller has checked) and configuration set, then the protections every command gets (the
     /// cleaned `PATH`, no fsmonitor, no untracked cache, no implicit bare repository), and no
     /// subcommand yet.
-    fn base_command(&self, program: &Program) -> util::command::Command {
-        let mut command = util::command::new_command(&program.binary);
-        for name in REDIRECTING_VARIABLES {
-            command.env_remove(name);
-        }
-        for (name, _) in std::env::vars_os() {
-            let numbered = name.to_str().is_some_and(|name| {
-                name.starts_with("GIT_CONFIG_KEY_") || name.starts_with("GIT_CONFIG_VALUE_")
-            });
-            if numbered {
-                command.env_remove(name);
-            }
-        }
-        command
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_NO_REPLACE_OBJECTS", "1");
+    fn base_command(
+        &self,
+        program: &Program,
+        token: Option<&TokenVariable>,
+    ) -> util::command::Command {
+        let mut git =
+            bongos_git::GitCommand::new(&program.binary, &bongos_git::EnvPolicy::CONFINED);
+        // The caller spawns the command and decides when the child ends.
+        git.kill_on_drop(false);
         for (key, value) in &self.envs {
-            command.env(key, value);
+            git.env(key, value);
         }
+        if let Some(token) = token {
+            match token.value.to_str() {
+                Some(value) => git.secret_env(&token.name, SecretValue::new(value)),
+                // Not text, so it cannot be a secret value; its Debug still names the variable
+                // only.
+                None => git.env(&token.name, &token.value),
+            };
+        }
+        let mut command = git.into_command();
         command.env("PATH", &program.path);
         let mut git_dir = OsString::from("--git-dir=");
         git_dir.push(&self.git_dir);
@@ -687,7 +664,7 @@ impl SafeGit {
     ) -> Result<Vec<(String, String, String)>> {
         use futures::AsyncWriteExt as _;
 
-        let mut command = self.base_command(program);
+        let mut command = self.base_command(program, None);
         // Reading a blob from the index reads the index, so no optional lock is taken.
         command
             .args(["--no-optional-locks", "config"])

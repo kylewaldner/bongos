@@ -21,6 +21,7 @@ bongos_integration_gpui.workspace = true
 bongos_integration_ui.workspace = true
 bongos_linear_model.workspace = true
 bongos_minibuffer.workspace = true
+bongos_settings_editor.workspace = true
 bongos_work.workspace = true
 bongos_work_model = { workspace = true, features = ["gpui"] }
 command_palette_hooks.workspace = true
@@ -44,7 +45,7 @@ bongos_test_support.workspace = true
 bongos_work_model = { workspace = true, features = ["test-support"] }
 db = { workspace = true, features = ["test-support"] }
 bongos_linear_model = { workspace = true, features = ["test-support"] }
-fs.workspace = true
+fs = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 http_client = { workspace = true, features = ["test-support"] }

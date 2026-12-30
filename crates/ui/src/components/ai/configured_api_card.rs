@@ -134,9 +134,10 @@ impl RenderOnce for ConfiguredApiCard {
             )
             .child(
                 Button::new(button_id, button_label)
-                    .when_some(self.button_tab_index, |elem, tab_index| {
-                        elem.tab_index(tab_index)
-                    })
+                    .when_some(
+                        Some(self.button_tab_index.unwrap_or(0)),
+                        |elem, tab_index| elem.tab_index(tab_index),
+                    )
                     .label_size(LabelSize::Small)
                     .start_icon(
                         Icon::new(IconName::Undo)

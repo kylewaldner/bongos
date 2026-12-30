@@ -1,6 +1,8 @@
 use bongos_settings_model::Draft;
 use command_palette_hooks::CommandPaletteFilter;
-use gpui::{BorrowAppContext as _, TestAppContext, VisualTestContext};
+use std::sync::Arc;
+
+use gpui::{BorrowAppContext as _, TestAppContext, VisualTestContext, WindowHandle};
 use project::Project;
 use serde_json::{Value, json};
 use settings::SettingsStore;
@@ -23,7 +25,10 @@ fn set_enabled(enabled: bool, cx: &mut gpui::App) {
 fn palette_hidden(name: &str, cx: &mut TestAppContext) -> bool {
     cx.update(|cx| {
         let action = cx
-            .build_action(name, None)
+            .build_action(
+                name,
+                (name == "bongos::OpenSettingsAt").then(|| json!({ "path": "x" })),
+            )
             .unwrap_or_else(|_| panic!("{name} is registered"));
         CommandPaletteFilter::try_global(cx)
             .expect("the palette filter exists")
@@ -31,20 +36,36 @@ fn palette_hidden(name: &str, cx: &mut TestAppContext) -> bool {
     })
 }
 
-async fn workspace_with_actions(
-    cx: &mut TestAppContext,
-) -> (gpui::Entity<Workspace>, &mut VisualTestContext) {
-    let app_state = cx.update(|cx| {
+/// The app with the editor's actions and no window.
+fn app_without_windows(cx: &mut TestAppContext) -> Arc<AppState> {
+    cx.update(|cx| {
         command_palette_hooks::init(cx);
         let app_state = AppState::test(cx);
+        AppState::set_global(app_state.clone(), cx);
+        workspace::init(app_state.clone(), cx);
         crate::init(cx);
         app_state
-    });
+    })
+}
+
+/// A window on an empty project, and its workspace.
+async fn add_window(
+    app_state: &AppState,
+    cx: &mut TestAppContext,
+) -> (WindowHandle<MultiWorkspace>, gpui::Entity<Workspace>) {
     let project = Project::test(app_state.fs.clone(), [], cx).await;
     let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
     let workspace = window
         .read_with(cx, |multi, _| multi.workspace().clone())
         .unwrap();
+    (window, workspace)
+}
+
+pub(crate) async fn workspace_with_actions(
+    cx: &mut TestAppContext,
+) -> (gpui::Entity<Workspace>, &mut VisualTestContext) {
+    let app_state = app_without_windows(cx);
+    let (window, workspace) = add_window(&app_state, cx).await;
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     workspace.update_in(cx, |workspace, window, cx| {
         crate::actions::register(workspace);
@@ -54,8 +75,14 @@ async fn workspace_with_actions(
     (workspace, cx)
 }
 
+/// The action named `name`, with a path for the one that needs it.
+fn build(name: &str, cx: &gpui::App) -> Box<dyn gpui::Action> {
+    let data = (name == "bongos::OpenSettingsAt").then(|| json!({ "path": "theme.mode" }));
+    cx.build_action(name, data).unwrap()
+}
+
 fn dispatch(name: &str, cx: &mut VisualTestContext) {
-    let action = cx.update(|_, cx| cx.build_action(name, None).unwrap());
+    let action = cx.update(|_, cx| build(name, cx));
     cx.update(|window, cx| window.dispatch_action(action, cx));
     cx.run_until_parked();
 }
@@ -82,6 +109,11 @@ async fn editor_actions_are_hidden_and_toast_while_off_and_shown_while_on(cx: &m
         assert!(toast_shown(&workspace, cx), "{name} shows the off toast");
         cx.update(|_, cx| assert_eq!(cx.global::<LastToast>().0, OFF_MESSAGE));
     }
+    assert_eq!(
+        OFF_MESSAGE,
+        "The settings editor is off. To turn it on, set \"settings_editor\": { \"enabled\": true } \
+         in your settings file (bongos: open settings file)."
+    );
     let views = workspace.read_with(cx, |workspace, cx| {
         workspace.items_of_type::<SettingsEditorView>(cx).count()
     });
@@ -106,9 +138,9 @@ async fn default_json_turns_the_settings_editor_on(_cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn the_command_palette_shows_the_four_editor_commands_by_default(cx: &mut TestAppContext) {
+async fn the_command_palette_shows_the_six_editor_commands_by_default(cx: &mut TestAppContext) {
     let (_workspace, cx) = workspace_with_actions(cx).await;
-    assert_eq!(ENABLED_ACTIONS.len(), 4);
+    assert_eq!(ENABLED_ACTIONS.len(), 6);
     for name in ENABLED_ACTIONS {
         assert!(!palette_hidden(name, cx), "{name} shows with default.json");
     }
@@ -132,6 +164,118 @@ async fn open_editor_opens_one_item_per_workspace_and_refocuses_it(cx: &mut Test
         workspace::item::Item::tab_content_text(view.read(cx), 0, cx).to_string()
     });
     assert_eq!(title, "Settings");
+}
+
+fn editor_items(workspace: &gpui::Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace.items_of_type::<SettingsEditorView>(cx).count()
+    })
+}
+
+/// The editor items of every workspace window, one count per window, in the order opened.
+fn items_by_window(cx: &mut TestAppContext) -> Vec<usize> {
+    cx.update(|cx| {
+        cx.windows()
+            .into_iter()
+            .filter_map(|window| window.downcast::<MultiWorkspace>())
+            .map(|window| {
+                window
+                    .read_with(cx, |multi, cx| {
+                        multi
+                            .workspace()
+                            .read(cx)
+                            .items_of_type::<SettingsEditorView>(cx)
+                            .count()
+                    })
+                    .unwrap()
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn the_global_open_settings_makes_a_workspace_window_with_the_editor_when_none_is_open(
+    cx: &mut TestAppContext,
+) {
+    app_without_windows(cx);
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+    cx.update(|cx| cx.dispatch_action(&zed_actions::OpenSettings));
+    cx.run_until_parked();
+    assert_eq!(items_by_window(cx), [1], "one new window holds the editor");
+
+    // A second command uses that window.
+    cx.update(|cx| cx.dispatch_action(&zed_actions::OpenSettings));
+    cx.run_until_parked();
+    assert_eq!(items_by_window(cx), [1]);
+}
+
+#[gpui::test]
+async fn the_global_open_settings_toasts_in_a_new_window_while_the_editor_is_off(
+    cx: &mut TestAppContext,
+) {
+    app_without_windows(cx);
+    cx.update(|cx| set_enabled(false, cx));
+    cx.update(|cx| cx.dispatch_action(&zed_actions::OpenSettings));
+    cx.run_until_parked();
+    assert_eq!(items_by_window(cx), [0]);
+    cx.update(|cx| assert_eq!(cx.global::<LastToast>().0, OFF_MESSAGE));
+}
+
+#[gpui::test]
+async fn open_settings_in_two_windows_focuses_each_windows_own_item(cx: &mut TestAppContext) {
+    let app_state = app_without_windows(cx);
+    let mut windows = Vec::new();
+    for _ in 0..2 {
+        windows.push(add_window(&app_state, cx).await);
+    }
+    let mut ids = Vec::new();
+    for (index, (window, workspace)) in windows.iter().enumerate() {
+        let cx = VisualTestContext::from_window((*window).into(), cx).into_mut();
+        workspace.update_in(cx, |workspace, window, cx| {
+            window.focus(&gpui::Focusable::focus_handle(workspace, cx), cx)
+        });
+        dispatch("bongos::OpenSettings", cx);
+        assert_eq!(
+            editor_items(workspace, cx),
+            1,
+            "window {index} has its item"
+        );
+        dispatch("bongos::OpenSettings", cx);
+        assert_eq!(editor_items(workspace, cx), 1, "window {index} reuses it");
+        let view = workspace.read_with(cx, |workspace, cx| {
+            workspace.active_item_as::<SettingsEditorView>(cx)
+        });
+        ids.push(view.expect("the item is active").entity_id());
+    }
+    assert_eq!(items_by_window(cx), [1, 1]);
+    assert_ne!(ids[0], ids[1], "each window has an editor of its own");
+}
+
+#[gpui::test]
+async fn open_settings_with_no_settings_file_opens_the_editor_on_an_empty_file_and_writes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = workspace_with_actions(cx).await;
+    let fs = workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().as_fake()
+    });
+    assert!(fs.read_file_sync(paths::settings_file()).is_err());
+    dispatch("bongos::OpenSettings", cx);
+    assert_eq!(editor_items(&workspace, cx), 1);
+    let text = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.item_of_type::<SettingsEditorView>(cx).unwrap();
+        view.read(cx).file().read(cx).draft.base.clone()
+    });
+    assert!(text.trim().is_empty(), "the file is empty: {text:?}");
+    assert!(
+        fs.read_file_sync(paths::settings_file()).is_err(),
+        "opening makes no file"
+    );
+    assert_eq!(
+        fs.write_count_for_path(paths::settings_file()),
+        0,
+        "opening writes nothing"
+    );
 }
 
 /// A schema with `count` number rows in one section, like the real one has thousands of rows.

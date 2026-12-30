@@ -4,11 +4,11 @@
 //! configuration.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use bongos_confine::safe_git::SafeGit;
 use bongos_lanes_model::{ParentChange, TaskId, WorkAheadRecord, WorkAheadState};
 use bongos_project_repo::StateWriter;
+use bongos_test_support::git::Isolation;
 use tempfile::TempDir;
 
 use crate::store::{put_work_ahead, read_work_ahead};
@@ -168,6 +168,7 @@ struct Repo {
     temp: TempDir,
     path: PathBuf,
     parent_tip: String,
+    isolation: Isolation,
 }
 
 impl Repo {
@@ -179,6 +180,7 @@ impl Repo {
             temp,
             path,
             parent_tip: String::new(),
+            isolation: Isolation::new(),
         };
         repo.git(&["init", "--quiet", "-b", "main"]);
         repo.commit("main", "a.txt");
@@ -216,21 +218,8 @@ impl Repo {
         git
     }
 
-    #[allow(clippy::disallowed_methods)]
     fn git_in(&self, dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .current_dir(dir)
-            .envs(self.envs())
-            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-            .args(args)
-            .output()
-            .expect("git runs");
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_string()
+        self.isolation.git_in(dir, args)
     }
 
     fn git(&self, args: &[&str]) -> String {

@@ -909,6 +909,7 @@ impl ConfigurationView {
                 cx,
                 "sk_or_000000000000000000000000000000000000000000000000",
             )
+            .tab_index(0)
         });
 
         cx.observe(&state, |_, _, cx| {
@@ -985,7 +986,10 @@ impl Render for ConfigurationView {
             if api_url == OPEN_ROUTER_API_URL {
                 "API key configured".to_string()
             } else {
-                format!("API key configured for {}", api_url)
+                format!(
+                    "API key configured for {}",
+                    language_model::url_host(&api_url)
+                )
             }
         };
 

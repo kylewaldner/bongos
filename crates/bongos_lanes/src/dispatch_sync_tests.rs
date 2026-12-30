@@ -2,11 +2,11 @@
 //! and the task branch its end gives back.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 use bongos_lanes_model::{LaneId, LaneState, TaskId};
 use bongos_project_repo::GithubLanesSettings;
+use bongos_test_support::git::Isolation;
 use bongos_work_engine::branch_sync::{RunWork, SnapshotGate, SyncTarget, snapshot_every, wip_ref};
 use bongos_workflow::RunStatus;
 use futures::channel::oneshot;
@@ -93,15 +93,8 @@ impl Repo {
     }
 }
 
-#[allow(clippy::disallowed_methods)]
 fn tip(dir: &Path, reference: &str) -> Option<String> {
-    let output = Command::new("git")
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["rev-parse", "--verify", "--quiet", reference])
-        .output()
-        .unwrap();
+    let output = Isolation::new().output_in(dir, &["rev-parse", "--verify", "--quiet", reference]);
     output
         .status
         .success()

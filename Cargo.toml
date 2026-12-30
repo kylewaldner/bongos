@@ -152,7 +152,6 @@ settings = { path = "crates/settings" }
 settings_content = { path = "crates/settings_content" }
 settings_json = { path = "crates/settings_json" }
 settings_macros = { path = "crates/settings_macros" }
-settings_ui = { path = "crates/settings_ui" }
 shell_command_parser = { path = "crates/shell_command_parser" }
 snippet = { path = "crates/snippet" }
 snippet_provider = { path = "crates/snippet_provider" }
@@ -285,6 +284,7 @@ bongos_notify_macos = { path = "crates/bongos_notify_macos" }
 bongos_notify_model = { path = "crates/bongos_notify_model" }
 bongos_notion = { path = "crates/bongos_notion" }
 bongos_notion_model = { path = "crates/bongos_notion_model" }
+bongos_git = { path = "crates/bongos_git" }
 bongos_graph = { path = "crates/bongos_graph" }
 bongos_graph_ui = { path = "crates/bongos_graph_ui" }
 bongos_graph_model = { path = "crates/bongos_graph_model" }

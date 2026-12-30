@@ -422,6 +422,75 @@ fn local_authority_due_trigger_fires_with_no_remote_mark(cx: &mut TestAppContext
     assert_eq!((remote.swaps(), remote.reads()), (0, 0));
 }
 
+fn set_scope(cx: &mut TestAppContext, runner: Option<&str>) {
+    cx.update(|cx| {
+        bongos_lanes::EngineScope {
+            runner: runner.map(str::to_string),
+            only_kind: None,
+        }
+        .set(cx)
+    });
+}
+
+// Invariant: an engine that is not the hosted runner of the trigger's lane kind never marks or
+// fires a due workflow timer trigger; the hosted dispatcher owns it.
+#[gpui::test]
+fn remote_authority_desktop_engine_leaves_a_hosted_kind_timer_trigger_unmarked_and_unfired(
+    cx: &mut TestAppContext,
+) {
+    let bench = nightly_bench(cx);
+    let remote = Arc::new(FakeRemote::default());
+    bench.triggers.set_remote_marks(marks(&remote, "desk"));
+    bench
+        .triggers
+        .set_hosted_trigger_runner(Some("gh".to_string()));
+    set_scope(cx, None);
+
+    bench.at(hours(3));
+    bench.sweep(cx);
+
+    assert!(bench.engine.requests().is_empty());
+    assert_eq!(remote.body(&trigger_key("nightly").unwrap()), None);
+    assert_eq!(remote.swaps(), 0);
+    assert_eq!(bench.record("nightly"), crate::TriggerRecord::default());
+}
+
+#[gpui::test]
+fn remote_authority_hosted_runner_fires_and_marks_a_hosted_kind_timer_trigger(
+    cx: &mut TestAppContext,
+) {
+    let bench = nightly_bench(cx);
+    let remote = Arc::new(FakeRemote::default());
+    bench.triggers.set_remote_marks(marks(&remote, "gh"));
+    bench
+        .triggers
+        .set_hosted_trigger_runner(Some("gh".to_string()));
+    set_scope(cx, Some("gh"));
+
+    bench.at(hours(3));
+    bench.sweep(cx);
+
+    assert_eq!(bench.engine.requests().len(), 1);
+    assert!(remote.body(&trigger_key("nightly").unwrap()).is_some());
+}
+
+#[gpui::test]
+fn remote_authority_desktop_engine_still_fires_and_marks_a_local_kind_timer_trigger(
+    cx: &mut TestAppContext,
+) {
+    let bench = nightly_bench(cx);
+    let remote = Arc::new(FakeRemote::default());
+    bench.triggers.set_remote_marks(marks(&remote, "desk"));
+    bench.triggers.set_hosted_trigger_runner(None);
+    set_scope(cx, None);
+
+    bench.at(hours(3));
+    bench.sweep(cx);
+
+    assert_eq!(bench.engine.requests().len(), 1);
+    assert!(remote.body(&trigger_key("nightly").unwrap()).is_some());
+}
+
 fn consumer(action: &str) -> String {
     file(&[entry(
         "fixer",

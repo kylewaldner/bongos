@@ -14,7 +14,6 @@ path = "src/feature_flags.rs"
 [dependencies]
 collections.workspace = true
 feature_flags_macros.workspace = true
-fs.workspace = true
 gpui.workspace = true
 inventory.workspace = true
 schemars.workspace = true

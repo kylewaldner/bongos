@@ -79,6 +79,8 @@ mod selection_actions_tests;
 #[cfg(test)]
 mod server_restore_tests;
 #[cfg(test)]
+mod settings_palette_tests;
+#[cfg(test)]
 mod shell_env_key_window_tests;
 #[cfg(test)]
 mod slack_key_window_tests;
@@ -243,6 +245,10 @@ pub fn install_isearch_kill_source(cx: &mut App) {
 
 pub fn init(cx: &mut App) {
     keybindings::init(cx);
+    bongos_settings_editor::set_project_settings_opener(
+        std::rc::Rc::new(open_worktree_settings_file),
+        cx,
+    );
     #[cfg(target_os = "macos")]
     cx.on_action(|_: &Hide, cx| cx.hide());
     #[cfg(target_os = "macos")]
@@ -1222,7 +1228,8 @@ fn register_actions(
                 |_, _, _| None,
             );
         })
-        .register_action(open_project_settings_file)
+        .register_action(open_project_settings_file::<OpenProjectSettingsFile>)
+        .register_action(open_project_settings_file::<zed_actions::OpenProjectSettings>)
         .register_action(open_project_tasks_file)
         .register_action(open_project_debug_tasks_file)
         .register_action({
@@ -2551,14 +2558,35 @@ fn effective_meta_modifier(cx: &App) -> settings::MetaModifier {
 
 pub(crate) use settings::profile_key_bindings;
 
-fn open_project_settings_file(
+/// Opens the project settings file of the first folder of the project. It answers both
+/// `OpenProjectSettingsFile` and `OpenProjectSettings`, as the settings editor has no project layer.
+fn open_project_settings_file<A: gpui::Action>(
     workspace: &mut Workspace,
-    _: &OpenProjectSettingsFile,
+    _: &A,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
     open_local_file(
         workspace,
+        None,
+        local_settings_file_relative_path(),
+        initial_project_settings_content(),
+        window,
+        cx,
+    )
+}
+
+/// Opens the project settings file of the folder `worktree_id`, for `OpenSettingsAt` with a
+/// project target.
+fn open_worktree_settings_file(
+    workspace: &mut Workspace,
+    worktree_id: usize,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    open_local_file(
+        workspace,
+        Some(project::WorktreeId::from_usize(worktree_id)),
         local_settings_file_relative_path(),
         initial_project_settings_content(),
         window,
@@ -2574,6 +2602,7 @@ fn open_project_tasks_file(
 ) {
     open_local_file(
         workspace,
+        None,
         local_tasks_file_relative_path(),
         initial_tasks_content(),
         window,
@@ -2589,6 +2618,7 @@ fn open_project_debug_tasks_file(
 ) {
     open_local_file(
         workspace,
+        None,
         local_debug_file_relative_path(),
         initial_local_debug_tasks_content(),
         window,
@@ -2596,18 +2626,26 @@ fn open_project_debug_tasks_file(
     )
 }
 
+/// Opens `settings_relative_path` of the folder `worktree_id`, or of the first folder when it is
+/// `None` or no longer open, creating it with `initial_contents` when it is missing.
 fn open_local_file(
     workspace: &mut Workspace,
+    worktree_id: Option<project::WorktreeId>,
     settings_relative_path: &'static RelPath,
     initial_contents: Cow<'static, str>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
     let project = workspace.project().clone();
-    let worktree = project
-        .read(cx)
-        .visible_worktrees(cx)
-        .find_map(|tree| tree.read(cx).root_entry()?.is_dir().then_some(tree));
+    let is_dir = |tree: &Entity<project::Worktree>| {
+        tree.read(cx)
+            .root_entry()
+            .is_some_and(|entry| entry.is_dir())
+    };
+    let worktree = worktree_id
+        .and_then(|id| project.read(cx).worktree_for_id(id, cx))
+        .filter(is_dir)
+        .or_else(|| project.read(cx).visible_worktrees(cx).find(is_dir));
     if let Some(worktree) = worktree {
         let tree_id = worktree.read(cx).id();
         cx.spawn_in(window, async move |workspace, cx| {

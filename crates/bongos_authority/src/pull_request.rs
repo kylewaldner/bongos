@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bongos_git::gh::{Credentials, GhClass, GhCommand, GhFailure, GhPolicy, GhRunError};
 use bongos_project_repo::{
     FetchedMain, MergedRequest, RemoteLanding, RemoteLock, RemoteMain, RequestToSend, SentRequest,
     StateError,
@@ -101,11 +102,9 @@ impl GhPullRequests {
             return Ok(repository);
         }
         let url = if plain(&remote).is_ok() && !remote.contains(':') {
-            let output = util::command::new_command("git")
+            let output = bongos_git::GitCommand::new("git", &bongos_git::EnvPolicy::PLAIN)
                 .current_dir(&directory)
                 .args(["remote", "get-url", remote.as_str()])
-                .stdin(util::command::Stdio::null())
-                .kill_on_drop(true)
                 .output()
                 .await
                 .map_err(|error| StateError::Denied(format!("running git: {error}")))?;
@@ -133,42 +132,34 @@ impl GhPullRequests {
         let program = self.program.clone();
         Box::pin(async move {
             let repository = Self::repository(directory.clone(), remote).await?;
-            let output = util::command::new_command(program)
-                .current_dir(directory)
+            let result = GhCommand::new(&program, &GhPolicy::PLAIN, Credentials::CliLogin)
+                .current_dir(&directory)
                 .args(arguments(&repository))
-                .stdin(util::command::Stdio::null())
-                .kill_on_drop(true)
-                .output()
-                .await
-                .map_err(|error| StateError::RemoteUnreachable(format!("running gh: {error}")))?;
-            if output.status.success() {
-                Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-            } else {
-                Err(gh_failure(String::from_utf8_lossy(&output.stderr).trim()))
+                .run(futures::future::pending())
+                .await;
+            match result {
+                Ok(stdout) => Ok(stdout.trim().to_string()),
+                Err(GhRunError::Failed(failure)) => Err(gh_failure(&failure)),
+                Err(GhRunError::Spawn(error) | GhRunError::Read(error)) => Err(
+                    StateError::RemoteUnreachable(format!("running gh: {error}")),
+                ),
+                Err(error @ GhRunError::TimedOut) => Err(StateError::RemoteUnreachable(format!(
+                    "running gh: {error}"
+                ))),
             }
         })
     }
 }
 
-/// The error of a `gh` command that failed with `stderr`: the network's failures are an
-/// unreachable remote, anything else a refusal.
-pub fn gh_failure(stderr: &str) -> StateError {
-    const NETWORK: [&str; 9] = [
-        "could not resolve host",
-        "no such host",
-        "timeout",
-        "timed out",
-        "connection refused",
-        "connection reset",
-        "network is unreachable",
-        "dial tcp",
-        "tls handshake",
-    ];
-    let lower = stderr.to_lowercase();
-    if NETWORK.iter().any(|words| lower.contains(words)) {
-        StateError::RemoteUnreachable(stderr.to_string())
+/// The error of a failed `gh` command: a failure [`classify`](bongos_git::gh::classify) finds
+/// offline (a network phrase) is an unreachable remote, whatever else its text names; anything
+/// else is a refusal. The text is the trimmed error output.
+pub fn gh_failure(failure: &GhFailure) -> StateError {
+    let text = failure.stderr.trim().to_string();
+    if failure.has(GhClass::Offline) {
+        StateError::RemoteUnreachable(text)
     } else {
-        StateError::Denied(stderr.to_string())
+        StateError::Denied(text)
     }
 }
 

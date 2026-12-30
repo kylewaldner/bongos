@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use bongos_git::gh::classify;
 use bongos_project_repo::{
     AuthoritySystem as _, ChangeState, CheckInput, CheckOutcome, CheckPhase, HistoryKind,
     LandingCheck, LandingResult, ProjectRepo, SENT_AS_PULL_REQUEST, StateError,
@@ -476,18 +477,100 @@ fn the_repository_is_read_from_the_remote_url() {
 
 #[test]
 fn a_network_failure_of_gh_is_an_unreachable_remote() {
+    let failure = |stderr: &str| gh_failure(&classify(Some(1), stderr));
     assert!(matches!(
-        gh_failure("error connecting to api.github.com: could not resolve host"),
+        failure("error connecting to api.github.com: could not resolve host"),
         StateError::RemoteUnreachable(_)
     ));
     assert!(matches!(
-        gh_failure("Post https://api.github.com/graphql: dial tcp: i/o timeout"),
+        failure("Post https://api.github.com/graphql: dial tcp: i/o timeout"),
         StateError::RemoteUnreachable(_)
     ));
     assert!(matches!(
-        gh_failure("GraphQL: Resource not accessible by integration"),
+        failure("GraphQL: Resource not accessible by integration"),
         StateError::Denied(_)
     ));
+}
+
+#[test]
+fn every_gh_failure_maps_offline_to_unreachable_and_the_rest_to_denied() {
+    // (exit, error output, unreachable)
+    let rows: &[(Option<i32>, &str, bool)] = &[
+        // Every offline phrase.
+        (Some(1), "Could not resolve host: api.github.com", true),
+        (Some(1), "dial tcp 140.82.112.6:443: connect", true),
+        (Some(1), "request timeout", true),
+        (Some(1), "operation timed out", true),
+        (Some(1), "connect: connection refused", true),
+        (Some(1), "connect: network is unreachable", true),
+        (Some(1), "connect: no route to host", true),
+        (Some(1), "net/http: TLS handshake failure", true),
+        (Some(1), "read: connection reset by peer", true),
+        (Some(1), "Temporary failure in name resolution", true),
+        (Some(1), "error connecting to api.github.com", true),
+        (Some(1), "lookup api.github.com: no such host", true),
+        (Some(1), "read tcp: i/o timeout", true),
+        // A run stopped by a signal, with no network phrase, is a refusal.
+        (None, "", false),
+        (
+            None,
+            "GraphQL: Resource not accessible by integration",
+            false,
+        ),
+        // Every other class, and no class at all.
+        (Some(4), "HTTP 401: Bad credentials", false),
+        (
+            Some(1),
+            "To get started with GitHub CLI, run: gh auth login",
+            false,
+        ),
+        (
+            Some(1),
+            "HTTP 403: Resource not accessible by integration",
+            false,
+        ),
+        (Some(1), "API rate limit exceeded for user", false),
+        (Some(1), "HTTP 404: Not Found", false),
+        (Some(1), "GraphQL: Could not resolve to a Repository", false),
+        (Some(1), "could not assign user: 'someone' not found", false),
+        (Some(127), "", false),
+        (Some(127), "gh: command not found", false),
+        (
+            Some(1),
+            "a pull request for branch \"x\" already exists",
+            false,
+        ),
+        (Some(1), "", false),
+        // A server error is a refusal, not an unreachable remote.
+        (Some(1), "HTTP 503: Service Unavailable", false),
+        // Mixed texts: an offline phrase wins over any other class.
+        (Some(1), "HTTP 403 after dial tcp: i/o timeout", true),
+        (
+            Some(1),
+            "HTTP 404: Not Found (error connecting to api.github.com)",
+            true,
+        ),
+        (
+            Some(4),
+            "bad credentials; then connection reset by peer",
+            true,
+        ),
+        (Some(1), "API rate limit exceeded; request timed out", true),
+        (
+            Some(127),
+            "gh: no such file or directory; no route to host",
+            true,
+        ),
+    ];
+    for (exit, stderr, unreachable) in rows {
+        let error = gh_failure(&classify(*exit, stderr));
+        match (&error, unreachable) {
+            (StateError::RemoteUnreachable(text), true) | (StateError::Denied(text), false) => {
+                assert_eq!(text, stderr.trim(), "{exit:?} {stderr:?}");
+            }
+            _ => panic!("{exit:?} {stderr:?} gave {error:?}"),
+        }
+    }
 }
 
 #[test]
@@ -656,4 +739,48 @@ async fn a_document_write_is_refused_on_an_authority_that_lands_by_pull_request(
     assert_eq!(remote.value(&format!("refs/heads/{}", copy.branch)), None);
     assert!(forge.opened.lock().is_empty());
     assert_eq!(remote.main().as_deref(), Some(remote.initial.as_str()));
+}
+
+// The remote's address is read from the named directory's repository, whatever git variables the
+// process inherited.
+#[cfg(unix)]
+#[test]
+fn the_remote_url_is_the_named_directorys_whatever_git_variables_are_inherited() {
+    let test = "pull_request_tests::the_remote_url_is_the_named_directorys_whatever_git_variables_are_inherited";
+    if bongos_git::testing::in_hostile_child() {
+        let work = std::path::PathBuf::from(
+            std::env::var_os(bongos_git::testing::WORK_VARIABLE).expect("the work directory"),
+        );
+        let (directory, program) = fake_gh(r#"{"mergedAt":null,"state":"OPEN"}"#, false);
+        let requests = GhPullRequests::new(work, "origin".to_string()).with_program(program);
+        futures::executor::block_on(requests.state(42)).unwrap();
+        assert_eq!(
+            recorded_arguments(&directory),
+            view_arguments("github.com/owner/work", 42)
+        );
+        return;
+    }
+    let decoy = bongos_test_support::git::TempRepo::new();
+    decoy.commit_all("decoy");
+    decoy.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/owner/decoy.git",
+    ]);
+    let work = bongos_test_support::git::TempRepo::new();
+    work.commit_all("work");
+    work.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/owner/work.git",
+    ]);
+    let output = bongos_git::testing::hostile_child(test, decoy.path(), work.path());
+    assert!(
+        bongos_git::testing::passed(&output),
+        "the child run failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
