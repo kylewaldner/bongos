@@ -258,7 +258,7 @@ impl StoreSupervision {
     }
 
     fn git(&self, args: &[&str]) -> Result<String> {
-        let output = futures::executor::block_on(
+        let output = bongos_git::run_blocking(
             self.repo
                 .git()
                 .run_raw(&self.repo.location().repository, args),

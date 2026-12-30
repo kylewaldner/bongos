@@ -1243,3 +1243,44 @@ fn an_installed_roll_answers_its_projects_lanes_and_the_hub_until_released(
         JobCommit::Use("c2".into())
     );
 }
+
+/// A git failure read through `ProjectRepoRoll` reaches the roll as git's own words, unchanged.
+#[test]
+fn project_repo_roll_reports_a_failed_git_log_as_git_said_it() {
+    use bongos_project_repo::{
+        CreateRequest, Git, LayoutTemplates, ProjectRepo, RepositoryLocations,
+    };
+
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap();
+    let mut locations =
+        RepositoryLocations::load(root.join("state").join("project-repositories.toml")).unwrap();
+    let repo = bongos_git::run_blocking(ProjectRepo::create_with(
+        CreateRequest {
+            title: "Roll".to_string(),
+            folder: root.join("roll"),
+            layout: LayoutTemplates::default(),
+            repositories: Vec::new(),
+            remote: None,
+        },
+        &mut locations,
+        || Git::locate().map(Git::isolated),
+    ))
+    .unwrap();
+    let roll = crate::roll_coordinator::ProjectRepoRoll(repo);
+    let landing = Landing {
+        seq: 1,
+        commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
+        change_id: String::new(),
+        subject: String::new(),
+    };
+
+    let error = crate::roll_coordinator::RollRepo::details(&roll, &landing)
+        .err()
+        .expect("a missing commit cannot be read");
+
+    assert_eq!(
+        error,
+        "git log -1 --format=%ct%n%B 0123456789abcdef0123456789abcdef01234567 failed: fatal: bad object 0123456789abcdef0123456789abcdef01234567"
+    );
+}

@@ -4634,6 +4634,7 @@ dependencies = [
  "bongos_confine",
  "bongos_core",
  "bongos_engine_host",
+ "bongos_git",
  "bongos_hosted_model",
  "bongos_inbox_model",
  "bongos_lanes",
