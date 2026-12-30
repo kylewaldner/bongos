@@ -25,7 +25,8 @@ NOTION_MODEL = "crates/bongos_notion_model/"
 DENIED_HELPERS = re.compile(
     r"\bfn\s+loopback_url\b|\bfn\s+resolve_endpoint\b|\bRedirectPolicy::NoFollow\b|\bMAX_RESPONSE_BYTES\b"
 )
-PULLDOWN = re.compile(r"\bpulldown_cmark\b")
+NO_FOLLOW = re.compile(r"\bRedirectPolicy::NoFollow\b")
+PULLDOWN = re.compile(r"\bpulldown[-_]cmark\b")
 PINNED_CALL = re.compile(r"\bpinned::ensure_installed\b")
 PINNED_IMPORT = re.compile(r"\bpinned::\{[^}]*?\bensure_installed\b[^}]*\}")
 
@@ -67,9 +68,10 @@ def scan_files(root):
                 is_rust
                 and rel.startswith("crates/bongos_")
                 and not rel.startswith(CORE)
-                and rel not in HELPER_ALLOWED
             ):
                 for match in DENIED_HELPERS.finditer(text):
+                    if rel in HELPER_ALLOWED and NO_FOLLOW.fullmatch(match.group(0)):
+                        continue
                     problems.append(
                         f"{rel}:{line_of(text, match.start())}: {match.group(0)} belongs to bongos_integration_core"
                     )

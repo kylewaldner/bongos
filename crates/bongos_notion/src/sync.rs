@@ -108,7 +108,7 @@ impl NotionSync {
     /// What the integrations list shows for Notion.
     pub fn status(&self) -> IntegrationStatus {
         IntegrationStatus {
-            name: "Notion",
+            name: "notion",
             state: self.link.state(),
             detail: None,
             chips: Vec::new(),
@@ -191,7 +191,18 @@ impl NotionSync {
     }
 }
 
+/// The status last handed to [`IntegrationStatuses`], so an unchanged one is not sent again.
+#[derive(Default)]
+struct PublishedStatus(Option<IntegrationStatus>);
+
+impl Global for PublishedStatus {}
+
 pub(crate) fn publish_status_value(status: IntegrationStatus, cx: &mut App) {
+    let published = cx.default_global::<PublishedStatus>();
+    if published.0.as_ref() == Some(&status) {
+        return;
+    }
+    published.0 = Some(status.clone());
     IntegrationStatuses::init(cx);
     IntegrationStatuses::global(cx).update(cx, |statuses, cx| statuses.publish(status, cx));
 }

@@ -94,6 +94,19 @@ class IntegrationCoreCheck(unittest.TestCase):
             {"crates/bongos_notion_model/Cargo.toml": "[dependencies]\npulldown_cmark.workspace = true\n"},
             "Cargo.toml:2",
         )
+        self.assert_fails(
+            {"crates/bongos_notion_model/Cargo.toml": "[dependencies]\npulldown-cmark.workspace = true\n"},
+            "Cargo.toml:2",
+        )
+
+    def test_allowed_client_tests_still_deny_other_helpers(self):
+        self.assert_fails(
+            {"crates/bongos_notion/src/client_tests.rs": "fn loopback_url() {}\n"}, "client_tests.rs:1"
+        )
+        code, output = self.run_check(
+            {"crates/bongos_notion/src/client_tests.rs": "let p = RedirectPolicy::NoFollow;\n"}
+        )
+        self.assertEqual((code, output), (0, ""))
 
     def test_pulldown_cmark_is_fine_elsewhere(self):
         code, _ = self.run_check({"crates/bongos_markdown_model/src/m.rs": "use pulldown_cmark::Parser;\n"})

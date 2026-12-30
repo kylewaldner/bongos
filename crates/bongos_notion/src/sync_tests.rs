@@ -97,7 +97,7 @@ fn status_publishes_no_token_then_ready_then_no_token(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let statuses = IntegrationStatuses::global(cx);
         assert_eq!(
-            statuses.read(cx).get("Notion").map(|s| s.state),
+            statuses.read(cx).get("notion").map(|s| s.state),
             Some(LinkState::NoToken)
         );
         let notified = notified.clone();
@@ -115,7 +115,7 @@ fn status_publishes_no_token_then_ready_then_no_token(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let statuses = IntegrationStatuses::global(cx);
         assert_eq!(
-            statuses.read(cx).get("Notion").map(|s| s.state),
+            statuses.read(cx).get("notion").map(|s| s.state),
             Some(LinkState::Ready)
         );
         let entity = NotionSync::global(cx);
@@ -123,7 +123,7 @@ fn status_publishes_no_token_then_ready_then_no_token(cx: &mut TestAppContext) {
         let status = entity.read(cx).status();
         crate::sync::publish_status_value(status, cx);
         assert_eq!(
-            statuses.read(cx).get("Notion").map(|s| s.state),
+            statuses.read(cx).get("notion").map(|s| s.state),
             Some(LinkState::NoToken)
         );
     });
@@ -142,4 +142,34 @@ fn a_dropped_guard_frees_the_document_for_a_new_claim(cx: &mut TestAppContext) {
         assert!(!sync.is_busy(path));
         assert!(sync.claim_document(path, "Held").is_ok());
     });
+}
+
+#[gpui::test]
+fn publishing_an_identical_status_notifies_once(cx: &mut TestAppContext) {
+    use bongos_integration_gpui::IntegrationStatuses;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    install_sync(cx);
+    let notified = Rc::new(Cell::new(0usize));
+    cx.update(|cx| {
+        let statuses = IntegrationStatuses::global(cx);
+        let notified = notified.clone();
+        cx.observe(&statuses, move |_, _| notified.set(notified.get() + 1))
+            .detach();
+        let status = NotionSync::global(cx).read(cx).status();
+        crate::sync::publish_status_value(status.clone(), cx);
+        crate::sync::publish_status_value(status, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(notified.get(), 0, "init already published this status");
+    cx.update(|cx| {
+        let entity = NotionSync::global(cx);
+        entity.update(cx, |sync, _| sync.set_has_token(true));
+        let status = entity.read(cx).status();
+        crate::sync::publish_status_value(status.clone(), cx);
+        crate::sync::publish_status_value(status, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(notified.get(), 1);
 }
