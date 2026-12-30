@@ -39,6 +39,29 @@ pub enum HealError {
     /// The run has no failure to heal.
     #[error("run {run} has no failure to heal")]
     RunHasNoFailure { run: String },
+    /// The landing seam has no state of the heal run.
+    #[error("the state of heal run {run} cannot be read")]
+    RunStateUnreadable { run: String },
+    /// The landing seam has no change of the heal.
+    #[error("the change of {heal} cannot be read")]
+    ChangeUnreadable { heal: String },
+    /// Landing is not wired for the change.
+    #[error("landing {change} is not available")]
+    LandingUnavailable { change: String },
+    /// Reviewing the change again is not wired.
+    #[error("reviewing {change} again is not available")]
+    ReviewAgainUnavailable { change: String },
+    /// The engine has no record of the heal run.
+    #[error("the heal run {run} has no record here")]
+    RunHasNoRecord { run: String },
+    /// The heal's working copy has no open change.
+    #[error("the working copy of {heal} has no open change")]
+    NoOpenChange { heal: String },
+    /// The heal workflow cannot start a review alone.
+    #[error(
+        "the heal workflow has no review-only start, so the rebased change {change} is not reviewed again"
+    )]
+    NoReviewOnlyStart { change: String },
     /// A refusal that carries its own text (a lower layer still gives it as a string).
     #[error("{0}")]
     Refused(String),
@@ -140,6 +163,51 @@ mod tests {
         assert_eq!(
             HealError::RunHasNoFailure { run: "r1".into() }.to_string(),
             "run r1 has no failure to heal"
+        );
+    }
+
+    #[test]
+    fn landing_seam_variants_keep_their_text() {
+        assert_eq!(
+            HealError::RunStateUnreadable { run: "r1".into() }.to_string(),
+            "the state of heal run r1 cannot be read"
+        );
+        assert_eq!(
+            HealError::ChangeUnreadable { heal: "h1".into() }.to_string(),
+            "the change of h1 cannot be read"
+        );
+        assert_eq!(
+            HealError::LandingUnavailable {
+                change: "c1".into()
+            }
+            .to_string(),
+            "landing c1 is not available"
+        );
+        assert_eq!(
+            HealError::ReviewAgainUnavailable {
+                change: "c1".into()
+            }
+            .to_string(),
+            "reviewing c1 again is not available"
+        );
+    }
+
+    #[test]
+    fn wiring_landing_variants_keep_their_text() {
+        assert_eq!(
+            HealError::RunHasNoRecord { run: "r1".into() }.to_string(),
+            "the heal run r1 has no record here"
+        );
+        assert_eq!(
+            HealError::NoOpenChange { heal: "h1".into() }.to_string(),
+            "the working copy of h1 has no open change"
+        );
+        assert_eq!(
+            HealError::NoReviewOnlyStart {
+                change: "c1".into()
+            }
+            .to_string(),
+            "the heal workflow has no review-only start, so the rebased change c1 is not reviewed again"
         );
     }
 

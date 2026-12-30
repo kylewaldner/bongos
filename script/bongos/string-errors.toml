@@ -238,7 +238,7 @@ string_results = 3
 text_matches = 0
 
 [crates.bongos_supervision]
-string_results = 159
+string_results = 136
 text_matches = 3
 
 [crates.bongos_supervision_model]

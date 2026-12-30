@@ -29,7 +29,7 @@ impl Coordinator {
             let end = self.decide_landing(&heal, change_id, event)?;
             (heal.heal_id, end)
         };
-        self.after(&heal_id, end)
+        Ok(self.after(&heal_id, end)?)
     }
 
     fn decide_landing(
@@ -91,12 +91,17 @@ impl Coordinator {
                     "refused by compatibility-mark: landing requested again without the mark"
                         .to_string(),
                 )?;
-                self.land_recorded(&active, change_id, "landing was not requested again", true)
+                Ok(self.land_recorded(
+                    &active,
+                    change_id,
+                    "landing was not requested again",
+                    true,
+                )?)
             }
             LandingEvent::Refused { reasons } => {
                 record(&mut active, &mut landing, "refused: escalated".to_string())?;
                 let why = format!("escalated: landing refused: {}", reasons.join("; "));
-                self.leave_proposal(&active, why, Some(change_id), true)
+                Ok(self.leave_proposal(&active, why, Some(change_id), true)?)
             }
             LandingEvent::Waiting { reason, .. }
                 if landing.review_rounds < landing.review_limit =>
@@ -116,12 +121,12 @@ impl Coordinator {
                 )?;
                 let why =
                     format!("proposal: waiting for a person ({reason}); review rounds used up");
-                self.leave_proposal(&active, why, Some(change_id), true)
+                Ok(self.leave_proposal(&active, why, Some(change_id), true)?)
             }
             LandingEvent::Conflict { files } => {
                 record(&mut active, &mut landing, "conflict: escalated".to_string())?;
                 let why = format!("escalated: the change conflicts in {}", files.join(", "));
-                self.leave_proposal(&active, why, Some(change_id), true)
+                Ok(self.leave_proposal(&active, why, Some(change_id), true)?)
             }
             LandingEvent::Ended { reason } => {
                 // Landing ended the change: its row says proposal (no hook of the healer approves
@@ -163,7 +168,7 @@ impl Coordinator {
             .review_again(self.project(), active, change_id)
         {
             let why = format!("escalated: the change could not be reviewed again: {error}");
-            return self.leave_proposal(active, why, Some(change_id), false);
+            return Ok(self.leave_proposal(active, why, Some(change_id), false)?);
         }
         Ok(HealEnd::Reviewing {
             change_id: change_id.to_string(),
@@ -210,7 +215,8 @@ impl Coordinator {
             let active = record("landing requested again without the mark")?;
             return self
                 .land_recorded(&active, change_id, "landing was not requested again", true)
-                .map(Some);
+                .map(Some)
+                .map_err(String::from);
         }
         if *now != ChangeNow::Open || !self.shipped_fix(change_id)? {
             return Ok(None);
@@ -219,6 +225,7 @@ impl Coordinator {
         let active = record("landing requested")?;
         self.land_recorded(&active, change_id, "landing was not requested", false)
             .map(Some)
+            .map_err(String::from)
     }
 
     /// The change `change_id` has a review row that said ship and a row that says fix.
