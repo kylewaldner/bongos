@@ -50,7 +50,7 @@ use bongos_hosted::progress::{
 };
 use bongos_hosted::requirements::{PresenceOptions, repo_ref_of_url};
 use bongos_hosted::triggers::{HostedTriggers, TriggerEffects, TriggerSweep};
-use bongos_hosted::verify_job::{RunnerChecks, VerifyInput, run_verify_job};
+use bongos_hosted::verify_job::{RunnerChecks, VerifyInput};
 use bongos_hosted::watch::WatchSeams;
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::cache_paths::clone_keep_report;
