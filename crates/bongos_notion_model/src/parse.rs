@@ -22,8 +22,7 @@
 
 use std::ops::Range;
 
-use bongos_markdown_model::{CodeBlockStyle, ListKind, Node, NodeKind};
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use bongos_markdown_model::{CodeBlockStyle, InlineRun, ListKind, Node, NodeKind};
 use serde_json::{Value, json};
 
 use crate::api::{ApiError, NewBlock};
@@ -225,68 +224,29 @@ fn split_rich_text(items: &[RichText]) -> Result<Vec<RichText>, ApiError> {
     Ok(out)
 }
 
-/// The pulldown-cmark options of the parse. They are the Markdown model's (`OPTIONS` in its
-/// `parse.rs`: tables, strikethrough and task lists), so the events read here for inline content
-/// line up one to one with the nodes of `bongos_markdown_model::structure`.
-const OPTIONS: Options = Options::ENABLE_TABLES
-    .union(Options::ENABLE_STRIKETHROUGH)
-    .union(Options::ENABLE_TASKLISTS);
-
 /// Parses a markdown file into its title and blocks.
 ///
-/// The blocks come from the Markdown model's block view (`bongos_markdown_model::structure`):
-/// its nodes give each block's kind, nesting and byte range. Inline content (rich text, a code
-/// block's body, a task item's check box, an image paragraph) still comes from the parser's events
-/// inside each node.
+/// Everything comes from the Markdown model's block view (`bongos_markdown_model::structure`):
+/// its nodes give each block's kind, nesting and byte range, and their inline runs give the rich
+/// text. Nothing here reads markdown syntax again, except the spans of source kept as they are.
 pub fn document(markdown: &str) -> ParsedDoc {
-    let events = events(markdown);
     let structure = bongos_markdown_model::structure(markdown);
-    let spans =
-        Tree::new(markdown, &events).and_then(|tree| Some((tree.spans(structure.blocks())?, tree)));
-    debug_assert!(
-        spans.is_some(),
-        "the block view and the events of {markdown:?} disagree"
-    );
-    let blocks = match spans {
-        Some((spans, tree)) => tree.blocks(&spans),
-        // Never expected, as both come from one parser with the same options: keep the whole
-        // text as one paragraph rather than lose any of it.
-        None => Some(source_paragraph(markdown, 0..markdown.len()))
-            .filter(|block| !block.rich_text.is_empty())
-            .into_iter()
-            .collect(),
-    };
-    finish(markdown, &events, blocks)
-}
-
-/// The parser's events over `markdown`, each with its byte range.
-pub(crate) fn events(markdown: &str) -> Vec<(Event<'_>, Range<usize>)> {
-    Parser::new_ext(markdown, OPTIONS)
-        .into_offset_iter()
-        .collect()
-}
-
-/// The document of `blocks`: the first block is the title when it is a level-1 ATX heading on the
-/// first non-blank line.
-pub(crate) fn finish(
-    markdown: &str,
-    events: &[(Event, Range<usize>)],
-    mut blocks: Vec<LocalBlock>,
-) -> ParsedDoc {
-    let first_is_title = match events.first() {
-        Some((
-            Event::Start(Tag::Heading {
-                level: HeadingLevel::H1,
-                ..
-            }),
-            range,
-        )) => {
-            markdown[..range.start].trim().is_empty()
-                && markdown[range.start..].trim_start().starts_with('#')
-        }
-        _ => false,
-    };
-    let loose_source = loose_source(markdown, events);
+    let nodes = structure.blocks();
+    let tree = Tree { src: markdown };
+    let mut blocks = tree.blocks(nodes);
+    // The first block is the title when it is a level-1 ATX heading on the first non-blank line.
+    let first_is_title = nodes.first().is_some_and(|node| {
+        matches!(
+            node.kind,
+            NodeKind::Heading {
+                level: 1,
+                setext: false
+            }
+        ) && markdown
+            .get(..node.range.start)
+            .is_some_and(|before| before.trim().is_empty())
+    });
+    let loose_source = loose_source(markdown, nodes);
     let mut title = None;
     let mut title_source = None;
     if first_is_title && !blocks.is_empty() {
@@ -302,23 +262,8 @@ pub(crate) fn finish(
     }
 }
 
-/// The non-blank source between and around the top-level constructs of `events`.
-fn loose_source(markdown: &str, events: &[(Event, Range<usize>)]) -> Vec<String> {
-    let mut covered: Vec<Range<usize>> = Vec::new();
-    let mut depth = 0usize;
-    for (event, range) in events {
-        match event {
-            Event::Start(_) => {
-                if depth == 0 {
-                    covered.push(range.clone());
-                }
-                depth += 1;
-            }
-            Event::End(_) => depth = depth.saturating_sub(1),
-            _ if depth == 0 => covered.push(range.clone()),
-            _ => {}
-        }
-    }
+/// The non-blank source between and around the top-level `nodes`.
+fn loose_source(markdown: &str, nodes: &[Node]) -> Vec<String> {
     let mut out = Vec::new();
     let mut at = 0;
     let mut push_gap = |from: usize, to: usize| {
@@ -330,11 +275,11 @@ fn loose_source(markdown: &str, events: &[(Event, Range<usize>)]) -> Vec<String>
             out.push(gap.replace("\r\n", "\n"));
         }
     };
-    for range in covered {
-        if range.start > at {
-            push_gap(at, range.start);
+    for node in nodes {
+        if node.range.start > at {
+            push_gap(at, node.range.start);
         }
-        at = at.max(range.end);
+        at = at.max(node.range.end);
     }
     push_gap(at, markdown.len());
     out
@@ -373,7 +318,7 @@ pub(crate) fn dedented(src: &str, range: Range<usize>) -> Option<String> {
 }
 
 /// Where an indented code block starting its text at `start` starts its line's indentation:
-/// pulldown-cmark starts the block's range after its four-space indent, which is part of the
+/// the block view starts the block's range after its four-space indent, which is part of the
 /// block's meaning. `None` when the indent is not four spaces (a tab).
 pub(crate) fn indented_code_start(src: &str, start: usize) -> Option<usize> {
     let line_start = src.get(..start)?.rfind('\n').map_or(0, |index| index + 1);
@@ -431,114 +376,32 @@ fn source_paragraph(src: &str, range: Range<usize>) -> LocalBlock {
     LocalBlock::with_text(BlockKind::Paragraph, inline.finish()).keyed()
 }
 
-/// A node of the block view with the indexes of its events.
-struct Span<'n> {
-    node: &'n Node,
-    /// The index of the node's start event (its rule event for a thematic break).
-    start: usize,
-    /// The index of the node's end event (`start` for a thematic break).
-    end: usize,
-    children: Vec<Span<'n>>,
+/// The rich text of inline `runs`.
+fn rich_text(runs: &[InlineRun]) -> Vec<RichText> {
+    let mut inline = Inline::default();
+    inline.runs(runs);
+    inline.finish()
 }
 
-/// The source and its events, which the block view's nodes index into.
-struct Tree<'a, 'e> {
+/// Whether `runs` hold an image at any depth.
+fn has_image(runs: &[InlineRun]) -> bool {
+    runs.iter()
+        .any(|run| matches!(run, InlineRun::Image { .. }) || has_image(run.children()))
+}
+
+/// The source the block view's nodes index into.
+struct Tree<'a> {
     src: &'a str,
-    events: &'e [(Event<'a>, Range<usize>)],
-    /// For each start event, the index of its end event; for a rule, its own index.
-    end_of: Vec<usize>,
-    /// The indexes of the events that open a node of the block view, in order.
-    node_events: Vec<usize>,
 }
 
-impl<'a, 'e> Tree<'a, 'e> {
-    /// `None` when the events are not balanced.
-    fn new(src: &'a str, events: &'e [(Event<'a>, Range<usize>)]) -> Option<Self> {
-        let mut end_of = vec![0; events.len()];
-        let mut open = Vec::new();
-        let mut node_events = Vec::new();
-        for (index, (event, _)) in events.iter().enumerate() {
-            match event {
-                Event::Start(tag) => {
-                    if opens_node(tag) {
-                        node_events.push(index);
-                    }
-                    open.push(index);
-                }
-                Event::End(_) => {
-                    let start = open.pop()?;
-                    end_of[start] = index;
-                }
-                Event::Rule => {
-                    node_events.push(index);
-                    end_of[index] = index;
-                }
-                _ => {}
-            }
-        }
-        open.is_empty().then_some(Tree {
-            src,
-            events,
-            end_of,
-            node_events,
-        })
-    }
-
-    /// The nodes with their events; `None` when the two do not line up one to one.
-    fn spans<'n>(&self, nodes: &'n [Node]) -> Option<Vec<Span<'n>>> {
-        let mut next = self.node_events.iter().copied();
-        let spans = self.spans_of(nodes, &mut next)?;
-        next.next().is_none().then_some(spans)
-    }
-
-    fn spans_of<'n>(
-        &self,
-        nodes: &'n [Node],
-        next: &mut impl Iterator<Item = usize>,
-    ) -> Option<Vec<Span<'n>>> {
-        let mut out = Vec::with_capacity(nodes.len());
-        for node in nodes {
-            let start = next.next()?;
-            let (event, range) = self.events.get(start)?;
-            if range.start != node.range.start || !node_matches(&node.kind, event) {
-                return None;
-            }
-            let children = self.spans_of(&node.children, next)?;
-            out.push(Span {
-                node,
-                start,
-                end: self.end_of[start],
-                children,
-            });
-        }
-        Some(out)
-    }
-
-    fn event(&self, index: usize) -> Option<&Event<'a>> {
-        self.events.get(index).map(|(event, _)| event)
-    }
-
-    /// Feeds the events `from..to` to `inline`.
-    fn feed(&self, inline: &mut Inline, from: usize, to: usize) {
-        for (event, _) in self.events.get(from..to).unwrap_or_default() {
-            inline.feed(event);
-        }
-    }
-
-    /// The rich text of the events `from..to`.
-    fn inline(&self, from: usize, to: usize) -> Vec<RichText> {
-        let mut inline = Inline::default();
-        self.feed(&mut inline, from, to);
-        inline.finish()
-    }
-
-    /// The blocks of `spans`, siblings in the block view.
-    fn blocks(&self, spans: &[Span]) -> Vec<LocalBlock> {
+impl Tree<'_> {
+    /// The blocks of `nodes`, siblings in the block view.
+    fn blocks(&self, nodes: &[Node]) -> Vec<LocalBlock> {
         let mut out = Vec::new();
-        for span in spans {
-            match span.node.kind {
-                NodeKind::ThematicBreak => out.push(self.divider(span.node)),
-                _ => self.block(span, &mut out),
+        for node in nodes {
+            match node.kind {
+                NodeKind::ThematicBreak => out.push(self.divider(node)),
+                _ => self.block(node, &mut out),
             }
         }
         out
@@ -552,9 +415,8 @@ impl<'a, 'e> Tree<'a, 'e> {
         divider
     }
 
-    /// Pushes what the block of `span` becomes.
-    fn block(&self, span: &Span, out: &mut Vec<LocalBlock>) {
-        let node = span.node;
+    /// Pushes what the block of `node` becomes.
+    fn block(&self, node: &Node, out: &mut Vec<LocalBlock>) {
         let range = node.range.clone();
         let first = out.len();
         // A list pushes one block per item; `item` sets each one's source.
@@ -566,18 +428,17 @@ impl<'a, 'e> Tree<'a, 'e> {
             _ => Some(range.start),
         };
         match &node.kind {
-            NodeKind::Paragraph => self.paragraph(span, out),
+            NodeKind::Paragraph => self.paragraph(node, out),
             NodeKind::Heading { level, .. } => {
-                let items = self.inline(span.start + 1, span.end);
                 let kind = match level {
                     1 => BlockKind::Heading1,
                     2 => BlockKind::Heading2,
                     _ => BlockKind::Heading3,
                 };
-                out.push(LocalBlock::with_text(kind, items).keyed());
+                out.push(LocalBlock::with_text(kind, rich_text(&node.inlines)).keyed());
             }
             NodeKind::BlockQuote => {
-                let inner = self.blocks(&span.children);
+                let inner = self.blocks(&node.children);
                 let all_paragraphs = !inner.is_empty()
                     && inner.iter().all(|block| {
                         block.kind == BlockKind::Paragraph && block.placeholder.is_none()
@@ -595,16 +456,22 @@ impl<'a, 'e> Tree<'a, 'e> {
                     out.push(source_paragraph(self.src, range.clone()));
                 }
             }
-            NodeKind::CodeBlock(style) => out.push(self.code(span, style)),
+            NodeKind::CodeBlock(style) => out.push(code(node, style)),
             NodeKind::List { kind, .. } => {
                 let ordered = matches!(kind, ListKind::Ordered { .. });
-                for item in &span.children {
-                    if matches!(item.node.kind, NodeKind::ListItem { .. }) {
+                debug_assert!(
+                    node.children
+                        .iter()
+                        .all(|item| matches!(item.kind, NodeKind::ListItem { .. })),
+                    "a list holds only items"
+                );
+                for item in &node.children {
+                    if matches!(item.kind, NodeKind::ListItem { .. }) {
                         out.push(self.item(item, ordered));
                     }
                 }
             }
-            NodeKind::Table { .. } => out.push(self.table(span)),
+            NodeKind::Table { .. } => out.push(table(node)),
             // HTML, and anything else bongos cannot write.
             _ => out.push(source_paragraph(self.src, range.clone())),
         }
@@ -616,17 +483,13 @@ impl<'a, 'e> Tree<'a, 'e> {
         }
     }
 
-    fn paragraph(&self, span: &Span, out: &mut Vec<LocalBlock>) {
-        if let Some(image) = self.image_paragraph(span) {
+    fn paragraph(&self, node: &Node, out: &mut Vec<LocalBlock>) {
+        if let Some(image) = image_paragraph(node) {
             out.push(image);
             return;
         }
-        let items = self.inline(span.start + 1, span.end);
-        let source = self
-            .src
-            .get(span.node.range.clone())
-            .unwrap_or_default()
-            .trim();
+        let items = rich_text(&node.inlines);
+        let source = self.src.get(node.range.clone()).unwrap_or_default().trim();
         let placeholder = parse_placeholder(source).or_else(|| {
             let [item] = items.as_slice() else {
                 return None;
@@ -646,99 +509,58 @@ impl<'a, 'e> Tree<'a, 'e> {
         }
     }
 
-    /// The image block of a paragraph that is only one image.
-    fn image_paragraph(&self, span: &Span) -> Option<LocalBlock> {
-        let pos = span.start;
-        let Some(Event::Start(Tag::Image { dest_url, .. })) = self.event(pos + 1) else {
-            return None;
-        };
-        let url = dest_url.to_string();
-        let end = (pos + 2..self.events.len())
-            .find(|&index| matches!(self.event(index), Some(Event::End(TagEnd::Image))))?;
-        if !matches!(self.event(end + 1), Some(Event::End(TagEnd::Paragraph))) {
-            return None;
-        }
-        let caption: String = self
-            .inline(pos + 2, end)
-            .iter()
-            .map(|item| &*item.text)
-            .collect();
-        let mut block = LocalBlock::new(BlockKind::Image);
-        block.url = Some(url);
-        if !caption.is_empty() {
-            block.caption = vec![RichText::plain(caption)];
-        }
-        Some(block.keyed())
-    }
-
-    fn code(&self, span: &Span, style: &CodeBlockStyle) -> LocalBlock {
-        let mut body = String::new();
-        for (event, _) in self
-            .events
-            .get(span.start + 1..span.end)
-            .unwrap_or_default()
-        {
-            if let Event::Text(text) = event {
-                body.push_str(text);
-            }
-        }
-        if body.ends_with('\n') {
-            body.pop();
-        }
-        let info = match style {
-            CodeBlockStyle::Fenced { info } => info.as_str(),
-            CodeBlockStyle::Indented => "",
-        };
-        let mut block = LocalBlock::new(BlockKind::Code);
-        if !body.is_empty() {
-            block.rich_text = vec![RichText::plain(body)];
-        }
-        block.language = Some(notion_language(info));
-        block.keyed()
-    }
-
     /// A list item, with its nested blocks (other than paragraphs, which are its text) as
     /// children.
-    fn item(&self, span: &Span, ordered: bool) -> LocalBlock {
-        let range = span.node.range.clone();
-        let mut inline = Inline::default();
-        // Only a check box among the item's own events counts, as in the walker this replaced (not
-        // the node's `task`): one inside a paragraph would be fed to the paragraph's inline
-        // content, which ignores it.
-        let mut checked = None;
+    fn item(&self, node: &Node, ordered: bool) -> LocalBlock {
+        let range = node.range.clone();
+        // Only the item's own check box counts (not the node's `task` alone): one inside its
+        // first paragraph (a loose item) is part of the paragraph, whose text leaves it out.
+        let checked = match node.kind {
+            NodeKind::ListItem { task } if node.task_marker.is_some() => task,
+            _ => None,
+        };
+        // The item's text: the runs it holds directly (a tight item) and its paragraphs (a loose
+        // one), in source order, one space between two paragraphs.
+        enum Piece<'n> {
+            Run(&'n InlineRun),
+            Paragraph(&'n Node),
+        }
+        let mut pieces: Vec<(usize, Piece)> = node
+            .inlines
+            .iter()
+            .map(|run| (run.range().start, Piece::Run(run)))
+            .collect();
         let mut children = Vec::new();
-        let mut paragraphs = 0;
         // Where the item's own text ends: the start of its first nested block.
         let mut own_end = None;
         // The source of each nested block, to find text left after the first one.
         let mut child_ranges: Vec<Range<usize>> = Vec::new();
-        let mut nested = span.children.iter().peekable();
-        let mut index = span.start + 1;
-        while index < span.end {
-            if let Some(child) = nested.next_if(|child| child.start == index) {
-                index = child.end + 1;
-                if child.node.kind == NodeKind::Paragraph {
+        for child in &node.children {
+            if child.kind == NodeKind::Paragraph {
+                pieces.push((child.range.start, Piece::Paragraph(child)));
+                continue;
+            }
+            own_end.get_or_insert(child.range.start);
+            child_ranges.push(child.range.clone());
+            match child.kind {
+                NodeKind::ThematicBreak => children.push(self.divider(child)),
+                _ => self.block(child, &mut children),
+            }
+        }
+        pieces.sort_by_key(|(start, _)| *start);
+        let mut inline = Inline::default();
+        let mut paragraphs = 0;
+        for (_, piece) in pieces {
+            match piece {
+                Piece::Run(run) => inline.runs(std::slice::from_ref(run)),
+                Piece::Paragraph(paragraph) => {
                     if paragraphs > 0 {
                         inline.push_text(" ");
                     }
                     paragraphs += 1;
-                    self.feed(&mut inline, child.start + 1, child.end);
-                    continue;
+                    inline.runs(&paragraph.inlines);
                 }
-                own_end.get_or_insert(child.node.range.start);
-                child_ranges.push(child.node.range.clone());
-                match child.node.kind {
-                    NodeKind::ThematicBreak => children.push(self.divider(child.node)),
-                    _ => self.block(child, &mut children),
-                }
-                continue;
             }
-            match self.event(index) {
-                Some(Event::TaskListMarker(state)) => checked = Some(*state),
-                Some(event) => inline.feed(event),
-                None => {}
-            }
-            index += 1;
         }
         let kind = match (checked, ordered) {
             (Some(_), _) => BlockKind::ToDo,
@@ -781,101 +603,82 @@ impl<'a, 'e> Tree<'a, 'e> {
         }
         blank(at, range.end)
     }
-
-    fn table(&self, span: &Span) -> LocalBlock {
-        let mut rows: Vec<Vec<Vec<RichText>>> = Vec::new();
-        for row in &span.children {
-            if !matches!(
-                row.node.kind,
-                NodeKind::TableHead { .. } | NodeKind::TableRow { .. }
-            ) {
-                continue;
-            }
-            let mut cells = Vec::new();
-            let mut index = row.start + 1;
-            while index < row.end {
-                if let Some(Event::Start(Tag::TableCell)) = self.event(index) {
-                    let end = self.end_of[index].max(index);
-                    cells.push(self.inline(index + 1, end));
-                    index = end + 1;
-                } else {
-                    index += 1;
-                }
-            }
-            rows.push(cells);
-        }
-        let width = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
-        let header_empty = rows
-            .first()
-            .is_some_and(|row| row.iter().all(|cell| cell.is_empty()));
-        let mut table = LocalBlock::new(BlockKind::Table);
-        table.table_width = Some(width);
-        table.has_column_header = !header_empty;
-        let skip = usize::from(header_empty);
-        table.children = rows
-            .into_iter()
-            .skip(skip)
-            .map(|mut cells| {
-                cells.resize(width, Vec::new());
-                let mut row = LocalBlock::new(BlockKind::TableRow);
-                row.cells = cells;
-                row.keyed()
-            })
-            .collect();
-        table.keyed()
-    }
 }
 
-/// Whether a start tag opens a node of the block view (the rest are inline, or table cells).
-fn opens_node(tag: &Tag) -> bool {
-    matches!(
-        tag,
-        Tag::Paragraph
-            | Tag::Heading { .. }
-            | Tag::BlockQuote(_)
-            | Tag::CodeBlock(_)
-            | Tag::HtmlBlock
-            | Tag::List(_)
-            | Tag::Item
-            | Tag::Table(_)
-            | Tag::TableHead
-            | Tag::TableRow
-    )
-}
-
-/// Whether `event` is the one that opens a node of `kind`.
-fn node_matches(kind: &NodeKind, event: &Event) -> bool {
-    let Event::Start(tag) = event else {
-        return matches!((kind, event), (NodeKind::ThematicBreak, Event::Rule));
+/// The image block of a paragraph that is only one image (with no image in its alt text).
+fn image_paragraph(node: &Node) -> Option<LocalBlock> {
+    let [InlineRun::Image { dest, children, .. }] = node.inlines.as_slice() else {
+        return None;
     };
-    match (kind, tag) {
-        (
-            NodeKind::Heading { level, .. },
-            Tag::Heading {
-                level: tag_level, ..
-            },
-        ) => {
-            let tag_level = match tag_level {
-                HeadingLevel::H1 => 1,
-                HeadingLevel::H2 => 2,
-                HeadingLevel::H3 => 3,
-                HeadingLevel::H4 => 4,
-                HeadingLevel::H5 => 5,
-                HeadingLevel::H6 => 6,
-            };
-            *level == tag_level
-        }
-        (NodeKind::Paragraph, Tag::Paragraph)
-        | (NodeKind::BlockQuote, Tag::BlockQuote(_))
-        | (NodeKind::CodeBlock(_), Tag::CodeBlock(_))
-        | (NodeKind::HtmlBlock, Tag::HtmlBlock)
-        | (NodeKind::List { .. }, Tag::List(_))
-        | (NodeKind::ListItem { .. }, Tag::Item)
-        | (NodeKind::Table { .. }, Tag::Table(_))
-        | (NodeKind::TableHead { .. }, Tag::TableHead)
-        | (NodeKind::TableRow { .. }, Tag::TableRow) => true,
-        _ => false,
+    if has_image(children) {
+        return None;
     }
+    let caption: String = rich_text(children).iter().map(|item| &*item.text).collect();
+    let mut block = LocalBlock::new(BlockKind::Image);
+    block.url = Some(dest.clone());
+    if !caption.is_empty() {
+        block.caption = vec![RichText::plain(caption)];
+    }
+    Some(block.keyed())
+}
+
+fn code(node: &Node, style: &CodeBlockStyle) -> LocalBlock {
+    let body = node.code_text.strip_suffix('\n').unwrap_or(&node.code_text);
+    let info = match style {
+        CodeBlockStyle::Fenced { info } => info.as_str(),
+        CodeBlockStyle::Indented => "",
+    };
+    let mut block = LocalBlock::new(BlockKind::Code);
+    if !body.is_empty() {
+        block.rich_text = vec![RichText::plain(body)];
+    }
+    block.language = Some(notion_language(info));
+    block.keyed()
+}
+
+fn table(node: &Node) -> LocalBlock {
+    debug_assert!(
+        node.children.iter().all(|row| matches!(
+            row.kind,
+            NodeKind::TableHead { .. } | NodeKind::TableRow { .. }
+        )),
+        "a table holds only rows"
+    );
+    let rows: Vec<Vec<Vec<RichText>>> = node
+        .children
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.kind,
+                NodeKind::TableHead { .. } | NodeKind::TableRow { .. }
+            )
+        })
+        .map(|row| {
+            row.cell_inlines
+                .iter()
+                .map(|cell| rich_text(cell))
+                .collect()
+        })
+        .collect();
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
+    let header_empty = rows
+        .first()
+        .is_some_and(|row| row.iter().all(|cell| cell.is_empty()));
+    let mut table = LocalBlock::new(BlockKind::Table);
+    table.table_width = Some(width);
+    table.has_column_header = !header_empty;
+    let skip = usize::from(header_empty);
+    table.children = rows
+        .into_iter()
+        .skip(skip)
+        .map(|mut cells| {
+            cells.resize(width, Vec::new());
+            let mut row = LocalBlock::new(BlockKind::TableRow);
+            row.cells = cells;
+            row.keyed()
+        })
+        .collect();
+    table.keyed()
 }
 
 /// Notion's name for a code fence's info string; `plain text` when it names none.
@@ -906,11 +709,10 @@ pub(crate) fn notion_language(info: &str) -> String {
     }
 }
 
-/// Collects inline events into rich text.
+/// Collects inline runs into rich text.
 #[derive(Default)]
 pub(crate) struct Inline {
     pub(crate) items: Vec<RichText>,
-    pub(crate) open: usize,
     bold: usize,
     italic: usize,
     strike: usize,
@@ -935,39 +737,38 @@ impl Inline {
         self.items.push(item);
     }
 
-    pub(crate) fn feed(&mut self, event: &Event) {
-        match event {
-            Event::Start(tag) => {
-                self.open += 1;
-                match tag {
-                    Tag::Strong => self.bold += 1,
-                    Tag::Emphasis => self.italic += 1,
-                    Tag::Strikethrough => self.strike += 1,
-                    Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
-                        self.links.push(dest_url.to_string());
-                    }
-                    _ => {}
+    /// Adds `runs`: text and inline HTML as text, code spans as code, a line break as a space,
+    /// and the text inside emphasis, strikethrough, a link or an image (its alt text, linked to
+    /// the image) with that formatting.
+    pub(crate) fn runs(&mut self, runs: &[InlineRun]) {
+        for run in runs {
+            match run {
+                InlineRun::Text { text, .. } => self.push(text, false),
+                InlineRun::Html { html, .. } => self.push(html, false),
+                InlineRun::Code { text, .. } => self.push(text, true),
+                InlineRun::SoftBreak { .. } | InlineRun::HardBreak { .. } => self.push(" ", false),
+                InlineRun::Strong { children, .. } => {
+                    self.bold += 1;
+                    self.runs(children);
+                    self.bold -= 1;
+                }
+                InlineRun::Emphasis { children, .. } => {
+                    self.italic += 1;
+                    self.runs(children);
+                    self.italic -= 1;
+                }
+                InlineRun::Strikethrough { children, .. } => {
+                    self.strike += 1;
+                    self.runs(children);
+                    self.strike -= 1;
+                }
+                InlineRun::Link { dest, children, .. }
+                | InlineRun::Image { dest, children, .. } => {
+                    self.links.push(dest.clone());
+                    self.runs(children);
+                    self.links.pop();
                 }
             }
-            Event::End(tag) => {
-                self.open = self.open.saturating_sub(1);
-                match tag {
-                    TagEnd::Strong => self.bold = self.bold.saturating_sub(1),
-                    TagEnd::Emphasis => self.italic = self.italic.saturating_sub(1),
-                    TagEnd::Strikethrough => self.strike = self.strike.saturating_sub(1),
-                    TagEnd::Link | TagEnd::Image => {
-                        self.links.pop();
-                    }
-                    _ => {}
-                }
-            }
-            Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
-                self.push(text, false)
-            }
-            Event::Code(text) => self.push(text, true),
-            Event::SoftBreak | Event::HardBreak => self.push(" ", false),
-            Event::FootnoteReference(label) => self.push(&format!("[^{label}]"), false),
-            _ => {}
         }
     }
 

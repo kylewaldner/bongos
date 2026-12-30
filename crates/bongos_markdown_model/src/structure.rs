@@ -55,6 +55,15 @@ pub struct Node {
     /// For a table head or row, the inline runs of each cell, one entry per cell, parallel to the
     /// `cells` ranges of the kind; empty for every other kind.
     pub cell_inlines: Vec<Vec<InlineRun>>,
+    /// For a code block, its text as the parser reads it: the lines inside the fences, or the
+    /// indented lines, without their indentation or the markers of enclosing quotes and lists,
+    /// each line ended by `\n` (a `\r\n` in the text included). Empty for every other kind.
+    pub code_text: String,
+    /// The bytes of a task item's check box (`[ ]` or `[x]`), on the block that holds it as inline
+    /// content: the list item itself when it holds its text directly (a tight list's item, or an
+    /// item whose first line is only the check box), else the item's first paragraph. `None` for
+    /// every other node.
+    pub task_marker: Option<Range<usize>>,
 }
 
 /// An inline run of a block (text, emphasis, code, link and so on). Every run carries `range`,
@@ -283,7 +292,17 @@ impl Sink for Builder<'_> {
                     self.close_cell();
                 }
             }
-            Event::Text(text) if !self.in_raw_block() => {
+            Event::Text(text) if self.in_raw_block() => {
+                if let Some(Node {
+                    kind: NodeKind::CodeBlock(_),
+                    code_text,
+                    ..
+                }) = self.stack.iter_mut().rev().flatten().next()
+                {
+                    code_text.push_str(text);
+                }
+            }
+            Event::Text(text) => {
                 self.run(InlineRun::Text {
                     range,
                     text: text.to_string(),
@@ -314,15 +333,21 @@ impl Sink for Builder<'_> {
                 self.attach(node);
             }
             Event::TaskListMarker(checked) => {
-                if let Some(NodeKind::ListItem { task }) = self
-                    .stack
-                    .iter_mut()
-                    .rev()
-                    .flatten()
-                    .map(|node| &mut node.kind)
-                    .find(|kind| matches!(kind, NodeKind::ListItem { .. }))
-                {
-                    *task = Some(*checked);
+                let mut open = self.stack.iter_mut().rev().flatten();
+                if let Some(holder) = open.next() {
+                    holder.task_marker = Some(range);
+                    let item = if matches!(holder.kind, NodeKind::ListItem { .. }) {
+                        Some(holder)
+                    } else {
+                        open.find(|node| matches!(node.kind, NodeKind::ListItem { .. }))
+                    };
+                    if let Some(Node {
+                        kind: NodeKind::ListItem { task },
+                        ..
+                    }) = item
+                    {
+                        *task = Some(*checked);
+                    }
                 }
             }
             _ => {}
@@ -455,6 +480,8 @@ impl<'a> Builder<'a> {
             content_column: None,
             inlines: Vec::new(),
             cell_inlines: Vec::new(),
+            code_text: String::new(),
+            task_marker: None,
         }
     }
 
