@@ -3,7 +3,6 @@
 //! branch, as a group run makes it.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -28,18 +27,8 @@ const GROUP: &str = "group/feature";
 const RUN_BRANCH: &str = "group-feature-run-1";
 
 /// Runs git in `dir` with no user or system configuration; its output and whether it succeeded.
-// Blocking is fine here: the fixtures are made before, or between, the steps of a test.
-#[allow(clippy::disallowed_methods)]
 fn git_status(dir: &Path, args: &[&str]) -> (bool, String) {
-    let output = Command::new("git")
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .output()
-        .expect("git runs");
+    let output = bongos_test_support::git::Isolation::new().output_in(dir, args);
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -49,23 +38,8 @@ fn git_status(dir: &Path, args: &[&str]) -> (bool, String) {
 }
 
 /// Runs git in `dir` and returns its trimmed output; panics when it fails.
-#[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .output()
-        .expect("git runs");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
+    bongos_test_support::git::Isolation::new().git_in(dir, args)
 }
 
 struct World {

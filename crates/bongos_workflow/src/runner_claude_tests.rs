@@ -1220,21 +1220,15 @@ fn a_missing_state_path_is_dropped_with_a_warning_and_the_try_starts() {
     reason = "a test fixture runs git to make a real repository"
 )]
 fn git(home: &Path, dir: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        .current_dir(dir)
+    let isolation = bongos_test_support::git::Isolation::new();
+    let output = isolation
+        .command_in(dir)
         .env("HOME", home)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
         .args([
             "-c",
             "core.fsmonitor=false",
             "-c",
             "core.hooksPath=/dev/null",
-        ])
-        .args([
-            "-c",
-            "user.name=test",
-            "-c",
-            "user.email=test@example.invalid",
         ])
         .args(args)
         .output()
