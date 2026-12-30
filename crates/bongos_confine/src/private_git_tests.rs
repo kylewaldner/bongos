@@ -5,6 +5,8 @@ use std::{
     process::Output,
 };
 
+use bongos_test_support::git::Isolation;
+
 use crate::{
     private_git::{
         BUSY, DETACHED, ImportReport, MARKER, Marker, PrivateGit, RecoverOutcome, UNBORN,
@@ -27,6 +29,7 @@ struct Fixture {
     tree: PathBuf,
     linked: PathBuf,
     scratch: PathBuf,
+    isolation: Isolation,
 }
 
 impl Fixture {
@@ -51,6 +54,7 @@ impl Fixture {
             tree: base.join("tree"),
             linked: PathBuf::new(),
             scratch,
+            isolation: Isolation::new(),
         };
         let mut init = vec!["init"];
         init.extend_from_slice(init_args);
@@ -88,22 +92,8 @@ impl Fixture {
 
     /// Real git with `args` in `directory`, isolated from the user's and system's configuration.
     fn git_unchecked<S: AsRef<OsStr>>(&self, directory: &Path, args: &[S]) -> Output {
-        let mut command = util::command::new_command("git");
-        for name in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_CONFIG_PARAMETERS",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_COMMON_DIR",
-        ] {
-            command.env_remove(name);
-        }
+        let mut command = self.isolation.command_in(directory);
         command
-            .current_dir(directory)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("HOME", &self.home)
             .args([
                 "-c",
@@ -120,7 +110,9 @@ impl Fixture {
                 "gc.auto=0",
             ])
             .args(args);
-        smol::block_on(command.output()).unwrap()
+        // Blocking is fine: the fixture's git runs between the steps of a test.
+        #[allow(clippy::disallowed_methods)]
+        command.output().unwrap()
     }
 
     /// [`Fixture::git_unchecked`], asserting git succeeded.
