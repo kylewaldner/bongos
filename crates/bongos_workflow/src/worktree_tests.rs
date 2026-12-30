@@ -1477,3 +1477,75 @@ fn the_project_git_keeps_the_binary_and_an_isolated_configuration() {
     assert_eq!(isolated.binary(), Path::new("git"));
     assert!(isolated.is_isolated());
 }
+
+mod worktree_git_environment {
+    use bongos_git::testing::{WORK_VARIABLE, hostile_child, in_hostile_child, passed};
+    use bongos_test_support::git::TempRepo;
+
+    use super::*;
+
+    const TEST: &str = "worktree_tests::worktree_git_environment::git_acts_on_its_own_directory";
+
+    fn isolated_git(repo: &TempRepo) -> Git {
+        repo.env()
+            .into_iter()
+            .fold(Git::new("git"), |git, (key, value)| git.env(key, value))
+    }
+
+    /// Regression pin: run in a child whose environment really holds variables naming a decoy
+    /// repository, the runner reads the directory it is given.
+    #[test]
+    fn git_acts_on_its_own_directory() {
+        if in_hostile_child() {
+            let work = PathBuf::from(std::env::var_os(WORK_VARIABLE).unwrap());
+            let git = Git::new("git");
+            let top = smol::block_on(git.run(&work, &["rev-parse", "--show-toplevel"])).unwrap();
+            assert_eq!(
+                Path::new(&top).canonicalize().unwrap(),
+                work.canonicalize().unwrap()
+            );
+            let message = smol::block_on(git.run(&work, &["log", "-1", "--format=%s"])).unwrap();
+            assert_eq!(message, "work marker");
+            return;
+        }
+        let work = TempRepo::new();
+        work.write("a.txt", "a\n");
+        work.commit_all("work marker");
+        let decoy = TempRepo::new();
+        decoy.write("a.txt", "a\n");
+        decoy.commit_all("decoy marker");
+        let output = hostile_child(TEST, decoy.path(), work.path());
+        assert!(
+            passed(&output),
+            "the child run failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// A caller's index file and literal pathspec setting still reach git.
+    #[test]
+    fn caller_variables_reach_git() {
+        let repo = TempRepo::new();
+        repo.write("base.txt", "base\n");
+        repo.commit_all("base");
+        repo.write("ab.txt", "ab\n");
+        repo.write("a*.txt", "star\n");
+        let index_dir = TempDir::new().unwrap();
+        let index = index_dir.path().join("index");
+        let plain = isolated_git(&repo);
+        let git = isolated_git(&repo)
+            .env("GIT_INDEX_FILE", &index)
+            .env("GIT_LITERAL_PATHSPECS", "1");
+        smol::block_on(async {
+            git.run(repo.path(), &["add", "--", "a*.txt"])
+                .await
+                .unwrap();
+            let listed = git.run(repo.path(), &["ls-files"]).await.unwrap();
+            assert_eq!(listed, "a*.txt");
+            let own = plain.run(repo.path(), &["ls-files"]).await.unwrap();
+            assert_eq!(own, "base.txt");
+        });
+        assert!(index.exists());
+    }
+}
