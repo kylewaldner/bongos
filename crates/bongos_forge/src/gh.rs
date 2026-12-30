@@ -16,7 +16,7 @@ use crate::{
     ActionsPermissions, BranchRule, CacheEntry, CacheUsage, CallOptions, EnvironmentInfo,
     FileContent, Forge, ForgeError, IssueInfo, IssueRequest, IssueState, JobInfo, PrInfo,
     PrRequest, PrState, RepoInfo, RepoRef, RunInfo, SecretScope, SelectedActions, TokenScope,
-    TreeBlob, WorkflowInfo, WorkflowState, classify, truncated_tree_error,
+    TreeBlob, WorkflowInfo, WorkflowState, WriteAccess, classify, truncated_tree_error,
 };
 
 const PR_FIELDS: &str = "number,url,state,headRefName,baseRefName,mergeCommit";
@@ -466,6 +466,15 @@ pub(crate) fn probe_answer(result: Result<String, ForgeError>) -> Result<ProbeAn
         Err(ForgeError::Other(text)) if text.contains("(HTTP 422)") => Ok(ProbeAnswer::Validation),
         Err(ForgeError::Other(_) | ForgeError::Unsupported) => Ok(ProbeAnswer::Unknown),
         Err(error) => Err(error),
+    }
+}
+
+/// What the answer to the ref-create probe says about writing.
+pub(crate) fn write_access(answer: ProbeAnswer) -> WriteAccess {
+    match answer {
+        ProbeAnswer::Allowed | ProbeAnswer::Validation => WriteAccess::Allowed,
+        ProbeAnswer::Missing => WriteAccess::Missing,
+        ProbeAnswer::Unknown => WriteAccess::Unknown,
     }
 }
 
@@ -1542,6 +1551,12 @@ impl Forge for GhForge {
     ) -> Result<(), ForgeError> {
         self.run(opts, &label_ensure_args(repo, label), None)
             .map(drop)
+    }
+
+    fn write_probe(&self, opts: &CallOptions, repo: &RepoRef) -> Result<WriteAccess, ForgeError> {
+        let body = probe_ref_create_body();
+        let answer = probe_answer(self.run(opts, &probe_ref_create_args(repo), Some(&body)))?;
+        Ok(write_access(answer))
     }
 
     fn token_probe(&self, opts: &CallOptions, repo: &RepoRef) -> Result<TokenScope, ForgeError> {
