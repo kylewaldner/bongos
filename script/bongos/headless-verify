@@ -20,6 +20,17 @@
 #     in), and the agent node's file holds a tool list;
 # and compares the two results field by field, and the two `--version` first lines (the program name aside).
 #
+# Two more stages use bin/bongos-headless alone, after the runs (a failure names the stage):
+#   - install step: `github generate-files` writes the hosted workflows; the `Install bongos-headless` step's script
+#     runs as generated (its dest line aside) against a release-shaped archive of this binary
+#     (bongos-headless-<version>-<platform>.tar.gz with the top directory bundle-linux makes, and SHA256SUMS) that a
+#     stand-in curl serves; the installed binary must report the same `--version`;
+#   - github commands: `github dispatch`, `github job --kind build` and `github verify-job --nonce <x>` on a minimal
+#     checkout that no location record names (under local authority, with a stand-in gh) must each start, parse their
+#     arguments, read the checkout's authority and refuse it with "hosted lanes need GitHub authority"; the refusal
+#     comes before verify-job's nonce parse and job's --kind check, so only clap parsing and that read are exercised.
+#     A crash, a usage error, an unknown command or any other text fails and names the command.
+#
 # Everything runs with DISPLAY and WAYLAND_DISPLAY unset, its own HOME and its own XDG data, state, config and
 # cache directories, all under one mktemp -d in TMPDIR (or RUNNER_TEMP, or ~/.cache, never under /tmp, which the engine's sandbox
 # hides with a tmpfs; the caller's are never read or written), removed on exit,
@@ -79,7 +90,7 @@ trap 'failures+=("$prog: interrupted"); exit 1' INT TERM HUP
 
 usage() { echo "usage: headless-verify <APP_DIR>" >&2; exit 1; }
 case "${1:-}" in
-  -h|--help) sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; trap - EXIT ERR; exit 0 ;;
+  -h|--help) sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; trap - EXIT ERR; exit 0 ;;
 esac
 [ $# -eq 1 ] && [ -n "$1" ] || usage
 app_dir=$1
@@ -153,15 +164,19 @@ version_number() {
 # The sixty-second guard of one command of the engine's command line.
 CLI_OUT=""
 CLI_CODE=0
-cli() {
-  CLI_CODE=0
-  CLI_OUT=$(env -i PATH="$PATH" LANG=C.UTF-8 HOME="$run_home" TMPDIR="$run_tmp" \
+CLI_ENV=() # extra NAME=value pairs for the next calls, after the scrubbed ones (a later PATH wins)
+scrubbed() {
+  env -i PATH="$PATH" LANG=C.UTF-8 HOME="$run_home" TMPDIR="$run_tmp" \
     XDG_CONFIG_HOME="$fixture/xdg/config" XDG_DATA_HOME="$fixture/xdg/data" \
     XDG_STATE_HOME="$fixture/xdg/state" XDG_CACHE_HOME="$fixture/xdg/cache" \
     GIT_CONFIG_GLOBAL="$run_home/.gitconfig" GIT_CONFIG_NOSYSTEM=1 \
     GIT_AUTHOR_NAME=bongos GIT_AUTHOR_EMAIL=bongos@example.invalid \
     GIT_COMMITTER_NAME=bongos GIT_COMMITTER_EMAIL=bongos@example.invalid \
-    timeout 60 "$binary" "$@" 2>&1 </dev/null) || CLI_CODE=$?
+    ${CLI_ENV[@]+"${CLI_ENV[@]}"} "$@"
+}
+cli() {
+  CLI_CODE=0
+  CLI_OUT=$(scrubbed timeout 60 "$binary" "$@" 2>&1 </dev/null) || CLI_CODE=$?
 }
 
 # until_true <seconds> <command...>: runs the command until it succeeds or the seconds are over (at least once).
@@ -307,6 +322,210 @@ ok_headless=0
 ok_app=0
 run_one headless "$headless" && ok_headless=1 || true
 run_one app "$app" && ok_app=1 || true
+
+# --- The hosted-job half ------------------------------------------------------------------------------------
+
+# tail_of <text>: its last five lines, on one line.
+tail_of() { printf '%s\n' "$1" | tail -n 5 | cut -c1-300 | tr '\n' ' '; }
+
+# install_one: the install step a hosted job runs (from `github generate-files`) installs this build's
+# bongos-headless from a release-shaped archive. The step's own script runs, with only its dest line pointed at the
+# scratch directory and a curl that serves the archive and its SHA256SUMS from a directory.
+install_one() {
+  local binary=$headless base="$scratch/i" version_line number workflow file source latest suffix meta archive
+  local fixture="$base/fixture" run_home="$base/home" run_tmp="$base/tmp"
+  local gen="$base/gen" src="$base/src" fake="$base/bin" dest="$base/dest" stage="$base/stage"
+  mkdir -p "$run_home" "$run_tmp" "$gen" "$src" "$fake" "$stage"
+  : >"$run_home/.gitconfig"
+
+  # A binary that cannot report its version was already reported by run_one.
+  cli --version
+  [ "$CLI_CODE" -eq 0 ] || return 0
+  version_line=$(printf '%s\n' "$CLI_OUT" | head -n1)
+  number=$(version_number "$version_line")
+  [ -n "$number" ] || return 0
+
+  cli github generate-files bongos-verify/project "$gen"
+  if [ "$CLI_CODE" -ne 0 ]; then
+    say_failure "install step: generate-files exited $CLI_CODE: $(tail_of "$CLI_OUT")"
+    return 1
+  fi
+  workflow=""
+  while IFS= read -r file; do
+    if [ -f "$file" ] && grep -q 'Install bongos-headless' "$file"; then
+      workflow=$file
+      break
+    fi
+  done < <(printf '%s\n' "$CLI_OUT" | grep -E '\.ya?ml$' || true)
+  if [ -z "$workflow" ]; then
+    say_failure "install step: generate-files listed no workflow with an Install bongos-headless step: $(tail_of "$CLI_OUT")"
+    return 1
+  fi
+
+  # The step's run block, de-indented, with its dest line replaced; then its release source and archive suffix.
+  if ! meta=$(python3 -I -c '
+import re, shlex, sys
+workflow, script, dest, release = sys.argv[1:5]
+lines = open(workflow).read().split("\n")
+start = None
+for number, line in enumerate(lines):
+    if re.match(r"\s*- name:\s*[\x27\"]?Install bongos-headless[\x27\"]?\s*$", line):
+        start = number
+        break
+if start is None:
+    sys.exit("no Install bongos-headless step in " + workflow)
+at = start + 1
+while at < len(lines) and not re.match(r"\s*run:\s*\|\s*$", lines[at]):
+    if re.match(r"\s*- name:", lines[at]):
+        sys.exit("the Install bongos-headless step has no run: | block")
+    at += 1
+body = []
+indent = None
+for line in lines[at + 1:]:
+    if line.strip():
+        width = len(line) - len(line.lstrip(" "))
+        if indent is None:
+            indent = width
+        if width < indent:
+            break
+        body.append(line[indent:])
+    elif indent is not None:
+        body.append("")
+if not any(line.strip() for line in body):
+    sys.exit("the Install bongos-headless step has an empty run block")
+source = latest = suffix = ""
+for number, line in enumerate(body):
+    if line.startswith("dest="):
+        body[number] = "dest=" + shlex.quote(dest)
+    # The address the step downloads from: `base=` (with $tag standing for the newest release tag), and the
+    # releases URL it probes for that tag, when it does.
+    found = re.match(r"base=(.*)$", line)
+    if found and not source:
+        words = shlex.split(found.group(1))
+        source = words[0] if words else ""
+        source = source.replace("${tag}", "v" + release).replace("$tag", "v" + release)
+    found = re.search(r"\x27([^\x27]*)/latest\x27", line)
+    if found and not latest:
+        latest = found.group(1)
+    found = re.match(r"archive=\"bongos-headless-\$version-(.*)\.tar\.gz\"", line)
+    if found:
+        suffix = found.group(1)
+with open(script, "w") as handle:
+    handle.write("\n".join(body).rstrip("\n") + "\n")
+print(source)
+print(latest)
+print(suffix)' "$workflow" "$base/install.sh" "$dest" "$number" 2>&1); then
+    say_failure "install step: $(tail_of "$meta")"
+    return 1
+  fi
+  source=$(printf '%s\n' "$meta" | sed -n 1p)
+  latest=$(printf '%s\n' "$meta" | sed -n 2p)
+  suffix=$(printf '%s\n' "$meta" | sed -n 3p)
+  [ -n "$suffix" ] || suffix="linux-$(uname -m)"
+
+  # A release-shaped archive: bundle-linux's headless archive, a top directory holding bin/bongos-headless.
+  archive="bongos-headless-$number-$suffix.tar.gz"
+  mkdir -p "$stage/bongos-headless-$number/bin"
+  if ! cp "$headless" "$stage/bongos-headless-$number/bin/bongos-headless" ||
+    ! tar --owner=0 --group=0 -czf "$src/$archive" -C "$stage" "bongos-headless-$number" ||
+    ! (cd "$src" && sha256sum "$archive" >SHA256SUMS); then
+    say_failure "install step: could not build the test archive $archive"
+    return 1
+  fi
+
+  # curl serves $FAKE_CURL_SOURCE/<name> from $FAKE_CURL_SRC/<name> and fails as --fail does (22) for anything else.
+  # The probe for the newest release (--write-out, a URL ending in /latest) answers with the effective URL of the
+  # redirect, $FAKE_CURL_LATEST/tag/v$FAKE_CURL_VERSION, and writes nothing.
+  cat >"$fake/curl" <<'EOF'
+#!/bin/sh
+out=""
+url=""
+write=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --output) out=$2; shift 2 ;;
+    --write-out) write=$2; shift 2 ;;
+    --retry|--retry-delay|--max-time|--proto|--proto-redir) shift 2 ;;
+    -*) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
+if [ -n "$write" ]; then
+  case "$url" in
+    "$FAKE_CURL_LATEST"/latest) printf '%s' "$FAKE_CURL_LATEST/tag/v$FAKE_CURL_VERSION"; exit 0 ;;
+    *) echo "curl: (22) unexpected URL $url" >&2; exit 22 ;;
+  esac
+fi
+case "$url" in
+  "$FAKE_CURL_SOURCE"/*) file="$FAKE_CURL_SRC/${url#"$FAKE_CURL_SOURCE"/}" ;;
+  *) echo "curl: (22) unexpected URL $url" >&2; exit 22 ;;
+esac
+[ -f "$file" ] || { echo "curl: (22) 404 for $url" >&2; exit 22; }
+cp "$file" "$out"
+EOF
+  chmod +x "$fake/curl"
+
+  local -a CLI_ENV=(PATH="$fake:$PATH" FAKE_CURL_SOURCE="$source" FAKE_CURL_LATEST="$latest" FAKE_CURL_VERSION="$number" FAKE_CURL_SRC="$src")
+  binary=bash
+  cli -e -o pipefail "$base/install.sh"
+  if [ "$CLI_CODE" -ne 0 ]; then
+    say_failure "install step: exited $CLI_CODE: $(tail_of "$CLI_OUT")"
+    return 1
+  fi
+  CLI_ENV=()
+  binary="$dest/bin/bongos-headless"
+  cli --version
+  if [ "$CLI_CODE" -ne 0 ] || [ "$(printf '%s\n' "$CLI_OUT" | head -n1)" != "$version_line" ]; then
+    say_failure "install step: the installed bongos-headless --version exited $CLI_CODE and said \"$(printf '%s\n' "$CLI_OUT" | head -n1)\", not \"$version_line\""
+    return 1
+  fi
+  return 0
+}
+
+# hosted_one: the `github` commands the hosted workflows run start and parse their arguments. A project under local
+# authority is refused by each with the authority words (bongos_hosted::github_words::AUTHORITY_REFUSAL), after the
+# command started, parsed its arguments (clap only: the refusal comes before verify-job's nonce parse and job's --kind
+# check) and read the checkout's authority; anything else is a startup failure.
+hosted_one() {
+  local binary=$headless base="$scratch/g" refusal
+  local fixture="$base/fixture" run_home="$base/home" run_tmp="$base/tmp" checkout="$base/checkout"
+  refusal="hosted lanes need GitHub authority"
+  mkdir -p "$run_home" "$run_tmp" "$base/bin" "$checkout/definitions"
+  printf '[user]\n\tname = bongos\n\temail = bongos@example.invalid\n' >"$run_home/.gitconfig"
+  # A checkout no location record names (the XDG state below is empty), so the command selects it by its path with
+  # the checkout known; its project.toml carries an id and no [authority], which is local authority.
+  printf 'schema = 1\nid = "headless-verify-probe"\ntitle = "Hosted probe"\n' >"$checkout/definitions/project.toml"
+  if ! { scrubbed git init -q -b main "$checkout" &&
+    scrubbed git -C "$checkout" add definitions/project.toml &&
+    scrubbed git -C "$checkout" commit -qm "the probe project"; } >"$base/checkout.log" 2>&1; then
+    say_failure "github commands: the probe checkout could not be built: $(tail -n1 "$base/checkout.log")"
+    return 1
+  fi
+  cli --version
+  [ "$CLI_CODE" -eq 0 ] || return 0
+  # gh answers every call with an empty list; a refused command never reaches it.
+  printf '#!/bin/sh\necho "[]"\n' >"$base/bin/gh"
+  chmod +x "$base/bin/gh"
+  local -a CLI_ENV=(PATH="$base/bin:$PATH" BONGOS_ENGINE_ID=headless-verify BONGOS_RUNNER_LABEL=headless-verify
+    GITHUB_REPOSITORY=bongos-verify/project DEFAULT_BRANCH=main BONGOS_HOSTED_RUN_ID=1 BONGOS_HOSTED_RUN_ATTEMPT=1)
+  probe_github dispatch --project "$checkout"
+  probe_github job --project "$checkout" --kind build
+  probe_github verify-job --project "$checkout" --nonce headless-verify-probe
+  return 0
+}
+
+probe_github() {
+  local name=$1
+  shift
+  cli github "$name" "$@"
+  if [ "$CLI_CODE" -eq 1 ] && printf '%s' "$CLI_OUT" | grep -qF -- "$refusal"; then
+    return 0
+  fi
+  say_failure "github $name: exited $CLI_CODE, not the refusal \"$refusal\": $(tail_of "$CLI_OUT")"
+}
+
+install_one || true
+hosted_one || true
 
 # --- The comparison ----------------------------------------------------------------------------------------
 
