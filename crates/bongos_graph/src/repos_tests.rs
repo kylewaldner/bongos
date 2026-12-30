@@ -7,7 +7,6 @@
 //! The rows round-trip through the `repos` exporter.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 use bongos_graph_model::repos::{REPOS_NAMESPACE, RepoWork, repo_key};
@@ -33,16 +32,8 @@ const SLUG: &str = "backfill";
 
 /// Runs git in `dir` isolated from the user's configuration; its trimmed output, or `Err` with
 /// its error output.
-// Blocking is fine here: the fixtures are made before, or between, the steps of a test.
-#[allow(clippy::disallowed_methods)]
 fn try_git(isolation: &TempRepo, dir: &Path, args: &[&str]) -> Result<String, String> {
-    let mut command = Command::new("git");
-    isolation.isolate(&mut command);
-    let output = command
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .expect("git runs");
+    let output = isolation.output_in(dir, args);
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     } else {
@@ -218,6 +209,47 @@ fn task_start_makes_the_branch_and_worktree_in_each_repository_and_records_them(
     // Only the repositories after the primary get a row; the primary keeps its own fields.
     assert_eq!(world.rows().len(), 1);
     assert_eq!(world.worktree_count(&app), 1, "the primary is not touched");
+}
+
+#[test]
+fn the_start_commit_is_the_named_directorys_whatever_git_variables_are_inherited() {
+    if bongos_git::testing::in_hostile_child() {
+        let work = PathBuf::from(
+            std::env::var_os(bongos_git::testing::WORK_VARIABLE).expect("the work directory"),
+        );
+        let world = World::new();
+        let app = world.code_repository("app", false);
+        world.git(&app, &["branch", SLUG]);
+        let expected = world.git(&work, &["rev-parse", "main"]);
+        let mut started = world.started(BOTH, true);
+        for repository in &mut started.repositories {
+            if repository.name == "docs" {
+                repository.path = work.to_string_lossy().into_owned();
+            }
+        }
+        block_on(world.hook.start(&started)).unwrap();
+        assert_eq!(world.row("docs").unwrap().base_sha, expected);
+        return;
+    }
+    let decoy = TempRepo::new();
+    decoy.commit_all("decoy");
+    let work = TempRepo::new();
+    work.commit_all("work");
+    assert_ne!(
+        decoy.git(&["rev-parse", "main"]),
+        work.git(&["rev-parse", "main"])
+    );
+    let output = bongos_git::testing::hostile_child(
+        "repos_tests::the_start_commit_is_the_named_directorys_whatever_git_variables_are_inherited",
+        decoy.path(),
+        work.path(),
+    );
+    assert!(
+        bongos_git::testing::passed(&output),
+        "the child run failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

@@ -450,19 +450,16 @@ async fn an_image_lands_byte_for_byte(cx: &mut TestAppContext) {
         .await
         .unwrap();
 
-    #[allow(clippy::disallowed_methods)]
-    let shown = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&world.repo.location().repository)
-        .args([
+    let shown = bongos_test_support::git::Isolation::new().output_in(
+        &world.repo.location().repository,
+        &[
             "show",
             &format!(
                 "{}:definitions/tasks/run/documents/diagram.png",
                 landed.commit
             ),
-        ])
-        .output()
-        .unwrap();
+        ],
+    );
     assert!(shown.status.success());
     assert_eq!(shown.stdout, png);
 }
