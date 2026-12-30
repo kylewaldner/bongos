@@ -39,23 +39,24 @@ AUTHORITY_REFUSAL = "hosted lanes need GitHub authority; run project: hand over 
 
 # The body of the generated `Install bongos-headless` step, as crates/bongos_hosted_model/src/generate/steps.rs
 # writes it (the golden file bongos-dispatch.yml shows it indented in a workflow).
-INSTALL_BODY = r"""source='https://example.com/owner/repo/releases'
-version=''
+INSTALL_BODY = r"""url="$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --retry 3 --retry-delay 5 --max-time 300 \
+    --output /dev/null --write-out '%{url_effective}' 'https://example.com/owner/repo/releases/latest')"
+tag="${url##*/}"
+if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+  echo "::error::the latest release of https://example.com/owner/repo/releases has no vX.Y.Z tag"
+  exit 1
+fi
+base='https://example.com/owner/repo/releases/download'"/$tag"
+version="${tag#v}"
 dest='/tmp/bongos-hosted/headless'
 download="$(mktemp -d)"
 fetch() {
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-    --retry 3 --retry-delay 5 \
-    --output "$download/$1" "$source/$1"
+    --retry 3 --retry-delay 5 --max-time 300 \
+    --output "$download/$1" "$base/$1"
 }
 fetch SHA256SUMS
-if [ -z "$version" ]; then
-  version="$(awk '{ name = $2; sub(/^\*/, "", name) } name ~ /^bongos-headless-[0-9]+\.[0-9]+\.[0-9]+-linux-x86_64\.tar\.gz$/ { sub(/^bongos-headless-/, "", name); sub(/-linux-x86_64\.tar\.gz$/, "", name); print name }' "$download/SHA256SUMS" | sort -V | tail -n 1)"
-fi
-if [ -z "$version" ]; then
-  echo "::error::SHA256SUMS lists no bongos-headless release"
-  exit 1
-fi
 archive="bongos-headless-$version-linux-x86_64.tar.gz"
 awk -v archive="$archive" 'length($1) == 64 && ($2 == archive || $2 == "*" archive)' \
   "$download/SHA256SUMS" > "$download/expected"

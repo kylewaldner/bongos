@@ -332,7 +332,7 @@ tail_of() { printf '%s\n' "$1" | tail -n 5 | cut -c1-300 | tr '\n' ' '; }
 # bongos-headless from a release-shaped archive. The step's own script runs, with only its dest line pointed at the
 # scratch directory and a curl that serves the archive and its SHA256SUMS from a directory.
 install_one() {
-  local binary=$headless base="$scratch/i" version_line number workflow file source suffix meta archive
+  local binary=$headless base="$scratch/i" version_line number workflow file source latest suffix meta archive
   local fixture="$base/fixture" run_home="$base/home" run_tmp="$base/tmp"
   local gen="$base/gen" src="$base/src" fake="$base/bin" dest="$base/dest" stage="$base/stage"
   mkdir -p "$run_home" "$run_tmp" "$gen" "$src" "$fake" "$stage"
@@ -365,7 +365,7 @@ install_one() {
   # The step's run block, de-indented, with its dest line replaced; then its release source and archive suffix.
   if ! meta=$(python3 -I -c '
 import re, shlex, sys
-workflow, script, dest = sys.argv[1:4]
+workflow, script, dest, release = sys.argv[1:5]
 lines = open(workflow).read().split("\n")
 start = None
 for number, line in enumerate(lines):
@@ -393,26 +393,34 @@ for line in lines[at + 1:]:
         body.append("")
 if not any(line.strip() for line in body):
     sys.exit("the Install bongos-headless step has an empty run block")
-source = suffix = ""
+source = latest = suffix = ""
 for number, line in enumerate(body):
     if line.startswith("dest="):
         body[number] = "dest=" + shlex.quote(dest)
-    found = re.match(r"source=(.*)$", line)
+    # The address the step downloads from: `base=` (with $tag standing for the newest release tag), and the
+    # releases URL it probes for that tag, when it does.
+    found = re.match(r"base=(.*)$", line)
     if found and not source:
         words = shlex.split(found.group(1))
         source = words[0] if words else ""
+        source = source.replace("${tag}", "v" + release).replace("$tag", "v" + release)
+    found = re.search(r"\x27([^\x27]*)/latest\x27", line)
+    if found and not latest:
+        latest = found.group(1)
     found = re.match(r"archive=\"bongos-headless-\$version-(.*)\.tar\.gz\"", line)
     if found:
         suffix = found.group(1)
 with open(script, "w") as handle:
     handle.write("\n".join(body).rstrip("\n") + "\n")
 print(source)
-print(suffix)' "$workflow" "$base/install.sh" "$dest" 2>&1); then
+print(latest)
+print(suffix)' "$workflow" "$base/install.sh" "$dest" "$number" 2>&1); then
     say_failure "install step: $(tail_of "$meta")"
     return 1
   fi
   source=$(printf '%s\n' "$meta" | sed -n 1p)
-  suffix=$(printf '%s\n' "$meta" | sed -n 2p)
+  latest=$(printf '%s\n' "$meta" | sed -n 2p)
+  suffix=$(printf '%s\n' "$meta" | sed -n 3p)
   [ -n "$suffix" ] || suffix="linux-$(uname -m)"
 
   # A release-shaped archive: bundle-linux's headless archive, a top directory holding bin/bongos-headless.
@@ -426,18 +434,28 @@ print(suffix)' "$workflow" "$base/install.sh" "$dest" 2>&1); then
   fi
 
   # curl serves $FAKE_CURL_SOURCE/<name> from $FAKE_CURL_SRC/<name> and fails as --fail does (22) for anything else.
+  # The probe for the newest release (--write-out, a URL ending in /latest) answers with the effective URL of the
+  # redirect, $FAKE_CURL_LATEST/tag/v$FAKE_CURL_VERSION, and writes nothing.
   cat >"$fake/curl" <<'EOF'
 #!/bin/sh
 out=""
 url=""
+write=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --output) out=$2; shift 2 ;;
-    --retry|--retry-delay|--proto|--proto-redir) shift 2 ;;
+    --write-out) write=$2; shift 2 ;;
+    --retry|--retry-delay|--max-time|--proto|--proto-redir) shift 2 ;;
     -*) shift ;;
     *) url=$1; shift ;;
   esac
 done
+if [ -n "$write" ]; then
+  case "$url" in
+    "$FAKE_CURL_LATEST"/latest) printf '%s' "$FAKE_CURL_LATEST/tag/v$FAKE_CURL_VERSION"; exit 0 ;;
+    *) echo "curl: (22) unexpected URL $url" >&2; exit 22 ;;
+  esac
+fi
 case "$url" in
   "$FAKE_CURL_SOURCE"/*) file="$FAKE_CURL_SRC/${url#"$FAKE_CURL_SOURCE"/}" ;;
   *) echo "curl: (22) unexpected URL $url" >&2; exit 22 ;;
@@ -447,7 +465,7 @@ cp "$file" "$out"
 EOF
   chmod +x "$fake/curl"
 
-  local -a CLI_ENV=(PATH="$fake:$PATH" FAKE_CURL_SOURCE="$source" FAKE_CURL_SRC="$src")
+  local -a CLI_ENV=(PATH="$fake:$PATH" FAKE_CURL_SOURCE="$source" FAKE_CURL_LATEST="$latest" FAKE_CURL_VERSION="$number" FAKE_CURL_SRC="$src")
   binary=bash
   cli -e -o pipefail "$base/install.sh"
   if [ "$CLI_CODE" -ne 0 ]; then
