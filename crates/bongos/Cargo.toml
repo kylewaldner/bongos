@@ -286,6 +286,7 @@ image.workspace = true
 [dev-dependencies]
 bongos_buffers = { workspace = true, features = ["test-support"] }
 bongos_server = { workspace = true, features = ["test-support"] }
+bongos_settings_editor = { workspace = true, features = ["test-support"] }
 bongos_settings_model.workspace = true
 bongos_shell_env = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["gpui"] }

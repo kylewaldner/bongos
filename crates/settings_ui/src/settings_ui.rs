@@ -49,7 +49,7 @@ use workspace::{
     AppState, MultiWorkspace, OpenOptions, OpenVisible, Workspace, WorkspaceSettings,
     client_side_decorations,
 };
-use zed_actions::{OpenProjectSettings, OpenSettings, OpenSettingsAt, OpenSettingsAtTarget};
+use zed_actions::OpenSettingsAtTarget;
 
 use crate::components::{
     EnumVariantDropdown, NumberField, NumberFieldMode, NumberFieldType, SettingsInputField,
@@ -428,49 +428,6 @@ pub fn init(cx: &mut App) {
     init_renderers(cx);
     let queue = ProjectSettingsUpdateQueue::new(cx);
     cx.set_global(queue);
-
-    cx.on_action(|_: &OpenSettings, cx| {
-        open_settings_editor(None, None, None, cx);
-    });
-
-    cx.observe_new(|workspace: &mut workspace::Workspace, _, _| {
-        workspace
-            .register_action(|_, action: &OpenSettingsAt, window, cx| {
-                let window_handle = window.window_handle().downcast::<MultiWorkspace>();
-                open_settings_editor_at_target(
-                    Some(&action.path),
-                    action.target.as_ref().map(SettingsFileTarget::from),
-                    window_handle,
-                    cx,
-                );
-            })
-            .register_action(|workspace, _: &OpenSettings, window, cx| {
-                if let Some(hook) = cx
-                    .try_global::<EmbedSettingsHook>()
-                    .map(|hook| hook.0.clone())
-                {
-                    hook(workspace, window, cx);
-                    return;
-                }
-                let window_handle = window.window_handle().downcast::<MultiWorkspace>();
-                open_settings_editor(None, None, window_handle, cx);
-            })
-            .register_action(|workspace, _: &OpenProjectSettings, window, cx| {
-                let window_handle = window.window_handle().downcast::<MultiWorkspace>();
-                let target_worktree_id = workspace
-                    .project()
-                    .read(cx)
-                    .visible_worktrees(cx)
-                    .find_map(|tree| {
-                        tree.read(cx)
-                            .root_entry()?
-                            .is_dir()
-                            .then_some(tree.read(cx).id())
-                    });
-                open_settings_editor(None, target_worktree_id, window_handle, cx);
-            });
-    })
-    .detach();
 }
 
 fn init_renderers(cx: &mut App) {
@@ -1671,19 +1628,6 @@ impl Focusable for SettingsWindow {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
-}
-
-/// Shows the settings in `workspace` instead of in a window of their own.
-pub type EmbedSettings = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
-
-struct EmbedSettingsHook(EmbedSettings);
-
-impl Global for EmbedSettingsHook {}
-
-/// Sets what the open-settings command does in a workspace: with a hook set it runs the hook and
-/// opens no window of its own.
-pub fn set_embed_hook(hook: EmbedSettings, cx: &mut App) {
-    cx.set_global(EmbedSettingsHook(hook));
 }
 
 impl SettingsWindow {

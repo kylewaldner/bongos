@@ -3521,3 +3521,274 @@ async fn status_bar_and_toolbar_fit_at_800_and_1600_pixels(cx: &mut TestAppConte
         assert_in_a_row("the editor toolbar", &toolbar, width);
     }
 }
+
+/// Every settings entry point opens the settings editor item: the keys of each profile, a user's
+/// own binding, a `bongos://settings` link, `OpenSettingsAt` and the project settings file.
+mod settings_entry {
+    use std::path::Path;
+    use std::rc::Rc;
+
+    use bongos_settings_editor::SettingsEditorView;
+    use editor::Editor;
+    use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
+    use project::Project;
+    use serde_json::json;
+    use settings::{BaseKeymap, KeymapFile, KeymapFileLoadResult, MetaModifier};
+    use settings_ui::SettingsWindow;
+    use workspace::{MultiWorkspace, Workspace};
+
+    use super::super::OpenRequest;
+    use super::super::open_listener::{OpenRequestKind, RawOpenRequest, settings_link_action};
+    use super::super::tests::{init_keymap_test, init_test};
+
+    /// A window on a project with `/root` open, the settings editor's actions registered and
+    /// `bindings` bound, with the workspace focused.
+    async fn window_with(
+        bindings: impl FnOnce(&gpui::App) -> Vec<gpui::KeyBinding>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, VisualTestContext) {
+        let app_state = init_keymap_test(cx);
+        cx.update(|cx| {
+            command_palette_hooks::init(cx);
+            bongos_settings_editor::init(cx);
+            edit_prediction_ui::init(cx);
+            bongos_settings_editor::set_project_settings_opener(
+                Rc::new(super::super::open_worktree_settings_file),
+                cx,
+            );
+            let bindings = bindings(cx);
+            cx.bind_keys(bindings);
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/root", json!({ "main.rs": "fn main() {}\n" }))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [Path::new("/root")], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            window.focus(&workspace.focus_handle(cx), cx)
+        });
+        cx.run_until_parked();
+        (workspace, cx)
+    }
+
+    fn editor_items(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.items_of_type::<SettingsEditorView>(cx).count()
+        })
+    }
+
+    /// The path in its folder of the active item, when it is an editor.
+    fn active_file(
+        workspace: &Entity<Workspace>,
+        cx: &VisualTestContext,
+    ) -> Option<std::path::PathBuf> {
+        workspace.read_with(cx, |workspace, cx| {
+            let item = workspace.active_item(cx)?;
+            item.downcast::<Editor>()?;
+            Some(item.project_path(cx)?.path.as_std_path().to_path_buf())
+        })
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+
+    /// The path of the row of the settings editor that has the focus.
+    fn focused_row(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+        let view = workspace.read_with(cx, |workspace, cx| {
+            workspace.item_of_type::<SettingsEditorView>(cx)
+        })?;
+        cx.update(|window, cx| view.read(cx).focused_row_path(window))
+    }
+
+    async fn ctrl_comma_opens_the_editor_item(
+        base: BaseKeymap,
+        vim: bool,
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, mut cx) = window_with(
+            |cx| super::super::profile_key_bindings(base, vim, false, MetaModifier::Alt, cx),
+            cx,
+        )
+        .await;
+        assert_eq!(editor_items(&workspace, &mut cx), 0);
+        cx.simulate_keystrokes("ctrl-,");
+        cx.run_until_parked();
+        assert_eq!(editor_items(&workspace, &mut cx), 1, "{base:?} vim={vim}");
+        cx.simulate_keystrokes("ctrl-,");
+        cx.run_until_parked();
+        assert_eq!(
+            editor_items(&workspace, &mut cx),
+            1,
+            "the item is focused again"
+        );
+    }
+
+    #[gpui::test]
+    async fn ctrl_comma_opens_the_editor_item_in_the_emacs_profile(cx: &mut TestAppContext) {
+        ctrl_comma_opens_the_editor_item(BaseKeymap::Emacs, false, cx).await;
+    }
+
+    #[gpui::test]
+    async fn ctrl_comma_opens_the_editor_item_in_the_vim_profile(cx: &mut TestAppContext) {
+        ctrl_comma_opens_the_editor_item(BaseKeymap::Vim, true, cx).await;
+    }
+
+    #[gpui::test]
+    async fn ctrl_comma_opens_the_editor_item_in_the_vscode_profile(cx: &mut TestAppContext) {
+        ctrl_comma_opens_the_editor_item(BaseKeymap::VSCode, false, cx).await;
+    }
+
+    #[gpui::test]
+    async fn a_user_keymap_binding_of_bongos_open_settings_opens_the_editor_item(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, mut cx) = window_with(
+            |cx| match KeymapFile::load(
+                r#"[{ "bindings": { "ctrl-alt-shift-o": "bongos::OpenSettings" } }]"#,
+                cx,
+            ) {
+                KeymapFileLoadResult::Success { key_bindings } => key_bindings,
+                _ => panic!("the user keymap loads"),
+            },
+            cx,
+        )
+        .await;
+        cx.simulate_keystrokes("ctrl-alt-shift-o");
+        cx.run_until_parked();
+        assert_eq!(editor_items(&workspace, &mut cx), 1);
+    }
+
+    #[gpui::test]
+    async fn open_settings_at_focuses_each_row(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = window_with(|_| Vec::new(), cx).await;
+        for path in [
+            "emacs.macos_meta_key",
+            "minimum_split_diff_width",
+            "edit_predictions.providers",
+        ] {
+            cx.dispatch_action(zed_actions::OpenSettingsAt {
+                path: path.into(),
+                target: None,
+            });
+            draw(&mut cx);
+            assert_eq!(editor_items(&workspace, &mut cx), 1, "{path}");
+            assert_eq!(focused_row(&workspace, &mut cx).as_deref(), Some(path));
+        }
+    }
+
+    #[gpui::test]
+    async fn a_settings_link_lands_on_its_row(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = window_with(|_| Vec::new(), cx).await;
+        let setting_path = |url: &str, cx: &mut VisualTestContext| {
+            let request = cx.update(|_, cx| {
+                OpenRequest::parse(
+                    RawOpenRequest {
+                        urls: vec![url.to_string()],
+                        ..Default::default()
+                    },
+                    cx,
+                )
+                .unwrap()
+            });
+            match request.kind {
+                Some(OpenRequestKind::Setting { setting_path }) => setting_path,
+                _ => panic!("{url} is a settings link"),
+            }
+        };
+        let action = settings_link_action(setting_path("bongos://settings", &mut cx));
+        cx.update(|window, cx| window.dispatch_action(action, cx));
+        draw(&mut cx);
+        assert_eq!(editor_items(&workspace, &mut cx), 1, "a bare link opens it");
+
+        for path in ["emacs.macos_meta_key", "minimum_split_diff_width"] {
+            let action =
+                settings_link_action(setting_path(&format!("bongos://settings/{path}"), &mut cx));
+            cx.update(|window, cx| window.dispatch_action(action, cx));
+            draw(&mut cx);
+            assert_eq!(editor_items(&workspace, &mut cx), 1, "{path}");
+            assert_eq!(focused_row(&workspace, &mut cx).as_deref(), Some(path));
+        }
+    }
+
+    #[gpui::test]
+    async fn open_project_settings_opens_the_project_file_and_no_surface(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| {
+            bongos_settings_editor::init(cx);
+            settings_ui::init(cx);
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/root", json!({ "main.rs": "fn main() {}\n" }))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [Path::new("/root")], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            window.focus(&workspace.focus_handle(cx), cx)
+        });
+        cx.run_until_parked();
+
+        cx.dispatch_action(zed_actions::OpenProjectSettings);
+        cx.run_until_parked();
+
+        assert_eq!(
+            active_file(&workspace, &cx),
+            Some(Path::new(".bongos/settings.json").to_path_buf())
+        );
+        assert_eq!(
+            editor_items(&workspace, &mut cx),
+            0,
+            "the editor stays closed"
+        );
+        let surface = workspace.read_with(&cx, |workspace, cx| {
+            workspace::buffers::surface::<SettingsWindow>(workspace, cx)
+        });
+        assert!(surface.is_none(), "no settings surface is made");
+        let windows = cx.update(|_, cx| {
+            cx.windows()
+                .into_iter()
+                .filter(|window| window.downcast::<SettingsWindow>().is_some())
+                .count()
+        });
+        assert_eq!(windows, 0, "no settings window opens");
+    }
+
+    #[gpui::test]
+    async fn open_settings_at_a_project_target_opens_that_worktrees_file(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = window_with(|_| Vec::new(), cx).await;
+        let worktree_id = workspace.read_with(&cx, |workspace, cx| {
+            workspace
+                .project()
+                .read(cx)
+                .visible_worktrees(cx)
+                .next()
+                .expect("a folder is open")
+                .read(cx)
+                .id()
+                .to_usize()
+        });
+        cx.dispatch_action(zed_actions::OpenSettingsAt {
+            path: "theme".into(),
+            target: Some(zed_actions::OpenSettingsAtTarget::Project { worktree_id }),
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            active_file(&workspace, &cx),
+            Some(Path::new(".bongos/settings.json").to_path_buf())
+        );
+        assert_eq!(editor_items(&workspace, &mut cx), 0);
+    }
+}

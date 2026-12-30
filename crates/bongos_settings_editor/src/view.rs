@@ -640,6 +640,35 @@ impl Focusable for SettingsEditorView {
 }
 
 impl SettingsEditorView {
+    /// The path text of the row that has the focus, or the anchor of the extra row that has it,
+    /// in the last frame.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn focused_row_path(&self, window: &Window) -> Option<String> {
+        self.entries
+            .iter()
+            .zip(&self.entry_focus)
+            .find_map(|(entry, handle)| {
+                if !handle.as_ref()?.is_focused(window) {
+                    return None;
+                }
+                match *entry {
+                    Entry::Row(section, row) => self
+                        .model
+                        .sections
+                        .get(section)?
+                        .rows
+                        .get(row)
+                        .map(|row| row.path.to_string()),
+                    Entry::Extra(extra) => self
+                        .model
+                        .extras
+                        .get(extra)
+                        .map(|extra| extra.anchor.clone()),
+                    _ => None,
+                }
+            })
+    }
+
     /// What the last frame drew.
     #[cfg(test)]
     pub(crate) fn drawn_model(&self) -> &ViewModel {

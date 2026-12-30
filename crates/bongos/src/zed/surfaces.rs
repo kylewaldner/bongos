@@ -65,8 +65,8 @@ pub use debugger::Show as ShowDebugger;
 /// The share of the window the settings take on their side.
 const SETTINGS_SHARE: f32 = 0.6;
 
-/// Set while the open-settings command shows the settings, so the surface's constructor makes the
-/// view then and not when a workspace is set up.
+/// When set, the surface's constructor makes the view; nothing sets it now that the open-settings
+/// command opens the settings editor.
 struct SettingsRequested;
 
 impl Global for SettingsRequested {}
@@ -106,7 +106,6 @@ pub fn init(cx: &mut App) {
     cx.default_global::<Surfaces>();
     register_surfaces(cx);
     register_settings(cx);
-    settings_ui::set_embed_hook(Rc::new(show_settings), cx);
     cx.observe_global::<SettingsStore>(register_surfaces)
         .detach();
     cx.observe_new(
@@ -145,13 +144,6 @@ pub fn init(cx: &mut App) {
         },
     )
     .detach();
-}
-
-/// Shows the settings as a buffer in the workspace's window.
-fn show_settings(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    cx.set_global(SettingsRequested);
-    workspace::buffers::show_surface::<SettingsWindow>(workspace, true, window, cx);
-    cx.remove_global::<SettingsRequested>();
 }
 
 fn register_settings(cx: &mut App) {

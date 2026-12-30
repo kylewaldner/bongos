@@ -16,7 +16,10 @@ mod row_notes;
 mod settings;
 mod view;
 
-pub use actions::{ENABLED_ACTIONS, OFF_MESSAGE, SettingsEditorToast, action_types};
+pub use actions::{
+    ENABLED_ACTIONS, OFF_MESSAGE, OpenProjectSettingsFile, SettingsEditorToast, action_types,
+    set_project_settings_opener,
+};
 pub use choices::{ChoiceList, ChoiceProvider, RuntimeChoices, choice_list};
 pub use controls::*;
 pub use editor_file::{EditorFile, EditorFiles, OutsideChange};
