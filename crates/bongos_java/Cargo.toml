@@ -15,8 +15,9 @@ doctest = false
 [dependencies]
 anyhow.workspace = true
 async-trait.workspace = true
-bongos_kotlin.workspace = true
+bongos_jdk.workspace = true
 bongos_language_status.workspace = true
+bongos_server_install.workspace = true
 futures.workspace = true
 gpui.workspace = true
 http_client.workspace = true
