@@ -370,6 +370,71 @@ fn classify_a_refused_assignee_apart_from_a_missing_label() {
 }
 
 #[test]
+fn classify_table_maps_every_phrase() {
+    let rate = ForgeError::RateLimited { resets_at: None };
+    let mut rows: Vec<(&str, ForgeError)> = Vec::new();
+    for phrase in [
+        "api rate limit exceeded",
+        "secondary rate limit",
+        "rate limit exceeded",
+        "http 429",
+        "abuse detection",
+    ] {
+        rows.push((phrase, rate.clone()));
+    }
+    for phrase in [
+        "http 401",
+        "bad credentials",
+        "authentication required",
+        "gh auth login",
+        "not logged in",
+    ] {
+        rows.push((phrase, ForgeError::Denied));
+    }
+    for phrase in ["http 403", "resource not accessible by integration"] {
+        rows.push((phrase, ForgeError::Forbidden));
+    }
+    rows.push((
+        "could not assign user",
+        ForgeError::Other("could not assign user".into()),
+    ));
+    for phrase in ["http 404", "not found", "could not resolve to a"] {
+        rows.push((phrase, ForgeError::NotFound));
+    }
+    for phrase in [
+        "error connecting to",
+        "dial tcp",
+        "no such host",
+        "i/o timeout",
+        "timeout",
+        "timed out",
+        "could not resolve host",
+        "connection refused",
+        "network is unreachable",
+        "no route to host",
+        "tls handshake",
+        "connection reset",
+        "temporary failure in name resolution",
+    ] {
+        rows.push((phrase, ForgeError::Offline));
+    }
+    rows.push(("not logged in, http 404", ForgeError::Denied));
+    rows.push(("something odd", ForgeError::Other("something odd".into())));
+    for (text, expected) in rows {
+        assert_eq!(classify(Some(1), text), expected, "{text}");
+        assert_eq!(
+            classify(Some(1), &text.to_uppercase()),
+            if matches!(expected, ForgeError::Other(_)) {
+                ForgeError::Other(text.to_uppercase())
+            } else {
+                expected
+            },
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn timeout_through_gh_forge_is_offline() {
     // A zero timeout expires at once; the child holds its pipes open until it is killed, so the
     // outcome never depends on how long anything takes.
@@ -384,12 +449,12 @@ fn token_is_per_call_only() {
     let dir = tempfile::tempdir().unwrap();
     let forge = script_forge(
         &dir,
-        "printf '[%s][%s]' \"$GH_TOKEN\" \"$GITHUB_TOKEN\"\n",
+        "printf '[%s][%s]' \"${GH_TOKEN#tok-}\" \"$GITHUB_TOKEN\"\n",
         Duration::from_secs(20),
     );
     let with = CallOptions::with_token(Token::new("tok-123"));
     let args = strs(&["x"]);
-    assert_eq!(forge.run(&with, &args, None).unwrap(), "[tok-123][]");
+    assert_eq!(forge.run(&with, &args, None).unwrap(), "[123][]");
     assert_eq!(
         forge.run(&CallOptions::default(), &args, None).unwrap(),
         "[][]"

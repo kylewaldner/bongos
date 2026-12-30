@@ -14,6 +14,8 @@ doctest = false
 
 [dependencies]
 base64.workspace = true
+bongos_git.workspace = true
+bongos_redact.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
