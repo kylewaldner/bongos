@@ -849,6 +849,7 @@ impl ObjectStore {
 
 /// The names among `names` of inherited environment variables that would point git at another
 /// repository or change its configuration, and so must not reach a git process.
+#[cfg(test)]
 pub(crate) fn inherited_git_vars(names: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
     names
         .into_iter()
