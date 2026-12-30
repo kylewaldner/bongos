@@ -335,7 +335,6 @@ impl Refusal {
     fn io(error: impl fmt::Display) -> Self {
         Self::new(RefusalKind::Io, error.to_string(), "")
     }
-
 }
 
 impl From<RuntimeError> for Refusal {
@@ -1637,8 +1636,7 @@ impl<R: Runner> Lifecycle<R> {
     ) -> Result<(), Refusal> {
         self.entry(run)?;
         let at = consent::rfc3339((self.clock)());
-        self.runtime
-            .answer_consent(run, allowed, by, at)?;
+        self.runtime.answer_consent(run, allowed, by, at)?;
         self.note(run);
         Ok(())
     }

@@ -3027,7 +3027,9 @@ fn each_runtime_refusal_reaches_its_command_with_its_kind_message_and_fix() {
 
     // The runtime forgot the run the lifecycle still lists.
     let mut forgotten = world.lifecycle();
-    let gone = world.start(&mut forgotten, with_workflow("single")).unwrap();
+    let gone = world
+        .start(&mut forgotten, with_workflow("single"))
+        .unwrap();
     forgotten.runtime_mut().remove(&gone);
     rows.push(row(
         "record_usage_probe of a run the runtime does not hold",
