@@ -2943,7 +2943,10 @@ dependencies = [
 name = "bongos_integration_core"
 version = "0.1.0"
 dependencies = [
+ "bongos_redact",
  "http_client",
+ "proptest",
+ "regex",
 ]
 
 [[package]]
