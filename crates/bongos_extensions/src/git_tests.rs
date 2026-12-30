@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 
 use bongos_extensions_model::{Layout, RevSpec, SourceUrl};
 use tempfile::TempDir;
-use util::command::{Stdio, new_command};
 
 use super::*;
 
@@ -11,7 +10,7 @@ use super::*;
 struct Sandbox {
     temp: TempDir,
     env: Vec<(OsString, OsString)>,
-    _isolation: bongos_test_support::git::TempRepo,
+    isolation: bongos_test_support::git::Isolation,
 }
 
 impl Sandbox {
@@ -19,7 +18,7 @@ impl Sandbox {
         let temp = TempDir::new().unwrap();
         let home = temp.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
-        let isolation = bongos_test_support::git::TempRepo::new();
+        let isolation = bongos_test_support::git::Isolation::new();
         let env = [
             ("HOME", home.as_os_str().to_owned()),
             ("XDG_CONFIG_HOME", home.join(".config").into_os_string()),
@@ -31,7 +30,7 @@ impl Sandbox {
         Self {
             temp,
             env,
-            _isolation: isolation,
+            isolation,
         }
     }
 
@@ -44,26 +43,7 @@ impl Sandbox {
     }
 
     async fn git(&self, dir: &Path, args: &[&str]) -> String {
-        let mut command = new_command("git");
-        for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
-            command.env_remove(key);
-        }
-        for (key, value) in &self.env {
-            command.env(key, value);
-        }
-        let output = command
-            .current_dir(dir)
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_string()
+        self.isolation.git_in(dir, args)
     }
 
     async fn commit(&self, repo: &Path, file: &str) -> String {
@@ -564,4 +544,54 @@ fn parses_ls_remote_with_symref() {
     assert_eq!(refs.len(), 2);
     assert_eq!(refs[0].name, "HEAD");
     assert_eq!(refs[1].oid, BRANCH);
+}
+
+mod git_environment {
+    use bongos_git::testing::{WORK_VARIABLE, hostile_child, in_hostile_child, passed};
+
+    use super::*;
+
+    const TEST: &str = "git::tests::git_environment::reads_the_named_repository";
+
+    /// A repository in `dir` with one commit and `origin` set to `url`.
+    fn repository(isolation: &bongos_test_support::git::Isolation, dir: &Path, url: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        isolation.git_in(dir, &["init", "--quiet", "-b", "main"]);
+        std::fs::write(dir.join("a"), url).unwrap();
+        isolation.git_in(dir, &["add", "a"]);
+        isolation.git_in(dir, &["commit", "--quiet", "-m", url]);
+        isolation.git_in(dir, &["remote", "add", "origin", url]);
+    }
+
+    /// Regression pin: run in a child whose environment really holds variables naming a decoy
+    /// repository, the runner reads the repository it is given.
+    #[test]
+    fn reads_the_named_repository() {
+        if in_hostile_child() {
+            let work = PathBuf::from(std::env::var_os(WORK_VARIABLE).unwrap());
+            let runner = RealGit::new();
+            smol::block_on(async {
+                let named = std::fs::read_to_string(work.join(".git/refs/heads/main")).unwrap();
+                assert_eq!(runner.head(&work).await.unwrap(), named.trim());
+                assert_eq!(
+                    runner.remote_url(&work).await.unwrap(),
+                    "https://example.invalid/named.git"
+                );
+            });
+            return;
+        }
+        let temp = TempDir::new().unwrap();
+        let isolation = bongos_test_support::git::Isolation::new();
+        let work = temp.path().join("work");
+        let decoy = temp.path().join("decoy");
+        repository(&isolation, &work, "https://example.invalid/named.git");
+        repository(&isolation, &decoy, "https://example.invalid/decoy.git");
+        let output = hostile_child(TEST, &decoy, &work);
+        assert!(
+            passed(&output),
+            "the child run failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
