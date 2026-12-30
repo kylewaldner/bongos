@@ -165,6 +165,8 @@ an unknown key) is listed as a problem, and its row shows the raw value.
 - `x-hidden` only with a non-empty reason, and the setting added to the pinned list in
   `coverage_tests.rs`.
 
+A schema entry is all a setting needs: the settings page builds its row from it, with no page code to write.
+
 ## Importing settings
 
 To move your setup to another machine or restore it, import it from a folder or a single file. Run
@@ -4698,17 +4700,6 @@ A few files that every feature once edited by hand each have one source:
 - `script/bongos/shared-files-check` fails on a hand-written copy of the palette gate (use `command_palette_hooks::FeatureGate`), on a `settings_content()` literal in the settings importer that does not end with `..Default::default()`, on an explicit `crates/<name>` workspace member the `crates/*` glob already covers, and on a tracked folder under `crates/` with no `Cargo.toml`.
 
 To regenerate, edit the source and run `script/bongos/assemble-settings` or `script/bongos/emacs-macos-keymap`; each writes only when the output changes. With `--check` each writes nothing and exits 1 with a diff when the output is stale, which is what `script/bongos/check` runs. A leftover folder under `crates/` with no `Cargo.toml` stops cargo; delete it.
-
-### Settings row guards
-
-The settings page has tests, in `crates/settings_ui/src/row_guard_tests.rs`, that stop removed settings
-from coming back as rows:
-
-- every row's key must be read by code outside the `settings`, `settings_content`, `settings_json` and
-  `settings_ui` crates, or be listed in `ROWS_WITHOUT_READER` with a reason;
-- no key may appear on two pages, unless it is listed in `KEYS_ON_TWO_PAGES` with a reason.
-
-Run them with `BONGOS_TEST_FILTER=row_guard script/bongos/test settings_ui`.
 
 ## Layout
 

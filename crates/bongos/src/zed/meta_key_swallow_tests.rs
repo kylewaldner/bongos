@@ -47,7 +47,6 @@ const STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "ProjectSearchBar"],
     &["Workspace", "Pane", "KeymapEditor"],
     &["Workspace", "Pane", "ImageViewer"],
-    &["SettingsWindow"],
     &PICKER,
     &FILE_FINDER_FIELD,
     &TEXT_FINDER_FIELD,
@@ -611,7 +610,6 @@ const COMMAND_META_KEYS: &[(&str, &str)] = &[
     ("ctrl-c a", "picker::ToggleActionsMenu"),
     ("ctrl-c a", "recent_projects::ToggleActionsMenu"),
     ("ctrl-c n", "toolchain::AddToolchain"),
-    ("ctrl-c ,", "settings_editor::OpenCurrentFile"),
     ("ctrl-c p", "file_finder::SelectPrevious"),
     ("ctrl-c j", "pane::SplitDown"),
     ("ctrl-c k", "pane::SplitUp"),
@@ -691,14 +689,13 @@ async fn swallow_rule_keys_exist_only_under_command_as_meta(cx: &mut TestAppCont
         first(&keymap, "ctrl-c a", &EDITOR),
         Some("emacs::CopyFromAbove")
     );
-    const SETTINGS_MENU: [&str; 2] = ["SettingsWindow", "menu"];
     const SURFACE_MENUS: [[&str; 2]; 4] = [
         ["ProjectSearchBar", "menu"],
         ["ProjectSearchView", "menu"],
         ["ImageViewer", "menu"],
         ["KeymapEditor", "menu"],
     ];
-    for contexts in [&PICKER_LIST[..], &FILE_FINDER_MENU[..], &SETTINGS_MENU[..]]
+    for contexts in [&PICKER_LIST[..], &FILE_FINDER_MENU[..]]
         .into_iter()
         .chain(SURFACE_MENUS.iter().map(|c| &c[..]))
     {
@@ -707,11 +704,6 @@ async fn swallow_rule_keys_exist_only_under_command_as_meta(cx: &mut TestAppCont
         assert_eq!(actions.first(), Some(&"menu::Cancel"), "{contexts:?}");
         assert!(!pending, "{contexts:?}");
     }
-    // In the plain settings window `ctrl-c ,` still resolves.
-    assert_eq!(
-        first(&keymap, "ctrl-c ,", &["SettingsWindow"]),
-        Some("settings_editor::OpenCurrentFile")
-    );
 }
 
 /// What the app menu shows for the item running `action`, resolved against the loaded keymap.
