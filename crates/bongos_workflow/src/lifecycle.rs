@@ -1180,6 +1180,7 @@ fn setup_of(
         repos: record.repos.clone(),
         project_repository,
         gate: None,
+        token_grants: Default::default(),
     }
 }
 

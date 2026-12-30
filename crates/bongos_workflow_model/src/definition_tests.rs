@@ -590,3 +590,17 @@ fn width_reads_as_a_number_or_auto() {
     assert_eq!(Width::Fixed(3).fixed(), Some(3));
     assert!(parse(&FULL.replacen("width = 8", "width = \"wide\"", 1)).is_err());
 }
+
+#[test]
+fn workflow_and_node_tokens_parse_with_their_lines() {
+    let text = "schema = 1\nname = \"x\"\nstart = \"a\"\ntoken = \"ship\"\n\n[nodes.a]\nkind = \"agent\"\ntoken = \"work\"\n";
+    let definition = parse(text).unwrap();
+    assert!(definition.unknown_keys.is_empty());
+    let token = definition.token.as_ref().unwrap();
+    assert_eq!(token.value, "ship");
+    assert_eq!(token.line, 4);
+    let node_token = definition.node("a").unwrap().token.as_ref().unwrap();
+    assert_eq!(node_token.value, "work");
+    assert_eq!(node_token.line, 8);
+    assert!(parse(MINIMAL).unwrap().token.is_none());
+}

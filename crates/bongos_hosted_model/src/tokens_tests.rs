@@ -30,6 +30,7 @@ fn secret(name: &str, role: SecretRole) -> PlanSecret {
         purpose: String::new(),
         scope: String::new(),
         repository: None,
+        token: None,
         home: SecretHome::Host,
         in_lane_env: true,
         engine_only: false,
@@ -48,6 +49,7 @@ fn repository(name: &str, token: &str, read_token: Option<&str>) -> PlanReposito
         token: token.into(),
         read_token: read_token.map(str::to_string),
         is_host: false,
+        tokens: Vec::new(),
     }
 }
 
@@ -281,6 +283,7 @@ fn a_plan_repository_declares_itself_with_both_callers_token_forms() {
             token: token.into(),
             read_token: read_token.map(str::to_string),
             is_host: true,
+            tokens: Vec::new(),
         };
         let by_hand = DeclaredRepository {
             name: repository.name.clone(),
@@ -293,6 +296,7 @@ fn a_plan_repository_declares_itself_with_both_callers_token_forms() {
             branch_template: None,
             token: Some(repository.token.clone()),
             read_token: repository.read_token.clone(),
+            named_tokens: Vec::new(),
         };
         let declared = repository.to_declared();
         // The requirements list names the token as it is, even when it is empty.

@@ -37,6 +37,7 @@ fn the_declared_repositories_carry_the_plans_token_names() {
         token: token.to_string(),
         read_token: read_token.map(str::to_string),
         is_host: false,
+        tokens: Vec::new(),
     };
     let plan = HostedPlan {
         repositories: vec![
@@ -62,6 +63,22 @@ fn the_declared_repositories_carry_the_plans_token_names() {
             ("actions-host", Some("HOST_TOKEN"), None),
             ("app", Some("APP_TOKEN"), Some("APP_READ_TOKEN")),
         ]
+    );
+}
+
+#[test]
+fn the_declared_repositories_carry_every_named_token_of_the_plan() {
+    let fixture = bongos_hosted_model::plan::fixtures::named_tokens();
+    let plan = fixture.build().unwrap();
+    let declared = declared(&plan);
+    assert_eq!(
+        declared,
+        bongos_project_repo_model::declared_repositories(&fixture.project)
+    );
+    assert_eq!(declared[0].token.as_deref(), Some("APP_WORK_TOKEN"));
+    assert_eq!(
+        declared[0].token_secrets(),
+        ["APP_WORK_TOKEN", "APP_SHIP_TOKEN"]
     );
 }
 
@@ -811,5 +828,27 @@ fn a_taskless_branch_clones_and_reads_what_a_task_branch_of_its_repository_does(
     assert_eq!(
         (project_node.task, task_node.task.as_deref()),
         (None, Some("T-7"))
+    );
+}
+
+#[test]
+fn a_node_that_asks_for_a_named_token_is_left_to_the_starting_job() {
+    let text = |workflow_token: &str, node_token: &str| {
+        format!(
+            "schema = 1\nname = \"w\"\ndescription = \"d\"\nstart = \"a\"\n{workflow_token}\n\
+             [nodes.a]\nkind = \"program\"\npurpose = \"p\"\nscript = \"a.py\"\nlanguage = \"python\"\n{node_token}\n\
+             permissions = {{ commands = [], network = [], mcp = [] }}\nroutes = [{{ to = \"done\" }}]\n\n\
+             [ends.done]\nkind = \"success\"\n"
+        )
+    };
+    let parse = |text: String| bongos_workflow_model::parse(&text).unwrap();
+    assert_eq!(named_token_ask(&parse(text("", "")), "a"), None);
+    assert_eq!(
+        named_token_ask(&parse(text("", "token = \"ship\"")), "a").as_deref(),
+        Some("ship")
+    );
+    assert_eq!(
+        named_token_ask(&parse(text("token = \"ship\"", "")), "a").as_deref(),
+        Some("ship")
     );
 }

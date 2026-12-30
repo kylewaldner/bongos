@@ -85,6 +85,7 @@ kind = "program"
 purpose = "Merge the pull request"
 script = "merge_pr.py"
 language = "python"
+token = "ship"
 gate = { when = "before", question = "CI is green. Merge this pull request?" }
 permissions = { commands = ["gh"], network = ["@remote"], mcp = [] }
 with = { pr = "{{nodes.publish.pr}}", method = "{{inputs.merge_method}}" }
