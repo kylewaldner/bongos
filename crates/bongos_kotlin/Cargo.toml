@@ -16,14 +16,10 @@ doctest = false
 name = "bongos-fake-kotlin-server"
 path = "src/bin/fake_kotlin_server.rs"
 
-[[bin]]
-name = "bongos-kotlin-manifest"
-path = "src/bin/manifest_tool.rs"
-
 [features]
-# Exposes the `test_support` modules (fixtures other crates' tests build on). Every dependency they
-# use is a normal dependency already.
-test-support = []
+# Exposes the `test_support` modules (fixtures other crates' tests build on), those of
+# `bongos_server_install` included.
+test-support = ["bongos_server_install/test-support"]
 
 [dependencies]
 anyhow.workspace = true
@@ -36,6 +32,7 @@ base64.workspace = true
 bongos_core.workspace = true
 bongos_integration_gpui.workspace = true
 bongos_language_status.workspace = true
+bongos_server_install.workspace = true
 chrono.workspace = true
 collections.workspace = true
 editor.workspace = true
@@ -63,6 +60,7 @@ zed_actions.workspace = true
 
 [dev-dependencies]
 bongos_core = { workspace = true, features = ["test-support"] }
+bongos_server_install = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 fs.workspace = true
 http_client = { workspace = true, features = ["test-support"] }

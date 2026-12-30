@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     locks::{LockRegistry, MANIFEST_DIR},
     remote_manifest::{MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES, RemoteManifest, TrustedKey},
-    resolve::write_atomic,
+    write_atomic,
 };
 
 pub const CACHE_FILE: &str = "cache.json";

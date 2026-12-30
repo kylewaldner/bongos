@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Refreshes crates/bongos_kotlin/servers.toml: the newest kotlin-lsp build and the current IntelliJ
+# Refreshes crates/bongos_server_install/servers.toml: the newest kotlin-lsp build and the current IntelliJ
 # server, with the SHA-256 of every platform's archive. A developer runs this with network access
 # before a release (kotlin-lsp builds expire about 29 days after they are built); no gate runs it.
 # Every other server table in the file is kept as it is.
-#   pin-kotlin-servers            rewrite crates/bongos_kotlin/servers.toml
+#   pin-kotlin-servers            rewrite crates/bongos_server_install/servers.toml
 #   pin-kotlin-servers --print    print the new file instead
 #   --built YYYY-MM-DD            the kotlin-lsp build date, when the pin changes: take it from
 #                                 `bin/intellij-server license status` of the new build ("valid
@@ -48,7 +48,7 @@ case "$server" in
   *) usage ;;
 esac
 
-manifest=crates/bongos_kotlin/servers.toml
+manifest=crates/bongos_server_install/servers.toml
 mkdir -p "$BONGOS_WORKSPACE/scratch"
 work=$(mktemp -d "$BONGOS_WORKSPACE/scratch/pin-kotlin-servers.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -94,7 +94,7 @@ finish() {
     echo "pin-kotlin-servers: $manifest is already current ($2)"
   else
     cp "$1" "$manifest"
-    echo "pin-kotlin-servers: updated $manifest; review the diff, then run script/bongos/test bongos_kotlin"
+    echo "pin-kotlin-servers: updated $manifest; review the diff, then run script/bongos/test bongos_server_install"
   fi
 }
 

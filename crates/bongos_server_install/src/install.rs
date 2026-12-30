@@ -270,7 +270,7 @@ pub async fn ensure_installed_with(
 /// `ensure_installed_with` for any pinned server: `name` labels errors, `keep_one` deletes the
 /// other versions under `dir` after a fresh install. Returns `<dir>/<version>`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn ensure_in(
+pub async fn ensure_in(
     mode: InstallMode,
     locks: &LockRegistry,
     name: &str,
@@ -792,7 +792,7 @@ pub(crate) mod tests {
 
     const SERVER: KotlinServerKind = KotlinServerKind::KotlinLsp;
 
-    pub(crate) fn zip(files: &[(String, u32, Vec<u8>)]) -> Vec<u8> {
+    pub fn zip(files: &[(String, u32, Vec<u8>)]) -> Vec<u8> {
         use async_zip::{Compression, ZipEntryBuilder, base::write::ZipFileWriter};
         block_on(async {
             let mut writer = ZipFileWriter::new(Vec::new());
@@ -834,7 +834,7 @@ pub(crate) mod tests {
 
     pub(crate) type Client = Arc<http_client::HttpClientWithUrl>;
 
-    pub(crate) fn serving(bytes: Vec<u8>, cancel: Option<(usize, Arc<AtomicBool>)>) -> Client {
+    pub fn serving(bytes: Vec<u8>, cancel: Option<(usize, Arc<AtomicBool>)>) -> Client {
         let bytes = Arc::new(bytes);
         let cancel = Mutex::new(cancel);
         FakeHttpClient::create(move |_| {

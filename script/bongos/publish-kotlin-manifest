@@ -102,7 +102,7 @@ with open(os.environ["PUB_OUT"], "w") as handle:
     handle.write("\n")
 PY
 
-cargo_limited build -p bongos_kotlin --bin bongos-kotlin-manifest --locked --color never
+cargo_limited build -p bongos_server_install --bin bongos-kotlin-manifest --locked --color never
 tool="$CARGO_TARGET_DIR/debug/bongos-kotlin-manifest"
 "$tool" sign "$key" "$key_id" "$out/servers.json"
 if [ -n "$pubkey" ]; then

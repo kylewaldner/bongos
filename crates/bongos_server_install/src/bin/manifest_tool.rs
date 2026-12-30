@@ -19,7 +19,7 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use bongos_kotlin::{RemoteManifest, TrustedKey};
+use bongos_server_install::remote_manifest::{RemoteManifest, TrustedKey};
 use http_client::Url;
 use ring::{
     rand::SystemRandom,
