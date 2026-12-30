@@ -224,3 +224,36 @@ async fn setting_and_clearing_leave_the_settings_file_and_the_editor_untouched(
         assert!(file.draft.staged.is_empty(), "no unsaved changes");
     });
 }
+
+#[gpui::test]
+async fn the_row_redraws_when_a_toast_hook_consumes_the_toasts(cx: &mut TestAppContext) {
+    let (fixture, cx) = fixture(cx).await;
+    // The minibuffer takes every toast, so the workspace never redraws for one.
+    cx.update(|_, cx| {
+        cx.default_global::<workspace::MinibufferRouting>()
+            .set_toast_hook(Some(std::rc::Rc::new(|_, _, _| true)));
+    });
+    let row = open_row(&fixture, cx);
+    let redraws = Arc::new(AtomicUsize::new(0));
+    let counter = redraws.clone();
+    let _redraw = cx.update(|_, cx| {
+        cx.observe(&row, move |_, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        })
+    });
+    assert_eq!(status(&row, cx), TOKEN_NOT_SET);
+
+    let before = redraws.load(Ordering::SeqCst);
+    set_token(&fixture, &row, SECRET, cx);
+    assert!(fixture.credentials.is_stored());
+    assert_eq!(status(&row, cx), TOKEN_SET);
+    assert!(redraws.load(Ordering::SeqCst) > before, "redraws after set");
+
+    let before = redraws.load(Ordering::SeqCst);
+    clear_token(&row, cx);
+    assert_eq!(status(&row, cx), TOKEN_NOT_SET);
+    assert!(
+        redraws.load(Ordering::SeqCst) > before,
+        "redraws after clear"
+    );
+}

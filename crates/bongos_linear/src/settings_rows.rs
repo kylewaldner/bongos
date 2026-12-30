@@ -11,7 +11,6 @@ use gpui::{
     Window,
 };
 use ui::{Button, Color, Label, LabelCommon as _, LabelSize, prelude::*};
-use workspace::Workspace;
 
 use crate::actions::linear;
 use crate::sync::token_is_set;
@@ -44,18 +43,15 @@ pub(crate) fn register(cx: &mut App) {
 }
 
 /// The row. The token actions finish after the click (the credential store is asynchronous) and
-/// end by showing a toast, which redraws the workspace; the row redraws with it.
+/// end by changing the sync entity, which the row observes.
 pub(crate) struct TokenRow {
-    _workspace: Option<Subscription>,
+    _sync: Option<Subscription>,
 }
 
 impl TokenRow {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let workspace = Workspace::for_window(window, cx)
-            .map(|workspace| cx.observe(&workspace, |_, _, cx| cx.notify()));
-        Self {
-            _workspace: workspace,
-        }
+    pub(crate) fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let sync = crate::sync::global(cx).map(|sync| cx.observe(&sync, |_, _, cx| cx.notify()));
+        Self { _sync: sync }
     }
 
     fn status(cx: &App) -> &'static str {
