@@ -31,7 +31,7 @@ const LANDING_FAILED_PREFIX: &str = "the landing failed: ";
 /// `Waiting` event.
 #[derive(Clone, PartialEq, Eq)]
 pub enum LandingWait {
-    /// `ALREADY_LANDING`: the change is being landed or checked by another call.
+    /// A second `land` or `check` of a change waits while the first still runs.
     AlreadyLanding,
     /// The working copy of the change is not checked out and could not be.
     NotCheckedOut { name: String },
@@ -129,7 +129,9 @@ impl LandingWait {
 impl fmt::Display for LandingWait {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LandingWait::AlreadyLanding => f.write_str(crate::landing::ALREADY_LANDING),
+            LandingWait::AlreadyLanding => {
+                f.write_str("the change is already being landed or checked")
+            }
             LandingWait::NotCheckedOut { name } => {
                 write!(f, "the working copy {name} is not checked out")
             }

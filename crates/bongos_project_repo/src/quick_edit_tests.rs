@@ -175,6 +175,54 @@ pub(crate) fn copy_path(repo: &ProjectRepo, change_id: &str) -> PathBuf {
 }
 
 #[test]
+fn a_second_land_of_a_quick_edit_being_landed_waits_and_does_not_mark_it_not_landed() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let loaded = loaded(&repo);
+    let started = start_edit(&repo, &loaded, keyboard(), rename("l1", "Backfill events"));
+    let seen = Arc::new(parking_lot::Mutex::new(None));
+    {
+        let repo_in_probe = repo.clone();
+        let loaded = loaded.clone();
+        let seen = seen.clone();
+        repo.set_probe(Arc::new(move |point, change| {
+            let repo = repo_in_probe.clone();
+            let loaded = loaded.clone();
+            let seen = seen.clone();
+            async move {
+                if point == crate::landing::ProbePoint::InQueue {
+                    let second = repo.land_quick_edit(&change, start()).await.unwrap();
+                    loaded.load().await.unwrap();
+                    let label = loaded
+                        .work_tree()
+                        .unwrap()
+                        .task_by_id("l1")
+                        .unwrap()
+                        .pending
+                        .clone()
+                        .map(|pending| pending.label);
+                    *seen.lock() = Some((second, label, staged(&repo, &change).is_some()));
+                }
+                false
+            }
+            .boxed()
+        }));
+    }
+    let first = block_on(repo.land_quick_edit(&started.change_id, start())).unwrap();
+    assert!(matches!(first, LandingResult::Landed { .. }), "{first:?}");
+    let (second, label, still_staged) = seen.lock().clone().expect("the probe ran");
+    assert_eq!(
+        second,
+        LandingResult::NoVerdict {
+            reason: crate::LandingWait::AlreadyLanding
+        }
+    );
+    assert_eq!(label.as_deref(), Some(LANDING_MARK));
+    assert!(still_staged);
+    assert_eq!(goal(&loaded, "l1"), "Backfill events");
+}
+
+#[test]
 fn a_person_quick_edit_lands_with_no_further_action() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
