@@ -121,3 +121,40 @@ fn a_write_that_failed_with_a_classified_5xx_is_not_repeated() {
     assert_eq!(forge.calls().len(), 1);
     assert!(clock.sleeps().is_empty());
 }
+
+#[test]
+fn list_dir_is_forwarded_and_a_none_answer_is_not_retried() {
+    let forge = FakeForge::new();
+    forge.push_list_dir(Ok(None));
+    forge.push_list_dir(Ok(Some(vec!["a/x".into()])));
+    let clock = FakeClock::new();
+    let retrying = RetryingForge::new(forge.as_ref(), &clock, 4, 0);
+    let opts = CallOptions::default();
+    assert_eq!(retrying.list_dir(&opts, &slug(), "a"), Ok(None));
+    assert_eq!(
+        retrying.list_dir(&opts, &slug(), "a"),
+        Ok(Some(vec!["a/x".into()]))
+    );
+    assert!(clock.sleeps().is_empty());
+    let calls = forge.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].args, ["owner/app", "a"]);
+}
+
+#[test]
+fn list_dir_retries_only_a_transient_error() {
+    let forge = FakeForge::new();
+    forge.push_list_dir(Err(ForgeError::Offline));
+    forge.push_list_dir(Ok(Some(Vec::new())));
+    forge.push_list_dir(Err(ForgeError::Other("x".into())));
+    forge.push_list_dir(Ok(None));
+    let clock = FakeClock::new();
+    let retrying = RetryingForge::new(forge.as_ref(), &clock, 4, 0);
+    let opts = CallOptions::default();
+    assert_eq!(retrying.list_dir(&opts, &slug(), "a"), Ok(Some(Vec::new())));
+    assert_eq!(
+        retrying.list_dir(&opts, &slug(), "a"),
+        Err(ForgeError::Other("x".into()))
+    );
+    assert_eq!(forge.calls().len(), 3);
+}

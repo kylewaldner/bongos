@@ -59,6 +59,7 @@ toml.workspace = true
 util.workspace = true
 
 [dev-dependencies]
+bongos_forge = { workspace = true, features = ["test-support"] }
 bongos_chat_engine.workspace = true
 bongos_hosted_model = { workspace = true, features = ["test-support"] }
 bongos_notify_model = { workspace = true, features = ["test-support"] }
