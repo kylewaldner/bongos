@@ -289,6 +289,8 @@ mod master_tests;
 #[cfg(test)]
 mod moves_tests;
 #[cfg(test)]
+mod outcome_tests;
+#[cfg(test)]
 mod peer_tests;
 #[cfg(test)]
 mod project_values_tests;
@@ -296,8 +298,6 @@ mod project_values_tests;
 mod protected_hosted_tests;
 #[cfg(test)]
 mod protected_tests;
-#[cfg(test)]
-mod outcome_tests;
 #[cfg(test)]
 mod quick_edit_approval_tests;
 #[cfg(test)]
