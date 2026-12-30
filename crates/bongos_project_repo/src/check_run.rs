@@ -21,7 +21,7 @@ use crate::document_checks::{DocumentWrite, checks as document_checks, read_writ
 use crate::git::{CommitId, Git, TreeId};
 use crate::landing::LandingResult;
 use crate::landing_checks::{CheckInput, CheckRegistry, LandingCheck, LandingRules};
-use crate::outcome::LandingWait;
+use crate::outcome::{CheckFailure, LandingRefusal, LandingWait};
 use crate::pins::PinGuard;
 use crate::record_checks::{RecordAppend, checks as record_checks, read_append, touches_records};
 use crate::state::StateWriter;
@@ -171,10 +171,14 @@ impl CheckResult {
 
 /// What the results say: refused with every failure, or waiting for the first no verdict.
 pub(crate) fn verdict(results: &[CheckResult]) -> Option<LandingResult> {
-    let failures: Vec<String> = results
+    let failures: Vec<LandingRefusal> = results
         .iter()
         .filter_map(|result| match &result.outcome {
-            CheckOutcome::Fail { message, .. } => Some(format!("{}: {message}", result.check)),
+            CheckOutcome::Fail { message, .. } => Some(LandingRefusal::Check {
+                check: result.check.to_string(),
+                message: message.to_string(),
+                failure: CheckFailure::classify(&result.check.to_string(), &message.to_string()),
+            }),
             _ => None,
         })
         .collect();

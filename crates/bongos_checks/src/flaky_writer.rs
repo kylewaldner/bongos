@@ -22,7 +22,7 @@ use std::rc::Rc;
 
 use bongos_checks_model::decl::Severity;
 use bongos_checks_model::flaky::{self, Entry};
-use bongos_project_repo::{LandingResult, SENT_AS_PULL_REQUEST};
+use bongos_project_repo::{LandingRefusal, LandingResult, SENT_AS_PULL_REQUEST};
 use bongos_project_repo_model::{Author, ChangeMeta};
 use futures::lock::Mutex;
 use gpui::{App, Task};
@@ -120,10 +120,11 @@ pub fn land_outcome(result: LandingResult) -> LandOutcome {
     match result {
         LandingResult::Landed { commit } => LandOutcome::Landed { commit },
         LandingResult::Refused { reasons } => {
-            let reason = reasons.join("; ");
+            let texts: Vec<String> = reasons.iter().map(ToString::to_string).collect();
+            let reason = texts.join("; ");
             if reasons
                 .iter()
-                .any(|reason| reason.starts_with(MASTER_MOVED_PREFIX))
+                .any(|reason| matches!(reason, LandingRefusal::MasterMoved { .. }))
             {
                 LandOutcome::MasterMoved { reason }
             } else {

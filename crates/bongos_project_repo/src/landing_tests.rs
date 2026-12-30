@@ -759,7 +759,7 @@ fn check_only_runs_the_checks_without_queueing_or_landing() {
     // Landing it is refused by the same check.
     assert!(matches!(
         land(&repo, &copy, &author),
-        LandingResult::Refused { reasons } if reasons[0].contains("junk.txt")
+        LandingResult::Refused { reasons } if reasons[0].to_string().contains("junk.txt")
     ));
 }
 
@@ -1353,7 +1353,7 @@ fn under_the_local_route_an_outside_commit_is_still_recorded_and_landings_refuse
     assert_eq!(
         land(&repo, &copy, &author),
         LandingResult::Refused {
-            reasons: vec![crate::UNAPPROVED_OUTSIDE_CHANGE.to_string()]
+            reasons: vec![crate::outcome::LandingRefusal::UnapprovedOutsideChange]
         }
     );
     assert_eq!(verified(&repo).as_deref(), Some(before.as_str()));

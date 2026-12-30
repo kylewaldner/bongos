@@ -89,7 +89,7 @@ struct RollbackRecord<'a> {
 /// The reasons a landing result that is not a landing gives.
 fn reasons_of(result: &LandingResult) -> Vec<String> {
     match result {
-        LandingResult::Refused { reasons } => reasons.clone(),
+        LandingResult::Refused { reasons } => reasons.iter().map(ToString::to_string).collect(),
         LandingResult::Conflict { files } => {
             vec![format!("conflicts in {}", files.join(", "))]
         }
