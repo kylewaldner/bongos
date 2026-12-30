@@ -1156,8 +1156,6 @@ impl DefinitionBounds {
             return cached;
         }
         let source = crate::supervision_source::StoreSupervision::new(repo);
-        // Off the main thread, as every git call here.
-        source.read_definitions_here();
         let decls = ProjectDecls {
             workflows: source.project_workflow_decls().into_iter().collect(),
             project: source.project_heal(),

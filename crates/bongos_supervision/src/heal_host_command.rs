@@ -34,8 +34,6 @@ fn handle(
     peer: &bongos_project_repo::PeerIdentity,
     cx: &mut App,
 ) -> Task<Result<Value>> {
-    // An answer that waits for the definitions to be read off the main thread.
-    let mut later = None;
     let answer = (|| {
         if !enabled(cx) {
             bail!(OFF_MESSAGE);
@@ -79,15 +77,11 @@ fn handle(
                 bail!("only a person at a window dismisses an overrun");
             }
             HealCommand::HandOff if hub.hand_off().is_none() => {
-                let writing = crate::supervision_source::write_hand_off_when_read(&project, cx);
-                later = Some(cx.spawn(async move |_| {
-                    let path = writing.await?;
-                    Ok(json!({
-                        "message": format!("Hand-off written to {}", path.display()),
-                        "path": path,
-                    }))
+                let path = crate::supervision_source::write_hand_off_of(&project, cx)?;
+                return Ok(json!({
+                    "message": format!("Hand-off written to {}", path.display()),
+                    "path": path,
                 }));
-                return Ok(Value::Null);
             }
             _ => {}
         }
@@ -99,7 +93,7 @@ fn handle(
         let path = message.strip_prefix("Hand-off written to ");
         Ok(json!({ "message": message, "path": path }))
     })();
-    later.unwrap_or_else(|| Task::ready(answer))
+    Task::ready(answer)
 }
 
 /// Registers the hub of this process and its host command; what [`crate::init`] calls.
