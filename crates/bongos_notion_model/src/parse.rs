@@ -702,8 +702,9 @@ impl<'a, 'e> Tree<'a, 'e> {
     fn item(&self, span: &Span, ordered: bool) -> LocalBlock {
         let range = span.node.range.clone();
         let mut inline = Inline::default();
-        // Only a check box among the item's own events counts: one inside a paragraph (a loose
-        // task list) is read as the paragraph's inline content, which drops it.
+        // Only a check box among the item's own events counts, as in the walker this replaced (not
+        // the node's `task`): one inside a paragraph would be fed to the paragraph's inline
+        // content, which ignores it.
         let mut checked = None;
         let mut children = Vec::new();
         let mut paragraphs = 0;
