@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 
 use crate::parse::Sink;
 
@@ -49,15 +49,113 @@ pub struct Node {
     /// one past the marker when the item starts blank or with 5 or more spaces (indented code).
     /// `None` for every other kind.
     pub content_column: Option<usize>,
-    /// The inline runs of a block that holds inline content. Not filled in yet: a later step
-    /// builds them, so this is always empty.
+    /// The inline runs of a paragraph, a heading or a list item that holds its text directly (a
+    /// tight list's item); empty for every other kind.
     pub inlines: Vec<InlineRun>,
+    /// For a table head or row, the inline runs of each cell, one entry per cell, parallel to the
+    /// `cells` ranges of the kind; empty for every other kind.
+    pub cell_inlines: Vec<Vec<InlineRun>>,
 }
 
-/// An inline run of a block (text, emphasis, code, link and so on). Reserved for a later step;
-/// no value of it exists yet.
+/// An inline run of a block (text, emphasis, code, link and so on). Every run carries `range`,
+/// the source bytes of the whole run, markers included.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InlineRun {}
+pub enum InlineRun {
+    /// Plain text with escapes and entities resolved. Adjacent text is one run.
+    Text {
+        range: Range<usize>,
+        text: String,
+    },
+    /// A code span; `text` is its content.
+    Code {
+        range: Range<usize>,
+        text: String,
+    },
+    Strong {
+        range: Range<usize>,
+        children: Vec<InlineRun>,
+    },
+    Emphasis {
+        range: Range<usize>,
+        children: Vec<InlineRun>,
+    },
+    Strikethrough {
+        range: Range<usize>,
+        children: Vec<InlineRun>,
+    },
+    /// A link; `title` is empty when there is none.
+    Link {
+        range: Range<usize>,
+        dest: String,
+        title: String,
+        children: Vec<InlineRun>,
+    },
+    /// An image; `children` are the runs of its alt text.
+    Image {
+        range: Range<usize>,
+        dest: String,
+        title: String,
+        children: Vec<InlineRun>,
+    },
+    SoftBreak {
+        range: Range<usize>,
+    },
+    HardBreak {
+        range: Range<usize>,
+    },
+    /// Inline HTML, as written.
+    Html {
+        range: Range<usize>,
+        html: String,
+    },
+}
+
+impl InlineRun {
+    /// The source bytes of the whole run.
+    pub fn range(&self) -> Range<usize> {
+        match self {
+            Self::Text { range, .. }
+            | Self::Code { range, .. }
+            | Self::Strong { range, .. }
+            | Self::Emphasis { range, .. }
+            | Self::Strikethrough { range, .. }
+            | Self::Link { range, .. }
+            | Self::Image { range, .. }
+            | Self::SoftBreak { range }
+            | Self::HardBreak { range }
+            | Self::Html { range, .. } => range.clone(),
+        }
+    }
+
+    /// The runs inside this one; empty for a run that has none.
+    pub fn children(&self) -> &[InlineRun] {
+        match self {
+            Self::Strong { children, .. }
+            | Self::Emphasis { children, .. }
+            | Self::Strikethrough { children, .. }
+            | Self::Link { children, .. }
+            | Self::Image { children, .. } => children,
+            _ => &[],
+        }
+    }
+}
+
+/// Appends `run` to `runs`, joining it to a text run before it when both are text.
+fn push_run(runs: &mut Vec<InlineRun>, run: InlineRun) {
+    if let (
+        InlineRun::Text {
+            range: next_range,
+            text: next,
+        },
+        Some(InlineRun::Text { range, text }),
+    ) = (&run, runs.last_mut())
+    {
+        range.end = next_range.end;
+        text.push_str(next);
+        return;
+    }
+    runs.push(run);
+}
 
 /// A list item's marker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,12 +233,31 @@ pub enum Alignment {
     Right,
 }
 
+/// An open inline tag and the runs inside it so far.
+struct InlineFrame {
+    range: Range<usize>,
+    tag: InlineTag,
+    children: Vec<InlineRun>,
+}
+
+enum InlineTag {
+    Strong,
+    Emphasis,
+    Strikethrough,
+    Link { dest: String, title: String },
+    Image { dest: String, title: String },
+}
+
 /// Builds a [`Structure`] from the walk's events. Every start tag pushes one frame, `None` for
 /// an inline tag, so each end tag pops its own.
 pub(crate) struct Builder<'a> {
     text: &'a str,
     blocks: Vec<Node>,
     stack: Vec<Option<Node>>,
+    /// The open inline tags, innermost last.
+    inline_stack: Vec<InlineFrame>,
+    /// The runs of the table cell being read, `None` outside a cell.
+    cell: Option<Vec<InlineRun>>,
 }
 
 impl Sink for Builder<'_> {
@@ -150,11 +267,48 @@ impl Sink for Builder<'_> {
                 let node = self.open(tag, range);
                 self.stack.push(node);
             }
-            Event::End(_) => {
+            Event::End(end) => {
+                match end {
+                    TagEnd::Strong
+                    | TagEnd::Emphasis
+                    | TagEnd::Strikethrough
+                    | TagEnd::Link
+                    | TagEnd::Image => self.close_inline(),
+                    _ => {}
+                }
                 if let Some(Some(node)) = self.stack.pop() {
                     self.attach(close(node));
                 }
+                if matches!(end, TagEnd::TableCell) {
+                    self.close_cell();
+                }
             }
+            Event::Text(text) if !self.in_raw_block() => {
+                self.run(InlineRun::Text {
+                    range,
+                    text: text.to_string(),
+                });
+            }
+            Event::Code(text) => {
+                self.run(InlineRun::Code {
+                    range,
+                    text: text.to_string(),
+                });
+            }
+            Event::InlineHtml(html) => {
+                self.run(InlineRun::Html {
+                    range,
+                    html: html.to_string(),
+                });
+            }
+            Event::Html(html) if !self.in_raw_block() => {
+                self.run(InlineRun::Html {
+                    range,
+                    html: html.to_string(),
+                });
+            }
+            Event::SoftBreak => self.run(InlineRun::SoftBreak { range }),
+            Event::HardBreak => self.run(InlineRun::HardBreak { range }),
             Event::Rule => {
                 let node = self.node(NodeKind::ThematicBreak, range);
                 self.attach(node);
@@ -182,6 +336,80 @@ impl<'a> Builder<'a> {
             text,
             blocks: Vec::new(),
             stack: Vec::new(),
+            inline_stack: Vec::new(),
+            cell: None,
+        }
+    }
+
+    /// Whether the innermost open block holds raw text (code or HTML), not inline runs.
+    fn in_raw_block(&self) -> bool {
+        matches!(
+            self.stack
+                .iter()
+                .rev()
+                .flatten()
+                .next()
+                .map(|node| &node.kind),
+            Some(NodeKind::CodeBlock(_) | NodeKind::HtmlBlock)
+        )
+    }
+
+    /// Hands a finished run to the innermost open inline tag, else the open table cell, else the
+    /// innermost open block when that holds inline content.
+    fn run(&mut self, run: InlineRun) {
+        if let Some(frame) = self.inline_stack.last_mut() {
+            push_run(&mut frame.children, run);
+        } else if let Some(cell) = &mut self.cell {
+            push_run(cell, run);
+        } else if let Some(node) = self.stack.iter_mut().rev().flatten().next()
+            && matches!(
+                node.kind,
+                NodeKind::Paragraph | NodeKind::Heading { .. } | NodeKind::ListItem { .. }
+            )
+        {
+            push_run(&mut node.inlines, run);
+        }
+    }
+
+    fn close_inline(&mut self) {
+        let Some(InlineFrame {
+            range,
+            tag,
+            children,
+        }) = self.inline_stack.pop()
+        else {
+            return;
+        };
+        let run = match tag {
+            InlineTag::Strong => InlineRun::Strong { range, children },
+            InlineTag::Emphasis => InlineRun::Emphasis { range, children },
+            InlineTag::Strikethrough => InlineRun::Strikethrough { range, children },
+            InlineTag::Link { dest, title } => InlineRun::Link {
+                range,
+                dest,
+                title,
+                children,
+            },
+            InlineTag::Image { dest, title } => InlineRun::Image {
+                range,
+                dest,
+                title,
+                children,
+            },
+        };
+        self.run(run);
+    }
+
+    /// Stores the finished cell's runs on the open table head or row.
+    fn close_cell(&mut self) {
+        let runs = self.cell.take().unwrap_or_default();
+        if let Some(Some(Node {
+            kind: NodeKind::TableHead { .. } | NodeKind::TableRow { .. },
+            cell_inlines,
+            ..
+        })) = self.stack.last_mut()
+        {
+            cell_inlines.push(runs);
         }
     }
 
@@ -226,6 +454,7 @@ impl<'a> Builder<'a> {
             marker: None,
             content_column: None,
             inlines: Vec::new(),
+            cell_inlines: Vec::new(),
         }
     }
 
@@ -295,13 +524,44 @@ impl<'a> Builder<'a> {
                 {
                     cells.push(cell);
                 }
+                self.cell = Some(Vec::new());
                 return None;
+            }
+            Tag::Strong => return self.open_inline(range, InlineTag::Strong),
+            Tag::Emphasis => return self.open_inline(range, InlineTag::Emphasis),
+            Tag::Strikethrough => return self.open_inline(range, InlineTag::Strikethrough),
+            Tag::Link {
+                dest_url, title, ..
+            } => {
+                let tag = InlineTag::Link {
+                    dest: dest_url.to_string(),
+                    title: title.to_string(),
+                };
+                return self.open_inline(range, tag);
+            }
+            Tag::Image {
+                dest_url, title, ..
+            } => {
+                let tag = InlineTag::Image {
+                    dest: dest_url.to_string(),
+                    title: title.to_string(),
+                };
+                return self.open_inline(range, tag);
             }
             // Inline tags, and blocks of extensions `OPTIONS` leaves off (footnotes, definition
             // lists, metadata), which the parser never emits.
             _ => return None,
         };
         Some(self.node(kind, range))
+    }
+
+    fn open_inline(&mut self, range: Range<usize>, tag: InlineTag) -> Option<Node> {
+        self.inline_stack.push(InlineFrame {
+            range,
+            tag,
+            children: Vec::new(),
+        });
+        None
     }
 
     /// Sets the marker and content column of a list item whose range starts at its marker.
