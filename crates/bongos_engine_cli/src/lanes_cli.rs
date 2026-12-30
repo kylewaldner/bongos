@@ -2239,7 +2239,6 @@ fn host_command(kind: &str, verb: &str, payload: Value) -> Value {
     json!({ kind: { "verb": verb, "payload": payload } })
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 use bongos_engine_protocol::wire::{ANSWER_TIMEOUT, SLOW_ANSWER_TIMEOUT};
 
 /// The answer timeout of `command` (a `HostCommand` as JSON).

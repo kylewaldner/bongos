@@ -11,8 +11,6 @@
 use std::io;
 use std::os::unix::net::UnixStream;
 
-use serde::{Deserialize, Serialize};
-
 /// What a client of the project's socket says it is.
 pub use bongos_engine_protocol::wire::ClientKind;
 
