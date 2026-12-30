@@ -142,7 +142,16 @@ fn at(seconds_ago: u64) -> String {
 fn warm_run(lock_sha: &str, status: &str, seconds_ago: u64) -> RunInfo {
     RunInfo {
         created_at: at(seconds_ago),
+        conclusion: (status == "completed").then(|| "success".to_string()),
         ..dt::run(&run_name("rust", &key_set_of(lock_sha)), status)
+    }
+}
+
+/// A completed warm run for the key set of `lock_sha` that ended with `conclusion`.
+fn concluded_run(lock_sha: &str, conclusion: &str, seconds_ago: u64) -> RunInfo {
+    RunInfo {
+        conclusion: Some(conclusion.into()),
+        ..warm_run(lock_sha, "completed", seconds_ago)
     }
 }
 
@@ -712,4 +721,41 @@ fn an_entry_of_any_toolchain_counts_as_present_but_other_files_or_namespaces_do_
     assert!(!cache_key::same_files_any_toolchain(
         &namespace, &key, &other
     ));
+}
+
+#[test]
+fn a_failed_warm_run_is_retried_after_ten_minutes_but_a_successful_one_is_not() {
+    for (conclusion, dispatches) in [("failure", 1), ("success", 0)] {
+        let forge = forge();
+        forge.seed_cache(entry(key_of("old")));
+        let store = verified_store(&forge);
+        record_tip(&store, "tip-1");
+        let mut seams = seams("tip-2", "new");
+        script_runs(
+            &forge,
+            Vec::new(),
+            Ok(vec![concluded_run("new", conclusion, 20 * 60)]),
+        );
+        pass_with(&store, &forge, &mut seams, &[], &options(4));
+        assert_eq!(warm_dispatches(&forge).len(), dispatches, "{conclusion}");
+    }
+}
+
+#[test]
+fn a_failed_warm_run_is_retried_when_the_tip_is_unchanged_since_it_was_dispatched() {
+    let forge = forge();
+    forge.seed_cache(entry(key_of("old")));
+    let store = verified_store(&forge);
+    record_tip(&store, "tip-2");
+    let mut seams = seams("tip-2", "new");
+    script_runs(
+        &forge,
+        Vec::new(),
+        Ok(vec![
+            concluded_run("old", "success", 2 * 3600),
+            concluded_run("new", "failure", 20 * 60),
+        ]),
+    );
+    pass_with(&store, &forge, &mut seams, &[], &options(4));
+    assert_eq!(warm_dispatches(&forge).len(), 1);
 }
