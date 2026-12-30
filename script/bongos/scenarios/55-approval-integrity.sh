@@ -159,7 +159,7 @@ copy_is_dirty() {
 # the picker to reach the screen and settle.
 land_copy() {
   wait_for_settled
-  focus_center
+  focus_editor
   wkeys g l
   choose "$1"
   wait_for_settled
@@ -185,7 +185,7 @@ has_dump() { [ -n "$(find "$DUMPS_DIR" -name '*.toml' 2>/dev/null | head -n1)" ]
 dump_approvals() {
   rm -rf "$DUMPS_DIR"
   rm -f "$VIEWS_FILE"
-  focus_center
+  focus_editor
   palette "project: dump approvals"
   poll 40 "an approvals dump" has_dump
   assert_file "$VIEWS_FILE" '^# History$'
@@ -193,7 +193,7 @@ dump_approvals() {
   cp "$(find "$DUMPS_DIR" -name '*.toml' | head -n1)" "$AUDIT"
   VIEWS="$RUN/approvals-$1.txt"
   cp "$VIEWS_FILE" "$VIEWS"
-  focus_center
+  focus_editor
 }
 
 # The lines of one section of $VIEWS: verify, landing or history.
@@ -359,7 +359,7 @@ choose Ledger
 poll 40 "the project folder $PROJ" test -d "$PROJ/repository/.git"
 wait_commits 1 "the new project"
 wait_listed Ledger
-focus_center
+focus_editor
 wkeys shift+n
 choose ledger
 choose "Task 01"
