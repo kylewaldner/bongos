@@ -1189,8 +1189,12 @@ fn a_declared_workflow_check_with_the_amending_phase_editing_the_policy_is_refus
         panic!("expected a refusal, got {result:?}");
     };
     assert!(
-        reasons.iter().any(|reason| reason.starts_with("schema:")
-            && reason.contains("landing check loosen-approval: phase \"amending\" is not allowed")),
+        reasons
+            .iter()
+            .map(ToString::to_string)
+            .any(|reason| reason.starts_with("schema:")
+                && reason
+                    .contains("landing check loosen-approval: phase \"amending\" is not allowed")),
         "{reasons:?}"
     );
     assert_eq!(main_commit(&repo), before);

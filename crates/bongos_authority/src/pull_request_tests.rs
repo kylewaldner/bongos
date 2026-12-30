@@ -123,7 +123,11 @@ async fn a_refused_change_pushes_no_branch_and_opens_no_request(cx: &mut TestApp
         .await;
     match engine.land(&copy).await {
         LandingResult::Refused { reasons } => {
-            assert!(reasons.iter().any(|reason| reason.contains("not today")))
+            assert!(
+                reasons
+                    .iter()
+                    .any(|reason| reason.to_string().contains("not today"))
+            )
         }
         other => panic!("expected a refusal, got {other:?}"),
     }
@@ -644,11 +648,7 @@ async fn a_document_write_is_refused_on_an_authority_that_lands_by_pull_request(
     match engine.land(&copy).await {
         LandingResult::Refused { reasons } => assert_eq!(
             reasons,
-            vec![
-                "a document write lands only where the landing engine merges it itself, and \
-                 this project lands by pull request"
-                    .to_string()
-            ]
+            vec![bongos_project_repo::LandingRefusal::DocumentByPullRequest]
         ),
         other => panic!("expected a refusal, got {other:?}"),
     }

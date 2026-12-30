@@ -969,7 +969,7 @@ fn check_six_refuses_a_change_to_a_document_of_a_held_task() {
     assert!(
         reasons
             .iter()
-            .any(|reason| reason.contains("is held: moving to Billing")),
+            .any(|reason| reason.to_string().contains("is held: moving to Billing")),
         "{reasons:?}"
     );
 }

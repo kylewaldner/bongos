@@ -572,7 +572,9 @@ async fn a_retag_of_a_task_started_on_the_remote_is_refused(cx: &mut TestAppCont
         )
         .await;
     let reasons = match engine.land(&copy).await {
-        LandingResult::Refused { reasons } => reasons,
+        LandingResult::Refused { reasons } => {
+            reasons.iter().map(ToString::to_string).collect::<Vec<_>>()
+        }
         other => panic!("expected a refusal, got {other:?}"),
     };
 
@@ -831,7 +833,9 @@ async fn a_remote_main_that_does_not_hold_the_local_main_is_refused(cx: &mut Tes
         .change("amber-otter-0001", &[new_task("alpha", "a1")])
         .await;
     let reasons = match engine.land(&copy).await {
-        LandingResult::Refused { reasons } => reasons,
+        LandingResult::Refused { reasons } => {
+            reasons.iter().map(ToString::to_string).collect::<Vec<_>>()
+        }
         other => panic!("expected a refusal, got {other:?}"),
     };
 
@@ -1038,7 +1042,7 @@ async fn another_engines_landing_is_adopted_on_refresh_and_the_next_landing_goes
             assert!(
                 !reasons
                     .iter()
-                    .any(|reason| reason == UNAPPROVED_OUTSIDE_CHANGE),
+                    .any(|reason| reason.to_string() == UNAPPROVED_OUTSIDE_CHANGE),
                 "{reasons:?}"
             );
             panic!("expected a landing, got a refusal: {reasons:?}");
