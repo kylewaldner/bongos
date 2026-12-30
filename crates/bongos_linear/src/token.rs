@@ -13,23 +13,16 @@
 //! bytes are kept at rest is the credential store. Every command reads the token through
 //! [`with_token`]; the sync learns from there whether one exists.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_integration_core::{Secret, SecretKind};
+use bongos_integration_gpui::{CredentialSlot, ReadErrorMode, SlotSpec};
+use bongos_integration_ui::{ModalSpec, check_and_store};
 use bongos_linear_model::LinearApi;
 use credentials_provider::CredentialsProvider;
-use editor::Editor;
-use editor::actions::{Copy, CopyAndTrim, Cut, CutToEndOfLine, KillRingCut};
-use gpui::{
-    App, AppContext as _, AsyncApp, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, Global, IntoElement, Render, Styled, WeakEntity, Window,
-};
-use ui::{
-    ActiveTheme as _, DynamicSpacing, Headline, HeadlineSize, Icon, IconName, IconSize,
-    InteractiveElement as _, Label, LabelCommon as _, LabelSize, ParentElement as _,
-    StyledExt as _, StyledTypography as _, div, h_flex, v_flex,
-};
-use workspace::{ModalView, Workspace};
+use gpui::{App, AsyncApp, Context, WeakEntity, Window};
+use workspace::Workspace;
 
 use crate::actions::show_toast;
 use crate::sync;
@@ -59,49 +52,59 @@ impl SecretKind for LinearKey {
 /// A Linear API key. It has no `Display`, and `Debug` redacts it.
 pub type Token = Secret<LinearKey>;
 
+/// Where the Linear token lives and what the modal says.
+pub struct LinearSpec;
+
+impl SlotSpec for LinearSpec {
+    type Kind = LinearKey;
+    type Client = dyn LinearApi;
+
+    const NAME: &'static str = "Linear";
+    const CREDENTIAL_URL: &'static str = CREDENTIAL_URL;
+    const CREDENTIAL_USER: &'static str = CREDENTIAL_USER;
+    const ENV_VAR: Option<&'static str> = Some(ENV_VAR);
+    const READ_ERRORS: ReadErrorMode = ReadErrorMode::WarnAndFallBack;
+    const NOT_TEXT: &'static str = "the stored Linear token is not text";
+}
+
+impl ModalSpec for LinearSpec {
+    const TITLE: &'static str = "Linear API key";
+    const PLACEHOLDER: &'static str = "";
+    const HINT: &'static str = "Checked with Linear, then stored in the credential store";
+    const KEY_CONTEXT: &'static str = "LinearTokenPrompt";
+    const NOT_SAVED_PREFIX: &'static str = "Linear token not saved";
+    const COULD_NOT_SAVE_PREFIX: &'static str = "Could not save the Linear token";
+    const NOT_AVAILABLE: &'static str =
+        "The Linear client is not available, so the token was not checked or saved";
+
+    fn saved(detail: &str) -> String {
+        format!("Linear token saved ({detail})")
+    }
+}
+
+type Slot = CredentialSlot<LinearSpec>;
+
+/// The masked one-line modal.
+pub(crate) type TokenModal = bongos_integration_ui::TokenModal<LinearSpec>;
+
 /// Builds the client that sends requests with a token. The HTTP client installs it; tests install
 /// one that returns a fake.
 pub type ClientFactory = Arc<dyn Fn(&Token) -> Arc<dyn LinearApi> + Send + Sync>;
 
-/// Reads an environment variable; tests replace it.
-type EnvReader = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
-
-struct InstalledCredentials(Arc<dyn CredentialsProvider>);
-struct InstalledClientFactory(ClientFactory);
-struct InstalledEnv(EnvReader);
-
-impl Global for InstalledCredentials {}
-impl Global for InstalledClientFactory {}
-impl Global for InstalledEnv {}
-
 /// Replaces the credential store the token is read from and written to. Without a call the
 /// application's store is used.
 pub fn install_credentials_provider(provider: Arc<dyn CredentialsProvider>, cx: &mut App) {
-    cx.set_global(InstalledCredentials(provider));
+    Slot::install_credentials_provider(provider, cx);
 }
 
 /// Installs the builder of the client that checks a new token.
 pub fn install_client_factory(factory: ClientFactory, cx: &mut App) {
-    cx.set_global(InstalledClientFactory(factory));
+    Slot::install_client_factory(factory, cx);
 }
 
 /// Replaces the environment lookup, for tests.
 pub fn install_env(reader: impl Fn(&str) -> Option<String> + Send + Sync + 'static, cx: &mut App) {
-    cx.set_global(InstalledEnv(Arc::new(reader)));
-}
-
-fn credentials(cx: &App) -> Arc<dyn CredentialsProvider> {
-    match cx.try_global::<InstalledCredentials>() {
-        Some(installed) => installed.0.clone(),
-        None => zed_credentials_provider::global(cx),
-    }
-}
-
-fn env_reader(cx: &App) -> EnvReader {
-    match cx.try_global::<InstalledEnv>() {
-        Some(installed) => installed.0.clone(),
-        None => Arc::new(|name| std::env::var(name).ok()),
-    }
+    Slot::install_env(reader, cx);
 }
 
 /// The token: the credential store first, then `LINEAR_API_KEY`. `None` when neither has one.
@@ -110,16 +113,7 @@ pub async fn read_token(
     env: &(dyn Fn(&str) -> Option<String> + Send + Sync),
     cx: &AsyncApp,
 ) -> Option<Token> {
-    match provider.read_credentials(CREDENTIAL_URL, cx).await {
-        Ok(Some((_, bytes))) => {
-            if let Some(token) = String::from_utf8(bytes).ok().and_then(|t| Token::new(&t)) {
-                return Some(token);
-            }
-        }
-        Ok(None) => {}
-        Err(_) => log::warn!("could not read the Linear token from the credential store"),
-    }
-    env(ENV_VAR).and_then(|value| Token::new(&value))
+    Slot::read_token(provider, env, cx).await.ok().flatten()
 }
 
 /// Hands the current token, or `None`, to `then`, and tells the sync whether one exists and the
@@ -128,8 +122,8 @@ fn read_current(
     cx: &mut Context<Workspace>,
     then: impl FnOnce(&mut Workspace, Option<Token>, &mut Context<Workspace>) + 'static,
 ) {
-    let provider = credentials(cx);
-    let env = env_reader(cx);
+    let provider = Slot::credentials(cx);
+    let env = Slot::env(cx);
     cx.spawn(async move |workspace, cx| {
         let token = read_token(&*provider, &*env, cx).await;
         workspace
@@ -144,7 +138,7 @@ fn read_current(
 
 /// Tells the sync about `token`: that one exists, and the client built with it.
 fn connect(token: Option<&Token>, cx: &mut App) {
-    let client = token.and_then(|token| installed_factory(cx).map(|factory| factory(token)));
+    let client = token.and_then(|token| Slot::client_factory(cx).map(|factory| factory(token)));
     if let Some(sync) = sync::global(cx) {
         sync.update(cx, |sync, _| sync.set_token(token.is_some(), client));
     }
@@ -153,15 +147,10 @@ fn connect(token: Option<&Token>, cx: &mut App) {
 /// Reads the token without a workspace and tells the sync about it, for a refresh that starts
 /// before any command ran. Returns whether a token exists. Nothing is sent.
 pub(crate) async fn load(cx: &mut gpui::AsyncApp) -> bool {
-    let (provider, env) = cx.update(|cx| (credentials(cx), env_reader(cx)));
+    let (provider, env) = cx.update(|cx| (Slot::credentials(cx), Slot::env(cx)));
     let token = read_token(&*provider, &*env, cx).await;
     cx.update(|cx| connect(token.as_ref(), cx));
     token.is_some()
-}
-
-fn installed_factory(cx: &App) -> Option<ClientFactory> {
-    cx.try_global::<InstalledClientFactory>()
-        .map(|installed| installed.0.clone())
 }
 
 /// Reads the token and hands it to `then`, or toasts [`NO_TOKEN_MESSAGE`] and does nothing else.
@@ -188,18 +177,15 @@ pub(crate) fn with_token_state(
 
 /// Checks `token` with one `viewer()` request, through the sync's gate, and stores it when Linear
 /// accepts it, then toasts the outcome. A rejected token stores nothing.
-fn check_and_store(workspace: WeakEntity<Workspace>, token: Token, cx: &mut App) {
-    let provider = credentials(cx);
+fn submit_token(workspace: WeakEntity<Workspace>, token: Token, cx: &mut App) {
+    let provider = Slot::credentials(cx);
     let toast = |message: String, cx: &mut App| {
         workspace
             .update(cx, |workspace, cx| show_toast(workspace, message, cx))
             .ok();
     };
-    let (Some(factory), Some(sync)) = (installed_factory(cx), sync::global(cx)) else {
-        toast(
-            "The Linear client is not available, so the token was not checked or saved".to_string(),
-            cx,
-        );
+    let (Some(factory), Some(sync)) = (Slot::client_factory(cx), sync::global(cx)) else {
+        toast(LinearSpec::NOT_AVAILABLE.to_string(), cx);
         return;
     };
     let client = factory(&token);
@@ -211,35 +197,21 @@ fn check_and_store(workspace: WeakEntity<Workspace>, token: Token, cx: &mut App)
             return;
         }
     };
-    let redactor = token.redactor();
     cx.spawn(async move |cx| {
-        let message = match check.await {
-            Ok(organization) => {
-                let stored = provider
-                    .write_credentials(
-                        CREDENTIAL_URL,
-                        CREDENTIAL_USER,
-                        token.expose().as_bytes(),
-                        cx,
-                    )
-                    .await;
-                match stored {
-                    Ok(()) => {
-                        log::info!("stored the Linear token");
-                        sync.update(cx, |sync, _| sync.accept_token(client));
-                        format!("Linear token saved ({organization})")
-                    }
-                    Err(error) => redactor
-                        .redact_str(&format!("Could not save the Linear token: {error}"))
-                        .into_owned(),
-                }
-            }
-            Err(error) => redactor
-                .redact_str(&format!("Linear token not saved: {error}"))
-                .into_owned(),
-        };
+        let outcome = check_and_store::<LinearSpec>(
+            &token,
+            async move { check.await.map_err(|error| error.to_string()) },
+            &*provider,
+            cx,
+        )
+        .await;
+        if outcome.saved {
+            sync.update(cx, |sync, _| sync.accept_token(client));
+        }
         workspace
-            .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+            .update(cx, |workspace, cx| {
+                show_toast(workspace, outcome.message, cx)
+            })
             .ok();
     })
     .detach();
@@ -252,14 +224,16 @@ pub(crate) fn set_token(
     cx: &mut Context<Workspace>,
 ) {
     let weak = cx.entity().downgrade();
-    workspace.toggle_modal(window, cx, |window, cx| TokenModal::new(weak, window, cx));
+    let submit: bongos_integration_ui::Submit<LinearSpec> =
+        Rc::new(move |token, _, cx| submit_token(weak.clone(), token, cx));
+    workspace.toggle_modal(window, cx, |window, cx| TokenModal::new(submit, window, cx));
 }
 
 /// Deletes the stored token. A token in `LINEAR_API_KEY` stays, as bongos does not touch it.
 pub(crate) fn clear_token(_: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
-    let provider = credentials(cx);
+    let provider = Slot::credentials(cx);
     cx.spawn(async move |workspace, cx| {
-        let deleted = provider.delete_credentials(CREDENTIAL_URL, cx).await;
+        let deleted = Slot::clear(&*provider, cx).await;
         workspace
             .update(cx, |workspace, cx| {
                 let message = match deleted {
@@ -278,101 +252,4 @@ pub(crate) fn clear_token(_: &mut Workspace, _: &mut Window, cx: &mut Context<Wo
             .ok();
     })
     .detach();
-}
-
-/// The masked one-line modal. Its own view: no history, and not a picker or a prompt of the
-/// minibuffer.
-pub(crate) struct TokenModal {
-    editor: Entity<Editor>,
-    workspace: WeakEntity<Workspace>,
-}
-
-impl TokenModal {
-    fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_masked(true, cx);
-            editor
-        });
-        Self { editor, workspace }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn editor(&self) -> &Entity<Editor> {
-        &self.editor
-    }
-
-    fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor
-            .update(cx, |editor, cx| editor.clear(window, cx));
-        cx.emit(DismissEvent);
-    }
-
-    fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.editor.update(cx, |editor, cx| {
-            let text = editor.text(cx);
-            editor.clear(window, cx);
-            text
-        });
-        cx.emit(DismissEvent);
-        if let Some(token) = Token::new(&text) {
-            check_and_store(self.workspace.clone(), token, cx);
-        }
-    }
-}
-
-impl EventEmitter<DismissEvent> for TokenModal {}
-impl ModalView for TokenModal {}
-
-impl Focusable for TokenModal {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.focus_handle(cx)
-    }
-}
-
-impl Render for TokenModal {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .key_context("LinearTokenPrompt")
-            // The editor masks what it shows, not what it copies: while the token is typed, the
-            // copy, cut and Emacs kill commands do nothing, so neither the clipboard nor the kill
-            // ring can receive it. Capture runs before the editor's own handlers.
-            .capture_action(|_: &Copy, _, cx| cx.stop_propagation())
-            .capture_action(|_: &CopyAndTrim, _, cx| cx.stop_propagation())
-            .capture_action(|_: &Cut, _, cx| cx.stop_propagation())
-            .capture_action(|_: &CutToEndOfLine, _, cx| cx.stop_propagation())
-            .capture_action(|_: &KillRingCut, _, cx| cx.stop_propagation())
-            .on_action(cx.listener(Self::cancel))
-            .on_action(cx.listener(Self::confirm))
-            .elevation_2(cx)
-            .size_full()
-            .child(
-                h_flex()
-                    .font_buffer(cx)
-                    .px(DynamicSpacing::Base12.rems(cx))
-                    .pt(DynamicSpacing::Base08.rems(cx))
-                    .pb(DynamicSpacing::Base04.rems(cx))
-                    .w_full()
-                    .gap_1p5()
-                    .child(Icon::new(IconName::LockOutlined).size(IconSize::XSmall))
-                    .child(Headline::new("Linear API key").size(HeadlineSize::XSmall)),
-            )
-            .child(
-                div()
-                    .font_buffer(cx)
-                    .text_buffer(cx)
-                    .py_2()
-                    .px_3()
-                    .bg(cx.theme().colors().editor_background)
-                    .border_t_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .size_full()
-                    .overflow_hidden()
-                    .child(self.editor.clone())
-                    .child(
-                        Label::new("Checked with Linear, then stored in the credential store")
-                            .size(LabelSize::Small),
-                    ),
-            )
-    }
 }
