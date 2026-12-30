@@ -152,11 +152,11 @@ impl GhPullRequests {
 }
 
 /// The error of a failed `gh` command: a failure [`classify`](bongos_git::gh::classify) finds
-/// offline (a network phrase, or a run stopped by a signal) is an unreachable remote, whatever
-/// else its text names; anything else is a refusal. The text is the trimmed error output.
+/// offline (a network phrase) is an unreachable remote, whatever else its text names; anything
+/// else is a refusal. The text is the trimmed error output.
 pub fn gh_failure(failure: &GhFailure) -> StateError {
     let text = failure.stderr.trim().to_string();
-    if failure.exit.is_none() || failure.has(GhClass::Offline) {
+    if failure.has(GhClass::Offline) {
         StateError::RemoteUnreachable(text)
     } else {
         StateError::Denied(text)

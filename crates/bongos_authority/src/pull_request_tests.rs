@@ -510,12 +510,12 @@ fn every_gh_failure_maps_offline_to_unreachable_and_the_rest_to_denied() {
         (Some(1), "error connecting to api.github.com", true),
         (Some(1), "lookup api.github.com: no such host", true),
         (Some(1), "read tcp: i/o timeout", true),
-        // A run stopped by a signal, with or without text.
-        (None, "", true),
+        // A run stopped by a signal, with no network phrase, is a refusal.
+        (None, "", false),
         (
             None,
             "GraphQL: Resource not accessible by integration",
-            true,
+            false,
         ),
         // Every other class, and no class at all.
         (Some(4), "HTTP 401: Bad credentials", false),
