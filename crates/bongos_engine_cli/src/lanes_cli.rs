@@ -2745,8 +2745,7 @@ pub(crate) mod real {
     }
 
     fn host_file(project: &ProjectRef) -> Option<(HostInfo, bool)> {
-        let bytes = std::fs::read(project.state.join("host.json")).ok()?;
-        let file: HostInfo = serde_json::from_slice(&bytes).ok()?;
+        let file = bongos_engine_protocol::host_file::read_host_info(&project.state)?;
         let live = file.is_live();
         Some((file, live))
     }
