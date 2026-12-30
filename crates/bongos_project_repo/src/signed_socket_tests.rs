@@ -22,8 +22,8 @@ use crate::test_support::{
     new_copy, person, request, start,
 };
 use crate::{
-    ApprovalBasis, ApprovalVerifiers, ClientKind, HostBoundary, LandingResult,
-    NEEDS_A_SIGNED_APPROVAL, PeerIdentity, PersonClaim, ProjectRepo, RepoCommand, RestoreSource,
+    ApprovalBasis, ApprovalVerifiers, ClientKind, HostBoundary, LandingResult, PeerIdentity,
+    PersonClaim, ProjectRepo, RepoCommand, RepoError, RestoreSource,
 };
 
 fn verified_window() -> PeerIdentity {
@@ -108,7 +108,10 @@ fn an_approval_over_the_socket_without_a_signature_is_refused_and_lands_nothing(
         start(),
     ))
     .unwrap_err();
-    assert_eq!(error.to_string(), NEEDS_A_SIGNED_APPROVAL);
+    assert_eq!(
+        error.to_string(),
+        RepoError::NeedsSignedApproval.to_string()
+    );
 
     // The claim is kept, unsigned, and counts for nothing.
     let rows = host.approvals(&change_id).unwrap();
@@ -148,7 +151,7 @@ fn a_valid_signed_line_for_another_change_is_refused() {
         .unwrap_err()
         .to_string()
     };
-    assert_eq!(send(&boundary), NEEDS_A_SIGNED_APPROVAL);
+    assert_eq!(send(&boundary), RepoError::NeedsSignedApproval.to_string());
     // Only the unverified claim is kept: it does not carry the line.
     let rows = host.approvals(&second).unwrap();
     assert_eq!(rows.len(), 1);
@@ -427,7 +430,11 @@ fn a_signed_line_dated_too_far_from_the_host_clock_is_refused() {
         start() - Duration::minutes(11),
     ] {
         let error = block_on(window.approve(&change_id, keyboard(), at)).unwrap_err();
-        assert_eq!(error.to_string(), NEEDS_A_SIGNED_APPROVAL, "signed at {at}");
+        assert_eq!(
+            error.to_string(),
+            RepoError::NeedsSignedApproval.to_string(),
+            "signed at {at}"
+        );
     }
     // Only the unverified claims are kept, and they count for nothing.
     let rows = host.approvals(&change_id).unwrap();
@@ -458,7 +465,10 @@ fn a_host_with_no_signer_verifies_through_the_registered_trusted_approvers() {
 
     // With no trusted approvers registered nothing verifies, so the approval is refused.
     let error = block_on(window.approve(&change_id, keyboard(), start())).unwrap_err();
-    assert_eq!(error.to_string(), NEEDS_A_SIGNED_APPROVAL);
+    assert_eq!(
+        error.to_string(),
+        RepoError::NeedsSignedApproval.to_string()
+    );
 
     // Registered, the same signed approval verifies, and the landing check counts it.
     ApprovalVerifiers::set(fake_approvers(|_| {}));
