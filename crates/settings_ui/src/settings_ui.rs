@@ -1834,6 +1834,14 @@ impl SettingsWindow {
         })
         .detach();
 
+        // The Supervision rows list the project's workflows once its definitions are read, which
+        // happens off the main thread.
+        cx.observe_global_in::<bongos_supervision::supervision_source::DefinitionsRead>(
+            window,
+            |this, window, cx| this.rebuild_pages_in_place(window, cx),
+        )
+        .detach();
+
         use feature_flags::FeatureFlagAppExt as _;
         let mut last_is_staff = cx.is_staff();
         cx.observe_global_in::<feature_flags::FeatureFlagStore>(window, move |this, window, cx| {

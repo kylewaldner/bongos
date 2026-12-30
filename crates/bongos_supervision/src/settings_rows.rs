@@ -35,10 +35,14 @@ fn shipped_decls() -> Vec<(String, Option<HealDecl>)> {
 }
 
 /// The workflows of the project and the shipped ones, each with its definition's `[heal]` table;
-/// a project definition replaces the shipped one of its name.
-fn workflow_decls(repo: &ProjectRepo) -> Vec<(String, Option<HealDecl>)> {
+/// a project definition replaces the shipped one of its name. The project's definitions are read
+/// off the main thread; until they are, only the shipped ones are listed, and
+/// [`crate::supervision_source::DefinitionsRead`] counts the read when it ends.
+fn workflow_decls(repo: &ProjectRepo, cx: &App) -> Vec<(String, Option<HealDecl>)> {
     let mut decls = shipped_decls();
-    for (name, heal) in StoreSupervision::new(repo.clone()).project_workflow_decls() {
+    let source = StoreSupervision::new(repo.clone());
+    source.request_definitions(cx);
+    for (name, heal) in source.project_workflow_decls() {
         match decls.iter_mut().find(|(known, _)| *known == name) {
             Some(known) => known.1 = heal,
             None => decls.push((name, heal)),
@@ -80,7 +84,10 @@ pub fn settings_rows(cx: &App) -> SettingsRows {
         [loaded] if enabled => Some(loaded.repo().clone()),
         _ => None,
     };
-    let workflows = repo.as_ref().map(workflow_decls).unwrap_or_default();
+    let workflows = repo
+        .as_ref()
+        .map(|repo| workflow_decls(repo, cx))
+        .unwrap_or_default();
     let project = |key: &str| repo.as_ref().and_then(|repo| repo.project_value(key).value);
     SettingsRows {
         project: repo.as_ref().map(|repo| repo.location().id.clone()),

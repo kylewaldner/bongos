@@ -189,19 +189,34 @@ fn write_and_say(text: &str, file: &str, workspace: &mut Workspace, cx: &mut Con
     show_toast(workspace, &message, cx);
 }
 
-fn dump_action(workspace: &mut Workspace, _: &Dump, _: &mut Window, cx: &mut Context<Workspace>) {
-    let text = dump_text(cx);
-    write_and_say(&text, DUMP_FILE, workspace, cx);
-}
-
-fn dump_view_action(
-    workspace: &mut Workspace,
-    _: &DumpView,
-    _: &mut Window,
+/// Writes the text `text_of` makes once the only open project's definitions are read (off the
+/// main thread).
+fn dump_when_read(
+    file: &'static str,
+    text_of: fn(&Workspace, &App) -> String,
     cx: &mut Context<Workspace>,
 ) {
-    let text = dump_view_text(workspace, cx);
-    write_and_say(&text, DUMP_VIEW_FILE, workspace, cx);
+    let reading = only_source(cx).map(|source| source.read_definitions(cx));
+    cx.spawn(async move |workspace, cx| {
+        if let Some(reading) = reading {
+            reading.await;
+        }
+        workspace
+            .update(cx, |workspace, cx| {
+                let text = text_of(workspace, cx);
+                write_and_say(&text, file, workspace, cx);
+            })
+            .ok();
+    })
+    .detach();
+}
+
+fn dump_action(_: &mut Workspace, _: &Dump, _: &mut Window, cx: &mut Context<Workspace>) {
+    dump_when_read(DUMP_FILE, |_, cx| dump_text(cx), cx);
+}
+
+fn dump_view_action(_: &mut Workspace, _: &DumpView, _: &mut Window, cx: &mut Context<Workspace>) {
+    dump_when_read(DUMP_VIEW_FILE, dump_view_text, cx);
 }
 
 /// Registers the dump actions on a workspace.

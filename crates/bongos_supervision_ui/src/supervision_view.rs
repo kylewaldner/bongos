@@ -21,8 +21,8 @@ use bongos_unattended_ui::decision_command::keyboard_context;
 use futures::StreamExt as _;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
-    WeakEntity, Window, div,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, WeakEntity, Window, div,
 };
 use ui::{Color, Icon, IconName, Label, LabelCommon as _, LabelSize, prelude::*, v_flex};
 use workspace::Workspace;
@@ -36,7 +36,9 @@ use bongos_supervision::sections::{
     WatcherState,
 };
 use bongos_supervision::supervision_participant::system_clock;
-use bongos_supervision::supervision_source::SupervisionSource;
+use bongos_supervision::supervision_source::{
+    DefinitionsRead, SupervisionSource, compatibility_missing,
+};
 use bongos_supervision_model::compat::DECLARATION_FILE;
 
 /// The actions of the Supervision view. The keys are bound to them separately (in the key context
@@ -429,6 +431,8 @@ pub struct SupervisionView {
     message: Option<String>,
     focus_handle: FocusHandle,
     _changes_task: Option<Task<()>>,
+    /// Reads the rows again once definitions read off the main thread are in.
+    _definitions_read: Subscription,
 }
 
 impl EventEmitter<()> for SupervisionView {}
@@ -457,6 +461,8 @@ impl SupervisionView {
             message: None,
             focus_handle: cx.focus_handle(),
             _changes_task: None,
+            _definitions_read: cx
+                .observe_global::<DefinitionsRead>(|this: &mut Self, cx| this.refresh(cx)),
         };
         view.refresh(cx);
         view._changes_task = view.source.changes().map(|mut changes| {
@@ -628,7 +634,7 @@ impl SupervisionView {
         match self.source.input(now, cx) {
             Ok(input) => {
                 let sections = SupervisionSections::build(&input);
-                let missing = self.source.definition_text(DECLARATION_FILE).is_none();
+                let missing = compatibility_missing(self.source.as_ref());
                 self.lines = lines_of(&sections, missing);
                 self.sections = Some(sections);
                 self.input = Some(input);
