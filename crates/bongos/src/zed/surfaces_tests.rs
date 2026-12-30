@@ -21,7 +21,6 @@ use project::{Project, ProjectPath, WorktreeId};
 use project_panel::ProjectPanel;
 use serde_json::json;
 use settings::SettingsStore;
-use settings_ui::SettingsWindow;
 use task::SharedTaskContext;
 use util::rel_path::rel_path;
 use workspace::{AppState, Member, ModeName, MultiWorkspace, Pane, Workspace};
@@ -541,6 +540,64 @@ async fn debugger_is_listed_in_the_buffer_list(cx: &mut TestAppContext) {
     assert!(row.shown_in.is_empty());
 }
 
+#[gpui::test]
+async fn no_registered_surface_has_the_settings_mode(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (window, _workspace, _) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let rows = cx.update(|_, cx| live::list(cx));
+    let surfaces: Vec<_> = rows.iter().filter(|row| row.kind == "surface").collect();
+    assert!(
+        surfaces.len() >= 4,
+        "the tree, outline, debugger and git surfaces are registered: {surfaces:?}"
+    );
+    for row in &surfaces {
+        assert_ne!(row.mode, ModeName::new("settings-mode"), "{row:?}");
+        assert_ne!(row.name.as_ref(), "Settings", "{row:?}");
+    }
+}
+
+#[gpui::test]
+async fn no_registered_surface_is_a_settings_window(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (window, _workspace, _) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let rows = cx.update(|_, cx| live::list(cx));
+    for row in rows {
+        let described = format!("{row:?}");
+        assert!(!described.contains("SettingsWindow"), "{described}");
+        assert!(!described.contains("settings_ui"), "{described}");
+    }
+}
+
+#[gpui::test]
+async fn a_saved_settings_surface_is_skipped_on_restore(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (window, workspace, _) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let before = cx.update(|_, cx| live::list(cx)).len();
+    for kind in ["settings", "SettingsWindow", "settings-mode"] {
+        let record = bongos_buffers_model::RestoreRecord::Item {
+            kind: kind.to_string(),
+            payload: json!(""),
+        };
+        let error = cx
+            .update(|window, cx| {
+                bongos_buffers_core::surface::restore_surface(&record, &workspace, window, cx)
+            })
+            .expect_err("the retired settings surface is not restored");
+        assert!(
+            error.to_string().contains("no surface of kind"),
+            "{kind}: {error}"
+        );
+    }
+    assert_eq!(
+        cx.update(|_, cx| live::list(cx)).len(),
+        before,
+        "no buffer is made for it"
+    );
+}
+
 /// The settings editor items of the workspace.
 fn editor_items(
     workspace: &Entity<Workspace>,
@@ -553,30 +610,10 @@ fn editor_items(
     })
 }
 
-/// Whether the settings surface exists in the workspace.
-fn settings_surface_exists(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
-    workspace
-        .read_with(cx, |workspace, cx| {
-            workspace::buffers::surface::<SettingsWindow>(workspace, cx)
-        })
-        .is_some()
-}
-
-fn settings_windows(cx: &mut VisualTestContext) -> usize {
-    cx.update(|_, cx| {
-        cx.windows()
-            .into_iter()
-            .filter(|window| window.downcast::<SettingsWindow>().is_some())
-            .count()
-    })
-}
-
-/// Starts the window the settings tests use: the editor's actions and the old settings window's
-/// init, which opens nothing now.
+/// Starts the window the settings tests use: the editor's actions.
 async fn open_settings_window(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext) {
     let app_state = init(cx);
     cx.update(|cx| {
-        settings_ui::init(cx);
         bongos_settings_editor::init(cx);
         bongos_window::init(cx);
     });
@@ -606,11 +643,6 @@ async fn opening_settings_shows_the_settings_editor_item(cx: &mut TestAppContext
         workspace.active_item_as::<SettingsEditorView>(cx)
     });
     assert_eq!(active.as_ref(), views.first(), "the editor item is active");
-    assert!(
-        !settings_surface_exists(&workspace, &mut cx),
-        "the settings surface is not made"
-    );
-    assert_eq!(settings_windows(&mut cx), 0, "no window of their own opens");
     let rows = cx.update(|_, cx| live::list(cx));
     assert!(
         rows.iter()
@@ -641,7 +673,6 @@ async fn splitting_right_with_the_settings_editor_focused_keeps_its_one_item(
         before,
         "the one editor stays"
     );
-    assert!(!settings_surface_exists(&workspace, &mut cx));
 }
 
 #[gpui::test]
@@ -667,8 +698,6 @@ async fn killing_the_settings_editor_and_opening_it_again_works(cx: &mut TestApp
         1,
         "opening makes it again"
     );
-    assert!(!settings_surface_exists(&workspace, &mut cx));
-    assert_eq!(settings_windows(&mut cx), 0);
 }
 
 const GIT_WIDTH: f32 = 280.;
