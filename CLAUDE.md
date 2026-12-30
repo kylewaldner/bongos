@@ -127,6 +127,10 @@ The rule: use the shared bootstrap, the shared fake, or add a row to a keymap ta
 
 The guard `script/bongos/core-helpers-check` fails on a new copy of one of these (see its ceilings in `script/bongos/core-helpers-ceilings`). Lowering a ceiling, after a copy is removed, is done in `core-helpers-ceilings`.
 
+# One git and gh layer
+
+`bongos_git` is the only way to run `git` or `gh`: `GitCommand` with a named `EnvPolicy` (for example `EnvPolicy::PLAIN`) for git, `GhCommand` with `Credentials` for gh. `run_blocking` (and `GitCommand::run_blocking`) is never called on the main thread; use a background task. Tests use `bongos_test_support::git` and `bongos_git::testing::hostile_child`. The guard `script/bongos/git-layer-check` (part of `script/bongos/check`) fails on any raw git or gh spawn, or `GH_TOKEN` env write, outside `crates/bongos_git/` and `crates/bongos_test_support/src/git.rs`; every ceiling in `script/bongos/git-layer-ceilings` is 0.
+
 # Integrations and server installs
 
 * A new HTTP integration builds on `bongos_integration_core` (the loopback URL, endpoint resolution, redirect policy and response size limit) and publishes an `IntegrationStatus`.

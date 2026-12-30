@@ -14,6 +14,7 @@ doctest = false
 
 [features]
 test-support = [
+    "dep:bongos_test_support",
     "dep:tempfile",
     "bongos_project_repo/test-support",
     "bongos_work_model/test-support",
@@ -37,6 +38,7 @@ bongos_project_profile_model.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_supervision_model.workspace = true
+bongos_test_support = { workspace = true, optional = true }
 bongos_work_engine.workspace = true
 bongos_wait_graph.workspace = true
 bongos_wait_graph_model.workspace = true
@@ -64,6 +66,7 @@ bongos_chat_engine.workspace = true
 bongos_hosted_model = { workspace = true, features = ["test-support"] }
 bongos_notify_model = { workspace = true, features = ["test-support"] }
 bongos_project_repo = { workspace = true, features = ["test-support"] }
+bongos_test_support.workspace = true
 bongos_work_model = { workspace = true, features = ["gpui", "test-support"] }
 bongos_workflow = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }

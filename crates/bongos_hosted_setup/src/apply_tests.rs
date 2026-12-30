@@ -54,12 +54,7 @@ fn isolated() -> Vec<(&'static str, &'static str)> {
 }
 
 fn git_output(dir: &Path, args: &[&str]) -> std::process::Output {
-    let mut command = smol::process::Command::new("git");
-    command.current_dir(dir).args(args);
-    for (key, value) in isolated() {
-        command.env(key, value);
-    }
-    smol::block_on(command.output()).expect("git runs")
+    bongos_test_support::git::Isolation::new().output_in(dir, args)
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> String {

@@ -368,14 +368,15 @@ impl Provider {
 /// Whether `gh auth status` succeeds. It waits for the process, so it is asked off the main thread.
 fn gh_signed_in() -> bool {
     futures::executor::block_on(async {
-        util::command::new_command("gh")
-            .args(["auth", "status"])
-            .stdin(util::command::Stdio::null())
-            .stdout(util::command::Stdio::null())
-            .stderr(util::command::Stdio::null())
-            .status()
-            .await
-            .is_ok_and(|status| status.success())
+        bongos_git::gh::GhCommand::new(
+            "gh",
+            &bongos_git::gh::GhPolicy::PLAIN,
+            bongos_git::gh::Credentials::CliLogin,
+        )
+        .args(["auth", "status"])
+        .status()
+        .await
+        .is_ok_and(|status| status.success())
     })
 }
 

@@ -7,7 +7,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
 use std::ops::Not as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,6 +16,7 @@ use bongos_confine::safe_git::SafeGit;
 use bongos_forge::{CallOptions, FakeForge, Forge as _, RepoRef};
 use bongos_lanes_model::{LaneId, ParentChange, TaskId, WorkAheadRecord, WorkAheadState};
 use bongos_project_repo::StateWriter;
+use bongos_test_support::git::Isolation;
 use bongos_workflow::work_ahead_hook::{self, MARKER_FILE, Marker};
 use bongos_workflow_model::record::Event;
 use futures::channel::oneshot;
@@ -201,6 +201,7 @@ impl ChildPlaces for Rc<FakePlaces> {
 struct Fixture {
     temp: TempDir,
     repo: PathBuf,
+    isolation: Isolation,
 }
 
 impl Fixture {
@@ -209,7 +210,11 @@ impl Fixture {
         let root = temp.path().canonicalize().unwrap();
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let fixture = Self { temp, repo };
+        let fixture = Self {
+            temp,
+            repo,
+            isolation: Isolation::new(),
+        };
         fixture.git(&fixture.repo, &["init", "--quiet", "-b", "main"]);
         fixture.commit_file(&fixture.repo, "a.txt", "a\n", "base");
         fixture.git(&fixture.repo, &["branch", "parent"]);
@@ -251,22 +256,8 @@ impl Fixture {
     }
 
     /// Runs git in `dir`, which must succeed; its trimmed output.
-    // Blocking is fine here: the fixtures are made before, or between, the steps of a test.
-    #[allow(clippy::disallowed_methods)]
     fn git(&self, dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .current_dir(dir)
-            .envs(self.envs())
-            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-            .args(args)
-            .output()
-            .expect("git runs");
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_string()
+        self.isolation.git_in(dir, args)
     }
 
     fn commit_file(&self, dir: &Path, name: &str, contents: &str, message: &str) -> String {
@@ -329,14 +320,10 @@ impl Fixture {
     }
 
     /// Whether `branch` holds `commit`.
-    #[allow(clippy::disallowed_methods)]
     fn holds(&self, branch: &str, commit: &str) -> bool {
-        Command::new("git")
-            .current_dir(&self.repo)
-            .envs(self.envs())
-            .args(["merge-base", "--is-ancestor", commit, branch])
-            .status()
-            .expect("git runs")
+        self.isolation
+            .output_in(&self.repo, &["merge-base", "--is-ancestor", commit, branch])
+            .status
             .success()
     }
 

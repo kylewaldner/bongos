@@ -5,6 +5,7 @@ use std::{
     process::Output,
 };
 
+use bongos_test_support::git::Isolation;
 use util::job_roots::{JobRoots, RootLifetime};
 
 use crate::safe_git::{SafeGit, check_git_dir_with, linked_git_dir_from_record};
@@ -16,6 +17,7 @@ struct Fixture {
     base: PathBuf,
     home: PathBuf,
     roots: JobRoots,
+    isolation: Isolation,
 }
 
 impl Fixture {
@@ -30,6 +32,7 @@ impl Fixture {
             base,
             home,
             roots,
+            isolation: Isolation::new(),
         }
     }
 
@@ -69,19 +72,8 @@ impl Fixture {
     /// Runs real git with `args`, isolated from the user's and system's configuration, and
     /// asserts it succeeded.
     fn git<S: AsRef<OsStr>>(&self, directory: &Path, args: &[S]) -> Output {
-        let mut command = util::command::new_command("git");
-        for name in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_CONFIG_PARAMETERS",
-        ] {
-            command.env_remove(name);
-        }
+        let mut command = self.isolation.command_in(directory);
         command
-            .current_dir(directory)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("HOME", &self.home)
             .args([
                 "-c",
@@ -94,7 +86,9 @@ impl Fixture {
                 "commit.gpgsign=false",
             ])
             .args(args);
-        let output = smol::block_on(command.output()).unwrap();
+        // Blocking is fine: the fixture's git runs between the steps of a test.
+        #[allow(clippy::disallowed_methods)]
+        let output = command.output().unwrap();
         assert!(
             output.status.success(),
             "git {:?} failed: {}",
@@ -1229,4 +1223,71 @@ fn token_variable_accepts_a_name_that_looks_like_a_token() {
             .token_variable(name, "value");
         fixture.run_safe(&git, &["status"]);
     }
+}
+
+#[test]
+fn a_refused_token_name_shows_no_value() {
+    let fixture = Fixture::new();
+    let tree = fixture.dir("token-refused-debug");
+    fixture.git(&tree, &["init", "-q"]);
+    let secret = "tok-7c2e91-refused-never-shown";
+    let git = fixture
+        .safe_git(&tree.join(".git"), &tree)
+        .token_variable("GIT_DIR", secret);
+    let debug = format!("{git:?}");
+    assert!(debug.contains("GIT_DIR"), "{debug}");
+    assert!(!debug.contains(secret), "{debug}");
+
+    let in_job_root = |path: &Path| fixture.roots.contains(path);
+    let error = smol::block_on(git.command_with(&["status"], &in_job_root)).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "refusing the token variable name \"GIT_DIR\""
+    );
+    let shown = format!("{error:?} {error:#}");
+    assert!(!shown.contains(secret), "{shown}");
+}
+
+const HOSTILE_SAFE_GIT_TEST: &str =
+    "safe_git_tests::safe_git_reads_its_recorded_git_directory_despite_hostile_git_variables";
+
+#[test]
+fn safe_git_reads_its_recorded_git_directory_despite_hostile_git_variables() {
+    if bongos_git::testing::in_hostile_child() {
+        // The child: GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and a numbered `core.bare=true` name
+        // the decoy, and the command still reads the git directory and work tree it was given.
+        let work = PathBuf::from(
+            std::env::var_os(bongos_git::testing::WORK_VARIABLE).expect("work directory"),
+        );
+        let fixture = Fixture::new();
+        let git = fixture.safe_git(&work.join(".git"), &work);
+        let text = |args: &[&str]| {
+            String::from_utf8_lossy(&fixture.run_safe(&git, args).stdout)
+                .trim()
+                .to_string()
+        };
+        assert_eq!(text(&["log", "-1", "--format=%s"]), "work commit");
+        assert_eq!(text(&["ls-files"]), "work.txt");
+        assert_eq!(text(&["rev-parse", "--is-bare-repository"]), "false");
+        assert_eq!(
+            fs::canonicalize(text(&["rev-parse", "--absolute-git-dir"])).unwrap(),
+            fs::canonicalize(work.join(".git")).unwrap()
+        );
+        assert_eq!(text(&["status", "--porcelain"]), "");
+        return;
+    }
+    let decoy = bongos_test_support::git::TempRepo::new();
+    decoy.write("decoy.txt", "decoy\n");
+    decoy.commit_all("decoy commit");
+    let work = bongos_test_support::git::TempRepo::new();
+    work.write("work.txt", "work\n");
+    work.commit_all("work commit");
+    let output =
+        bongos_git::testing::hostile_child(HOSTILE_SAFE_GIT_TEST, decoy.path(), work.path());
+    assert!(
+        bongos_git::testing::passed(&output),
+        "the child run failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

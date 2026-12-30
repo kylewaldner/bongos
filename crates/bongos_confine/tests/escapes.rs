@@ -498,9 +498,9 @@ fn isolate_environment(home: &Path) {
 
 /// Real git with `args` in `directory`, with `env` added; never asserts.
 fn git_unchecked<S: AsRef<OsStr>>(directory: &Path, args: &[S], env: &[(&str, &Path)]) -> Output {
-    let mut command = util::command::new_command("git");
+    let isolation = bongos_test_support::git::Isolation::new();
+    let mut command = isolation.command_in(directory);
     command
-        .current_dir(directory)
         .args([
             "-c",
             "user.name=test",
@@ -515,7 +515,9 @@ fn git_unchecked<S: AsRef<OsStr>>(directory: &Path, args: &[S], env: &[(&str, &P
     for (key, value) in env {
         command.env(key, value);
     }
-    smol::block_on(command.output()).unwrap()
+    // Blocking is fine: the fixture's git runs between the steps of a row.
+    #[allow(clippy::disallowed_methods)]
+    command.output().unwrap()
 }
 
 #[track_caller]
