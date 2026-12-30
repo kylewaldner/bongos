@@ -38,7 +38,7 @@ string_results = 8
 text_matches = 0
 
 [crates.bongos_checks]
-string_results = 97
+string_results = 81
 text_matches = 2
 
 [crates.bongos_checks_model]
@@ -70,7 +70,7 @@ string_results = 4
 text_matches = 0
 
 [crates.bongos_extensions]
-string_results = 2
+string_results = 1
 text_matches = 0
 
 [crates.bongos_graph]
@@ -113,10 +113,6 @@ text_matches = 0
 string_results = 1
 text_matches = 0
 
-[crates.bongos_keymap_tests]
-string_results = 2
-text_matches = 0
-
 [crates.bongos_kotlin]
 string_results = 1
 text_matches = 0
@@ -146,7 +142,7 @@ string_results = 20
 text_matches = 0
 
 [crates.bongos_notes]
-string_results = 4
+string_results = 2
 text_matches = 0
 
 [crates.bongos_notify_macos]
@@ -282,7 +278,7 @@ string_results = 7
 text_matches = 1
 
 [crates.bongos_work_engine]
-string_results = 19
+string_results = 18
 text_matches = 1
 
 [crates.bongos_work_model]

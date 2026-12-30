@@ -104,6 +104,8 @@ class StringErrorsCheckTest(unittest.TestCase):
             "#[cfg(test)]\nmod tests { fn t() -> Result<(), String> { if a == UNSAVED_EDITS {} } }\n"
             "#[cfg(test)]\nfn helper() -> Result<(), String> {}\n"
             "#[cfg(test)]\nuse a::{b, c};\n"
+            '#[cfg(any(test, feature = "test-support"))]\nmod support { fn t() -> Result<(), String> { if a == UNSAVED_EDITS {} } }\n'
+            '#[cfg(feature = "test-support")]\nfn fixture() -> Result<(), String> {}\n'
             "fn after() -> Result<(), String> {}\n"
         )
         files = {
@@ -114,8 +116,14 @@ class StringErrorsCheckTest(unittest.TestCase):
             "bongos_x/tests/it.rs": "fn a() -> Result<(), String> {}\n",
             "bongos_x/benches/b.rs": "fn a() -> Result<(), String> {}\n",
             "bongos_x/examples/e.rs": "fn a() -> Result<(), String> {}\n",
+            "bongos_x/src/test_support/m.rs": "fn a() -> Result<(), String> {}\n",
+            "bongos_test_support/src/a.rs": "fn a() -> Result<(), String> {}\n",
+            "bongos_test_window/src/a.rs": "fn a() -> Result<(), String> {}\n",
+            "bongos_keymap_tests/src/a.rs": "fn a() -> Result<(), String> {}\n",
         }
-        self.assertEqual(helper.scan(self.tree(files))["bongos_x"], [2, 0])
+        counts = helper.scan(self.tree(files))
+        self.assertEqual(counts["bongos_x"], [2, 0])
+        self.assertEqual(sorted(counts), ["bongos_x"])
 
     def test_decoder_marker_skips_only_the_next_function(self):
         text = (
