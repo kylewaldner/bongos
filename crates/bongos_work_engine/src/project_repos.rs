@@ -308,7 +308,7 @@ pub fn watch_landings(cx: &App) -> LandingWatch {
 pub fn is_passed_wait(event: &(String, LandingEvent), change_id: &str, rows: usize) -> bool {
     event.0 == change_id
         && matches!(&event.1, LandingEvent::Waiting { reason, approvals }
-            if reason.starts_with("waiting for approval") && *approvals < rows)
+            if reason.to_string().starts_with("waiting for approval") && *approvals < rows)
 }
 
 impl LandingWatch {
@@ -344,7 +344,9 @@ impl LandingWatch {
                 LandingEvent::Conflict { files } => {
                     return LandingVerdict::Held(format!("conflict in {}", files.join(", ")));
                 }
-                LandingEvent::Waiting { reason, .. } => return LandingVerdict::Held(reason),
+                LandingEvent::Waiting { reason, .. } => {
+                    return LandingVerdict::Held(reason.to_string());
+                }
                 LandingEvent::Ended { reason } => return LandingVerdict::Ended(reason),
                 LandingEvent::Queued { .. } | LandingEvent::Checking => {}
             }

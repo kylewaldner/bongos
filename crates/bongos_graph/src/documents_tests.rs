@@ -630,7 +630,7 @@ async fn a_write_that_stopped_after_its_row_lands_once_when_it_comes_again(
     let stopped = world.write(write.clone(), cx);
     wait_for_event(&mut events, |_, event| {
         matches!(event, LandingEvent::Waiting { reason, .. }
-            if reason.starts_with("waiting for approval"))
+            if reason.to_string().starts_with("waiting for approval"))
     })
     .await;
     drop(stopped);
@@ -799,7 +799,7 @@ async fn two_writes_held_for_approval_at_once_land_one_and_refuse_the_other(
     while waiting.len() < 2 {
         let (change_id, _) = wait_for_event(&mut events, |_, event| {
             matches!(event, LandingEvent::Waiting { reason, .. }
-                if reason.starts_with("waiting for approval"))
+                if reason.to_string().starts_with("waiting for approval"))
         })
         .await;
         waiting.insert(change_id);

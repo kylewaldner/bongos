@@ -750,7 +750,7 @@ fn heal_conflict_keeps_the_working_copy_as_a_proposal() {
 fn heal_waiting_gets_a_new_review_only_while_review_rounds_remain() {
     let (fixture, heal_id) = requested(false);
     let waiting = LandingEvent::Waiting {
-        reason: "the digest no longer matches".into(),
+        reason: bongos_project_repo::LandingWait::relayed("the digest no longer matches".into()),
         approvals: 0,
     };
     assert_eq!(
@@ -924,7 +924,7 @@ fn heal_restart_after_the_mark_was_dropped_requests_landing_without_it() {
 fn heal_restart_while_reviewing_with_no_run_going_reviews_again_once() {
     let (fixture, heal_id) = requested(false);
     let waiting = LandingEvent::Waiting {
-        reason: "the digest no longer matches".into(),
+        reason: bongos_project_repo::LandingWait::relayed("the digest no longer matches".into()),
         approvals: 0,
     };
     assert_eq!(

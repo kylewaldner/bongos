@@ -111,10 +111,12 @@ impl PendingLanding {
     pub fn status_line(&self) -> String {
         let project = &self.project_title;
         match self.repo.landing_status(&self.change_id) {
-            Some(LandingEvent::Waiting { reason, .. }) if is_approval_wait(&reason) => {
+            Some(LandingEvent::Waiting { reason, .. }) if is_approval_wait(&reason.to_string()) => {
                 approval_wait_line(project)
             }
-            Some(LandingEvent::Waiting { reason, .. }) if reason == WAITING_MASTER_SPLIT => {
+            Some(LandingEvent::Waiting { reason, .. })
+                if reason.to_string() == WAITING_MASTER_SPLIT =>
+            {
                 format!("landing: master is split in {project}")
             }
             Some(LandingEvent::Waiting { reason, .. }) => format!("landing: {reason}"),
@@ -131,7 +133,7 @@ impl PendingLanding {
     pub fn waits_for_approval(&self) -> bool {
         matches!(
             self.repo.landing_status(&self.change_id),
-            Some(LandingEvent::Waiting { reason, .. }) if is_approval_wait(&reason)
+            Some(LandingEvent::Waiting { reason, .. }) if is_approval_wait(&reason.to_string())
         )
     }
 }

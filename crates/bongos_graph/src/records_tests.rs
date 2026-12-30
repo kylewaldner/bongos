@@ -334,7 +334,7 @@ async fn until_waiting(events: &mut UnboundedReceiver<(String, LandingEvent)>, c
     while waiting.len() < count {
         let (change_id, _) = wait_for_event(events, |_, event| {
             matches!(event, LandingEvent::Waiting { reason, .. }
-                if reason.starts_with("waiting for approval"))
+                if reason.to_string().starts_with("waiting for approval"))
         })
         .await;
         waiting.insert(change_id);
