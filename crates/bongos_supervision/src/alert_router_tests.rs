@@ -15,6 +15,7 @@ use bongos_supervision_model::watchers::{Severity, Target, To};
 use tempfile::TempDir;
 
 use crate::alert_router::{Router, RouterConfig, RouterSeams, notices_path};
+use crate::heal_error::HealError;
 use crate::router_seams::{
     ClientPresence, DesktopNotifier, EnvironmentSink, HealAlertSink, HealingPolicy, InboxAlert,
     InboxSink,
@@ -112,7 +113,7 @@ impl DesktopNotifier for Recorder {
 }
 
 impl InboxSink for Recorder {
-    fn deliver(&self, _project: &str, item: &InboxAlert) -> Result<(), String> {
+    fn deliver(&self, _project: &str, item: &InboxAlert) -> Result<(), HealError> {
         self.inbox.lock().unwrap().push(item.clone());
         Ok(())
     }
