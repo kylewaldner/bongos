@@ -1,0 +1,518 @@
+use crate::{
+    Alignment, CodeBlockStyle, ListKind, Node, NodeKind, Structure, legacy, parse,
+    parse_with_structure, structure,
+};
+
+fn slice<'a>(text: &'a str, node: &Node) -> &'a str {
+    &text[node.range.clone()]
+}
+
+fn kinds(nodes: &[Node]) -> Vec<NodeKind> {
+    nodes.iter().map(|node| node.kind.clone()).collect()
+}
+
+fn items(tree: &Structure) -> Vec<&Node> {
+    tree.nodes()
+        .filter(|node| matches!(node.kind, NodeKind::ListItem { .. }))
+        .collect()
+}
+
+#[test]
+fn every_block_kind_has_its_node() {
+    let text = "# h\n\npara\n\n> q\n\n- a\n\n```rs\nx\n```\n\n    code\n\n---\n\n\
+        | a | b |\n|:-|-:|\n| 1 | 2 |\n\n<div>\nx\n</div>\n\nSetext\n===\n";
+    let tree = structure(text);
+    let blocks = tree.blocks();
+    assert_eq!(
+        kinds(blocks),
+        vec![
+            NodeKind::Heading {
+                level: 1,
+                setext: false
+            },
+            NodeKind::Paragraph,
+            NodeKind::BlockQuote,
+            NodeKind::List {
+                kind: ListKind::Bullet,
+                tight: true
+            },
+            NodeKind::CodeBlock(CodeBlockStyle::Fenced { info: "rs".into() }),
+            NodeKind::CodeBlock(CodeBlockStyle::Indented),
+            NodeKind::ThematicBreak,
+            NodeKind::Table {
+                alignments: vec![Alignment::Left, Alignment::Right]
+            },
+            NodeKind::HtmlBlock,
+            NodeKind::Heading {
+                level: 1,
+                setext: true
+            },
+        ]
+    );
+    let slices: Vec<&str> = blocks.iter().map(|node| slice(text, node)).collect();
+    assert_eq!(
+        slices,
+        vec![
+            "# h",
+            "para",
+            "> q",
+            "- a",
+            "```rs\nx\n```",
+            "code",
+            "---",
+            "| a | b |\n|:-|-:|\n| 1 | 2 |",
+            "<div>\nx\n</div>",
+            "Setext\n===",
+        ]
+    );
+    assert_eq!(kinds(&blocks[2].children), vec![NodeKind::Paragraph]);
+    assert_eq!(slice(text, &blocks[2].children[0]), "q");
+    assert_eq!(
+        kinds(&blocks[3].children),
+        vec![NodeKind::ListItem { task: None }]
+    );
+    let table = &blocks[7];
+    assert_eq!(
+        kinds(&table.children),
+        vec![
+            NodeKind::TableHead {
+                cells: vec![text.find("a |").unwrap()..text.find("a |").unwrap() + 1, {
+                    let b = text.find("b |").unwrap();
+                    b..b + 1
+                }]
+            },
+            NodeKind::TableRow {
+                cells: vec![
+                    {
+                        let one = text.find("1 |").unwrap();
+                        one..one + 1
+                    },
+                    {
+                        let two = text.find("2 |").unwrap();
+                        two..two + 1
+                    }
+                ]
+            },
+        ]
+    );
+    for node in tree.nodes() {
+        assert!(node.inlines.is_empty());
+        if !matches!(node.kind, NodeKind::ListItem { .. }) {
+            assert_eq!(node.marker, None);
+            assert_eq!(node.content_column, None);
+        }
+    }
+    for level in 1..=6u8 {
+        let text = format!("{} t", "#".repeat(level as usize));
+        assert_eq!(
+            kinds(structure(&text).blocks()),
+            vec![NodeKind::Heading {
+                level,
+                setext: false
+            }]
+        );
+    }
+    assert_eq!(
+        kinds(structure("T\n---\n").blocks()),
+        vec![NodeKind::Heading {
+            level: 2,
+            setext: true
+        }]
+    );
+}
+
+#[test]
+fn nested_lists_have_depth_marker_and_content_column() {
+    let text = "- a\n  - b\n    1. c\n- d\n";
+    let tree = structure(text);
+    let list = &tree.blocks()[0];
+    assert_eq!(list.list_depth, 0);
+    assert_eq!(
+        list.kind,
+        NodeKind::List {
+            kind: ListKind::Bullet,
+            tight: true
+        }
+    );
+    let found: Vec<(&str, usize, &str, usize)> = items(&tree)
+        .into_iter()
+        .map(|item| {
+            let marker = item.marker.as_ref().expect("marker");
+            (
+                slice(text, item),
+                item.list_depth,
+                marker.text(text),
+                item.content_column.expect("content column"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        vec![
+            ("- a\n  - b\n    1. c", 1, "-", 2),
+            ("- b\n    1. c", 2, "-", 4),
+            ("1. c", 3, "1.", 7),
+            ("- d", 1, "-", 2),
+        ]
+    );
+    let lists: Vec<(NodeKind, usize)> = tree
+        .nodes()
+        .filter(|node| matches!(node.kind, NodeKind::List { .. }))
+        .map(|node| (node.kind.clone(), node.list_depth))
+        .collect();
+    assert_eq!(
+        lists,
+        vec![
+            (
+                NodeKind::List {
+                    kind: ListKind::Bullet,
+                    tight: true
+                },
+                0
+            ),
+            (
+                NodeKind::List {
+                    kind: ListKind::Bullet,
+                    tight: true
+                },
+                1
+            ),
+            (
+                NodeKind::List {
+                    kind: ListKind::Ordered { start: 1 },
+                    tight: true
+                },
+                2
+            ),
+        ]
+    );
+}
+
+#[test]
+fn list_kinds_markers_and_tasks() {
+    let tree = structure("- a\n\n- b\n");
+    assert_eq!(
+        tree.blocks()[0].kind,
+        NodeKind::List {
+            kind: ListKind::Bullet,
+            tight: false
+        }
+    );
+
+    let text = "3) x\n4) y\n";
+    let tree = structure(text);
+    assert_eq!(
+        tree.blocks()[0].kind,
+        NodeKind::List {
+            kind: ListKind::Ordered { start: 3 },
+            tight: true
+        }
+    );
+    let markers: Vec<(&str, Option<usize>)> = items(&tree)
+        .iter()
+        .map(|item| {
+            (
+                item.marker.as_ref().unwrap().text(text),
+                item.content_column,
+            )
+        })
+        .collect();
+    assert_eq!(markers, vec![("3)", Some(3)), ("4)", Some(3))]);
+
+    // Five spaces or more after the marker start indented code: content one past the marker.
+    let text = "*      code\n";
+    let item = items(&structure(text))[0].clone();
+    assert_eq!(item.marker.as_ref().unwrap().range, 0..1);
+    assert_eq!(item.content_column, Some(2));
+
+    let text = "> - a\n";
+    let item = items(&structure(text))[0].clone();
+    assert_eq!(item.marker.as_ref().unwrap().range, 2..3);
+    assert_eq!(item.content_column, Some(4));
+    assert_eq!(item.list_depth, 1);
+
+    let text = "- [x] t\n- [ ] u\n+ v\n";
+    let tasks: Vec<NodeKind> = items(&structure(text))
+        .iter()
+        .map(|item| item.kind.clone())
+        .collect();
+    assert_eq!(
+        tasks,
+        vec![
+            NodeKind::ListItem { task: Some(true) },
+            NodeKind::ListItem { task: Some(false) },
+            NodeKind::ListItem { task: None },
+        ]
+    );
+}
+
+#[test]
+fn fenced_and_indented_code_blocks() {
+    let text = "~~~ py extra\ncode\n~~~\n\n```\nbare\n```\n\n    a\n    b\n";
+    let tree = structure(text);
+    assert_eq!(
+        kinds(tree.blocks()),
+        vec![
+            NodeKind::CodeBlock(CodeBlockStyle::Fenced {
+                info: "py extra".into()
+            }),
+            NodeKind::CodeBlock(CodeBlockStyle::Fenced {
+                info: String::new()
+            }),
+            NodeKind::CodeBlock(CodeBlockStyle::Indented),
+        ]
+    );
+    assert_eq!(slice(text, &tree.blocks()[0]), "~~~ py extra\ncode\n~~~");
+    assert_eq!(slice(text, &tree.blocks()[1]), "```\nbare\n```");
+    assert!(slice(text, &tree.blocks()[2]).ends_with("a\n    b"));
+
+    // An unterminated fence runs to the end of the text.
+    let text = "```\nopen\n";
+    assert_eq!(slice(text, &structure(text).blocks()[0]), "```\nopen");
+}
+
+#[test]
+fn tables_have_cells_per_row_and_alignments() {
+    let text = "| a | b |\n|---|:-:|\n| 1 |  |\n";
+    let tree = structure(text);
+    let table = &tree.blocks()[0];
+    assert_eq!(
+        table.kind,
+        NodeKind::Table {
+            alignments: vec![Alignment::None, Alignment::Center]
+        }
+    );
+    let rows: Vec<Vec<&str>> = table
+        .children
+        .iter()
+        .map(|row| match &row.kind {
+            NodeKind::TableHead { cells } | NodeKind::TableRow { cells } => {
+                cells.iter().map(|cell| &text[cell.clone()]).collect()
+            }
+            kind => panic!("not a row: {kind:?}"),
+        })
+        .collect();
+    assert_eq!(rows, vec![vec!["a", "b"], vec!["1", ""]]);
+    assert!(matches!(table.children[0].kind, NodeKind::TableHead { .. }));
+    assert!(matches!(table.children[1].kind, NodeKind::TableRow { .. }));
+    assert_eq!(slice(text, &table.children[0]), "| a | b |");
+    assert_eq!(slice(text, &table.children[1]), "| 1 |  |");
+
+    let text = "a | b\n--|--\n1 | 2\n";
+    let table = structure(text).blocks()[0].clone();
+    let NodeKind::TableRow { cells } = &table.children[1].kind else {
+        panic!("{table:?}")
+    };
+    let cells: Vec<&str> = cells.iter().map(|cell| &text[cell.clone()]).collect();
+    assert_eq!(cells, vec!["1", "2"]);
+}
+
+#[test]
+fn empty_text_has_no_blocks() {
+    assert_eq!(structure(""), Structure::default());
+    assert!(structure("\n\n  \n").blocks().is_empty());
+}
+
+#[test]
+fn crlf_ranges_leave_out_the_line_endings() {
+    let text = "# h\r\n\r\n- a\r\n  - b\r\n\r\n```\r\nx\r\n```\r\n";
+    let tree = structure(text);
+    let slices: Vec<&str> = tree.blocks().iter().map(|node| slice(text, node)).collect();
+    assert_eq!(slices, vec!["# h", "- a\r\n  - b", "```\r\nx\r\n```"]);
+    let found: Vec<(&str, usize)> = items(&tree)
+        .iter()
+        .map(|item| (slice(text, item), item.content_column.unwrap()))
+        .collect();
+    assert_eq!(found, vec![("- a\r\n  - b", 2), ("- b", 4)]);
+    assert_eq!(
+        tree.blocks()[2].kind,
+        NodeKind::CodeBlock(CodeBlockStyle::Fenced {
+            info: String::new()
+        })
+    );
+}
+
+/// Every text the crate's other tests parse.
+const FIXTURES: &[&str] = &[
+    "**b**",
+    "_i_",
+    "~~s~~",
+    "`c`",
+    "[t](u)",
+    "<https://x.y>",
+    "![a b](p.png)",
+    "- [ ] a\n- [x] b\n* c\n1. d\n",
+    "```rust\nlet x = 1;\n```\n",
+    "~~~\nabc",
+    "| a | b |\n|---|---|\n| 1 | 2 |\n",
+    "<b>x</b>\n",
+    "a <b>x</b> c",
+    "text[^1]\n\n[^1]: note\n",
+    "see [ref] and [text][ref]\n\n[ref]: http://x.y\n",
+    "$x^2$ and $$y$$",
+    "Title\n=====\n",
+    "\"a\" -- b...",
+    "\"a\" -- *b*...",
+    "# é title\n\nsome **bold é** and _it_ and ~~日本語~~ `code`\n",
+    "> quote é\n> > nested 日本語\n> more\n\n- a\n  - b\n1. c\n",
+    "# crlf\r\n\r\n**b**\r\n\r\n> q\r\n> r\r\n\r\n- [x] done\r\n- [ ] todo\r\n",
+    "```rust\r\nfn é() {}\r\n```\r\n\r\ntext\r\n",
+    "| é | 日本語 |\r\n|---|---|\r\n| **a** | `b` |\r\n",
+    "[日本語](http://é.x) ![alt é](i.png) <https://x.y> ---\n",
+    "- > quoted in list\n  > again\n\n***both*** __s__ ~one~\n",
+    "```\nunterminated é\n",
+    "",
+    "plain text\n",
+    "a **b** c",
+    "see [t](u) x",
+    "# one\n## two\n",
+    "**a** and _b_ and `c`",
+    "text\n```\ncode\n```\nafter",
+    "# Tïtle **bold** é\n\n\
+        some _it_ ~~日本~~ `code` [li**nk**](http://x.y) <https://a.b> ![img](p.png)\n\n\
+        > quote **q**\n> more\n\n\
+        - [ ] todo\n- [x] done\n* star\n1. one\n\n\
+        ---\n\n\
+        ```rust\nfn é() {}\n```\n\n\
+        | a | 日 |\n|---|---|\n| **1** | 2 |\n\n\
+        # crlf\r\n\r\n**b**\r\n",
+    "x ![a](ok.png) ![b](bad.png) y",
+    "**a** **b**",
+    "plain text",
+    "- a\n- [x] b\n- [ ] c\n1. d\n2. [x] e\n\n> q\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nend",
+    "- [ ] a\n* [x] b\n1. [X] c\n",
+    "plain\n- item\n- [ ] task\n  continued\n",
+    "a\n  \n",
+    "para\nnext",
+    "| a | b |\n|---|---|\n| 1 |  |\n",
+    "plain\n",
+    "x\n\n| a | b |\n|---|---|\n| 1 | 2 |\n",
+    "x\n\n| a \\| b | c |\n|---|---|\n| 1 | 2 |\n",
+    "intro line\n\n# Title **bold**\n\n- [ ] task *it*\n- item\n1. one\n\n\
+        > quote [l](http://x.y)\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```\ncode\n```\n\
+        ![img](p.png) tail\n\n---\nlast **b** line\n",
+    "- one\n- two\n  - two a\n  - two b\n- three\n",
+    "# Doc\n\n## A\n\nalpha\n\n### A1\n\nsub\n\n## B\n\nbeta\n",
+    "intro\n\nsome words\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nend",
+    "- one\n- two\n  - nested\n\npara",
+    "first\n\nsecond\n\nthird\n\nfourth\n",
+    "para\n\n```\ncode\n```\n\n| x |\n|---|\n| 1 |\n",
+    "first\r\n\r\nsecond\r\n",
+    "- a\r- b",
+    "one\r\rtwo",
+    "    indented code",
+    "- \u{1f600} smile",
+];
+
+/// The pieces generated texts are made of.
+const TOKENS: &[&str] = &[
+    "#",
+    "# ",
+    "## ",
+    "-",
+    "- ",
+    "*",
+    "* ",
+    "+ ",
+    "1.",
+    "1. ",
+    "2) ",
+    ">",
+    "> ",
+    "`",
+    "```",
+    "~~~",
+    "|",
+    " | ",
+    "|---|",
+    ":-:",
+    "---",
+    "~~",
+    "**",
+    "_",
+    "\n",
+    "\n",
+    "\n\n",
+    "\r\n",
+    " ",
+    "  ",
+    "    ",
+    "\t",
+    "text",
+    "word é",
+    "日本",
+    "[x] ",
+    "[ ] ",
+    "[l](u)",
+    "![i](u)",
+    "<b>",
+    "</b>",
+    "<div>",
+    "<https://x.y>",
+    "\\|",
+    "===",
+];
+
+/// A small seeded generator (xorshift64*), so the generated cases are the same on every run.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self, below: usize) -> usize {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % below
+    }
+}
+
+fn generated(count: usize) -> Vec<String> {
+    let mut rng = Rng(0x5eed_1717_d11d_0017);
+    (0..count)
+        .map(|_| {
+            let len = 1 + rng.next(40);
+            (0..len).map(|_| TOKENS[rng.next(TOKENS.len())]).collect()
+        })
+        .collect()
+}
+
+fn check_tree(text: &str, nodes: &[Node], within: std::ops::Range<usize>) {
+    let mut previous = within.start;
+    for node in nodes {
+        assert!(
+            node.range.start <= node.range.end && node.range.end <= text.len(),
+            "{text:?} {node:?}"
+        );
+        assert!(
+            within.start <= node.range.start && node.range.end <= within.end,
+            "child outside parent: {text:?} {node:?}"
+        );
+        assert!(node.range.start >= previous, "in order: {text:?} {node:?}");
+        previous = node.range.start;
+        assert!(text.is_char_boundary(node.range.start) && text.is_char_boundary(node.range.end));
+        if let Some(marker) = &node.marker {
+            assert!(
+                node.range.start <= marker.range.start && marker.range.end <= node.range.end,
+                "{text:?} {node:?}"
+            );
+        }
+        check_tree(text, &node.children, node.range.clone());
+    }
+}
+
+#[test]
+fn parse_gives_the_legacy_index_on_fixtures_and_generated_texts() {
+    let texts: Vec<String> = FIXTURES
+        .iter()
+        .map(|text| text.to_string())
+        .chain(generated(400))
+        .collect();
+    for text in &texts {
+        let index = parse(text);
+        assert_eq!(index, legacy::parse(text), "{text:?}");
+        let (both_index, both_tree) = parse_with_structure(text);
+        assert_eq!(both_index, index, "{text:?}");
+        let tree = structure(text);
+        assert_eq!(both_tree, tree, "{text:?}");
+        check_tree(text, tree.blocks(), 0..text.len());
+    }
+}
