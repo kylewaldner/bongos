@@ -129,13 +129,13 @@ impl Text {
             STATEMENT_ANCHORS
                 .into_iter()
                 .zip(&self.statement)
-                .map(|(anchor, line)| row(anchor, *line, None)),
+                .map(|(anchor, line)| row(anchor, line, None)),
         );
         rows.extend(
             NOTE_ANCHORS
                 .into_iter()
                 .zip(&self.notes)
-                .map(|(anchor, note)| row(anchor, *note, None)),
+                .map(|(anchor, note)| row(anchor, note, None)),
         );
         rows.extend(self.caveat.map(|caveat| row(CAVEAT_ANCHOR, caveat, None)));
         rows
