@@ -135,6 +135,8 @@ pub fn token_is_set(cx: &App) -> bool {
 fn set_has_token(has_token: bool, cx: &mut App) {
     if let Some(sync) = NotionSync::try_global(cx) {
         sync.update(cx, |sync, _| sync.set_has_token(has_token));
+        let status = sync.read(cx).status();
+        crate::sync::publish_status_value(status, cx);
     }
 }
 
