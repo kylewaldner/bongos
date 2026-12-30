@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use editor::Editor;
 use gpui::{
-    AnyView, AppContext as _, Entity, Focusable as _, IntoElement as _, KeyBinding, Modifiers,
+    AnyView, AppContext as _, Entity, Focusable as _, IntoElement as _, Modifiers,
     ParentElement as _, Render, TestAppContext, VisualTestContext,
 };
 use serde_json::{Value, json};
