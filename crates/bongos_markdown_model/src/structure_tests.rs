@@ -1,5 +1,5 @@
 use crate::{
-    Alignment, CodeBlockStyle, InlineRun, ListKind, Node, NodeKind, Structure, legacy, parse,
+    Alignment, CodeBlockStyle, InlineRun, ListKind, Node, NodeKind, Structure, parse,
     parse_with_structure, structure,
 };
 
@@ -510,22 +510,40 @@ fn check_tree(text: &str, nodes: &[Node], within: std::ops::Range<usize>) {
     }
 }
 
+/// FNV-1a over `bytes`, folded into `hash`: a digest that is the same on every platform and run.
+fn fnv1a(mut hash: u64, bytes: &[u8]) -> u64 {
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// The digest of the indexes of the fixtures and the 400 generated texts, from the index builder
+/// that `parse` replaced when its walk was shared with the block structure.
+const INDEX_DIGEST: u64 = 0x45a7_fef4_525d_fa7c;
+
 #[test]
-fn parse_gives_the_legacy_index_on_fixtures_and_generated_texts() {
+fn parse_gives_the_pinned_index_on_fixtures_and_generated_texts() {
     let texts: Vec<String> = FIXTURES
         .iter()
         .map(|text| text.to_string())
         .chain(generated(400))
         .collect();
+    let mut hash = 0xcbf2_9ce4_8422_2325;
     for text in &texts {
         let index = parse(text);
-        assert_eq!(index, legacy::parse(text), "{text:?}");
+        hash = fnv1a(hash, format!("{index:?}\n").as_bytes());
         let (both_index, both_tree) = parse_with_structure(text);
         assert_eq!(both_index, index, "{text:?}");
         let tree = structure(text);
         assert_eq!(both_tree, tree, "{text:?}");
         check_tree(text, tree.blocks(), 0..text.len());
     }
+    assert_eq!(
+        hash, INDEX_DIGEST,
+        "a text indexes differently; find it by comparing against the commit that wrote the digest"
+    );
 }
 
 fn text_run(text: &str, source: &str, needle: &str) -> InlineRun {
@@ -841,4 +859,95 @@ fn every_run_range_is_on_char_boundaries() {
         seen += node.inlines.len() + node.cell_inlines.iter().map(Vec::len).sum::<usize>();
     }
     assert!(seen > 15, "{seen}");
+}
+
+#[test]
+fn code_blocks_hold_their_text() {
+    let source = "```rust\nlet a = 1;\n\n*b*\n```\n\n    indented\n      more\n\n\
+        > ```\n> quoted\n> ```\n\n- item\n\n  ```\n  in item\n  ```\n\n```\n```\n";
+    let tree = structure(source);
+    let code: Vec<&str> = tree
+        .nodes()
+        .filter(|node| matches!(node.kind, NodeKind::CodeBlock(_)))
+        .map(|node| node.code_text.as_str())
+        .collect();
+    assert_eq!(
+        code,
+        vec![
+            "let a = 1;\n\n*b*\n",
+            "indented\n  more\n",
+            "quoted\n",
+            "in item\n",
+            ""
+        ]
+    );
+    for node in tree.nodes() {
+        if !matches!(node.kind, NodeKind::CodeBlock(_)) {
+            assert!(node.code_text.is_empty(), "{:?}", node.kind);
+        }
+    }
+}
+
+#[test]
+fn code_text_keeps_unicode_and_ends_lines_with_newlines() {
+    let tree = structure("```\n\u{65e5}\u{672c} \u{1f389}\r\nx\r\n```\r\n");
+    assert_eq!(
+        tree.blocks()[0].code_text,
+        "\u{65e5}\u{672c} \u{1f389}\nx\n"
+    );
+}
+
+/// The task marker ranges of `source`'s nodes, with each holder's kind.
+fn task_markers(source: &str) -> Vec<(NodeKind, &str)> {
+    structure(source)
+        .nodes()
+        .filter_map(|node| {
+            let range = node.task_marker.clone()?;
+            Some((node.kind.clone(), &source[range]))
+        })
+        .collect()
+}
+
+#[test]
+fn a_tight_task_item_holds_its_own_check_box() {
+    let source = "- [x] a\n- [ ] b\n- c\n";
+    assert_eq!(
+        task_markers(source),
+        vec![
+            (NodeKind::ListItem { task: Some(true) }, "[x]"),
+            (NodeKind::ListItem { task: Some(false) }, "[ ]"),
+        ]
+    );
+}
+
+#[test]
+fn a_loose_task_item_s_check_box_is_in_its_paragraph() {
+    let source = "- [x] a\n\n- [ ] b\n";
+    assert_eq!(
+        task_markers(source),
+        vec![(NodeKind::Paragraph, "[x]"), (NodeKind::Paragraph, "[ ]")]
+    );
+    // The item still says it is a task.
+    let tree = structure(source);
+    let found: Vec<NodeKind> = items(&tree)
+        .into_iter()
+        .map(|item| item.kind.clone())
+        .collect();
+    assert_eq!(
+        found,
+        vec![
+            NodeKind::ListItem { task: Some(true) },
+            NodeKind::ListItem { task: Some(false) }
+        ]
+    );
+}
+
+#[test]
+fn a_blank_task_item_holds_its_check_box_even_in_a_loose_list() {
+    let source = "- [ ]\n\n  - child\n";
+    let markers = task_markers(source);
+    assert_eq!(
+        markers,
+        vec![(NodeKind::ListItem { task: Some(false) }, "[ ]")]
+    );
 }
