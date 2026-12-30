@@ -902,8 +902,18 @@ pub enum RuntimeError {
     OverCap { run: String, cost: f64 },
     #[error("run {0} is not waiting for an answer about running without a sandbox")]
     NothingAsked(String),
+    /// No prerequisite wait at the key ([`Runtime::clear_prereq_wait_by`],
+    /// [`Runtime::record_prereq_cannot_arrive`]).
+    #[error("run {0} has no environment wait at {1}")]
+    NoPrereqWait(String, NodeKey),
+    /// No environment wait to clear ([`Runtime::clear_wait_at`]); the second field is `at <key>`
+    /// or `of the run`.
     #[error("run {0} has no environment wait {1}")]
     NotWaiting(String, String),
+    /// No environment wait to act on ([`Runtime::ask_wait`], [`Runtime::record_cleanup`],
+    /// [`Runtime::record_recheck`]); the second field is `at <key>` or `of the run`.
+    #[error("run {0} has no environment wait {1}")]
+    NoWaitHeld(String, String),
     #[error("run {0} has no question held at {1}")]
     NoQuestion(String, String),
     #[error("run {0} has no blocked step {1}")]
@@ -4728,10 +4738,7 @@ impl<R: Runner> Runtime<R> {
         let index = self.live(id)?;
         let state = self.runs[index].state();
         if !state.prereq_waits.contains_key(key) {
-            return Err(RuntimeError::NotWaiting(
-                id.to_string(),
-                format!("at {key}"),
-            ));
+            return Err(RuntimeError::NoPrereqWait(id.to_string(), key.clone()));
         }
         if state.prereq_cannot_arrive.get(key) == Some(why) {
             return Ok(false);
@@ -4761,10 +4768,7 @@ impl<R: Runner> Runtime<R> {
     ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         if !self.runs[index].state().prereq_waits.contains_key(key) {
-            return Err(RuntimeError::NotWaiting(
-                id.to_string(),
-                format!("at {key}"),
-            ));
+            return Err(RuntimeError::NoPrereqWait(id.to_string(), key.clone()));
         }
         self.runs[index]
             .try_append(Event::PrereqWaitCleared {
@@ -4970,7 +4974,7 @@ impl<R: Runner> Runtime<R> {
         let index = self.live(id)?;
         let state = self.runs[index].state();
         let Some(wait) = state.env_waits.get(key) else {
-            return Err(RuntimeError::NotWaiting(
+            return Err(RuntimeError::NoWaitHeld(
                 id.to_string(),
                 key.as_ref()
                     .map_or("of the run".to_string(), |key| format!("at {key}")),
@@ -5011,7 +5015,7 @@ impl<R: Runner> Runtime<R> {
     ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         if !self.runs[index].state().env_waits.contains_key(key) {
-            return Err(RuntimeError::NotWaiting(
+            return Err(RuntimeError::NoWaitHeld(
                 id.to_string(),
                 key.as_ref()
                     .map_or("of the run".to_string(), |key| format!("at {key}")),
@@ -5040,7 +5044,7 @@ impl<R: Runner> Runtime<R> {
         if !state.env_waits.contains_key(key)
             || state.env_wait_count.get(key).copied() != Some(count)
         {
-            return Err(RuntimeError::NotWaiting(
+            return Err(RuntimeError::NoWaitHeld(
                 id.to_string(),
                 key.as_ref()
                     .map_or("of the run".to_string(), |key| format!("at {key}")),
