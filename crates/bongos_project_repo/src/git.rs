@@ -7,6 +7,13 @@ use std::path::{Path, PathBuf};
 
 pub use bongos_git::GitError;
 
+mod command;
+mod refs;
+
+use command::refuse_job_written_repository;
+#[cfg(test)]
+pub(crate) use command::refuse_job_written_repository_with;
+
 pub const DEFAULT_IDENTITY_NAME: &str = "bongos";
 pub const DEFAULT_IDENTITY_EMAIL: &str = "bongos@localhost";
 
@@ -151,130 +158,6 @@ impl Git {
         self
     }
 
-    /// Runs git with `args` in `directory` and returns its trimmed output.
-    pub async fn run(&self, directory: &Path, args: &[&str]) -> Result<String, GitError> {
-        self.run_os(directory, args.iter().map(OsString::from).collect())
-            .await
-    }
-
-    async fn run_os(&self, directory: &Path, args: Vec<OsString>) -> Result<String, GitError> {
-        let output = self.run_bytes(directory, args, None).await?;
-        Ok(String::from_utf8_lossy(&output).trim().to_string())
-    }
-
-    /// Runs git with `args` in `directory` and returns its raw standard output, untrimmed, for
-    /// `-z` listings whose paths may start or end with white space.
-    pub async fn run_raw(&self, directory: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
-        self.run_bytes(directory, args.iter().map(OsString::from).collect(), None)
-            .await
-    }
-
-    /// Runs git with `args` in `directory`, feeding it `stdin`, and returns its raw output.
-    async fn run_bytes(
-        &self,
-        directory: &Path,
-        args: Vec<OsString>,
-        stdin: Option<Vec<u8>>,
-    ) -> Result<Vec<u8>, GitError> {
-        self.run_bytes_with_index(directory, None, args, stdin)
-            .await
-    }
-
-    /// [`Self::run_bytes`] with `GIT_INDEX_FILE` set to `index`, when given.
-    async fn run_bytes_with_index(
-        &self,
-        directory: &Path,
-        index: Option<&Path>,
-        args: Vec<OsString>,
-        stdin: Option<Vec<u8>>,
-    ) -> Result<Vec<u8>, GitError> {
-        refuse_job_written_repository(directory, &self.job_roots)?;
-        let mut command = self.command(directory, index, args);
-        command.kill_on_drop(false);
-        if let Some(input) = stdin {
-            command.stdin(input);
-        }
-        let output = command.output().await.map_err(|error| GitError::Spawn {
-            args: command.shown(),
-            message: error.to_string(),
-        })?;
-        if output.status.success() {
-            Ok(output.stdout)
-        } else {
-            Err(GitError::Failed {
-                args: command.shown(),
-                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
-            })
-        }
-    }
-
-    /// A git command with `args` in `directory`, with `GIT_INDEX_FILE` set to `index` when
-    /// given, over the repository environment policy: the variables that point git at another
-    /// repository, index or configuration are removed from the inherited environment, so the
-    /// command works on `directory` and nothing else, whatever environment the process runs in
-    /// (a git hook, for one, sets `GIT_DIR` and `GIT_INDEX_FILE`).
-    fn command(
-        &self,
-        directory: &Path,
-        index: Option<&Path>,
-        args: Vec<OsString>,
-    ) -> bongos_git::GitCommand {
-        let mut command =
-            bongos_git::GitCommand::new(&self.binary, &bongos_git::EnvPolicy::REPOSITORY);
-        command.current_dir(directory).args(args);
-        if let Some(index) = index {
-            command.env("GIT_INDEX_FILE", index);
-        }
-        if self.isolated {
-            command
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1");
-        }
-        command
-    }
-
-    /// Runs git with `args` in `directory` until it ends or `timeout` resolves, whichever is
-    /// first; then the child is killed. Nothing is read from stdin.
-    async fn run_bounded(
-        &self,
-        directory: &Path,
-        args: Vec<OsString>,
-        timeout: impl std::future::Future<Output = ()>,
-    ) -> Result<String, GitError> {
-        refuse_job_written_repository(directory, &self.job_roots)?;
-        let command = self.command(directory, None, args);
-        let timed_out = std::sync::atomic::AtomicBool::new(false);
-        let output = command
-            .output_until(async {
-                timeout.await;
-                timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
-            })
-            .await;
-        let output = match output {
-            Ok(output) => output,
-            Err(_) if timed_out.load(std::sync::atomic::Ordering::SeqCst) => {
-                return Err(GitError::Failed {
-                    args: command.shown(),
-                    stderr: "timed out; the git process was stopped".to_string(),
-                });
-            }
-            Err(error) => {
-                return Err(GitError::Spawn {
-                    args: command.shown(),
-                    message: error.to_string(),
-                });
-            }
-        };
-        if output.status.success() {
-            Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-        } else {
-            Err(GitError::Failed {
-                args: command.shown(),
-                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
-            })
-        }
-    }
-
     /// Makes `directory` (which must exist) a repository whose first branch is `branch`.
     pub async fn init_repo(&self, directory: &Path, branch: &str) -> Result<(), GitError> {
         self.run(directory, &["init", "-q", "-b", branch]).await?;
@@ -390,105 +273,6 @@ impl Git {
         Ok(contents)
     }
 
-    /// The commits of `revision` (a commit or a range) following first parents only, newest
-    /// first, each with its committer time and all its parents, from one `git rev-list`.
-    pub async fn rev_list_first_parent(
-        &self,
-        directory: &Path,
-        revision: &str,
-    ) -> Result<Vec<ListedCommit>, GitError> {
-        let output = self
-            .run(
-                directory,
-                &[
-                    "rev-list",
-                    "--first-parent",
-                    "--parents",
-                    "--timestamp",
-                    revision,
-                ],
-            )
-            .await?;
-        output
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| {
-                let mut words = line.split_whitespace();
-                let committed_at = words.next().and_then(|time| time.parse().ok());
-                let id = words.next();
-                match (committed_at, id) {
-                    (Some(committed_at), Some(id)) => Ok(ListedCommit {
-                        id: id.to_string(),
-                        committed_at,
-                        parents: words.map(str::to_string).collect(),
-                    }),
-                    _ => Err(GitError::Failed {
-                        args: "rev-list --first-parent --parents --timestamp".to_string(),
-                        stderr: format!("unexpected output: {line}"),
-                    }),
-                }
-            })
-            .collect()
-    }
-
-    /// The commit id `revision` names.
-    pub async fn rev_parse(&self, directory: &Path, revision: &str) -> Result<String, GitError> {
-        self.run(directory, &["rev-parse", "--verify", revision])
-            .await
-    }
-    /// Adds a worktree at `path` on the new branch `branch`, made from `commit`.
-    pub async fn worktree_add(
-        &self,
-        repository: &Path,
-        path: &Path,
-        branch: &str,
-        commit: &str,
-    ) -> Result<(), GitError> {
-        let args = vec![
-            OsString::from("worktree"),
-            OsString::from("add"),
-            OsString::from("-q"),
-            OsString::from("-b"),
-            OsString::from(branch),
-            path.as_os_str().to_owned(),
-            OsString::from(commit),
-        ];
-        self.run_os(repository, args).await?;
-        Ok(())
-    }
-
-    /// Adds a worktree at `path` with the existing branch `branch` checked out.
-    pub async fn worktree_checkout(
-        &self,
-        repository: &Path,
-        path: &Path,
-        branch: &str,
-    ) -> Result<(), GitError> {
-        let args = vec![
-            OsString::from("worktree"),
-            OsString::from("add"),
-            OsString::from("-q"),
-            path.as_os_str().to_owned(),
-            OsString::from(branch),
-        ];
-        self.run_os(repository, args).await?;
-        Ok(())
-    }
-
-    /// Runs git with `args` in `directory` against the index file `index` instead of the
-    /// repository's, feeding it `stdin`, and returns its raw output.
-    pub async fn run_on_index(
-        &self,
-        directory: &Path,
-        index: &Path,
-        args: &[&str],
-        stdin: Option<Vec<u8>>,
-    ) -> Result<Vec<u8>, GitError> {
-        let args = args.iter().map(OsString::from).collect();
-        self.run_bytes_with_index(directory, Some(index), args, stdin)
-            .await
-    }
-
     /// Writes each of `files` (paths of files on disk) as a blob and returns their ids, in order.
     pub async fn hash_objects(
         &self,
@@ -514,114 +298,6 @@ impl Git {
             .collect())
     }
 
-    /// Adds a worktree at `path` with `commit` checked out and no branch.
-    pub async fn worktree_add_detached(
-        &self,
-        repository: &Path,
-        path: &Path,
-        commit: &str,
-    ) -> Result<(), GitError> {
-        let args = vec![
-            OsString::from("worktree"),
-            OsString::from("add"),
-            OsString::from("-q"),
-            OsString::from("--detach"),
-            path.as_os_str().to_owned(),
-            OsString::from(commit),
-        ];
-        self.run_os(repository, args).await?;
-        Ok(())
-    }
-
-    /// Removes the worktree at `path`, with whatever is uncommitted in it, and forgets worktrees
-    /// whose folder is gone.
-    pub async fn worktree_remove(&self, repository: &Path, path: &Path) -> Result<(), GitError> {
-        let args = vec![
-            OsString::from("worktree"),
-            OsString::from("remove"),
-            OsString::from("--force"),
-            path.as_os_str().to_owned(),
-        ];
-        let removed = self.run_os(repository, args).await;
-        self.run(repository, &["worktree", "prune"]).await?;
-        match removed {
-            Err(_) if !path.exists() => Ok(()),
-            other => other.map(|_| ()),
-        }
-    }
-
-    /// Forgets the worktrees of `repository` whose folder is gone.
-    pub async fn worktree_prune(&self, repository: &Path) -> Result<(), GitError> {
-        self.run(repository, &["worktree", "prune"]).await?;
-        Ok(())
-    }
-
-    /// Each local branch of `repository` with the number of its commits that no
-    /// remote-tracking ref of `remote` holds, read from the refs on disk: nothing is fetched,
-    /// so a branch counts as pushed only as far as the last fetch or push saw it. With no
-    /// remote, each branch's whole count.
-    pub async fn unpushed_counts(
-        &self,
-        repository: &Path,
-        remote: Option<&str>,
-    ) -> Result<Vec<(String, usize)>, GitError> {
-        let references = self
-            .run(
-                repository,
-                &["for-each-ref", "--format=%(refname)", "refs/heads/"],
-            )
-            .await?;
-        let remotes = remote.map(|remote| format!("--remotes={remote}"));
-        let mut counts = Vec::new();
-        for reference in references.lines().filter(|line| !line.is_empty()) {
-            let mut args = vec!["rev-list", "--count", reference];
-            if let Some(remotes) = &remotes {
-                args.extend(["--not", remotes.as_str()]);
-            }
-            let output = self.run(repository, &args).await?;
-            let count = output.parse().map_err(|_| GitError::Failed {
-                args: args.join(" "),
-                stderr: format!("printed {output:?}, not a count"),
-            })?;
-            let branch = reference.strip_prefix("refs/heads/").unwrap_or(reference);
-            counts.push((branch.to_string(), count));
-        }
-        Ok(counts)
-    }
-
-    /// Whether the local branch `branch` exists.
-    pub async fn branch_exists(&self, repository: &Path, branch: &str) -> bool {
-        let reference = format!("refs/heads/{branch}");
-        self.run(repository, &["show-ref", "--verify", "--quiet", &reference])
-            .await
-            .is_ok()
-    }
-
-    /// Whether the local branch `branch` exists, telling an absent branch (`show-ref` exits 1)
-    /// from a git that failed, which is an error.
-    pub async fn has_branch(&self, repository: &Path, branch: &str) -> Result<bool, GitError> {
-        let reference = format!("refs/heads/{branch}");
-        let args = ["show-ref", "--verify", "--quiet", reference.as_str()];
-        let shown = args.join(" ");
-        refuse_job_written_repository(repository, &self.job_roots)?;
-        let output = self
-            .command(repository, None, args.iter().map(OsString::from).collect())
-            .output()
-            .await
-            .map_err(|error| GitError::Spawn {
-                args: shown.clone(),
-                message: error.to_string(),
-            })?;
-        match output.status.code() {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            _ => Err(GitError::Failed {
-                args: shown,
-                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
-            }),
-        }
-    }
-
     /// The configured remote of `repository` whose `remote.<name>.url` is `url`, read from the
     /// repository's own configuration only; `None` when no remote has that address.
     pub async fn remote_with_url(
@@ -643,34 +319,6 @@ impl Git {
         }))
     }
 
-    /// Deletes the local branch `branch`, merged or not.
-    pub async fn branch_delete(&self, repository: &Path, branch: &str) -> Result<(), GitError> {
-        self.run(repository, &["branch", "-D", branch]).await?;
-        Ok(())
-    }
-
-    /// Runs git with `identity` as author and committer and signing off.
-    async fn run_as(
-        &self,
-        directory: &Path,
-        identity: &Identity,
-        args: &[&str],
-    ) -> Result<String, GitError> {
-        let mut all = vec![
-            "-c".to_string(),
-            format!("user.name={}", identity.name),
-            "-c".to_string(),
-            format!("user.email={}", identity.email),
-            "-c".to_string(),
-            "commit.gpgsign=false".to_string(),
-            "-c".to_string(),
-            "core.editor=true".to_string(),
-        ];
-        all.extend(args.iter().map(|arg| arg.to_string()));
-        self.run_os(directory, all.into_iter().map(OsString::from).collect())
-            .await
-    }
-
     /// Whether the checkout at `directory` has no uncommitted change, untracked files included.
     pub async fn is_clean(&self, directory: &Path) -> Result<bool, GitError> {
         Ok(self
@@ -680,12 +328,6 @@ impl Git {
             )
             .await?
             .is_empty())
-    }
-
-    /// The tree of `commit`.
-    pub async fn tree_of(&self, directory: &Path, commit: &str) -> Result<String, GitError> {
-        self.rev_parse(directory, &format!("{commit}^{{tree}}"))
-            .await
     }
 
     /// Makes a commit of `tree` with `parents` and `message` without touching any ref.
@@ -707,92 +349,12 @@ impl Git {
         self.run_as(directory, identity, &args).await
     }
 
-    /// Moves `reference` to `new` only while it is `old`. Fails, changing nothing, otherwise.
-    pub async fn update_ref_cas(
-        &self,
-        directory: &Path,
-        reference: &str,
-        new: &str,
-        old: &str,
-    ) -> Result<(), GitError> {
-        self.run(directory, &["update-ref", reference, new, old])
-            .await?;
-        Ok(())
-    }
-
-    /// Creates or moves `reference` to `commit`.
-    pub async fn update_ref(
-        &self,
-        directory: &Path,
-        reference: &str,
-        commit: &str,
-    ) -> Result<(), GitError> {
-        self.run(directory, &["update-ref", reference, commit])
-            .await?;
-        Ok(())
-    }
-
-    /// Deletes `reference`.
-    pub async fn delete_ref(&self, directory: &Path, reference: &str) -> Result<(), GitError> {
-        self.run(directory, &["update-ref", "-d", reference])
-            .await?;
-        Ok(())
-    }
-
     /// Brings the index and files of the checkout at `directory` to its `HEAD` after the branch
     /// moved forward under it, removing the files the new commit no longer has.
     pub async fn update_checkout(&self, directory: &Path) -> Result<(), GitError> {
         self.run(directory, &["read-tree", "--reset", "-u", "HEAD"])
             .await?;
         Ok(())
-    }
-
-    /// Whether `ancestor` is `descendant` or one of its ancestors.
-    pub async fn is_ancestor(&self, directory: &Path, ancestor: &str, descendant: &str) -> bool {
-        self.run(
-            directory,
-            &["merge-base", "--is-ancestor", ancestor, descendant],
-        )
-        .await
-        .is_ok()
-    }
-
-    /// The commits reachable from `to` and not from `from`, oldest first.
-    pub async fn commits_between(
-        &self,
-        directory: &Path,
-        from: &str,
-        to: &str,
-    ) -> Result<Vec<String>, GitError> {
-        let range = format!("{from}..{to}");
-        Ok(self
-            .run(directory, &["rev-list", "--reverse", &range])
-            .await?
-            .lines()
-            .map(str::to_string)
-            .collect())
-    }
-
-    /// The full message of `commit`.
-    pub async fn message_of(&self, directory: &Path, commit: &str) -> Result<String, GitError> {
-        self.run(directory, &["log", "-1", "--format=%B", commit])
-            .await
-    }
-
-    /// The parents of `commit`, in order.
-    pub async fn parents_of(
-        &self,
-        directory: &Path,
-        commit: &str,
-    ) -> Result<Vec<String>, GitError> {
-        let line = self
-            .run(directory, &["rev-list", "--parents", "-n", "1", commit])
-            .await?;
-        Ok(line
-            .split_whitespace()
-            .skip(1)
-            .map(str::to_string)
-            .collect())
     }
 
     /// Commits what is uncommitted in the checkout at `directory` as `identity`; `None` when
@@ -1402,57 +964,6 @@ impl Git {
         self.run_bounded(parent, args, timeout).await?;
         Ok(())
     }
-}
-
-/// Refuses to run git in `directory` when the repository git would find there has its git
-/// directory, or the common directory its `commondir` names, inside a job root of `job_roots`:
-/// a sandboxed job may have written its configuration and hooks. Everything else runs as before.
-fn refuse_job_written_repository(
-    directory: &Path,
-    job_roots: &JobRootsSource,
-) -> Result<(), GitError> {
-    refuse_job_written_repository_with(directory, &|path: &Path| job_roots.contains(path))
-}
-
-/// [`refuse_job_written_repository`] with `in_job_root` deciding what lies inside a job root.
-pub(crate) fn refuse_job_written_repository_with(
-    directory: &Path,
-    in_job_root: &dyn Fn(&Path) -> bool,
-) -> Result<(), GitError> {
-    match discovered_git_dir(directory) {
-        Some(git_dir) => bongos_confine::safe_git::check_git_dir_with(&git_dir, in_job_root)
-            .map_err(|error| GitError::Refused {
-                message: error.to_string(),
-            }),
-        None => Ok(()),
-    }
-}
-
-/// The git directory git would discover from `directory` (none of the redirecting variables are
-/// set; see [`bongos_git::EnvPolicy::REPOSITORY`]): the nearest ancestor holding a `.git` directory, the
-/// target of a `.git` file's `gitdir:` line, or an ancestor that is itself a git directory (a bare
-/// repository). A `.git` file that cannot be read stands for itself, so a job root around it still
-/// refuses it.
-fn discovered_git_dir(directory: &Path) -> Option<PathBuf> {
-    let start = std::fs::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf());
-    for ancestor in start.ancestors() {
-        let dot_git = ancestor.join(".git");
-        if let Ok(metadata) = std::fs::metadata(&dot_git) {
-            if metadata.is_dir() {
-                return Some(dot_git);
-            }
-            let pointer = std::fs::read_to_string(&dot_git).ok().and_then(|text| {
-                let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
-                (!target.is_empty()).then(|| ancestor.join(target))
-            });
-            return Some(pointer.unwrap_or(dot_git));
-        }
-        let has = |name: &str| std::fs::symlink_metadata(ancestor.join(name)).is_ok();
-        if has("HEAD") && ((has("objects") && has("refs")) || has("commondir")) {
-            return Some(ancestor.to_path_buf());
-        }
-    }
-    None
 }
 
 /// How a rebase ended.
