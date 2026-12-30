@@ -4677,6 +4677,7 @@ dependencies = [
  "bongos_lanes_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
+ "bongos_settings_editor",
  "bongos_supervision",
  "bongos_supervision_model",
  "bongos_unattended_model",

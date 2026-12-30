@@ -6,6 +6,7 @@ pub mod heal_command;
 mod heal_promote_command;
 pub mod overrun_command;
 pub mod roll_command;
+mod settings_rows;
 pub mod supervision_commands;
 pub mod supervision_dump;
 pub mod supervision_view;
@@ -20,6 +21,7 @@ pub use supervision_view::{SupervisionView, show_supervision_view};
 /// `bongos_supervision::init`.
 pub fn init_palette(cx: &mut App) {
     heal_command::init_palette(cx);
+    settings_rows::register(cx);
 }
 
 /// Registers the supervision actions on a workspace.
@@ -34,6 +36,8 @@ mod heal_promote_command_tests;
 mod palette_gate_tests;
 #[cfg(test)]
 mod roll_command_tests;
+#[cfg(test)]
+mod settings_rows_tests;
 #[cfg(test)]
 mod supervision_dump_tests;
 #[cfg(test)]
