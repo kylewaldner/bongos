@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bongos_pools_model::{
-    EffectiveSchedule, On, Schedule, TriggerDecl, decide_slots, effective_schedule, missed_note,
+    Action, EffectiveSchedule, On, Schedule, TriggerDecl, decide_slots, effective_schedule, missed_note,
     next_slot,
 };
 use chrono::{DateTime, FixedOffset, Local, TimeZone, Utc};
@@ -203,8 +203,21 @@ impl Triggers {
         }
         let now = self.now();
         let mut next: Option<DateTime<Utc>> = None;
+        let hosted_runner = self.hosted_trigger_runner();
+        let scope = bongos_lanes::EngineScope::current(cx);
         for decl in self.decls().iter() {
             if timer_of(decl).is_none() {
+                continue;
+            }
+            if matches!(decl.action, Action::Workflow { .. })
+                && let Some(label) = hosted_runner.as_deref()
+                && scope.runner.as_deref() != Some(label)
+            {
+                log::debug!(
+                    "triggers: {}: {}: runs on hosted runner {label}, not swept here",
+                    self.project(),
+                    decl.name
+                );
                 continue;
             }
             let Some(schedule) = self.effective(decl) else {
