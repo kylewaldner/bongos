@@ -23,7 +23,7 @@ use anyhow::{Context as _, Result};
 use bongos_graph_model::{ApplyCtx, EditRefusal, GraphEditBatch, GraphOp, apply};
 use bongos_project_repo::{
     AbandonRefused, ChangeFilter, ChangeRow, ChangeState, LandMode, LandRequest, LandingEvent,
-    LandingResult, ProjectRepo, TreeRef, WAITING_MASTER_SPLIT, WorkingCopy,
+    LandingRefusal, LandingResult, ProjectRepo, TreeRef, WAITING_MASTER_SPLIT, WorkingCopy,
 };
 use bongos_project_repo_model::{ChangeMeta, DefinitionTree};
 use bongos_work_model::{Author, new_id};
@@ -699,7 +699,11 @@ pub(crate) fn write_submitted_row(
 /// The cause of a landing that did not land.
 pub(crate) fn landing_cause(result: &Result<LandingResult>) -> String {
     match result {
-        Ok(LandingResult::Refused { reasons }) => reasons.join("; "),
+        Ok(LandingResult::Refused { reasons }) => reasons
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; "),
         Ok(LandingResult::Conflict { files }) => format!("conflict in {}", files.join(", ")),
         Ok(LandingResult::NoVerdict { reason }) => format!("no verdict: {reason}"),
         Ok(LandingResult::Abandoned) => bongos_project_repo::LANDING_ABANDONED.to_string(),
@@ -733,7 +737,9 @@ pub(crate) async fn next_end(
 fn landing_end(event: LandingEvent) -> Option<LandingResult> {
     match event {
         LandingEvent::Landed { commit } => Some(LandingResult::Landed { commit }),
-        LandingEvent::Refused { reasons } => Some(LandingResult::Refused { reasons }),
+        LandingEvent::Refused { reasons } => Some(LandingResult::Refused {
+            reasons: reasons.into_iter().map(LandingRefusal::relayed).collect(),
+        }),
         LandingEvent::Conflict { files } => Some(LandingResult::Conflict { files }),
         LandingEvent::Ended { reason } if reason == bongos_project_repo::LANDING_ABANDONED => {
             Some(LandingResult::Abandoned)

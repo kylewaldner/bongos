@@ -406,7 +406,7 @@ fn landing_refusal(
         Ok(LandingResult::Refused { reasons })
             if reasons
                 .iter()
-                .any(|reason| reason.contains(DOCUMENT_CHANGED)) =>
+                .any(|reason| reason.to_string().contains(DOCUMENT_CHANGED)) =>
         {
             conflict()
         }
