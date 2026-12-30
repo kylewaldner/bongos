@@ -1488,3 +1488,44 @@ fn dispatch_a_start_refused_for_authentication_is_its_own_stated_reason() {
         report.text()
     );
 }
+
+#[test]
+fn dispatch_failed_runs_whose_claims_were_given_back_between_passes_do_not_hold_the_kind() {
+    let forge = FakeForge::new();
+    forge.default_runs_list(Ok(vec![
+        failed_run(11, "bongos build-1", "2027-01-15T08:00:00Z"),
+        failed_run(12, "bongos build-1", "2027-01-15T08:10:00Z"),
+        failed_run(13, "bongos build-1", "2027-01-15T08:20:00Z"),
+    ]));
+    forge.default_workflow_dispatch(Ok(()));
+    forge.default_file_view(Ok(FileContent {
+        text: served(),
+        sha: "s".into(),
+    }));
+    let mut store = verified_store(&forge, &["build"]);
+    // Each run claimed a task and gave it back before any pass saw the claim: only the marker
+    // its claim wrote is left.
+    for id in [11, 12, 13] {
+        let name = format!("claimed-{id}");
+        store.put(RecordKey::Hosted(name.clone()), "task = \"t1\"\n");
+        store.listed.push(name);
+    }
+    let opts = options(settings(&[("build", 2)], true), &["build"]);
+    pass(&store, &forge, &ready(&[("build", 2)]), &opts).unwrap();
+    let record = store.pass_record().unwrap();
+    assert!(record.kind_holds.is_empty(), "{record:?}");
+    assert_eq!(record.claimed_runs, vec!["11", "12", "13"]);
+    assert!(
+        dispatch_calls(&forge)
+            .iter()
+            .any(|call| call.iter().any(|arg| arg == "bongos-lane-build.yml")),
+    );
+    // The pass record names the runs now, so their markers are gone.
+    assert!(
+        !store
+            .records
+            .borrow()
+            .keys()
+            .any(|key| matches!(key, RecordKey::Hosted(name) if name.starts_with("claimed-"))),
+    );
+}
