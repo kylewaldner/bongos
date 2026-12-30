@@ -55,6 +55,10 @@ pub struct Node {
     /// For a table head or row, the inline runs of each cell, one entry per cell, parallel to the
     /// `cells` ranges of the kind; empty for every other kind.
     pub cell_inlines: Vec<Vec<InlineRun>>,
+    /// For a code block, its text as the parser reads it: the lines inside the fences, or the
+    /// indented lines, without their indentation or the markers of enclosing quotes and lists,
+    /// each line with its line ending. Empty for every other kind.
+    pub code_text: String,
 }
 
 /// An inline run of a block (text, emphasis, code, link and so on). Every run carries `range`,
@@ -283,7 +287,17 @@ impl Sink for Builder<'_> {
                     self.close_cell();
                 }
             }
-            Event::Text(text) if !self.in_raw_block() => {
+            Event::Text(text) if self.in_raw_block() => {
+                if let Some(Node {
+                    kind: NodeKind::CodeBlock(_),
+                    code_text,
+                    ..
+                }) = self.stack.iter_mut().rev().flatten().next()
+                {
+                    code_text.push_str(text);
+                }
+            }
+            Event::Text(text) => {
                 self.run(InlineRun::Text {
                     range,
                     text: text.to_string(),
@@ -455,6 +469,7 @@ impl<'a> Builder<'a> {
             content_column: None,
             inlines: Vec::new(),
             cell_inlines: Vec::new(),
+            code_text: String::new(),
         }
     }
 

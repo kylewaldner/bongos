@@ -4,11 +4,10 @@
 
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::parse::{
-    self, Inline, LocalBlock, ParsedDoc, dedented, indented_code_start, notion_language,
-    tab_after_marker,
+    LocalBlock, ParsedDoc, dedented, indented_code_start, notion_language, tab_after_marker,
 };
 use crate::placeholder::{PLACEHOLDER_SCHEME, parse_placeholder};
 use crate::types::{BlockKind, RichText};
@@ -17,11 +16,11 @@ use crate::types::{BlockKind, RichText};
 pub(crate) fn document(markdown: &str) -> ParsedDoc {
     let mut parser = Walker {
         src: markdown,
-        events: parse::events(markdown),
+        events: events(markdown),
         pos: 0,
     };
     let blocks = parser.blocks();
-    parse::finish(markdown, &parser.events, blocks)
+    finish(markdown, &parser.events, blocks)
 }
 
 struct Walker<'a> {
@@ -419,4 +418,202 @@ fn is_item_child(event: &Event) -> bool {
                     | Tag::Heading { .. }
             )
     )
+}
+
+const OPTIONS: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_TASKLISTS);
+
+/// The parser's events over `markdown`, each with its byte range.
+pub(crate) fn events(markdown: &str) -> Vec<(Event<'_>, Range<usize>)> {
+    Parser::new_ext(markdown, OPTIONS)
+        .into_offset_iter()
+        .collect()
+}
+
+/// The document of `blocks`: the first block is the title when it is a level-1 ATX heading on the
+/// first non-blank line.
+pub(crate) fn finish(
+    markdown: &str,
+    events: &[(Event, Range<usize>)],
+    mut blocks: Vec<LocalBlock>,
+) -> ParsedDoc {
+    let first_is_title = match events.first() {
+        Some((
+            Event::Start(Tag::Heading {
+                level: HeadingLevel::H1,
+                ..
+            }),
+            range,
+        )) => {
+            markdown[..range.start].trim().is_empty()
+                && markdown[range.start..].trim_start().starts_with('#')
+        }
+        _ => false,
+    };
+    let loose_source = loose_source(markdown, events);
+    let mut title = None;
+    let mut title_source = None;
+    if first_is_title && !blocks.is_empty() {
+        let heading = blocks.remove(0);
+        title = Some(heading.rich_text.iter().map(|item| &*item.text).collect());
+        title_source = Some(heading.source);
+    }
+    ParsedDoc {
+        title,
+        title_source,
+        blocks,
+        loose_source,
+    }
+}
+
+/// The non-blank source between and around the top-level constructs of `events`.
+fn loose_source(markdown: &str, events: &[(Event, Range<usize>)]) -> Vec<String> {
+    let mut covered: Vec<Range<usize>> = Vec::new();
+    let mut depth = 0usize;
+    for (event, range) in events {
+        match event {
+            Event::Start(_) => {
+                if depth == 0 {
+                    covered.push(range.clone());
+                }
+                depth += 1;
+            }
+            Event::End(_) => depth = depth.saturating_sub(1),
+            _ if depth == 0 => covered.push(range.clone()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    let mut at = 0;
+    let mut push_gap = |from: usize, to: usize| {
+        if let Some(gap) = markdown
+            .get(from..to)
+            .map(str::trim)
+            .filter(|gap| !gap.is_empty())
+        {
+            out.push(gap.replace("\r\n", "\n"));
+        }
+    };
+    for range in covered {
+        if range.start > at {
+            push_gap(at, range.start);
+        }
+        at = at.max(range.end);
+    }
+    push_gap(at, markdown.len());
+    out
+}
+
+/// Collects inline events into rich text.
+#[derive(Default)]
+pub(crate) struct Inline {
+    pub(crate) items: Vec<RichText>,
+    pub(crate) open: usize,
+    bold: usize,
+    italic: usize,
+    strike: usize,
+    links: Vec<String>,
+}
+
+impl Inline {
+    pub(crate) fn push_text(&mut self, text: &str) {
+        self.push(text, false);
+    }
+
+    fn push(&mut self, text: &str, code: bool) {
+        if text.is_empty() {
+            return;
+        }
+        let mut item = RichText::plain(text);
+        item.annotations.bold = self.bold > 0;
+        item.annotations.italic = self.italic > 0;
+        item.annotations.strikethrough = self.strike > 0;
+        item.annotations.code = code;
+        item.href = self.links.last().cloned();
+        self.items.push(item);
+    }
+
+    pub(crate) fn feed(&mut self, event: &Event) {
+        match event {
+            Event::Start(tag) => {
+                self.open += 1;
+                match tag {
+                    Tag::Strong => self.bold += 1,
+                    Tag::Emphasis => self.italic += 1,
+                    Tag::Strikethrough => self.strike += 1,
+                    Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
+                        self.links.push(dest_url.to_string());
+                    }
+                    _ => {}
+                }
+            }
+            Event::End(tag) => {
+                self.open = self.open.saturating_sub(1);
+                match tag {
+                    TagEnd::Strong => self.bold = self.bold.saturating_sub(1),
+                    TagEnd::Emphasis => self.italic = self.italic.saturating_sub(1),
+                    TagEnd::Strikethrough => self.strike = self.strike.saturating_sub(1),
+                    TagEnd::Link | TagEnd::Image => {
+                        self.links.pop();
+                    }
+                    _ => {}
+                }
+            }
+            Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
+                self.push(text, false)
+            }
+            Event::Code(text) => self.push(text, true),
+            Event::SoftBreak | Event::HardBreak => self.push(" ", false),
+            Event::FootnoteReference(label) => self.push(&format!("[^{label}]"), false),
+            _ => {}
+        }
+    }
+
+    /// Collapses whitespace runs, trims both ends, drops empty items and merges neighbors with the
+    /// same formatting.
+    pub(crate) fn finish(self) -> Vec<RichText> {
+        let mut items: Vec<RichText> = Vec::new();
+        let mut previous_space = true;
+        for mut item in self.items {
+            if item.annotations.code {
+                previous_space = false;
+            } else {
+                let mut collapsed = String::with_capacity(item.text.len());
+                for c in item.text.chars() {
+                    if c.is_whitespace() {
+                        if !previous_space {
+                            collapsed.push(' ');
+                        }
+                        previous_space = true;
+                    } else {
+                        collapsed.push(c);
+                        previous_space = false;
+                    }
+                }
+                item.text = collapsed;
+            }
+            if item.text.is_empty() {
+                continue;
+            }
+            match items.last_mut() {
+                Some(last) if last.annotations == item.annotations && last.href == item.href => {
+                    last.text.push_str(&item.text);
+                }
+                _ => items.push(item),
+            }
+        }
+        while let Some(last) = items.last_mut() {
+            if !last.annotations.code {
+                let trimmed = last.text.trim_end().len();
+                last.text.truncate(trimmed);
+            }
+            if last.text.is_empty() {
+                items.pop();
+            } else {
+                break;
+            }
+        }
+        items
+    }
 }
