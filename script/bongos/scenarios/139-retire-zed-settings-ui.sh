@@ -109,6 +109,15 @@ file_has "$LOG_FILE" "settings editor: language models: " || fail "no language m
 step "139 menu: the bongos menu's Settings Editor item opens it"
 # The editor logs "opened" on every open, also when it is already open, so the line the menu causes is
 # a new one (expect_log counts the lines before and after).
+#
+# Close the editor first (ctrl+w), so the next "opened" line can only come from the menu item. The close
+# is checked by the log count not growing and by a settled frame that is not blank.
+opened_before=$(log_count_re "settings editor: opened")
+keys ctrl+w
+wait_for_settled
+shot editor-closed
+frame_has_ui editor-closed || fail "editor-closed.png is blank"
+[ "$(log_count_re "settings editor: opened")" = "$opened_before" ] || fail "closing the editor logged an open"
 xdo mousemove --window "$WIN" "$MENU_X" "$MENU_Y" click 1
 wait_for_settled
 shot menu-bongos
@@ -136,9 +145,13 @@ frame_has_ui language-models || fail "language-models.png is blank"
 providers_line=$(grep -F "settings editor: language models: " "$LOG_FILE" | tail -n1)
 case "$providers_line" in *OpenAI*"$COMPAT_ID"* | *"$COMPAT_ID"*OpenAI*) ;; *) fail "the providers line does not list OpenAI and $COMPAT_ID: $providers_line" ;; esac
 
-step "139 api key: stored and reset by keyboard, never in settings.json"
-# The sandbox has no secret service, so the store may legitimately fail there: the result line of either
-# kind ("stored" or "could not store") proves the operation ran and finished. The key is never logged.
+step "139 api key: stored and reset through the sub page, never in settings.json"
+# The stage reaches the sub page by link, Tab and Return, then uses xdo clicks on the key field and the
+# Reset button. Clicking is a known gap: the OpenAI-compatible key field takes no Tab focus, and it should
+# be reachable by keyboard. Switch this stage to keys once it is.
+# The sandbox has no secret service, so the credentials store may fail there. The result line of either
+# kind ("stored" or "could not store") proves the UI called store/delete with the right host, not that the
+# keychain accepted the key. The key is never logged.
 stored_pattern="credentials: .*store.* the API key for 127.0.0.1"
 stored_before=$(log_count_re "$stored_pattern")
 keys Tab
