@@ -1,0 +1,181 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [],
+  "lines": [
+   "regression: providers_tests::tab_reaches_the_real_key_field_and_then_the_reset_button (in-diff: failed 3 of 3 alone)"
+  ],
+  "ok": false,
+  "rows": [
+   {
+    "at": 1798647440,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_settings_editor",
+    "failure_excerpt": "FAIL [   0.672s] (1295/2682) bongos_settings_editor providers_tests::tab_reaches_the_real_key_field_and_then_the_reset_button\nFAIL [   0.672s] (1295/2682) bongos_settings_editor providers_tests::tab_reaches_the_real_key_field_and_then_the_reset_button",
+    "fb": "topic/139-retire-zed-settings-ui",
+    "gate": "test-all",
+    "head": "088d5eaa93472cd5d259fe99c2b06f691da94e7c",
+    "inside": "crates/bongos_settings_editor/src/providers_tests.rs (changed by the feature branch) defines tab_reaches_the_real_key_field_and_then_the_reset_button",
+    "key": "088d5eaa93472cd5d259fe99c2b06f691da94e7c+559a7ff88b1bf953",
+    "lane": "shard1",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 5.89,
+     "load1": 5.17,
+     "load15": 2.88,
+     "load5": 5.02,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798647148.219,
+     "t": 1798647428.512
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 4.32,
+      "load1": 4.84,
+      "load15": 2.87,
+      "load5": 4.95,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798647433.401
+     },
+     {
+      "cpu_psi_some_avg10": 3.53,
+      "load1": 4.53,
+      "load15": 2.86,
+      "load5": 4.89,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798647436.755
+     },
+     {
+      "cpu_psi_some_avg10": 3.41,
+      "load1": 4.53,
+      "load15": 2.86,
+      "load5": 4.89,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798647440.107
+     }
+    ],
+    "t": 1798647440.1128924,
+    "test": "providers_tests::tab_reaches_the_real_key_field_and_then_the_reset_button",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "bongos_buffers_core",
+  "bongos_chat_engine",
+  "bongos_engine_cli",
+  "bongos_hosted_setup",
+  "bongos_language_status",
+  "bongos_mcp_model",
+  "bongos_notion_model",
+  "bongos_project_profile",
+  "bongos_project_repo_model",
+  "bongos_prompts",
+  "bongos_scratch",
+  "bongos_settings_editor",
+  "bongos_shell_env",
+  "cloud_llm_client",
+  "component",
+  "dap_adapters",
+  "diagnostics",
+  "edit_prediction_types",
+  "editor",
+  "extension",
+  "fs",
+  "fuzzy",
+  "git",
+  "gpui_tokio",
+  "install_cli",
+  "json_schema_store",
+  "language_models",
+  "languages",
+  "lmstudio",
+  "notifications",
+  "prettier",
+  "rope",
+  "search",
+  "settings_profile_selector",
+  "snippet_provider",
+  "sqlez",
+  "telemetry_events",
+  "which_key",
+  "zlog_settings"
+ ],
+ "excerpts": {
+  "providers_tests::tab_reaches_the_real_key_field_and_then_the_reset_button": "        FAIL [   0.672s] (1295/2682) bongos_settings_editor providers_tests::tab_reaches_the_real_key_field_and_then_the_reset_button\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test providers_tests::tab_reaches_the_real_key_field_and_then_the_reset_button ... FAILED\n\n    failures:\n\n    failures:\n        providers_tests::tab_reaches_the_real_key_field_and_then_the_reset_button\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 91 filtered out; finished in 0.62s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'providers_tests::tab_reaches_the_real_key_field_and_then_the_reset_button' (24444) panicked at crates/ui_input/src/input_field.rs:59:14:\n    ErasedEditorFactory to be initialized\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [ 273.063s] 2682 tests run: 2681 passed (1 slow), 1 failed, 7 skipped\n        SLOW [  85.715s] (1802/2682) editor display_map::block_map::tests::test_random_blocks\n        FAIL [   0.672s] (1295/2682) bongos_settings_editor providers_tests::tab_reaches_the_real_key_field_and_then_the_reset_button\nerror: test run failed\ntest-all: FAIL 280s exit=100 passed=2681 failed=1 skipped=7 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261230-161228.log"
+ },
+ "failed": 1,
+ "failed_tests": [
+  [
+   "bongos_settings_editor",
+   "providers_tests::tab_reaches_the_real_key_field_and_then_the_reset_button"
+  ]
+ ],
+ "flaky_blob": "3ea9e9a687259d6bab374b4c3f5295404ee3eae1",
+ "flaky_tests": [],
+ "head": "088d5eaa93472cd5d259fe99c2b06f691da94e7c",
+ "line": "test-all: FAIL failed=1 passed=2681 623s",
+ "passed": 2681,
+ "per_crate_secs": {
+  "bongos_buffers_core": 4.236,
+  "bongos_chat_engine": 19.466,
+  "bongos_engine_cli": 1.857,
+  "bongos_hosted_setup": 31.925,
+  "bongos_language_status": 3.051,
+  "bongos_mcp_model": 0.597,
+  "bongos_notion_model": 2.116,
+  "bongos_project_profile": 13.79,
+  "bongos_project_repo_model": 2.012,
+  "bongos_prompts": 44.398,
+  "bongos_scratch": 50.618,
+  "bongos_settings_editor": 40.427,
+  "bongos_shell_env": 0.556,
+  "cloud_llm_client": 0.008,
+  "dap_adapters": 0.028,
+  "diagnostics": 43.349,
+  "editor": 700.668,
+  "extension": 3.144,
+  "fs": 6.933,
+  "fuzzy": 0.054,
+  "git": 2.956,
+  "install_cli": 0.102,
+  "json_schema_store": 0.013,
+  "language_models": 1.18,
+  "languages": 22.693,
+  "lmstudio": 0.017,
+  "prettier": 0.121,
+  "rope": 1.084,
+  "search": 44.142,
+  "settings_profile_selector": 4.758,
+  "snippet_provider": 0.012,
+  "sqlez": 0.412
+ },
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "52780952141",
+ "secs": {
+  "classify": 11,
+  "compile": 342,
+  "setup": 0,
+  "test": 280
+ },
+ "shard": "1/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "559a7ff88b1bf953cfe56b6d9fd4f84e9092f820",
+ "v": 1,
+ "whole_run": false
+}
