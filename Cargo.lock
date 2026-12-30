@@ -2638,6 +2638,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_git"
+version = "0.1.0"
+dependencies = [
+ "bongos_redact",
+ "futures 0.3.32",
+ "tempfile",
+ "thiserror 2.0.17",
+ "util",
+]
+
+[[package]]
 name = "bongos_graph"
 version = "0.1.0"
 dependencies = [
