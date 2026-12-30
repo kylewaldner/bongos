@@ -1,5 +1,5 @@
 # Ceilings for script/bongos/git-layer-check: lines `<kind> <max>: <reason>`. Lower a ceiling as spawns move onto bongos_git.
-git_spawn 7: bare git spawns not yet moved onto bongos_git::GitCommand
+git_spawn 0: bare git spawns not yet moved onto bongos_git::GitCommand
 gh_spawn 0: every gh spawn goes through bongos_git::gh::GhCommand
-test_git_spawn 47: test setup spawns git directly instead of through bongos_test_support::git
+test_git_spawn 0: test setup spawns git directly instead of through bongos_test_support::git
 gh_token_env 0: GH_TOKEN is set only by GhCommand
