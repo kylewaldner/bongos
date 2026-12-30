@@ -327,19 +327,22 @@ pub fn version_lock_path(server_dir: &Path, version: &str) -> Result<PathBuf> {
     Ok(server_dir.join(format!(".{version}.lock")))
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use bongos_core::time::{Clock, FakeClock, Timestamp};
-    use futures::FutureExt as _;
-    use futures::executor::block_on;
-    use gpui::TestAppContext;
-    use std::sync::atomic::AtomicUsize;
-    use std::{future::Future, pin::Pin};
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    use bongos_core::time::{AsyncClock, Clock, Timestamp};
+
+    use super::LockRegistry;
 
     /// Real time, for tests that run on plain threads. A timer blocks the thread, then yields once,
     /// so other futures joined on the same thread (another task of this "process") get polled.
-    pub(crate) struct ThreadClock;
+    pub struct ThreadClock;
 
     impl Clock for ThreadClock {
         fn now(&self) -> Timestamp {
@@ -370,9 +373,20 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn thread_registry() -> Arc<LockRegistry> {
+    pub fn thread_registry() -> Arc<LockRegistry> {
         Arc::new(LockRegistry::with_clock(Arc::new(ThreadClock)))
     }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::test_support::thread_registry;
+    use super::*;
+    use bongos_core::time::FakeClock;
+    use futures::FutureExt as _;
+    use futures::executor::block_on;
+    use gpui::TestAppContext;
+    use std::sync::atomic::AtomicUsize;
 
     fn fake_time_registry(cx: &TestAppContext) -> Arc<LockRegistry> {
         Arc::new(LockRegistry::new(Arc::new(cx.executor())))
