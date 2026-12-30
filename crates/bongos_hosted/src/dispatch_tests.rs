@@ -606,14 +606,109 @@ fn dispatch_empty_state_starts_nothing_and_writes_its_record() {
 #[test]
 fn dispatch_a_failed_runs_list_ends_the_pass_before_any_start() {
     let forge = forge();
-    forge.push_runs_list(Err(ForgeError::Offline));
+    forge.default_runs_list(Err(ForgeError::Other("boom".into())));
     let store = verified_store(&forge, &["build"]);
     let opts = options(settings(&[("build", 1)], true), &["build"]);
     let error = pass(&store, &forge, &ready(&[("build", 1)]), &opts).unwrap_err();
     assert!(matches!(error, PassError::RunsList { .. }), "{error:?}");
     assert!(error.to_string().contains("nothing was started"));
-    assert!(dispatch_calls(&forge).is_empty());
+    // Only the timer is re-armed; no lane starts.
+    let calls = dispatch_calls(&forge);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0][1], TIMER_WORKFLOW);
     assert!(store.swaps.borrow().is_empty());
+}
+
+/// A seam that records its pauses instead of sleeping.
+#[derive(Default)]
+struct Pausing {
+    pauses: Vec<std::time::Duration>,
+}
+
+impl PassSeams for Pausing {
+    fn pause(&mut self, duration: std::time::Duration) {
+        self.pauses.push(duration);
+    }
+}
+
+fn runs_list_calls(forge: &FakeForge) -> usize {
+    forge
+        .calls()
+        .iter()
+        .filter(|call| call.method == "runs_list")
+        .count()
+}
+
+#[test]
+fn dispatch_a_transient_runs_list_failure_is_asked_again_and_the_pass_goes_on() {
+    let forge = forge();
+    forge.push_runs_list(Err(ForgeError::Offline));
+    let store = verified_store(&forge, &["build"]);
+    let opts = options(settings(&[("build", 1)], true), &["build"]);
+    let mut seams = Pausing::default();
+    let report = run_pass(
+        &store,
+        forge.as_ref(),
+        &mut seams,
+        &ready(&[("build", 1)]),
+        &opts,
+    )
+    .unwrap();
+    assert_eq!(report.started.len(), 1);
+    assert_eq!(seams.pauses.len(), 1);
+    assert_eq!(seams.pauses[0], crate::retry::BACKOFF);
+}
+
+#[test]
+fn dispatch_a_persistent_runs_list_failure_re_arms_the_timer_and_says_why() {
+    let forge = forge();
+    forge.default_runs_list(Err(ForgeError::Offline));
+    let store = verified_store(&forge, &["build"]);
+    let opts = options(settings(&[("build", 1)], true), &["build"]);
+    let mut seams = Pausing::default();
+    let error = run_pass(
+        &store,
+        forge.as_ref(),
+        &mut seams,
+        &ready(&[("build", 1)]),
+        &opts,
+    )
+    .unwrap_err();
+    assert!(matches!(error, PassError::RunsList { .. }), "{error:?}");
+    let text = error.to_string();
+    assert!(text.contains("timer: started"), "{text}");
+    let calls = dispatch_calls(&forge);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0][1], TIMER_WORKFLOW);
+    assert_eq!(runs_list_calls(&forge), 3);
+    assert_eq!(seams.pauses.len(), 2);
+}
+
+#[test]
+fn dispatch_a_failed_runs_list_leaves_the_timer_alone_when_it_is_not_wanted() {
+    // Report only, or both switches off: no dispatch.
+    for (report_only, on) in [(true, true), (false, false)] {
+        let forge = forge();
+        forge.default_runs_list(Err(ForgeError::Other("boom".into())));
+        let store = verified_store(&forge, &["build"]);
+        let mut opts = options(settings(&[("build", 1)], on), &["build"]);
+        opts.report_only = report_only;
+        let error = pass(&store, &forge, &ready(&[("build", 1)]), &opts).unwrap_err();
+        assert!(matches!(error, PassError::RunsList { .. }), "{error:?}");
+        assert!(dispatch_calls(&forge).is_empty(), "{report_only} {on}");
+    }
+}
+
+#[test]
+fn dispatch_a_failed_timer_re_arm_is_in_the_error_text() {
+    let forge = forge();
+    forge.default_runs_list(Err(ForgeError::Other("boom".into())));
+    forge.push_workflow_dispatch(Err(ForgeError::Forbidden));
+    let store = verified_store(&forge, &["build"]);
+    let opts = options(settings(&[("build", 1)], true), &["build"]);
+    let error = pass(&store, &forge, &ready(&[("build", 1)]), &opts).unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains("timer: failed: forbidden"), "{text}");
 }
 
 #[test]
