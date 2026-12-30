@@ -4085,6 +4085,7 @@ dependencies = [
  "bongos_buffers_model",
  "bongos_core",
  "bongos_emacs",
+ "bongos_git",
  "bongos_minibuffer",
  "bongos_review_model",
  "bongos_test_support",
