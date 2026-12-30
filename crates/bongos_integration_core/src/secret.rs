@@ -10,6 +10,12 @@ use http_client::http::HeaderValue;
 use regex::Regex;
 
 /// What distinguishes one kind of credential from another: how it is hidden in text.
+///
+/// # Panics
+///
+/// Every entry of `PATTERNS` and `PATTERNS_AFTER_CONTROL` must be a valid [`regex`] pattern. An
+/// invalid one panics the first time a redactor or [`clean_message`] is built for the kind, so a
+/// kind should have a test that compiles its patterns.
 pub trait SecretKind {
     /// What replaces the secret, and anything matching a pattern, in redacted text.
     const MARKER: &'static str;

@@ -86,9 +86,9 @@ fn clean_message_runs_its_steps_in_order() {
         clean_message("topsecret\nok post_a1", &secret, 100),
         "[hidden] ok [hidden]"
     );
-    // A control character inside a after-control key is a space by step 3, so the key ends there.
+    // A control character inside an after-control key is a space by step 3, so the key ends there.
     assert_eq!(clean_message("post_ab\u{7}cd", &secret, 100), "[hidden] cd");
-    // Control characters in a value are not a match for step 1 only when they split it.
+    // A control character splitting the value stops step 1 from matching it.
     assert_eq!(clean_message("top\u{0}secret", &secret, 100), "top secret");
 }
 
@@ -102,17 +102,40 @@ fn clean_message_cuts_to_chars_not_bytes() {
     assert_eq!(clean_message("topsecret tail", &secret, 3), "[hi");
 }
 
+#[test]
+fn secret_test_kind_patterns_are_valid_regexes() {
+    for pattern in TestKey::PATTERNS
+        .iter()
+        .chain(TestKey::PATTERNS_AFTER_CONTROL)
+    {
+        regex::Regex::new(pattern).expect("a valid regex");
+    }
+}
+
+#[test]
+fn secret_separated_repeats_of_a_value_match_str_replace() {
+    // Separators are outside the token alphabet, so the occurrences never touch or overlap.
+    let text = " aaaa ~ aaaa  aaaa ";
+    let out = key("aaaa").redactor().redact_str(text).into_owned();
+    assert_eq!(out, text.replace("aaaa", TestKey::MARKER));
+}
+
 proptest! {
     #[test]
     fn secret_redactor_matches_str_replace(
         value in "[A-Za-z0-9_-]{4,12}",
-        parts in proptest::collection::vec("[ .,:;!?]{1,3}[a-z]{0,6}", 1..5),
+        seps in proptest::collection::vec("[ ~=+.,:/]{1,4}", 2..6),
     ) {
-        prop_assume!(!value.starts_with("pre_"));
+        prop_assume!(!value.contains("pre_"));
         let secret = key(&value);
-        // Parts start with a separator, so occurrences of the value never touch each other.
-        let text = parts.iter().map(|part| format!("{part}{value}")).collect::<String>();
-        prop_assume!(!text.contains("pre_"));
+        // Separators come from outside the token alphabet and sit between every pair of
+        // occurrences, so occurrences never touch or overlap and fillers never spell the value.
+        let mut text = String::new();
+        for sep in &seps {
+            text.push_str(sep);
+            text.push_str(&value);
+        }
+        text.push_str(&seps[0]);
         let expected = text.replace(&value, TestKey::MARKER);
         prop_assert_eq!(secret.redactor().redact_str(&text).into_owned(), expected);
     }
