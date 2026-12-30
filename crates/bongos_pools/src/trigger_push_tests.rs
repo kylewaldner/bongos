@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use bongos_project_repo::GithubLanesSettings;
 use bongos_project_repo_model::authority::RetryPolicy;
+use bongos_test_support::git::Isolation;
 use bongos_workflow::RunStatus;
 use bongos_workflow_model::InputValue;
 use gpui::TestAppContext;
@@ -27,6 +28,7 @@ struct Origin {
     _dir: TempDir,
     base: PathBuf,
     count: u32,
+    isolation: Isolation,
 }
 
 impl Origin {
@@ -39,6 +41,7 @@ impl Origin {
             _dir: dir,
             base,
             count: 0,
+            isolation: Isolation::new(),
         };
         origin.git(&origin.base, &["init", "--bare", "--quiet", "origin.git"]);
         origin.git(
@@ -68,30 +71,14 @@ impl Origin {
 
     /// Runs real git, isolated from the user's and system's configuration; its trimmed output.
     fn git(&self, directory: &Path, args: &[&str]) -> String {
-        let mut command = util::command::new_command("git");
-        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
-            command.env_remove(name);
-        }
-        command.current_dir(directory).args([
-            "-c",
-            "user.name=test",
-            "-c",
-            "user.email=test@localhost",
+        let mut full = vec![
             "-c",
             "init.defaultBranch=main",
             "-c",
             "commit.gpgsign=false",
-        ]);
-        for (key, value) in self.envs() {
-            command.env(key, value);
-        }
-        let output = smol::block_on(command.args(args).output()).unwrap();
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_string()
+        ];
+        full.extend_from_slice(args);
+        self.isolation.git_in(directory, &full)
     }
 
     /// A new commit on `main`, pushed; its id, the branch's new tip.

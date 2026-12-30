@@ -64,6 +64,7 @@ util.workspace = true
 bongos_notify.workspace = true
 bongos_notify_model = { workspace = true, features = ["test-support"] }
 bongos_project_repo = { workspace = true, features = ["test-support"] }
+bongos_test_support.workspace = true
 bongos_work_engine = { workspace = true, features = ["test-support"] }
 bongos_workflow = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
