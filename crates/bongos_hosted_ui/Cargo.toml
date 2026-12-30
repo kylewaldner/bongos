@@ -16,6 +16,7 @@ doctest = false
 anyhow.workspace = true
 bongos_core.workspace = true
 bongos_forge.workspace = true
+bongos_git.workspace = true
 bongos_hosted.workspace = true
 bongos_hosted_model.workspace = true
 bongos_hosted_setup.workspace = true

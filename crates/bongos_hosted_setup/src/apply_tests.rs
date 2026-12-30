@@ -13,7 +13,7 @@ use bongos_core::time::FakeClock;
 use bongos_forge::{
     ActionsPermissions, BranchRule, CallOptions, EnvironmentInfo, FakeForge, FileContent, Forge,
     ForgeError, JobInfo, PrInfo, PrRequest, PrState, RepoInfo, RepoRef, RunInfo, SecretScope,
-    SelectedActions, WorkflowInfo,
+    SelectedActions, Token, WorkflowInfo,
 };
 use bongos_hosted::requirements_api::ApiLimits;
 use bongos_hosted::scrub::SECRET;
@@ -29,8 +29,8 @@ use chrono::{DateTime, Utc};
 use crate::apply::{ApplyOutput, ApplyRequest, NO_LINE, STALE, apply_plan, approval_policy_of};
 use crate::git_writes::GitWrites;
 use crate::plan::{
-    Call, GhListing, PlanOutput, PlanRequest, PlanVerb, compute_plan, fallback_scrub, parse_args,
-    workflows_of_listing,
+    Call, GhListing, PlanOutput, PlanRequest, PlanVerb, compute_plan, fallback_scrub,
+    gh_list_workflows_with, parse_args, workflows_of_listing,
 };
 
 pub(crate) const PROJECT: &str = "owner/project";
@@ -1120,4 +1120,33 @@ fn only_a_404_of_a_readable_repository_lists_no_workflows() {
     assert!(workflows_of_listing(&repo, &missing, &unreadable).is_err());
     let other = answer(false, "", "gh: Server Error (HTTP 500), id 404\n");
     assert!(workflows_of_listing(&repo, &other, &readable).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn listing_workflows_with_a_token_redacts_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("gh");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\necho \"bad credentials for $GH_TOKEN (HTTP 401)\" >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let token = "tok-listing-workflows-hidden";
+    let repo = RepoRef::parse(PROJECT).unwrap();
+    let error = gh_list_workflows_with(
+        program.as_os_str(),
+        &CallOptions::with_token(Token::new(token)),
+        FakeForge::new().as_ref(),
+        &repo,
+    )
+    .unwrap_err();
+    assert!(!error.contains(token), "{error}");
+    assert!(
+        error.contains("bad credentials for <redacted> (HTTP 401)"),
+        "{error}"
+    );
 }
