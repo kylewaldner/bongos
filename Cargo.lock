@@ -3039,6 +3039,10 @@ name = "bongos_jdk"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "language",
+ "lsp",
+ "project",
+ "settings",
  "tempfile",
  "zed_actions",
 ]

@@ -17,6 +17,16 @@ use std::{
 
 use gpui::Action;
 
+mod java;
+
+pub use java::{
+    JAVA_LANGUAGE, JAVA_LANGUAGE_ID, JDTLS_ADAPTER, JavaRoutes, JavaServer, JavaServerPolicy,
+    MIXED_JVM_NOTICE, MIXED_JVM_NOTICE_KEY,
+};
+
+/// The name of the `kotlin` language server adapter.
+pub const KOTLIN_ADAPTER_NAME: &str = "kotlin";
+
 /// The name of the Kotlin import JDK setting.
 pub const KOTLIN_JDK_HOME: &str = "kotlin.jdk_home";
 
