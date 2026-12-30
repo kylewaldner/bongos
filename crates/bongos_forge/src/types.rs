@@ -260,6 +260,17 @@ pub struct IssueRequest {
     pub assignees: Vec<String>,
 }
 
+/// What a write probe found: whether the call's token can write the repository's contents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteAccess {
+    /// The host accepted the request, or refused only its content: the token can write.
+    Allowed,
+    /// The host refused the token (403 or 404): it lacks the permission.
+    Missing,
+    /// Any other answer: nothing is known about the token.
+    Unknown,
+}
+
 /// What a token can do on one repository, as a probe found it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenScope {

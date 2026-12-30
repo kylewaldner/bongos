@@ -63,6 +63,15 @@ pub fn clone_check(name: &str) -> String {
     format!("clone {name}")
 }
 
+/// The write probe of `repository` through `forge` with its token (looked up in `env`).
+pub fn probe_push(
+    _forge: &dyn Forge,
+    _repository: &Repository,
+    _env: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, String> {
+    Ok("not checked".into())
+}
+
 /// The checks of the runner itself. Each answers what it found (`Ok`) or why the check failed or
 /// could not run (`Err`). Every method blocks.
 pub trait RunnerChecks {
@@ -74,6 +83,11 @@ pub trait RunnerChecks {
     /// classified reason: git's output can hold the repository's URL, and the record and the log
     /// are read by anyone who can read the workflow host.
     fn clone_repository(&mut self, repository: &Repository) -> Result<String, FailureReason>;
+    /// A write probe of `repository` with the token its secret holds: `Ok` when the token can
+    /// write (or this could not be told), `Err` with the permission it lacks.
+    fn push_repository(&mut self, _repository: &Repository) -> Result<String, String> {
+        Ok("not checked".into())
+    }
     /// The profile's install actions, then `profile verify --deep`.
     fn profile(&mut self) -> Result<String, String>;
 }

@@ -1662,7 +1662,7 @@ mod tests {
         assert_eq!(app.repository.as_deref(), Some("app"));
         assert_eq!(
             app.scope,
-            "contents and pull requests of app and nothing else"
+            "contents, pull requests and commit statuses of app; changing workflow files needs the workflows permission, which a project may leave out"
         );
         assert_eq!(
             app.receivers,

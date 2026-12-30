@@ -304,6 +304,11 @@ pub trait Forge: Send + Sync {
     fn token_probe(&self, _opts: &CallOptions, _repo: &RepoRef) -> Result<TokenScope, ForgeError> {
         Err(ForgeError::Unsupported)
     }
+    /// Finds whether the call's token can write the repository's contents, with a request that
+    /// changes nothing (a ref created at a sha no repository has).
+    fn write_probe(&self, _opts: &CallOptions, _repo: &RepoRef) -> Result<WriteAccess, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
 }
 
 #[cfg(test)]
