@@ -311,6 +311,73 @@ fn both_off_disables_the_workflows_and_dispatches_nothing() {
 }
 
 #[test]
+fn a_refused_enable_leaves_the_switch_off_and_a_repeat_retries_it() {
+    let refusing = FakeForge::new();
+    refusing.default_workflow_enable(Err(bongos_forge::ForgeError::Forbidden));
+    refusing.default_workflow_disable(Ok(()));
+    refusing.default_workflow_dispatch(Ok(()));
+    let writes = FakeWrites::default();
+    let text = settings_text(false, false);
+    let lines = run(
+        &text,
+        person(),
+        "health_actions",
+        true,
+        &no_records(),
+        &refusing,
+        &writes,
+    );
+    assert!(writes.landed.borrow().is_empty(), "{lines:?}");
+    assert_eq!(count(&refusing, "workflow_dispatch"), 0, "{lines:?}");
+    assert!(
+        lines.iter().any(|l| l.starts_with("FAILED, enabling")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.contains("an admin must enable")),
+        "{lines:?}"
+    );
+    assert!(!lines.iter().any(|l| l.contains("is now on")), "{lines:?}");
+    // The setting is unchanged, so the same call again enables the workflows and lands.
+    let working = forge();
+    let lines = run(
+        &text,
+        person(),
+        "health_actions",
+        true,
+        &no_records(),
+        &working,
+        &writes,
+    );
+    assert_eq!(writes.landed.borrow().len(), 1, "{lines:?}");
+    assert_eq!(count(&working, "workflow_enable"), 2);
+    assert_eq!(count(&working, "workflow_dispatch"), 1);
+}
+
+#[test]
+fn a_refused_disable_still_turns_the_switch_off() {
+    let refusing = FakeForge::new();
+    refusing.default_workflow_enable(Ok(()));
+    refusing.default_workflow_disable(Err(bongos_forge::ForgeError::Forbidden));
+    refusing.default_workflow_dispatch(Ok(()));
+    let writes = FakeWrites::default();
+    let lines = run(
+        &settings_text(false, true),
+        person(),
+        "health_actions",
+        false,
+        &no_records(),
+        &refusing,
+        &writes,
+    );
+    assert_eq!(writes.landed.borrow().len(), 1, "{lines:?}");
+    assert!(
+        lines.iter().any(|l| l.starts_with("FAILED, disabling")),
+        "{lines:?}"
+    );
+}
+
+#[test]
 fn an_unchanged_switch_writes_nothing() {
     let forge = forge();
     let writes = FakeWrites::default();

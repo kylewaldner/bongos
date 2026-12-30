@@ -933,6 +933,9 @@ pub(crate) struct Inner {
     role: Cell<HostedRole>,
     /// The hosted run (`BONGOS_HOSTED_RUN_ID`) this engine runs under, when it is a hosted job.
     pub(crate) hosted_run: RefCell<Option<String>>,
+    /// The runner label of the lane kind the hosted dispatcher runs workflow firings in (the
+    /// `trigger_kind` of `github/github.toml`); `None` when it names no hosted kind.
+    pub(crate) hosted_trigger_runner: RefCell<Option<String>>,
 }
 
 /// The environment variable that names the role of an engine under a runner label.
@@ -1615,6 +1618,7 @@ impl Triggers {
             stop_gate: RefCell::new(None),
             role: Cell::new(HostedRole::default()),
             hosted_run: RefCell::new(None),
+            hosted_trigger_runner: RefCell::new(None),
         }))
     }
 
@@ -1666,6 +1670,16 @@ impl Triggers {
     /// Sets the hosted run this engine runs under (the job's `BONGOS_HOSTED_RUN_ID`).
     pub fn set_hosted_run(&self, run: Option<String>) {
         *self.0.hosted_run.borrow_mut() = run;
+    }
+
+    /// Sets the runner label of the hosted lane kind that runs workflow firings; an engine that
+    /// does not carry it leaves a workflow push trigger to the hosted dispatcher.
+    pub fn set_hosted_trigger_runner(&self, runner: Option<String>) {
+        *self.0.hosted_trigger_runner.borrow_mut() = runner;
+    }
+
+    pub fn hosted_trigger_runner(&self) -> Option<String> {
+        self.0.hosted_trigger_runner.borrow().clone()
     }
 
     pub fn hosted_role(&self) -> HostedRole {

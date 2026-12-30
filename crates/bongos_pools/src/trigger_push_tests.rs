@@ -957,3 +957,70 @@ fn the_fire_command_carries_stored_inputs_when_it_has_them() {
         crate::TriggersCommand::Fire { inputs: None, .. }
     ));
 }
+
+// Invariant: an engine that is not a hosted runner of the trigger's lane kind never sweeps, marks
+// or fires a workflow push trigger; the hosted dispatcher owns it. The runner of the kind fires it.
+#[gpui::test]
+async fn a_desktop_engine_leaves_a_hosted_kind_push_trigger_to_the_dispatcher(
+    cx: &mut TestAppContext,
+) {
+    let mut origin = Origin::new();
+    origin.push_commit();
+    let bench = bench_over(&origin, cx);
+    let remote = Arc::new(FakeRemote::default());
+    bench.triggers.set_remote_marks(marks(&remote, "desk"));
+    bench
+        .triggers
+        .set_hosted_trigger_runner(Some("gh".to_string()));
+    cx.update(|cx| {
+        bongos_lanes::EngineScope {
+            runner: None,
+            only_kind: None,
+        }
+        .set(cx)
+    });
+
+    sweep(&bench, cx).await;
+    origin.push_commit();
+    sweep(&bench, cx).await;
+
+    assert_eq!(bench.host.push_asked.get(), 0);
+    assert_eq!(bench.record(TRIGGER), TriggerRecord::default());
+    assert_eq!(remote.body(&trigger_key(TRIGGER).unwrap()), None);
+    assert!(bench.engine.requests().is_empty());
+
+    // The runner of the kind sweeps it: the first sweep records the tip, the next fires.
+    cx.update(|cx| {
+        bongos_lanes::EngineScope {
+            runner: Some("gh".to_string()),
+            only_kind: None,
+        }
+        .set(cx)
+    });
+    sweep(&bench, cx).await;
+    let tip = origin.push_commit();
+    sweep(&bench, cx).await;
+    assert_eq!(bench.engine.requests().len(), 1);
+    assert_eq!(sha_of(&bench, 0), tip);
+}
+
+// A kind that is not hosted (no runner label resolved) keeps firing on a desktop engine.
+#[gpui::test]
+async fn a_local_kind_push_trigger_still_fires_on_a_desktop_engine(cx: &mut TestAppContext) {
+    let mut origin = Origin::new();
+    origin.push_commit();
+    let bench = bench_over(&origin, cx);
+    bench.triggers.set_hosted_trigger_runner(None);
+    cx.update(|cx| {
+        bongos_lanes::EngineScope {
+            runner: None,
+            only_kind: None,
+        }
+        .set(cx)
+    });
+    sweep(&bench, cx).await;
+    let tip = origin.push_commit();
+    sweep(&bench, cx).await;
+    assert_eq!(bench.engine.requests().len(), 1);
+    assert_eq!(sha_of(&bench, 0), tip);
+}
