@@ -35,6 +35,85 @@ def stand_in(marker, version_exit=0, extra=""):
     )
 
 
+AUTHORITY_REFUSAL = "hosted lanes need GitHub authority; run project: hand over authority first"
+
+# The body of the generated `Install bongos-headless` step, as crates/bongos_hosted_model/src/generate/steps.rs
+# writes it (the golden file bongos-dispatch.yml shows it indented in a workflow).
+INSTALL_BODY = r"""source='https://example.com/owner/repo/releases'
+version=''
+dest='/tmp/bongos-hosted/headless'
+download="$(mktemp -d)"
+fetch() {
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --retry 3 --retry-delay 5 \
+    --output "$download/$1" "$source/$1"
+}
+fetch SHA256SUMS
+if [ -z "$version" ]; then
+  version="$(awk '{ name = $2; sub(/^\*/, "", name) } name ~ /^bongos-headless-[0-9]+\.[0-9]+\.[0-9]+-linux-x86_64\.tar\.gz$/ { sub(/^bongos-headless-/, "", name); sub(/-linux-x86_64\.tar\.gz$/, "", name); print name }' "$download/SHA256SUMS" | sort -V | tail -n 1)"
+fi
+if [ -z "$version" ]; then
+  echo "::error::SHA256SUMS lists no bongos-headless release"
+  exit 1
+fi
+archive="bongos-headless-$version-linux-x86_64.tar.gz"
+awk -v archive="$archive" 'length($1) == 64 && ($2 == archive || $2 == "*" archive)' \
+  "$download/SHA256SUMS" > "$download/expected"
+if [ "$(wc -l < "$download/expected")" -ne 1 ]; then
+  echo "::error::SHA256SUMS needs exactly one line for $archive"
+  exit 1
+fi
+fetch "$archive"
+(cd "$download" && sha256sum --check --strict expected)
+rm -rf "$dest"
+mkdir -p "$dest"
+tar -xzf "$download/$archive" -C "$dest" --strip-components=1
+"$dest/bin/bongos-headless" --version
+rm -rf "$download"
+"""
+
+
+def workflow_yaml(body=INSTALL_BODY, name="Install bongos-headless"):
+    """A workflow file with one step whose `run: |` block holds `body`, indented ten spaces as in the golden file."""
+    indented = "".join(("          " + line if line.strip() else line) + "\n" for line in body.splitlines())
+    return (
+        "name: bongos dispatch\n"
+        "jobs:\n"
+        "  dispatch:\n"
+        "    steps:\n"
+        "      - name: 'Clone the project repository'\n"
+        "        run: |\n"
+        "          git clone x\n"
+        "      - name: '%s'\n"
+        "        run: |\n" % name
+    ) + indented + "      - name: Dispatch\n        run: |\n          echo dispatch\n"
+
+
+def hosted_stand_in(marker, generate_exit=0, github=None):
+    """A stand-in `bongos-headless` that also answers `github generate-files <owner/name> <dir>` (it copies
+    generated.yml, which sits beside it, to <dir>/bongos-dispatch.yml and prints the path) and refuses
+    `github dispatch|job|verify-job` as a project under local authority does, unless `github` overrides a
+    command with (exit code, text)."""
+    answers = {name: (1, AUTHORITY_REFUSAL) for name in ("dispatch", "job", "verify-job")}
+    answers.update(github or {})
+    cases = "".join(
+        "    %s) echo '%s'; exit %d ;;\n" % (name, text, code) for name, (code, text) in answers.items()
+    )
+    return (
+        "#!/bin/sh\n"
+        'echo "$0|$HOME|${DISPLAY-unset}|${WAYLAND_DISPLAY-unset}|$XDG_DATA_HOME|$*" >>%s\n' % marker
+        + "if [ \"$1\" = --version ]; then\n  echo 'bongos-headless 1.2.3'\n  exit 0\nfi\n"
+        'if [ "$1" = github ]; then\n'
+        '  case "$2" in\n'
+        "    generate-files)\n"
+        "      if [ %d -ne 0 ]; then echo 'boom: cannot generate'; exit %d; fi\n"
+        '      mkdir -p "$4"\n'
+        '      cp "$(dirname "$0")/generated.yml" "$4/bongos-dispatch.yml"\n'
+        '      echo "$4/bongos-dispatch.yml"\n'
+        "      exit 0 ;;\n" % (generate_exit, generate_exit) + cases + "  esac\nfi\nexit 5\n"
+    )
+
+
 class VerifyTest(unittest.TestCase):
     def setUp(self):
         cache = os.path.expanduser("~/.cache")  # headless-verify never uses a scratch base under /tmp
@@ -198,6 +277,86 @@ class VerifyTest(unittest.TestCase):
         result = self.run_verify("--help")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("headless-verify <APP_DIR>", result.stdout)
+
+    def hosted_app(self, yaml=None, **kwargs):
+        """An APP_DIR whose stand-ins answer the `github` commands; generated.yml sits beside them."""
+        app = self.app_dir(text=hosted_stand_in(self.marker, **kwargs))
+        with open(os.path.join(app, "bin", "generated.yml"), "w") as handle:
+            handle.write(workflow_yaml() if yaml is None else yaml)
+        return app
+
+    def check_hosted_run(self, result):
+        self.assertEqual(result.returncode, 1, result.stderr)  # the stand-ins never run a lane
+        self.assertEqual(result.stderr.count("lanes start failed (exit 5)"), 2, result.stderr)
+        lines = self.ran()
+        for _, home, display, wayland, data, _ in lines:
+            self.assertEqual((display, wayland), ("unset", "unset"))
+            self.assertTrue(home.startswith(self.tmp + os.sep), home)
+            self.assertTrue(data.startswith(self.tmp + os.sep), data)
+        self.assert_clean()
+        return lines
+
+    def test_the_generated_install_step_runs_against_a_release_shaped_archive(self):
+        result = self.run_verify(self.hosted_app())
+        lines = self.check_hosted_run(result)
+        self.assertNotIn("install step", result.stderr)
+        self.assertNotIn("github ", result.stderr)
+        # The step ran, and what it unpacked answered --version.
+        installed = [line for line in lines if line[0].endswith("/bin/bongos-headless") and "/hv." in line[0]]
+        self.assertTrue(any(line[5].strip() == "--version" and "/dest/" in line[0] for line in installed), lines)
+        generated = [line[5] for line in lines if line[5].startswith("github generate-files")]
+        self.assertEqual(len(generated), 1, lines)
+        for command in ("github dispatch", "github job", "github verify-job"):
+            self.assertTrue(any(line[5].startswith(command) for line in lines), command)
+
+    def test_a_failing_generate_files_is_named(self):
+        result = self.run_verify(self.hosted_app(generate_exit=2))
+        self.check_hosted_run(result)
+        self.assertIn("headless-verify: install step: generate-files exited 2: boom: cannot generate", result.stderr)
+
+    def test_a_workflow_without_the_install_step_is_named(self):
+        result = self.run_verify(self.hosted_app(yaml=workflow_yaml(name="Something else")))
+        self.check_hosted_run(result)
+        self.assertIn("headless-verify: install step: ", result.stderr)
+        self.assertIn("Install bongos-headless", result.stderr)
+
+    def test_an_install_step_that_exits_nonzero_is_named_with_its_output(self):
+        body = INSTALL_BODY.replace("fetch SHA256SUMS\n", 'echo "::error::the step is broken"\nexit 7\n', 1)
+        result = self.run_verify(self.hosted_app(yaml=workflow_yaml(body)))
+        self.check_hosted_run(result)
+        self.assertIn("headless-verify: install step: exited 7: ", result.stderr)
+        self.assertIn("::error::the step is broken", result.stderr)
+
+    def test_an_install_step_that_rejects_the_archive_layout_is_named(self):
+        body = INSTALL_BODY.replace("--strip-components=1", "--strip-components=2")
+        result = self.run_verify(self.hosted_app(yaml=workflow_yaml(body)))
+        self.check_hosted_run(result)
+        self.assertIn("headless-verify: install step: exited ", result.stderr)
+
+    def test_a_github_command_that_fails_at_startup_is_named_with_its_output(self):
+        cases = {
+            "dispatch": (101, "thread main panicked at startup"),
+            "job": (2, "error: unrecognized subcommand job"),
+            "verify-job": (1, "something else is wrong"),
+        }
+        for name, answer in cases.items():
+            with self.subTest(command=name):
+                self.reset_run()
+                result = self.run_verify(self.hosted_app(github={name: answer}))
+                self.check_hosted_run(result)
+                self.assertIn("headless-verify: github %s: " % name, result.stderr)
+                self.assertIn(answer[1], result.stderr)
+                self.assertNotIn("install step", result.stderr)
+                others = [other for other in cases if other != name]
+                for other in others:
+                    self.assertNotIn("github %s: exited" % other, result.stderr)
+
+    def reset_run(self):
+        for path in (self.marker, os.path.join(self.root, "app")):
+            if os.path.isdir(path):
+                shutil.rmtree(path)
+            elif os.path.exists(path):
+                os.remove(path)
 
 
 class FixtureTest(unittest.TestCase):
