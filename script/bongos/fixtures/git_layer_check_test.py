@@ -93,6 +93,22 @@ class GitLayerCheck(unittest.TestCase):
         self.assertIn("bongos_git::GitCommand", out)
         self.assertIn("One git and gh layer", out)
 
+    def test_shipped_ceilings_are_all_zero_and_fail_a_raw_spawn(self):
+        shipped = os.path.join(os.path.dirname(HERE), "git-layer-ceilings")
+        with open(shipped, encoding="utf-8") as handle:
+            text = handle.read()
+        lines = [l for l in text.splitlines() if l and not l.startswith("#")]
+        self.assertEqual(
+            sorted(l.split()[0] for l in lines),
+            ["gh_spawn", "gh_token_env", "git_spawn", "test_git_spawn"],
+        )
+        for line in lines:
+            self.assertTrue(line.split()[1].startswith("0:"), line)
+        code, out = self.run_check(self.prod("fn f() { Command::new(\"git\"); }"), text)
+        self.assertEqual(code, 1)
+        self.assertIn("git_spawn has 1, ceiling 0", out)
+        self.assertIn("One git and gh layer", out)
+
     def test_below_ceiling_passes_and_prints_number(self):
         code, out = self.run_check(self.prod("fn f() { Command::new(\"git\"); }"), ZERO.replace("git_spawn 0", "git_spawn 3"))
         self.assertEqual(code, 0, out)
