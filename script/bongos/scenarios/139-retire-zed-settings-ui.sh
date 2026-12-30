@@ -3,14 +3,14 @@
 # and the helpers of lib.sh. The home is isolated (fresh_home).
 #
 #   1. ctrl-, opens the settings editor.
-#   2. The Settings submenu's Settings Editor item opens it too (the submenu has no Open Settings item;
-#      the unit test `settings_submenu_starts_with_the_settings_editor` in crates/bongos/src/zed/app_menus.rs
+#   2. The bongos menu's Settings Editor item (the Settings submenu's first item) opens it too; the
+#      submenu has no Open Settings item (the unit test `settings_submenu_starts_with_the_settings_editor` in crates/bongos/src/zed/app_menus.rs
 #      asserts that).
 #   3. A bongos://settings/emacs.macos_meta_key link focuses that row; an unknown path logs and shows
 #      the "No setting named" line.
-#   4. The Language Models section lists the providers.
-#   5. With the keyboard only, an API key is stored and reset through the provider's row; settings.json
-#      never holds it.
+#   4. The Language Models section lists the providers, a seeded OpenAI-compatible one among them.
+#   5. An API key is stored and reset through that provider's sub page (the link and Tab reach its
+#      Configure button; the key field and Reset button are clicked); settings.json never holds it.
 #   6. The kill switch off shows the off message, on from the file opens the editor again.
 # Every stage polls the app log for the line the editor writes ("settings editor: ..."); the screenshots
 # of the stages are kept for a person to read. The scenario leaves the app quit.
@@ -25,10 +25,21 @@ SETTINGS_FILE="$CONFIG_DIR/settings.json"
 LOG_FILE="$HOME/$BONGOS_LOG_PATH"
 FAKE_KEY="sk-bongos-scenario-139-not-a-real-key"
 OFF_MESSAGE='The settings editor is off. To turn it on, set "settings_editor": { "enabled": true } in your settings file'
-KEY_ROW="language_models.openai"
-# The bongos menu in the title bar and the Settings submenu's first item (Linux title-bar menus).
-MENU_X=30
+# An OpenAI-compatible provider seeded into settings.json; its id is the settings key, and so is its row.
+COMPAT_ID="ScenarioCompat"
+KEY_ROW="language_models.$COMPAT_ID"
+# The bongos menu in the title bar (Linux title-bar menus).
+MENU_X=18
 MENU_Y=16
+# The Settings Editor item of that menu once open.
+ITEM_X=60
+ITEM_Y=43
+# The API key field of a provider sub page.
+FIELD_X=400
+FIELD_Y=143
+# The Reset API Key button of a provider sub page.
+RESET_X=1222
+RESET_Y=123
 
 fail() {
   echo "bongos: $*" >&2
@@ -42,6 +53,8 @@ start_app() {
   wait_for_settled
 }
 
+log_count_re() { grep -cE -- "$1" "$LOG_FILE" 2>/dev/null || true; }
+log_grew_re() { [ "$(log_count_re "$1")" -gt "$2" ]; }
 log_count() { grep -cF -- "$1" "$LOG_FILE" 2>/dev/null || true; }
 
 # log_grew <pattern> <count before>: the log has more lines with the pattern than before.
@@ -71,6 +84,18 @@ step "139 start: ctrl-, opens the settings editor"
 [ -z "${APP_PID:-}" ] || ! kill -0 "$APP_PID" 2>/dev/null || fail "the app is still running before the scenario"
 fresh_home
 seed_settings
+cat >"$SETTINGS_FILE" <<JSON
+{
+  "language_models": {
+    "openai_compatible": {
+      "$COMPAT_ID": {
+        "api_url": "http://127.0.0.1:9/v1?token=scenario-secret",
+        "available_models": [{ "name": "scenario-model", "max_tokens": 4096 }]
+      }
+    }
+  }
+}
+JSON
 start_app
 poll 60 "the start at login question" file_has "$LOG_FILE" 'start at login: asked'
 wait_for_settled
@@ -81,16 +106,18 @@ shot ctrl-comma
 frame_has_ui ctrl-comma || fail "ctrl-comma.png is blank"
 file_has "$LOG_FILE" "settings editor: language models: " || fail "no language models line in the log"
 
-step "139 menu: Settings Editor item opens it"
-keys ctrl+w
-wait_for_settled
+step "139 menu: the bongos menu's Settings Editor item opens it"
+# The editor logs "opened" on every open, also when it is already open, so the line the menu causes is
+# a new one (expect_log counts the lines before and after).
 xdo mousemove --window "$WIN" "$MENU_X" "$MENU_Y" click 1
 wait_for_settled
 shot menu-bongos
 frame_has_ui menu-bongos || fail "menu-bongos.png is blank"
-keys Escape
-wait_for_settled
-echo "scenario 139: the menu click path is not read from the screen; see the unit test for the submenu items"
+# The Linux title-bar menu lists the Settings submenu's items flat, Settings Editor first (see
+# menu-bongos.png); click that item.
+expect_log "settings editor: opened" "the menu's Settings Editor item did not open the editor" xdo mousemove --window "$WIN" "$ITEM_X" "$ITEM_Y" click 1
+shot menu-settings-editor
+frame_has_ui menu-settings-editor || fail "menu-settings-editor.png is blank"
 
 step "139 link: bongos://settings/emacs.macos_meta_key focuses the row"
 expect_log "settings editor: focus emacs.macos_meta_key" "the link did not focus the row" open_link "bongos://settings/emacs.macos_meta_key"
@@ -107,32 +134,47 @@ expect_log "settings editor: focus $KEY_ROW" "the link did not focus the provide
 shot language-models
 frame_has_ui language-models || fail "language-models.png is blank"
 providers_line=$(grep -F "settings editor: language models: " "$LOG_FILE" | tail -n1)
-case "$providers_line" in *OpenAI*) ;; *) fail "the providers line does not list OpenAI: $providers_line" ;; esac
+case "$providers_line" in *OpenAI*"$COMPAT_ID"* | *"$COMPAT_ID"*OpenAI*) ;; *) fail "the providers line does not list OpenAI and $COMPAT_ID: $providers_line" ;; esac
 
 step "139 api key: stored and reset by keyboard, never in settings.json"
-stored_before=$(log_count "credentials: writing an API key")
+# The sandbox has no secret service, so the store may legitimately fail there: the result line of either
+# kind ("stored" or "could not store") proves the operation ran and finished. The key is never logged.
+stored_pattern="credentials: .*store.* the API key for 127.0.0.1"
+stored_before=$(log_count_re "$stored_pattern")
 keys Tab
+wait_for_settled
+keys Return
+wait_for_settled
+shot key-subpage
+# The key field of the sub page takes no focus from Tab, so it is clicked (coordinates from key-subpage.png).
+xdo mousemove --window "$WIN" "$FIELD_X" "$FIELD_Y" click 1
 wait_for_settled
 shot key-field
 type_text "$FAKE_KEY"
 wait_for_settled
 shot key-typed
 keys Return
-poll 60 "the credentials store to be asked for the key" log_grew "credentials: writing an API key" "$stored_before" ||
-  fail "the API key was not stored (no credentials: writing line)"
+poll 60 "the credentials store to finish storing the key" log_grew_re "$stored_pattern" "$stored_before" ||
+  fail "the API key was not stored (no credentials: stored / could not store line)"
+! grep -qF "$FAKE_KEY" "$LOG_FILE" || fail "the log holds the API key"
+! grep -qF "scenario-secret" "$LOG_FILE" || fail "the log holds the token of the API URL"
 wait_for_settled
 shot key-stored
 [ ! -f "$SETTINGS_FILE" ] || ! grep -qF "$FAKE_KEY" "$SETTINGS_FILE" || fail "settings.json holds the API key: $(cat "$SETTINGS_FILE")"
 key_not_in_files || fail "the API key is in a file under $CONFIG_DIR"
-deleted_before=$(log_count "credentials: deleting the API key")
+deleted_pattern="credentials: .*delete.* the API key for 127.0.0.1"
+deleted_before=$(log_count_re "$deleted_pattern")
 open_link "bongos://settings/$KEY_ROW"
 wait_for_settled
 keys Tab
 wait_for_settled
-shot key-reset-focus
 keys Return
-poll 60 "the credentials store to be asked to delete the key" log_grew "credentials: deleting the API key" "$deleted_before" ||
-  fail "the API key was not reset (no credentials: deleting line)"
+wait_for_settled
+shot key-reset-focus
+# The Reset API Key button, top right (coordinates from key-reset-focus.png).
+xdo mousemove --window "$WIN" "$RESET_X" "$RESET_Y" click 1
+poll 60 "the credentials store to finish deleting the key" log_grew_re "$deleted_pattern" "$deleted_before" ||
+  fail "the API key was not reset (no credentials: deleted / could not delete line)"
 wait_for_settled
 shot key-reset
 key_not_in_files || fail "the API key is in a file under $CONFIG_DIR after reset"
