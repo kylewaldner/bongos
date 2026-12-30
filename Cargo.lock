@@ -2968,6 +2968,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_integration_ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_integration_core",
+ "bongos_integration_gpui",
+ "bongos_test_window",
+ "credentials_provider",
+ "editor",
+ "futures 0.3.32",
+ "gpui",
+ "log",
+ "menu",
+ "ui",
+ "workspace",
+]
+
+[[package]]
 name = "bongos_isearch"
 version = "0.1.0"
 dependencies = [
