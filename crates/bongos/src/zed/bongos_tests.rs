@@ -3825,7 +3825,15 @@ mod retired_settings_ui {
             }
             let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             let is_manifest = matches!(extension, "toml" | "lock");
-            if !is_manifest && !matches!(extension, "rs" | "sh" | "md" | "yml" | "yaml") {
+            let in_script_dir = path.components().any(|part| part.as_os_str() == "script");
+            let is_script_data = extension.is_empty() && in_script_dir;
+            if !is_manifest
+                && !is_script_data
+                && !matches!(
+                    extension,
+                    "rs" | "sh" | "md" | "yml" | "yaml" | "json" | "py" | "txt"
+                )
+            {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(&path) else {
@@ -3846,7 +3854,21 @@ mod retired_settings_ui {
                     hits.push(format!("{}: {needle}", path.display()));
                 }
             }
+            // The bare name as a whole word, except in the one guard that asserts it is gone.
+            if !path.ends_with("src/zed/surfaces_tests.rs") && names_as_a_word(&text, name) {
+                hits.push(format!("{}: {name}", path.display()));
+            }
         }
+    }
+
+    /// Whether `text` holds `name` with no identifier character on either side.
+    fn names_as_a_word(text: &str, name: &str) -> bool {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        text.match_indices(name).any(|(start, _)| {
+            let before = text[..start].chars().next_back();
+            let after = text[start + name.len()..].chars().next();
+            !before.is_some_and(is_word) && !after.is_some_and(is_word)
+        })
     }
 
     #[test]
