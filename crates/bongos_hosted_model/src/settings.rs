@@ -76,6 +76,7 @@ const TIMING_KEYS: &[&str] = &[
     "timer_minutes",
     "provider_job_limit_minutes",
     "job_minutes",
+    "verify_minutes",
     "stop_new_work_minutes",
     "push_interval_minutes",
     "progress_seconds",
@@ -204,6 +205,8 @@ pub struct Timing {
     /// The longest a job may run on the provider (a value, not a code constant).
     pub provider_job_limit_minutes: u32,
     pub job_minutes: u32,
+    /// The length of the verify job, within `timing.provider_job_limit_minutes`.
+    pub verify_minutes: u32,
     pub stop_new_work_minutes: u32,
     pub push_interval_minutes: u32,
     pub progress_seconds: u32,
@@ -228,6 +231,7 @@ impl Default for Timing {
             // GitHub-hosted jobs stop after 6 hours.
             provider_job_limit_minutes: 360,
             job_minutes: 330,
+            verify_minutes: 60,
             stop_new_work_minutes: 210,
             push_interval_minutes: 15,
             progress_seconds: 300,
@@ -799,6 +803,7 @@ impl HostedSettings {
                     &mut timing.provider_job_limit_minutes,
                 ),
                 ("job_minutes", &mut timing.job_minutes),
+                ("verify_minutes", &mut timing.verify_minutes),
                 ("stop_new_work_minutes", &mut timing.stop_new_work_minutes),
                 ("push_interval_minutes", &mut timing.push_interval_minutes),
                 ("progress_seconds", &mut timing.progress_seconds),
@@ -1081,6 +1086,7 @@ impl HostedSettings {
                 timing.provider_job_limit_minutes,
             ),
             ("job_minutes", timing.job_minutes),
+            ("verify_minutes", timing.verify_minutes),
             ("stop_new_work_minutes", timing.stop_new_work_minutes),
             ("push_interval_minutes", timing.push_interval_minutes),
             ("progress_seconds", timing.progress_seconds),
@@ -1108,6 +1114,18 @@ impl HostedSettings {
                 format!(
                     "job_minutes ({}) is above provider_job_limit_minutes ({})",
                     timing.job_minutes, timing.provider_job_limit_minutes
+                ),
+            );
+        }
+        if timing.verify_minutes > timing.provider_job_limit_minutes {
+            problem(
+                &[
+                    "timing.verify_minutes",
+                    "timing.provider_job_limit_minutes",
+                ],
+                format!(
+                    "verify_minutes ({}) is above provider_job_limit_minutes ({})",
+                    timing.verify_minutes, timing.provider_job_limit_minutes
                 ),
             );
         }
