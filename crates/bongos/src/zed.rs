@@ -79,6 +79,8 @@ mod selection_actions_tests;
 #[cfg(test)]
 mod server_restore_tests;
 #[cfg(test)]
+mod settings_palette_tests;
+#[cfg(test)]
 mod shell_env_key_window_tests;
 #[cfg(test)]
 mod slack_key_window_tests;
