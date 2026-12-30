@@ -11,8 +11,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Output;
 use std::time::{Duration, SystemTime};
 
-use bongos_git::{EnvPolicy, GitCommand};
 use bongos_confine::safe_git::{SafeGit, linked_git_dir_from_record};
+use bongos_git::{EnvPolicy, GitCommand};
 use bongos_work::group_branch::{GroupBranchError, GroupRepo, ensure as ensure_group_branch};
 use bongos_work_model::TaskFile;
 use bongos_workflow_model::record::{EndState, Lifecycle};
