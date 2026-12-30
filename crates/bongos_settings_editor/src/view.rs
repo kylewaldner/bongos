@@ -12,9 +12,9 @@ use std::sync::Arc;
 
 use fs::Fs;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, WeakEntity, Window, list, px,
+    AnyElement, AnyView, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, WeakEntity, Window, list, px,
 };
 use serde_json::Value;
 use ui::{Button, Clickable as _, Color, Label, LabelCommon as _, LabelSize, prelude::*};
@@ -23,6 +23,7 @@ use workspace::item::Item;
 
 use crate::controls;
 use crate::editor_file::EditorFile;
+use crate::extras::{ExtraInfo, ExtraRows, Placement};
 use crate::header;
 use crate::row_notes::RowNotes;
 
@@ -93,6 +94,29 @@ pub struct ViewModel {
     pub unknown_keys: Vec<String>,
     /// The same keys with their paths, and whether a removal is staged.
     pub unknown_entries: Vec<UnknownKeyDisplay>,
+    /// The extra rows that have a place on the page. Anchors and indices only; the render
+    /// closures stay in [`ExtraRows`].
+    pub extras: Vec<ExtraDisplay>,
+    /// The titles of the sections of extra rows, after the sections of the schema.
+    pub extra_sections: Vec<String>,
+}
+
+/// An extra row on the page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtraDisplay {
+    /// The index of the row in [`ExtraRows`].
+    pub index: usize,
+    pub anchor: String,
+    pub label: String,
+    pub place: ExtraPlace,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtraPlace {
+    /// After the row at this section index and row index.
+    AfterRow(usize, usize),
+    /// In the extra section at this index of [`ViewModel::extra_sections`].
+    Section(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,7 +140,19 @@ impl ViewModel {
         let mut entries = vec![Entry::Title, Entry::Header];
         for (section_index, section) in self.sections.iter().enumerate() {
             entries.push(Entry::SectionTitle(section_index));
-            entries.extend((0..section.rows.len()).map(|row| Entry::Row(section_index, row)));
+            for row in 0..section.rows.len() {
+                entries.push(Entry::Row(section_index, row));
+                entries.extend(self.extras.iter().enumerate().filter_map(|(i, extra)| {
+                    (extra.place == ExtraPlace::AfterRow(section_index, row))
+                        .then_some(Entry::Extra(i))
+                }));
+            }
+        }
+        for section in 0..self.extra_sections.len() {
+            entries.push(Entry::ExtraSectionTitle(section));
+            entries.extend(self.extras.iter().enumerate().filter_map(|(i, extra)| {
+                (extra.place == ExtraPlace::Section(section)).then_some(Entry::Extra(i))
+            }));
         }
         if !self.unknown_entries.is_empty() {
             entries.push(Entry::UnknownTitle);
@@ -135,20 +171,41 @@ pub enum Entry {
     SectionTitle(usize),
     /// A row, by the index of its section and its index in the section.
     Row(usize, usize),
+    /// An extra row, by its index in [`ViewModel::extras`].
+    Extra(usize),
+    /// The title of a section of extra rows, by its index in [`ViewModel::extra_sections`].
+    ExtraSectionTitle(usize),
+    /// The line shown when the path given to [`open_at_path`] matched nothing.
+    NoSetting,
     UnknownTitle,
     Unknown(usize),
 }
 
 /// Builds the rows of `schema` as `draft` shows them. `defaults` is the parsed default settings.
 pub fn view_model(schema: &Value, defaults: &Value, draft: &Draft) -> ViewModel {
+    view_model_with_extras(schema, defaults, draft, &[])
+}
+
+/// [`view_model`] with the extra rows placed on the page.
+pub fn view_model_with_extras(
+    schema: &Value,
+    defaults: &Value,
+    draft: &Draft,
+    extras: &[ExtraInfo],
+) -> ViewModel {
     let specs = rows(schema, defaults);
     let found = problems(&draft.base, schema);
-    view_model_of(&specs, &found, draft)
+    view_model_of(&specs, &found, draft, extras)
 }
 
 /// [`view_model`] with the rows of the schema and the problems of the file already worked out.
 /// Both are slow to compute for the real schema, so the view keeps them between draws.
-fn view_model_of(specs: &[RowSpec], found: &[Problem], draft: &Draft) -> ViewModel {
+fn view_model_of(
+    specs: &[RowSpec],
+    found: &[Problem],
+    draft: &Draft,
+    extras: &[ExtraInfo],
+) -> ViewModel {
     let labels: BTreeMap<&SettingPath, &str> = specs
         .iter()
         .map(|spec| (&spec.path, spec.label.as_str()))
@@ -176,11 +233,54 @@ fn view_model_of(specs: &[RowSpec], found: &[Problem], draft: &Draft) -> ViewMod
         })
         .collect();
     let unknown_keys = unknown_entries.iter().map(|e| e.text.clone()).collect();
+    let (extras, extra_sections) = place_extras(&sections, extras);
     ViewModel {
         sections,
         unknown_keys,
         unknown_entries,
+        extras,
+        extra_sections,
     }
+}
+
+/// Works out where each extra row goes. A row placed after a setting the schema lacks has no
+/// place and is left out.
+fn place_extras(
+    sections: &[SectionDisplay],
+    infos: &[ExtraInfo],
+) -> (Vec<ExtraDisplay>, Vec<String>) {
+    let mut extras = Vec::new();
+    let mut extra_sections: Vec<String> = Vec::new();
+    for (index, info) in infos.iter().enumerate() {
+        let place = match &info.placement {
+            Placement::AfterRow(path) => sections.iter().enumerate().find_map(|(s, section)| {
+                section
+                    .rows
+                    .iter()
+                    .position(|row| row.path.to_string() == *path)
+                    .map(|r| ExtraPlace::AfterRow(s, r))
+            }),
+            Placement::Section(title) => {
+                let section = extra_sections
+                    .iter()
+                    .position(|existing| existing == title)
+                    .unwrap_or_else(|| {
+                        extra_sections.push(title.to_string());
+                        extra_sections.len() - 1
+                    });
+                Some(ExtraPlace::Section(section))
+            }
+        };
+        if let Some(place) = place {
+            extras.push(ExtraDisplay {
+                index,
+                anchor: info.anchor.to_string(),
+                label: info.label.clone(),
+                place,
+            });
+        }
+    }
+    (extras, extra_sections)
 }
 
 fn row_display(
@@ -332,8 +432,24 @@ pub struct SettingsEditorView {
     section: Option<String>,
     /// Whether that section still has to be scrolled to.
     scroll_pending: bool,
+    /// A path the page was asked to open at, until the next draw finds its row.
+    path_pending: Option<String>,
+    /// The path that matched no setting, shown as a line at the top.
+    missing_path: Option<String>,
+    /// The sub page that replaces the list, while one is open.
+    sub_page: Option<SubPage>,
     _file_changed: Subscription,
     _notes_changed: Subscription,
+    _extras_changed: Subscription,
+}
+
+/// A page opened over the list by [`SettingsEditorView::open_sub_page`].
+struct SubPage {
+    title: SharedString,
+    view: AnyView,
+    focus: FocusHandle,
+    /// What had the focus in the list when the page opened.
+    return_focus: Option<FocusHandle>,
 }
 
 impl SettingsEditorView {
@@ -364,6 +480,10 @@ impl SettingsEditorView {
                 cx.notify()
             }),
             _notes_changed: cx.observe_global::<RowNotes>(|_, cx| cx.notify()),
+            _extras_changed: cx.observe_global::<ExtraRows>(|this, cx| {
+                this.model_stale = true;
+                cx.notify()
+            }),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             model: ViewModel::default(),
             entries: Vec::new(),
@@ -373,6 +493,9 @@ impl SettingsEditorView {
             drawn: Vec::new(),
             section: None,
             scroll_pending: false,
+            path_pending: None,
+            missing_path: None,
+            sub_page: None,
             file,
             fs,
             workspace: workspace.weak_handle(),
@@ -383,9 +506,64 @@ impl SettingsEditorView {
 
     /// Scrolls the page to the section titled `title` the next time it draws.
     pub fn show_section(&mut self, title: &str, cx: &mut Context<Self>) {
+        self.missing_path = None;
+        self.sub_page = None;
         self.section = Some(title.to_string());
         self.scroll_pending = true;
         cx.notify();
+    }
+
+    /// Scrolls the page to the row whose path text is `path`, or to the extra row anchored there,
+    /// and focuses it, the next time it draws. A path that matches nothing leaves the page at the
+    /// top with a line saying so.
+    pub fn show_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.missing_path = None;
+        self.sub_page = None;
+        self.path_pending = Some(path.to_string());
+        cx.notify();
+    }
+
+    /// Replaces the list with `view` under a "Back" button. `menu::Cancel` or Back closes it and
+    /// puts the focus back on the row that opened it.
+    pub fn open_sub_page(
+        &mut self,
+        title: impl Into<SharedString>,
+        view: AnyView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let return_focus = self
+            .entry_focus
+            .iter()
+            .flatten()
+            .find(|handle| handle.contains_focused(window, cx))
+            .cloned()
+            .or_else(|| window.focused(cx));
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.sub_page = Some(SubPage {
+            title: title.into(),
+            view,
+            focus,
+            return_focus,
+        });
+        cx.notify();
+    }
+
+    /// Closes the sub page and returns the focus to the row that opened it.
+    pub fn close_sub_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.sub_page.take() {
+            let target = page
+                .return_focus
+                .unwrap_or_else(|| self.focus_handle.clone());
+            window.focus(&target, cx);
+            cx.notify();
+        }
+    }
+
+    /// Whether a sub page replaces the list.
+    pub fn has_sub_page(&self) -> bool {
+        self.sub_page.is_some()
     }
 
     /// The section the page was last asked to show.
@@ -416,7 +594,7 @@ impl SettingsEditorView {
             *found = Some((draft.base.clone(), problems(&draft.base, &self.schema)));
         }
         let (_, found) = found.as_ref().expect("filled above");
-        view_model_of(&self.specs, found, draft)
+        view_model_of(&self.specs, found, draft, &ExtraRows::infos(cx))
     }
 }
 
@@ -441,6 +619,18 @@ impl SettingsEditorView {
         self.entry_focus.get(index).cloned().flatten()
     }
 
+    /// The list items of the last frame.
+    #[cfg(test)]
+    pub(crate) fn entries_now(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// The path the last request matched no setting with.
+    #[cfg(test)]
+    pub(crate) fn missing_path(&self) -> Option<&str> {
+        self.missing_path.as_deref()
+    }
+
     /// The page's list, for tests that scroll it.
     #[cfg(test)]
     pub(crate) fn list_state(&self) -> &ListState {
@@ -457,6 +647,46 @@ impl SettingsEditorView {
     #[cfg(test)]
     pub(crate) fn drawn_items(&self) -> &[usize] {
         &self.drawn
+    }
+
+    /// Scrolls to and focuses the row for `path`, as the draw that follows a request needs. The
+    /// entries of the frame are already worked out.
+    fn show_path_now(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.entries.iter().position(|entry| match *entry {
+            Entry::Row(section, row) => self
+                .model
+                .sections
+                .get(section)
+                .and_then(|section| section.rows.get(row))
+                .is_some_and(|row| row.path.to_string() == path),
+            Entry::Extra(extra) => self
+                .model
+                .extras
+                .get(extra)
+                .is_some_and(|extra| extra.anchor == path),
+            _ => false,
+        });
+        match target {
+            Some(item_ix) => {
+                self.list.scroll_to(ListOffset {
+                    item_ix,
+                    offset_in_item: px(0.),
+                });
+                if let Some(Some(handle)) = self.entry_focus.get(item_ix) {
+                    window.focus(handle, cx);
+                }
+            }
+            None => {
+                self.missing_path = Some(path.to_string());
+                self.entries.insert(1, Entry::NoSetting);
+                self.entry_focus.insert(1, None);
+                self.list.splice_focusable(1..1, [None]);
+                self.list.scroll_to(ListOffset {
+                    item_ix: 0,
+                    offset_in_item: px(0.),
+                });
+            }
+        }
     }
 
     fn render_entry(
@@ -517,6 +747,41 @@ impl SettingsEditorView {
                     .child(render_row(row, &self.file, window, cx))
                     .into_any_element()
             }
+            Entry::Extra(extra) => {
+                let render = self
+                    .model
+                    .extras
+                    .get(extra)
+                    .and_then(|extra| ExtraRows::get(cx, extra.index));
+                match render {
+                    Some(row) => item
+                        .pb_2()
+                        .child((row.render)(window, cx))
+                        .into_any_element(),
+                    None => gpui::Empty.into_any_element(),
+                }
+            }
+            Entry::ExtraSectionTitle(section) => {
+                let title = self
+                    .model
+                    .extra_sections
+                    .get(section)
+                    .cloned()
+                    .unwrap_or_default();
+                item.pt_6()
+                    .pb_2()
+                    .child(Label::new(title).size(LabelSize::Large))
+                    .into_any_element()
+            }
+            Entry::NoSetting => item
+                .pt_2()
+                .child(
+                    Label::new(no_setting_text(
+                        self.missing_path.as_deref().unwrap_or_default(),
+                    ))
+                    .color(Color::Error),
+                )
+                .into_any_element(),
             Entry::UnknownTitle => item
                 .pt_6()
                 .pb_2()
@@ -534,7 +799,7 @@ impl SettingsEditorView {
 }
 
 impl Render for SettingsEditorView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         {
             self.drawn.clear();
@@ -544,7 +809,10 @@ impl Render for SettingsEditorView {
             self.model = self.view_model(cx);
             self.model_stale = false;
         }
-        let entries = self.model.entries();
+        let mut entries = self.model.entries();
+        if self.missing_path.is_some() {
+            entries.insert(1, Entry::NoSetting);
+        }
         // Only the unknown keys at the end come and go; splicing from the first change keeps the
         // scroll position and the measured heights of the rows above.
         let same = self
@@ -559,7 +827,9 @@ impl Render for SettingsEditorView {
             // and the focus survive the scroll.
             let handles: Vec<Option<FocusHandle>> = entries[same..]
                 .iter()
-                .map(|entry| matches!(entry, Entry::Row(..)).then(|| cx.focus_handle()))
+                .map(|entry| {
+                    matches!(entry, Entry::Row(..) | Entry::Extra(_)).then(|| cx.focus_handle())
+                })
                 .collect();
             self.list
                 .splice_focusable(same..self.entries.len(), handles.iter().cloned());
@@ -581,17 +851,57 @@ impl Render for SettingsEditorView {
             });
             self.scroll_pending = false;
         }
+        if let Some(path) = self.path_pending.take() {
+            self.show_path_now(&path, window, cx);
+        }
+        let body = match &self.sub_page {
+            Some(page) => render_sub_page(page, cx).into_any_element(),
+            None => list(self.list.clone(), cx.processor(Self::render_entry))
+                .size_full()
+                .flex_1()
+                .into_any_element(),
+        };
         v_flex()
+            .key_context("SettingsEditor")
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(colors.editor_background)
-            .child(
-                list(self.list.clone(), cx.processor(Self::render_entry))
-                    .size_full()
-                    .flex_1(),
-            )
+            .child(body)
     }
 }
+
+/// The line shown when `path` names no setting.
+pub(crate) fn no_setting_text(path: &str) -> String {
+    format!("No setting named `{path}`")
+}
+
+fn render_sub_page(page: &SubPage, cx: &mut Context<SettingsEditorView>) -> impl IntoElement {
+    v_flex()
+        .key_context("SettingsEditorSubPage")
+        .track_focus(&page.focus)
+        .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
+            this.close_sub_page(window, cx);
+        }))
+        .size_full()
+        .flex_1()
+        .child(
+            h_flex()
+                .gap_2()
+                .px_4()
+                .pt_4()
+                .child(
+                    div()
+                        .debug_selector(|| SUB_PAGE_BACK_SELECTOR.to_string())
+                        .child(Button::new("settings-sub-page-back", "Back").on_click(
+                            cx.listener(|this, _, window, cx| this.close_sub_page(window, cx)),
+                        )),
+                )
+                .child(Label::new(page.title.clone()).size(LabelSize::Large)),
+        )
+        .child(div().flex_1().px_4().pt_2().child(page.view.clone()))
+}
+
+pub(crate) const SUB_PAGE_BACK_SELECTOR: &str = "SETTINGS-SUB-PAGE-BACK";
 
 fn render_unknown_key(entry: UnknownKeyDisplay, file: &Entity<EditorFile>) -> AnyElement {
     let file = file.clone();
@@ -698,6 +1008,22 @@ pub fn open_section(
     open_or_focus(workspace, window, cx);
     if let Some(view) = workspace.item_of_type::<SettingsEditorView>(cx) {
         view.update(cx, |view, cx| view.show_section(title, cx));
+    }
+}
+
+/// Opens the editor in the active pane, or focuses it where it is open, and scrolls to and
+/// focuses the row whose path text (keys joined with `.`) is `path`, or the extra row anchored at
+/// `path`. A path that matches nothing opens the page at the top with a line saying so, which the
+/// next open clears. This does not look at `settings_editor.enabled`.
+pub fn open_at_path(
+    workspace: &mut Workspace,
+    path: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    open_or_focus(workspace, window, cx);
+    if let Some(view) = workspace.item_of_type::<SettingsEditorView>(cx) {
+        view.update(cx, |view, cx| view.show_path(path, cx));
     }
 }
 

@@ -31,7 +31,7 @@ fn palette_hidden(name: &str, cx: &mut TestAppContext) -> bool {
     })
 }
 
-async fn workspace_with_actions(
+pub(crate) async fn workspace_with_actions(
     cx: &mut TestAppContext,
 ) -> (gpui::Entity<Workspace>, &mut VisualTestContext) {
     let app_state = cx.update(|cx| {
