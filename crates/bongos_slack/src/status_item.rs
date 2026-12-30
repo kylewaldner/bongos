@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use bongos_integration_core::LinkState;
 use bongos_slack_model::AllowedList;
 use bongos_slack_model::token::{HIDDEN, redact};
 use gpui::{
@@ -34,7 +35,7 @@ pub enum Shown {
 }
 
 impl Shown {
-    /// What the item shows now.
+    /// What the item shows now, from the service's [`SlackService::status`].
     pub fn of(cx: &App) -> Self {
         if !SlackService::is_enabled(cx) {
             return Self::Nothing;
@@ -43,13 +44,13 @@ impl Shown {
             return Self::Nothing;
         };
         let service = service.read(cx);
-        match service.state(cx) {
-            SlackState::NotConnected => Self::Nothing,
-            SlackState::Reconnect(_) => Self::Reconnect,
-            SlackState::Connected(connection) => match service.wait_left() {
-                Some(left) => Self::Waiting(left),
-                None => Self::Workspace(connection.workspace),
-            },
+        let status = service.status(cx);
+        match status.state {
+            LinkState::NoToken => Self::Nothing,
+            LinkState::Rejected => Self::Reconnect,
+            // The countdown is measured on the service's clock, not from `until`.
+            LinkState::RateLimited { .. } => Self::Waiting(service.wait_left().unwrap_or_default()),
+            LinkState::Ready => Self::Workspace(status.detail.unwrap_or_default()),
         }
     }
 
