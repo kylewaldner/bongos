@@ -401,6 +401,11 @@ fn classifies_other_failures_with_trimmed_text() {
         GhError::Other("something odd happened".to_string())
     );
     assert!(matches!(classify(None, "something odd"), GhError::Other(_)));
+    // A server error is no offline GitHub here.
+    assert_eq!(
+        classify(Some(1), "HTTP 502: Bad Gateway\n"),
+        GhError::Other("HTTP 502: Bad Gateway".to_string())
+    );
 }
 
 #[test]

@@ -49,7 +49,8 @@ pub fn classify(exit: Option<i32>, stderr: &str) -> ForgeError {
         ForgeError::Other(stderr.trim().to_string())
     } else if failure.has(GhClass::NotFound) {
         ForgeError::NotFound
-    } else if failure.has(GhClass::Offline) {
+    } else if failure.has(GhClass::ServerError) || failure.has(GhClass::Offline) {
+        // A transient server error (5xx) is retried like an unreachable GitHub.
         ForgeError::Offline
     } else {
         ForgeError::Other(stderr.trim().to_string())

@@ -541,6 +541,8 @@ fn every_gh_failure_maps_offline_to_unreachable_and_the_rest_to_denied() {
             false,
         ),
         (Some(1), "", false),
+        // A server error is a refusal, not an unreachable remote.
+        (Some(1), "HTTP 503: Service Unavailable", false),
         // Mixed texts: an offline phrase wins over any other class.
         (Some(1), "HTTP 403 after dial tcp: i/o timeout", true),
         (

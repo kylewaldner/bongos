@@ -10,7 +10,9 @@ use super::{
 };
 use crate::{EnvPolicy, GitCommand, run_blocking};
 
-use GhClass::{AssignRefused, Forbidden, LoggedOut, Missing, NotFound, Offline, RateLimited};
+use GhClass::{
+    AssignRefused, Forbidden, LoggedOut, Missing, NotFound, Offline, RateLimited, ServerError,
+};
 
 /// A future that resolves long after any healthy run ends, so a stalled child fails the test
 /// instead of hanging it. It decides nothing in a passing run.
@@ -111,13 +113,13 @@ fn every_phrase_of_the_one_table_gives_its_classes() {
         ("error connecting to api.github.com", &[Offline]),
         ("lookup api.github.com: no such host", &[Offline]),
         ("read tcp: i/o timeout", &[Offline]),
-        ("HTTP 500: Internal Server Error", &[Offline]),
-        ("HTTP 502: Bad Gateway", &[Offline]),
-        ("HTTP 503: Service Unavailable", &[Offline]),
-        ("HTTP 504: Gateway Time-out", &[Offline]),
-        ("upstream answered: bad gateway", &[Offline]),
-        ("the service unavailable page", &[Offline]),
-        ("gateway time-out from the proxy", &[Offline]),
+        ("HTTP 500: Internal Server Error", &[ServerError]),
+        ("HTTP 502: Bad Gateway", &[ServerError]),
+        ("HTTP 503: Service Unavailable", &[ServerError]),
+        ("HTTP 504: Gateway Time-out", &[ServerError]),
+        ("upstream answered: bad gateway", &[ServerError]),
+        ("the service unavailable page", &[ServerError]),
+        ("gateway time-out from the proxy", &[ServerError]),
         ("You are not logged in; HTTP 404", &[LoggedOut, NotFound]),
         ("lookup x: no such host (Not Found)", &[NotFound, Offline]),
         (
@@ -145,6 +147,19 @@ fn every_phrase_of_the_one_table_gives_its_classes() {
         for class in GhClass::ALL {
             assert_eq!(failure.has(class), expected.contains(&class), "{text:?}");
         }
+    }
+}
+
+#[test]
+fn a_server_error_is_not_offline() {
+    for text in [
+        "gh: Server Error (HTTP 500)",
+        "HTTP 502: Bad Gateway (https://api.github.com/graphql)",
+        "HTTP 503: Service Unavailable",
+    ] {
+        let failure = classify(Some(1), text);
+        assert!(failure.has(ServerError), "{text:?}");
+        assert!(!failure.has(Offline), "{text:?}");
     }
 }
 
