@@ -17,10 +17,11 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use bongos_git::{EnvPolicy, GitCommand};
 use bongos_review_model::{DiffListError, PrFile, PrKey, RefName, RefNameError, parse_diff_list};
 use futures::io::BufReader;
 use futures::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-use util::command::{Child, Stdio, new_command};
+use util::command::{Child, Stdio};
 
 /// Where pull requests are fetched from unless a test says otherwise.
 pub const GITHUB_BASE: &str = "https://github.com";
@@ -786,14 +787,7 @@ impl ObjectStore {
     }
 
     fn command(&self, dir: Option<&Path>) -> util::command::Command {
-        let mut command = new_command(&self.git);
-        for key in inherited_git_vars(std::env::vars_os().map(|(key, _)| key)) {
-            command.env_remove(key);
-        }
-        command.env("GIT_TERMINAL_PROMPT", "0");
-        command.env("GIT_ASKPASS", "true");
-        command.env("SSH_ASKPASS", "true");
-        command.env("SSH_ASKPASS_REQUIRE", "force");
+        let mut command = GitCommand::new(&self.git, &EnvPolicy::REVIEW_OBJECTS);
         for (key, value) in &self.env {
             command.env(key, value);
         }
@@ -801,7 +795,7 @@ impl ObjectStore {
         if let Some(dir) = dir {
             command.arg("-C").arg(dir);
         }
-        command
+        command.into_command()
     }
 
     async fn run<I, S>(
@@ -855,32 +849,18 @@ impl ObjectStore {
 
 /// The names among `names` of inherited environment variables that would point git at another
 /// repository or change its configuration, and so must not reach a git process.
+#[cfg(test)]
 pub(crate) fn inherited_git_vars(names: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
-    const FIXED: [&str; 16] = [
-        "GIT_NO_LAZY_FETCH",
-        "GIT_REPLACE_REF_BASE",
-        "GIT_NO_REPLACE_OBJECTS",
-        "GIT_GRAFT_FILE",
-        "GIT_SHALLOW_FILE",
-        "GIT_QUARANTINE_PATH",
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_NAMESPACE",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-        "GIT_COMMON_DIR",
-        "GIT_PREFIX",
-    ];
     names
         .into_iter()
         .filter(|name| {
             let name = name.to_string_lossy();
-            FIXED.contains(&name.as_ref())
-                || name.starts_with("GIT_CONFIG_KEY_")
-                || name.starts_with("GIT_CONFIG_VALUE_")
+            let policy = &EnvPolicy::REVIEW_OBJECTS;
+            policy.removed().contains(&name.as_ref())
+                || policy
+                    .removed_prefixes()
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
         })
         .collect()
 }

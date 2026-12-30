@@ -16,6 +16,7 @@ doctest = false
 anyhow.workspace = true
 bongos_buffers_model.workspace = true
 bongos_core.workspace = true
+bongos_git.workspace = true
 bongos_minibuffer.workspace = true
 bongos_review_model.workspace = true
 bongos_work.workspace = true
@@ -52,6 +53,7 @@ workspace.workspace = true
 
 [dev-dependencies]
 bongos_emacs.workspace = true
+bongos_git = { workspace = true, features = ["test-support"] }
 bongos_test_support.workspace = true
 bongos_work_model = { workspace = true, features = ["test-support"] }
 bongos_workflow = { workspace = true, features = ["test-support"] }
