@@ -140,9 +140,10 @@ mod tests {
     use crate::{
         install::{
             InstallCancelled,
-            tests::{Client, entry_for, files, serving, sha256, tar_gz, zip},
+            test_support::{entry_for, files, sha256, tar_gz},
+            tests::{Client, serving, zip},
         },
-        locks::tests::thread_registry,
+        locks::test_support::thread_registry,
         manifest::{ArchiveKind, EMBEDDED, USER_FILE_NAME},
     };
 
