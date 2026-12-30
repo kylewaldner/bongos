@@ -4779,6 +4779,7 @@ name = "bongos_test_support"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_git",
  "futures 0.3.32",
  "http_client",
  "serde_json",
