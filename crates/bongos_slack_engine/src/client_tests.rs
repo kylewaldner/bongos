@@ -1,14 +1,14 @@
 //! Tests of the Slack HTTP client over the fake HTTP client. No test reaches the network, and no
 //! assertion message contains the token.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bongos_slack_model::types::{ConversationId, Ts};
 use bongos_slack_model::{ApiError, PostRequest, SlackApi, SlackToken};
-use futures::{AsyncReadExt as _, FutureExt as _};
+use bongos_test_support::http::{FakeServer, Reply};
+use futures::FutureExt as _;
 use gpui::TestAppContext;
-use http_client::http::HeaderMap;
 use http_client::{AsyncBody, FakeHttpClient, HttpClient, RedirectPolicy, Response, Url};
 use serde_json::{Value, json};
 
@@ -19,71 +19,6 @@ use crate::client::{
 
 const SECRET: &str = "xoxp-1111-2222-TESTSECRET";
 
-struct Seen {
-    method: String,
-    uri: String,
-    headers: HeaderMap,
-    redirects: Option<RedirectPolicy>,
-    body: Vec<u8>,
-}
-
-struct Reply {
-    status: u16,
-    headers: Vec<(&'static str, String)>,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(value: Value) -> Self {
-        Self {
-            status: 200,
-            headers: Vec::new(),
-            body: value.to_string().into_bytes(),
-        }
-    }
-
-    fn status(mut self, status: u16) -> Self {
-        self.status = status;
-        self
-    }
-
-    fn header(mut self, name: &'static str, value: &str) -> Self {
-        self.headers.push((name, value.to_string()));
-        self
-    }
-}
-
-/// A fake Slack that records each request and answers with `handler`.
-fn server(
-    handler: impl Fn() -> anyhow::Result<Reply> + Send + Sync + 'static,
-) -> (Arc<dyn HttpClient>, Arc<Mutex<Vec<Seen>>>) {
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let handler = Arc::new(handler);
-    let log = seen.clone();
-    let http = FakeHttpClient::create(move |request| {
-        let (log, handler) = (log.clone(), handler.clone());
-        async move {
-            let (parts, mut body) = request.into_parts();
-            let mut bytes = Vec::new();
-            body.read_to_end(&mut bytes).await?;
-            log.lock().unwrap().push(Seen {
-                method: parts.method.to_string(),
-                uri: parts.uri.to_string(),
-                redirects: parts.extensions.get::<RedirectPolicy>().cloned(),
-                headers: parts.headers,
-                body: bytes,
-            });
-            let reply = handler()?;
-            let mut response = Response::builder().status(reply.status);
-            for (name, value) in reply.headers {
-                response = response.header(name, value);
-            }
-            Ok(response.body(AsyncBody::from(reply.body))?)
-        }
-    });
-    (http as Arc<dyn HttpClient>, seen)
-}
-
 fn token() -> SlackToken {
     SlackToken::parse(SECRET).unwrap()
 }
@@ -92,26 +27,31 @@ fn slack(http: Arc<dyn HttpClient>, cx: &TestAppContext) -> HttpSlack {
     HttpSlack::new(http, cx.executor(), &token(), ENDPOINT.to_string())
 }
 
-fn auth_reply() -> Reply {
-    Reply::json(json!({
+fn auth_json() -> Value {
+    json!({
         "ok": true,
         "team": "acme",
         "team_id": "T1",
         "url": "https://acme.slack.com/",
         "user": "kyle",
         "user_id": "U1",
-    }))
+    })
+}
+
+fn auth_reply() -> Reply {
+    Reply::json(auth_json())
 }
 
 #[gpui::test]
 async fn a_request_carries_a_sensitive_bearer_header_and_the_method_url(cx: &mut TestAppContext) {
-    let (http, seen) =
-        server(|| Ok(auth_reply().header("x-oauth-scopes", " channels:history, chat:write ,")));
+    let (http, seen) = FakeServer::new(|_| {
+        auth_reply().header("x-oauth-scopes", " channels:history, chat:write ,")
+    });
     let info = slack(http, cx).auth_test().await.unwrap();
     assert!(info.scopes == ["channels:history", "chat:write"]);
     assert!(info.team == "acme");
 
-    let seen = seen.lock().unwrap();
+    let seen = seen.all();
     assert!(seen.len() == 1, "one request, no retry");
     assert!(seen[0].method == "POST");
     assert!(seen[0].uri == "https://slack.com/api/auth.test");
@@ -133,10 +73,8 @@ async fn a_request_carries_a_sensitive_bearer_header_and_the_method_url(cx: &mut
 
 #[gpui::test]
 async fn reads_are_form_encoded_and_a_post_is_json_with_formatting_off(cx: &mut TestAppContext) {
-    let (http, seen) = server(|| {
-        Ok(Reply::json(
-            json!({ "ok": true, "channel": "C1", "ts": "1.000100", "messages": [] }),
-        ))
+    let (http, seen) = FakeServer::new(|_| {
+        Reply::json(json!({ "ok": true, "channel": "C1", "ts": "1.000100", "messages": [] }))
     });
     let client = slack(http, cx);
     client
@@ -153,7 +91,7 @@ async fn reads_are_form_encoded_and_a_post_is_json_with_formatting_off(cx: &mut 
         .unwrap();
     assert!(posted.ts == Ts::new("1.000100"));
 
-    let seen = seen.lock().unwrap();
+    let seen = seen.all();
     assert!(seen[0].uri == "https://slack.com/api/conversations.history");
     assert!(seen[0].body == b"channel=C1&limit=50&latest=2.000000");
     assert!(seen[1].uri == "https://slack.com/api/chat.postMessage");
@@ -207,10 +145,10 @@ fn a_url_override_that_is_not_loopback_is_ignored() {
 
 #[gpui::test]
 async fn a_redirect_is_not_followed(cx: &mut TestAppContext) {
-    let (http, seen) = server(|| {
-        Ok(Reply::json(json!({}))
+    let (http, seen) = FakeServer::new(|_| {
+        Reply::json(json!({}))
             .status(302)
-            .header("location", "https://evil.example/steal"))
+            .header("location", "https://evil.example/steal")
     });
     let error = slack(http, cx).auth_test().await.unwrap_err();
     assert!(
@@ -219,39 +157,29 @@ async fn a_redirect_is_not_followed(cx: &mut TestAppContext) {
                 code: REDIRECT_CODE.to_string()
             }
     );
-    let seen = seen.lock().unwrap();
+    let seen = seen.all();
     assert!(seen.len() == 1, "the redirect was not followed");
-    assert!(seen[0].redirects == Some(RedirectPolicy::NoFollow));
+    assert!(seen[0].redirect == Some(RedirectPolicy::NoFollow));
     assert!(!error.to_string().contains("evil"));
 }
 
 #[gpui::test]
 async fn a_body_over_four_megabytes_is_refused(cx: &mut TestAppContext) {
     let padded = |len: usize| {
-        let mut body = auth_reply().body;
+        let mut body = auth_json().to_string().into_bytes();
         body.resize(len, b' ');
         body
     };
 
-    let (http, _) = server(move || {
-        Ok(Reply {
-            status: 200,
-            headers: Vec::new(),
-            body: padded(MAX_RESPONSE_BYTES),
-        })
-    });
+    let (http, _) =
+        FakeServer::new(move |_| Reply::raw(AsyncBody::from(padded(MAX_RESPONSE_BYTES))));
     assert!(
         slack(http, cx).auth_test().await.is_ok(),
         "the limit itself is read"
     );
 
-    let (http, _) = server(move || {
-        Ok(Reply {
-            status: 200,
-            headers: Vec::new(),
-            body: padded(MAX_RESPONSE_BYTES + 1),
-        })
-    });
+    let (http, _) =
+        FakeServer::new(move |_| Reply::raw(AsyncBody::from(padded(MAX_RESPONSE_BYTES + 1))));
     let error = slack(http, cx).auth_test().await.unwrap_err();
     assert!(
         error
@@ -263,10 +191,10 @@ async fn a_body_over_four_megabytes_is_refused(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn a_transport_error_text_holds_neither_the_token_nor_the_url(cx: &mut TestAppContext) {
-    let (http, _) = server(|| {
-        anyhow::bail!(
+    let (http, _) = FakeServer::new(|_| {
+        Reply::fail_with(&format!(
             "connection reset sending POST https://slack.com/api/auth.test with Authorization: Bearer {SECRET}"
-        )
+        ))
     });
     let error = slack(http, cx).auth_test().await.unwrap_err();
     assert!(error == ApiError::Network);
@@ -282,10 +210,10 @@ async fn a_transport_error_text_holds_neither_the_token_nor_the_url(cx: &mut Tes
 
 #[gpui::test]
 async fn a_429_is_rate_limited_for_the_retry_after_seconds(cx: &mut TestAppContext) {
-    let (http, seen) = server(|| {
-        Ok(Reply::json(json!({ "ok": false, "error": "ratelimited" }))
+    let (http, seen) = FakeServer::new(|_| {
+        Reply::json(json!({ "ok": false, "error": "ratelimited" }))
             .status(429)
-            .header("retry-after", "42"))
+            .header("retry-after", "42")
     });
     let error = slack(http, cx).users(None).await.unwrap_err();
     assert!(
@@ -294,7 +222,7 @@ async fn a_429_is_rate_limited_for_the_retry_after_seconds(cx: &mut TestAppConte
                 retry_after: Duration::from_secs(42)
             }
     );
-    assert!(seen.lock().unwrap().len() == 1, "no retry");
+    assert!(seen.len() == 1, "no retry");
 }
 
 #[gpui::test]
@@ -321,7 +249,7 @@ async fn an_exchange_times_out_after_fifteen_seconds(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn debug_hides_the_token(cx: &mut TestAppContext) {
-    let (http, _) = server(|| Ok(auth_reply()));
+    let (http, _) = FakeServer::new(|_| auth_reply());
     let text = format!("{:?}", slack(http, cx));
     assert!(!text.contains(SECRET), "Debug holds the token");
     assert!(text.contains(ENDPOINT));
@@ -355,12 +283,12 @@ fn without_a_token_or_a_real_http_client_no_client_is_built(cx: &mut TestAppCont
         assert!(client(Some(&token()), cx).err() == Some(ApiError::NotConnected));
     });
 
-    let (http, seen) = server(|| Ok(auth_reply()));
+    let (http, seen) = FakeServer::new(|_| auth_reply());
     let factory = http_factory(http, cx.executor()).expect("the fake has a user agent");
     cx.update(|cx| {
         install_client_factory(factory, cx);
         assert!(client(None, cx).err() == Some(ApiError::NotConnected));
         assert!(client(Some(&token()), cx).is_ok());
     });
-    assert!(seen.lock().unwrap().is_empty(), "building sends nothing");
+    assert!(seen.is_empty(), "building sends nothing");
 }

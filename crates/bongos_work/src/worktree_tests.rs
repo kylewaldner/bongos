@@ -28,15 +28,19 @@ use crate::worktrees::{
     github_repository, plan, pull_request, remote_names, worktree_spot,
 };
 
+thread_local! {
+    // The isolated git environment of this thread's tests; the repository itself is never used.
+    static ISOLATION: bongos_test_support::git::TempRepo = bongos_test_support::git::TempRepo::new();
+}
+
 /// Runs git in `dir` with no user or system configuration, and returns its trimmed output.
 // Blocking is fine here: the fixtures are made before, or between, the steps of a test.
 #[allow(clippy::disallowed_methods)]
 pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    ISOLATION.with(|isolation| isolation.isolate(&mut command));
+    let output = command
         .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
         .args(args)
         .output()
         .expect("git runs");

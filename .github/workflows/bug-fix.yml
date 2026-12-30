@@ -9,8 +9,8 @@
 # (`<queue>-<entry id>`), run, final step. The coordination repository is cloned by the frame from the COORD_REPO
 # secret, so nothing here names it.
 #
-# Concurrency: one run at a time for both queues (runner.toml cap.bug-fix = 1, enforced by triage), never cancelled in
-# progress.
+# Concurrency: one run per ticket at a time, so runs for different entries (either queue) can run side by side, and a
+# second run for the same entry waits; the number of entries in flight is capped by triage. Never cancelled in progress.
 name: bug-fix
 
 # A run's display title ends with its ticket as the last word (triage matches runs to tickets by it); a queue ticket
@@ -61,7 +61,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: bug-fix
+  group: bug-fix-${{ inputs.ticket }}
   cancel-in-progress: false
 
 jobs:
