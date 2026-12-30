@@ -1207,7 +1207,10 @@ mod command_timeout {
              echo 'error: the real cause' >&2\nexit 1",
         );
         let failure = run(noisy, &dir, Duration::from_secs(120)).unwrap_err();
-        assert!(failure.starts_with("scripts/hang.sh exited with 1: "), "{failure}");
+        assert!(
+            failure.starts_with("scripts/hang.sh exited with 1: "),
+            "{failure}"
+        );
         assert!(failure.contains("progress line 200"), "{failure}");
         assert!(failure.contains("error: the real cause"), "{failure}");
     }

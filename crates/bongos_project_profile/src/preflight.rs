@@ -299,7 +299,10 @@ const INSTALL_FAILURE_TAIL_LINES: usize = 20;
 /// `failure` followed by the last lines of the command's output, when it wrote any.
 fn with_output_tail(failure: String, tail: &[u8]) -> String {
     let text = String::from_utf8_lossy(tail);
-    let lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
     if lines.is_empty() {
         return failure;
     }
