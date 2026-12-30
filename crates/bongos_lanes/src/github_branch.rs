@@ -476,8 +476,6 @@ fn inputs_of(request: &FanRequest) -> Vec<Input> {
         .collect()
 }
 
-/// What the node `node` of `definition` is: an agent node, a `use = "checks"` node, or any other
-/// program node; `None` when the definition has no such node.
 /// The token `node` of `definition` asks for, by its own statement or its workflow's.
 fn named_token_ask(definition: &Definition, node: &str) -> Option<String> {
     definition
@@ -487,6 +485,8 @@ fn named_token_ask(definition: &Definition, node: &str) -> Option<String> {
         .map(|token| token.value.clone())
 }
 
+/// What the node `node` of `definition` is: an agent node, a `use = "checks"` node, or any other
+/// program node; `None` when the definition has no such node.
 fn kind_of(definition: &Definition, node: &str) -> Option<BranchKind> {
     let node = definition.node(node)?;
     Some(if node.kind.value == NodeKind::Agent {

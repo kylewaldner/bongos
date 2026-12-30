@@ -901,7 +901,7 @@ impl WaitNode {
             .map_err(|refusal| refusal.failure(key))?;
         // While `workflows.scoped_tokens` is on, `with.env` passes no token but that one.
         let grants = &binding.setup.token_grants;
-        let unread_declared = match grants {
+        let declared_access = match grants {
             crate::token_policy::TokenGrants::Off => Vec::new(),
             _ => crate::repo_access::declared(),
         };
@@ -910,7 +910,7 @@ impl WaitNode {
             crate::token_policy::token_in_with_env(
                 name,
                 &profile_edits,
-                &unread_declared,
+                &declared_access,
                 grants,
                 &tokens.chosen,
             )
