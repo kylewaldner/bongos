@@ -14,8 +14,8 @@ use bongos_lanes::github_host::{
     HostedView, PlanSettings, actions_call, fan_cap, held_view_of, in_transaction, load,
     planned_kinds, read_hosted_view, read_status_records, workflow_repository,
 };
-use bongos_project_repo::ProjectRepo;
-use bongos_project_repo_model::authority::{Provenance, RecordKey};
+use bongos_project_repo::{ProjectRepo, fresh_read_provenance};
+use bongos_project_repo_model::authority::{Provenance, RecordKey, UnixSeconds};
 
 use crate::render::{StatusData, SyncData, WorkflowRuns};
 use crate::source::{HostedSource, RequirementsData};
@@ -28,6 +28,13 @@ const RUNS_LIMIT: u32 = 50;
 
 /// The prefix every record's ref name has.
 const REF_PREFIX: &str = "refs/bongos/state/v1/";
+
+/// The wall clock in unix seconds; this layer is the thin, untested one.
+fn unix_now() -> UnixSeconds {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
 
 pub struct RepoSource {
     repo: ProjectRepo,
@@ -46,10 +53,13 @@ impl RepoSource {
         }
     }
 
-    fn provenance(&self) -> Provenance {
-        self.repo
-            .opened_authority()
-            .map_or(Provenance::Live, |system| system.provenance(NAMESPACE))
+    /// Where the records show just read fresh from the shared state come from.
+    fn fresh_provenance(&self) -> Provenance {
+        fresh_read_provenance(
+            self.repo.opened_authority().as_deref(),
+            NAMESPACE,
+            unix_now(),
+        )
     }
 }
 
@@ -65,7 +75,7 @@ impl HostedSource for RepoSource {
         Ok(RequirementsData {
             list,
             token_section: loaded.token_section,
-            provenance: self.provenance(),
+            provenance: self.fresh_provenance(),
         })
     }
 
@@ -96,7 +106,11 @@ impl HostedSource for RepoSource {
             pass: record(PASS_RECORD).and_then(|stored| PassRecord::parse(&stored.body)),
             verify: record(VERIFY_RECORD)
                 .and_then(|stored| toml::from_str::<VerifyRecord>(&stored.body).ok()),
-            provenance: self.provenance(),
+            provenance: self.fresh_provenance(),
+            refresh_error: self
+                .repo
+                .opened_authority()
+                .and_then(|system| system.last_refresh_error()),
             job_budget: self.settings.budget,
             held: Some(held),
         })

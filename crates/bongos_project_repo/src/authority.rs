@@ -120,6 +120,23 @@ impl AuthorityDroppedHooks {
     }
 }
 
+/// Where values of `namespace` shown at `at` come from when the caller just read them fresh
+/// from the shared state. Under a remote authority a fresh read is the remote's, whatever the
+/// cache holds; otherwise the system says. No opened system is live.
+pub fn fresh_read_provenance(
+    system: Option<&dyn AuthoritySystem>,
+    namespace: &str,
+    at: UnixSeconds,
+) -> Provenance {
+    match system {
+        None => Provenance::Live,
+        Some(system) => match system.shared() {
+            SharedWrites::Remote(_) => Provenance::Remote { at },
+            SharedWrites::InTransaction => system.provenance(namespace),
+        },
+    }
+}
+
 /// A system that owns a project's shared state.
 pub trait AuthoritySystem: Send + Sync + 'static {
     /// The engine (this machine's bongos) the system was opened for.
@@ -147,6 +164,12 @@ pub trait AuthoritySystem: Send + Sync + 'static {
     /// (`None` inside when none did yet); `None` while it answers, and always for a system with
     /// no remote.
     fn remote_unreachable(&self) -> Option<Option<UnixSeconds>> {
+        None
+    }
+
+    /// The last failure of a refresh from the remote and when it happened (unix seconds); `None`
+    /// once a refresh succeeded, before any ran, and always for a system with no remote.
+    fn last_refresh_error(&self) -> Option<(UnixSeconds, String)> {
         None
     }
 
