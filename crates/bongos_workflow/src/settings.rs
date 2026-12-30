@@ -164,7 +164,7 @@ impl Default for WorkflowsSettings {
             record_limit_bytes: RECORD_LIMIT_BYTES_DEFAULT,
             fan_beside: true,
             branch_files: true,
-            scoped_tokens: false,
+            scoped_tokens: true,
             usage_limit_patterns: ["usage limit", "rate limit", "limit reached", "resets at"]
                 .iter()
                 .map(|pattern| pattern.to_string())
@@ -219,7 +219,7 @@ impl Settings for WorkflowsSettings {
             records: workflows.records.unwrap_or(true),
             fan_beside: workflows.fan_beside.unwrap_or(true),
             branch_files: workflows.branch_files.unwrap_or(true),
-            scoped_tokens: workflows.scoped_tokens.unwrap_or(false),
+            scoped_tokens: workflows.scoped_tokens.unwrap_or(true),
             record_limit_bytes: record_limit_bytes_from(workflows.record_limit_bytes),
             policy_secret_patterns: vec![
                 PatternList::new(secrets::PROJECT_LIST, &project_patterns),
