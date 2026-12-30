@@ -874,6 +874,56 @@ fn a_change_abandoned_while_it_took_the_lock_never_lands() {
 }
 
 #[test]
+fn a_second_land_of_a_change_being_landed_announces_no_event_and_the_first_reports_the_end() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let author = Author::agent("chat 1");
+    let copy = new_copy(&repo, "amber-otter-0001", &author);
+    add_task(&copy, "alpha", "a1");
+    let second_result = Arc::new(Mutex::new(None));
+    {
+        let repo_in_probe = repo.clone();
+        let second_result = second_result.clone();
+        repo.set_probe(Arc::new(move |point, change| {
+            let repo = repo_in_probe.clone();
+            let second_result = second_result.clone();
+            async move {
+                if point == ProbePoint::InQueue {
+                    let author = Author::agent("chat 1");
+                    let second = land_as(&repo, &change, request("again", &author), start());
+                    *second_result.lock() = Some(second.await.unwrap());
+                }
+                false
+            }
+            .boxed()
+        }));
+    }
+    let mut events = repo.landing_events();
+    let commit = landed(land(&repo, &copy, &author));
+    assert_eq!(
+        second_result.lock().clone(),
+        Some(LandingResult::NoVerdict {
+            reason: LandingWait::AlreadyLanding
+        })
+    );
+    let mut terminal = Vec::new();
+    while let Ok((change, event)) = events.try_recv() {
+        if change == copy.change_id
+            && matches!(
+                event,
+                LandingEvent::Landed { .. }
+                    | LandingEvent::Ended { .. }
+                    | LandingEvent::Refused { .. }
+                    | LandingEvent::Conflict { .. }
+            )
+        {
+            terminal.push(event);
+        }
+    }
+    assert_eq!(terminal, vec![LandingEvent::Landed { commit }]);
+}
+
+#[test]
 fn a_second_land_of_a_change_being_landed_waits_and_the_first_lands() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);

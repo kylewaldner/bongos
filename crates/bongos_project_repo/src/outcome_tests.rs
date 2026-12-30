@@ -10,7 +10,7 @@ fn s(text: &str) -> String {
 
 fn waits() -> Vec<(LandingWait, String)> {
     vec![
-        // landing.rs ALREADY_LANDING.
+        // LandingWait::AlreadyLanding: a second land or check waits.
         (
             LandingWait::AlreadyLanding,
             s("the change is already being landed or checked"),

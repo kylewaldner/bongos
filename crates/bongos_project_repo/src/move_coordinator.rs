@@ -32,13 +32,12 @@ use crate::approval::{NEEDS_A_WINDOW, PersonGrant};
 use crate::changes::ChangeFilter;
 use crate::create::ProjectRepo;
 use crate::git::{CommitId, TreeRef};
-use crate::landing::{
-    ALREADY_LANDING, LandMode, LandRequest, LandingRecord, LandingResult, author_identity,
-};
+use crate::landing::{LandMode, LandRequest, LandingRecord, LandingResult, author_identity};
 use crate::loader::load_definition_tree;
 use crate::moves::{
     MovePhase, MoveRecord, MoveRole, claim, holding_dir, read_record, release_claims, write_record,
 };
+use crate::outcome::LandingWait;
 use crate::working_copies::AbandonRefused;
 
 /// What a move ended as.
@@ -934,8 +933,12 @@ impl MoveCoordinator {
             let result = repo
                 .land_granted(change_id, request.clone(), None, now)
                 .await?;
-            if !matches!(&result, LandingResult::NoVerdict { reason } if reason.to_string() == ALREADY_LANDING)
-            {
+            if !matches!(
+                &result,
+                LandingResult::NoVerdict {
+                    reason: LandingWait::AlreadyLanding
+                }
+            ) {
                 return Ok(result);
             }
             loop {

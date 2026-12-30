@@ -924,6 +924,55 @@ fn the_host_keeps_a_person_claim_only_from_a_verified_window() {
 }
 
 #[test]
+fn a_window_land_of_a_change_the_host_already_lands_is_told_its_wait_not_that_it_ended() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let author = Author::agent("chat 1");
+    let copy = new_copy(&repo, "amber-otter-0001", &author);
+    add_task(&copy, "alpha", "a1");
+    let seen = Arc::new(Mutex::new(None));
+    {
+        let repo_in_probe = repo.clone();
+        let seen = seen.clone();
+        repo.set_probe(Arc::new(move |point, change| {
+            let repo = repo_in_probe.clone();
+            let seen = seen.clone();
+            async move {
+                if point == ProbePoint::InQueue {
+                    let author = Author::agent("chat 1");
+                    let window = PeerIdentity::for_test(4242, ClientKind::Window, true);
+                    let command = RepoCommand::Land {
+                        change_id: change,
+                        request: request("again", &author),
+                        person: None,
+                    };
+                    let reply = HostBoundary::new(repo)
+                        .accept_now(command, &window, start())
+                        .await;
+                    *seen.lock() = Some(reply.unwrap());
+                }
+                false
+            }
+            .boxed()
+        }));
+    }
+    let result = block_on(land_as(
+        &repo,
+        &copy.change_id,
+        request("first", &author),
+        start(),
+    ))
+    .unwrap();
+    landed(result);
+    let reply = seen.lock().clone();
+    let Some(crate::RepoReply::Waiting { change_id, reason }) = reply else {
+        panic!("the second land was not told to wait: {reply:?}");
+    };
+    assert_eq!(change_id, copy.change_id);
+    assert_eq!(reason, LandingWait::AlreadyLanding.to_string());
+}
+
+#[test]
 fn a_land_command_waits_from_an_unverified_peer_and_from_a_window_that_signed_nothing() {
     let root = TempDir::new().unwrap();
     let repo = bare_fixture_project(&root);

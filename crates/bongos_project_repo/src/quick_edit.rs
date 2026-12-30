@@ -36,8 +36,9 @@ use crate::changes::{ChangeRow, ChangeState};
 use crate::create::ProjectRepo;
 use crate::git::Git;
 use crate::integrity::same_approval;
-use crate::landing::{ALREADY_LANDING, LandMode, LandRequest, LandingResult, author_identity};
+use crate::landing::{LandMode, LandRequest, LandingResult, author_identity};
 use crate::landing_queue::Engine;
+use crate::outcome::LandingWait;
 use crate::router::{
     DefinitionOp, FileOp, check_file_op, project_of, staged_file_op, staged_file_ops,
 };
@@ -868,7 +869,7 @@ impl ProjectRepo {
                 )
             }
             LandingResult::Conflict { files } => Some(format!("conflict in {}", files.join(", "))),
-            LandingResult::NoVerdict { reason } if reason.to_string() != ALREADY_LANDING => {
+            LandingResult::NoVerdict { reason } if *reason != LandingWait::AlreadyLanding => {
                 Some(format!("no verdict: {reason}"))
             }
             _ => None,
