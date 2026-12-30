@@ -829,11 +829,15 @@ fn a_store_failure_reaches_the_caller_with_its_exact_text() {
     *fixture.store.fail_commits.lock().unwrap() = Some("the state store is gone".to_string());
 
     assert_eq!(
-        fixture.coordinator.pause().unwrap_err(),
+        fixture.coordinator.pause().unwrap_err().to_string(),
         "the state store is gone"
     );
     assert_eq!(
-        fixture.coordinator.job_ended("job1").unwrap_err(),
+        fixture
+            .coordinator
+            .job_ended("job1")
+            .unwrap_err()
+            .to_string(),
         "the state store is gone"
     );
     assert!(fixture.store.get(HEAL_NAMESPACE, PAUSED_KEY).is_none());
@@ -1166,7 +1170,10 @@ fn heal_coordinator_does_not_count_a_heal_whose_start_is_refused() {
 fn toggling_a_definition_with_no_edit_keeps_its_error_text() {
     let fixture = Fixture::new();
     assert_eq!(
-        fixture.coordinator.toggle_definition("build"),
+        fixture
+            .coordinator
+            .toggle_definition("build")
+            .map_err(|error| error.to_string()),
         Err("editing a workflow definition's [heal] enabled is not available yet".to_string())
     );
 }
@@ -1808,7 +1815,10 @@ fn a_crash_claim_is_released_once_the_budget_becomes_ready_after_the_start() {
 
     let restarted = fixture.another_coordinator();
     restarted.started().unwrap();
-    assert_eq!(restarted.sweep_claims_due(), None, "no budget: nothing due");
+    assert!(
+        restarted.sweep_claims_due().is_none(),
+        "no budget: nothing due"
+    );
     assert_eq!(queue.only().claim.as_deref(), Some("desk"));
 
     fixture.heal_budget(&queue, "desk", 2);
@@ -1817,9 +1827,8 @@ fn a_crash_claim_is_released_once_the_budget_becomes_ready_after_the_start() {
     assert_eq!(swept.released, vec!["fixes#1".to_string()]);
     let item = queue.only();
     assert_eq!((item.claim, item.done, item.heals), (None, false, 1));
-    assert_eq!(
-        restarted.sweep_claims_due(),
-        None,
+    assert!(
+        restarted.sweep_claims_due().is_none(),
         "swept once: no other due"
     );
 }
@@ -1846,7 +1855,7 @@ fn a_sweep_whose_queue_is_not_ready_stays_due() {
 
     assert_eq!(swept.released, vec!["fixes#1".to_string()]);
     assert_eq!(queue.only().claim, None);
-    assert_eq!(restarted.sweep_claims_due(), None);
+    assert!(restarted.sweep_claims_due().is_none());
 }
 
 // A due sweep never releases the claim of a heal in progress, and a claim end that fails makes
@@ -1867,7 +1876,7 @@ fn a_due_sweep_keeps_a_live_heals_claim_and_a_failed_end_makes_it_due_again() {
         .unwrap();
     assert_eq!(swept, Default::default());
     assert_eq!(queue.only().claim.as_deref(), Some("desk"));
-    assert_eq!(fixture.coordinator.sweep_claims_due(), None);
+    assert!(fixture.coordinator.sweep_claims_due().is_none());
 
     *queue.unreachable.lock().unwrap() = true;
     fixture.coordinator.heal_ended(&heal_id).unwrap();

@@ -341,7 +341,7 @@ impl HealRunStarter {
         if fix_landed {
             coordinator.fix_landed(heal_id)?;
         }
-        coordinator.heal_ended(heal_id)
+        coordinator.heal_ended(heal_id).map_err(String::from)
     }
 }
 

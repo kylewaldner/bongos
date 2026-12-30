@@ -33,6 +33,12 @@ pub enum HealError {
     /// Editing a workflow definition's `[heal] enabled` is not wired up.
     #[error("editing a workflow definition's [heal] enabled is not available yet")]
     DefinitionEditUnavailable,
+    /// No run of that id is known.
+    #[error("no run {run}")]
+    NoRun { run: String },
+    /// The run has no failure to heal.
+    #[error("run {run} has no failure to heal")]
+    RunHasNoFailure { run: String },
     /// A refusal that carries its own text (a lower layer still gives it as a string).
     #[error("{0}")]
     Refused(String),
@@ -122,6 +128,18 @@ mod tests {
         assert_eq!(
             text(HealError::RunHasNoProject { run: "r1".into() }),
             "heal run r1 has no project"
+        );
+    }
+
+    #[test]
+    fn coordinator_variants_keep_their_text() {
+        assert_eq!(
+            HealError::NoRun { run: "r1".into() }.to_string(),
+            "no run r1"
+        );
+        assert_eq!(
+            HealError::RunHasNoFailure { run: "r1".into() }.to_string(),
+            "run r1 has no failure to heal"
         );
     }
 
