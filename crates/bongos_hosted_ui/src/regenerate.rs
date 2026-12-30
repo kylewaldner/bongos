@@ -7,6 +7,7 @@
 //! The choices are in `bongos_hosted::set_up`.
 
 use bongos_forge::{GhForge, RepoRef};
+use bongos_git::gh::{Credentials, GhCommand, GhPolicy};
 use bongos_hosted::scrub::Scrub;
 use bongos_hosted::set_up::{
     Choices, FileChange, PlannedFile, Proposal, RegeneratePlan, Report, apply_regenerate,
@@ -15,7 +16,6 @@ use bongos_hosted::set_up::{
 use bongos_hosted::setup_listing::regenerate_listing;
 use bongos_hosted_model::generate::{FileTarget, WORKFLOWS_DIR};
 use bongos_lanes::github_host::actions_call;
-use smol::process::Command;
 
 use crate::git_writes::GitWrites;
 
@@ -143,7 +143,7 @@ pub fn report_text(plan: &RegeneratePlan, report: &Report, scrub: &Scrub) -> Str
 fn list_workflows(repo: &RepoRef) -> Result<Vec<String>, String> {
     let route = format!("repos/{repo}/contents/{WORKFLOWS_DIR}");
     let output = smol::block_on(
-        Command::new("gh")
+        GhCommand::new("gh", &GhPolicy::PLAIN, Credentials::CliLogin)
             .args(["api", &route, "--jq", ".[].path"])
             .output(),
     )
