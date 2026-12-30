@@ -98,7 +98,6 @@ keep![
     recent_projects::init,
     search::init,
     settings::init,
-    settings_ui::init,
     snippets_ui::init,
     svg_preview::init,
     terminal_view::init,

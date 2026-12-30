@@ -82,8 +82,6 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
         "SettingsEditor",
         "SettingsEditorSubPage",
     ],
-    &["Workspace", "Pane", "SettingsWindow"],
-    &["Workspace", "Pane", "SettingsWindow", "NavigationMenu"],
     &["Workspace", "Pane", "Terminal"],
     &[
         "Workspace",
