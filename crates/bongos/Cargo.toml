@@ -148,6 +148,7 @@ bongos_avy.workspace = true
 bongos_buffer_list.workspace = true
 bongos_buffers.workspace = true
 bongos_buffers_core.workspace = true
+bongos_buffers_model.workspace = true
 bongos_builder.workspace = true
 bongos_authority.workspace = true
 bongos_chat.workspace = true
