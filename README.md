@@ -2196,7 +2196,8 @@ says so. Every verb also refuses under local authority: run `project: hand over 
     `bongos-headless`), `trigger_kind`, `[switches]`, `[caps]` (`account_jobs` 20, `reserve_jobs` 4,
     `total` 16, `kind = { implement = 4 }`, 1 per kind otherwise), `[tokens]` (secret names only:
     `project`, `project_repository`, `actions`, `wake`, `agent`) and `[timing]` (`job_minutes` 330,
-    `stop_new_work_minutes` 210, `max_pause_minutes` 360, and more). Watchers
+    `verify_minutes` 60, the length of the verify job, at least 1 and within
+    `provider_job_limit_minutes`; `stop_new_work_minutes` 210, `max_pause_minutes` 360, and more). Watchers
     (`definitions/watchers/*.toml`, the `stall` and `overrun` built-ins) judge hosted runs from the
     progress they publish.
 - **Set up.** `github: requirements` lists what must exist outside bongos (secret names, the

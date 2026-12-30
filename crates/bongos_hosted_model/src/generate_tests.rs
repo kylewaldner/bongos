@@ -1929,6 +1929,22 @@ fn generate_keyed_cache_is_never_saved_from_a_lane_or_fan_file() {
 }
 
 #[test]
+fn generate_verify_job_times_out_after_verify_minutes() {
+    for (minutes, expected) in [(None, 60), (Some(90), 90)] {
+        let mut fixture = host_is_project();
+        if let Some(minutes) = minutes {
+            fixture.hosted.timing.verify_minutes = minutes;
+        }
+        let (_, files) = with_fan_out(fixture, 0);
+        let content = &get(&files, VERIFY_FILE).content;
+        assert!(
+            content.contains(&format!("    timeout-minutes: {expected}\n")),
+            "{content}"
+        );
+    }
+}
+
+#[test]
 fn generate_keyed_restore_steps_may_fail_and_time_out_after_restore_minutes() {
     for minutes in [5, 7] {
         let mut fixture = keyed_fixture();

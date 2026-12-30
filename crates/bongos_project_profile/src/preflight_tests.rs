@@ -1198,6 +1198,42 @@ mod command_timeout {
     }
 
     #[test]
+    fn a_failed_step_reports_the_last_lines_of_its_output_not_only_the_banner() {
+        let dir = tempfile::tempdir().unwrap();
+        let noisy = script(
+            &dir,
+            "noisy.sh",
+            "echo 'downloading banner'\nfor i in $(seq 1 200); do echo \"progress line $i\"; done\n\
+             echo 'error: the real cause' >&2\nexit 1",
+        );
+        let failure = run(noisy, &dir, Duration::from_secs(120)).unwrap_err();
+        assert!(
+            failure.starts_with("scripts/hang.sh exited with 1: "),
+            "{failure}"
+        );
+        assert!(failure.contains("progress line 200"), "{failure}");
+        assert!(failure.contains("error: the real cause"), "{failure}");
+    }
+
+    #[test]
+    fn a_timed_out_step_reports_the_output_it_wrote_before_it_was_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let slow = script(
+            &dir,
+            "slow.sh",
+            "echo 'progress before the stall'\nexec sleep 600",
+        );
+        let failure = run(slow, &dir, Duration::from_secs(1)).unwrap_err();
+        assert!(
+            failure.starts_with(
+                "install action hang (scripts/hang.sh) did not finish within 1 s and was stopped"
+            ),
+            "{failure}"
+        );
+        assert!(failure.contains("progress before the stall"), "{failure}");
+    }
+
+    #[test]
     fn a_step_that_finishes_within_a_generous_limit_passes() {
         let dir = tempfile::tempdir().unwrap();
         let quick = script(&dir, "quick.sh", "sleep 1");
