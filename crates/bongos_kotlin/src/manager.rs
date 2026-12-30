@@ -42,7 +42,7 @@ use crate::{
 };
 
 /// The name of the language server Kotlin buffers use, whichever server runs behind it.
-pub const ADAPTER_NAME: &str = "kotlin";
+pub use bongos_jdk::KOTLIN_ADAPTER_NAME as ADAPTER_NAME;
 
 pub use crate::versions::EXPIRED_REASON;
 
