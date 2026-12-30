@@ -16,6 +16,13 @@ use crate::cache_key::{self, KeyError};
 /// The hours between timed warm runs of a profile whose `[warm]` gives no `every_hours`.
 pub const DEFAULT_EVERY_HOURS: u32 = 24;
 
+/// Seconds a failed warm run of a key set holds back its retry.
+pub const RETRY_DELAY_SECS: u64 = 600;
+
+/// Failed warm runs of one key set (since the last non-failed run, within `every_hours`) after
+/// which the pass stops retrying and reports.
+pub const MAX_FAILED_TRIES: usize = 3;
+
 const RUN_NAME_PREFIX: &str = "bongos warm ";
 
 /// The name of the warm run of `profile` for `key_set`.
@@ -34,6 +41,16 @@ pub fn parse_run_name(name: &str) -> Option<(&str, &str)> {
     Some((profile, key_set))
 }
 
+/// How a completed warm run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunOutcome {
+    Succeeded,
+    /// Cancelled, usually by a person: backed off like a success.
+    Cancelled,
+    /// Failed, timed out or ended without a known conclusion: retried after a delay.
+    Failed,
+}
+
 /// A completed (finished, failed or cancelled) warm run of a profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WarmRun {
@@ -41,6 +58,8 @@ pub struct WarmRun {
     pub key_set: String,
     /// When the run started, unix seconds.
     pub started_at: u64,
+    /// How the run ended.
+    pub outcome: RunOutcome,
 }
 
 /// One keyed cache's current key.
@@ -77,8 +96,30 @@ impl ProfileWarm {
         u64::from(self.every_hours.unwrap_or(DEFAULT_EVERY_HOURS)) * 3600
     }
 
+    /// Whether a failed run started within `every_secs` of `now` and after the newest
+    /// non-failed run (of any key set), so it may still need a retry.
+    fn recent_failure(&self, now: u64) -> bool {
+        let newest_ok = self
+            .completed
+            .iter()
+            .filter(|run| run.outcome != RunOutcome::Failed)
+            .map(|run| run.started_at)
+            .max();
+        self.completed.iter().any(|run| {
+            run.outcome == RunOutcome::Failed
+                && now.saturating_sub(run.started_at) < self.every_secs()
+                && newest_ok.is_none_or(|ok| run.started_at > ok)
+        })
+    }
+
     fn timer_due(&self, now: u64) -> bool {
-        match self.completed.iter().map(|run| run.started_at).max() {
+        let newest = self
+            .completed
+            .iter()
+            .filter(|run| run.outcome != RunOutcome::Failed)
+            .map(|run| run.started_at)
+            .max();
+        match newest {
             None => true,
             Some(newest) => now.saturating_sub(newest) >= self.every_secs(),
         }
@@ -126,7 +167,7 @@ pub fn needs_keys(profile: &ProfileWarm, now: u64) -> bool {
         (&profile.recorded_tip, &profile.current_tip),
         (Some(recorded), Ok(current)) if recorded == current
     );
-    !(unchanged && !profile.timer_due(now))
+    !(unchanged && !profile.timer_due(now) && !profile.recent_failure(now))
 }
 
 /// Decides which profiles start a warm run.
@@ -172,10 +213,39 @@ pub fn decide(input: &WarmInput) -> WarmDecision {
         } else {
             None
         };
+        let age = |run: &WarmRun| input.now.saturating_sub(run.started_at);
         let backed_off = profile.completed.iter().any(|run| {
             run.key_set == key_set
-                && input.now.saturating_sub(run.started_at) < profile.every_secs()
+                && run.outcome != RunOutcome::Failed
+                && age(run) < profile.every_secs()
         });
+        let newest_ok = profile
+            .completed
+            .iter()
+            .filter(|run| run.key_set == key_set && run.outcome != RunOutcome::Failed)
+            .map(|run| run.started_at)
+            .max();
+        let failed: Vec<&WarmRun> = profile
+            .completed
+            .iter()
+            .filter(|run| {
+                run.key_set == key_set
+                    && run.outcome == RunOutcome::Failed
+                    && age(run) < profile.every_secs()
+                    && newest_ok.is_none_or(|ok| run.started_at > ok)
+            })
+            .collect();
+        let too_soon = failed.iter().any(|run| age(run) < RETRY_DELAY_SECS);
+        let given_up = failed.len() >= MAX_FAILED_TRIES;
+        if reason.is_some() && given_up && !backed_off && !too_soon {
+            out.report.push(format!(
+                "warm `{}`: the warm run failed {} times for this key set; not retrying until it changes or {} hours pass",
+                profile.profile,
+                failed.len(),
+                profile.every_secs() / 3600
+            ));
+        }
+        let backed_off = backed_off || too_soon || given_up;
         let Some(reason) = reason.filter(|_| !backed_off) else {
             out.tips.insert(profile.profile.clone(), tip.clone());
             continue;

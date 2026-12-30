@@ -23,6 +23,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "name",
     "description",
     "start",
+    "token",
     "dispatcher",
     "instances",
     "inputs",
@@ -60,6 +61,7 @@ const NODE_KEYS: &[&str] = &[
     "permissions",
     "gate",
     "use",
+    "token",
     "with",
     "polls",
     "agent",
@@ -266,6 +268,9 @@ pub struct Definition {
     /// The first node. Always set on a definition that is not a dispatcher (parse requires it);
     /// a dispatcher has none.
     pub start: Option<Located<String>>,
+    /// The name of the token of the run's repository every node asks for unless it names its own;
+    /// a node start chooses its token by it while `workflows.scoped_tokens` is on.
+    pub token: Option<Located<String>>,
     /// A dispatcher definition: it declares no nodes or ends and is never driven by the scheduler.
     pub dispatcher: bool,
     /// How many runs of this definition may be active at once in a project; `None` is no limit.
@@ -682,6 +687,9 @@ pub struct Node {
     pub language: Option<String>,
     /// The shipped program node named by `use`.
     pub use_node: Option<Located<String>>,
+    /// The name of the token of the run's repository this node asks for, over the workflow's
+    /// `token`; its start chooses the token by it while `workflows.scoped_tokens` is on.
+    pub token: Option<Located<String>>,
     pub with: toml::Table,
     pub permissions: Option<Permissions>,
     pub output: Vec<OutputField>,
@@ -962,6 +970,8 @@ struct RawDefinition {
     #[serde(default)]
     start: Option<Spanned<String>>,
     #[serde(default)]
+    token: Option<Spanned<String>>,
+    #[serde(default)]
     dispatcher: bool,
     #[serde(default)]
     instances: Option<Spanned<u32>>,
@@ -1106,6 +1116,7 @@ struct RawNode {
     language: Option<String>,
     #[serde(rename = "use")]
     use_node: Option<Spanned<String>>,
+    token: Option<Spanned<String>>,
     #[serde(default)]
     with: toml::Table,
     permissions: Option<Spanned<Permissions>>,
@@ -1426,6 +1437,7 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         name: raw.name,
         description: raw.description,
         start: raw.start.map(|start| located(start, &lines)),
+        token: raw.token.map(|token| located(token, &lines)),
         dispatcher: raw.dispatcher,
         instances,
         instances_line,
@@ -1676,6 +1688,7 @@ fn convert_node(
         script: raw.script.map(|script| located(script, lines)),
         language: raw.language,
         use_node: raw.use_node.map(|use_node| located(use_node, lines)),
+        token: raw.token.map(|token| located(token, lines)),
         with: raw.with,
         permissions: raw.permissions.map(|permissions| {
             let line = lines.line_of(&permissions);

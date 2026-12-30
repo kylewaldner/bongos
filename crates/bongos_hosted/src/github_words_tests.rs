@@ -36,6 +36,7 @@ fn loaded() -> Loaded {
         now: NOW,
         alerts: None,
         held: None,
+        token_section: None,
     }
 }
 
@@ -578,6 +579,7 @@ fn private_host_loaded() -> Loaded {
         now: NOW,
         alerts: None,
         held: None,
+        token_section: None,
     }
 }
 
@@ -678,6 +680,16 @@ fn requirements_of_a_plan_without_a_hosted_kind_exit_zero() {
     let forge = FakeForge::new();
     let text = requirements_of(loaded, &forge, &[]).unwrap();
     assert!(text.contains("no hosted declaration"), "{text}");
+}
+
+#[test]
+fn requirements_of_a_plan_without_a_hosted_kind_still_print_the_token_section() {
+    let mut loaded = loaded();
+    loaded.plan = Default::default();
+    loaded.token_section = Some("tokens: SHIP_TOKEN is required\n".to_string());
+    let forge = FakeForge::new();
+    let text = requirements_of(loaded, &forge, &[]).unwrap();
+    assert!(text.contains("tokens: SHIP_TOKEN is required"), "{text}");
 }
 
 /// A loaded project whose hosted file is `caps_text` under `[caps]`, with one plan kind per name

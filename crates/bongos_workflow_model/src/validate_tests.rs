@@ -2549,3 +2549,38 @@ fn an_unreadable_prompt_file_adds_no_diagnostic() {
     let found = diagnostics_with(&text, &context);
     assert!(!has_errors(&found), "{}", render(&found));
 }
+
+#[test]
+fn token_names_must_be_lowercase_words() {
+    let good = mutate("start = \"triage\"", "start = \"triage\"\ntoken = \"ship\"").replacen(
+        "purpose = \"Decide one-shot or planned\"",
+        "purpose = \"Decide one-shot or planned\"\ntoken = \"work-1_a\"",
+        1,
+    );
+    assert_no_errors(&good);
+
+    let text = mutate(
+        "start = \"triage\"",
+        "start = \"triage\"\ntoken = \"Ship!\"",
+    );
+    assert_error(
+        &text,
+        None,
+        "token = \"Ship!\"",
+        "token name 'Ship!' is not valid",
+    );
+
+    let text = mutate(
+        "purpose = \"Decide one-shot or planned\"",
+        "purpose = \"Decide one-shot or planned\"\ntoken = \"1work\"",
+    );
+    assert_error(
+        &text,
+        Some("triage"),
+        "token = \"1work\"",
+        "token name '1work' is not valid",
+    );
+
+    let text = mutate("start = \"triage\"", "start = \"triage\"\ntoken = \"\"");
+    assert_error(&text, None, "token = \"\"", "token name '' is not valid");
+}

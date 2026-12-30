@@ -2957,6 +2957,81 @@ An issue closed by a person while its need stands is opened again by the next pa
   alerts on: an older engine does not read the table, so the pass it runs opens no issue and closes
   none, and two engines on different releases would disagree about the alerts.
 
+### Named tokens
+
+A code repository can declare more than one token in `definitions/project.toml`, in place of the one
+`token`. A repository declares either `token` or a `tokens` table, never both:
+
+```toml
+[code_repository.app]
+url = "https://github.com/owner/app.git"
+
+[code_repository.app.tokens.work]
+secret = "APP_WORK_TOKEN"
+purpose = "push work branches and open pull requests"
+default = true
+
+[code_repository.app.tokens.ship]
+secret = "APP_SHIP_TOKEN"
+purpose = "merge pull requests to the default branch"
+merges = true
+```
+
+The default token (`work` here) goes to every node, as before. Any other token goes only to a
+workflow version that holds a grant for it, and a node uses exactly one token of a repository. A
+workflow or a node asks for a token by name with `token = "ship"`; the ask never adds a token, so a
+node asking for one its workflow does not hold fails before it starts, with `token ship of app is
+not held by workflow <name> (<layer> layer)`. A name the repository does not declare is refused when
+the run starts. A job that changes a repository, its tokens or `[[token_grants]]` is refused by the
+landing checks: only a person can change them.
+
+A repository with its one `token` and no `tokens` table works as before: a node that asks for a
+token by name uses that token, even while the engine cannot read the grants. For a repository with a
+`tokens` table, a node that asks for a token by name while the grants cannot be read (the engine does
+not hold the project's verified definitions) fails before it starts, naming why.
+
+The shipped merge step of "ship PR", "babysit PR" and "ship group" asks for `ship`. A project that
+uses them writes three grants, each at the definition hash that `github requirements` shows as
+`current hash`, so editing a workflow (or copying it into the project layer) takes its grant away
+until a person grants the new version:
+
+```toml
+[[token_grants]]
+repository = "app"
+token = "ship"
+workflow = "ship PR"
+layer = "shipped"
+hash = "fnv1a64:<hash>"
+
+[[token_grants]]
+repository = "app"
+token = "ship"
+workflow = "babysit PR"
+layer = "shipped"
+hash = "fnv1a64:<hash>"
+
+[[token_grants]]
+repository = "app"
+token = "ship"
+workflow = "ship group"
+layer = "shipped"
+hash = "fnv1a64:<hash>"
+```
+
+The runner's profile binds each secret to a variable (`[[variable]]` with `secret = "APP_WORK_TOKEN"`
+for `GH_TOKEN`, and one for `ship`, for the lane kinds that merge). `github requirements` ends with a
+token section: each token with its purpose, scope, holders (`stale` when a grant is for another
+definition) and the lane kinds that bind it, then the rules to set at the provider:
+
+- Protect `main`: require a pull request and the named checks, and forbid direct and force pushes by
+  the `work` token.
+- Allow only the `ship` token (or its owner) to merge.
+- Give `work` only the scope to push non-main branches and open pull requests, and `ship` the narrowest
+  scope that still merges, limited to the repository.
+
+`workflows.scoped_tokens` is on by default; set it to `false` to give every node the tokens the profile
+binds, as before.
+
 ## Active runners
 
 `runners: show` (`C-c f A`) opens a chart buffer of the runs of the project's lanes and hosted

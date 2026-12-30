@@ -249,6 +249,7 @@ fn remote_takes_the_hosts_of_the_declared_url_over_a_local_origin() {
         name: "r".to_string(),
         url: "https://github.com/o/r.git".to_string(),
         token: "R_TOKEN".to_string(),
+        other_tokens: Vec::new(),
     }];
     assert_eq!(
         task_remote_hosts(&git(root.path()), &binding, &declared),
@@ -360,20 +361,25 @@ fn start_probe(
     .map(|_| ())
 }
 
+/// Polls `kind` until a node finishes and returns how it finished.
+fn wait_finish(kind: &mut ProgramNodes) -> Finish {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(finish) = kind.poll().pop() {
+            return finish;
+        }
+        assert!(Instant::now() < deadline, "the program did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Runs [`PROBE_SCRIPT`] as the `check` node of `binding` and returns how it finished, what it
 /// saw and what its writes did.
 fn probe(binding: &RunBinding, snapshot: &RunnerSnapshot) -> (Finish, Value, String) {
     let mut kind = kind();
     start_probe(&mut kind, binding, snapshot).unwrap();
     let key = NodeKey::new("check", 1);
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let finish = loop {
-        if let Some(finish) = kind.poll().pop() {
-            break finish;
-        }
-        assert!(Instant::now() < deadline, "the program did not finish");
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let finish = wait_finish(&mut kind);
     let scratch = binding
         .worktree
         .run_dir
@@ -645,4 +651,298 @@ fn an_attended_run_asks() {
     let failure = start_with_facts(person, Mode::Ask).unwrap_err();
     assert_eq!(failure.reason, FailureReason::SandboxRequired);
     assert_eq!(failure.node, Some(NodeKey::new("check", 1)));
+}
+
+const TOKEN_FLOW: &str = r#"
+schema = 1
+name = "plain"
+start = "check"
+
+[nodes.check]
+kind = "program"
+script = "check.py"
+permissions = { commands = ["git"] }
+output = { status = { type = "choice", values = ["ready", "waiting"] } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+/// Commits one file in a new repository in its scratch and pushes it to `origin` (which only the
+/// node's git configuration names), then writes its environment and the credential helper git
+/// would ask to `seen.json` in its scratch.
+const PUSH_SCRIPT: &str = "import json, os, subprocess\n\
+scratch = os.environ['TMPDIR']\n\
+repo = os.path.join(scratch, 'work')\n\
+os.mkdir(repo)\n\
+def git(*args):\n    \
+return subprocess.run(['git', '-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test'] + list(args), check=True, capture_output=True, text=True).stdout\n\
+git('init', '-q')\n\
+open(os.path.join(repo, 'a.txt'), 'w').write('a')\n\
+git('add', 'a.txt')\n\
+git('commit', '-q', '-m', 'a')\n\
+git('push', '-q', 'origin', 'HEAD:refs/heads/work-branch')\n\
+helpers = git('config', '--get-all', 'credential.helper').splitlines()\n\
+seen = {'env': dict(os.environ), 'helper': helpers[-1]}\n\
+open(os.path.join(scratch, 'seen.json'), 'w').write(json.dumps(seen))\n\
+with open(os.environ['BONGOS_RESULT'], 'w') as result:\n    \
+json.dump({'status': 'ready'}, result)\n";
+
+/// A run of `plain` in `app` from the project layer whose profile binds both of `app`'s tokens,
+/// with the grants `grants` read at its node's start.
+fn token_binding(root: &Path, grants: crate::token_policy::TokenGrants) -> RunBinding {
+    let mut binding = binding(root, "plain");
+    fs::create_dir_all(&binding.worktree.path).unwrap();
+    binding.setup.env = crate::token_policy_tests::token_edits();
+    binding.setup.repositories = vec!["app".to_string()];
+    binding.setup.gate = Some(crate::token_policy_tests::token_facts("plain", "project"));
+    binding.setup.token_grants = grants;
+    binding.setup.facts = RunFacts {
+        unattended: false,
+        started_by: Some(StartedBy::Person),
+        test_mode: false,
+    };
+    binding
+}
+
+/// Starts the `check` node of `flow` in `binding` with `script` as its script.
+fn start_flow(
+    kind: &mut ProgramNodes,
+    binding: &RunBinding,
+    snapshot: &RunnerSnapshot,
+    flow: &str,
+    script: &str,
+) -> Result<(), Failure> {
+    let definition_dir = binding.attempt_dir.join("definition/0");
+    fs::create_dir_all(&definition_dir).unwrap();
+    fs::write(definition_dir.join("check.py"), script).unwrap();
+    let definition = parse(flow).unwrap();
+    let key = NodeKey::new("check", 1);
+    let state = RunState::default();
+    kind.start(
+        &NodeStart {
+            run: "run-1",
+            definition: &definition,
+            key: &key,
+            try_number: 1,
+            state: &state,
+            budget_left_usd: None,
+            binding: Some(binding),
+            grant: None,
+            resume: None,
+            reply: None,
+            routed: None,
+            frozen: None,
+        },
+        binding,
+        snapshot,
+    )
+    .map(|_| ())
+}
+
+#[test]
+fn node_token_work_alone_reaches_a_program_and_its_git_helper_names_it() {
+    use crate::token_policy_tests::{SHIP_VALUE, WORK_VALUE, read_grants};
+    let root = TempDir::new().unwrap();
+    // The shim refuses a command looked up through a relative or empty `PATH` entry.
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::env::split_paths(&path).filter(|directory| directory.is_absolute()),
+    )
+    .unwrap();
+    let mut env = base_env(root.path());
+    env.insert("PATH".to_string(), path.to_string_lossy().into_owned());
+    let Ok(interpreter) = Interpreter::find(None, &env) else {
+        eprintln!("skipped: no Python 3.8+ on PATH");
+        return;
+    };
+    let snapshot = RunnerSnapshot {
+        interpreter: Some(Ok(interpreter)),
+        base_env: env,
+        programs: ProgramSettings {
+            unsandboxed: Mode::Allow,
+            ..ProgramSettings::default()
+        },
+        ..RunnerSnapshot::default()
+    };
+    let remote = root.path().join("remote.git");
+    git_run(
+        &git(root.path()),
+        root.path(),
+        &["init", "-q", "--bare", &remote.to_string_lossy()],
+    );
+    // Declared for this thread alone, so no other test reads it.
+    let _declared =
+        crate::repo_access::DeclaredOnThisThread::new(vec![crate::repo_access::RepoAccess {
+            name: "app".to_string(),
+            url: remote.to_string_lossy().into_owned(),
+            token: "WORK_TOKEN".to_string(),
+            other_tokens: vec!["SHIP_TOKEN".to_string()],
+        }]);
+    // The workflow holds `ship` too, but no statement asks for it.
+    let binding = token_binding(
+        root.path(),
+        read_grants(vec![crate::token_policy_tests::ship_grant(
+            "plain", "project", "h1",
+        )]),
+    );
+
+    let mut kind = kind();
+    start_flow(&mut kind, &binding, &snapshot, TOKEN_FLOW, PUSH_SCRIPT).unwrap();
+    let finish = wait_finish(&mut kind);
+    assert_eq!(finish.outcome, Ok(json!({ "status": "ready" })));
+
+    let scratch = binding
+        .worktree
+        .run_dir
+        .join(crate::worktrees::SCRATCH_DIR)
+        .join("check")
+        .join(NodeKey::new("check", 1).branch_label())
+        .join("1-1")
+        .join(crate::worktrees::SCRATCH_TMP_DIR);
+    let seen: Value =
+        serde_json::from_str(&fs::read_to_string(scratch.join("seen.json")).unwrap()).unwrap();
+    let seen_env = seen["env"].as_object().unwrap();
+    assert_eq!(seen_env["GH_TOKEN"], json!(WORK_VALUE));
+    assert!(!seen_env.contains_key("SHIP_PAT"));
+    assert!(
+        seen_env
+            .values()
+            .all(|value| !value.as_str().unwrap_or_default().contains(SHIP_VALUE)),
+        "the ship token reached the node"
+    );
+    // The push went to the declared remote (a local path, so git asked no helper), and the one
+    // credential helper git is configured with names `GH_TOKEN`, which holds the work token. The
+    // helper itself is not run here: in a test the engine's executable is the test binary.
+    let pushed = futures::executor::block_on(git(root.path()).run(
+        &remote,
+        &["rev-parse", "--verify", "refs/heads/work-branch"],
+    ));
+    assert!(pushed.is_ok(), "{pushed:?}");
+    let helper = seen["helper"].as_str().unwrap();
+    assert!(helper.ends_with(" --git-credential 'GH_TOKEN'"), "{helper}");
+}
+
+#[test]
+fn node_token_unheld_stale_or_unread_fails_the_node_before_it_starts() {
+    use crate::token_policy::TokenGrants;
+    use crate::token_policy_tests::{read_grants, ship_grant};
+    use bongos_project_repo_model::{Refusal, StaleGrant};
+    let flow = TOKEN_FLOW.replace(
+        "script = \"check.py\"",
+        "script = \"check.py\"\ntoken = \"ship\"",
+    );
+    let not_held = |stale: Option<StaleGrant>| Refusal::NotHeld {
+        token: "ship".to_string(),
+        repository: "app".to_string(),
+        workflow: "plain".to_string(),
+        layer: "project".to_string(),
+        stale: stale.map(Box::new),
+    };
+    let cases = [
+        (read_grants(Vec::new()), not_held(None).to_string()),
+        (
+            read_grants(vec![ship_grant("plain", "project", "h0")]),
+            not_held(Some(StaleGrant {
+                token: "ship".to_string(),
+                workflow: "plain".to_string(),
+                layer: "project".to_string(),
+                granted_hash: "h0".to_string(),
+                current_hash: "h1".to_string(),
+            }))
+            .to_string(),
+        ),
+        (
+            TokenGrants::Unread("the verified project.toml is not readable".to_string()),
+            "token ship is not held by workflow plain: the token grants were not read \
+             (the verified project.toml is not readable)"
+                .to_string(),
+        ),
+    ];
+    for (grants, message) in cases {
+        let root = TempDir::new().unwrap();
+        let binding = token_binding(root.path(), grants);
+        let mut kind = kind();
+        // Past the token check the start would reach the spawn, which fails with `program
+        // interpreter missing`.
+        let failure = start_flow(
+            &mut kind,
+            &binding,
+            &no_python(root.path(), Mode::Allow),
+            &flow,
+            PROBE_SCRIPT,
+        )
+        .unwrap_err();
+        assert_eq!(failure.reason, FailureReason::TokenNotHeld, "{message}");
+        assert_eq!(failure.detail, message);
+        assert!(failure.detail.contains("ship") && failure.detail.contains("plain"));
+        assert_eq!(failure.node, Some(NodeKey::new("check", 1)));
+        assert!(kind.poll().is_empty(), "nothing was started");
+    }
+}
+
+#[test]
+fn node_token_undeclared_fails_a_lane_run_at_its_node() {
+    use crate::dispatch::{AppRunner, RunnerInputs};
+    use crate::runtime::{RunSpec, Runtime};
+    use crate::token_policy::FixedTokenGrants;
+    use crate::token_policy_tests::read_grants;
+    use bongos_project_repo_model::Refusal;
+    use bongos_workflow_model::{Event, Limits};
+
+    let root = TempDir::new().unwrap();
+    let flow = TOKEN_FLOW.replace(
+        "script = \"check.py\"",
+        "script = \"check.py\"\ntoken = \"release\"",
+    );
+    // A lane's run: nothing checked its tokens when it started.
+    let mut binding = token_binding(root.path(), Default::default());
+    binding.setup.lane = Some(bongos_workflow_model::LaneRef {
+        id: "lane-1".to_string(),
+        kind: "build".to_string(),
+    });
+    binding.setup.facts.started_by = Some(StartedBy::Lane);
+    let definition_dir = binding.attempt_dir.join("definition/0");
+    fs::create_dir_all(&definition_dir).unwrap();
+    fs::write(definition_dir.join("check.py"), PROBE_SCRIPT).unwrap();
+
+    let mut runner = AppRunner::new(RunnerInputs::new(no_python(root.path(), Mode::Allow)));
+    runner.kinds_mut().set_program(Box::new(kind()));
+    let mut runtime = Runtime::new(Limits::default(), runner);
+    runtime.set_token_grants(Box::new(FixedTokenGrants::new(read_grants(Vec::new()))));
+    runtime
+        .add(RunSpec {
+            id: "run-1".to_string(),
+            definition: parse(&flow).unwrap(),
+            attempt_dir: binding.attempt_dir.clone(),
+            loop_bound: 5,
+        })
+        .unwrap();
+    runtime.bind("run-1", binding);
+    runtime.tick();
+
+    let events = runtime.events("run-1").unwrap();
+    let failure = events
+        .iter()
+        .find_map(|event| match event {
+            Event::NodeFinished { key, failure, .. } if key.node == "check" => failure.clone(),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the node did not fail: {events:#?}"));
+    assert_eq!(failure.reason, FailureReason::TokenNotHeld);
+    assert_eq!(
+        failure.detail,
+        Refusal::Undeclared {
+            token: "release".to_string(),
+            repository: "app".to_string(),
+            workflow: "plain".to_string(),
+        }
+        .to_string()
+    );
+    // No process: the only start recorded has no pid.
+    assert!(events.iter().all(|event| !matches!(
+        event,
+        Event::NodeStarted { pid, .. } if *pid != 0
+    )));
 }

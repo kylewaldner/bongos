@@ -20,6 +20,7 @@ mod remote;
 pub mod removal;
 mod split;
 mod summary;
+mod token_grants;
 
 pub use bongos_work_model::{Author, AuthorKind, PersonAtKeyboard};
 pub use change_record::{
@@ -28,7 +29,8 @@ pub use change_record::{
 };
 pub use declared::{
     CODE_REPOSITORY_TABLE, DeclaredRepository, GATE_LAYERS, GATES_TABLE, GateRule, MERGE_METHODS,
-    declaration_problems, declared_repositories, gate_rules,
+    RepositoryToken, TOKEN_GRANTS_TABLE, TokenGrant, declaration_problems, declaration_warnings,
+    declared_repositories, gate_rules, token_grants,
 };
 pub use definitions::{
     DefinitionNode, DefinitionOp, DefinitionTree, Problem, RelPath, StateLookup, task_parses,
@@ -41,6 +43,7 @@ pub use split::{
     reserved_keys_in, split,
 };
 pub use summary::{ChangeSummary, EdgeChange, EdgeKind, FileChange, Finding, summarize};
+pub use token_grants::{Choice, Held, Refusal, StaleGrant, TokenFacts, choose, held};
 
 #[cfg(test)]
 mod authority_tests;
@@ -74,3 +77,5 @@ mod split_tests;
 mod summary_tests;
 #[cfg(test)]
 mod test_trees;
+#[cfg(test)]
+mod token_grants_tests;
