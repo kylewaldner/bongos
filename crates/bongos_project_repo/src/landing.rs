@@ -1170,9 +1170,10 @@ impl ProjectRepo {
                     self.engine.emit(
                         change_id,
                         LandingEvent::Waiting {
-                            reason: LandingWait::relayed(
-                                approval.waiting_reason().unwrap_or_default(),
-                            ),
+                            reason: approval
+                                .pending_reason()
+                                .map(|pending| LandingWait::Approval { pending })
+                                .unwrap_or_else(|| LandingWait::relayed(String::new())),
                             approvals: rows.len(),
                         },
                     );

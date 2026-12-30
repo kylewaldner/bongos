@@ -75,7 +75,7 @@ text_matches = 0
 
 [crates.bongos_graph]
 string_results = 29
-text_matches = 9
+text_matches = 7
 
 [crates.bongos_graph_model]
 string_results = 16
@@ -175,7 +175,7 @@ text_matches = 0
 
 [crates.bongos_project_repo]
 string_results = 25
-text_matches = 2
+text_matches = 1
 
 [crates.bongos_project_repo_model]
 string_results = 18
@@ -279,7 +279,7 @@ text_matches = 0
 
 [crates.bongos_work_engine]
 string_results = 18
-text_matches = 1
+text_matches = 0
 
 [crates.bongos_work_model]
 string_results = 1
