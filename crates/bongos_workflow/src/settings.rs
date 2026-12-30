@@ -75,7 +75,7 @@ pub struct WorkflowsSettings {
     /// `workflows.branch_files`: whether a node may declare `files` (default true).
     pub branch_files: bool,
     /// `workflows.scoped_tokens`: whether merge and push steps use the narrowest token a
-    /// repository declares for them (default false).
+    /// repository declares for them (default true).
     pub scoped_tokens: bool,
 }
 
