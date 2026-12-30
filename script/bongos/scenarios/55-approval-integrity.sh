@@ -120,6 +120,7 @@ go_top() {
 
 view_lists() { dump_view; [ -n "$(view_title "$1")" ]; }
 wait_listed() {
+  focus_editor
   go_top
   poll 40 "$1 in the Work view" view_lists "$1" || fail "$1 is not in the Work view: $(cat "$VIEW_FILE")"
 }
