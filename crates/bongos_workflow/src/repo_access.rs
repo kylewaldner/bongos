@@ -73,12 +73,31 @@ pub fn declared() -> Vec<RepoAccess> {
     merge_declared(open.map(|read| read()).unwrap_or_default(), snapshot)
 }
 
+/// Every repository the open projects or the settings declare, by name, with or without a URL or
+/// a token: the names of [`declared`], then those [`merge_is_ship`] knows.
+pub fn declared_names() -> Vec<String> {
+    let mut names: Vec<String> = declared().into_iter().map(|access| access.name).collect();
+    #[cfg(test)]
+    if TEST_DECLARED.with(|declared| declared.borrow().is_some()) {
+        names.extend(TEST_NAMES.with(|names| names.borrow().clone()));
+        return names;
+    }
+    for (name, _) in known_ships() {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 #[cfg(test)]
 thread_local! {
     /// What [`declared`] answers on this thread in place of the process's lists, while a
     /// [`DeclaredOnThisThread`] lives.
     static TEST_DECLARED: std::cell::RefCell<Option<Vec<RepoAccess>>> =
         const { std::cell::RefCell::new(None) };
+    /// The names [`declared_names`] adds to those of `TEST_DECLARED` on this thread.
+    static TEST_NAMES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Makes [`declared`] answer `declared` on this thread until it is dropped, so a test never
@@ -89,7 +108,14 @@ pub(crate) struct DeclaredOnThisThread(());
 #[cfg(test)]
 impl DeclaredOnThisThread {
     pub(crate) fn new(declared: Vec<RepoAccess>) -> Self {
+        Self::with_names(declared, Vec::new())
+    }
+
+    /// Also makes [`declared_names`] answer `names` after the names of `declared`, as for
+    /// repositories declared without a URL or a token.
+    pub(crate) fn with_names(declared: Vec<RepoAccess>, names: Vec<String>) -> Self {
         TEST_DECLARED.with(|cell| *cell.borrow_mut() = Some(declared));
+        TEST_NAMES.with(|cell| *cell.borrow_mut() = names);
         Self(())
     }
 }
@@ -98,6 +124,7 @@ impl DeclaredOnThisThread {
 impl Drop for DeclaredOnThisThread {
     fn drop(&mut self) {
         TEST_DECLARED.with(|cell| *cell.borrow_mut() = None);
+        TEST_NAMES.with(|cell| cell.borrow_mut().clear());
     }
 }
 
@@ -135,6 +162,12 @@ pub fn set_open_ships(read: impl Fn() -> Ships + Send + Sync + 'static) {
 /// `own` (the task's own `merge_is_ship`) when set, else its repository's, as the open projects
 /// declare it or else the settings have it.
 pub fn merge_is_ship(repositories: &[String], own: Option<bool>) -> bool {
+    ships_on_merge(&known_ships(), repositories, own)
+}
+
+/// Each repository's `merge_is_ship` as the open projects declare it, then the settings' entries
+/// of other names: every repository declared, with or without a URL or a token.
+fn known_ships() -> Ships {
     let open = OPEN_SHIPS.read().unwrap_or_else(|e| e.into_inner()).clone();
     let mut known = open.map(|read| read()).unwrap_or_default();
     for entry in SHIPS.read().unwrap_or_else(|e| e.into_inner()).iter() {
@@ -142,7 +175,7 @@ pub fn merge_is_ship(repositories: &[String], own: Option<bool>) -> bool {
             known.push(entry.clone());
         }
     }
-    ships_on_merge(&known, repositories, own)
+    known
 }
 
 /// [`merge_is_ship`] over `known`: the task's repository is the first of `repositories`, else the

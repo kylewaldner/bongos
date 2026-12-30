@@ -148,10 +148,13 @@ impl TokenRefusal {
 /// [`TokenGrants::Unread`] only the default is held: a node or workflow that asks for a token by
 /// name is refused, naming why the grants were not read, and otherwise the edits keep no token
 /// but the defaults, as [`defaults_only`] tells them apart with `declared` (the repositories
-/// [`crate::repo_access::declared`] gives).
+/// [`crate::repo_access::declared`] gives). The run's repository is refused there only when it is
+/// neither in `declared` nor in `declared_names` (what [`crate::repo_access::declared_names`]
+/// gives): one declared without a token or a URL has no token to tell apart.
 pub fn node_edits(
     edits: Vec<EnvEdit>,
     declared: &[RepoAccess],
+    declared_names: &[String],
     grants: &TokenGrants,
     facts: Option<&GateFacts>,
     workflow_statement: Option<&str>,
@@ -176,6 +179,7 @@ pub fn node_edits(
             // told from other secrets, so its node holds no token at all: it is refused.
             if let Some(repository) = facts.and_then(|facts| facts.repository.as_deref())
                 && !declared.iter().any(|access| access.name == repository)
+                && !declared_names.iter().any(|name| name == repository)
             {
                 return Err(refuse(
                     DEFAULT_TOKEN,
@@ -362,13 +366,17 @@ pub fn node_edits_for(
     definition: &Definition,
     node: &str,
 ) -> Result<NodeEdits, TokenRefusal> {
-    let declared = match binding.setup.token_grants {
-        TokenGrants::Unread(_) => crate::repo_access::declared(),
-        _ => Vec::new(),
+    let (declared, declared_names) = match binding.setup.token_grants {
+        TokenGrants::Unread(_) => (
+            crate::repo_access::declared(),
+            crate::repo_access::declared_names(),
+        ),
+        _ => (Vec::new(), Vec::new()),
     };
     node_edits(
         binding.setup.env_edits(),
         &declared,
+        &declared_names,
         &binding.setup.token_grants,
         binding.setup.gate.as_ref(),
         definition.token.as_ref().map(|token| token.value.as_str()),
