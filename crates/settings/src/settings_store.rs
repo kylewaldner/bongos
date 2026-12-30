@@ -791,10 +791,6 @@ impl SettingsStore {
         pick: fn(&'a SettingsContent) -> Option<T>,
         include_target_file: bool,
     ) -> (SettingsFile, Option<T>) {
-        // todo(settings_ui): Add a metadata field for overriding the "overrides" tag, for contextually different settings
-        //  e.g. disable AI isn't overridden, or a vec that gets extended instead or some such
-
-        // todo(settings_ui) cache all files
         let all_files = self.get_all_files();
         let mut found_file = false;
 

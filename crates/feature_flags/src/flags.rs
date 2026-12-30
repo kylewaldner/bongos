@@ -31,13 +31,3 @@ impl FeatureFlag for ProjectPanelUndoRedoFeatureFlag {
     }
 }
 register_feature_flag!(ProjectPanelUndoRedoFeatureFlag);
-
-/// Shows the "LLM Providers" sub-page, where API keys and settings for LLM
-/// providers are configured, in the settings UI.
-pub struct AgentSettingsUiFeatureFlag;
-
-impl FeatureFlag for AgentSettingsUiFeatureFlag {
-    const NAME: &'static str = "agent-settings-ui";
-    type Value = PresenceFlag;
-}
-register_feature_flag!(AgentSettingsUiFeatureFlag);

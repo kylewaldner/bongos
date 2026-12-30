@@ -8306,7 +8306,6 @@ version = "0.1.0"
 dependencies = [
  "collections",
  "feature_flags_macros",
- "fs",
  "gpui",
  "inventory",
  "schemars",
