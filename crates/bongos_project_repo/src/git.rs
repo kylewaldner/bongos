@@ -5,32 +5,10 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-/// The message of [`GitError::GitMissing`].
-const GIT_MISSING: &str =
-    "git is not installed (needed for project repositories); install git and try again";
+pub use bongos_git::GitError;
 
 pub const DEFAULT_IDENTITY_NAME: &str = "bongos";
 pub const DEFAULT_IDENTITY_EMAIL: &str = "bongos@localhost";
-
-#[derive(Debug, thiserror::Error)]
-pub enum GitError {
-    #[error("git is not installed (needed for project repositories); install git and try again")]
-    GitMissing,
-    #[error("running git {args}: {message}")]
-    Spawn { args: String, message: String },
-    #[error("git {args} failed: {stderr}")]
-    Failed { args: String, stderr: String },
-    /// The repository git would use in the directory was written by a sandboxed job.
-    #[error("{message}")]
-    Refused { message: String },
-}
-
-impl GitError {
-    /// The text a person sees when git is missing.
-    pub fn missing_message() -> &'static str {
-        GIT_MISSING
-    }
-}
 
 /// Who a commit made by bongos is by.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,31 +70,6 @@ pub struct ListedCommit {
     /// Every parent, the first one first.
     pub parents: Vec<String>,
 }
-
-/// The environment variables that make git work on another repository, index, object store,
-/// configuration, history or attributes than the one in the directory it runs in, or read
-/// pathspecs differently. They are removed from the inherited environment of every command.
-const REDIRECTING_VARIABLES: [&str; 19] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_INDEX_FILE",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_NAMESPACE",
-    "GIT_PREFIX",
-    "GIT_ATTR_SOURCE",
-    "GIT_SHALLOW_FILE",
-    "GIT_GRAFT_FILE",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_LITERAL_PATHSPECS",
-    "GIT_GLOB_PATHSPECS",
-    "GIT_NOGLOB_PATHSPECS",
-    "GIT_ICASE_PATHSPECS",
-];
 
 /// A located git binary.
 #[derive(Clone, Debug)]
@@ -235,86 +188,40 @@ impl Git {
         args: Vec<OsString>,
         stdin: Option<Vec<u8>>,
     ) -> Result<Vec<u8>, GitError> {
-        use futures::AsyncWriteExt as _;
-
-        let shown = args
-            .iter()
-            .map(|arg| arg.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let spawn_error = |error: std::io::Error| GitError::Spawn {
-            args: shown.clone(),
-            message: error.to_string(),
-        };
         refuse_job_written_repository(directory, &self.job_roots)?;
         let mut command = self.command(directory, index, args);
-        let output = match stdin {
-            None => command.output().await.map_err(spawn_error)?,
-            Some(input) => {
-                command
-                    .stdin(util::command::Stdio::piped())
-                    .stdout(util::command::Stdio::piped())
-                    .stderr(util::command::Stdio::piped());
-                let mut child = command.spawn().map_err(spawn_error)?;
-                let mut pipe = child.stdin.take();
-                // Written while the output is read, so a large answer never fills its pipe and
-                // stalls the writer.
-                let feed = async move {
-                    if let Some(pipe) = pipe.as_mut() {
-                        pipe.write_all(&input).await?;
-                        pipe.close().await?;
-                    }
-                    drop(pipe);
-                    Ok::<(), std::io::Error>(())
-                };
-                let (fed, output) = futures::join!(feed, child.output());
-                let output = output.map_err(spawn_error)?;
-                if output.status.success() {
-                    fed.map_err(spawn_error)?;
-                }
-                output
-            }
-        };
+        command.kill_on_drop(false);
+        if let Some(input) = stdin {
+            command.stdin(input);
+        }
+        let output = command.output().await.map_err(|error| GitError::Spawn {
+            args: command.shown(),
+            message: error.to_string(),
+        })?;
         if output.status.success() {
             Ok(output.stdout)
         } else {
             Err(GitError::Failed {
-                args: shown,
+                args: command.shown(),
                 stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
             })
         }
     }
 
     /// A git command with `args` in `directory`, with `GIT_INDEX_FILE` set to `index` when
-    /// given. The variables that point git at another repository, index or configuration are
-    /// removed from the inherited environment first, so the command works on `directory` and
-    /// nothing else, whatever environment the process runs in (a git hook, for one, sets
-    /// `GIT_DIR` and `GIT_INDEX_FILE`).
+    /// given, over the repository environment policy: the variables that point git at another
+    /// repository, index or configuration are removed from the inherited environment, so the
+    /// command works on `directory` and nothing else, whatever environment the process runs in
+    /// (a git hook, for one, sets `GIT_DIR` and `GIT_INDEX_FILE`).
     fn command(
         &self,
         directory: &Path,
         index: Option<&Path>,
         args: Vec<OsString>,
-    ) -> util::command::Command {
-        let mut command = util::command::new_command(&self.binary);
-        for name in REDIRECTING_VARIABLES {
-            command.env_remove(name);
-        }
-        for (name, _) in std::env::vars_os() {
-            let numbered = name.to_str().is_some_and(|name| {
-                name.starts_with("GIT_CONFIG_KEY_") || name.starts_with("GIT_CONFIG_VALUE_")
-            });
-            if numbered {
-                command.env_remove(name);
-            }
-        }
-        // Replacement refs (`git replace`) would make an object read as another one, so what a
-        // commit holds could differ from what its id names.
-        command
-            .current_dir(directory)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .args(args);
+    ) -> bongos_git::GitCommand {
+        let mut command =
+            bongos_git::GitCommand::new(&self.binary, &bongos_git::EnvPolicy::REPOSITORY);
+        command.current_dir(directory).args(args);
         if let Some(index) = index {
             command.env("GIT_INDEX_FILE", index);
         }
@@ -334,31 +241,27 @@ impl Git {
         args: Vec<OsString>,
         timeout: impl std::future::Future<Output = ()>,
     ) -> Result<String, GitError> {
-        use futures::FutureExt as _;
-
-        let shown = args
-            .iter()
-            .map(|arg| arg.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join(" ");
         refuse_job_written_repository(directory, &self.job_roots)?;
-        let mut command = self.command(directory, None, args);
-        command
-            .stdin(util::command::Stdio::null())
-            .kill_on_drop(true);
-        // Dropping the output future drops the child, which kills it.
-        let output = command.output().fuse();
-        let timeout = timeout.fuse();
-        futures::pin_mut!(output, timeout);
-        let output = futures::select_biased! {
-            output = output => output.map_err(|error| GitError::Spawn {
-                args: shown.clone(),
-                message: error.to_string(),
-            })?,
-            () = timeout => {
+        let command = self.command(directory, None, args);
+        let timed_out = std::sync::atomic::AtomicBool::new(false);
+        let output = command
+            .output_until(async {
+                timeout.await;
+                timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+            .await;
+        let output = match output {
+            Ok(output) => output,
+            Err(_) if timed_out.load(std::sync::atomic::Ordering::SeqCst) => {
                 return Err(GitError::Failed {
-                    args: shown,
+                    args: command.shown(),
                     stderr: "timed out; the git process was stopped".to_string(),
+                });
+            }
+            Err(error) => {
+                return Err(GitError::Spawn {
+                    args: command.shown(),
+                    message: error.to_string(),
                 });
             }
         };
@@ -366,7 +269,7 @@ impl Git {
             Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
         } else {
             Err(GitError::Failed {
-                args: shown,
+                args: command.shown(),
                 stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
             })
         }
@@ -1202,8 +1105,6 @@ impl Git {
         args: Vec<OsString>,
         timeout: impl std::future::Future<Output = ()>,
     ) -> Result<(bool, String, String), PushFailure> {
-        use futures::FutureExt as _;
-
         refuse_job_written_repository(directory, &self.job_roots)
             .map_err(|error| PushFailure::Other(error.to_string()))?;
         let ssh_chosen = std::env::var_os("GIT_SSH_COMMAND").is_some()
@@ -1218,21 +1119,23 @@ impl Git {
         ];
         full.extend(args);
         let mut command = self.command(directory, None, full);
-        command
-            .env("LC_ALL", "C")
-            .stdin(util::command::Stdio::null())
-            .kill_on_drop(true);
+        command.env("LC_ALL", "C");
         if !ssh_chosen {
             command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
         }
-        // Dropping the output future drops the child, which kills it.
-        let output = command.output().fuse();
-        let timeout = timeout.fuse();
-        futures::pin_mut!(output, timeout);
-        let output = futures::select_biased! {
-            output = output => output
-                .map_err(|error| PushFailure::Other(format!("running git: {error}")))?,
-            () = timeout => return Err(PushFailure::Unreachable),
+        let timed_out = std::sync::atomic::AtomicBool::new(false);
+        let output = command
+            .output_until(async {
+                timeout.await;
+                timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+            .await;
+        let output = match output {
+            Ok(output) => output,
+            Err(_) if timed_out.load(std::sync::atomic::Ordering::SeqCst) => {
+                return Err(PushFailure::Unreachable);
+            }
+            Err(error) => return Err(PushFailure::Other(format!("running git: {error}"))),
         };
         Ok((
             output.status.success(),
@@ -1526,7 +1429,7 @@ pub(crate) fn refuse_job_written_repository_with(
 }
 
 /// The git directory git would discover from `directory` (none of the redirecting variables are
-/// set; see [`REDIRECTING_VARIABLES`]): the nearest ancestor holding a `.git` directory, the
+/// set; see [`bongos_git::EnvPolicy::REPOSITORY`]): the nearest ancestor holding a `.git` directory, the
 /// target of a `.git` file's `gitdir:` line, or an ancestor that is itself a git directory (a bare
 /// repository). A `.git` file that cannot be read stands for itself, so a job root around it still
 /// refuses it.
