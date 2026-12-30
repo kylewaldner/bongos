@@ -3775,6 +3775,36 @@ mod settings_entry {
     }
 
     #[gpui::test]
+    async fn a_project_settings_file_that_cannot_be_created_opens_nothing(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| {
+            bongos_settings_editor::init(cx);
+        });
+        let (workspace, mut cx) = window_in(&app_state, cx).await;
+        // A file where the settings folder belongs, so the folder cannot be created.
+        app_state
+            .fs
+            .as_fake()
+            .insert_file("/root/.bongos", b"in the way".to_vec())
+            .await;
+        cx.run_until_parked();
+
+        cx.dispatch_action(zed_actions::OpenProjectSettings);
+        cx.run_until_parked();
+
+        assert_eq!(active_file(&workspace, &cx), None, "no editor opened");
+        assert_eq!(editor_items(&workspace, &mut cx), 0);
+        assert!(
+            !fs::Fs::is_file(
+                app_state.fs.as_ref(),
+                Path::new("/root/.bongos/settings.json")
+            )
+            .await,
+            "no settings file was made"
+        );
+    }
+
+    #[gpui::test]
     async fn open_settings_at_a_project_target_opens_that_worktrees_file(cx: &mut TestAppContext) {
         let (workspace, mut cx) = window_with(|_| Vec::new(), cx).await;
         let worktree_id = workspace.read_with(&cx, |workspace, cx| {
