@@ -1626,6 +1626,19 @@ fn generate_alerts_on_adds_only_the_alert_token_to_the_dispatcher_env() {
         };
         assert_eq!(paths(&on), paths(&off));
         for (on, off) in on.iter().zip(&off) {
+            if on.path == VERIFY_FILE {
+                // The Verify step gains the token on its own env; the job env does not.
+                assert!(!job_env(&on.content).contains(&"ALERTS_TOKEN".to_string()));
+                assert_eq!(on.content.matches("ALERTS_TOKEN").count(), 2);
+                let at = on.content.find("ALERTS_TOKEN").unwrap();
+                let step = on.content[..at].rfind("      - name:").unwrap();
+                assert!(on.content[step..].starts_with("      - name: Verify\n"));
+                assert_eq!(
+                    body_lines(&on.content).len(),
+                    body_lines(&off.content).len() + 1
+                );
+                continue;
+            }
             if on.path != DISPATCH_FILE {
                 assert_eq!(on, off, "{} changed with alerts on", on.path);
                 assert!(!on.content.contains("ALERTS_TOKEN"), "{}", on.path);

@@ -5460,6 +5460,126 @@ mod alerts_after_pass {
         assert_eq!(store.alerts().expect("a record").open.len(), 1);
     }
 
+    fn verify_record(passed: bool) -> bongos_hosted::dispatch::VerifyRecord {
+        bongos_hosted::dispatch::VerifyRecord {
+            nonce: "n1".to_string(),
+            passed,
+            checks: vec![bongos_hosted::dispatch::VerifyCheck {
+                name: "sandbox".to_string(),
+                passed,
+                reason: "probe".to_string(),
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn verify_alerts(
+        forge: &FakeForge,
+        store: &Store,
+        settings: &HostedSettings,
+        values: &BTreeMap<String, String>,
+        record: &bongos_hosted::dispatch::VerifyRecord,
+    ) -> Vec<String> {
+        let plan = private_with_host().build().expect("a plan");
+        let origin = slug(PROJECT_REPO);
+        let env = |name: &str| values.get(name).cloned();
+        crate::github_host::verify_alerts(
+            forge,
+            store,
+            settings,
+            &plan,
+            Some(&origin),
+            PROJECT,
+            record,
+            &env,
+        )
+    }
+
+    #[test]
+    fn a_failed_verify_with_the_token_opens_one_failed_verify_issue() {
+        let forge = host(true);
+        let store = Store::default();
+        let lines = verify_alerts(
+            &forge,
+            &store,
+            &settings(),
+            &token_env(),
+            &verify_record(false),
+        );
+        let open = open_issues(&forge);
+        assert_eq!(open.len(), 1, "{lines:?} {open:?}");
+        assert_eq!(store.alerts().expect("a record").open.len(), 1);
+    }
+
+    #[test]
+    fn a_second_failed_verify_opens_no_duplicate() {
+        let forge = host(true);
+        let store = Store::default();
+        let failed = verify_record(false);
+        verify_alerts(&forge, &store, &settings(), &token_env(), &failed);
+        verify_alerts(&forge, &store, &settings(), &token_env(), &failed);
+        assert_eq!(open_issues(&forge).len(), 1);
+        assert_eq!(forge.issues(&slug(ALERT_REPO)).len(), 1);
+    }
+
+    #[test]
+    fn a_passing_verify_closes_only_the_failed_verify_issue() {
+        let forge = host(true);
+        let store = Store::default();
+        halt(&store, "t1");
+        run(
+            &forge,
+            &store,
+            &settings(),
+            &report_of(&store),
+            &token_env(),
+            &CallOptions::default(),
+        );
+        assert_eq!(open_issues(&forge).len(), 1);
+        verify_alerts(
+            &forge,
+            &store,
+            &settings(),
+            &token_env(),
+            &verify_record(false),
+        );
+        assert_eq!(open_issues(&forge).len(), 2);
+        verify_alerts(
+            &forge,
+            &store,
+            &settings(),
+            &token_env(),
+            &verify_record(true),
+        );
+        let open = open_issues(&forge);
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert!(
+            !open[0].title.to_lowercase().contains("verify"),
+            "{:?}",
+            open[0].title
+        );
+    }
+
+    #[test]
+    fn a_failed_verify_with_alerts_off_or_no_token_calls_nothing() {
+        let forge = host(true);
+        let store = Store::default();
+        let failed = verify_record(false);
+        let lines = verify_alerts(
+            &forge,
+            &store,
+            &HostedSettings::default(),
+            &token_env(),
+            &failed,
+        );
+        assert!(lines.is_empty());
+        let lines = verify_alerts(&forge, &store, &settings(), &BTreeMap::new(), &failed);
+        assert!(lines.is_empty());
+        assert!(forge.calls().is_empty(), "{:?}", forge.calls());
+        assert_eq!(*store.reads.lock().unwrap(), 0);
+        assert_eq!(*store.swaps.lock().unwrap(), 0);
+    }
+
     #[test]
     fn the_project_visibility_is_read_with_the_pass_call_never_the_alert_token() {
         let forge = host(true);

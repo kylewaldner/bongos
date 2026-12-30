@@ -1004,3 +1004,52 @@ fn verify_the_write_probe_names_the_permission_and_uses_the_default_token() {
     repository.url = "/some/path".into();
     assert!(probe_push(&forge, &repository, &env).is_ok());
 }
+
+#[test]
+fn verify_the_alert_hook_runs_before_the_record_and_its_lines_are_logged() {
+    let plan = plan_solo();
+    let store = Store::default();
+    let mut lines = Vec::new();
+    let mut seen = Vec::new();
+    let code = run_verify_job_with(
+        &input(plan, "n9"),
+        &mut Checks::default(),
+        &reader(BTreeMap::new()),
+        &store,
+        &mut |record| {
+            seen.push((record.passed, store.swaps.get(), store.verify().is_some()));
+            vec!["alerts: opened".to_string()]
+        },
+        &mut |line| lines.push(line.to_string()),
+    );
+    assert_eq!(code, EXIT_FAILED);
+    assert_eq!(seen, vec![(false, 0, false)]);
+    assert_eq!(store.swaps.get(), 1);
+    assert!(
+        lines.iter().any(|line| line.contains("alerts: opened")),
+        "{lines:?}"
+    );
+    assert!(lines.last().unwrap().contains("written for nonce n9"));
+}
+
+#[test]
+fn verify_a_hook_that_reports_failure_does_not_change_the_exit_code() {
+    let plan = plan_solo();
+    let files = host_files(&plan);
+    let store = Store::default();
+    let mut lines = Vec::new();
+    let code = run_verify_job_with(
+        &input(plan, "n"),
+        &mut Checks::default(),
+        &reader(files),
+        &store,
+        &mut |_| vec!["alerts: the alert repository is unreachable: offline".to_string()],
+        &mut |line| lines.push(line.to_string()),
+    );
+    assert_eq!(code, EXIT_PASSED);
+    assert_eq!(store.swaps.get(), 1);
+    assert!(
+        lines.iter().any(|line| line.contains("unreachable")),
+        "{lines:?}"
+    );
+}

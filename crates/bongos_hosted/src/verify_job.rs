@@ -410,6 +410,19 @@ pub fn run_verify_job(
     store: &dyn PassStore,
     log: &mut dyn FnMut(&str),
 ) -> i32 {
+    run_verify_job_with(input, checks, read_file, store, &mut |_| Vec::new(), log)
+}
+
+/// [`run_verify_job`] with `alerts`, called with the finished record before it is written (so the
+/// record stays the last write); the lines it returns are logged. It never changes the exit code.
+pub fn run_verify_job_with(
+    input: &VerifyInput,
+    checks: &mut dyn RunnerChecks,
+    read_file: &dyn Fn(&str) -> Result<String, String>,
+    store: &dyn PassStore,
+    alerts: &mut dyn FnMut(&VerifyRecord) -> Vec<String>,
+    log: &mut dyn FnMut(&str),
+) -> i32 {
     let record = run_checks(input, checks, read_file);
     for check in &record.checks {
         let word = if check.passed { "passed" } else { "FAILED" };
@@ -417,6 +430,9 @@ pub fn run_verify_job(
             "github verify-job: {}: {word}, {}",
             check.name, check.reason
         ));
+    }
+    for line in alerts(&record) {
+        log(&format!("github verify-job: {line}"));
     }
     match write_record(store, &record) {
         Ok(()) => {

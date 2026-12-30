@@ -5016,6 +5016,49 @@ pub(crate) struct AfterPass<'a> {
 /// A pass that ended early (`failure` set, as a rate limit leaves it) still syncs, but its plan
 /// and watchers saw too little to close a held dispatch or a watcher's issue.
 pub(crate) fn alerts_after_pass(after: AfterPass<'_>) -> Vec<String> {
+    if !after.settings.alerts.is_on() {
+        return Vec::new();
+    }
+    let collected = bongos_hosted::alert_needs::collect(&need_inputs(&after).inputs());
+    let key = RecordKey::Hosted(bongos_hosted_model::alerts::ALERTS_RECORD.to_string());
+    let stored = after.report.records.get(&key).cloned();
+    sync_alert_record(
+        &AlertSyncCx {
+            forge: after.forge,
+            pass_call: after.pass_call,
+            store: after.store,
+            now: after.now,
+            env: after.env,
+            settings: after.settings,
+            plan: after.plan,
+            project: after.project,
+            project_repository: after.project_repository,
+        },
+        &collected,
+        stored,
+    )
+}
+
+/// What [`sync_alert_record`] needs besides the needs and the stored alert record.
+pub(crate) struct AlertSyncCx<'a> {
+    pub(crate) forge: &'a dyn bongos_forge::Forge,
+    pub(crate) pass_call: &'a CallOptions,
+    pub(crate) store: &'a dyn PassStore,
+    pub(crate) now: u64,
+    pub(crate) env: &'a dyn Fn(&str) -> Option<String>,
+    pub(crate) settings: &'a HostedSettings,
+    pub(crate) plan: &'a HostedPlan,
+    pub(crate) project: &'a str,
+    pub(crate) project_repository: Option<&'a RepoRef>,
+}
+
+/// Syncs the alert repository with `collected` and swaps `hosted/alerts` at the version of
+/// `stored` (a lost swap reads it again and syncs once more). Returns the `alerts:` lines.
+pub(crate) fn sync_alert_record(
+    after: &AlertSyncCx<'_>,
+    collected: &bongos_hosted::alert_needs::Collected,
+    stored: Option<bongos_hosted::dispatch::Stored>,
+) -> Vec<String> {
     use bongos_hosted::alert_sync::{ALERT_CHECK_EVERY, SyncInput, sync};
     use bongos_hosted_model::alerts::{ALERTS_RECORD, AlertsRecord, SyncOutcome as Outcome};
 
@@ -5037,7 +5080,6 @@ pub(crate) fn alerts_after_pass(after: AfterPass<'_>) -> Vec<String> {
     };
     let alert_call = CallOptions::with_token(bongos_forge::Token::new(token));
 
-    let collected = bongos_hosted::alert_needs::collect(&need_inputs(&after).inputs());
     let scrub = bongos_hosted::scrub::for_alerts(
         after.plan,
         after.project_repository,
@@ -5056,7 +5098,7 @@ pub(crate) fn alerts_after_pass(after: AfterPass<'_>) -> Vec<String> {
     );
 
     let key = RecordKey::Hosted(ALERTS_RECORD.to_string());
-    let mut stored = after.report.records.get(&key).cloned();
+    let mut stored = stored;
     let mut lines = Vec::new();
     for attempt in 0..2 {
         let record = match stored
@@ -5095,7 +5137,7 @@ pub(crate) fn alerts_after_pass(after: AfterPass<'_>) -> Vec<String> {
             probe_repos: probe_repos.clone(),
             project_private,
             project_id: after.project,
-            collected: &collected,
+            collected: collected,
             record: record.as_ref(),
             settings: alerts,
             scrub: &scrub_text,
@@ -5854,6 +5896,53 @@ pub(crate) async fn runner_checks(
     })
 }
 
+/// The verify job's alert hook: with alerts on and the alert token set, syncs the failed-verify
+/// need of `record` (a pass closes it). Does nothing otherwise: no forge call, no record read.
+pub(crate) fn verify_alerts(
+    forge: &dyn bongos_forge::Forge,
+    store: &dyn PassStore,
+    settings: &HostedSettings,
+    plan: &HostedPlan,
+    project_repository: Option<&RepoRef>,
+    project: &str,
+    record: &bongos_hosted::dispatch::VerifyRecord,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    if !settings.alerts.is_on() {
+        return Vec::new();
+    }
+    let token_set = settings
+        .alerts
+        .token
+        .as_deref()
+        .and_then(env)
+        .is_some_and(|value| !value.is_empty());
+    if !token_set {
+        return Vec::new();
+    }
+    let key = RecordKey::Hosted(bongos_hosted_model::alerts::ALERTS_RECORD.to_string());
+    let stored = match store.read_fresh(std::slice::from_ref(&key)) {
+        Ok(mut records) => records.remove(&key),
+        Err(error) => return vec![format!("alerts: the alert record was not read: {error}")],
+    };
+    let now = unix_now();
+    sync_alert_record(
+        &AlertSyncCx {
+            forge,
+            pass_call: &actions_call(),
+            store,
+            now,
+            env,
+            settings,
+            plan,
+            project,
+            project_repository,
+        },
+        &bongos_hosted::alert_needs::verify_collected(record),
+        stored,
+    )
+}
+
 /// `github verify-job`: the verify job on this runner. Every check runs, then the record
 /// is written by one swap ([`bongos_hosted::verify_job`]). A record that says failed is an error
 /// with the job's lines, so the workflow step fails.
@@ -5897,6 +5986,9 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
             state: remote.state.clone(),
             code: None,
         };
+        let alert_settings = loaded.hosted.clone();
+        let alert_plan = loaded.plan.clone();
+        let alert_origin = loaded.options.project_repository.clone();
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
             let forge = GhForge::new();
@@ -5917,9 +6009,28 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
             };
             let mut checks = checks;
             let mut lines = Vec::new();
-            let code = run_verify_job(&input, &mut checks, &read_file, &state, &mut |line| {
-                lines.push(line.to_string())
-            });
+            let alert_forge = GhForge::new();
+            let env = |name: &str| std::env::var(name).ok();
+            let mut alerts = |record: &bongos_hosted::dispatch::VerifyRecord| {
+                verify_alerts(
+                    &alert_forge,
+                    &state,
+                    &alert_settings,
+                    &alert_plan,
+                    alert_origin.as_ref(),
+                    &project,
+                    record,
+                    &env,
+                )
+            };
+            let code = bongos_hosted::verify_job::run_verify_job_with(
+                &input,
+                &mut checks,
+                &read_file,
+                &state,
+                &mut alerts,
+                &mut |line| lines.push(line.to_string()),
+            );
             tx.send((code, lines)).ok();
         });
         let (code, lines) = rx

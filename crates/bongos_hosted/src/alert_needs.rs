@@ -661,25 +661,41 @@ fn time_limits(items: &[FixItem], needs: &mut Vec<Need>) {
     }
 }
 
+/// The need a failed verify record makes.
+fn verify_failed_need(record: &VerifyRecord) -> Need {
+    let evidence = record
+        .checks
+        .iter()
+        .filter(|check| !check.passed)
+        .map(|check| format!("{}: {}", check.name, check.reason))
+        .collect();
+    Need::new(
+        NeedKind::VerifyFailed,
+        VERIFY_SUBJECT,
+        "The verify run of the hosted files failed",
+        evidence,
+        "bongos github set-up",
+    )
+    .with_window(SET_UP_ROUTE)
+}
+
+/// What the verify job itself knows: the failed-verify need when `record` failed, and only that
+/// kind seen whole, so a pass closes the failed-verify issue and no other kind's.
+pub fn verify_collected(record: &VerifyRecord) -> Collected {
+    Collected {
+        needs: if record.passed {
+            Vec::new()
+        } else {
+            vec![verify_failed_need(record)]
+        },
+        complete: BTreeSet::from([NeedKind::VerifyFailed]),
+    }
+}
+
 fn verify(input: &NeedInputs, needs: &mut Vec<Need>) {
     let failed = input.verify_failed.filter(|record| !record.passed);
     if let Some(record) = failed {
-        let evidence = record
-            .checks
-            .iter()
-            .filter(|check| !check.passed)
-            .map(|check| format!("{}: {}", check.name, check.reason))
-            .collect();
-        needs.push(
-            Need::new(
-                NeedKind::VerifyFailed,
-                VERIFY_SUBJECT,
-                "The verify run of the hosted files failed",
-                evidence,
-                "bongos github set-up",
-            )
-            .with_window(SET_UP_ROUTE),
-        );
+        needs.push(verify_failed_need(record));
         return;
     }
     // A failed verify is told once, as a failed verify; only a hold with no failure behind it is
