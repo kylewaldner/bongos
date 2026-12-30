@@ -31,28 +31,22 @@ impl Fixture {
         }
     }
 
+    // Blocking is fine here: the fixtures are made before, or between, the steps of a test.
+    #[allow(clippy::disallowed_methods)]
     fn git(&self, directory: &Path, args: &[&str]) -> String {
-        let mut command = util::command::new_command("git");
-        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
-            command.env_remove(name);
-        }
-        command
-            .current_dir(directory)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        let isolation = bongos_test_support::git::Isolation::new();
+        let output = isolation
+            .command_in(directory)
             .env("HOME", &self.home)
             .args([
-                "-c",
-                "user.name=test",
-                "-c",
-                "user.email=test@localhost",
                 "-c",
                 "init.defaultBranch=main",
                 "-c",
                 "commit.gpgsign=false",
             ])
-            .args(args);
-        let output = smol::block_on(command.output()).unwrap();
+            .args(args)
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "git {args:?} failed: {}",

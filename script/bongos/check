@@ -166,6 +166,10 @@ run_check "hosted seam" python3 "$here/hosted-seam-check"
 run_check "shared core helpers" python3 "$here/core-helpers-check" "$BONGOS_ROOT"
 run_check "core-helpers-check self-test" python3 "$here/fixtures/core_helpers_check_test.py"
 
+# Raw git and gh spawns stay under their recorded ceilings (git-layer-ceilings): one git and gh layer.
+run_check "git layer check self-test" python3 "$here/fixtures/git_layer_check_test.py"
+run_check "one git and gh layer" python3 "$here/git-layer-check" "$BONGOS_ROOT"
+
 # HTTP integrations, Markdown structure and server downloads stay in their shared crates.
 run_check "integration core self-test" python3 "$here/fixtures/integration_core_check_test.py"
 run_check "integration core guard" python3 "$here/integration-core-check" "$BONGOS_ROOT"

@@ -11,6 +11,7 @@ use bongos_approvals_model::{
     LandedEvidence, LandingState, Method, OUTSIDE_VERIFIED_PATH, RowState,
     UNATTENDED_WITHOUT_SETTING, WeakerReason, sign_grant_with, trailer_text,
 };
+use bongos_git::EnvPolicy;
 use bongos_project_repo_model::Author;
 use bongos_project_repo_model::hosted_approvals::unattended_line;
 use chrono::{DateTime, Duration, Utc};
@@ -460,11 +461,9 @@ fn plain_git_commit(
     let main = main_commit(repo);
     let tree = run_git(repo, &["rev-parse", &format!("{main}^{{tree}}")]);
     let date = format!("{} +0000", at.timestamp());
-    let mut command = util::command::new_command(repo.git().binary());
+    let mut command = bongos_git::GitCommand::new(repo.git().binary(), &EnvPolicy::PLAIN);
     command
         .current_dir(&repo.location().repository)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_INDEX_FILE")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_COMMITTER_DATE", &date)

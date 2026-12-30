@@ -1108,21 +1108,15 @@ fn fifos_and_changes_through_read_only_descriptors_are_checked() {
     reason = "a test fixture runs git to make a real repository"
 )]
 fn git(home: &Path, dir: &Path, args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new("git")
-        .current_dir(dir)
+    let isolation = bongos_test_support::git::Isolation::new();
+    let output = isolation
+        .command_in(dir)
         .env("HOME", home)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
         .args([
             "-c",
             "core.fsmonitor=false",
             "-c",
             "core.hooksPath=/dev/null",
-        ])
-        .args([
-            "-c",
-            "user.name=test",
-            "-c",
-            "user.email=test@example.invalid",
         ])
         .args(args)
         .output()

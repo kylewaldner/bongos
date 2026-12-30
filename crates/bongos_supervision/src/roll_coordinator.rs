@@ -1654,7 +1654,7 @@ pub struct ProjectRepoRoll(pub ProjectRepo);
 impl ProjectRepoRoll {
     fn git(&self, args: &[&str]) -> Result<String, String> {
         let repository = &self.0.location().repository;
-        futures::executor::block_on(self.0.git().run(repository, args))
+        bongos_git::run_blocking(self.0.git().run(repository, args))
             .map_err(|error| error.to_string())
     }
 

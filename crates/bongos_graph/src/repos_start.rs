@@ -335,9 +335,12 @@ impl ExtraRepositories {
 
     /// Runs git with `args` in `directory`; its trimmed output, or its error output.
     async fn git(&self, directory: &Path, args: &[&str]) -> Result<String, String> {
-        let output = util::command::new_command("git")
-            .current_dir(directory)
-            .envs(self.env.iter().map(|(key, value)| (key, value)))
+        let mut command = bongos_git::GitCommand::new("git", &bongos_git::EnvPolicy::PLAIN);
+        command.current_dir(directory);
+        for (key, value) in &self.env {
+            command.env(key, value);
+        }
+        let output = command
             .args(args.iter().map(OsString::from))
             .output()
             .await

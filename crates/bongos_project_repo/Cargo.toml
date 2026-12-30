@@ -21,6 +21,7 @@ anyhow.workspace = true
 bongos_approvals_model.workspace = true
 bongos_confine.workspace = true
 bongos_definitions_check_model.workspace = true
+bongos_git.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_redact.workspace = true
 bongos_work_model = { workspace = true, features = ["gpui"] }
@@ -48,6 +49,7 @@ tempfile = { workspace = true, optional = true }
 which.workspace = true
 
 [dev-dependencies]
+bongos_git = { workspace = true, features = ["test-support"] }
 bongos_redact = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["gpui", "test-support"] }
 gpui = { workspace = true, features = ["test-support"] }

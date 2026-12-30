@@ -3,8 +3,10 @@
 
 use std::{
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Output,
 };
+
+use bongos_git::{EnvPolicy, GitCommand};
 
 use crate::{FileContent, ForgeError, RepoInfo, RepoRef};
 
@@ -14,18 +16,14 @@ pub(crate) fn bare_path(base: &Path, repo: &RepoRef) -> PathBuf {
 }
 
 /// Runs git in `bare` with no global or system configuration, so the answer never depends on the
-/// machine's git setup.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "GhForge runs on background threads and needs a killable child with a hard timeout"
-)]
+/// machine's git setup. Blocks; the fake forge is called off the main thread.
 fn git(bare: &Path, args: &[&str]) -> Result<Output, ForgeError> {
-    Command::new("git")
+    GitCommand::new("git", &EnvPolicy::PLAIN)
         .current_dir(bare)
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
+        .output_blocking()
         .map_err(|error| ForgeError::Other(format!("git did not run: {error}")))
 }
 
