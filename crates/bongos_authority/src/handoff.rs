@@ -218,7 +218,7 @@ impl LocalStateSource for ExporterState {
                 let path = path.as_unix_str();
                 let read = match namespace.as_str() {
                     QUEUES_EXPORTER => queue_record(path, &text).map(|record| vec![record]),
-                    TRIGGERS_EXPORTER => trigger_records(path, &text),
+                    TRIGGERS_EXPORTER => trigger_records(path, &text, &self.engine),
                     LANES_EXPORTER => lane_records(path, &text, &self.engine),
                     GROUPS_EXPORTER => group_record(path, &text).map(|record| vec![record]),
                     _ => ledger_entry(path, &text).map(|entry| {
@@ -309,18 +309,41 @@ pub(crate) fn group_file(group: &str) -> Result<RelPathBuf> {
     Ok(RelPath::unix(&format!("{GROUPS_EXPORTER}/{group}.toml"))?.to_rel_path_buf())
 }
 
-/// The trigger records of the triggers file: one per entry of its `trigger` table, without the
-/// marker of a firing in flight.
-fn trigger_records(path: &str, text: &str) -> Result<Vec<(RecordKey, String)>> {
+/// The trigger records of the triggers file: a mark (the hosted record's layout, never the local
+/// record) for each entry of its `trigger` table that has a last slot or tip to carry over;
+/// the other triggers get no record, so the first sighting on the remote creates it.
+fn trigger_records(path: &str, text: &str, engine: &EngineId) -> Result<Vec<(RecordKey, String)>> {
     if path != TRIGGERS_EXPORTER {
         bail!("{path} is not a file of the triggers state");
     }
     let mut table: toml::Table = text.parse().context("reading the triggers")?;
     let mut records = Vec::new();
     for (name, value) in entries(&mut table, "trigger")? {
-        let mut record = entry_table(value);
-        record.remove("firing");
-        records.push((checked(RecordKey::Trigger(name))?, body_of(&record)?));
+        let record = entry_table(value);
+        let parses = |field: &str| {
+            record
+                .get(field)
+                .and_then(toml::Value::as_str)
+                .filter(|text| DateTime::parse_from_rfc3339(text).is_ok())
+        };
+        let tip = record.get("last_tip").and_then(toml::Value::as_str);
+        let slot = parses("last_slot");
+        if slot.is_none() && tip.is_none() {
+            continue;
+        }
+        let slot = slot
+            .or_else(|| parses("last_fired"))
+            .or_else(|| parses("first_evaluated"))
+            .unwrap_or("1970-01-01T00:00:00Z");
+        let mut mark = toml::Table::new();
+        mark.insert("sequence".to_string(), toml::Value::Integer(1));
+        mark.insert("last_slot".to_string(), toml::Value::from(slot));
+        mark.insert("engine".to_string(), toml::Value::try_from(engine)?);
+        mark.insert("marked_at".to_string(), toml::Value::Integer(0));
+        if let Some(tip) = tip {
+            mark.insert("tip".to_string(), toml::Value::from(tip));
+        }
+        records.push((checked(RecordKey::Trigger(name))?, body_of(&mark)?));
     }
     Ok(records)
 }

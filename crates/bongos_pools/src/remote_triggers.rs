@@ -135,13 +135,16 @@ pub fn trigger_key(name: &str) -> Result<RecordKey> {
 }
 
 fn mark_in(fresh: &Fresh, key: &RecordKey) -> Result<Option<TriggerMark>> {
-    fresh
-        .get(key)
-        .map(|record| {
-            toml::from_str(&record.body)
-                .with_context(|| format!("reading the record {}", key.ref_name()))
-        })
-        .transpose()
+    Ok(fresh.get(key).and_then(|record| match toml::from_str(&record.body) {
+            Ok(mark) => Some(mark),
+            Err(error) => {
+                log::warn!(
+                    "trigger record {} does not read as a mark; treated as unmarked, the first sighting replaces it: {error}",
+                    key.ref_name()
+                );
+                None
+            }
+        }))
 }
 
 /// The write of `mark` at `key`, at the version `fresh` read.
