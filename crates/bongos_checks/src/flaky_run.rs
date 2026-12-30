@@ -88,7 +88,7 @@ use crate::flaky_history::{
 };
 use crate::pin::{Pin, PinPathError};
 use crate::pools::CheckClock;
-use crate::process::StopHandle;
+use bongos_core::cancel::CancelToken;
 
 /// Why a test is unclassified when a rerun ran on another tree than the failed record's.
 pub const TREE_CHANGED: &str = "the tree changed while rerunning";
@@ -115,7 +115,7 @@ pub(crate) struct FailedRow<'a> {
     pub writer: &'a StateWriter,
     /// The record the row just ended with.
     pub record: &'a EvidenceRecord,
-    pub stop: &'a StopHandle,
+    pub stop: &'a CancelToken,
     /// The engine's clock; the hosted base budget is measured on it.
     pub clock: &'a dyn CheckClock,
     /// Whether this process is the hosted runner, whose base phase has a budget.
@@ -146,7 +146,7 @@ pub(crate) enum Classified {
 /// the outcome onto the record.
 pub(crate) async fn classify_failed<F, Fut>(failed: FailedRow<'_>, mut rerun: F) -> Classified
 where
-    F: FnMut(Params, StartedBy, StopHandle) -> Fut,
+    F: FnMut(Params, StartedBy, CancelToken) -> Fut,
     Fut: Future<Output = Option<EvidenceRecord>>,
 {
     let record = failed.record;
@@ -227,7 +227,7 @@ where
             };
         }
     }
-    if failed.stop.is_stopped() {
+    if failed.stop.is_cancelled() {
         return Classified::Stopped;
     }
     let included = history_included(record, failed.included);
@@ -518,7 +518,7 @@ async fn tip_phase<F, Fut>(
     rerun: &mut F,
 ) -> Option<Tips>
 where
-    F: FnMut(Params, StartedBy, StopHandle) -> Fut,
+    F: FnMut(Params, StartedBy, CancelToken) -> Fut,
     Fut: Future<Output = Option<EvidenceRecord>>,
 {
     let record = failed.record;
@@ -527,7 +527,7 @@ where
         changed: BTreeSet::new(),
     };
     loop {
-        if failed.stop.is_stopped() {
+        if failed.stop.is_cancelled() {
             return None;
         }
         let plans = plan(
@@ -562,7 +562,7 @@ where
             failed.stop.clone(),
         )
         .await;
-        if failed.stop.is_stopped() {
+        if failed.stop.is_cancelled() {
             return None;
         }
         let result = match &ran {
@@ -605,7 +605,7 @@ async fn base_phase<F, Fut>(
     rerun: &mut F,
 ) -> Option<BTreeMap<String, Result<Vec<Rerun>, String>>>
 where
-    F: FnMut(Params, StartedBy, StopHandle) -> Fut,
+    F: FnMut(Params, StartedBy, CancelToken) -> Fut,
     Fut: Future<Output = Option<EvidenceRecord>>,
 {
     let record = failed.record;
@@ -622,7 +622,7 @@ where
     // Why the phase ended before the plan was done.
     let mut ended: Option<String> = None;
     loop {
-        if failed.stop.is_stopped() {
+        if failed.stop.is_cancelled() {
             return None;
         }
         let plans = plan(record, registry, policy, history, tip, &done);
@@ -648,11 +648,11 @@ where
             TreeKind::Base,
             at.clone(),
         );
-        let part = StopHandle::default();
+        let part = CancelToken::default();
         let out_of_time = Cell::new(false);
         let running = rerun(params.clone(), record.started_by.clone(), part.clone());
         let ran = run_part(running, &part, failed, deadline, &out_of_time).await;
-        if failed.stop.is_stopped() {
+        if failed.stop.is_cancelled() {
             return None;
         }
         if out_of_time.get() {
@@ -709,7 +709,7 @@ where
 /// awaited to its end, so its trees and leases go as for any check.
 async fn run_part<Fut>(
     running: Fut,
-    part: &StopHandle,
+    part: &CancelToken,
     failed: &FailedRow<'_>,
     deadline: Option<Instant>,
     out_of_time: &Cell<bool>,
@@ -731,8 +731,8 @@ where
         }
     };
     let stopper = async {
-        select(pin!(failed.stop.stopped()), pin!(timer)).await;
-        part.stop();
+        select(pin!(failed.stop.cancelled()), pin!(timer)).await;
+        part.cancel();
     };
     let mut running = pin!(running);
     match select(running.as_mut(), pin!(stopper)).await {

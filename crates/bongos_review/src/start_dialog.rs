@@ -135,10 +135,14 @@ fn record_path(worktree: &Path) -> Result<PathBuf, String> {
 
 fn write_record(worktree: &Path, oid: &str) -> Result<(), String> {
     let path = record_path(worktree)?;
-    let partial = path.with_extension("partial");
-    std::fs::write(&partial, format!("{oid}\n"))
-        .and_then(|()| std::fs::rename(&partial, &path))
-        .map_err(|error| format!("could not record the head in {}: {error}", path.display()))
+    bongos_core::fs::write_atomic_with_options(
+        &path,
+        format!("{oid}\n").as_bytes(),
+        bongos_core::fs::WriteOptions {
+            mode: bongos_core::fs::FileMode::KeepOrUmask,
+        },
+    )
+    .map_err(|error| format!("could not record the head in {}: {error}", path.display()))
 }
 
 /// Whether the worktree at `worktree` may move to `head`: its status is empty and its `HEAD` is

@@ -12,18 +12,17 @@ use anyhow::Result;
 use bongos_buffers_core::live::{self, BufferKind};
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
 use bongos_minibuffer::ReadKeyView;
+use bongos_test_window::FakeItem;
 use editor::{Editor, MultiBufferOffset, SelectionEffects, ToOffset as _};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, IntoElement, Render, SharedString, Task, TestAppContext, Window,
-    WindowHandle,
+    AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Entity, Focusable, SharedString,
+    Task, TestAppContext, Window, WindowHandle,
 };
 use project::Project;
 use serde_json::json;
 use settings::SettingsStore;
 use workspace::{
-    AppState, MultiWorkspace, OpenOptions, Pane, SaveIntent, Workspace,
-    item::{Item, ItemHandle},
+    AppState, MultiWorkspace, OpenOptions, Pane, SaveIntent, Workspace, item::ItemHandle,
 };
 
 use crate::kinds::file;
@@ -37,33 +36,6 @@ struct State {
 }
 
 struct TestKind(Rc<State>);
-
-struct TestView {
-    focus_handle: FocusHandle,
-    name: SharedString,
-}
-
-impl EventEmitter<()> for TestView {}
-
-impl Focusable for TestView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl Render for TestView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
-}
-
-impl Item for TestView {
-    type Event = ();
-
-    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
-        self.name.clone()
-    }
-}
 
 impl BufferKind for TestKind {
     fn kind_name(&self) -> &'static str {
@@ -88,11 +60,8 @@ impl BufferKind for TestKind {
         _: &mut Window,
         cx: &mut App,
     ) -> Option<Box<dyn ItemHandle>> {
-        let name = self.0.name.clone().into();
-        Some(Box::new(cx.new(|cx| TestView {
-            focus_handle: cx.focus_handle(),
-            name,
-        })))
+        let name = self.0.name.clone();
+        Some(Box::new(cx.new(|cx| FakeItem::new(name, cx))))
     }
 
     fn kill_check(&self, _: &App) -> KillCheck {

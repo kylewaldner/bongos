@@ -220,6 +220,7 @@ bongos_definition_reader = { path = "crates/bongos_definition_reader" }
 bongos_definitions_check = { path = "crates/bongos_definitions_check" }
 bongos_definitions_check_model = { path = "crates/bongos_definitions_check_model" }
 bongos_confine = { path = "crates/bongos_confine" }
+bongos_core = { path = "crates/bongos_core" }
 bongos_diagram = { path = "crates/bongos_diagram" }
 bongos_diagram_model = { path = "crates/bongos_diagram_model" }
 bongos_diagram_share = { path = "crates/bongos_diagram_share" }
@@ -295,6 +296,8 @@ bongos_markdown_model = { path = "crates/bongos_markdown_model" }
 bongos_terminal = { path = "crates/bongos_terminal" }
 bongos_terminal_capture = { path = "crates/bongos_terminal_capture" }
 bongos_terraform = { path = "crates/bongos_terraform" }
+bongos_test_support = { path = "crates/bongos_test_support" }
+bongos_test_window = { path = "crates/bongos_test_window" }
 bongos_undo_tree = { path = "crates/bongos_undo_tree" }
 bongos_undo_tree_model = { path = "crates/bongos_undo_tree_model" }
 bongos_version = { path = "crates/bongos_version" }

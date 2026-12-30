@@ -1,12 +1,11 @@
 use bongos_emacs::actions::UniversalArgument;
+use bongos_test_window::{Options, app_with_window};
 use editor::Editor;
 use gpui::{
     AppContext as _, Entity, Focusable as _, KeyBinding, TestAppContext, VisualTestContext,
-    WindowHandle,
 };
-use project::Project;
 use terminal_view::TerminalView;
-use workspace::{AppState, MultiWorkspace, Pane, SplitDirection, Workspace};
+use workspace::{Pane, SplitDirection, Workspace};
 
 use crate::actions::SwitchWindow;
 use crate::picker::is_picking;
@@ -14,21 +13,15 @@ use crate::test_support::{add_editor, add_side_window, add_terminal, split_cente
 
 /// A workspace in a multi-workspace window, which installs the workspace's action handlers.
 async fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext) {
-    let params = cx.update(AppState::test);
-    cx.update(|cx| {
-        theme_settings::init(theme::LoadThemes::JustBase, cx);
-        editor::init(cx);
-        bongos_emacs::init(cx);
-        crate::init(cx);
-    });
-    let project = Project::test(params.fs.clone(), [], cx).await;
-    let window: WindowHandle<MultiWorkspace> =
-        cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-    let workspace = window
-        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
-        .unwrap();
-    let cx = VisualTestContext::from_window(window.into(), cx);
-    (workspace, cx)
+    let world = app_with_window(
+        cx,
+        Options::default().paint(false).before(|cx| {
+            bongos_emacs::init(cx);
+            crate::init(cx);
+        }),
+    )
+    .await;
+    (world.workspace, world.cx)
 }
 
 /// `count` center panes, each showing a new editor, with focus in the first one.

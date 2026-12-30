@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Fails when a copy of a bongos_core helper is added outside bongos_core.
+
+Counts, in the .rs files under <root>/crates (skipping crates/bongos_core, crates/fs and target
+directories), the definitions of helpers that bongos_core owns, and compares each count with its
+ceiling in the ceilings file (lines `<kind> <max>: <reason>`). A count above its ceiling fails; a
+count below it passes and prints the number to record. Usage: core-helpers-check <root> [ceilings]
+Standard library only.
+"""
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True
+
+SKIPPED = ("crates/bongos_core/", "crates/fs/")
+
+# kind -> a regex matched against each line with its comments blanked.
+KINDS = {
+    "atomic_write": re.compile(r"\bfn\s+(?:write_atomic\w*|write_atomically|atomic_write|replace_file)\b"),
+    "fs_rename": re.compile(r"\bfs::rename\s*\("),
+    "clock_trait": re.compile(r"\btrait\s+\w*Clock\b"),
+    "fake_clock": re.compile(r"\b(?:struct|impl)\b.*?\b(?:(?:Fake|Fixed|Test)\w*Clock|NoWait)\b"),
+    "formatter": re.compile(r"\bfn\s+(?:age_ago|format_elapsed|format_age|duration_text|ago|minutes_ago|open_for)\b"),
+    "process_probe": re.compile(r"\bfn\s+(?:process_is|pid_alive|process_start_time)\b"),
+    "stop_cancel": re.compile(r"\bstruct\s+(?:StopHandle|Cancel)\b"),
+}
+# Kinds whose test files are not counted: a test renames files to set up a case, or names a helper ago.
+NOT_IN_TESTS = {"fs_rename", "formatter"}
+ADVICE = "use bongos_core (see CLAUDE.md, Shared core helpers)"
+
+
+def strip_comment(line):
+    return re.sub(r"//.*", "", line)
+
+
+def is_test_file(rel):
+    name = os.path.basename(rel)
+    return name.endswith("_tests.rs") or name == "tests.rs" or "/tests/" in rel
+
+
+def scan(root):
+    """The (path, line) hits of each kind under root/crates."""
+    hits = {kind: [] for kind in KINDS}
+    crates = os.path.join(root, "crates")
+    for base, dirs, files in os.walk(crates):
+        dirs[:] = [d for d in dirs if d not in ("target", ".git")]
+        for name in files:
+            if not name.endswith(".rs"):
+                continue
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            if rel.startswith(SKIPPED):
+                continue
+            kinds = {k: p for k, p in KINDS.items() if not (k in NOT_IN_TESTS and is_test_file(rel))}
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                for number, line in enumerate(handle, 1):
+                    code = strip_comment(line)
+                    for kind, pattern in kinds.items():
+                        if pattern.search(code):
+                            hits[kind].append((rel, number))
+    return hits
+
+
+def read_ceilings(path):
+    ceilings = {}
+    with open(path, encoding="utf-8") as handle:
+        for raw in handle:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            match = re.match(r"(\w+)\s+(\d+)\s*:\s*(.+)$", line)
+            if not match:
+                raise ValueError(f"bad ceilings line: {line}")
+            ceilings[match.group(1)] = int(match.group(2))
+    return ceilings
+
+
+def main(argv):
+    if len(argv) not in (2, 3):
+        print("usage: core-helpers-check <root> [ceilings]", file=sys.stderr)
+        return 2
+    here = os.path.dirname(os.path.abspath(__file__))
+    ceilings = read_ceilings(argv[2] if len(argv) == 3 else os.path.join(here, "core-helpers-ceilings"))
+    hits = scan(argv[1])
+    failed = False
+    for kind in KINDS:
+        count, ceiling = len(hits[kind]), ceilings.get(kind, 0)
+        if count > ceiling:
+            failed = True
+            for rel, number in hits[kind]:
+                print(f"{rel}:{number}: {kind}")
+            print(f"bongos: {kind} has {count} copies, ceiling {ceiling}: {ADVICE}")
+        elif count < ceiling:
+            print(f"bongos: {kind} is down to {count} (ceiling {ceiling}): lower it in script/bongos/core-helpers-ceilings")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

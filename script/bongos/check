@@ -162,6 +162,10 @@ run_check "hosted seam self-test" python3 "$here/fixtures/hosted_seam_test.py"
 
 run_check "hosted seam" python3 "$here/hosted-seam-check"
 
+# Copies of the helpers bongos_core owns stay under their recorded ceilings (core-helpers-ceilings).
+run_check "shared core helpers" python3 "$here/core-helpers-check" "$BONGOS_ROOT"
+run_check "core-helpers-check self-test" python3 "$here/fixtures/core_helpers_check_test.py"
+
 run_check "retired code self-test" python3 "$here/fixtures/retired_code_test.py"
 
 # Claude is the one agent runtime: no Codex variants or runner, and no empty exported placeholder in a bongos crate.
@@ -191,5 +195,9 @@ headless_excluded() {
   cargo_plain python3 "$here/headless-excluded-check" "$here/headless-excluded-crates" "$BONGOS_ROOT/crates"
 }
 run_check "headless graph" headless_excluded
+
+run_check "test-support self-test" python3 "$here/fixtures/test_support_check_test.py"
+
+run_check "test-support guard" "$here/test-support-check"
 
 SUMMARY="all checks ok"

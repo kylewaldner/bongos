@@ -428,6 +428,37 @@ pub fn profile_keymap_for_platform(
     parts
 }
 
+/// The bindings of every part of a base keymap's profile, in load order, with their sources. A
+/// derived leader part parses its Emacs keymap once here.
+pub fn profile_key_bindings(
+    base_keymap: BaseKeymap,
+    vim_enabled: bool,
+    macos: bool,
+    meta: MetaModifier,
+    cx: &App,
+) -> Vec<KeyBinding> {
+    let parts = profile_keymap_for_platform(base_keymap, vim_enabled, macos, meta);
+    // Under Command as Meta, the rows the Emacs and overrides parts translate take their first
+    // keystroke away from the default part and from the overrides' own other rows.
+    let mut taken = std::collections::HashSet::new();
+    if meta == MetaModifier::Command {
+        for part in &parts {
+            taken.extend(
+                part.translated_first_keystrokes()
+                    .unwrap_or_else(|error| panic!("built-in keymap part {part:?}: {error}")),
+            );
+        }
+    }
+    let mut bindings = Vec::new();
+    for part in parts {
+        bindings.extend(
+            part.load_with_taken(&taken, cx)
+                .unwrap_or_else(|error| panic!("built-in keymap part {part:?}: {error}")),
+        );
+    }
+    bindings
+}
+
 /// The keymap part loaded only on macOS with the Emacs base keymap and Command as Meta.
 pub const COMMAND_META_KEYMAP_PATH: &str = "keymaps/macos/emacs-command-meta.json";
 

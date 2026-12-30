@@ -24,6 +24,7 @@ test-support = []
 [dependencies]
 anyhow.workspace = true
 async-trait.workspace = true
+bongos_core.workspace = true
 bongos_extensions_model.workspace = true
 bongos_minibuffer.workspace = true
 bongos_net.workspace = true
@@ -65,5 +66,6 @@ project = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 settings = { workspace = true, features = ["test-support"] }
 smol.workspace = true
+bongos_test_support.workspace = true
 tempfile.workspace = true
 workspace = { workspace = true, features = ["test-support"] }

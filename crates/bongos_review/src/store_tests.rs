@@ -621,7 +621,7 @@ async fn an_interrupted_cache_write_is_refetched(cx: &mut TestAppContext) {
     let leftovers = std::fs::read_dir(&dir)
         .unwrap()
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .filter(|name| name.ends_with(".tmp") && name != ".threads.json.tmp")
+        .filter(|name| name.contains(".tmp-"))
         .collect::<Vec<_>>();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 
@@ -1085,4 +1085,16 @@ async fn the_diff_against_trunk_lists_the_files_against_the_default_branch(
             .is_none(),
         "the same base asks for nothing"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_write_gives_a_new_file_the_mode_file_create_gives() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = TempDir::new().unwrap();
+    let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode();
+    let reference = dir.path().join("reference");
+    std::fs::File::create(&reference).unwrap();
+    crate::store::write_atomic(dir.path(), "data.json", b"{}").unwrap();
+    assert_eq!(mode_of(&dir.path().join("data.json")), mode_of(&reference));
 }

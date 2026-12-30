@@ -86,6 +86,36 @@ A new box is anything the user can see, switch to or kill: a view, a list, a log
 
 The test `claude_md_states_the_every_surface_is_a_buffer_rule` keeps this section in place.
 
+# Test support
+
+Three shared crates hold what tests need in common; they are used as dev-dependencies only.
+
+* `bongos_test_window`: one call (`app_with_window` with `Options`) builds the app state, a fake file system with the given files, a project and a painted workspace window; `open` opens a file in an editor, `paint` redraws, and `FakeItem` is a workspace item with save outcomes and counters.
+* `bongos_test_support`: isolated real git repositories (`git::TempRepo`) and a fake HTTP server over the fake HTTP client (`http`); it needs no `gpui`.
+* `bongos_keymap_tests`: the keymap tables (one row per binding asserted, `src/tables/`), the window-driven keymap tests and `census.toml`, which gives the number of distinct keymap queries each table must make at least.
+
+Crates keep their fakes behind a `test-support` feature, never enabled in a normal build:
+
+* `bongos_project_repo::test_support`: `FakeAuthority` (a configurable authority system over the local one, built with methods such as `shared`, `remote_main`, `down`, `backups`, `refresh_fails`), `FakeState` (a shared state that loses swaps and records writes), and helpers for a project location, a state writer and state records.
+* `bongos_checks::test_support::fakes`: `FakeTaskSource`, `FakeRuns` and `NoRuns`, `FakeQueue` (the flaky-test fix queue) and `FakeRegistryRepo`, each built with `with_*` methods.
+
+The rule: use the shared bootstrap, the shared fake, or add a row to a keymap table. When a fake lacks a behavior, extend it with a builder method instead of writing a new impl of the trait. `script/bongos/test-support-check` (part of `script/bongos/check`) counts the leftovers (`*_keymap_tests.rs` files, `AppState::test`, `MultiWorkspace::test_new`, `LoadThemes::JustBase`, and test impls of `AuthoritySystem`, `TaskSource`, `FlakyQueue`, `RegistryRepo`) against the ceilings in `script/bongos/test-support-ceilings.toml`; a count above its ceiling fails, and a count below it asks for the ceiling to be lowered.
+
+# Shared core helpers
+
+`crates/bongos_core` holds the helpers several bongos crates need. It names no UI, settings or bongos crate. Use it instead of writing a new copy:
+
+* `fs`: atomic file writes (`write_atomic` and its checked and option forms), `create_atomic` and `write_if_absent`.
+* `ids`: new ids (UUID v7) and slugs.
+* `paths`: data-directory paths (`project_hex`, `checkout_cache_dir`) and `expand_home`.
+* `cancel`: `CancelToken`, a flag that stops work early and a future that resolves when it is set.
+* `time`: the `Clock` and `AsyncClock` traits, `SystemClock`, `FakeClock` (with the `test-support` feature), `Timestamp`, duration parsing, the age and duration formatters and the `serde_as` forms.
+* `process`: `ProcessIdentity` (pid plus start time), `start_time`, `process_is`, `pid_exists` and `pid_alive`.
+* `lock`: lock files held by a process (`LockFile`, `LockGuard`).
+* `jsonl`: JSON lines files, append and read.
+
+The guard `script/bongos/core-helpers-check` fails on a new copy of one of these (see its ceilings in `script/bongos/core-helpers-ceilings`). Lowering a ceiling, after a copy is removed, is done in `core-helpers-ceilings`.
+
 # GPUI
 
 GPUI is a UI framework which also provides primitives for state and concurrency management.

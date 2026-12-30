@@ -2,8 +2,6 @@
 //! (no git, no subprocess); each test has its own state store in a temporary folder, and the
 //! clock of the entries is injected.
 
-use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -11,18 +9,16 @@ use bongos_checks_model::evidence::{EvidenceRecord, Params, StartedBy};
 use bongos_checks_model::flaky::{self, FlakyOutcome, Registry, TestOutcome, TestVerdict};
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::{RELEASED_MESSAGE, StateWriter};
-use bongos_project_repo_model::{Author, ChangeMeta};
 use futures::channel::oneshot;
-use gpui::{App, AsyncApp, Task, TestAppContext};
+use gpui::{AsyncApp, TestAppContext};
 use tempfile::TempDir;
 
 use crate::evidence_store::{scan_records, store_record, task_prefix};
 use crate::flaky_file::{ADD, Filer, Filing, SIGHTING, TOO_OFTEN};
-use crate::flaky_guard::{diff, proven, read_facts};
-use crate::flaky_seams::{FlakyItemState, FlakyQueue, ItemRef, NO_QUEUE, Sighting};
+use crate::flaky_seams::{FlakyItemState, FlakyQueue as _, NO_QUEUE, Sighting};
 use crate::flaky_state::{ChangeKind, PendingRow, get_proof, scan_pending};
-use crate::flaky_writer::{LandOutcome, RegistryRepo};
 use crate::run::Now;
+use crate::test_support::fakes::{FakeQueue, FakeRegistryRepo, QueueCall, Script};
 use crate::test_support::{record, writer};
 
 const PROJECT: &str = "project-1";
@@ -61,433 +57,24 @@ fn signature(key: &str) -> String {
 
 // The fake fix queue.
 
-struct FakeItem {
-    id: String,
-    signature: String,
-    state: FlakyItemState,
-    attempts: u32,
-    sightings: Vec<Sighting>,
-}
-
-#[derive(Default)]
-struct QueueState {
-    items: Vec<FakeItem>,
-    /// While set, every call fails.
-    down: bool,
-    /// While set, only `item` fails.
-    item_down: bool,
-    /// Released at the next filing, so every later write to it fails.
-    release_at_file: Option<Arc<StateWriter>>,
-    files: u32,
-}
-
-/// Folds a sighting into the live item of its signature, reopens a done one first (counting an
-/// attempt), and otherwise opens a new item.
-#[derive(Clone, Default)]
-pub(crate) struct FakeQueue(Rc<RefCell<QueueState>>);
-
-impl FakeQueue {
-    pub(crate) fn with_item(self, signature: &str, state: FlakyItemState) -> Self {
-        {
-            let mut queue = self.0.borrow_mut();
-            let id = format!("{QUEUE}#{}", queue.items.len() + 1);
-            queue.items.push(FakeItem {
-                id,
-                signature: signature.to_string(),
-                state,
-                attempts: 0,
-                sightings: Vec::new(),
-            });
-        }
-        self
-    }
-
-    pub(crate) fn down(&self, down: bool) {
-        self.0.borrow_mut().down = down;
-    }
-
-    fn item_down(&self, down: bool) {
-        self.0.borrow_mut().item_down = down;
-    }
-
-    fn release_at_file(&self, state: &Arc<StateWriter>) {
-        self.0.borrow_mut().release_at_file = Some(state.clone());
-    }
-
-    fn files(&self) -> u32 {
-        self.0.borrow().files
-    }
-
-    /// Each item: id, state, sightings.
-    pub(crate) fn items(&self) -> Vec<(String, FlakyItemState, usize)> {
-        self.0
-            .borrow()
-            .items
-            .iter()
-            .map(|item| (item.id.clone(), item.state, item.sightings.len()))
-            .collect()
-    }
-
-    pub(crate) fn sightings(&self, id: &str) -> Vec<Sighting> {
-        self.0
-            .borrow()
-            .items
-            .iter()
-            .find(|item| item.id == id)
-            .map(|item| item.sightings.clone())
-            .unwrap_or_default()
-    }
-
-    fn reference(item: &FakeItem) -> ItemRef {
-        ItemRef {
-            queue: QUEUE.to_string(),
-            id: item.id.clone(),
-            state: item.state,
-            attempts: item.attempts,
-            sightings: item.sightings.len() as u32,
-        }
-    }
-}
-
-impl FlakyQueue for FakeQueue {
-    fn file(&self, queue: &str, sighting: &Sighting) -> Task<Result<ItemRef, String>> {
-        assert_eq!(queue, QUEUE);
-        let mut state = self.0.borrow_mut();
-        if state.down {
-            return Task::ready(Err(NO_QUEUE.to_string()));
-        }
-        state.files += 1;
-        if let Some(store) = state.release_at_file.take() {
-            store.release();
-        }
-        let live = |item: &FakeItem| {
-            item.signature == sighting.signature
-                && matches!(item.state, FlakyItemState::Open | FlakyItemState::Claimed)
-        };
-        if !state.items.iter().any(live)
-            && let Some(done) = state.items.iter_mut().rev().find(|item| {
-                item.signature == sighting.signature && item.state == FlakyItemState::Done
-            })
-        {
-            done.state = FlakyItemState::Open;
-            done.attempts += 1;
-        }
-        if let Some(item) = state.items.iter_mut().find(|item| live(item)) {
-            item.sightings.push(sighting.clone());
-            return Task::ready(Ok(FakeQueue::reference(item)));
-        }
-        let id = format!("{QUEUE}#{}", state.items.len() + 1);
-        state.items.push(FakeItem {
-            id,
-            signature: sighting.signature.clone(),
-            state: FlakyItemState::Open,
-            attempts: 0,
-            sightings: vec![sighting.clone()],
-        });
-        let item = state.items.last().expect("just pushed");
-        Task::ready(Ok(FakeQueue::reference(item)))
-    }
-
-    fn item(&self, _queue: &str, id: &str) -> Task<Result<ItemRef, String>> {
-        let state = self.0.borrow();
-        if state.down || state.item_down {
-            return Task::ready(Err(NO_QUEUE.to_string()));
-        }
-        Task::ready(Ok(state
-            .items
-            .iter()
-            .find(|item| item.id == id)
-            .map(FakeQueue::reference)
-            .unwrap_or(ItemRef {
-                queue: QUEUE.to_string(),
-                id: id.to_string(),
-                state: FlakyItemState::Missing,
-                attempts: 0,
-                sightings: 0,
-            })))
-    }
-
-    fn reopen_counted(&self, _queue: &str, _id: &str, _why: &str) -> Task<Result<ItemRef, String>> {
-        unreachable!("filing never reopens an item itself")
-    }
-
-    fn close(&self, _queue: &str, _id: &str, _why: &str) -> Task<Result<ItemRef, String>> {
-        unreachable!("filing never closes an item")
-    }
-
-    fn note(&self, _queue: &str, _id: &str, _note: &str) -> Task<Result<ItemRef, String>> {
-        unreachable!("filing never notes an item")
-    }
-
-    fn done_items(&self, _queue: &str) -> Task<Result<Vec<(ItemRef, String)>, String>> {
-        unreachable!("filing never lists done items")
-    }
-
-    fn changed(&self, _callback: Box<dyn Fn(&mut App)>) {}
-}
-
-// The fake repository.
-
-enum Script {
-    Refuse(String),
-    /// Sent as a pull request: the change waits until [`FakeRepo::merge`] or
-    /// [`FakeRepo::abandon`].
-    Send,
-    /// Waits for the sender before it is judged.
-    Gate(oneshot::Receiver<()>),
-}
-
-struct FakeCopy {
-    base: u32,
-    text: Option<String>,
-}
-
-#[derive(Default)]
-struct RepoState {
-    master: Option<String>,
-    revision: u32,
-    copies: std::collections::BTreeMap<String, FakeCopy>,
-    next_id: u32,
-    script: VecDeque<Script>,
-    landed: u32,
-    /// The state stores whose proof rows each landing looks for.
-    proofs: Vec<Arc<StateWriter>>,
-    /// At each landing: whether a proof row of the change was in some watched store, and its
-    /// record ids.
-    proofs_seen: Vec<Option<Vec<String>>>,
-    /// At each landing: whether the landing guard's own proof check passed every difference in
-    /// some watched store.
-    guarded: Vec<bool>,
-    /// While set, reading master fails.
-    master_down: bool,
-    /// The changes sent as a pull request that wait for it.
-    waiting: std::collections::BTreeSet<String>,
-}
-
-#[derive(Clone, Default)]
-struct FakeRepo(Rc<RefCell<RepoState>>);
-
-impl FakeRepo {
-    fn new(master: Option<&str>) -> Self {
-        let repo = FakeRepo::default();
-        repo.0.borrow_mut().master = master.map(str::to_string);
-        repo
-    }
-
-    fn watch(&self, state: &Arc<StateWriter>) {
-        self.0.borrow_mut().proofs.push(state.clone());
-    }
-
-    fn master(&self) -> Registry {
-        parse(
-            self.0
-                .borrow()
-                .master
-                .as_deref()
-                .expect("master has a registry"),
+/// The fake fix queue of filing, which never reopens, closes, notes or lists items itself.
+pub(crate) fn filing_queue() -> FakeQueue {
+    FakeQueue::default()
+        .forbid(
+            QueueCall::ReopenCounted,
+            "filing never reopens an item itself",
         )
-    }
-
-    fn landed(&self) -> u32 {
-        self.0.borrow().landed
-    }
-
-    fn proofs_seen(&self) -> Vec<Option<Vec<String>>> {
-        self.0.borrow().proofs_seen.clone()
-    }
-
-    fn script(&self, script: Script) {
-        self.0.borrow_mut().script.push_back(script);
-    }
-
-    fn guarded(&self) -> Vec<bool> {
-        self.0.borrow().guarded.clone()
-    }
-
-    fn master_down(&self, down: bool) {
-        self.0.borrow_mut().master_down = down;
-    }
-
-    /// How many working copies were made.
-    fn copies_made(&self) -> u32 {
-        self.0.borrow().next_id
-    }
-
-    fn waiting(&self) -> Vec<String> {
-        self.0.borrow().waiting.iter().cloned().collect()
-    }
-
-    /// Someone merges the request of the sent `change_id`: master becomes its text.
-    fn merge(&self, change_id: &str) {
-        let mut state = self.0.borrow_mut();
-        assert!(state.waiting.remove(change_id), "{change_id} was not sent");
-        let copy = state
-            .copies
-            .remove(change_id)
-            .expect("the sent copy is kept");
-        state.master = copy.text;
-        state.revision += 1;
-    }
-
-    /// Someone closes the request of the sent `change_id` unmerged, abandoning the change.
-    fn abandon(&self, change_id: &str) {
-        let mut state = self.0.borrow_mut();
-        assert!(state.waiting.remove(change_id), "{change_id} was not sent");
-        state.copies.remove(change_id);
-    }
-
-    fn judge(state: &RefCell<RepoState>, change_id: &str) -> Result<LandOutcome, String> {
-        let mut state = state.borrow_mut();
-        let copy = state
-            .copies
-            .remove(change_id)
-            .ok_or_else(|| format!("there is no change {change_id}"))?;
-        if copy.base != state.revision {
-            return Ok(LandOutcome::MasterMoved {
-                reason: format!("master moved to r{} during the landing", state.revision),
-            });
-        }
-        // What the proof seam wrote for the change's test before this landing.
-        let (master, text) = (
-            parse(state.master.as_deref().unwrap_or(EMPTY)),
-            copy.text.clone().unwrap_or_default(),
-        );
-        let landing = parse(&text);
-        let changed = landing
-            .tests
-            .iter()
-            .find(|entry| master.lookup(&entry.check, &entry.key) != Some(entry))
-            .or_else(|| {
-                landing
-                    .tests
-                    .iter()
-                    .find(|entry| master.lookup(&entry.check, &entry.key).is_none())
-            });
-        let seen = changed.and_then(|entry| {
-            let signature = flaky::signature(&entry.check, &entry.key);
-            let kind = match master.lookup(&entry.check, &entry.key) {
-                None => ChangeKind::Add,
-                Some(_) => ChangeKind::Relink,
-            };
-            state.proofs.iter().find_map(|store| {
-                store
-                    .read(|read| get_proof(read, &signature, kind))
-                    .ok()
-                    .flatten()
-                    .filter(|proof| proof.item == entry.item)
-                    .map(|proof| proof.record_ids)
-            })
-        });
-        state.proofs_seen.push(seen);
-        // The landing guard's own check of the change, against the proofs of each store.
-        let guarded =
-            diff(state.master.as_deref(), copy.text.as_deref()).is_ok_and(|differences| {
-                state.proofs.iter().any(|store| {
-                    store.read(read_facts).is_ok_and(|facts| {
-                        differences
-                            .iter()
-                            .all(|difference| proven(difference, &facts))
-                    })
-                })
-            });
-        state.guarded.push(guarded);
-        state.master = copy.text;
-        state.revision += 1;
-        state.landed += 1;
-        Ok(LandOutcome::Landed {
-            commit: format!("r{}", state.revision),
-        })
-    }
+        .forbid(QueueCall::Close, "filing never closes an item")
+        .forbid(QueueCall::Note, "filing never notes an item")
+        .forbid(QueueCall::DoneItems, "filing never lists done items")
 }
 
-impl RegistryRepo for FakeRepo {
-    fn master_registry(
-        &self,
-        _project: &str,
-        _cx: &mut App,
-    ) -> Task<Result<Option<String>, String>> {
-        let state = self.0.borrow();
-        if state.master_down {
-            return Task::ready(Err("the repository is busy".to_string()));
-        }
-        Task::ready(Ok(state.master.clone()))
-    }
+// The fake repository: copies carry master's revision, and each landing records what it saw of
+// the proofs of the watched state stores.
 
-    fn open_copies(
-        &self,
-        _project: &str,
-        _author: &Author,
-        _cx: &mut App,
-    ) -> Result<Vec<String>, String> {
-        Ok(Vec::new())
-    }
-
-    fn create_copy(
-        &self,
-        _project: &str,
-        _author: &Author,
-        _cx: &mut App,
-    ) -> Task<Result<String, String>> {
-        let mut state = self.0.borrow_mut();
-        state.next_id += 1;
-        let id = format!("c{}", state.next_id);
-        let copy = FakeCopy {
-            base: state.revision,
-            text: state.master.clone(),
-        };
-        state.copies.insert(id.clone(), copy);
-        Task::ready(Ok(id))
-    }
-
-    fn write_registry(&self, _project: &str, change_id: &str, text: &str) -> Result<(), String> {
-        let mut state = self.0.borrow_mut();
-        let copy = state
-            .copies
-            .get_mut(change_id)
-            .ok_or_else(|| format!("there is no change {change_id}"))?;
-        copy.text = Some(text.to_string());
-        Ok(())
-    }
-
-    fn land(
-        &self,
-        _project: &str,
-        change_id: &str,
-        _meta: ChangeMeta,
-        cx: &mut App,
-    ) -> Task<Result<LandOutcome, String>> {
-        let script = self.0.borrow_mut().script.pop_front();
-        let state = self.0.clone();
-        let change_id = change_id.to_string();
-        match script {
-            None => Task::ready(FakeRepo::judge(&state, &change_id)),
-            Some(Script::Refuse(reason)) => Task::ready(Ok(LandOutcome::Refused { reason })),
-            Some(Script::Send) => {
-                state.borrow_mut().waiting.insert(change_id);
-                Task::ready(Ok(LandOutcome::Sent {
-                    reason: "sent as pull request #7".to_string(),
-                }))
-            }
-            Some(Script::Gate(gate)) => cx.spawn(async move |_| {
-                gate.await.ok();
-                FakeRepo::judge(&state, &change_id)
-            }),
-        }
-    }
-
-    fn discard(&self, _project: &str, change_id: &str, _cx: &mut App) -> Task<Result<(), String>> {
-        self.0.borrow_mut().copies.remove(change_id);
-        Task::ready(Ok(()))
-    }
-
-    fn waits_for_request(
-        &self,
-        _project: &str,
-        change_id: &str,
-        _cx: &mut App,
-    ) -> Result<bool, String> {
-        Ok(self.0.borrow().waiting.contains(change_id))
-    }
+/// The repository as the filer sees it, which never lists a copy left open.
+fn repo_with(master: Option<&str>) -> FakeRegistryRepo {
+    FakeRegistryRepo::judge_by_revision(master).lists_no_copies()
 }
 
 // The outcomes.
@@ -537,7 +124,7 @@ fn failed(id: &str, outcome: &FlakyOutcome) -> EvidenceRecord {
 struct Fixture {
     state: Arc<StateWriter>,
     queue: FakeQueue,
-    repo: FakeRepo,
+    repo: FakeRegistryRepo,
     filer: Rc<Filer>,
     _root: TempDir,
 }
@@ -545,7 +132,7 @@ struct Fixture {
 fn fixture(master: Option<&str>, queue: FakeQueue) -> Fixture {
     let root = TempDir::new().unwrap();
     let state = writer(&root);
-    let repo = FakeRepo::new(master);
+    let repo = repo_with(master);
     repo.watch(&state);
     let filer = Rc::new(Filer::new(Rc::new(repo.clone()), 3, now()));
     Fixture {
@@ -596,7 +183,7 @@ impl Fixture {
 #[gpui::test]
 async fn a_known_flake_folds_a_sighting_into_its_open_item(cx: &mut TestAppContext) {
     let master = registered();
-    let queue = FakeQueue::default().with_item(&signature(RETRY), FlakyItemState::Open);
+    let queue = filing_queue().with_item(&signature(RETRY), FlakyItemState::Open);
     let fixture = fixture(Some(&master), queue);
     let record = failed(FAILED_ID, &outcome(&[(RETRY, known())]));
 
@@ -622,7 +209,7 @@ async fn a_known_flake_not_rerun_reopens_its_done_item_instead_of_opening_one(
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let queue = FakeQueue::default().with_item(&signature(RETRY), FlakyItemState::Done);
+    let queue = filing_queue().with_item(&signature(RETRY), FlakyItemState::Done);
     let fixture = fixture(Some(&master), queue);
     let record = failed(FAILED_ID, &outcome(&[(RETRY, TestVerdict::KnownNotRerun)]));
 
@@ -639,7 +226,7 @@ async fn a_known_flake_not_rerun_reopens_its_done_item_instead_of_opening_one(
 #[gpui::test]
 async fn a_first_time_flake_files_one_item_and_lands_one_entry_naming_it(cx: &mut TestAppContext) {
     let master = registered();
-    let fixture = fixture(Some(&master), FakeQueue::default());
+    let fixture = fixture(Some(&master), filing_queue());
     let record = failed(FAILED_ID, &outcome(&[(INVOICE, first_time())]));
 
     let results = fixture.file(&master, &record, &mut cx.to_async()).await;
@@ -672,7 +259,7 @@ async fn a_first_time_flake_files_one_item_and_lands_one_entry_naming_it(cx: &mu
 
 #[gpui::test]
 async fn a_first_time_flake_on_an_empty_registry_lands_its_first_entry(cx: &mut TestAppContext) {
-    let fixture = fixture(Some(EMPTY), FakeQueue::default());
+    let fixture = fixture(Some(EMPTY), filing_queue());
     let record = failed(FAILED_ID, &outcome(&[(INVOICE, first_time())]));
 
     fixture.file(EMPTY, &record, &mut cx.to_async()).await;
@@ -691,7 +278,7 @@ async fn a_first_time_flake_on_an_empty_registry_lands_its_first_entry(cx: &mut 
 async fn two_lanes_on_the_same_new_test_end_with_one_entry_and_one_item(cx: &mut TestAppContext) {
     // Two engines (each its own state and writer) share the fix queue and master.
     let master = registered();
-    let queue = FakeQueue::default();
+    let queue = filing_queue();
     let first = fixture(Some(&master), queue.clone());
     let second_root = TempDir::new().unwrap();
     let second_state = writer(&second_root);
@@ -777,7 +364,7 @@ async fn a_failed_queue_call_leaves_a_pending_row_and_the_check_still_passes(
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let fixture = fixture(Some(&master), FakeQueue::default());
+    let fixture = fixture(Some(&master), filing_queue());
     fixture.queue.down(true);
     let record = failed(FAILED_ID, &outcome(&[(INVOICE, first_time())]));
     fixture
@@ -831,7 +418,7 @@ async fn a_failed_landing_leaves_a_pending_row_that_files_no_second_sighting(
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let fixture = fixture(Some(&master), FakeQueue::default());
+    let fixture = fixture(Some(&master), filing_queue());
     fixture
         .repo
         .script(Script::Refuse("secrets: a key".to_string()));
@@ -870,7 +457,7 @@ async fn an_item_left_without_its_entry_by_a_crash_is_found_again_and_the_entry_
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let fixture = fixture(Some(&master), FakeQueue::default());
+    let fixture = fixture(Some(&master), filing_queue());
     let registry = parse(&master);
     let record = failed(FAILED_ID, &outcome(&[(INVOICE, first_time())]));
     let outcome = record.flaky.clone().unwrap();
@@ -924,7 +511,7 @@ async fn an_item_left_without_its_entry_by_a_crash_is_found_again_and_the_entry_
 #[gpui::test]
 async fn a_pending_add_whose_entry_is_at_master_is_deleted_unfiled(cx: &mut TestAppContext) {
     let master = registered();
-    let fixture = fixture(Some(&master), FakeQueue::default());
+    let fixture = fixture(Some(&master), filing_queue());
     fixture.queue.down(true);
     let record = failed(FAILED_ID, &outcome(&[(INVOICE, first_time())]));
     let mut acx = cx.to_async();
@@ -934,7 +521,7 @@ async fn a_pending_add_whose_entry_is_at_master_is_deleted_unfiled(cx: &mut Test
     let landed = format!(
         "{master}\n[[test]]\ncheck = \"tests\"\nkey = \"billing::invoice\"\nitem = \"fixes#4\"\n"
     );
-    fixture.repo.0.borrow_mut().master = Some(landed);
+    fixture.repo.set_master(Some(&landed));
     fixture.queue.down(false);
 
     fixture.retry(&mut acx).await;
@@ -949,7 +536,7 @@ async fn a_test_that_flakes_after_its_entry_was_removed_files_a_new_item(cx: &mu
     // `billing::retry` had an entry naming `fixes#1`; the closer removed it and closed the item.
     let fixture = fixture(
         Some(EMPTY),
-        FakeQueue::default().with_item(&signature(RETRY), FlakyItemState::Closed),
+        filing_queue().with_item(&signature(RETRY), FlakyItemState::Closed),
     );
     let record = failed(FAILED_ID, &outcome(&[(RETRY, first_time())]));
 
@@ -982,7 +569,7 @@ async fn an_entry_whose_item_is_closed_or_missing_is_relinked_to_the_new_item(
     let master = registered();
     let fixture = fixture(
         Some(&master),
-        FakeQueue::default().with_item(&signature(RETRY), FlakyItemState::Closed),
+        filing_queue().with_item(&signature(RETRY), FlakyItemState::Closed),
     );
     let record = failed(FAILED_ID, &outcome(&[(RETRY, known()), (REFUND, known())]));
 
@@ -1019,7 +606,7 @@ async fn an_entry_whose_item_is_closed_or_missing_is_relinked_to_the_new_item(
 #[gpui::test]
 async fn a_test_over_the_rate_threshold_files_a_sighting_with_the_note(cx: &mut TestAppContext) {
     let master = registered();
-    let queue = FakeQueue::default().with_item(&signature(RETRY), FlakyItemState::Open);
+    let queue = filing_queue().with_item(&signature(RETRY), FlakyItemState::Open);
     let fixture = fixture(Some(&master), queue);
     let over = TestVerdict::NotAccepted {
         why: TOO_OFTEN.to_string(),
@@ -1040,7 +627,7 @@ async fn a_test_over_the_rate_threshold_files_a_sighting_with_the_note(cx: &mut 
 #[gpui::test]
 async fn regressions_unclassified_and_capped_tests_file_nothing(cx: &mut TestAppContext) {
     let master = registered();
-    let fixture = fixture(Some(&master), FakeQueue::default());
+    let fixture = fixture(Some(&master), filing_queue());
     let record = failed(
         FAILED_ID,
         &outcome(&[
@@ -1083,7 +670,7 @@ async fn regressions_unclassified_and_capped_tests_file_nothing(cx: &mut TestApp
 #[gpui::test]
 async fn a_pending_sighting_is_retried_and_deleted_once_filed(cx: &mut TestAppContext) {
     let master = registered();
-    let queue = FakeQueue::default().with_item(&signature(RETRY), FlakyItemState::Open);
+    let queue = filing_queue().with_item(&signature(RETRY), FlakyItemState::Open);
     let fixture = fixture(Some(&master), queue);
     fixture.queue.down(true);
     let record = failed(FAILED_ID, &outcome(&[(RETRY, known())]));
@@ -1120,7 +707,7 @@ async fn a_relink_passes_the_landing_guard_also_for_a_test_over_the_rate_thresho
     let master = registered();
     let fixture = fixture(
         Some(&master),
-        FakeQueue::default().with_item(&signature(RETRY), FlakyItemState::Closed),
+        filing_queue().with_item(&signature(RETRY), FlakyItemState::Closed),
     );
     let over = TestVerdict::NotAccepted {
         why: TOO_OFTEN.to_string(),
@@ -1148,7 +735,7 @@ async fn a_change_sent_as_a_pull_request_keeps_its_row_until_master_holds_the_en
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let fixture = fixture(Some(&master), FakeQueue::default());
+    let fixture = fixture(Some(&master), filing_queue());
     fixture.repo.script(Script::Send);
     let record = failed(FAILED_ID, &outcome(&[(INVOICE, first_time())]));
     let mut acx = cx.to_async();
@@ -1196,7 +783,7 @@ async fn a_test_that_flakes_again_while_its_pull_request_waits_sends_no_second_r
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let fixture = fixture(Some(&master), FakeQueue::default());
+    let fixture = fixture(Some(&master), filing_queue());
     fixture.repo.script(Script::Send);
     let mut acx = cx.to_async();
     let first = failed(FAILED_ID, &outcome(&[(INVOICE, first_time())]));
@@ -1232,7 +819,7 @@ async fn a_relink_sent_as_a_pull_request_is_sent_again_once_the_request_is_aband
     let master = registered();
     let fixture = fixture(
         Some(&master),
-        FakeQueue::default().with_item(&signature(RETRY), FlakyItemState::Closed),
+        filing_queue().with_item(&signature(RETRY), FlakyItemState::Closed),
     );
     fixture.repo.script(Script::Send);
     let record = failed(FAILED_ID, &outcome(&[(RETRY, known())]));
@@ -1263,7 +850,7 @@ async fn a_failed_item_read_in_the_relink_decision_leaves_a_pending_row(cx: &mut
     let master = registered();
     let fixture = fixture(
         Some(&master),
-        FakeQueue::default().with_item(&signature(RETRY), FlakyItemState::Closed),
+        filing_queue().with_item(&signature(RETRY), FlakyItemState::Closed),
     );
     fixture.queue.item_down(true);
     let record = failed(FAILED_ID, &outcome(&[(RETRY, known())]));
@@ -1298,7 +885,7 @@ async fn a_failed_master_read_leaves_a_pending_row_that_files_no_second_sighting
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let fixture = fixture(Some(&master), FakeQueue::default());
+    let fixture = fixture(Some(&master), filing_queue());
     fixture.repo.master_down(true);
     let record = failed(FAILED_ID, &outcome(&[(INVOICE, first_time())]));
     let mut acx = cx.to_async();
@@ -1345,7 +932,7 @@ async fn a_failed_pending_row_write_keeps_the_earlier_row_and_the_retry_folds_in
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let fixture = fixture(Some(&master), FakeQueue::default());
+    let fixture = fixture(Some(&master), filing_queue());
     // Every write after the sighting fails: the row naming the item, the proof, the error.
     fixture.queue.release_at_file(&fixture.state);
     let record = failed(FAILED_ID, &outcome(&[(INVOICE, first_time())]));
@@ -1388,7 +975,7 @@ async fn sightings_of_one_test_owed_together_fold_into_one_row_and_file_one_item
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let queue = FakeQueue::default().with_item(&signature(RETRY), FlakyItemState::Open);
+    let queue = filing_queue().with_item(&signature(RETRY), FlakyItemState::Open);
     let fixture = fixture(Some(&master), queue);
     fixture.queue.down(true);
     let mut acx = cx.to_async();
@@ -1427,7 +1014,7 @@ async fn sightings_of_one_test_owed_together_fold_into_one_row_and_file_one_item
 #[gpui::test]
 async fn a_fold_whose_earlier_sighting_was_filed_files_only_the_new_one(cx: &mut TestAppContext) {
     let master = registered();
-    let queue = FakeQueue::default().with_item(&signature(RETRY), FlakyItemState::Open);
+    let queue = filing_queue().with_item(&signature(RETRY), FlakyItemState::Open);
     let fixture = fixture(Some(&master), queue);
     let mut acx = cx.to_async();
     // A row whose sighting is filed (it names its item) and whose work stopped after it.
@@ -1472,7 +1059,7 @@ async fn a_sighting_owed_while_its_signature_is_in_flight_is_filed_and_not_lost(
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let fixture = fixture(Some(&master), FakeQueue::default());
+    let fixture = fixture(Some(&master), filing_queue());
     let registry = parse(&master);
     // The first filing's landing waits on the gate, so its work is in flight.
     let (open_gate, gate) = oneshot::channel();
@@ -1550,7 +1137,7 @@ async fn a_sighting_folded_into_a_running_filing_is_filed_before_its_row_goes(
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let fixture = fixture(Some(&master), FakeQueue::default());
+    let fixture = fixture(Some(&master), filing_queue());
     let registry = parse(&master);
     let (open_gate, gate) = oneshot::channel();
     fixture.repo.script(Script::Gate(gate));
@@ -1641,7 +1228,7 @@ async fn a_first_time_flake_in_a_subject_run_is_filed_naming_the_run_and_lands_i
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let fixture = fixture(Some(&master), FakeQueue::default());
+    let fixture = fixture(Some(&master), filing_queue());
     let record = failed_in_run(FAILED_ID, &outcome(&[(INVOICE, first_time())]));
 
     let results = fixture
@@ -1672,7 +1259,7 @@ async fn a_failed_filing_of_a_subject_run_keeps_its_subject_and_names_the_run_al
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let queue = FakeQueue::default();
+    let queue = filing_queue();
     queue.down(true);
     let fixture = fixture(Some(&master), queue);
     let record = failed_in_run(FAILED_ID, &outcome(&[(INVOICE, first_time())]));
@@ -1703,7 +1290,7 @@ async fn folded_sightings_of_a_task_and_a_subject_run_each_keep_their_own_label(
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let queue = FakeQueue::default().with_item(&signature(RETRY), FlakyItemState::Open);
+    let queue = filing_queue().with_item(&signature(RETRY), FlakyItemState::Open);
     let fixture = fixture(Some(&master), queue);
     fixture.queue.down(true);
     let mut acx = cx.to_async();
@@ -1772,7 +1359,7 @@ async fn twelve_concurrent_adoptions_of_one_new_flake_file_one_entry_and_one_ite
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let fixture = fixture(Some(&master), FakeQueue::default());
+    let fixture = fixture(Some(&master), filing_queue());
     let registry = parse(&master);
     // The first filing's landing waits until every slice has been adopted.
     let (open_gate, gate) = oneshot::channel();
@@ -1860,7 +1447,7 @@ async fn a_failed_queue_call_for_a_slice_leaves_a_pending_row_and_the_slice_resu
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let fixture = fixture(Some(&master), FakeQueue::default());
+    let fixture = fixture(Some(&master), filing_queue());
     fixture.queue.down(true);
     let record = failed_slice(FAILED_ID, 3, &outcome(&[(INVOICE, first_time())]));
     fixture

@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use bongos_core::time::{Clock as _, FakeClock, Timestamp};
 use bongos_project_repo::{
     AUTHORITY_NAMESPACE, ActivitySource, AfterRefreshHooks, AuthoritySettings, Git, Identity,
     Location, RefSwap, RetryWaiter, StateApplyHooks, StateError, StateStore, StateWriter,
@@ -18,7 +18,7 @@ use gpui::{Task, TestAppContext};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
-use crate::cache::{Cache, CacheClock, CacheConfig};
+use crate::cache::{Cache, CacheConfig};
 use crate::connection::{
     BudgetWaiter, Connection, ConnectionConfig, ConnectionControl, STOPPED_KEY,
 };
@@ -36,20 +36,6 @@ impl RetryWaiter for NoWait {
     }
     fn wait(&self, _delay: Duration) -> Task<()> {
         Task::ready(())
-    }
-}
-
-struct FakeClock(AtomicU64);
-
-impl FakeClock {
-    fn set(&self, now: UnixSeconds) {
-        self.0.store(now, Ordering::SeqCst);
-    }
-}
-
-impl CacheClock for FakeClock {
-    fn now(&self) -> UnixSeconds {
-        self.0.load(Ordering::SeqCst)
     }
 }
 
@@ -131,7 +117,7 @@ impl BudgetWaiter for FakeWaiter {
             if ticks.lock().await.next().await.is_none() {
                 pending::<()>().await;
             }
-            clock.set(clock.now() + duration.as_secs());
+            clock.advance(Duration::from_secs(duration.as_secs()));
         })
     }
 }
@@ -191,7 +177,9 @@ impl Fixture {
         let writer = Arc::new(
             StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap(),
         );
-        let clock = Arc::new(FakeClock(AtomicU64::new(START)));
+        let clock = Arc::new(FakeClock::starting_at(Timestamp::from_unix_seconds(
+            START as i64,
+        )));
         let (requested_sender, requested) = mpsc::unbounded();
         let (tick, ticks) = mpsc::unbounded();
         let waiter = Arc::new(FakeWaiter {
@@ -408,7 +396,9 @@ async fn a_failed_fetch_holds_once_and_the_next_good_fetch_releases_once(cx: &mu
     assert_eq!(fixture.source.counts(), (1, 1));
 
     fixture.set_reachable(false);
-    fixture.clock.set(START + 10);
+    fixture
+        .clock
+        .set(Timestamp::from_unix_seconds((START + 10) as i64));
     let error = control.refresh(&cache, || Some(1)).await.unwrap_err();
     assert!(error.downcast_ref::<StateError>().is_some(), "{error:#}");
     let unreachable = Connection::Unreachable {
@@ -419,7 +409,9 @@ async fn a_failed_fetch_holds_once_and_the_next_good_fetch_releases_once(cx: &mu
     assert_eq!(fixture.source.counts(), (2, 1));
 
     // Failing again keeps when it began and holds nothing more.
-    fixture.clock.set(START + 240);
+    fixture
+        .clock
+        .set(Timestamp::from_unix_seconds((START + 240) as i64));
     control.refresh(&cache, || Some(1)).await.unwrap_err();
     assert_eq!(control.state(), unreachable);
     assert_eq!(fixture.source.counts(), (2, 1));
@@ -517,7 +509,7 @@ async fn a_write_over_the_budget_waits_and_is_written_once(cx: &mut TestAppConte
     fixture.tick.unbounded_send(()).unwrap();
     assert_eq!(seventh.await, Ok(6));
     assert_eq!(*calls.lock(), [0, 1, 2, 3, 4, 5, 6]);
-    assert_eq!(fixture.clock.now(), START + 60);
+    assert_eq!(fixture.clock.now().unix_seconds(), START as i64 + 60);
     assert_eq!(control.status_text(START + 60), None);
 }
 
@@ -548,7 +540,9 @@ async fn a_write_that_cannot_reach_the_remote_makes_it_unreachable(cx: &mut Test
     let cache = fixture.cache(cx);
     let control = fixture.control(cx);
     control.refresh(&cache, || Some(1)).await.unwrap();
-    fixture.clock.set(START + 3);
+    fixture
+        .clock
+        .set(Timestamp::from_unix_seconds((START + 3) as i64));
 
     let result = control
         .write(|| {
@@ -631,7 +625,9 @@ async fn a_stop_wakes_the_write_waiting_for_the_budget_and_fails_later_writes_at
     });
 
     // The stop lands half way through the minute; the timer is never ticked.
-    fixture.clock.set(START + 30);
+    fixture
+        .clock
+        .set(Timestamp::from_unix_seconds((START + 30) as i64));
     control.observe_handoff(2);
     let handed_over = || Err(StateError::HandedOver { ours: 1, theirs: 2 });
     assert_eq!(seventh.await, handed_over());
@@ -648,7 +644,9 @@ async fn a_stop_wakes_the_write_waiting_for_the_budget_and_fails_later_writes_at
     // without waiting.
     control.observe_handoff(1);
     assert_eq!(control.state(), Connection::Reachable);
-    fixture.clock.set(START + 60);
+    fixture
+        .clock
+        .set(Timestamp::from_unix_seconds((START + 60) as i64));
     for index in 10..16 {
         assert_eq!(
             control.write(recorded(&calls, index)).now_or_never(),

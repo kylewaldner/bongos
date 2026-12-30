@@ -1856,7 +1856,7 @@ echo "$$" >> "@DIR@/starts"
 if mkdir "@DIR@/lock" 2>/dev/null; then
   echo "$$" >> "@DIR@/hosts"
   start=$(awk '{print $22}' /proc/$$/stat)
-  printf '{"pid":%s,"start_time":%s,"socket":"@DIR@/p1.sock","mode":"host"}' "$$" "$start" > "@DIR@/state/host.json.tmp"
+  printf '{"pid":%s,"start_time":%s,"socket":"@DIR@/p1.sock","bongos_version":"0.0.0","mode":"host","started":"2026-01-02T03:04:05Z"}' "$$" "$start" > "@DIR@/state/host.json.tmp"
   mv "@DIR@/state/host.json.tmp" "@DIR@/state/host.json"
   while [ -e "@DIR@/alive" ]; do sleep 0.05; done
 else
@@ -2327,13 +2327,14 @@ fn a_checkout_project_keeps_its_state_in_the_checkout_cache() {
 
     assert_eq!(
         project.state,
-        crate::checkout_cache_dir(Path::new("/state"), Path::new("/code/app")).join("state")
+        bongos_core::paths::checkout_cache_dir(Path::new("/state"), Path::new("/code/app"))
+            .join("state")
     );
     assert_eq!(
         project.state,
         Path::new("/state")
             .join("engine-checkouts")
-            .join(crate::project_hex("/code/app"))
+            .join(bongos_core::paths::project_hex("/code/app"))
             .join("state")
     );
 }
@@ -3395,7 +3396,7 @@ fn github_requirements_prints_the_report_and_exits_with_the_code_the_writer_name
 #[test]
 fn cli_start_time_is_the_shared_process_start_time() {
     let pid = std::process::id();
-    let seen = real::start_time(pid);
+    let seen = bongos_core::process::start_time(pid);
     assert!(seen.is_some(), "the cli sees its own start time");
     assert_eq!(seen, bongos_workflow::process::start_time(pid));
 }
@@ -3404,8 +3405,11 @@ fn cli_start_time_is_the_shared_process_start_time() {
 fn cli_process_is_matches_the_recorded_start_time() {
     let pid = std::process::id();
     let started = bongos_workflow::process::start_time(pid).expect("own start time");
-    assert!(real::process_is(pid, Some(started)));
-    assert!(!real::process_is(pid, Some(started.wrapping_add(1))));
-    assert!(!real::process_is(pid, None));
-    assert!(!real::process_is(0, Some(started)));
+    assert!(bongos_core::process::process_is(pid, Some(started)));
+    assert!(!bongos_core::process::process_is(
+        pid,
+        Some(started.wrapping_add(1))
+    ));
+    assert!(!bongos_core::process::process_is(pid, None));
+    assert!(!bongos_core::process::process_is(0, Some(started)));
 }

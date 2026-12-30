@@ -1789,6 +1789,7 @@ dependencies = [
 name = "bongos_app"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "gpui",
  "paths",
  "settings",
@@ -1803,6 +1804,7 @@ dependencies = [
  "base64 0.22.1",
  "bongos_approvals_model",
  "bongos_confine",
+ "bongos_core",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_work_model",
@@ -1886,6 +1888,7 @@ dependencies = [
  "anyhow",
  "bongos_approvals",
  "bongos_approvals_model",
+ "bongos_core",
  "bongos_engine_cli",
  "bongos_lanes_model",
  "bongos_project_repo",
@@ -1915,6 +1918,7 @@ dependencies = [
  "bongos_avy_model",
  "bongos_emacs",
  "bongos_minibuffer",
+ "bongos_test_window",
  "bongos_window",
  "editor",
  "gpui",
@@ -1943,6 +1947,7 @@ dependencies = [
  "bongos_emacs",
  "bongos_minibuffer",
  "bongos_navigation",
+ "bongos_test_window",
  "bongos_work_engine",
  "bongos_work_model",
  "command_palette_hooks",
@@ -1979,6 +1984,7 @@ dependencies = [
  "bongos_emacs",
  "bongos_minibuffer",
  "bongos_navigation",
+ "bongos_test_window",
  "bongos_window",
  "command_palette_hooks",
  "db",
@@ -2008,6 +2014,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_buffers_model",
+ "bongos_test_window",
  "db",
  "gpui",
  "log",
@@ -2133,6 +2140,7 @@ name = "bongos_chat_engine"
 version = "0.1.0"
 dependencies = [
  "bongos_chat_model",
+ "bongos_core",
  "bongos_shell_env",
  "bongos_work_engine",
  "bongos_work_model",
@@ -2173,8 +2181,10 @@ dependencies = [
  "async-task",
  "bongos_checks_model",
  "bongos_confine",
+ "bongos_core",
  "bongos_project_repo",
  "bongos_project_repo_model",
+ "bongos_test_support",
  "bongos_work_engine",
  "bongos_work_model",
  "bongos_workflow",
@@ -2208,6 +2218,7 @@ dependencies = [
 name = "bongos_checks_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "bongos_project_repo_model",
  "bongos_work_model",
  "regex",
@@ -2253,6 +2264,7 @@ name = "bongos_confine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_core",
  "futures 0.3.32",
  "git",
  "gpui",
@@ -2265,6 +2277,18 @@ dependencies = [
  "text",
  "thiserror 2.0.17",
  "util",
+]
+
+[[package]]
+name = "bongos_core"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]
@@ -2329,6 +2353,7 @@ dependencies = [
  "bongos_review_model",
  "bongos_search_backend",
  "bongos_suggest_model",
+ "bongos_test_window",
  "bongos_window",
  "bongos_work",
  "bongos_work_model",
@@ -2430,6 +2455,7 @@ version = "0.1.0"
 dependencies = [
  "bongos_approvals",
  "bongos_approvals_model",
+ "bongos_core",
  "bongos_forge",
  "bongos_hosted",
  "bongos_hosted_model",
@@ -2440,12 +2466,10 @@ dependencies = [
  "chrono",
  "clap",
  "futures 0.3.32",
- "libc",
  "paths",
  "serde",
  "serde_json",
  "serde_json_lenient",
- "sha2",
  "tempfile",
  "toml 0.8.23",
  "util",
@@ -2458,6 +2482,7 @@ dependencies = [
  "anyhow",
  "bongos_authority",
  "bongos_checks",
+ "bongos_core",
  "bongos_engine_cli",
  "bongos_notify_model",
  "bongos_project_profile_model",
@@ -2551,10 +2576,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "bongos_core",
  "bongos_extensions",
  "bongos_extensions_model",
  "bongos_minibuffer",
  "bongos_net",
+ "bongos_test_support",
  "chrono",
  "command_palette_hooks",
  "editor",
@@ -2590,6 +2617,7 @@ name = "bongos_extensions_model"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_core",
  "bongos_net",
  "serde",
  "serde_json",
@@ -2621,6 +2649,7 @@ dependencies = [
  "bongos_lanes_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
+ "bongos_test_support",
  "bongos_work_engine",
  "bongos_work_model",
  "bongos_workflow",
@@ -2669,6 +2698,7 @@ dependencies = [
  "bongos_lanes_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
+ "bongos_test_window",
  "bongos_work",
  "bongos_work_model",
  "bongos_workflow",
@@ -2728,6 +2758,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_confine",
+ "bongos_core",
  "bongos_forge",
  "bongos_hosted_model",
  "bongos_inbox_model",
@@ -2773,6 +2804,7 @@ dependencies = [
  "anyhow",
  "bongos_approvals",
  "bongos_approvals_model",
+ "bongos_core",
  "bongos_engine_cli",
  "bongos_engine_host",
  "bongos_forge",
@@ -2799,6 +2831,7 @@ name = "bongos_hosted_ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_core",
  "bongos_forge",
  "bongos_hosted",
  "bongos_hosted_model",
@@ -2896,6 +2929,7 @@ dependencies = [
 name = "bongos_inbox_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "chrono",
  "libc",
  "log",
@@ -2955,6 +2989,109 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_keymap_tests"
+version = "0.1.0"
+dependencies = [
+ "activity_indicator",
+ "bongos_app",
+ "bongos_attach",
+ "bongos_avy",
+ "bongos_buffer_list",
+ "bongos_buffers",
+ "bongos_builder",
+ "bongos_chat",
+ "bongos_checks_ui",
+ "bongos_diagram",
+ "bongos_emacs",
+ "bongos_extensions",
+ "bongos_graph_ui",
+ "bongos_hosted_ui",
+ "bongos_inbox",
+ "bongos_isearch",
+ "bongos_java",
+ "bongos_kotlin",
+ "bongos_lanes_ui",
+ "bongos_language_status",
+ "bongos_linear",
+ "bongos_markdown",
+ "bongos_mcp_ui",
+ "bongos_minibuffer",
+ "bongos_modes",
+ "bongos_navigation",
+ "bongos_notes",
+ "bongos_notify",
+ "bongos_notion",
+ "bongos_pools_ui",
+ "bongos_project_profile_ui",
+ "bongos_project_view",
+ "bongos_prompts",
+ "bongos_query_replace",
+ "bongos_review",
+ "bongos_runners",
+ "bongos_save_flow",
+ "bongos_scratch",
+ "bongos_server",
+ "bongos_setup",
+ "bongos_slack",
+ "bongos_supervision_ui",
+ "bongos_terminal",
+ "bongos_unattended_ui",
+ "bongos_undo_tree",
+ "bongos_window",
+ "bongos_work",
+ "bongos_workflow_ui",
+ "collections",
+ "command_palette_hooks",
+ "copilot",
+ "csv_preview",
+ "debugger_tools",
+ "debugger_ui",
+ "diagnostics",
+ "edit_prediction",
+ "edit_prediction_ui",
+ "editor",
+ "encoding_selector",
+ "extension_host",
+ "extensions_ui",
+ "file_finder",
+ "git",
+ "git_ui",
+ "gpui",
+ "image_viewer",
+ "input_latency_ui",
+ "install_cli",
+ "keymap_editor",
+ "language",
+ "language_models",
+ "language_selector",
+ "language_tools",
+ "line_ending_selector",
+ "markdown",
+ "markdown_preview",
+ "menu",
+ "outline_panel",
+ "picker",
+ "project",
+ "project_panel",
+ "recent_projects",
+ "search",
+ "serde_json",
+ "settings",
+ "settings_ui",
+ "snippets_ui",
+ "svg_preview",
+ "terminal_view",
+ "theme",
+ "theme_selector",
+ "theme_settings",
+ "title_bar",
+ "toolchain_selector",
+ "vim",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "bongos_kotlin"
 version = "0.1.0"
 dependencies = [
@@ -2965,6 +3102,7 @@ dependencies = [
  "async-trait",
  "async_zip",
  "base64 0.22.1",
+ "bongos_core",
  "bongos_language_status",
  "chrono",
  "collections",
@@ -3153,6 +3291,7 @@ dependencies = [
  "bongos_chat",
  "bongos_linear_model",
  "bongos_minibuffer",
+ "bongos_test_support",
  "bongos_work",
  "bongos_work_model",
  "command_palette_hooks",
@@ -3261,6 +3400,7 @@ dependencies = [
 name = "bongos_mcp_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "nix 0.29.0",
  "schemars",
  "serde",
@@ -3318,6 +3458,7 @@ dependencies = [
 name = "bongos_minibuffer_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "nucleo",
  "serde",
  "serde_json",
@@ -3330,13 +3471,11 @@ dependencies = [
  "anyhow",
  "bongos_buffers_core",
  "bongos_buffers_model",
+ "bongos_test_window",
  "editor",
  "gpui",
  "language",
- "project",
  "settings",
- "theme",
- "theme_settings",
  "ui",
  "workspace",
 ]
@@ -3355,6 +3494,7 @@ dependencies = [
  "bongos_minibuffer_model",
  "bongos_navigation_model",
  "bongos_query_replace",
+ "bongos_test_window",
  "bongos_window",
  "breadcrumbs",
  "command_palette_hooks",
@@ -3451,6 +3591,7 @@ dependencies = [
 name = "bongos_notify"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "bongos_notify_linux",
  "bongos_notify_macos",
  "bongos_notify_model",
@@ -3485,6 +3626,7 @@ dependencies = [
 name = "bongos_notify_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "bongos_redact",
  "log",
  "serde",
@@ -3501,6 +3643,7 @@ dependencies = [
  "bongos_notes",
  "bongos_notes_model",
  "bongos_notion_model",
+ "bongos_test_support",
  "bongos_work",
  "bongos_work_model",
  "chrono",
@@ -3533,8 +3676,8 @@ dependencies = [
 name = "bongos_notion_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "bongos_notes_model",
- "bongos_work_model",
  "futures 0.3.32",
  "hex",
  "pulldown-cmark 0.13.0",
@@ -3555,6 +3698,7 @@ dependencies = [
  "bongos_checks",
  "bongos_checks_model",
  "bongos_confine",
+ "bongos_core",
  "bongos_engine_host",
  "bongos_forge",
  "bongos_hosted",
@@ -3596,6 +3740,7 @@ dependencies = [
 name = "bongos_pools_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "bongos_definition_reader",
  "bongos_redact",
  "chrono",
@@ -3773,6 +3918,7 @@ dependencies = [
 name = "bongos_project_repo_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "bongos_forge",
  "bongos_work_model",
  "chrono",
@@ -3791,11 +3937,13 @@ dependencies = [
  "anyhow",
  "bongos_buffers_core",
  "bongos_buffers_model",
+ "bongos_core",
  "bongos_emacs",
  "bongos_minibuffer",
  "bongos_notes",
  "bongos_project_repo",
  "bongos_project_view_model",
+ "bongos_test_support",
  "bongos_work",
  "bongos_work_engine",
  "bongos_work_model",
@@ -3923,9 +4071,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_buffers_model",
+ "bongos_core",
  "bongos_emacs",
  "bongos_minibuffer",
  "bongos_review_model",
+ "bongos_test_support",
  "bongos_work",
  "bongos_work_model",
  "bongos_workflow",
@@ -4027,6 +4177,9 @@ dependencies = [
 [[package]]
 name = "bongos_runners_model"
 version = "0.1.0"
+dependencies = [
+ "bongos_core",
+]
 
 [[package]]
 name = "bongos_save_flow"
@@ -4111,6 +4264,7 @@ dependencies = [
 name = "bongos_scratch_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "chrono",
  "rand 0.9.4",
  "serde",
@@ -4123,6 +4277,7 @@ dependencies = [
 name = "bongos_search_backend"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "bongos_isearch_model",
  "buffer_diff",
  "futures 0.3.32",
@@ -4197,6 +4352,7 @@ dependencies = [
 name = "bongos_server_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "libc",
  "nix 0.29.0",
  "release_channel",
@@ -4308,6 +4464,7 @@ dependencies = [
 name = "bongos_shell_env"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "collections",
  "fs",
  "futures 0.3.32",
@@ -4372,7 +4529,9 @@ name = "bongos_slack_engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_core",
  "bongos_slack_model",
+ "bongos_test_support",
  "bongos_work_engine",
  "bongos_workflow",
  "bongos_workflow_model",
@@ -4410,6 +4569,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_chat",
+ "bongos_core",
  "bongos_diagram",
  "bongos_diagram_model",
  "bongos_suggest_model",
@@ -4449,6 +4609,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_confine",
+ "bongos_core",
  "bongos_engine_host",
  "bongos_hosted_model",
  "bongos_inbox_model",
@@ -4489,6 +4650,7 @@ dependencies = [
 name = "bongos_supervision_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
  "bongos_project_profile_model",
  "bongos_workflow_model",
  "globset",
@@ -4602,6 +4764,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_test_support"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures 0.3.32",
+ "http_client",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "bongos_test_window"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_buffers_model",
+ "breadcrumbs",
+ "editor",
+ "fs",
+ "gpui",
+ "project",
+ "settings",
+ "theme",
+ "theme_settings",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "bongos_unattended"
 version = "0.1.0"
 dependencies = [
@@ -4609,6 +4800,7 @@ dependencies = [
  "bongos_approvals",
  "bongos_checks",
  "bongos_checks_model",
+ "bongos_core",
  "bongos_engine_host",
  "bongos_inbox_engine",
  "bongos_inbox_model",
@@ -4649,10 +4841,12 @@ name = "bongos_unattended_model"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_core",
  "bongos_work_model",
  "bongos_workflow_model",
  "chrono",
  "globset",
+ "log",
  "regex",
  "serde",
  "serde_json",
@@ -4772,6 +4966,7 @@ dependencies = [
  "bongos_buffers_model",
  "bongos_emacs",
  "bongos_minibuffer",
+ "bongos_test_window",
  "editor",
  "fs",
  "gpui",
@@ -4806,6 +5001,7 @@ dependencies = [
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_setup_model",
+ "bongos_test_support",
  "bongos_wait_graph",
  "bongos_wait_graph_model",
  "bongos_window",
@@ -4883,6 +5079,7 @@ name = "bongos_work_model"
 version = "0.1.0"
 dependencies = [
  "bongos_approvals_model",
+ "bongos_core",
  "bongos_work_model",
  "chrono",
  "gpui",
@@ -18550,6 +18747,7 @@ dependencies = [
  "anyhow",
  "async-fs",
  "async_zip",
+ "bongos_core",
  "collections",
  "command-fds",
  "dirs",

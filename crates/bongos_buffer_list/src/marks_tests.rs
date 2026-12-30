@@ -10,18 +10,14 @@ use bongos_buffers::kill::modified_question;
 use bongos_buffers_core::live::{self, BufferKind};
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
 use bongos_minibuffer::ReadKeyView;
+use bongos_test_window::FakeItem;
 use futures::channel::oneshot;
 use gpui::{
-    Action, AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Context, Entity,
-    EventEmitter, FocusHandle, Focusable, IntoElement, Render, SharedString, Task, TestAppContext,
-    Window,
+    Action, AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Entity, Focusable,
+    SharedString, Task, TestAppContext, Window,
 };
-use project::Project;
 use theme::LoadThemes;
-use workspace::{
-    AppState, MinibufferRouting, Workspace,
-    item::{Item, ItemHandle, SaveOptions},
-};
+use workspace::{AppState, MinibufferRouting, Workspace, item::ItemHandle};
 
 use crate::view_tests::{open_list, open_window};
 use crate::*;
@@ -29,7 +25,8 @@ use crate::*;
 /// The shared state of a test buffer: what it would lose and what was done to it.
 pub(crate) struct State {
     name: &'static str,
-    modified: Cell<bool>,
+    /// Shared with the test view as its dirty state.
+    modified: Rc<Cell<bool>>,
     live: Option<&'static str>,
     saves: Cell<usize>,
     kills: Cell<usize>,
@@ -42,7 +39,7 @@ pub(crate) struct State {
 pub(crate) fn state(name: &'static str) -> Rc<State> {
     Rc::new(State {
         name,
-        modified: Cell::new(false),
+        modified: Rc::default(),
         live: None,
         saves: Cell::new(0),
         kills: Cell::new(0),
@@ -73,63 +70,6 @@ fn gate(state: &Rc<State>) -> oneshot::Sender<()> {
 
 pub(crate) struct TestKind(pub(crate) Rc<State>);
 
-struct TestView {
-    focus_handle: FocusHandle,
-    state: Rc<State>,
-}
-
-impl EventEmitter<()> for TestView {}
-
-impl Focusable for TestView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl Render for TestView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
-}
-
-impl Item for TestView {
-    type Event = ();
-
-    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
-        self.state.name.into()
-    }
-
-    fn is_dirty(&self, _: &App) -> bool {
-        self.state.modified.get()
-    }
-
-    fn can_save(&self, _: &App) -> bool {
-        true
-    }
-
-    fn save(
-        &mut self,
-        _: SaveOptions,
-        _: Entity<Project>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<()>> {
-        if self.state.fail_save.get() {
-            return Task::ready(Err(anyhow!("the disk is full")));
-        }
-        let state = self.state.clone();
-        let gate = state.gate.borrow_mut().take();
-        cx.spawn(async move |_, _| {
-            if let Some(gate) = gate {
-                gate.await.ok();
-            }
-            state.saves.set(state.saves.get() + 1);
-            state.modified.set(false);
-            Ok(())
-        })
-    }
-}
-
 impl BufferKind for TestKind {
     fn kind_name(&self) -> &'static str {
         "test"
@@ -154,10 +94,24 @@ impl BufferKind for TestKind {
         cx: &mut App,
     ) -> Option<Box<dyn ItemHandle>> {
         let state = self.0.clone();
-        Some(Box::new(cx.new(|cx| TestView {
-            focus_handle: cx.focus_handle(),
-            state,
-        })))
+        let item = FakeItem::new(state.name, cx)
+            .dirty_cell(state.modified.clone())
+            .save_with(move |cx| {
+                if state.fail_save.get() {
+                    return Task::ready(Err(anyhow!("the disk is full")));
+                }
+                let state = state.clone();
+                let gate = state.gate.borrow_mut().take();
+                cx.spawn(async move |_, _| {
+                    if let Some(gate) = gate {
+                        gate.await.ok();
+                    }
+                    state.saves.set(state.saves.get() + 1);
+                    state.modified.set(false);
+                    Ok(())
+                })
+            });
+        Some(Box::new(cx.new(|_| item)))
     }
 
     fn kill_check(&self, _: &App) -> KillCheck {

@@ -13,7 +13,7 @@ use tempfile::TempDir;
 
 use crate::approval::LANDING_GOES_ON;
 use crate::approval_tests::{
-    ApprovalsElsewhere, commit, engine_request, handoff_copy, land_now, landing, until_event,
+    approvals_elsewhere, commit, engine_request, handoff_copy, land_now, landing, until_event,
     waits_for_a_person, waits_for_approval,
 };
 use crate::host_boundary::RESTORE_NEEDS_A_WINDOW;
@@ -246,8 +246,8 @@ fn a_window_handoff_lands_through_the_host_while_approvals_are_deferred() {
     let author = person();
     let copy = handoff_copy(&host, "amber-otter-0001", &author);
     let window = window(&host);
-    ApprovalsElsewhere::open(&host);
-    ApprovalsElsewhere::open(&window);
+    approvals_elsewhere(&host);
+    approvals_elsewhere(&window);
     let before = main_commit(&host);
     let mut events = host.landing_events();
     let mut landing = landing(&host, &copy.change_id, engine_request("hand over", &author));
@@ -298,7 +298,7 @@ fn the_host_refuses_a_window_land_approval_of_an_ordinary_change_while_deferred(
     add_task(&copy, "alpha", "a1");
     commit(&host, &copy, "add alpha");
     let window = window(&host);
-    ApprovalsElsewhere::open(&host);
+    approvals_elsewhere(&host);
     let before = main_commit(&host);
 
     let error = block_on(window.land_as_person(

@@ -23,6 +23,7 @@ test-support = [
 
 [dependencies]
 anyhow = { workspace = true, optional = true }
+bongos_core.workspace = true
 bongos_slack_model.workspace = true
 bongos_work_engine.workspace = true
 bongos_workflow.workspace = true
@@ -44,6 +45,7 @@ url.workspace = true
 zed_credentials_provider.workspace = true
 
 [dev-dependencies]
+bongos_test_support.workspace = true
 anyhow.workspace = true
 bongos_slack_model = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }

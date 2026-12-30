@@ -1,50 +1,29 @@
+use bongos_test_window::{Options, app_with_window};
 use editor::Editor;
-use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext, WindowHandle, point};
-use project::{Fs as _, Project, ProjectPath};
-use workspace::{AppState, MultiWorkspace, Pane, Workspace, WorkspaceHandle as _};
+use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext, point};
+use project::ProjectPath;
+use workspace::{Pane, Workspace};
 
 use crate::actions::{ScrollOtherWindow, ScrollOtherWindowDown};
-use crate::test_support::{add_terminal, layout_snapshot, split_center};
+use crate::test_support::{add_terminal, file_refs, layout_snapshot, numbered_files, split_center};
 
 /// A workspace on a project of two 200-line files, `one.txt` and `two.txt`, none open yet.
 async fn setup(
     cx: &mut TestAppContext,
 ) -> (Entity<Workspace>, [ProjectPath; 2], VisualTestContext) {
-    let params = cx.update(|cx| {
-        let params = AppState::test(cx);
-        theme_settings::init(theme::LoadThemes::JustBase, cx);
-        editor::init(cx);
-        bongos_emacs::init(cx);
-        bongos_minibuffer::init(cx);
-        crate::init(cx);
-        params
-    });
-    let fake = params.fs.as_fake();
-    fake.create_dir("/root".as_ref()).await.unwrap();
-    for name in ["one", "two"] {
-        let text = (1..=200)
-            .map(|ix| format!("{name} {ix}\n"))
-            .collect::<String>();
-        fake.insert_file(format!("/root/{name}.txt"), text.into_bytes())
-            .await;
-    }
-    let project = Project::test(params.fs.clone(), ["/root".as_ref()], cx).await;
-    let window: WindowHandle<MultiWorkspace> =
-        cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-    let workspace = window
-        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
-        .unwrap();
-    let cx = VisualTestContext::from_window(window.into(), cx);
-    cx.run_until_parked();
-    let all = cx.read(|cx| workspace.file_project_paths(cx));
-    let path = |name: &str| {
-        all.iter()
-            .find(|path| path.path.file_name() == Some(name))
-            .unwrap()
-            .clone()
-    };
-    let paths = [path("one.txt"), path("two.txt")];
-    (workspace, paths, cx)
+    let files = numbered_files(&["one", "two"], 200);
+    let files = file_refs(&files);
+    let world = app_with_window(
+        cx,
+        Options::default().files(&files).before(|cx| {
+            bongos_emacs::init(cx);
+            bongos_minibuffer::init(cx);
+            crate::init(cx);
+        }),
+    )
+    .await;
+    let paths = world.paths.try_into().expect("2 project paths");
+    (world.workspace, paths, world.cx)
 }
 
 /// Opens `path` in `pane`, focused, and waits for it.

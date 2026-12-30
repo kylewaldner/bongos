@@ -94,7 +94,10 @@ const SURFACES: &[(&str, &str, &str)] = &[
 
 /// `(type, reason)`: item types that are not surfaces. Test items are skipped by the scan, so this
 /// holds only helper types that sit outside test files and modules.
-const EXCEPTIONS: &[(&str, &str)] = &[];
+const EXCEPTIONS: &[(&str, &str)] = &[(
+    "FakeItem",
+    "a test-only stand-in item of the shared window test crate, never shown to a user",
+)];
 
 /// `(panel type, file that defines it)`: the types whose by-type dock lookup is gone outside the
 /// file of the panel itself. Callers go through `workspace::buffers::surface`.

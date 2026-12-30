@@ -100,7 +100,7 @@ pub use pools::{
     CheckClock, CheckPools, CheckPoolsRegistry, ExecutorClock, Holder, PoolLease, PoolLeaseHandle,
     PoolRequest, PoolWait, WaitStatus,
 };
-pub use process::{PartOutcome, PartScope, PartSpec, PartStart, ProcessRole, StopHandle, run_part};
+pub use process::{PartOutcome, PartScope, PartSpec, PartStart, ProcessRole, run_part};
 pub use project_run::{NO_CODE_TREE, TREE_NOT_MADE};
 pub use run::{CheckRun, LiveState, RunTree};
 pub use settings::TaskChecksSettings;
@@ -211,8 +211,8 @@ mod run_section_tests;
 mod run_tests;
 #[cfg(test)]
 mod task_git_tests;
-#[cfg(test)]
-mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 #[cfg(test)]
 mod tree_key_tests;
 #[cfg(test)]

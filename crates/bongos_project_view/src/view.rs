@@ -716,14 +716,18 @@ const FIX_IN_SETTINGS: &str = "fix it in Settings > Work > Repositories";
 
 /// `path` with a leading `~` taken as the home directory.
 pub(crate) fn expand_home(path: &str) -> PathBuf {
+    expand_home_in(path, util::paths::home_dir())
+}
+
+/// [`expand_home`] under `home`: the text is trimmed and the slashes after `~` are collapsed,
+/// then `bongos_core::paths::expand_home` does the rest.
+pub(crate) fn expand_home_in(path: &str, home: &Path) -> PathBuf {
     let path = path.trim();
-    match path.strip_prefix('~') {
-        Some("") => util::paths::home_dir().clone(),
-        Some(rest) if rest.starts_with('/') => {
-            util::paths::home_dir().join(rest.trim_start_matches('/'))
-        }
-        _ => PathBuf::from(path),
-    }
+    let collapsed = match path.strip_prefix("~/") {
+        Some(rest) => format!("~/{}", rest.trim_start_matches('/')),
+        None => path.to_string(),
+    };
+    bongos_core::paths::expand_home(&collapsed, home)
 }
 
 /// The text of a problem row, `None` for a good one.

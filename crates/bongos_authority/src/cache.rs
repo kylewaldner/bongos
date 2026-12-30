@@ -19,9 +19,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use bongos_core::time::{Clock, SystemClock};
 use bongos_project_repo::{
     AfterRefresh, AfterRefreshHooks, AuthoritySettings, RefreshReport, StateExporter,
     StateExporters, StateWriter, Versioned,
@@ -41,21 +42,9 @@ pub fn fetched_key(namespace: &str) -> String {
     format!("{FETCHED_PREFIX}{namespace}")
 }
 
-/// Tells the time. Injected so tests run on a fake clock.
-pub trait CacheClock: Send + Sync + 'static {
-    fn now(&self) -> UnixSeconds;
-}
-
-/// The wall clock.
-pub struct SystemCacheClock;
-
-impl CacheClock for SystemCacheClock {
-    fn now(&self) -> UnixSeconds {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_secs())
-            .unwrap_or(0)
-    }
+/// The time on `clock` in whole seconds since the Unix epoch, 0 for a time before it.
+pub(crate) fn unix_seconds(clock: &dyn Clock) -> UnixSeconds {
+    UnixSeconds::try_from(clock.now().unix_seconds()).unwrap_or(0)
 }
 
 /// Waits between two automatic refreshes. Injected so tests drive the refreshes themselves.
@@ -191,7 +180,7 @@ pub struct CacheConfig {
     pub store: RemoteStore,
     pub writer: Arc<StateWriter>,
     pub executor: BackgroundExecutor,
-    pub clock: Arc<dyn CacheClock>,
+    pub clock: Arc<dyn Clock>,
     pub route: Arc<dyn RecordRoute>,
     /// How many seconds a fetch counts as read from the remote.
     pub fresh_seconds: u64,
@@ -217,7 +206,7 @@ impl CacheConfig {
             store,
             writer,
             executor,
-            clock: Arc::new(SystemCacheClock),
+            clock: Arc::new(SystemClock),
             route: Arc::new(KindRoute),
             fresh_seconds: settings.fresh_seconds,
             refresh_interval: Duration::from_secs(settings.refresh_interval_seconds.max(1)),
@@ -226,7 +215,7 @@ impl CacheConfig {
         }
     }
 
-    pub fn with_clock(mut self, clock: Arc<dyn CacheClock>) -> Self {
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
     }
@@ -421,7 +410,7 @@ impl Inner {
             .fetch_all()
             .await
             .map_err(anyhow::Error::from)?;
-        let at = config.clock.now();
+        let at = unix_seconds(config.clock.as_ref());
         let handoff = config.store.handoff();
 
         // The namespaces this cache keeps: the route's, for which an exporter is registered.

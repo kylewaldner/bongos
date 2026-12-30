@@ -1,0 +1,8 @@
+bongos::Hide
+bongos::HideOthers
+bongos::Minimize
+bongos::ToggleFullScreen
+project_tree::Show
+outline::ShowOutline
+git::ShowPanel
+debugger::Show

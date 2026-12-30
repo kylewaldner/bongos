@@ -4,19 +4,18 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use bongos_approvals::keys::{ApprovalKeyStore as _, FakeKeyStore, KeyPair};
 use bongos_approvals_model::{
     FixedApprovers, FixedKey, ProofMethod, ProtectedChangeStatement, sign_protected_change_with,
 };
+use bongos_core::time::FakeClock;
 use bongos_forge::{
     ActionsPermissions, BranchRule, CallOptions, EnvironmentInfo, FakeForge, FileContent, Forge,
     ForgeError, JobInfo, PrInfo, PrRequest, PrState, RepoInfo, RepoRef, RunInfo, SecretScope,
     SelectedActions, WorkflowInfo,
 };
 use bongos_hosted::requirements_api::ApiLimits;
-use bongos_hosted::retry::Clock;
 use bongos_hosted::scrub::SECRET;
 use bongos_hosted::set_up::{BRANCH, Proposal, SetUpInput, Writes};
 use bongos_hosted_model::generate::{
@@ -44,21 +43,8 @@ pub(crate) fn now() -> DateTime<Utc> {
     DateTime::from_timestamp(1_800_000_000, 0).expect("a valid timestamp")
 }
 
-/// A clock that never moves on its own and never waits.
-pub(crate) struct FakeClock(Mutex<Duration>);
-
-impl Clock for FakeClock {
-    fn now(&self) -> Duration {
-        *self.0.lock().unwrap()
-    }
-
-    fn sleep(&self, duration: Duration) {
-        *self.0.lock().unwrap() += duration;
-    }
-}
-
 pub(crate) fn clock() -> FakeClock {
-    FakeClock(Mutex::new(Duration::ZERO))
+    FakeClock::new()
 }
 
 fn isolated() -> Vec<(&'static str, &'static str)> {

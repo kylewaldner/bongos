@@ -19,8 +19,8 @@ use crate::flaky_run::{Classified, FailedRow, classify_failed};
 use crate::flaky_state::{HistoryRow, get_history, put_history};
 use crate::pin::Pin;
 use crate::pools_tests::FakeClock;
-use crate::process::StopHandle;
 use crate::test_support::{commit_everything, fixture_project, record};
+use bongos_core::cancel::CancelToken;
 
 const CHECK: &str = "tests";
 const RETRY: &str = "billing::retry";
@@ -208,7 +208,7 @@ fn classify(
     asked: &mut u32,
 ) -> Classified {
     let clock = FakeClock::manual();
-    let stop = StopHandle::default();
+    let stop = CancelToken::default();
     block_on(classify_failed(
         FailedRow {
             enabled: true,
