@@ -478,6 +478,15 @@ fn inputs_of(request: &FanRequest) -> Vec<Input> {
 
 /// What the node `node` of `definition` is: an agent node, a `use = "checks"` node, or any other
 /// program node; `None` when the definition has no such node.
+/// The token `node` of `definition` asks for, by its own statement or its workflow's.
+fn named_token_ask(definition: &Definition, node: &str) -> Option<String> {
+    definition
+        .node(node)
+        .and_then(|node| node.token.as_ref())
+        .or(definition.token.as_ref())
+        .map(|token| token.value.clone())
+}
+
 fn kind_of(definition: &Definition, node: &str) -> Option<BranchKind> {
     let node = definition.node(node)?;
     Some(if node.kind.value == NodeKind::Agent {
@@ -713,6 +722,16 @@ impl BranchHost for HostBranch {
             Ok(definition) => definition,
             Err(reason) => return NodeOutcome::Unavailable(reason.clone()),
         };
+        // A branch job holds no named token of any repository (`branch_env` drops them all) and
+        // reads no grants, so a `token` statement of the workflow or of this node cannot be met
+        // here: the starting job runs the node, where the grants are read and the statement is
+        // held to them, rather than a branch running it with another token than it asked for.
+        if let Some(token) = named_token_ask(&definition.definition, &run.node) {
+            return NodeOutcome::Unavailable(format!(
+                "token {token} is asked for by node {} and a branch job holds no named token",
+                run.node
+            ));
+        }
         let repository = match clone_of(&self.state_dir, &self.repositories, &run.request) {
             Ok(path) => path,
             Err(reason) => return NodeOutcome::Unavailable(reason),
