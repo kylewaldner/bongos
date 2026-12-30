@@ -53,6 +53,7 @@ use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Target, To};
 use bongos_workflow_model::FailureClass;
 
+use crate::heal_error::HealError;
 use crate::heal_seams::{
     DefinitionHeal, HealBoundsSource, HealBudgets, HealStart, JobHeals, OverrunSeams, RunFacts,
     RunFactsSource, StallStops,
@@ -157,7 +158,7 @@ fn decode<T>(value: &toml::Value, from_json: fn(&str) -> Result<T, String>) -> O
 }
 
 impl State {
-    pub(crate) fn load(store: &dyn HealStore) -> Result<State, String> {
+    pub(crate) fn load(store: &dyn HealStore) -> Result<State, HealError> {
         let mut state = State::default();
         for (key, value) in store.scan(HEAL_NAMESPACE, "")? {
             if key == PAUSED_KEY {
@@ -387,7 +388,7 @@ impl Coordinator {
     }
 
     /// A healer alert the router delivered (the entry point of [`crate::router_seams::HealAlertSink`]).
-    pub fn on_alert(&self, row: &AlertRow) -> Result<Outcome, String> {
+    pub fn on_alert(&self, row: &AlertRow) -> Result<Outcome, HealError> {
         if !self.enabled() {
             return Ok(Outcome::Ignored);
         }
@@ -417,7 +418,7 @@ impl Coordinator {
 
     /// `heal: now` for `run_id`: a heal of the run's failure, whether or not healing is on for
     /// it. It is counted only when its fix lands ([`Self::fix_landed`]).
-    pub fn heal_now(&self, run_id: &str) -> Result<Outcome, String> {
+    pub fn heal_now(&self, run_id: &str) -> Result<Outcome, HealError> {
         self.heal_now_with(&HealNow {
             run: run_id.to_string(),
             person: None,
@@ -429,7 +430,7 @@ impl Coordinator {
     /// starts nothing. A heal of a failure not of the definition class may edit only when
     /// `now.allow_edit` is set by a person (the window with the keyboard marker); otherwise it
     /// may only retry, revise or send the run to the person.
-    pub fn heal_now_with(&self, now: &HealNow) -> Result<Outcome, String> {
+    pub fn heal_now_with(&self, now: &HealNow) -> Result<Outcome, HealError> {
         if !self.enabled() {
             return Ok(Outcome::Ignored);
         }
@@ -438,7 +439,9 @@ impl Coordinator {
             .seams
             .runs
             .facts(&self.project, run_id)
-            .ok_or_else(|| format!("no run {run_id}"))?;
+            .ok_or_else(|| HealError::NoRun {
+                run: run_id.to_string(),
+            })?;
         // A live run with an overrun line: the overrun heal starts at once.
         let live_overrun = match facts.failure_key {
             Some(_) => None,
@@ -457,7 +460,9 @@ impl Coordinator {
                     ),
                 });
             }
-            return Err(format!("run {run_id} has no failure to heal"));
+            return Err(HealError::RunHasNoFailure {
+                run: run_id.to_string(),
+            });
         };
         let edit_by = match (&now.person, now.allow_edit, facts.failure_class) {
             (Some(person), true, class) if class != Some(FailureClass::Definition) => {
@@ -478,7 +483,7 @@ impl Coordinator {
         })
     }
 
-    fn decide(&self, input: Input<'_>) -> Result<Outcome, String> {
+    fn decide(&self, input: Input<'_>) -> Result<Outcome, HealError> {
         let now = (self.clock)();
         let state = State::load(self.store.as_ref())?;
         let mut ops: Vec<HealOp> = Vec::new();
@@ -640,7 +645,7 @@ impl Coordinator {
         heal: ActiveHeal,
         input: Input<'_>,
         now: Timestamp,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Outcome, HealError> {
         let why = if input.key == heal.key {
             "escalated: the rerun failed with the same key".to_string()
         } else {
@@ -681,7 +686,7 @@ impl Coordinator {
         state: &State,
         now: Timestamp,
         mut ops: Vec<HealOp>,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Outcome, HealError> {
         let mut notices: Vec<InboxAlert> = Vec::new();
         let effective = self.seams.bounds.effective(&self.project, &facts.workflow);
         let limits = Limits {
@@ -777,7 +782,7 @@ impl Coordinator {
             if let Some(claim) = &claim {
                 self.end_budget_claim(&heal_id, claim, false);
             }
-            return Err(error.to_string());
+            return Err(error);
         }
         if counted && let Err(error) = self.seams.jobs.set_heals(&self.project, &facts.job, count) {
             log::error!(
@@ -827,7 +832,7 @@ impl Coordinator {
     /// start is asked of the engine on another thread): the heal's count is given back, its
     /// working copy abandoned, its log row says why, and the heal ends (its muted alerts shown
     /// again, its workflow's queue released).
-    pub fn start_refused(&self, heal_id: &str, error: &str) -> Result<Option<Outcome>, String> {
+    pub fn start_refused(&self, heal_id: &str, error: &str) -> Result<Option<Outcome>, HealError> {
         let _guard = self.lock();
         let state = State::load(self.store.as_ref())?;
         let Some(heal) = state
@@ -936,7 +941,7 @@ impl Coordinator {
     }
 
     /// The row key of `row` in the router's namespace, found by the line it holds.
-    fn alert_row_key(&self, row: &AlertRow) -> Result<Option<String>, String> {
+    fn alert_row_key(&self, row: &AlertRow) -> Result<Option<String>, HealError> {
         for (key, value) in self.store.scan(SUPERVISION_NAMESPACE, ALERT_PREFIX)? {
             if parse_alert_key(&key).is_none() {
                 continue;
@@ -957,7 +962,7 @@ impl Coordinator {
         row: &AlertRow,
         state: AlertState,
         ops: &mut Vec<HealOp>,
-    ) -> Result<(), String> {
+    ) -> Result<(), HealError> {
         let Some(key) = self.alert_row_key(row)? else {
             return Ok(());
         };
@@ -968,7 +973,7 @@ impl Coordinator {
     }
 
     /// The heal of `workflow` in progress, if any.
-    pub fn active_heal(&self, workflow: &str) -> Result<Option<ActiveHeal>, String> {
+    pub fn active_heal(&self, workflow: &str) -> Result<Option<ActiveHeal>, HealError> {
         Ok(State::load(self.store.as_ref())?.active.remove(workflow))
     }
 
@@ -988,13 +993,13 @@ impl Coordinator {
 
     /// The fix of heal `heal_id` landed. The streak of the heal's job counts it, and a
     /// `heal: now` heal is counted now (its count and the ledger's with it).
-    pub fn fix_landed(&self, heal_id: &str) -> Result<(), String> {
+    pub fn fix_landed(&self, heal_id: &str) -> Result<(), HealError> {
         let _guard = self.lock();
         self.fix_landed_locked(heal_id)
     }
 
     /// [`Self::fix_landed`] with the pass lock held.
-    pub(crate) fn fix_landed_locked(&self, heal_id: &str) -> Result<(), String> {
+    pub(crate) fn fix_landed_locked(&self, heal_id: &str) -> Result<(), HealError> {
         let state = State::load(self.store.as_ref())?;
         let Some(heal) = state.active.values().find(|heal| heal.heal_id == heal_id) else {
             return Ok(());
@@ -1023,13 +1028,13 @@ impl Coordinator {
 
     /// Heal `heal_id` ended: the alerts it muted are shown again, and the next queued item of
     /// its workflow is released (decided like a new trigger).
-    pub fn heal_ended(&self, heal_id: &str) -> Result<Option<Outcome>, String> {
+    pub fn heal_ended(&self, heal_id: &str) -> Result<Option<Outcome>, HealError> {
         let _guard = self.lock();
         self.heal_ended_locked(heal_id)
     }
 
     /// [`Self::heal_ended`] with the pass lock held.
-    pub(crate) fn heal_ended_locked(&self, heal_id: &str) -> Result<Option<Outcome>, String> {
+    pub(crate) fn heal_ended_locked(&self, heal_id: &str) -> Result<Option<Outcome>, HealError> {
         let now = (self.clock)();
         let state = State::load(self.store.as_ref())?;
         let Some(heal) = state
@@ -1185,7 +1190,7 @@ impl Coordinator {
 
     /// Heal `heal_id`'s `budget/` row, if it has one: the claim it holds, `None` for a row that
     /// names no item, engine and run. An error when the rows cannot be read.
-    fn budget_row(&self, heal_id: &str) -> Result<Option<Option<HealClaim>>, String> {
+    fn budget_row(&self, heal_id: &str) -> Result<Option<Option<HealClaim>>, HealError> {
         let key = budget_key(heal_id);
         Ok(self
             .store
@@ -1243,7 +1248,7 @@ impl Coordinator {
     fn end_orphan_rows(
         &self,
         state: &State,
-    ) -> Result<(Vec<HealOp>, Vec<String>, BTreeSet<HealClaim>), String> {
+    ) -> Result<(Vec<HealOp>, Vec<String>, BTreeSet<HealClaim>), HealError> {
         let live: BTreeSet<&str> = state
             .active
             .values()
@@ -1284,7 +1289,7 @@ impl Coordinator {
     /// after a restart ([`Self::started`]) and then on every pass of the timer until one sweep
     /// reached the queue and ended all it found ([`Self::sweep_claims_due`]); every heal's end
     /// also tries the rows again (only the first half, which needs no read of the fix queue).
-    pub fn sweep_claims(&self) -> Result<SweptClaims, String> {
+    pub fn sweep_claims(&self) -> Result<SweptClaims, HealError> {
         let _guard = self.lock();
         self.sweep_claims_locked()
     }
@@ -1292,7 +1297,7 @@ impl Coordinator {
     /// [`Self::sweep_claims`] while no sweep has done its work yet (the fix queue was not ready
     /// at the start, say, or a claim end failed since): `None` when there is nothing to sweep, or
     /// no fix queue to sweep with yet (asked again at the next pass).
-    pub fn sweep_claims_due(&self) -> Option<Result<SweptClaims, String>> {
+    pub fn sweep_claims_due(&self) -> Option<Result<SweptClaims, HealError>> {
         if self.claims_swept.load(Ordering::SeqCst) {
             return None;
         }
@@ -1306,7 +1311,7 @@ impl Coordinator {
     }
 
     /// [`Self::sweep_claims`] with the pass lock held.
-    pub(crate) fn sweep_claims_locked(&self) -> Result<SweptClaims, String> {
+    pub(crate) fn sweep_claims_locked(&self) -> Result<SweptClaims, HealError> {
         // Done unless something below fails (a failed end clears it as well).
         self.claims_swept.store(true, Ordering::SeqCst);
         let swept = self.sweep_claims_once();
@@ -1317,7 +1322,7 @@ impl Coordinator {
     }
 
     /// One sweep, and whether it did all its work.
-    fn sweep_claims_once(&self) -> Result<(SweptClaims, bool), String> {
+    fn sweep_claims_once(&self) -> Result<(SweptClaims, bool), HealError> {
         let state = State::load(self.store.as_ref())?;
         let (ops, ended, named) = self.end_orphan_rows(&state)?;
         if !ops.is_empty() {
@@ -1380,7 +1385,7 @@ impl Coordinator {
         heal: &ActiveHeal,
         now: Timestamp,
         notes_lines: Option<u32>,
-    ) -> Result<Vec<HealOp>, String> {
+    ) -> Result<Vec<HealOp>, HealError> {
         let mut ops = vec![HealOp::delete_heal(active_key(&heal.workflow))];
         if let Some(op) = self.end_claim_of(heal) {
             ops.push(op);
@@ -1425,7 +1430,7 @@ impl Coordinator {
         workflow: &str,
         now: Timestamp,
         mut ops: Vec<HealOp>,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Outcome, HealError> {
         let next = state
             .queue
             .get(workflow)
@@ -1456,7 +1461,7 @@ impl Coordinator {
     }
 
     /// The job ended: no heal starts for it after.
-    pub fn job_ended(&self, job: &str) -> Result<(), String> {
+    pub fn job_ended(&self, job: &str) -> Result<(), HealError> {
         let _guard = self.lock();
         Ok(self.store.commit(&[HealOp::Put {
             namespace: HEAL_NAMESPACE,
@@ -1467,13 +1472,15 @@ impl Coordinator {
 
     /// `heal: toggle` on a run: flips the run's override (from what healing is now), and says
     /// whether healing is on for it now.
-    pub fn toggle_run(&self, run_id: &str) -> Result<bool, String> {
+    pub fn toggle_run(&self, run_id: &str) -> Result<bool, HealError> {
         let _guard = self.lock();
         let facts = self
             .seams
             .runs
             .facts(&self.project, run_id)
-            .ok_or_else(|| format!("no run {run_id}"))?;
+            .ok_or_else(|| HealError::NoRun {
+                run: run_id.to_string(),
+            })?;
         let state = State::load(self.store.as_ref())?;
         let current = state
             .switches
@@ -1490,12 +1497,12 @@ impl Coordinator {
 
     /// `heal: toggle` on a workflow definition: changes its `[heal] enabled` through the
     /// definition seam.
-    pub fn toggle_definition(&self, workflow: &str) -> Result<bool, String> {
+    pub fn toggle_definition(&self, workflow: &str) -> Result<bool, HealError> {
         Ok(self.seams.definitions.toggle(&self.project, workflow)?)
     }
 
     /// `heal: pause`: no new heal starts; a run or a running heal goes on.
-    pub fn pause(&self) -> Result<(), String> {
+    pub fn pause(&self) -> Result<(), HealError> {
         let _guard = self.lock();
         Ok(self
             .store
@@ -1504,7 +1511,7 @@ impl Coordinator {
 
     /// `heal: resume`.
     /// It releases the first queued item of each workflow with no running heal.
-    pub fn resume(&self) -> Result<(), String> {
+    pub fn resume(&self) -> Result<(), HealError> {
         let _guard = self.lock();
         self.store
             .commit(&[HealOp::delete_heal(PAUSED_KEY.to_string())])?;
