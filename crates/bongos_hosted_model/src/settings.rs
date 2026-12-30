@@ -1119,10 +1119,7 @@ impl HostedSettings {
         }
         if timing.verify_minutes > timing.provider_job_limit_minutes {
             problem(
-                &[
-                    "timing.verify_minutes",
-                    "timing.provider_job_limit_minutes",
-                ],
+                &["timing.verify_minutes", "timing.provider_job_limit_minutes"],
                 format!(
                     "verify_minutes ({}) is above provider_job_limit_minutes ({})",
                     timing.verify_minutes, timing.provider_job_limit_minutes
