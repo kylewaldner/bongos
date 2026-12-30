@@ -2807,15 +2807,12 @@ pub(crate) mod real {
         }
 
         // One short `git show` before the word's process starts, as `main_profile_files` reads.
-        #[allow(clippy::disallowed_methods)]
         fn checkout_under_github(&self, project: &ProjectRef) -> Option<bool> {
             let checkout = project.checkout.as_deref()?;
-            let output = std::process::Command::new("git")
-                .arg("-C")
-                .arg(checkout)
+            let output = bongos_git::GitCommand::new("git", &bongos_git::EnvPolicy::PLAIN)
+                .current_dir(checkout)
                 .args(["show", &format!("main:{DEFINITIONS_DIR}/project.toml")])
-                .stdin(Stdio::null())
-                .output()
+                .output_blocking()
                 .ok()
                 .filter(|output| output.status.success())?;
             super::names_github_authority(&String::from_utf8_lossy(&output.stdout))
@@ -3034,15 +3031,12 @@ pub(crate) mod real {
 
     /// The folder name and text of each `profile.toml` of `definitions/profiles` on the `main` of
     /// `checkout`, read with git; none when git cannot list the folder.
-    #[allow(clippy::disallowed_methods)]
     fn main_profile_files(checkout: &Path) -> Vec<(String, String)> {
         let git = |args: &[&str]| {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(checkout)
+            bongos_git::GitCommand::new("git", &bongos_git::EnvPolicy::PLAIN)
+                .current_dir(checkout)
                 .args(args)
-                .stdin(Stdio::null())
-                .output()
+                .output_blocking()
                 .ok()
                 .filter(|output| output.status.success())
                 .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
@@ -3067,18 +3061,15 @@ pub(crate) mod real {
     /// The checkout at `dir`: its real path and the project id in `definitions/project.toml` on
     /// its `main`, read with git. `None` when `dir` is no directory, git cannot read the file, or
     /// the file names no id.
-    #[allow(clippy::disallowed_methods)]
     pub(crate) fn checkout_info(dir: &Path) -> Option<CheckoutInfo> {
         let path = std::fs::canonicalize(dir).ok()?;
         if !path.is_dir() {
             return None;
         }
-        let output = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&path)
+        let output = bongos_git::GitCommand::new("git", &bongos_git::EnvPolicy::PLAIN)
+            .current_dir(&path)
             .args(["show", "main:definitions/project.toml"])
-            .stdin(Stdio::null())
-            .output()
+            .output_blocking()
             .ok()?;
         if !output.status.success() {
             return None;
