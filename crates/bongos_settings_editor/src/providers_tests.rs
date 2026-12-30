@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -14,6 +14,10 @@ use language_model::{
     ApiKeyState, AuthenticateError, ConfigurationViewTargetAgent, EnvVar, IconOrSvg, LanguageModel,
     LanguageModelProvider, LanguageModelProviderId, LanguageModelProviderName,
     LanguageModelProviderState, LanguageModelRegistry, ProviderConfigurationView,
+};
+use language_models::provider::api_compatible::{
+    ApiCompatibleProviderConfigurationView, ApiCompatibleProviderSettings,
+    ApiCompatibleProviderState,
 };
 use serde_json::Value;
 use settings::KeymapFile;
@@ -33,7 +37,7 @@ const SETTINGS_TEXT: &str = "{\n  // kept as written\n  \"ui_font_size\": 15\n}\
 
 /// Keys kept in memory in place of the system credentials store.
 #[derive(Default)]
-struct MemoryCredentials(Mutex<HashMap<String, Vec<u8>>>);
+struct MemoryCredentials(Mutex<HashMap<String, Vec<u8>>>, AtomicBool);
 
 impl CredentialsProvider for MemoryCredentials {
     fn read_credentials<'a>(
@@ -52,6 +56,9 @@ impl CredentialsProvider for MemoryCredentials {
         password: &'a [u8],
         _: &'a AsyncApp,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
+        if self.1.load(Ordering::SeqCst) {
+            return Box::pin(async move { Err(anyhow::anyhow!("the store is locked")) });
+        }
         self.0
             .lock()
             .unwrap()
@@ -64,6 +71,9 @@ impl CredentialsProvider for MemoryCredentials {
         url: &'a str,
         _: &'a AsyncApp,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
+        if self.1.load(Ordering::SeqCst) {
+            return Box::pin(async move { Err(anyhow::anyhow!("the store is locked")) });
+        }
         self.0.lock().unwrap().remove(url);
         Box::pin(async move { Ok(()) })
     }
@@ -108,10 +118,60 @@ struct TestProvider {
     credentials: Arc<MemoryCredentials>,
     views_made: AtomicUsize,
     fields: Mutex<Vec<FocusHandle>>,
+    /// Shows the real OpenAI-compatible provider view instead of `KeyView`.
+    real_view: bool,
+    compatible: Mutex<Option<CompatibleParts>>,
+}
+
+/// What a test needs of the real compatible view: its state, and a handle around its page.
+struct CompatibleParts {
+    state: Entity<ApiCompatibleProviderState<CompatibleSettings>>,
+    page: FocusHandle,
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct CompatibleSettings;
+
+impl ApiCompatibleProviderSettings for CompatibleSettings {
+    fn api_url(&self) -> &str {
+        "https://compatible.test/v1?token=secret"
+    }
+}
+
+fn compatible_settings<'a>(_: &'a str, _: &'a App) -> Option<&'a CompatibleSettings> {
+    Some(&CompatibleSettings)
+}
+
+/// Holds the real view under a handle that is not a tab stop, so a test can ask whether the
+/// focus is somewhere inside the page.
+struct CompatiblePage {
+    page: FocusHandle,
+    inner: AnyView,
+}
+
+impl Render for CompatiblePage {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div().track_focus(&self.page).child(self.inner.clone())
+    }
 }
 
 impl TestProvider {
     fn new(id: &'static str, name: &'static str, sub_page: bool, cx: &mut App) -> Arc<Self> {
+        Self::build(id, name, sub_page, false, cx)
+    }
+
+    /// A sub page provider whose page is the real OpenAI-compatible provider view.
+    fn compatible(id: &'static str, name: &'static str, cx: &mut App) -> Arc<Self> {
+        Self::build(id, name, true, true, cx)
+    }
+
+    fn build(
+        id: &'static str,
+        name: &'static str,
+        sub_page: bool,
+        real_view: bool,
+        cx: &mut App,
+    ) -> Arc<Self> {
         let url: SharedString = format!("https://keys.test/{id}").into();
         let env_var = EnvVar {
             name: "SETTINGS_EDITOR_TEST_KEY".into(),
@@ -128,6 +188,8 @@ impl TestProvider {
             credentials: Arc::new(MemoryCredentials::default()),
             views_made: AtomicUsize::new(0),
             fields: Mutex::new(Vec::new()),
+            real_view,
+            compatible: Mutex::new(None),
         })
     }
 
@@ -151,8 +213,37 @@ impl TestProvider {
         })
     }
 
-    fn make_view(&self, cx: &mut App) -> AnyView {
+    fn make_view(&self, window: &mut Window, cx: &mut App) -> AnyView {
         self.views_made.fetch_add(1, Ordering::SeqCst);
+        if self.real_view {
+            let credentials: Arc<dyn CredentialsProvider> = self.credentials.clone();
+            let state = ApiCompatibleProviderState::new(
+                Arc::from(self.id.0.as_ref()),
+                credentials,
+                compatible_settings,
+                cx,
+            );
+            let inner = cx.new(|cx| {
+                ApiCompatibleProviderConfigurationView::new(
+                    state.clone(),
+                    "OpenAI",
+                    "sk-compatible",
+                    window,
+                    cx,
+                )
+            });
+            let page = cx.focus_handle();
+            *self.compatible.lock().unwrap() = Some(CompatibleParts {
+                state,
+                page: page.clone(),
+            });
+            return cx
+                .new(|_| CompatiblePage {
+                    page,
+                    inner: inner.into(),
+                })
+                .into();
+        }
         let state = self.state.clone();
         let anchor = anchor_of(&self.id);
         let view = cx.new(|cx| KeyView {
@@ -212,20 +303,20 @@ impl LanguageModelProvider for TestProvider {
     fn configuration_view(
         &self,
         _: ConfigurationViewTargetAgent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> AnyView {
-        self.make_view(cx)
+        self.make_view(window, cx)
     }
 
     fn configuration_view_v2(
         &self,
         target_agent: ConfigurationViewTargetAgent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> ProviderConfigurationView {
         assert!(target_agent == ConfigurationViewTargetAgent::ZedAgent);
-        let view = self.make_view(cx);
+        let view = self.make_view(window, cx);
         if self.sub_page {
             ProviderConfigurationView::SubPage(view)
         } else {
@@ -586,6 +677,75 @@ async fn storing_and_resetting_a_key_leaves_the_settings_file_unchanged(cx: &mut
     assert_eq!(disk(&workspace, cx), SETTINGS_TEXT);
     assert_eq!(file.read_with(cx, |file, _| file.draft.base.clone()), base);
     assert!(file.read_with(cx, |file, _| file.draft.staged.is_empty()));
+}
+
+#[gpui::test]
+async fn a_failing_credentials_store_leaves_the_settings_file_and_the_draft_alone(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, view, providers, cx) = open_editor(&[("alpha", "Alpha AI", false)], cx).await;
+    providers[0].credentials.1.store(true, Ordering::SeqCst);
+    let file = view.read_with(cx, |view, _| view.file().clone());
+    let base = file.read_with(cx, |file, _| file.draft.base.clone());
+    let store = cx.update(|_, cx| providers[0].store_key(Some("secret"), cx));
+    cx.run_until_parked();
+    store.await.unwrap();
+    draw(cx);
+    assert!(
+        providers[0].credentials.0.lock().unwrap().is_empty(),
+        "nothing reached the credentials store"
+    );
+    assert_eq!(disk(&workspace, cx), SETTINGS_TEXT);
+    assert_eq!(file.read_with(cx, |file, _| file.draft.base.clone()), base);
+    assert!(file.read_with(cx, |file, _| file.draft.staged.is_empty()));
+    let header = cx.update(|_, cx| HeaderModel::of(file.read(cx), cx));
+    assert_eq!(header, HeaderModel::default(), "no unsaved changes");
+    let reset = cx.update(|_, cx| providers[0].reset_credentials(cx));
+    cx.run_until_parked();
+    reset.await.unwrap();
+    draw(cx);
+    assert!(!cx.update(|_, cx| provider_rows(cx))[0].signed_in);
+    assert_eq!(disk(&workspace, cx), SETTINGS_TEXT);
+}
+
+#[gpui::test]
+async fn tab_reaches_the_real_key_field_and_then_the_reset_button(cx: &mut TestAppContext) {
+    let (workspace, _view, _providers, cx) = open_editor(&[], cx).await;
+    let compatible = cx.update(|_, cx| {
+        let provider = TestProvider::compatible("compat", "Compat AI", cx);
+        register(&provider, cx);
+        provider
+    });
+    cx.run_until_parked();
+    draw(cx);
+    open_at(&workspace, anchor_of(&compatible.id), cx);
+    cx.run_until_parked();
+    draw(cx);
+    let (state, page) = {
+        let parts = compatible.compatible.lock().unwrap();
+        let parts = parts.as_ref().expect("the real view was made");
+        (parts.state.clone(), parts.page.clone())
+    };
+    let tab_into_page = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.blur());
+        draw(cx);
+        assert!(!cx.update(|window, cx| page.contains_focused(window, cx)));
+        let mut reached = false;
+        for _ in 0..20 {
+            cx.update(|window, cx| window.focus_next(cx));
+            draw(cx);
+            reached |= cx.update(|window, cx| page.contains_focused(window, cx));
+        }
+        reached
+    };
+    assert!(tab_into_page(cx), "tab reached the key field");
+    let stored = cx.update(|_, cx| {
+        state.update(cx, |state, cx| state.set_api_key(Some("k".into()), cx))
+    });
+    stored.await.unwrap();
+    draw(cx);
+    assert!(state.read_with(cx, |state, _| state.is_authenticated()));
+    assert!(tab_into_page(cx), "tab reached the Reset API Key button");
 }
 
 #[gpui::test]
