@@ -907,7 +907,7 @@ fn a_second_land_of_a_change_being_landed_announces_no_event_and_the_first_repor
         })
     );
     let mut terminal = Vec::new();
-    while let Ok(Some((change, event))) = events.try_next() {
+    while let Ok((change, event)) = events.try_recv() {
         if change == copy.change_id
             && matches!(
                 event,
