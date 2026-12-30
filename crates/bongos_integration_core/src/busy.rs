@@ -42,6 +42,14 @@ impl<K: Eq + Hash + Clone> BusyGuards<K> {
             Err(key)
         }
     }
+
+    /// Whether `key` is held right now.
+    pub fn is_busy(&self, key: &K) -> bool {
+        self.busy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(key)
+    }
 }
 
 /// Frees its key when dropped.
