@@ -704,3 +704,50 @@ async fn diagram_export_offers_html_only_while_publishing_is_on(cx: &mut TestApp
     press("menu::Cancel", open.cx);
     assert!(!open.task.join("exports").exists());
 }
+
+const HOSTILE_PROBE_TEST: &str = "publish::html_export::tests::git_probe_reads_the_named_repository_despite_hostile_git_variables";
+
+#[test]
+fn git_probe_reads_the_named_repository_despite_hostile_git_variables() {
+    if bongos_git::testing::in_hostile_child() {
+        // The child: the hostile variables name the decoy, and the probe still reads the
+        // repository it was given.
+        let work = PathBuf::from(
+            std::env::var_os(bongos_git::testing::WORK_VARIABLE).expect("work directory"),
+        );
+        let state = futures::executor::block_on(super::GitProbe.probe(&work)).expect("a state");
+        assert_eq!(state.remote, "https://github.com/acme/work.git");
+        let head = std::fs::read_to_string(work.join(".git/refs/heads/main")).expect("main ref");
+        assert_eq!(
+            state.commit,
+            head.trim(),
+            "the probe read another repository's commit"
+        );
+        return;
+    }
+    let decoy = bongos_test_support::git::TempRepo::new();
+    decoy.write("decoy.txt", "decoy\n");
+    decoy.commit_all("decoy commit");
+    decoy.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/acme/decoy.git",
+    ]);
+    let work = bongos_test_support::git::TempRepo::new();
+    work.write("work.txt", "work\n");
+    work.commit_all("work commit");
+    work.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/acme/work.git",
+    ]);
+    let output = bongos_git::testing::hostile_child(HOSTILE_PROBE_TEST, decoy.path(), work.path());
+    assert!(
+        bongos_git::testing::passed(&output),
+        "the child run failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
