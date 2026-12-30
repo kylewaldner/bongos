@@ -279,6 +279,8 @@ struct View {
     /// Whether the last refresh of this cache succeeded; false before the first one, so a
     /// mark read from disk on open is shown as cache until a refresh succeeds.
     last_succeeded: bool,
+    /// The last refresh failure and when it happened; cleared by a successful refresh.
+    last_error: Option<(UnixSeconds, String)>,
 }
 
 /// One namespace's records as fetched.
@@ -324,6 +326,7 @@ impl Cache {
                 view: parking_lot::Mutex::new(View {
                     marks,
                     last_succeeded: false,
+                    last_error: None,
                 }),
             }),
         })
@@ -348,7 +351,11 @@ impl Cache {
         let _refreshing = self.inner.refreshing.lock().await;
         match self.inner.refresh(whole).await {
             Ok(refreshed) => {
-                self.inner.view.lock().last_succeeded = true;
+                {
+                    let mut view = self.inner.view.lock();
+                    view.last_succeeded = true;
+                    view.last_error = None;
+                }
                 let report = refreshed.report();
                 for hook in (self.inner.config.hooks)() {
                     hook.after_refresh(&self.inner.config.project_id, &report);
@@ -356,7 +363,12 @@ impl Cache {
                 Ok(refreshed)
             }
             Err(error) => {
-                self.inner.view.lock().last_succeeded = false;
+                let at = unix_seconds(self.inner.config.clock.as_ref());
+                {
+                    let mut view = self.inner.view.lock();
+                    view.last_succeeded = false;
+                    view.last_error = Some((at, format!("{error:#}")));
+                }
                 Err(error)
             }
         }
@@ -375,6 +387,11 @@ impl Cache {
             }
             Some(mark) => Provenance::Cache { at: Some(mark.at) },
         }
+    }
+
+    /// The last refresh failure and its time, `None` when the last refresh succeeded or none ran.
+    pub fn last_refresh_error(&self) -> Option<(UnixSeconds, String)> {
+        self.inner.view.lock().last_error.clone()
     }
 
     /// The `fetched` mark of `namespace`, `None` while it was never fetched at this handoff.

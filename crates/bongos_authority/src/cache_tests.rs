@@ -461,6 +461,34 @@ async fn a_failed_fetch_keeps_the_cache_and_its_time_and_runs_no_hook(cx: &mut T
 }
 
 #[gpui::test]
+async fn a_failed_refresh_keeps_its_error_and_time_until_a_good_refresh(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put(&RecordKey::Meta, "meta");
+    fixture.put(&queue("q1"), "first");
+    let cache = fixture.cache(cx);
+    assert_eq!(cache.last_refresh_error(), None);
+    cache.refresh().await.unwrap();
+    assert_eq!(cache.last_refresh_error(), None);
+
+    fixture.set_reachable(false);
+    fixture
+        .clock
+        .set(Timestamp::from_unix_seconds((START + 2) as i64));
+    cache.refresh().await.unwrap_err();
+    let (at, reason) = cache.last_refresh_error().expect("the failure is kept");
+    assert_eq!(at, START + 2);
+    assert!(!reason.is_empty());
+
+    fixture.set_reachable(true);
+    fixture
+        .clock
+        .set(Timestamp::from_unix_seconds((START + 5) as i64));
+    cache.refresh().await.unwrap();
+    assert_eq!(cache.last_refresh_error(), None);
+}
+
+#[gpui::test]
 async fn a_failed_import_writes_no_mark_imports_nothing_and_runs_no_hook(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let fixture = Fixture::with_failing_triggers(true);

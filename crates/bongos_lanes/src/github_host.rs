@@ -5400,9 +5400,14 @@ pub async fn read_hosted_view(repo: &ProjectRepo, settings: PlanSettings) -> Res
         ),
         None => Err("the repository the workflows run in is not known".to_string()),
     };
-    let provenance = repo
-        .opened_authority()
-        .map_or(Provenance::Live, |system| system.provenance("hosted"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let provenance = bongos_project_repo::fresh_read_provenance(
+        repo.opened_authority().as_deref(),
+        "hosted",
+        now,
+    );
     Ok(desktop_hosted_view(
         records
             .iter()
