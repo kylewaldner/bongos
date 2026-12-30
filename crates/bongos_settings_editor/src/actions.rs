@@ -222,6 +222,7 @@ fn focused_editor(
 
 /// Shows the off toast while `settings_editor.enabled` is false.
 fn show_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    log::info!("settings editor: off: {OFF_MESSAGE}");
     #[cfg(test)]
     cx.set_global(LastToast(OFF_MESSAGE.to_string()));
     workspace.show_toast(

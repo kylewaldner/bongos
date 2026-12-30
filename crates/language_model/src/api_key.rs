@@ -111,11 +111,13 @@ impl ApiKeyState {
         }
         cx.spawn(async move |ent, cx| {
             if let Some(key) = &key {
+                log::info!("credentials: writing an API key for {url}");
                 provider
                     .write_credentials(&url, "Bearer", key.as_bytes(), cx)
                     .await
                     .log_err();
             } else {
+                log::info!("credentials: deleting the API key for {url}");
                 provider.delete_credentials(&url, cx).await.log_err();
             }
             ent.update(cx, |ent, cx| {

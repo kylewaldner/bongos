@@ -113,6 +113,15 @@ pub fn anchor_of(id: &LanguageModelProviderId) -> &'static str {
     anchor
 }
 
+/// Logs the providers the Language Models section lists, in one line.
+pub(crate) fn log_shown(cx: &App) {
+    let names: Vec<_> = provider_rows(cx)
+        .into_iter()
+        .map(|row| row.name.to_string())
+        .collect();
+    log::info!("settings editor: language models: {}", names.join(", "));
+}
+
 /// The section's rows: its note, then a row per provider or the empty line.
 fn rows(cx: &App) -> Vec<ExtraRow> {
     let Some(registry) = LanguageModelRegistry::try_global(cx) else {

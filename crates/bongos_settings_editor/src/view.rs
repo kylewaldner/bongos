@@ -735,6 +735,7 @@ impl SettingsEditorView {
         });
         match target {
             Some(item_ix) => {
+                log::info!("settings editor: focus {path}");
                 self.list.scroll_to(ListOffset {
                     item_ix,
                     offset_in_item: px(0.),
@@ -744,6 +745,7 @@ impl SettingsEditorView {
                 }
             }
             None => {
+                log::info!("settings editor: {}", no_setting_text(path));
                 self.missing_path = Some(path.to_string());
                 self.entries.insert(1, Entry::NoSetting);
                 self.entry_focus.insert(1, None);
@@ -931,6 +933,8 @@ impl Render for SettingsEditorView {
         v_flex()
             .key_context("SettingsEditor")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|_, _: &menu::SelectNext, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &menu::SelectPrevious, window, cx| window.focus_prev(cx)))
             .size_full()
             .bg(colors.editor_background)
             .child(body)
@@ -1100,10 +1104,12 @@ pub(crate) fn open_or_focus(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    log::info!("settings editor: opened");
     if let Some(existing) = workspace.item_of_type::<SettingsEditorView>(cx) {
         workspace.activate_item(&existing, true, true, window, cx);
         return;
     }
+    crate::providers::log_shown(cx);
     let file = EditorFile::shared(paths::settings_file(), cx);
     let view = cx.new(|cx| SettingsEditorView::new(file, workspace, cx));
     let pane = workspace.active_pane().clone();
