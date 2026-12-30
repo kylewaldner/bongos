@@ -159,7 +159,10 @@ fn read_current(
 fn connect(token: Option<&Token>, cx: &mut App) {
     let client = token.and_then(|token| installed_factory(cx).map(|factory| factory(token)));
     if let Some(sync) = sync::global(cx) {
-        sync.update(cx, |sync, _| sync.set_token(token.is_some(), client));
+        sync.update(cx, |sync, cx| {
+            sync.set_token(token.is_some(), client);
+            cx.notify();
+        });
     }
 }
 
@@ -238,7 +241,10 @@ fn check_and_store(workspace: WeakEntity<Workspace>, token: Token, cx: &mut App)
                 match stored {
                     Ok(()) => {
                         log::info!("stored the Linear token");
-                        sync.update(cx, |sync, _| sync.accept_token(client));
+                        sync.update(cx, |sync, cx| {
+                            sync.accept_token(client);
+                            cx.notify();
+                        });
                         format!("Linear token saved ({organization})")
                     }
                     Err(error) => {
@@ -277,7 +283,10 @@ pub(crate) fn clear_token(_: &mut Workspace, _: &mut Window, cx: &mut Context<Wo
                         log::info!("removed the Linear token");
                         // The next command reads the environment again and connects if it has one.
                         if let Some(sync) = sync::global(cx) {
-                            sync.update(cx, |sync, _| sync.set_token(false, None));
+                            sync.update(cx, |sync, cx| {
+                                sync.set_token(false, None);
+                                cx.notify();
+                            });
                         }
                         "Linear token removed".to_string()
                     }
