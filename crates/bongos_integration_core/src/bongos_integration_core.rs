@@ -7,6 +7,7 @@
 mod busy;
 mod error;
 mod link;
+mod rate;
 mod secret;
 mod status;
 mod transport;
@@ -14,6 +15,7 @@ mod transport;
 pub use busy::{BusyGuard, BusyGuards};
 pub use error::{CommonError, IntegrationError};
 pub use link::{Hold, HoldScope, Link, LinkState, TokenFact};
+pub use rate::{Attempt, Decision, GatePolicy, RateGate, RetryBudget};
 pub use secret::{Secret, SecretKind, clean_message};
 pub use status::{Counters, IntegrationStatus};
 pub use transport::{Body, Limits, Raw, RedirectRule, Request, Transport, TransportError};
@@ -156,5 +158,7 @@ mod secret_tests;
 mod busy_tests;
 #[cfg(test)]
 mod link_tests;
+#[cfg(test)]
+mod rate_tests;
 #[cfg(test)]
 mod transport_tests;
