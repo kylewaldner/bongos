@@ -2793,6 +2793,7 @@ dependencies = [
  "bongos_project_repo_model",
  "bongos_redact",
  "bongos_supervision_model",
+ "bongos_test_support",
  "bongos_workflow_model",
  "chrono",
  "rand 0.9.4",
