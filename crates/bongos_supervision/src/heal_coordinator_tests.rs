@@ -331,7 +331,12 @@ impl InboxSink for Recorder {
 }
 
 impl StallStops for Recorder {
-    fn stop_stalled(&self, _project: &str, run_id: &str, node_key: &str) -> Result<(), String> {
+    fn stop_stalled(
+        &self,
+        _project: &str,
+        run_id: &str,
+        node_key: &str,
+    ) -> Result<(), crate::heal_error::HealError> {
         self.stalls
             .lock()
             .unwrap()
@@ -341,7 +346,12 @@ impl StallStops for Recorder {
 }
 
 impl JobHeals for Recorder {
-    fn set_heals(&self, _project: &str, job: &str, heals: u32) -> Result<(), String> {
+    fn set_heals(
+        &self,
+        _project: &str,
+        job: &str,
+        heals: u32,
+    ) -> Result<(), crate::heal_error::HealError> {
         self.heals.lock().unwrap().push((job.to_string(), heals));
         Ok(())
     }
@@ -362,7 +372,7 @@ impl OverrunStops for FakeOverrunStops {
         run_id: &str,
         node_key: &str,
         stop: StopOptions,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::heal_error::HealError> {
         let row_written = self
             .store
             .scan(HEAL_NAMESPACE, OVERRUN_PREFIX)
@@ -378,7 +388,7 @@ impl OverrunStops for FakeOverrunStops {
             row_written,
         ));
         match self.refuse.lock().unwrap().clone() {
-            Some(why) => Err(why),
+            Some(why) => Err(crate::heal_error::HealError::Refused(why)),
             None => Ok(()),
         }
     }
@@ -1098,8 +1108,10 @@ impl crate::heal_seams::HealStart for Refuses {
         &self,
         _project: &str,
         _heal: &bongos_supervision_model::heal::ActiveHeal,
-    ) -> Result<(), String> {
-        Err("heal tier x is not in the routing table".into())
+    ) -> Result<(), crate::heal_error::HealError> {
+        Err(crate::heal_error::HealError::Refused(
+            "heal tier x is not in the routing table".into(),
+        ))
     }
 }
 
@@ -1126,6 +1138,27 @@ fn heal_coordinator_does_not_count_a_heal_whose_start_is_refused() {
         fixture.recorder.heals.lock().unwrap().last(),
         Some(&("job1".to_string(), 0))
     );
+}
+
+#[test]
+fn toggling_a_definition_with_no_edit_keeps_its_error_text() {
+    let fixture = Fixture::new();
+    assert_eq!(
+        fixture.coordinator.toggle_definition("build"),
+        Err("editing a workflow definition's [heal] enabled is not available yet".to_string())
+    );
+}
+
+#[test]
+fn heal_seam_errors_keep_their_text() {
+    use crate::heal_seams::{NoOverrunStops, OverrunStops as _};
+    let refused = NoOverrunStops
+        .stop_overrun("p", "r1", "work#1", StopOptions::default())
+        .unwrap_err();
+    assert_eq!(refused.to_string(), "no engine stops tries in this process");
+    let chained =
+        crate::heal_error::HealError::from(anyhow::anyhow!("disk full").context("ledger"));
+    assert_eq!(String::from(chained), "ledger: disk full");
 }
 
 /// One item of the fake fix queue.
@@ -1491,7 +1524,7 @@ impl crate::heal_seams::HealStart for SeesTheCount {
         &self,
         _project: &str,
         _heal: &bongos_supervision_model::heal::ActiveHeal,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::heal_error::HealError> {
         let heals = self.0.only().heals;
         self.1.lock().unwrap().push(heals);
         Ok(())

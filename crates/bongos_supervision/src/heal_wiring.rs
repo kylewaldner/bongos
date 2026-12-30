@@ -1272,16 +1272,18 @@ impl OverrunStops for EngineOverrunStops {
         run_id: &str,
         node_key_text: &str,
         stop: bongos_workflow_model::StopOptions,
-    ) -> Result<(), String> {
+    ) -> Result<(), HealError> {
         let key = node_key(node_key_text)?;
-        let engine = self
-            .0
-            .engine()
-            .ok_or_else(|| "no workflow engine runs in this process".to_string())?;
+        let engine = self.0.engine().ok_or(HealError::NoEngine)?;
         match engine.lifecycle().status(run_id) {
             Some(status) if status.is_active() => {}
-            Some(status) => return Err(format!("run {run_id} is {}", status.label())),
-            None => return Err(format!("there is no run {run_id}")),
+            Some(status) => {
+                return Err(HealError::Refused(format!(
+                    "run {run_id} is {}",
+                    status.label()
+                )));
+            }
+            None => return Err(HealError::Refused(format!("there is no run {run_id}"))),
         }
         let run = run_id.to_string();
         self.0.queue.run(move |cx| {
@@ -1341,8 +1343,11 @@ struct QueuedHealStart {
 }
 
 impl HealStart for QueuedHealStart {
-    fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), String> {
-        let request = self.starter.request(project, heal)?;
+    fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), HealError> {
+        let request = self
+            .starter
+            .request(project, heal)
+            .map_err(HealError::Refused)?;
         let context = self.context.clone();
         let project = project.to_string();
         let heal_id = heal.heal_id.clone();
