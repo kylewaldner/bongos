@@ -6132,6 +6132,7 @@ fn the_plan_from_the_files_is_the_plan_load_at_reads() {
                 budget,
                 warm_setup: warm,
                 cache_limits: false,
+                scoped_tokens: false,
             },
             0,
             None,
@@ -6145,6 +6146,7 @@ fn the_plan_from_the_files_is_the_plan_load_at_reads() {
                     budget,
                     warm_setup: warm,
                     cache_limits: false,
+                    scoped_tokens: false,
                 },
             )
             .unwrap(),
@@ -6172,6 +6174,7 @@ mod gate_flag_tests {
             budget: false,
             warm_setup: false,
             cache_limits,
+            scoped_tokens: false,
         }
     }
 
