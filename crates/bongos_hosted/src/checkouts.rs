@@ -959,6 +959,7 @@ mod remote_head_tests {
     use std::path::Path;
 
     use super::{GitSetup, Repository, remote_head_with};
+    use bongos_test_support::git::Isolation;
 
     /// Git isolated from the user's and the system's configuration.
     fn isolated(home: &Path) -> Vec<(OsString, OsString)> {
@@ -969,20 +970,10 @@ mod remote_head_tests {
         ]
     }
 
-    fn git(dir: &Path, home: &Path, args: &[&str]) -> String {
-        let mut command = util::command::new_command("git");
-        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
-            command.env_remove(name);
-        }
-        command
-            .current_dir(dir)
-            .envs(isolated(home))
-            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
-            .args(["-c", "commit.gpgsign=false"])
-            .args(args);
-        let output = smol::block_on(command.output()).unwrap();
-        assert!(output.status.success(), "git {args:?}: {output:?}");
-        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    fn git(isolation: &Isolation, dir: &Path, args: &[&str]) -> String {
+        let mut all = vec!["-c", "commit.gpgsign=false"];
+        all.extend_from_slice(args);
+        isolation.git_in(dir, &all)
     }
 
     #[test]
@@ -993,22 +984,23 @@ mod remote_head_tests {
         let source = base.join("source");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&source).unwrap();
+        let isolation = Isolation::new();
         git(
+            &isolation,
             &base,
-            &home,
             &["init", "-q", "--bare", "-b", "trunk", "app.git"],
         );
-        git(&source, &home, &["init", "-q", "-b", "trunk"]);
+        git(&isolation, &source, &["init", "-q", "-b", "trunk"]);
         std::fs::write(source.join("README"), "one\n").unwrap();
-        git(&source, &home, &["add", "README"]);
-        git(&source, &home, &["commit", "-q", "-m", "one"]);
+        git(&isolation, &source, &["add", "README"]);
+        git(&isolation, &source, &["commit", "-q", "-m", "one"]);
         let bare = base.join("app.git");
         git(
+            &isolation,
             &source,
-            &home,
             &["push", "-q", bare.to_str().unwrap(), "trunk"],
         );
-        let tip = git(&source, &home, &["rev-parse", "HEAD"]);
+        let tip = git(&isolation, &source, &["rev-parse", "HEAD"]);
         let repository = Repository {
             name: "app".into(),
             url: format!("file://{}", bare.display()),
