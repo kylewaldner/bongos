@@ -691,6 +691,8 @@ pub struct PlanSettings {
     pub warm_setup: bool,
     /// `github_lanes.cache_limits`.
     pub cache_limits: bool,
+    /// `workflows.scoped_tokens`: the requirements list the tokens and their holders.
+    pub scoped_tokens: bool,
 }
 
 /// The plan settings now in `cx`.
@@ -700,6 +702,8 @@ pub fn plan_settings(cx: &App) -> PlanSettings {
         budget: settings.is_none_or(|settings| settings.job_budget),
         warm_setup: settings.is_none_or(|settings| settings.warm_setup),
         cache_limits: settings.is_none_or(|settings| settings.cache_limits),
+        scoped_tokens: bongos_workflow::WorkflowsSettings::try_get(cx)
+            .is_some_and(|settings| settings.scoped_tokens),
     }
 }
 
@@ -2305,7 +2309,8 @@ pub(crate) struct EvidenceScrubSource {
 
 impl EvidenceScrubSource {
     /// The source of `loaded`: every token of the hosted settings (the job's own token when the
-    /// Actions credential is it), each code repository's tokens, and the variables the Actions
+    /// Actions credential is it), each code repository's tokens (every named one and the read
+    /// token), and the variables the Actions
     /// API is called with; the project repository (`project_repository`, from `origin`) and the
     /// code repositories of `plan`.
     pub(crate) fn of(
@@ -2327,8 +2332,9 @@ impl EvidenceScrubSource {
                 .filter(|_| !tokens.actions_uses_job_token()),
         ];
         secret_names.extend(named.into_iter().flatten().cloned());
+        // Every named token of each repository (`ship` as much as the default), and its read token.
         for repository in &plan.repositories {
-            secret_names.insert(repository.token.clone());
+            secret_names.extend(repository.token_secrets().into_iter().map(str::to_string));
             secret_names.extend(repository.read_token.clone());
         }
         secret_names.retain(|name| !name.is_empty());
@@ -6318,18 +6324,19 @@ async fn plan_files_at(repo: &ProjectRepo, commit: &str) -> Result<DefinitionFil
 /// the job budget, warm setup and cache limits of `settings`. Pure: no Git, forge or clock. Fails as
 /// [`load`] fails, with [`PlanBuildError`] when the plan cannot be built.
 pub fn plan_from_files(files: &DefinitionFiles, settings: PlanSettings) -> Result<HostedPlan> {
-    hosted_and_plan_from_files(files, settings).map(|(_, plan)| plan)
+    hosted_and_plan_from_files(files, settings).map(|(_, plan, _, _)| plan)
 }
 
 /// [`plan_from_files`] with the hosted settings it read.
 fn hosted_and_plan_from_files(
     files: &DefinitionFiles,
     settings: PlanSettings,
-) -> Result<(HostedSettings, HostedPlan)> {
+) -> Result<(HostedSettings, HostedPlan, ProjectFile, Vec<Profile>)> {
     let PlanSettings {
         budget,
         warm_setup,
         cache_limits,
+        scoped_tokens: _,
     } = settings;
     let text = |path: &str| {
         files
@@ -6377,7 +6384,7 @@ fn hosted_and_plan_from_files(
         .with_push_branches(push_branches(&triggers))
         .with_warm_setup(warm_setup)
         .with_cache_limits(cache_limits);
-    Ok((hosted, plan))
+    Ok((hosted, plan, project, profiles))
 }
 
 /// The project's definitions at the commit it shows, as the answers read them, with the
@@ -6401,15 +6408,17 @@ pub async fn load_at(
         budget,
         warm_setup,
         cache_limits,
+        scoped_tokens,
     } = settings;
     let commit = repo.shown_commit().await?.0;
     let files = plan_files_at(repo, &commit).await?;
-    let (hosted, plan) = hosted_and_plan_from_files(
+    let (hosted, plan, project, profiles) = hosted_and_plan_from_files(
         &files,
         PlanSettings {
             budget,
             warm_setup,
             cache_limits,
+            scoped_tokens,
         },
     )?;
     // The project repository is the project's own `origin`; its owner is not known to be a person,
@@ -6439,6 +6448,20 @@ pub async fn load_at(
         user_owners: Default::default(),
     };
     let alerts = bongos_hosted::github_words::AlertsView::build(&hosted.alerts, alerts_record);
+    // The token section lists only while `workflows.scoped_tokens` is on.
+    let token_section = scoped_tokens.then(|| {
+        bongos_hosted_model::requirements::token_requirements(
+            &project,
+            &profiles,
+            &plan.kinds,
+            |workflow, layer| match layer {
+                "project" => hashes.get(workflow).cloned(),
+                "shipped" => bongos_workflow::definitions::shipped_definition_hash(workflow),
+                _ => None,
+            },
+        )
+        .render()
+    });
     Ok(Loaded {
         enabled,
         run_reporting: false,
@@ -6459,6 +6482,7 @@ pub async fn load_at(
         now,
         alerts,
         held: None,
+        token_section,
     })
 }
 

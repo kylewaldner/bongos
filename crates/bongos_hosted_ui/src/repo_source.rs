@@ -64,6 +64,7 @@ impl HostedSource for RepoSource {
         let list = requirements_list(&loaded, &*self.forge);
         Ok(RequirementsData {
             list,
+            token_section: loaded.token_section,
             provenance: self.provenance(),
         })
     }

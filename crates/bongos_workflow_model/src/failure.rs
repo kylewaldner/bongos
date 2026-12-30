@@ -162,10 +162,13 @@ pub enum FailureReason {
     /// A record append lost more races to other writes than it tolerates; nothing landed. Retried
     /// like any task failure: the log settles once the other writes are done.
     RecordContended,
+    /// A step asked for a token the run's workflow version is not granted, or the grants could
+    /// not be read. The detail names the token and why. Never retried automatically.
+    TokenNotHeld,
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 62] = [
+    pub const ALL: [FailureReason; 63] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -228,6 +231,7 @@ impl FailureReason {
         Self::QueuePushRefused,
         Self::RecordRefused,
         Self::RecordContended,
+        Self::TokenNotHeld,
     ];
 
     /// The text the run view and the run record show.
@@ -295,6 +299,7 @@ impl FailureReason {
             Self::QueuePushRefused => "queue push refused",
             Self::RecordRefused => "record refused",
             Self::RecordContended => "record contended",
+            Self::TokenNotHeld => "token not held",
         }
     }
 
@@ -354,7 +359,8 @@ impl FailureReason {
             | Self::DocumentConflict
             | Self::QueuePushRefused
             | Self::RecordRefused
-            | Self::RecordContended => FailureClass::Task,
+            | Self::RecordContended
+            | Self::TokenNotHeld => FailureClass::Task,
             Self::AgentNotInstalledOrLoggedOut
             | Self::ProgramInterpreterMissing
             | Self::McpServerUnavailable

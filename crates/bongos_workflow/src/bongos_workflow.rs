@@ -79,6 +79,8 @@ pub mod summary;
 pub mod task_link;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_world;
+pub mod token_policy;
+mod token_preflight;
 pub mod tool_policy;
 mod view_hooks;
 pub mod wait_arrival;
@@ -271,6 +273,8 @@ mod start_gate_tests;
 mod summary_tests;
 #[cfg(test)]
 mod test_mode_tests;
+#[cfg(test)]
+mod token_policy_tests;
 #[cfg(test)]
 mod verify_runtime_tests;
 #[cfg(test)]

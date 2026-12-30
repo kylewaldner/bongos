@@ -196,6 +196,28 @@ fn every_shipped_definition_validates_clean_against_an_empty_mcp_set() {
     assert_eq!(report.warning_count(), 0, "{}", report.render());
 }
 
+/// The token a shipped node asks for: only the merge node of the three workflows that run
+/// `merge_pr.py` asks, and it asks for `ship`; no shipped workflow sets a workflow-wide token.
+#[test]
+fn only_the_merge_nodes_of_the_ship_workflows_ask_for_a_token() {
+    let mut asking = Vec::new();
+    for shipped in with_nodes() {
+        let definition = definition(shipped.dir);
+        assert!(definition.token.is_none(), "{}", shipped.dir);
+        for node in &definition.nodes {
+            if let Some(token) = &node.token {
+                asking.push((shipped.dir, node.name.clone(), token.value.clone()));
+            }
+        }
+    }
+    asking.sort();
+    let merge = |dir: &'static str| (dir, "merge".to_string(), "ship".to_string());
+    assert_eq!(
+        asking,
+        vec![merge("babysit-pr"), merge("ship-group"), merge("ship-pr")]
+    );
+}
+
 #[test]
 fn every_shipped_file_is_written_once_and_the_scripts_are_python() {
     let temp = TempDir::new().unwrap();

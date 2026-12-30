@@ -3490,6 +3490,7 @@ mod evidence_writes {
             token: token.to_string(),
             read_token: read_token.map(str::to_string),
             is_host: false,
+            tokens: Vec::new(),
         }
     }
 
@@ -3559,6 +3560,48 @@ mod evidence_writes {
             source.secret_names,
             names(&["GITHUB_TOKEN", "ACTIONS_API_TOKEN"])
         );
+    }
+
+    #[test]
+    fn evidence_the_scrub_source_of_the_single_token_fixtures_is_as_before() {
+        let fixture = bongos_hosted_model::plan::fixtures::private_with_host();
+        let plan = fixture.build().unwrap();
+        let source = EvidenceScrubSource::of(&fixture.hosted, &plan, None);
+        assert_eq!(
+            source.secret_names,
+            names(&[
+                "GITHUB_TOKEN",
+                "ACTIONS_API_TOKEN",
+                "PROJECT_TOKEN",
+                "PROJECT_REPOSITORY",
+                "ACTIONS_TOKEN",
+                "WAKE_TOKEN",
+                "APP_TOKEN",
+                "APP_READ_TOKEN",
+                "HOST_TOKEN",
+            ])
+        );
+    }
+
+    #[test]
+    fn evidence_holding_the_ship_secret_is_scrubbed() {
+        const SHIP: &str = "ghp_shipvalue0123456789";
+        const WORK: &str = "ghp_workvalue0123456789";
+        let fixture = bongos_hosted_model::plan::fixtures::named_tokens();
+        let plan = fixture.build().unwrap();
+        let source = EvidenceScrubSource::of(&fixture.hosted, &plan, None);
+        assert!(source.secret_names.contains("APP_SHIP_TOKEN"));
+        assert!(source.secret_names.contains("APP_WORK_TOKEN"));
+        let scrub = source.scrub(|name| match name {
+            "APP_SHIP_TOKEN" => Some(SHIP.to_string()),
+            "APP_WORK_TOKEN" => Some(WORK.to_string()),
+            _ => None,
+        });
+        let text = scrub.text(&format!("merged with {SHIP}; pushed with {WORK}"));
+        assert!(!text.contains(SHIP), "{text}");
+        assert!(!text.contains(WORK), "{text}");
+        let secrets = scrub.secrets(&format!("token={SHIP}"));
+        assert!(!secrets.contains(SHIP), "{secrets}");
     }
 }
 
@@ -4711,6 +4754,7 @@ mod warm_seam {
                 token: TOKEN_VARIABLE.into(),
                 read_token: None,
                 is_host: false,
+                tokens: Vec::new(),
             }],
             caches: vec![keyed_cache()],
             ..HostedPlan::default()
@@ -6090,6 +6134,7 @@ fn the_plan_from_the_files_is_the_plan_load_at_reads() {
                 budget,
                 warm_setup: warm,
                 cache_limits: false,
+                scoped_tokens: false,
             },
             0,
             None,
@@ -6103,6 +6148,7 @@ fn the_plan_from_the_files_is_the_plan_load_at_reads() {
                     budget,
                     warm_setup: warm,
                     cache_limits: false,
+                    scoped_tokens: false,
                 },
             )
             .unwrap(),
@@ -6130,6 +6176,7 @@ mod gate_flag_tests {
             budget: false,
             warm_setup: false,
             cache_limits,
+            scoped_tokens: false,
         }
     }
 
