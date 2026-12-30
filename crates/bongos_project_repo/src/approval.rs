@@ -112,14 +112,14 @@ pub const MOVE_NEEDS_A_SIGNATURE: &str =
     "confirming a move needs a signature with the person's approval key, and this machine has none";
 
 /// How a landing's waiting reason starts when it waits for a person's approval.
-const APPROVAL_WAIT: &str = "waiting for approval";
+pub(crate) const APPROVAL_WAIT: &str = "waiting for approval";
 
 /// What a window that approved a landing the host runs is told.
 pub(crate) const LANDING_GOES_ON: &str =
     "approved; it lands in the bongos process that holds the project";
 
 /// What a window is told of a landing the host ended without a result this window can read.
-const LANDING_ENDED_IN_THE_HOST: &str =
+pub(crate) const LANDING_ENDED_IN_THE_HOST: &str =
     "the landing ended in the bongos process that holds the project; its landing view says how";
 
 /// What an approval hook reads: the change and the project by id (so a hook can look the change
