@@ -110,39 +110,6 @@ async fn reads_are_form_encoded_and_a_post_is_json_with_formatting_off(cx: &mut 
     );
 }
 
-#[test]
-fn a_release_build_ignores_the_url_override() {
-    let local = "http://127.0.0.1:8123/";
-    assert!(resolve_endpoint(Some(local), true) == local);
-    assert!(resolve_endpoint(Some("http://127.0.0.1:8123"), true) == local);
-    assert!(resolve_endpoint(Some(local), false) == ENDPOINT);
-    assert!(resolve_endpoint(None, false) == ENDPOINT);
-    assert!(resolve_endpoint(None, true) == ENDPOINT);
-}
-
-#[test]
-fn a_url_override_that_is_not_loopback_is_ignored() {
-    for other in [
-        "http://example.com/",
-        "http://example.com:8123/",
-        "https://127.0.0.1:8123/",
-        "http://127.0.0.1/",
-        "http://127.0.0.1.evil.com:8123/",
-        "http://127.0.0.1@evil.com:8123/",
-        "http://user:pass@127.0.0.1:8123/",
-        "http://127.0.0.1:8123@evil.com/",
-        "http://localhost:8123/",
-        "http://127.0.0.2:8123/",
-        "http://[::1]:8123/",
-        "http://127.0.0.1:8123/?token=1",
-        "https://slack.com/api/",
-        "not a url",
-        "",
-    ] {
-        assert!(resolve_endpoint(Some(other), true) == ENDPOINT, "{other}");
-    }
-}
-
 #[gpui::test]
 async fn a_redirect_is_not_followed(cx: &mut TestAppContext) {
     let (http, seen) = FakeServer::new(|_| {

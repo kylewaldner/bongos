@@ -112,29 +112,6 @@ async fn the_authorization_header_is_sensitive_and_nothing_prints_the_token(
     assert!(text.contains("<redacted>"));
 }
 
-#[test]
-fn the_url_override_is_for_debug_builds_and_loopback_only() {
-    let local = "http://127.0.0.1:8123/v1";
-    assert!(resolve_endpoint(Some(local), true) == local);
-    // A release build ignores it.
-    assert!(resolve_endpoint(Some(local), false) == ENDPOINT);
-    assert!(resolve_endpoint(None, true) == ENDPOINT);
-    for other in [
-        "https://127.0.0.1:8123/",
-        "http://127.0.0.1/",
-        "http://localhost:8123/",
-        "http://127.0.0.2:8123/",
-        "http://example.com:8123/",
-        "http://user:pass@127.0.0.1:8123/",
-        "http://127.0.0.1:8123/?next=https://example.com",
-        "http://127.0.0.1:8123/#x",
-        "not a url",
-        "",
-    ] {
-        assert!(resolve_endpoint(Some(other), true) == ENDPOINT, "{other}");
-    }
-}
-
 #[gpui::test]
 async fn requests_made_together_start_one_spacing_apart(cx: &mut TestAppContext) {
     let (http, seen) = server(cx, |_| me_reply());

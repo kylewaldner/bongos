@@ -24,6 +24,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use bongos_integration_core::{Endpoint, TrailingSlash};
 use bongos_notion_model::{
     ApiError, Block, BlockId, ChildrenPage, NewBlock, NotionApi, Page, PageId,
 };
@@ -69,32 +70,12 @@ const MAX_MESSAGE_CHARS: usize = 200;
 /// The endpoint to use: `override_url` when this is a debug build and the url is
 /// `http://127.0.0.1:<port>/...`, else [`ENDPOINT`]. A release build ignores the override.
 pub fn resolve_endpoint(override_url: Option<&str>, is_debug: bool) -> String {
-    match override_url.and_then(loopback_url) {
-        Some(url) if is_debug => url.to_string(),
-        _ => ENDPOINT.to_string(),
-    }
+    Endpoint::resolve(override_url, ENDPOINT, is_debug, TrailingSlash::Keep)
 }
 
 /// [`resolve_endpoint`] with the environment and this build's profile.
 pub fn endpoint() -> String {
-    resolve_endpoint(
-        std::env::var(OVERRIDE_ENV).ok().as_deref(),
-        cfg!(debug_assertions),
-    )
-}
-
-/// The parsed [`Url`] when `text` is an `http` url to `127.0.0.1` with an explicit port, no
-/// credentials, no query and no fragment.
-fn loopback_url(text: &str) -> Option<Url> {
-    let url = Url::parse(text.trim()).ok()?;
-    let loopback = url.scheme() == "http"
-        && url.host() == Some(http_client::Host::Ipv4([127, 0, 0, 1].into()))
-        && url.port().is_some()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none();
-    loopback.then_some(url)
+    Endpoint::from_env(OVERRIDE_ENV, ENDPOINT, TrailingSlash::Keep)
 }
 
 /// A [`ClientFactory`] that builds [`HttpNotion`]s over `http`, all sharing one [`Limiter`]. It
