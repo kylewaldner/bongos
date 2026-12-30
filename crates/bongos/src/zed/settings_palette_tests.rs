@@ -12,12 +12,12 @@ use super::tests::init_test;
 const COMMANDS: &[&str] = &[
     "work::EditWorktreeRoot",
     "project::ShowAuthority",
-    "bongos_notify::SendTest",
+    "notifications::SendTest",
     "work::AddRepository",
     "project_profile::Status",
     "routing::AddTable",
     "settings::OpenGeneral",
-    "zed::OpenKeymap",
+    "bongos::OpenKeymap",
     "project::OpenRepository",
     "project::AddExisting",
     "project::Edit",
@@ -53,7 +53,7 @@ async fn every_command_of_the_old_settings_pages_is_registered_and_in_the_palett
     cx.run_until_parked();
 
     // The keymap editor's action is the one the old page dispatched.
-    assert_eq!(zed_actions::OpenKeymap.name(), "zed::OpenKeymap");
+    assert_eq!(zed_actions::OpenKeymap.name(), "bongos::OpenKeymap");
 
     let missing: Vec<String> = cx.update(|cx| {
         let filter = command_palette_hooks::CommandPaletteFilter::try_global(cx)

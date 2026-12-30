@@ -93,6 +93,9 @@ pub fn render_list(
     let colors = cx.theme().colors().clone();
     let count = list_items(file, &row.path, cx).len();
     let mut block = v_flex().gap_2();
+    if let Some(info) = RowNotes::info(&row.path.to_string(), cx) {
+        block = block.child(Label::new(info).size(LabelSize::Small).color(Color::Muted));
+    }
     for index in 0..count {
         let rows: Vec<RowDisplay> = {
             let draft = &file.read(cx).draft;
@@ -148,6 +151,9 @@ pub fn render_list(
         );
         if let Some(note) = RowNotes::get(&format!("{}.#{index}", row.path), cx) {
             card = card.child(Label::new(note).size(LabelSize::Small).color(Color::Error));
+        }
+        if let Some(info) = RowNotes::info(&format!("{}.#{index}", row.path), cx) {
+            card = card.child(Label::new(info).size(LabelSize::Small).color(Color::Muted));
         }
         block = block.child(card);
     }
