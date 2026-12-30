@@ -243,8 +243,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Runs a repository future (which spawns git or jj) to completion on this thread. These calls
+/// never run on the main thread.
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    futures::executor::block_on(future)
+    bongos_git::run_blocking(future)
 }
 
 impl HealContext {

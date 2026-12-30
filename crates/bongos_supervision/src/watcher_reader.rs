@@ -37,7 +37,7 @@ impl DefinitionReader for VerifiedDefinitions {
         };
         let repository = &self.location.repository;
         let folder = format!("{DEFINITIONS_DIR}/{WATCHERS_FOLDER}");
-        let listing = futures::executor::block_on(self.git.run_raw(
+        let listing = bongos_git::run_blocking(self.git.run_raw(
             repository,
             &["ls-tree", "-r", "-z", "--name-only", &commit, "--", &folder],
         ))
@@ -55,9 +55,8 @@ impl DefinitionReader for VerifiedDefinitions {
                 continue;
             };
             let object = format!("{commit}:{path}");
-            let text =
-                futures::executor::block_on(self.git.run_raw(repository, &["show", &object]))
-                    .map_err(|error| error.to_string())?;
+            let text = bongos_git::run_blocking(self.git.run_raw(repository, &["show", &object]))
+                .map_err(|error| error.to_string())?;
             files.insert(
                 relative.to_string(),
                 String::from_utf8_lossy(&text).into_owned(),
