@@ -4,7 +4,7 @@
 //! [`TokenModal`] masks what is typed, blocks copy, cut and the Emacs kill commands while it is
 //! open, and hands the non-empty text to a callback on confirm. [`check_and_store`] runs the
 //! integration's own check and writes the token to the credential store through the integration's
-//! [`CredentialSlot`] only after the check was accepted, then returns the text to toast. A
+//! [`CredentialSlot`] only after the check was accepted, then returns a [`StoreOutcome`] (saved or not, and the text to toast). A
 //! rejected check stores nothing; every text built from an error passes through the token's
 //! redactor.
 
@@ -51,31 +51,42 @@ pub trait ModalSpec: SlotSpec {
     fn saved(detail: &str) -> String;
 }
 
-/// Runs `check`, and only when it returns `Ok(detail)` writes `secret` to the store. Returns the
-/// text to toast: [`ModalSpec::saved`], or the not-saved or could-not-save text with the token
-/// redacted. The write starts strictly after the check completed, so a rejected check, or a
-/// crash before the check ends, stores nothing. The caller's own gate refuses a second submit
-/// (the check may return `Err`).
+/// What [`check_and_store`] did: whether the token is now in the store, and the text to toast
+/// (redacted of the token).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreOutcome {
+    /// True only when the check was accepted and the write succeeded; a caller adopts the token
+    /// (builds its client) only then.
+    pub saved: bool,
+    /// The text to toast.
+    pub message: String,
+}
+
+/// Runs `check`, and only when it returns `Ok(detail)` writes `secret` to the store. Returns a
+/// [`StoreOutcome`] whose message is [`ModalSpec::saved`], or the not-saved or could-not-save text,
+/// all redacted of the token. The write starts strictly after the check completed, so a rejected
+/// check, or a crash before the check ends, stores nothing. The caller's own gate refuses a
+/// second submit (the check may return `Err`).
 pub async fn check_and_store<P: ModalSpec>(
     secret: &Secret<P::Kind>,
     check: impl Future<Output = Result<String, String>>,
     provider: &dyn CredentialsProvider,
     cx: &AsyncApp,
-) -> String {
+) -> StoreOutcome {
     let redactor = secret.redactor();
-    match check.await {
+    let (saved, message) = match check.await {
         Ok(detail) => match CredentialSlot::<P>::store(provider, secret, cx).await {
             Ok(()) => {
                 log::info!("stored the {} token", P::NAME);
-                P::saved(&detail)
+                (true, P::saved(&detail))
             }
-            Err(error) => redactor
-                .redact_str(&format!("{}: {error}", P::COULD_NOT_SAVE_PREFIX))
-                .into_owned(),
+            Err(error) => (false, format!("{}: {error}", P::COULD_NOT_SAVE_PREFIX)),
         },
-        Err(error) => redactor
-            .redact_str(&format!("{}: {error}", P::NOT_SAVED_PREFIX))
-            .into_owned(),
+        Err(error) => (false, format!("{}: {error}", P::NOT_SAVED_PREFIX)),
+    };
+    StoreOutcome {
+        saved,
+        message: redactor.redact_str(&message).into_owned(),
     }
 }
 
