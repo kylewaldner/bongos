@@ -6,8 +6,9 @@
 //! [`connection`]'s: the service never reads `connection.toml` again.
 //!
 //! - While `slack.enabled` is false or nothing is connected, no request is made.
-//! - On a rate limit (`RateLimited { retry_after }`) the service records one shared wait, measured
-//!   with the injected [`Clock`] and ended by the background executor's timer, then repeats the
+//! - On a rate limit (`RateLimited { retry_after }`) the service records one shared wait, whose
+//!   end comes from a [`RateGate`] with Slack's policy on the background executor's clock (the
+//!   time the injected [`Clock`] reads) and which the executor's timer ends, then repeats the
 //!   request. Every request made during the wait queues behind the same `until`; a second limit
 //!   never adds to it. A request whose wait would end more than [`MAX_WAIT`] after it began fails
 //!   with the local time to try again. The wait lives in memory only, so it dies with the process.
@@ -25,6 +26,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bongos_integration_core::{GatePolicy, RateGate, RetryBudget};
+use bongos_integration_gpui::ExecutorClock;
 use bongos_slack_model::render::{self, UserNames};
 use bongos_slack_model::types::{Conversation, ConversationId, Cursor, Message, Page, Ts, UserId};
 use bongos_slack_model::wire;
@@ -313,6 +316,8 @@ pub struct SlackService {
     client: Option<(u64, ClientTask)>,
     /// The generation of the connection whose token Slack rejected.
     rejected: Option<u64>,
+    /// Where the end of a rate-limit wait comes from; timed on the background executor's clock.
+    gate: Arc<RateGate>,
     wait: Option<Wait>,
     /// How many rate limits Slack has answered with since the service started.
     rate_limits: u64,
@@ -364,17 +369,23 @@ impl SlackService {
     }
 
     /// Installs the service with `clock` (for waits and the five-minute rule) and `zone` (for the
-    /// times shown). Makes no request.
+    /// times shown). Makes no request. `clock` must read the background executor's time, which
+    /// the rate gate is timed on.
     pub fn install(
         clock: Arc<dyn Clock>,
         zone: Arc<dyn render::Clock>,
         cx: &mut App,
     ) -> Entity<Self> {
+        let gate = RateGate::new(
+            Arc::new(ExecutorClock::new(cx.background_executor().clone())),
+            GatePolicy::slack(),
+        );
         let service = cx.new(|cx| Self {
             clock,
             zone,
             client: None,
             rejected: None,
+            gate,
             wait: None,
             rate_limits: 0,
             cache_generation: connection::generation(cx),
@@ -566,19 +577,22 @@ impl SlackService {
         (generation, task)
     }
 
-    /// Records Slack's request to wait `retry_after`, or returns the wait already running when it
-    /// ends as late or later: one shared `until`, never stacked.
+    /// Records Slack's request to wait `retry_after` (kept within [`RetryBudget::slack`]'s
+    /// bounds), or returns the wait already running when it ends as late or later: one shared
+    /// `until`, never stacked. The gate merges holds by the later end.
     fn start_wait(&mut self, retry_after: Duration, cx: &mut Context<Self>) -> Wait {
         self.rate_limits += 1;
-        let until = self.clock.now() + retry_after;
+        let delay = RetryBudget::slack().retry_after(Some(retry_after));
+        let until = self.gate.hold_for(delay);
         if let Some(wait) = &self.wait
             && wait.until >= until
         {
             return wait.clone();
         }
+        let left = until.saturating_duration_since(self.clock.now());
         let until_utc = self.clock.utc_now()
-            + chrono::Duration::from_std(retry_after).unwrap_or(chrono::Duration::MAX);
-        let timer = cx.background_executor().timer(retry_after);
+            + chrono::Duration::from_std(left).unwrap_or(chrono::Duration::MAX);
+        let timer = cx.background_executor().timer(left);
         let done = cx
             .spawn(async move |this, cx| {
                 timer.await;

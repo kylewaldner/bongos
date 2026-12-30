@@ -53,7 +53,9 @@ fn debug_hides_the_token() {
 fn redact_hides_every_token() {
     let token = SlackToken::parse("xoxp-1111-2222-topsecret").unwrap();
     assert_eq!(
-        token.redact("Authorization: Bearer xoxp-1111-2222-topsecret failed"),
+        token
+            .redactor()
+            .redact_str("Authorization: Bearer xoxp-1111-2222-topsecret failed"),
         format!("Authorization: Bearer {HIDDEN} failed")
     );
     assert_eq!(
@@ -66,4 +68,17 @@ fn redact_hides_every_token() {
     );
     assert_eq!(redact("café xoxp-1-é"), format!("café {HIDDEN}é"));
     assert_eq!(redact(""), "");
+}
+
+#[test]
+fn redact_keeps_the_shape_of_a_token_exactly() {
+    for (text, expected) in [
+        ("xoxe.xoxe.b", format!("{HIDDEN}.b")),
+        ("xapp-", HIDDEN.to_string()),
+        ("axoxb-1_2", format!("a{HIDDEN}_2")),
+        ("xox-1 xoxp 1", "xox-1 xoxp 1".to_string()),
+        ("xoxp-1xapp-2 xoxb-3", format!("{HIDDEN} {HIDDEN}")),
+    ] {
+        assert_eq!(redact(text), expected, "{text}");
+    }
 }

@@ -260,6 +260,79 @@ fn without_a_token_or_a_real_http_client_no_client_is_built(cx: &mut TestAppCont
     assert!(seen.is_empty(), "building sends nothing");
 }
 
+/// A body that fails when read, so a test can tell whether it was read.
+struct Failing;
+
+impl futures::AsyncRead for Failing {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &mut [u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::task::Poll::Ready(Err(std::io::Error::other(format!("broken near {SECRET}"))))
+    }
+}
+
+#[gpui::test]
+async fn a_redirect_is_refused_before_its_body_is_read(cx: &mut TestAppContext) {
+    let (http, _) = FakeServer::new(|_| Reply::raw(AsyncBody::from_reader(Failing)));
+    assert!(
+        slack(http, cx).auth_test().await == Err(ApiError::Network),
+        "a body that fails to read is a network error"
+    );
+
+    let (http, seen) = FakeServer::new(|_| {
+        Reply::raw(AsyncBody::from_reader(Failing))
+            .status(301)
+            .header("location", "https://evil.example/steal")
+    });
+    let error = slack(http, cx).auth_test().await.unwrap_err();
+    assert!(
+        error
+            == ApiError::Other {
+                code: REDIRECT_CODE.to_string()
+            },
+        "the redirect's body was read"
+    );
+    assert!(seen.len() == 1, "the redirect was not followed");
+}
+
+#[gpui::test]
+async fn a_request_that_cannot_be_built_sends_nothing(cx: &mut TestAppContext) {
+    let (http, seen) = FakeServer::new(|_| auth_reply());
+    let client = HttpSlack::new(
+        http,
+        cx.executor(),
+        &token(),
+        "http://not a url/".to_string(),
+    );
+    assert!(
+        client.auth_test().await
+            == Err(ApiError::Other {
+                code: "invalid_request".to_string()
+            })
+    );
+    assert!(seen.is_empty());
+}
+
+#[gpui::test]
+async fn a_retry_after_is_kept_between_a_second_and_an_hour(cx: &mut TestAppContext) {
+    for (header, expected) in [("0", 1), ("3", 3), ("86400", 60 * 60)] {
+        let (http, _) = FakeServer::new(move |_| {
+            Reply::json(json!({ "ok": false, "error": "ratelimited" }))
+                .status(429)
+                .header("retry-after", header)
+        });
+        assert!(
+            slack(http, cx).users(None).await
+                == Err(ApiError::RateLimited {
+                    retry_after: Duration::from_secs(expected)
+                }),
+            "retry-after {header}"
+        );
+    }
+}
+
 #[test]
 fn resolve_endpoint_defaults_to_the_slack_endpoint_and_adds_a_slash_to_an_override() {
     let url = Some("http://127.0.0.1:1/api");
