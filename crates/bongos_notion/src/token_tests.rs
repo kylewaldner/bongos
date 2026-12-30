@@ -553,8 +553,13 @@ async fn the_token_is_in_the_store_only(cx: &mut TestAppContext) {
     let token = Token::new(SECRET).unwrap();
     assert!(format!("{token:?}") == "Token(<redacted>)");
     assert!(!format!("{:?}", Some(&token)).contains(SECRET));
-    assert!(token.redact(&format!("a {SECRET} b {SECRET}")) == "a [redacted] b [redacted]");
-    let header = token.authorization().expect("a valid header");
+    assert!(
+        token
+            .redactor()
+            .redact_str(&format!("a {SECRET} b {SECRET}"))
+            == "a [redacted] b [redacted]"
+    );
+    let header = crate::token::authorization(&token).expect("a valid header");
     assert!(header.is_sensitive());
     assert!(!format!("{header:?}").contains(SECRET));
 }

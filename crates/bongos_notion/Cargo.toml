@@ -18,6 +18,7 @@ test-support = []
 [dependencies]
 anyhow.workspace = true
 bongos_integration_core.workspace = true
+bongos_integration_gpui.workspace = true
 bongos_minibuffer.workspace = true
 bongos_notes.workspace = true
 bongos_notes_model.workspace = true

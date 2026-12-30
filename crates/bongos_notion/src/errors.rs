@@ -1,5 +1,5 @@
 //! What a failed Notion request says. Every message is worded here, from the error and the page
-//! it was about, and passes [`Token::redact`] so a token a server quoted back never reaches the
+//! it was about, and passes the token's redactor so a token a server quoted back never reaches the
 //! echo area, a toast or the log.
 
 use bongos_notion_model::ApiError;
@@ -28,10 +28,5 @@ pub fn api_message(error: &ApiError, subject: &str, token: &Token) -> String {
             format!("Notion could not read \"{subject}\": {error}")
         }
     };
-    token.redact(&text)
-}
-
-/// `message` with the token left out, for a message that did not come from [`api_message`].
-pub fn redacted(message: &str, token: &Token) -> String {
-    token.redact(message)
+    token.redactor().redact_str(&text).into_owned()
 }

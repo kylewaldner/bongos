@@ -421,7 +421,7 @@ pub(crate) async fn run(
     };
     run_with_token(&token, scope_dir, path, workspace, sync, cx)
         .await
-        .map_err(|message| token.redact(&message))
+        .map_err(|message| token.redactor().redact_str(&message).into_owned())
 }
 
 async fn run_with_token(
