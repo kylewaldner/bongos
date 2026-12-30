@@ -865,6 +865,28 @@ impl WaitNode {
                 format!("`with.env` cannot pass the engine-only secret {name}"),
             ));
         }
+        // The node's chosen token of the task repository; a token the run does not hold fails
+        // the node before any pass starts.
+        let tokens = crate::token_policy::node_edits_for(binding, start.definition, &key.node)
+            .map_err(|refusal| refusal.failure(key))?;
+        // While `workflows.scoped_tokens` is on, `with.env` passes no token but that one.
+        let grants = &binding.setup.token_grants;
+        let unread_declared = match grants {
+            crate::token_policy::TokenGrants::Unread(_) => crate::repo_access::declared(),
+            _ => Vec::new(),
+        };
+        let profile_edits = binding.setup.env_edits();
+        if let Some(token) = names.iter().find_map(|name| {
+            crate::token_policy::token_in_with_env(
+                name,
+                &profile_edits,
+                &unread_declared,
+                grants,
+                &tokens.chosen,
+            )
+        }) {
+            return Err(invalid(key, format!("`with.env` cannot pass {token}")));
+        }
         let mut env = BTreeMap::new();
         let gh_vars = if condition.uses_gh() { GH_VARS } else { &[] };
         for name in BASE_VARS
@@ -879,10 +901,7 @@ impl WaitNode {
             }
         }
         if condition.uses_gh() {
-            // The node's chosen token of the task repository, read in place of its default; a
-            // token the run does not hold fails the node before any pass starts.
-            let tokens = crate::token_policy::node_edits_for(binding, start.definition, &key.node)
-                .map_err(|refusal| refusal.failure(key))?;
+            // The node's chosen token of the task repository, read in place of its default.
             let declared = crate::repo_access::declared();
             let access =
                 crate::repo_access::task_access(&declared, &binding.setup.repositories, &|| {
