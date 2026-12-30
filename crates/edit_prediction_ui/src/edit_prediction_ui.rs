@@ -1,5 +1,8 @@
 mod edit_prediction_button;
 mod edit_prediction_context_view;
+mod settings_rows;
+#[cfg(test)]
+mod settings_rows_tests;
 
 use command_palette_hooks::CommandPaletteFilter;
 use edit_prediction_context_view::EditPredictionContextView;
@@ -25,6 +28,7 @@ actions!(
 
 pub fn init(cx: &mut App) {
     feature_gate_predict_edits_actions(cx);
+    settings_rows::register(cx);
 
     update_command_palette_filter(cx);
     cx.observe_global::<SettingsStore>(update_command_palette_filter)
