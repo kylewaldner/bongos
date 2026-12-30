@@ -13,6 +13,7 @@ use bongos_workflow_model::record::Tokens;
 use chrono::{DateTime, SecondsFormat, TimeZone as _, Utc};
 
 use crate::estimate_writer::{EstimateWriter, JobHistory, history_of, lane_kind_of, read_entries};
+use crate::heal_error::HealError;
 use crate::heal_store::{HealOp, HealStore, json_of, json_value};
 use crate::router_store::SUPERVISION_NAMESPACE;
 
@@ -61,7 +62,7 @@ fn row(run: &str, lane: Option<&str>, minutes: i64, ended_ago: i64) -> JobRow {
 struct Store(Mutex<BTreeMap<(String, String), toml::Value>>);
 
 impl HealStore for Store {
-    fn scan(&self, namespace: &str, prefix: &str) -> Result<Vec<(String, toml::Value)>, String> {
+    fn scan(&self, namespace: &str, prefix: &str) -> Result<Vec<(String, toml::Value)>, HealError> {
         Ok(self
             .0
             .lock()
@@ -72,7 +73,7 @@ impl HealStore for Store {
             .collect())
     }
 
-    fn commit(&self, ops: &[HealOp]) -> Result<(), String> {
+    fn commit(&self, ops: &[HealOp]) -> Result<(), HealError> {
         let mut rows = self.0.lock().unwrap();
         for op in ops {
             match op {

@@ -199,7 +199,7 @@ impl Coordinator {
         }
         if let Err(error) = self.store.commit(&ops) {
             let Some(lane) = lane else {
-                return Err(error);
+                return Err(error.to_string());
             };
             // The lane's record refused the commit (its job is another run): neither lane row
             // is written; the rerun goes on and is verified.

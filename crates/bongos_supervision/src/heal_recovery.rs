@@ -360,7 +360,7 @@ impl Coordinator {
         if let Some(change_id) = &marker.change_id {
             ops.push(HealOp::delete_heal(change_key(change_id)));
         }
-        self.store.commit(&ops)
+        Ok(self.store.commit(&ops)?)
     }
 
     fn cancelled_rows(&self) -> Result<Vec<CancelledHeal>, String> {
