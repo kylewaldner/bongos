@@ -1,6 +1,8 @@
 use bongos_settings_model::Draft;
 use command_palette_hooks::CommandPaletteFilter;
-use gpui::{BorrowAppContext as _, TestAppContext, VisualTestContext};
+use std::sync::Arc;
+
+use gpui::{BorrowAppContext as _, TestAppContext, VisualTestContext, WindowHandle};
 use project::Project;
 use serde_json::{Value, json};
 use settings::SettingsStore;
@@ -34,20 +36,36 @@ fn palette_hidden(name: &str, cx: &mut TestAppContext) -> bool {
     })
 }
 
-pub(crate) async fn workspace_with_actions(
-    cx: &mut TestAppContext,
-) -> (gpui::Entity<Workspace>, &mut VisualTestContext) {
-    let app_state = cx.update(|cx| {
+/// The app with the editor's actions and no window.
+fn app_without_windows(cx: &mut TestAppContext) -> Arc<AppState> {
+    cx.update(|cx| {
         command_palette_hooks::init(cx);
         let app_state = AppState::test(cx);
+        AppState::set_global(app_state.clone(), cx);
+        workspace::init(app_state.clone(), cx);
         crate::init(cx);
         app_state
-    });
+    })
+}
+
+/// A window on an empty project, and its workspace.
+async fn add_window(
+    app_state: &AppState,
+    cx: &mut TestAppContext,
+) -> (WindowHandle<MultiWorkspace>, gpui::Entity<Workspace>) {
     let project = Project::test(app_state.fs.clone(), [], cx).await;
     let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
     let workspace = window
         .read_with(cx, |multi, _| multi.workspace().clone())
         .unwrap();
+    (window, workspace)
+}
+
+pub(crate) async fn workspace_with_actions(
+    cx: &mut TestAppContext,
+) -> (gpui::Entity<Workspace>, &mut VisualTestContext) {
+    let app_state = app_without_windows(cx);
+    let (window, workspace) = add_window(&app_state, cx).await;
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     workspace.update_in(cx, |workspace, window, cx| {
         crate::actions::register(workspace);
@@ -175,18 +193,6 @@ fn items_by_window(cx: &mut TestAppContext) -> Vec<usize> {
     })
 }
 
-/// The app with the editor's actions and no window.
-fn app_without_windows(cx: &mut TestAppContext) -> std::sync::Arc<AppState> {
-    cx.update(|cx| {
-        command_palette_hooks::init(cx);
-        let app_state = AppState::test(cx);
-        AppState::set_global(app_state.clone(), cx);
-        workspace::init(app_state.clone(), cx);
-        crate::init(cx);
-        app_state
-    })
-}
-
 #[gpui::test]
 async fn the_global_open_settings_makes_a_workspace_window_with_the_editor_when_none_is_open(
     cx: &mut TestAppContext,
@@ -220,12 +226,7 @@ async fn open_settings_in_two_windows_focuses_each_windows_own_item(cx: &mut Tes
     let app_state = app_without_windows(cx);
     let mut windows = Vec::new();
     for _ in 0..2 {
-        let project = Project::test(app_state.fs.clone(), [], cx).await;
-        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-        let workspace = window
-            .read_with(cx, |multi, _| multi.workspace().clone())
-            .unwrap();
-        windows.push((window, workspace));
+        windows.push(add_window(&app_state, cx).await);
     }
     let mut ids = Vec::new();
     for (index, (window, workspace)) in windows.iter().enumerate() {

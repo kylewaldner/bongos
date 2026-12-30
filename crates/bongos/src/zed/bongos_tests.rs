@@ -3531,11 +3531,10 @@ mod settings_entry {
     use bongos_settings_editor::SettingsEditorView;
     use editor::Editor;
     use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
-    use project::Project;
     use serde_json::json;
     use settings::{BaseKeymap, KeymapFile, KeymapFileLoadResult, MetaModifier};
     use settings_ui::SettingsWindow;
-    use workspace::{MultiWorkspace, Workspace};
+    use workspace::Workspace;
 
     use super::super::OpenRequest;
     use super::super::open_listener::{OpenRequestKind, RawOpenRequest, settings_link_action};
@@ -3573,8 +3572,7 @@ mod settings_entry {
         })
     }
 
-    /// A window on a project with `/root` open, the settings editor's actions registered and
-    /// `bindings` bound, with the workspace focused.
+    /// A window with the settings editor's actions registered and `bindings` bound.
     async fn window_with(
         bindings: impl FnOnce(&gpui::App) -> Vec<gpui::KeyBinding>,
         cx: &mut TestAppContext,
@@ -3594,16 +3592,15 @@ mod settings_entry {
             let bindings = bindings(cx);
             cx.bind_keys(bindings);
         });
-        app_state
-            .fs
-            .as_fake()
-            .insert_tree("/root", json!({ "main.rs": "fn main() {}\n" }))
-            .await;
-        let project = Project::test(app_state.fs.clone(), [Path::new("/root")], cx).await;
-        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-        let workspace = window
-            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
-            .unwrap();
+        window_in(&app_state, cx).await
+    }
+
+    /// A window on a project with `/root` open, with the workspace focused.
+    async fn window_in(
+        app_state: &workspace::AppState,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, VisualTestContext) {
+        let (window, workspace, _) = super::super::surfaces_tests::open_window(app_state, cx).await;
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         workspace.update_in(&mut cx, |workspace, window, cx| {
             window.focus(&workspace.focus_handle(cx), cx)
@@ -3763,21 +3760,7 @@ mod settings_entry {
             bongos_settings_editor::init(cx);
             settings_ui::init(cx);
         });
-        app_state
-            .fs
-            .as_fake()
-            .insert_tree("/root", json!({ "main.rs": "fn main() {}\n" }))
-            .await;
-        let project = Project::test(app_state.fs.clone(), [Path::new("/root")], cx).await;
-        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-        let workspace = window
-            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
-            .unwrap();
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        workspace.update_in(&mut cx, |workspace, window, cx| {
-            window.focus(&workspace.focus_handle(cx), cx)
-        });
-        cx.run_until_parked();
+        let (workspace, mut cx) = window_in(&app_state, cx).await;
 
         cx.dispatch_action(zed_actions::OpenProjectSettings);
         cx.run_until_parked();

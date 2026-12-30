@@ -51,7 +51,7 @@ fn init(cx: &mut TestAppContext) -> Arc<AppState> {
 }
 
 /// Opens a window on a small project and waits for its panels or surfaces to be made.
-async fn open_window(
+pub(super) async fn open_window(
     app_state: &AppState,
     cx: &mut TestAppContext,
 ) -> (WindowHandle<MultiWorkspace>, Entity<Workspace>, WorktreeId) {
