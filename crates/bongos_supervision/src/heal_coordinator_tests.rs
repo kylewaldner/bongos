@@ -22,6 +22,7 @@ use bongos_workflow_model::StopOptions;
 use bongos_hosted_model::healing::{HealBegin, HealBudget, HealClaim, StopFacts};
 
 use crate::heal_coordinator::{BUDGET_PREFIX, Coordinator, CoordinatorSeams, Outcome};
+use crate::heal_error::HealError;
 use crate::heal_landing_tests::FakeLanding;
 use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal_seams::{
@@ -42,10 +43,12 @@ pub(crate) const PROJECT: &str = "p1";
 pub(crate) struct FakeStore {
     rows: Mutex<BTreeMap<(String, String), toml::Value>>,
     commits: Mutex<usize>,
+    /// When set, every commit fails with this text.
+    fail_commits: Mutex<Option<String>>,
 }
 
 impl HealStore for FakeStore {
-    fn scan(&self, namespace: &str, prefix: &str) -> Result<Vec<(String, toml::Value)>, String> {
+    fn scan(&self, namespace: &str, prefix: &str) -> Result<Vec<(String, toml::Value)>, HealError> {
         Ok(self
             .rows
             .lock()
@@ -58,8 +61,11 @@ impl HealStore for FakeStore {
 
     /// All of `ops` or none, like the writer's transaction; a lane's job commit is checked as
     /// the lanes' own store checks it.
-    fn commit(&self, ops: &[HealOp]) -> Result<(), String> {
+    fn commit(&self, ops: &[HealOp]) -> Result<(), HealError> {
         *self.commits.lock().unwrap() += 1;
+        if let Some(text) = self.fail_commits.lock().unwrap().clone() {
+            return Err(HealError::Refused(text));
+        }
         let mut rows = self.rows.lock().unwrap();
         let mut next = rows.clone();
         for op in ops {
@@ -79,18 +85,18 @@ impl HealStore for FakeStore {
                     let mut record: LaneRecord = next
                         .get(&at)
                         .cloned()
-                        .ok_or_else(|| format!("lane {lane} has no record"))?
+                        .ok_or_else(|| HealError::Refused(format!("lane {lane} has no record")))?
                         .try_into()
-                        .map_err(|error| format!("{error}"))?;
+                        .map_err(|error| HealError::Refused(format!("{error}")))?;
                     let job = record
                         .job
                         .as_mut()
-                        .ok_or_else(|| format!("lane {lane} runs no job"))?;
+                        .ok_or_else(|| HealError::Refused(format!("lane {lane} runs no job")))?;
                     if job.run_id != *run {
-                        return Err(format!(
+                        return Err(HealError::Refused(format!(
                             "lane {lane} runs the job of run {}, not of run {run}",
                             job.run_id
-                        ));
+                        )));
                     }
                     job.definition_commit = Some(commit.clone());
                     next.insert(at, toml::Value::try_from(&record).unwrap());
@@ -815,6 +821,22 @@ fn an_alert_on_a_run_parked_on_a_prerequisite_is_shown_and_never_queued_or_count
     // The only write was the alert row's state.
     assert_eq!(*fixture.store.commits.lock().unwrap(), commits + 1);
     assert_eq!(fixture.would_heal.entries().len(), 1);
+}
+
+#[test]
+fn a_store_failure_reaches_the_caller_with_its_exact_text() {
+    let fixture = Fixture::new();
+    *fixture.store.fail_commits.lock().unwrap() = Some("the state store is gone".to_string());
+
+    assert_eq!(
+        fixture.coordinator.pause().unwrap_err(),
+        "the state store is gone"
+    );
+    assert_eq!(
+        fixture.coordinator.job_ended("job1").unwrap_err(),
+        "the state store is gone"
+    );
+    assert!(fixture.store.get(HEAL_NAMESPACE, PAUSED_KEY).is_none());
 }
 
 #[test]

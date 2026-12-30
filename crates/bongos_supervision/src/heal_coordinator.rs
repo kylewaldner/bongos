@@ -777,7 +777,7 @@ impl Coordinator {
             if let Some(claim) = &claim {
                 self.end_budget_claim(&heal_id, claim, false);
             }
-            return Err(error);
+            return Err(error.to_string());
         }
         if counted && let Err(error) = self.seams.jobs.set_heals(&self.project, &facts.job, count) {
             log::error!(
@@ -1458,11 +1458,11 @@ impl Coordinator {
     /// The job ended: no heal starts for it after.
     pub fn job_ended(&self, job: &str) -> Result<(), String> {
         let _guard = self.lock();
-        self.store.commit(&[HealOp::Put {
+        Ok(self.store.commit(&[HealOp::Put {
             namespace: HEAL_NAMESPACE,
             key: bongos_supervision_model::heal::ended_key(job),
             value: json_value("{}".into()),
-        }])
+        }])?)
     }
 
     /// `heal: toggle` on a run: flips the run's override (from what healing is now), and says
@@ -1497,8 +1497,9 @@ impl Coordinator {
     /// `heal: pause`: no new heal starts; a run or a running heal goes on.
     pub fn pause(&self) -> Result<(), String> {
         let _guard = self.lock();
-        self.store
-            .commit(&[HealOp::put_heal(PAUSED_KEY.to_string(), "{}".to_string())])
+        Ok(self
+            .store
+            .commit(&[HealOp::put_heal(PAUSED_KEY.to_string(), "{}".to_string())])?)
     }
 
     /// `heal: resume`.
