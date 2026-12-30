@@ -4611,7 +4611,6 @@ dependencies = [
  "gpui",
  "language",
  "log",
- "menu",
  "paths",
  "scheduler",
  "serde",
@@ -4649,7 +4648,6 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
  "url",
- "zed_credentials_provider",
 ]
 
 [[package]]
