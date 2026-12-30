@@ -502,7 +502,7 @@ fn the_source_landing_waits_for_the_target_then_lands() {
                 let (id, event) = events.next().await.unwrap();
                 if id == source_change
                     && matches!(&event, LandingEvent::Waiting { reason, .. }
-                        if reason.contains("lands in Billing first"))
+                        if reason.to_string().contains("lands in Billing first"))
                 {
                     break;
                 }
@@ -653,7 +653,7 @@ fn a_rollback_whose_author_part_differs_from_the_revert_waits_for_a_person() {
                 next = events.next() => {
                     let (id, event) = next.unwrap();
                     if id == rollback && let LandingEvent::Waiting { reason, .. } = event {
-                        break reason;
+                        break reason.to_string();
                     }
                 }
             }
@@ -1285,7 +1285,7 @@ async fn until_approval_wait(
                 let (id, event) = next.expect("the landing events");
                 if id == change_id
                     && matches!(&event, LandingEvent::Waiting { reason, .. }
-                        if reason.starts_with("waiting for approval"))
+                        if reason.to_string().starts_with("waiting for approval"))
                 {
                     return;
                 }

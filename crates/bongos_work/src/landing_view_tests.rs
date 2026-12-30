@@ -115,7 +115,9 @@ fn a_waiting_row_shows_its_state_its_checks_and_its_move_note() {
         ),
         (
             LandingEvent::Waiting {
-                reason: "waiting for approval".to_string(),
+                reason: bongos_project_repo::LandingWait::relayed(
+                    "waiting for approval".to_string(),
+                ),
                 approvals: 0,
             },
             "waiting for approval",
@@ -456,7 +458,7 @@ fn an_approval_passes_over_only_approval_waits_of_its_change_announced_before_it
         (
             id.to_string(),
             LandingEvent::Waiting {
-                reason: reason.to_string(),
+                reason: bongos_project_repo::LandingWait::relayed(reason.to_string()),
                 approvals,
             },
         )

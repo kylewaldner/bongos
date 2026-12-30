@@ -250,7 +250,7 @@ async fn changes_of_several_runs_land_one_at_a_time_and_a_conflicting_one_is_aba
     let mut waiting = std::collections::BTreeSet::new();
     while waiting.len() < 2 {
         let (change_id, _) = wait_for_event(&mut events, |_, event| {
-            matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"))
+            matches!(event, LandingEvent::Waiting { reason, .. } if reason.to_string().starts_with("waiting for approval"))
         })
         .await;
         waiting.insert(change_id);
@@ -484,7 +484,7 @@ async fn without_the_hook_the_change_waits_for_a_person_and_the_step_stays_held(
     let [submission] = world.tick_to_submissions().try_into().unwrap();
     let receipt = world.submit(submission, cx);
     let (change_id, _) = wait_for_event(&mut events, |_, event| {
-        matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"))
+        matches!(event, LandingEvent::Waiting { reason, .. } if reason.to_string().starts_with("waiting for approval"))
     })
     .await;
     world.record_submitted();
@@ -649,7 +649,9 @@ async fn a_change_naming_a_live_run_without_a_submitted_row_waits_for_a_person(
         unreachable!()
     };
     assert!(
-        reason.contains("change not submitted by the graph edit engine"),
+        reason
+            .to_string()
+            .contains("change not submitted by the graph edit engine"),
         "{reason}"
     );
     cx.update(|cx| world.repo.abandon(&copy.change_id, cx))
@@ -721,7 +723,7 @@ async fn a_field_submitted_again_abandons_its_earlier_change_and_lands_once(
     let [submission] = world.tick_to_submissions().try_into().unwrap();
     let first = world.submit(submission.clone(), cx);
     let (earlier, _) = wait_for_event(&mut events, |_, event| {
-        matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"))
+        matches!(event, LandingEvent::Waiting { reason, .. } if reason.to_string().starts_with("waiting for approval"))
     })
     .await;
     // The process ends: its wait is gone, and a new one serves the resumed key.
@@ -1220,7 +1222,7 @@ async fn two_fields_of_one_key_waiting_to_land_are_both_abandoned_when_the_run_s
         json!({ "ops": [{ "op": "set", "task": "a", "goal": "Goal a, unused" }] }),
     );
     let [submission] = world.tick_to_submissions().try_into().unwrap();
-    let waiting = |event: &LandingEvent| matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"));
+    let waiting = |event: &LandingEvent| matches!(event, LandingEvent::Waiting { reason, .. } if reason.to_string().starts_with("waiting for approval"));
 
     let sink = world.sink.clone();
     let one = field_request(

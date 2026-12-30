@@ -104,7 +104,9 @@ async fn land(
     let (_, event) = wait_for_event(&mut events, |id, event| {
         id == change_id
             && match event {
-                LandingEvent::Waiting { reason, .. } => reason.starts_with("waiting for approval"),
+                LandingEvent::Waiting { reason, .. } => {
+                    reason.to_string().starts_with("waiting for approval")
+                }
                 LandingEvent::Landed { .. }
                 | LandingEvent::Refused { .. }
                 | LandingEvent::Conflict { .. }
@@ -118,7 +120,7 @@ async fn land(
             assert!(matches!(task.await.unwrap(), LandingResult::Landed { .. }));
             Landing::Landed
         }
-        LandingEvent::Waiting { reason, .. } => Landing::Waits(reason, task),
+        LandingEvent::Waiting { reason, .. } => Landing::Waits(reason.to_string(), task),
         other => panic!("the landing ended {other:?}"),
     }
 }

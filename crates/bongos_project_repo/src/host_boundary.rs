@@ -368,7 +368,7 @@ impl HostBoundary {
             // person's signed approval), never that it ended.
             Either::Left(Ok(LandingResult::NoVerdict { reason })) if reason == ALREADY_LANDING => {
                 let reason = match self.repo.landing_status(&change_id) {
-                    Some(LandingEvent::Waiting { reason, .. }) => reason,
+                    Some(LandingEvent::Waiting { reason, .. }) => reason.to_string(),
                     _ => reason,
                 };
                 Ok(RepoReply::Waiting { change_id, reason })
@@ -379,7 +379,10 @@ impl HostBoundary {
             }
             Either::Right(Some(reason)) => {
                 landing.detach();
-                Ok(RepoReply::Waiting { change_id, reason })
+                Ok(RepoReply::Waiting {
+                    change_id,
+                    reason: reason.to_string(),
+                })
             }
             Either::Right(None) => {
                 landing.await?;
