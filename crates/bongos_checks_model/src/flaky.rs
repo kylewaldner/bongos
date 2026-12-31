@@ -755,3 +755,31 @@ pub fn watch_result(watch: &WatchRow, record: &EvidenceRecord, key: &str) -> Opt
     };
     fits.then(|| RerunResult::of(record, key))
 }
+
+/// The identity of a flaky test: the check that runs it and the test's key within that check.
+/// This is the pair a registry entry and a signature are made from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct FlakeId {
+    /// The check that runs the test.
+    pub check: String,
+    /// The test's key within the check.
+    pub key: String,
+}
+
+/// The platform a flaky test was seen on. Only the one platform exists today; it is the default,
+/// so a record that names no platform reads as this one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Platform {
+    /// Linux on x86-64.
+    #[default]
+    #[serde(rename = "linux-x86_64")]
+    LinuxX86_64,
+}
+
+impl Platform {
+    /// Whether this is the default platform; for `skip_serializing_if`, so the default is left
+    /// out of what is written.
+    pub fn is_default(&self) -> bool {
+        *self == Platform::default()
+    }
+}
