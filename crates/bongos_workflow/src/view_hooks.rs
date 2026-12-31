@@ -5,9 +5,10 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Global};
+use gpui::App;
 
 use crate::engine::WorkflowEngine;
+use crate::extensions::EngineExtensions;
 use crate::lifecycle::WorkflowEvent;
 
 /// The callbacks of the views. A field left `None` is a no-op.
@@ -23,22 +24,21 @@ pub struct ViewHooks {
     pub on_event: Option<Rc<dyn Fn(&WorkflowEngine, &WorkflowEvent, &mut App)>>,
 }
 
-impl Global for ViewHooks {}
-
 impl ViewHooks {
     /// Installs `hooks`, replacing any installed before.
     pub fn install(hooks: Self, cx: &mut App) {
-        cx.set_global(hooks);
+        EngineExtensions::update(cx, |extensions| extensions.view_hooks.set(Rc::new(hooks)));
     }
 
     /// Whether any hooks are installed.
     pub fn is_installed(cx: &App) -> bool {
-        cx.has_global::<Self>()
+        EngineExtensions::try_read(cx)
+            .is_some_and(|extensions| extensions.view_hooks.get().is_some())
     }
 
     pub(crate) fn call_changed(cx: &mut App) {
-        let hook = cx
-            .try_global::<Self>()
+        let hook = EngineExtensions::try_read(cx)
+            .and_then(|extensions| extensions.view_hooks.get())
             .and_then(|hooks| hooks.changed.clone());
         if let Some(hook) = hook {
             hook(cx);
@@ -46,8 +46,8 @@ impl ViewHooks {
     }
 
     pub(crate) fn call_refresh_views(cx: &mut App) {
-        let hook = cx
-            .try_global::<Self>()
+        let hook = EngineExtensions::try_read(cx)
+            .and_then(|extensions| extensions.view_hooks.get())
             .and_then(|hooks| hooks.refresh_views.clone());
         if let Some(hook) = hook {
             hook(cx);
@@ -55,8 +55,8 @@ impl ViewHooks {
     }
 
     pub(crate) fn call_observe_focus(engine: &WorkflowEngine, cx: &mut App) {
-        let hook = cx
-            .try_global::<Self>()
+        let hook = EngineExtensions::try_read(cx)
+            .and_then(|extensions| extensions.view_hooks.get())
             .and_then(|hooks| hooks.observe_focus.clone());
         if let Some(hook) = hook {
             hook(engine, cx);
@@ -64,8 +64,8 @@ impl ViewHooks {
     }
 
     pub(crate) fn call_on_event(engine: &WorkflowEngine, event: &WorkflowEvent, cx: &mut App) {
-        let hook = cx
-            .try_global::<Self>()
+        let hook = EngineExtensions::try_read(cx)
+            .and_then(|extensions| extensions.view_hooks.get())
             .and_then(|hooks| hooks.on_event.clone());
         if let Some(hook) = hook {
             hook(engine, event, cx);
