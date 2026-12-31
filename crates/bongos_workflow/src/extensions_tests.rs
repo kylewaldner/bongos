@@ -12,19 +12,27 @@ use bongos_workflow_model::{
 };
 use gpui::{App, Task, TestAppContext};
 
+use crate::admission::{NodeAdmission, register_admission};
 use crate::builtin_nodes::{
     BuiltinNode, BuiltinNodes, BuiltinStart, DetachedBuiltin, DetachedBuiltinJob,
     DetachedBuiltinOutcome, DetachedBuiltins, NodeSubject,
 };
 use crate::completion::{CompletionHook, CompletionHooks};
 use crate::deferred_approval::DeferredApprovalHook;
+use crate::dispatch::UnattendedTexts;
+use crate::engine::{UnattendedTextsSource, WorkflowEngine};
 use crate::env_waits::{EnvironmentProbe, EnvironmentProbes, Recheck};
 use crate::extensions::EngineExtensions;
 use crate::lifecycle::RunId;
+use crate::lifecycle::{RunStatus, WorkflowEvent};
 use crate::model_routing::RoutingSeam;
 use crate::node_status::{NodeStatus, NodeStatusSource, NodeStatusSources};
 use crate::prereq_waits::PrereqGoals;
 use crate::project_unattended::ProjectUnattended;
+use crate::remote::{
+    InstalledJudgePass, InstalledWorkflowRemote, JudgePass, WorkflowPayload, WorkflowRemote,
+    WorkflowVerb,
+};
 use crate::run_end_checks::{JudgeStep, RunEndCheck, RunEndChecks, RunJudge, RunRef, VerifyStep};
 use crate::run_sections::{RunSection, RunSectionSource, RunSections};
 use crate::runtime::Finish;
@@ -33,6 +41,7 @@ use crate::start_refusal::{OnRefusal, StartRefusalPolicy};
 use crate::tool_policy::{
     ExtraPolicyRules, ExtraRuleSource, FinishedRefusals, LedgerRefusals, PolicyRun, TestModeRules,
 };
+use crate::view_hooks::ViewHooks;
 
 const POINTS: [&str; 31] = [
     "completion_hooks",
@@ -99,11 +108,16 @@ fn points_names_every_field_in_order_and_a_fresh_one_is_empty(cx: &mut TestAppCo
 
     cx.update(|cx| {
         init_workflows(cx);
-        // Init registers the shipped built-in nodes and nothing else.
-        let points = EngineExtensions::read(cx).points();
-        for (name, len) in &points {
-            assert_eq!(*len > 0, *name == "builtin_nodes", "{name}: {points:?}");
-        }
+        // Init registers the shipped built-in nodes, and the gates register their observer of the
+        // engine's events while it starts up.
+        let held: Vec<_> = EngineExtensions::read(cx)
+            .points()
+            .into_iter()
+            .filter(|(_, len)| *len != 0)
+            .collect();
+        let names: Vec<_> = held.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["builtin_nodes", "observers"], "{held:?}");
+        assert_eq!(held[1], ("observers", 1));
     });
 }
 
@@ -627,6 +641,197 @@ fn the_extra_policy_rules_of_every_source_apply_in_registration_order(cx: &mut T
             .collect();
         assert_eq!(ids, ["one", "two", "three"]);
         assert_eq!(extra.nodes.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn the_view_hooks_are_unset_then_installed_then_replaced(cx: &mut TestAppContext) {
+    let calls = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    cx.update(|cx| {
+        EngineExtensions::init(cx);
+        assert!(!ViewHooks::is_installed(cx));
+        assert_eq!(len_of("view_hooks", cx), 0);
+        ViewHooks::call_changed(cx);
+        for name in ["first", "second"] {
+            let calls = calls.clone();
+            ViewHooks::install(
+                ViewHooks {
+                    changed: Some(Rc::new(move |_| calls.borrow_mut().push(name))),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert!(ViewHooks::is_installed(cx));
+            assert_eq!(len_of("view_hooks", cx), 1);
+            ViewHooks::call_changed(cx);
+        }
+        assert_eq!(*calls.borrow(), ["first", "second"]);
+    });
+}
+
+fn texts(unattended: &str) -> UnattendedTexts {
+    UnattendedTexts {
+        unattended: unattended.to_string(),
+        ..Default::default()
+    }
+}
+
+#[gpui::test]
+fn the_unattended_texts_are_set_replaced_and_keep_their_project_reader(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        EngineExtensions::init(cx);
+        UnattendedTextsSource::set_for_project(|_, _| None, cx);
+        assert_eq!(len_of("unattended_texts", cx), 0);
+        UnattendedTextsSource::set(|_| texts("one"), cx);
+        assert_eq!(len_of("unattended_texts", cx), 1);
+        let held = EngineExtensions::read(cx).unattended_texts.get().unwrap();
+        assert!(held.project.is_none());
+        UnattendedTextsSource::set_for_project(|_, _| None, cx);
+        let held = EngineExtensions::read(cx).unattended_texts.get().unwrap();
+        assert!(held.project.is_some());
+        assert_eq!((held.shipped)(cx).unattended, "one");
+        UnattendedTextsSource::set(|_| texts("two"), cx);
+        assert_eq!(len_of("unattended_texts", cx), 1);
+        let held = EngineExtensions::read(cx).unattended_texts.get().unwrap();
+        assert!(held.project.is_some());
+        assert_eq!((held.shipped)(cx).unattended, "two");
+    });
+}
+
+#[gpui::test]
+fn the_observers_keep_registration_order_and_duplicates(cx: &mut TestAppContext) {
+    let seen = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    cx.update(|cx| {
+        assert_eq!(
+            EngineExtensions::try_read(cx).map(|e| e.observers.len()),
+            None
+        );
+        for name in ["one", "two", "three", "one"] {
+            let seen = seen.clone();
+            WorkflowEngine::observe(cx, move |_, _| seen.borrow_mut().push(name));
+        }
+        assert_eq!(len_of("observers", cx), 4);
+        let event = WorkflowEvent::Changed {
+            run: "r".to_string(),
+            task_id: "t".to_string(),
+            state: RunStatus::Succeeded,
+        };
+        let observers = EngineExtensions::read(cx).observers.snapshot().to_vec();
+        for observer in observers {
+            observer(&event, cx);
+        }
+        assert_eq!(*seen.borrow(), ["one", "two", "three", "one"]);
+    });
+}
+
+#[gpui::test]
+fn the_decision_observers_keep_registration_order_and_duplicates(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        EngineExtensions::init(cx);
+        assert_eq!(len_of("decision_observers", cx), 0);
+        for _ in 0..3 {
+            WorkflowEngine::observe_decisions(cx, |_, _| {});
+            assert_eq!(len_of("observers", cx), 0);
+        }
+        assert_eq!(len_of("decision_observers", cx), 3);
+    });
+}
+
+struct NoRemote(&'static str);
+
+impl WorkflowRemote for NoRemote {
+    fn is_remote(&self, _task_id: Option<&str>, _cx: &App) -> bool {
+        self.0 == "b"
+    }
+
+    fn send(
+        &self,
+        _verb: WorkflowVerb,
+        _payload: WorkflowPayload,
+        _cx: &mut App,
+    ) -> Task<anyhow::Result<String>> {
+        Task::ready(Ok(self.0.to_string()))
+    }
+}
+
+#[gpui::test]
+fn the_workflow_remote_is_unset_then_installed_then_replaced(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        EngineExtensions::init(cx);
+        assert!(InstalledWorkflowRemote::get(cx).is_none());
+        assert_eq!(len_of("workflow_remote", cx), 0);
+        InstalledWorkflowRemote::install(Rc::new(NoRemote("a")), cx);
+        assert_eq!(len_of("workflow_remote", cx), 1);
+        assert!(
+            !InstalledWorkflowRemote::get(cx)
+                .unwrap()
+                .is_remote(None, cx)
+        );
+        InstalledWorkflowRemote::install(Rc::new(NoRemote("b")), cx);
+        assert_eq!(len_of("workflow_remote", cx), 1);
+        assert!(
+            InstalledWorkflowRemote::get(cx)
+                .unwrap()
+                .is_remote(None, cx)
+        );
+    });
+}
+
+#[gpui::test]
+fn the_judge_pass_is_unset_then_installed_then_replaced(cx: &mut TestAppContext) {
+    let pass = JudgePass {
+        run: "r".to_string(),
+        task_id: None,
+        person: "p".to_string(),
+    };
+    let called = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    cx.update(|cx| {
+        EngineExtensions::init(cx);
+        assert!(InstalledJudgePass::get(cx).is_none());
+        assert_eq!(len_of("judge_pass", cx), 0);
+        for name in ["one", "two"] {
+            let called = called.clone();
+            InstalledJudgePass::install(
+                Rc::new(move |_, _| {
+                    called.borrow_mut().push(name);
+                    Task::ready(Ok(name.to_string()))
+                }),
+                cx,
+            );
+            assert_eq!(len_of("judge_pass", cx), 1);
+            let send = InstalledJudgePass::get(cx).unwrap();
+            drop(send(pass.clone(), cx));
+        }
+        assert_eq!(*called.borrow(), ["one", "two"]);
+    });
+}
+
+struct Named;
+
+impl NodeAdmission for Named {
+    fn admit(
+        &mut self,
+        _run: &str,
+        _definition: &bongos_workflow_model::Definition,
+        _key: &NodeKey,
+    ) -> crate::admission::Admission {
+        unreachable!()
+    }
+    fn started(&mut self, _run: &str, _key: &NodeKey, _process: crate::process::ProcessRecord) {}
+    fn finished(&mut self, _run: &str, _key: &NodeKey) {}
+    fn run_waiting(&mut self, _run: &str) {}
+    fn run_ended(&mut self, _run: &str) {}
+}
+
+#[gpui::test]
+fn a_pending_admission_waits_for_the_engine_and_a_later_one_replaces_it(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        EngineExtensions::init(cx);
+        assert_eq!(len_of("pending_admission", cx), 0);
+        register_admission(Box::new(Named), cx);
+        assert_eq!(len_of("pending_admission", cx), 1);
+        register_admission(Box::new(Named), cx);
+        assert_eq!(len_of("pending_admission", cx), 1);
     });
 }
 
