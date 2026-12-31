@@ -35,6 +35,7 @@ use tempfile::TempDir;
 use crate::core::heal_hub::HealHubGlobal;
 use crate::core::heal_store::{HealOp, HealStore, StateWriterHealStore};
 use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
+use crate::core::roll_error::RollError;
 use crate::core::run_facts::RunFacts;
 use crate::core::run_facts::RunFactsSource;
 use crate::roll::roll_coordinator::{
@@ -42,7 +43,6 @@ use crate::roll::roll_coordinator::{
     RollCoordinator, RollJobHook, RollLanes, RollNotices, RollPolicy, RollRepo, RollSeams,
     VerificationLog, WriterLanes, install_roll, install_roll_seams,
 };
-use crate::roll::roll_error::RollError;
 use crate::roll::roll_rollout::Agreement;
 use crate::supervision_settings::RollSettings;
 

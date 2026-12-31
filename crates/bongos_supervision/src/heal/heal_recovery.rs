@@ -113,19 +113,7 @@ enum Stopped {
     Kept(KeptCopy),
 }
 
-/// One working copy of the healer, as the project's changes list it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HealerCopy {
-    pub change_id: String,
-    /// The working copy's name.
-    pub name: String,
-    /// The run the copy's author names.
-    pub run: Option<String>,
-    /// The worktree has no unsaved edits.
-    pub clean: bool,
-    /// Commits on the copy's branch beyond the commit it was made from.
-    pub commits_beyond_base: u32,
-}
+pub(crate) use crate::core::ports::HealerCopy;
 
 /// The project's healer working copies at a restart.
 pub(crate) trait HealRecovery: Send + Sync {

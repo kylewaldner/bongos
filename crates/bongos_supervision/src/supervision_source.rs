@@ -519,7 +519,7 @@ pub(crate) fn recorded_author_of(
     roll: &crate::roll::roll_coordinator::RollCoordinator,
     seq: u64,
     cx: &App,
-) -> Result<Option<crate::roll::roll_mark::RecordedAuthor>> {
+) -> Result<Option<crate::core::roll_error::RecordedAuthor>> {
     let changes = roll.changes().map_err(|error| anyhow!(error))?;
     let Some(change) = changes.into_iter().find(|change| change.seq == seq) else {
         return Err(anyhow!("change {seq} is not classified"));
@@ -536,7 +536,7 @@ pub(crate) fn recorded_author_of(
         })?;
     Ok(repo
         .change(&change.change_id)?
-        .map(|row| crate::roll::roll_mark::RecordedAuthor {
+        .map(|row| crate::core::roll_error::RecordedAuthor {
             kind: row.author.kind(),
             name: row.author.name,
         }))

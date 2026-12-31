@@ -1,11 +1,35 @@
-//! Plain rows for tests of the supervision sections, here and in `bongos_supervision_ui`.
+//! Plain rows for tests of the supervision sections, here and in `bongos_supervision_ui`, and the
+//! shared fakes of the two ports, [`FakeProject`] and [`FakeEngine`].
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
+use bongos_lanes::DispatcherRecord;
+use bongos_project_repo_model::ChangeMeta;
 use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
+use bongos_supervision_model::bounds::{AppHeal, EffectiveHeal, ProjectHeal, effective};
+use bongos_supervision_model::brief::BriefInput;
 use bongos_supervision_model::heal::{ActiveHeal, Trigger};
 use bongos_supervision_model::router::{AlertRow, AlertState, RoutedTo};
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Severity, Target, To};
+use bongos_unattended_model::routing::RoutingTable;
+use bongos_work_model::Author;
+use bongos_workflow::StartRequest;
+use bongos_workflow_model::StopOptions;
+use bongos_workflow_model::record::{UnattendedChoice, UnattendedSource};
+use gpui::App;
 
+use crate::core::heal_error::HealError;
+use crate::core::ports::{
+    ChangeNow, EnginePort, HealChange, HealFailure, HealRunRecord, HealerCopy, Landing,
+    LandingDetails, ProjectPort,
+};
+use crate::core::rerun::{RerunCommit, RetryRefusal};
+use crate::core::roll_error::RollError;
+use crate::core::run_facts::RunFacts;
 use crate::sections::{LaneCounts, SectionsInput};
 use crate::supervision_rows::SupervisionRows;
 
@@ -75,5 +99,666 @@ pub fn input(rows: SupervisionRows) -> SectionsInput {
         healing_on: true,
         now: T0,
         ..SectionsInput::default()
+    }
+}
+
+/// The clock the coordinators take, as `Arc<dyn Clock>`; tests pass a
+/// [`bongos_core::time::FakeClock`].
+pub use bongos_core::time::Clock;
+
+/// Makes the error a fake answers a refused method with.
+type Refusal<E> = Box<dyn Fn() -> E + Send + Sync>;
+
+/// The calls a fake took, in order, as `method(arg, ..)`.
+#[derive(Default)]
+struct CallLog(Mutex<Vec<String>>);
+
+impl CallLog {
+    fn push(&self, method: &str, args: &[&str]) {
+        lock(&self.0).push(format!("{method}({})", args.join(", ")));
+    }
+
+    fn all(&self) -> Vec<String> {
+        lock(&self.0).clone()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The refusals set on a fake, by method name.
+struct Refusals<E>(Mutex<BTreeMap<&'static str, Refusal<E>>>);
+
+impl<E> Default for Refusals<E> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<E> Refusals<E> {
+    fn set(&self, method: &'static str, error: impl Fn() -> E + Send + Sync + 'static) {
+        lock(&self.0).insert(method, Box::new(error));
+    }
+
+    /// The error `method` is refused with, when one is set.
+    fn check(&self, method: &str) -> Result<(), E> {
+        match lock(&self.0).get(method) {
+            Some(error) => Err(error()),
+            None => Ok(()),
+        }
+    }
+}
+
+/// What a [`FakeProject`] answers; a test sets the tables it needs. Tables keyed by a run, heal,
+/// change, workflow or path id answer for every project.
+#[derive(Default)]
+#[cfg_attr(not(test), allow(dead_code, reason = "used by the crate's tests"))]
+pub(crate) struct ProjectAnswers {
+    /// The verified commit, by project.
+    pub master: BTreeMap<String, String>,
+    /// The landings of master, oldest first, with their details.
+    pub landings: Vec<(Landing, LandingDetails)>,
+    /// The path of each working copy `create_copy` makes, by name; a name with none fails with
+    /// `NoWorkingCopy`.
+    pub copies: BTreeMap<String, PathBuf>,
+    /// The healer's open working copies.
+    pub healer_copies: Vec<HealerCopy>,
+    /// The replayed heal runs, by run id; a missing one is unreadable.
+    pub heal_runs: BTreeMap<String, HealRunRecord>,
+    /// The heals' changes, by heal id; a missing one is unreadable.
+    pub heal_changes: BTreeMap<String, HealChange>,
+    /// Where each change stands, by change id.
+    pub change_now: BTreeMap<String, ChangeNow>,
+    /// The changes whose landing stopped.
+    pub landing_stopped: BTreeSet<String>,
+    /// The heal run going for each heal, by heal id.
+    pub heal_run_of: BTreeMap<String, String>,
+    /// The effective bounds, by workflow; a missing one is the built-in defaults.
+    pub effective: BTreeMap<String, EffectiveHeal>,
+    /// `[heal] enabled` of each editable workflow; another is not editable.
+    pub heal_enabled: BTreeMap<String, bool>,
+    /// The failures, by heal id; a missing one is empty.
+    pub failures: BTreeMap<String, HealFailure>,
+    /// Whether projects run unattended; `None` is attended, decided by the project.
+    pub unattended: Option<UnattendedChoice>,
+    pub max_fix_rounds: Option<u32>,
+    /// The notes files on master, by path.
+    pub notes: BTreeMap<String, String>,
+    /// The briefs' input, by heal id; a missing one is empty.
+    pub briefs: BTreeMap<String, BriefInput>,
+    /// The routing tables, by project.
+    pub routing: BTreeMap<String, RoutingTable>,
+    /// The runners that enforce workflow policy.
+    pub enforcing_runners: BTreeSet<String>,
+    /// The fix queue; `None` while self-healing is off.
+    pub fix_queue: Option<String>,
+    /// What filing a stop gives back; `None` refuses it as self-healing off.
+    pub filed: Option<Filed>,
+    /// What the triggers push for a stop.
+    pub fired: Vec<StopFired>,
+    /// The flaky queue; `None` while there is none.
+    pub flaky_queue: Option<String>,
+}
+
+/// The shared fake of [`ProjectPort`]: records every call in order and answers from its
+/// [`ProjectAnswers`]. A method a test refuses ([`Self::refuse`], [`Self::refuse_roll`]) fails
+/// with the error it gives.
+#[derive(Default)]
+#[cfg_attr(not(test), allow(dead_code, reason = "used by the crate's tests"))]
+pub(crate) struct FakeProject {
+    calls: CallLog,
+    answers: Mutex<ProjectAnswers>,
+    refusals: Refusals<HealError>,
+    roll_refusals: Refusals<RollError>,
+}
+
+#[cfg_attr(not(test), allow(dead_code, reason = "used by the crate's tests"))]
+impl FakeProject {
+    /// Every call so far, in order, as `method(arg, ..)`.
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.all()
+    }
+
+    /// Changes the answers.
+    pub fn set(&self, edit: impl FnOnce(&mut ProjectAnswers)) {
+        edit(&mut lock(&self.answers));
+    }
+
+    /// Refuses the method `method` (as the trait names it) with `error`.
+    pub fn refuse(
+        &self,
+        method: &'static str,
+        error: impl Fn() -> HealError + Send + Sync + 'static,
+    ) {
+        self.refusals.set(method, error);
+    }
+
+    /// Refuses the roll method `method` with `error`.
+    pub fn refuse_roll(
+        &self,
+        method: &'static str,
+        error: impl Fn() -> RollError + Send + Sync + 'static,
+    ) {
+        self.roll_refusals.set(method, error);
+    }
+
+    fn answers(&self) -> MutexGuard<'_, ProjectAnswers> {
+        lock(&self.answers)
+    }
+}
+
+impl ProjectPort for FakeProject {
+    fn master(&self, project: &str) -> Option<String> {
+        self.calls.push("master", &[project]);
+        self.answers().master.get(project).cloned()
+    }
+
+    fn landings(&self, project: &str) -> Result<Vec<Landing>, RollError> {
+        self.calls.push("landings", &[project]);
+        self.roll_refusals.check("landings")?;
+        Ok(self
+            .answers()
+            .landings
+            .iter()
+            .map(|(landing, _)| landing.clone())
+            .collect())
+    }
+
+    fn details(&self, project: &str, landing: &Landing) -> Result<LandingDetails, RollError> {
+        self.calls
+            .push("details", &[project, &landing.seq.to_string()]);
+        self.roll_refusals.check("details")?;
+        self.answers()
+            .landings
+            .iter()
+            .find(|(known, _)| known.seq == landing.seq)
+            .map(|(_, details)| details.clone())
+            .ok_or_else(|| RollError::NotClassified { seq: landing.seq })
+    }
+
+    fn create_copy(
+        &self,
+        project: &str,
+        name: &str,
+        author: &Author,
+    ) -> Result<PathBuf, HealError> {
+        self.calls
+            .push("create_copy", &[project, name, &author.name]);
+        self.refusals.check("create_copy")?;
+        self.answers()
+            .copies
+            .get(name)
+            .cloned()
+            .ok_or_else(|| HealError::NoWorkingCopy(name.to_string()))
+    }
+
+    fn abandon_copy(&self, project: &str, name: &str) -> Result<(), HealError> {
+        self.calls.push("abandon_copy", &[project, name]);
+        self.refusals.check("abandon_copy")
+    }
+
+    fn put_run_file(
+        &self,
+        project: &str,
+        name: &str,
+        file: &str,
+        text: &str,
+    ) -> Result<(), HealError> {
+        self.calls
+            .push("put_run_file", &[project, name, file, text]);
+        self.refusals.check("put_run_file")
+    }
+
+    fn open_healer_copies(&self, project: &str) -> Result<Vec<HealerCopy>, HealError> {
+        self.calls.push("open_healer_copies", &[project]);
+        self.refusals.check("open_healer_copies")?;
+        Ok(self.answers().healer_copies.clone())
+    }
+
+    fn healer_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, HealError> {
+        self.calls.push("healer_copy", &[project, change_id]);
+        self.refusals.check("healer_copy")?;
+        Ok(self.copy_of(change_id))
+    }
+
+    fn change_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, HealError> {
+        self.calls.push("change_copy", &[project, change_id]);
+        self.refusals.check("change_copy")?;
+        Ok(self.copy_of(change_id))
+    }
+
+    fn abandon_change(&self, project: &str, change_id: &str) -> Result<(), HealError> {
+        self.calls.push("abandon_change", &[project, change_id]);
+        self.refusals.check("abandon_change")
+    }
+
+    fn heal_run(&self, project: &str, heal_run: &str) -> Result<HealRunRecord, HealError> {
+        self.calls.push("heal_run", &[project, heal_run]);
+        self.refusals.check("heal_run")?;
+        self.answers()
+            .heal_runs
+            .get(heal_run)
+            .cloned()
+            .ok_or_else(|| HealError::RunStateUnreadable {
+                run: heal_run.to_string(),
+            })
+    }
+
+    fn heal_change(&self, project: &str, heal_id: &str) -> Result<HealChange, HealError> {
+        self.calls.push("heal_change", &[project, heal_id]);
+        self.refusals.check("heal_change")?;
+        self.answers()
+            .heal_changes
+            .get(heal_id)
+            .cloned()
+            .ok_or_else(|| HealError::ChangeUnreadable {
+                heal: heal_id.to_string(),
+            })
+    }
+
+    fn land(&self, project: &str, change_id: &str, meta: ChangeMeta) -> Result<(), HealError> {
+        self.calls
+            .push("land", &[project, change_id, &meta.subject]);
+        self.refusals.check("land")
+    }
+
+    fn change_now(&self, project: &str, change_id: &str) -> Option<ChangeNow> {
+        self.calls.push("change_now", &[project, change_id]);
+        self.answers().change_now.get(change_id).cloned()
+    }
+
+    fn landing_stopped(&self, project: &str, change_id: &str) -> bool {
+        self.calls.push("landing_stopped", &[project, change_id]);
+        self.answers().landing_stopped.contains(change_id)
+    }
+
+    fn review_again(
+        &self,
+        project: &str,
+        heal: &ActiveHeal,
+        change_id: &str,
+    ) -> Result<(), HealError> {
+        self.calls
+            .push("review_again", &[project, &heal.heal_id, change_id]);
+        self.refusals.check("review_again")
+    }
+
+    fn heal_run_alive(&self, project: &str, heal_id: &str) -> bool {
+        self.calls.push("heal_run_alive", &[project, heal_id]);
+        self.answers().heal_run_of.contains_key(heal_id)
+    }
+
+    fn heal_run_of(&self, project: &str, heal_id: &str) -> Option<String> {
+        self.calls.push("heal_run_of", &[project, heal_id]);
+        self.answers().heal_run_of.get(heal_id).cloned()
+    }
+
+    fn effective_heal(&self, project: &str, workflow: &str) -> EffectiveHeal {
+        self.calls.push("effective_heal", &[project, workflow]);
+        self.answers()
+            .effective
+            .get(workflow)
+            .cloned()
+            .unwrap_or_else(|| {
+                effective(None, workflow, &ProjectHeal::default(), &AppHeal::default())
+            })
+    }
+
+    fn toggle_heal(&self, project: &str, workflow: &str) -> Result<bool, HealError> {
+        self.calls.push("toggle_heal", &[project, workflow]);
+        self.refusals.check("toggle_heal")?;
+        let mut answers = self.answers();
+        let enabled = answers
+            .heal_enabled
+            .get_mut(workflow)
+            .ok_or(HealError::DefinitionEditUnavailable)?;
+        *enabled = !*enabled;
+        Ok(*enabled)
+    }
+
+    fn failure(&self, project: &str, heal: &ActiveHeal) -> HealFailure {
+        self.calls.push("failure", &[project, &heal.heal_id]);
+        self.answers()
+            .failures
+            .get(&heal.heal_id)
+            .cloned()
+            .unwrap_or(HealFailure {
+                text: String::new(),
+                program_node: false,
+                override_from: None,
+            })
+    }
+
+    fn unattended(&self, project: &str) -> UnattendedChoice {
+        self.calls.push("unattended", &[project]);
+        self.answers().unattended.unwrap_or(UnattendedChoice {
+            value: false,
+            source: UnattendedSource::Project,
+        })
+    }
+
+    fn max_fix_rounds(&self, project: &str) -> Option<u32> {
+        self.calls.push("max_fix_rounds", &[project]);
+        self.answers().max_fix_rounds
+    }
+
+    fn master_notes(&self, project: &str, path: &str) -> Result<Option<String>, HealError> {
+        self.calls.push("master_notes", &[project, path]);
+        self.refusals.check("master_notes")?;
+        Ok(self.answers().notes.get(path).cloned())
+    }
+
+    fn attach_to_failure(&self, project: &str, run: &str, text: &str) -> Result<(), HealError> {
+        self.calls.push("attach_to_failure", &[project, run, text]);
+        self.refusals.check("attach_to_failure")
+    }
+
+    fn brief_input(&self, project: &str, heal: &ActiveHeal) -> BriefInput {
+        self.calls.push("brief_input", &[project, &heal.heal_id]);
+        self.answers()
+            .briefs
+            .get(&heal.heal_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn routing_table(&self, project: &str) -> Option<RoutingTable> {
+        self.calls.push("routing_table", &[project]);
+        self.answers().routing.get(project).cloned()
+    }
+
+    fn runner_enforces_policy(&self, project: &str, runner: &str) -> bool {
+        self.calls
+            .push("runner_enforces_policy", &[project, runner]);
+        self.answers().enforcing_runners.contains(runner)
+    }
+
+    fn fix_queue(&self, project: &str) -> Option<String> {
+        self.calls.push("fix_queue", &[project]);
+        self.answers().fix_queue.clone()
+    }
+
+    fn file_stop(&self, project: &str, stop: &StopFacts) -> Result<Filed, HealError> {
+        self.calls.push("file_stop", &[project, &stop.reason]);
+        self.refusals.check("file_stop")?;
+        self.answers()
+            .filed
+            .clone()
+            .ok_or_else(|| HealError::SelfHealingOffFor {
+                project: project.to_string(),
+            })
+    }
+
+    fn fire_triggers(&self, project: &str, stop: &StopFacts) -> Result<Vec<StopFired>, HealError> {
+        self.calls.push("fire_triggers", &[project, &stop.reason]);
+        self.refusals.check("fire_triggers")?;
+        Ok(self.answers().fired.clone())
+    }
+
+    fn flaky_queue(&self, project: &str) -> Option<String> {
+        self.calls.push("flaky_queue", &[project]);
+        self.answers().flaky_queue.clone()
+    }
+}
+
+impl FakeProject {
+    fn copy_of(&self, change_id: &str) -> Option<HealerCopy> {
+        self.answers()
+            .healer_copies
+            .iter()
+            .find(|copy| copy.change_id == change_id)
+            .cloned()
+    }
+}
+
+/// What a [`FakeEngine`] answers; a test sets the tables it needs. Tables keyed by a run, job or
+/// lane id answer for every project.
+#[derive(Default)]
+#[cfg_attr(not(test), allow(dead_code, reason = "used by the crate's tests"))]
+pub(crate) struct EngineAnswers {
+    /// The cost of each run, by run id; a missing one cost nothing.
+    pub costs: BTreeMap<String, f64>,
+    /// Overrun stops are taken; while false each is refused as `NoTryStops`, as in a process
+    /// with no engine that stops tries.
+    pub stops_overruns: bool,
+    /// The overrun lines that still fire, as `(run id, key)`.
+    pub firing: BTreeSet<(String, String)>,
+    /// What is known of each run, by run id.
+    pub facts: BTreeMap<String, RunFacts>,
+    /// The reruns the engine refuses, by run id.
+    pub retry_refusals: BTreeMap<String, RetryRefusal>,
+    /// The commit a rerun may take, by lane (`None` for a hand-started run); a missing one
+    /// waits.
+    pub rerun_commits: BTreeMap<Option<String>, RerunCommit>,
+    /// The `(commit, landed)` pairs where `commit` includes `landed`, besides each commit itself.
+    pub includes: BTreeSet<(String, String)>,
+    /// The live hand-started runs, by project; none by default.
+    pub hand_started: BTreeMap<String, Vec<String>>,
+    /// The runs whose success-end checks ran.
+    pub verified: BTreeSet<String>,
+    pub lane_count: usize,
+    pub table_commit: Option<String>,
+    /// The lanes that hold a job.
+    pub busy_lanes: BTreeSet<String>,
+    pub dispatcher: Option<DispatcherRecord>,
+    /// Some lane is still running; while false every lane is at rest.
+    pub lanes_moving: bool,
+}
+
+/// The shared fake of [`EnginePort`]: records every call in order and answers from its
+/// [`EngineAnswers`]. A start answers `run-<n>`, counting the starts from 1. A method a test
+/// refuses ([`Self::refuse`], [`Self::refuse_roll`]) fails with the error it gives.
+#[derive(Default)]
+#[cfg_attr(not(test), allow(dead_code, reason = "used by the crate's tests"))]
+pub(crate) struct FakeEngine {
+    calls: CallLog,
+    answers: Mutex<EngineAnswers>,
+    starts: Mutex<u32>,
+    refusals: Refusals<HealError>,
+    roll_refusals: Refusals<RollError>,
+}
+
+#[cfg_attr(not(test), allow(dead_code, reason = "used by the crate's tests"))]
+impl FakeEngine {
+    /// Every call so far, in order, as `method(arg, ..)`.
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.all()
+    }
+
+    /// Changes the answers.
+    pub fn set(&self, edit: impl FnOnce(&mut EngineAnswers)) {
+        edit(&mut lock(&self.answers));
+    }
+
+    /// Refuses the method `method` (as the trait names it) with `error`.
+    pub fn refuse(
+        &self,
+        method: &'static str,
+        error: impl Fn() -> HealError + Send + Sync + 'static,
+    ) {
+        self.refusals.set(method, error);
+    }
+
+    /// Refuses the roll method `method` with `error`.
+    pub fn refuse_roll(
+        &self,
+        method: &'static str,
+        error: impl Fn() -> RollError + Send + Sync + 'static,
+    ) {
+        self.roll_refusals.set(method, error);
+    }
+
+    fn answers(&self) -> MutexGuard<'_, EngineAnswers> {
+        lock(&self.answers)
+    }
+
+    fn next_run(&self) -> String {
+        let mut starts = lock(&self.starts);
+        *starts += 1;
+        format!("run-{starts}")
+    }
+}
+
+/// The workflow a start request names, for the call log.
+fn workflow_of(request: &StartRequest) -> &str {
+    request.workflow.as_deref().unwrap_or_default()
+}
+
+impl EnginePort for FakeEngine {
+    fn start(&self, project: &str, request: StartRequest) -> Result<String, HealError> {
+        self.calls.push("start", &[project, workflow_of(&request)]);
+        self.refusals.check("start")?;
+        Ok(self.next_run())
+    }
+
+    fn start_on_main(&self, request: StartRequest, _cx: &mut App) -> Result<String, HealError> {
+        self.calls.push("start_on_main", &[workflow_of(&request)]);
+        self.refusals.check("start_on_main")?;
+        Ok(self.next_run())
+    }
+
+    fn cancel(&self, project: &str, run: &str, reason: &str) -> Result<(), HealError> {
+        self.calls.push("cancel", &[project, run, reason]);
+        self.refusals.check("cancel")
+    }
+
+    fn retry(
+        &self,
+        project: &str,
+        run: &str,
+        key: &str,
+        fresh_session: bool,
+    ) -> Result<(), HealError> {
+        self.calls
+            .push("retry", &[project, run, key, &fresh_session.to_string()]);
+        self.refusals.check("retry")
+    }
+
+    fn revise(&self, project: &str, run: &str, key: &str, comment: &str) -> Result<(), HealError> {
+        self.calls.push("revise", &[project, run, key, comment]);
+        self.refusals.check("revise")
+    }
+
+    fn cost_usd(&self, project: &str, run: &str) -> f64 {
+        self.calls.push("cost_usd", &[project, run]);
+        self.answers().costs.get(run).copied().unwrap_or_default()
+    }
+
+    fn set_heals(&self, project: &str, job: &str, heals: u32) -> Result<(), HealError> {
+        self.calls
+            .push("set_heals", &[project, job, &heals.to_string()]);
+        self.refusals.check("set_heals")
+    }
+
+    fn stop_stalled(&self, project: &str, run_id: &str, node_key: &str) -> Result<(), HealError> {
+        self.calls
+            .push("stop_stalled", &[project, run_id, node_key]);
+        self.refusals.check("stop_stalled")
+    }
+
+    fn stop_overrun(
+        &self,
+        project: &str,
+        run_id: &str,
+        node_key: &str,
+        _stop: StopOptions,
+    ) -> Result<(), HealError> {
+        self.calls
+            .push("stop_overrun", &[project, run_id, node_key]);
+        self.refusals.check("stop_overrun")?;
+        if self.answers().stops_overruns {
+            Ok(())
+        } else {
+            Err(HealError::NoTryStops)
+        }
+    }
+
+    fn overrun_fires(&self, project: &str, run_id: &str, key: &str) -> bool {
+        self.calls.push("overrun_fires", &[project, run_id, key]);
+        self.answers()
+            .firing
+            .contains(&(run_id.to_string(), key.to_string()))
+    }
+
+    fn run_facts(&self, project: &str, run_id: &str) -> Option<RunFacts> {
+        self.calls.push("run_facts", &[project, run_id]);
+        self.answers().facts.get(run_id).cloned()
+    }
+
+    fn retry_fresh_at(
+        &self,
+        project: &str,
+        run: &str,
+        failure_key: &str,
+        commit: &str,
+    ) -> Result<(), RetryRefusal> {
+        self.calls
+            .push("retry_fresh_at", &[project, run, failure_key, commit]);
+        match self.answers().retry_refusals.get(run) {
+            Some(refusal) => Err(refusal.clone()),
+            None => Ok(()),
+        }
+    }
+
+    fn commit_for_rerun(&self, project: &str, lane: Option<&str>) -> RerunCommit {
+        self.calls
+            .push("commit_for_rerun", &[project, lane.unwrap_or_default()]);
+        self.answers()
+            .rerun_commits
+            .get(&lane.map(str::to_string))
+            .cloned()
+            .unwrap_or_else(|| RerunCommit::Wait("no rerun commit is set".to_string()))
+    }
+
+    fn includes(&self, project: &str, commit: &str, landed: &str) -> bool {
+        self.calls.push("includes", &[project, commit, landed]);
+        commit == landed
+            || self
+                .answers()
+                .includes
+                .contains(&(commit.to_string(), landed.to_string()))
+    }
+
+    fn live_hand_started(&self, project: &str) -> Vec<String> {
+        self.calls.push("live_hand_started", &[project]);
+        self.answers()
+            .hand_started
+            .get(project)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn verification_ran(&self, project: &str, run: &str) -> bool {
+        self.calls.push("verification_ran", &[project, run]);
+        self.answers().verified.contains(run)
+    }
+
+    fn lane_count(&self, project: &str) -> Result<usize, RollError> {
+        self.calls.push("lane_count", &[project]);
+        self.roll_refusals.check("lane_count")?;
+        Ok(self.answers().lane_count)
+    }
+
+    fn table_commit(&self, project: &str) -> Option<String> {
+        self.calls.push("table_commit", &[project]);
+        self.answers().table_commit.clone()
+    }
+
+    fn has_job(&self, project: &str, lane: &str) -> bool {
+        self.calls.push("has_job", &[project, lane]);
+        self.answers().busy_lanes.contains(lane)
+    }
+
+    fn dispatcher(&self, project: &str) -> Result<Option<DispatcherRecord>, RollError> {
+        self.calls.push("dispatcher", &[project]);
+        self.roll_refusals.check("dispatcher")?;
+        Ok(self.answers().dispatcher.clone())
+    }
+
+    fn lanes_at_rest(&self, project: &str) -> Result<bool, RollError> {
+        self.calls.push("lanes_at_rest", &[project]);
+        self.roll_refusals.check("lanes_at_rest")?;
+        Ok(!self.answers().lanes_moving)
     }
 }

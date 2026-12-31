@@ -34,11 +34,8 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{App, AsyncApp, Task};
 
+use crate::core::roll_error::AGREE_NEEDS_A_WINDOW;
 use crate::roll::roll_coordinator::{RollCoordinator, RollNotices};
-
-/// Why an agreement from anywhere but a person at a window is refused.
-pub const AGREE_NEEDS_A_WINDOW: &str =
-    "agreeing to stop every lane needs a person at a bongos window";
 
 /// Who agrees to a stop.
 pub enum Agreement<'a> {
