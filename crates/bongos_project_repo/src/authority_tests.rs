@@ -586,3 +586,11 @@ async fn a_shared_state_lists_no_hosted_records_and_cedes_nothing_by_default(
     assert!(matches!(error, StateError::Denied(_)), "{error:?}");
     assert!(state.swaps.lock().is_empty());
 }
+
+#[test]
+fn denied_message_does_not_claim_a_write() {
+    assert_eq!(
+        StateError::Denied("x".into()).to_string(),
+        "the remote refused access (a read or a write; with no git credential for it, a fetch is denied too): x"
+    );
+}

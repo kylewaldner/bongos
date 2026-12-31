@@ -2315,8 +2315,50 @@ fn generate_warm_file_only_with_a_warm_profile() {
 }
 
 #[test]
+fn generate_warm_job_host_calling_steps_hold_the_project_token() {
+    let (limited_plan, _) = keyed();
+    let limited = generate(&limited_plan.clone().with_cache_limits(true), &options());
+    for (plan, files, places) in [
+        {
+            let (plan, files) = keyed();
+            (plan, files, false)
+        },
+        {
+            let (plan, files) = keyed_two();
+            (plan, files, false)
+        },
+        (limited_plan, limited, true),
+    ] {
+        let project = plan.tokens.project.clone().unwrap();
+        let warm = &get(&files, WARM_FILE).content;
+        assert!(!job_env(warm).contains(&project), "{warm}");
+        let line = format!("{project}: ${{{{ secrets.{project} }}}}");
+        let mut seen = 0;
+        let mut placed = 0;
+        for block in step_blocks(warm) {
+            if [
+                "github warm",
+                "github cache-place",
+                "github cache-fit",
+                "github cache-budget",
+                "github cache-prune",
+            ]
+            .iter()
+            .any(|word| block.contains(word))
+            {
+                seen += 1;
+                placed += usize::from(block.contains("github cache-place"));
+                assert!(block.contains(&line), "{block}");
+            }
+        }
+        assert!(seen >= 4, "{seen}");
+        assert!(!places || placed >= 1, "{placed}");
+    }
+}
+
+#[test]
 fn generate_warm_job_has_no_secret_in_its_env_and_none_on_the_build_step() {
-    for (_, files) in [keyed(), keyed_two()] {
+    for (plan, files) in [keyed(), keyed_two()] {
         let warm = &get(&files, WARM_FILE).content;
         let env = job_env(warm);
         assert!(!env.is_empty());
@@ -2329,8 +2371,9 @@ fn generate_warm_job_has_no_secret_in_its_env_and_none_on_the_build_step() {
             .iter()
             .find(|block| block.contains("id: bongos-warm-build\n"))
             .unwrap();
-        assert!(!build.contains("secrets."), "{build}");
-        assert!(!build.contains("env:"), "{build}");
+        let project = plan.tokens.project.clone().unwrap();
+        assert!(build.contains(&format!("secrets.{project}")), "{build}");
+        assert_eq!(build.matches("secrets.").count(), 1, "{build}");
         // Only the steps that read a secret hold one.
         for block in &blocks {
             if block.contains("secrets.") {
@@ -2338,6 +2381,10 @@ fn generate_warm_job_has_no_secret_in_its_env_and_none_on_the_build_step() {
                     block.contains("Mask the project")
                         || block.contains("Clone the project")
                         || block.contains("Warm checkout")
+                        || block.contains("Warm install")
+                        || block.contains("Warm build")
+                        || block.contains("Cache fit")
+                        || block.contains("Cache budget")
                         || block.contains("Prune caches"),
                     "{block}"
                 );
@@ -2391,8 +2438,9 @@ fn generate_warm_install_step_is_absent_when_the_flag_is_off_and_the_file_is_unc
 }
 
 #[test]
-fn generate_warm_install_step_carries_no_secret_env() {
+fn generate_warm_install_step_carries_only_the_project_token_env() {
     for (plan, _) in [keyed(), keyed_two()] {
+        let project = plan.tokens.project.clone().unwrap();
         let files = generate(&plan.with_warm_setup(true), &options());
         let warm = &get(&files, WARM_FILE).content;
         let blocks = step_blocks(warm);
@@ -2402,8 +2450,10 @@ fn generate_warm_install_step_carries_no_secret_env() {
             .unwrap();
         assert!(install.contains("Warm install ci"), "{install}");
         assert!(install.contains("--phase install"), "{install}");
-        assert!(!install.contains("secrets."), "{install}");
-        assert!(!install.contains("TOKEN"), "{install}");
+        // Only the project token, for the host the step starts.
+        assert_eq!(install.matches("secrets.").count(), 1, "{install}");
+        assert!(install.contains(&format!("secrets.{project}")), "{install}");
+        assert_eq!(install.matches("TOKEN").count(), 2, "{install}");
         assert!(install.contains("PROJECT_DIR:"), "{install}");
         assert_env_keys_unique(get(&files, WARM_FILE));
     }

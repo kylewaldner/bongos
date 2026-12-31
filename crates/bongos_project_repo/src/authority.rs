@@ -383,7 +383,9 @@ pub enum StateError {
     SchemaTooNew { found: u32, known: u32 },
     #[error("the remote cannot be reached: {0}")]
     RemoteUnreachable(String),
-    #[error("the remote refused the write: {0}")]
+    #[error(
+        "the remote refused access (a read or a write; with no git credential for it, a fetch is denied too): {0}"
+    )]
     Denied(String),
     /// The remote holds no shared state (no meta record) for the handoff this engine has.
     #[error("the project has no remote state at this handoff")]
