@@ -16,7 +16,6 @@ use bongos_workflow::{CompletionHook, CompletionHooks, RunId};
 use gpui::{App, AsyncApp, Context, Task, WeakEntity};
 
 use crate::engine::ChecksEngine;
-use crate::task_tree::TaskTree;
 
 /// The [`CompletionHook`] of task checks.
 pub struct ChecksCompletionHook;
@@ -66,13 +65,7 @@ impl ChecksEngine {
         let Some(decided) = self.decider.decide_and_wait(&project) else {
             return Task::ready(());
         };
-        self.completing.insert(
-            task_id.to_string(),
-            TaskTree {
-                path: worktree,
-                run: Some(run.clone()),
-            },
-        );
+        self.decider.pin_completing(task_id, run, worktree);
         let pin = CompletingPin {
             engine: cx.weak_entity(),
             task_id: task_id.to_string(),
@@ -92,13 +85,7 @@ impl ChecksEngine {
 
     /// Forgets the worktree `run` pinned for `task_id`, unless another run pinned it since.
     fn unpin_completing(&mut self, task_id: &str, run: &RunId) {
-        if self
-            .completing
-            .get(task_id)
-            .is_some_and(|tree| tree.run.as_ref() == Some(run))
-        {
-            self.completing.remove(task_id);
-        }
+        self.decider.unpin_completing(task_id, run);
     }
 }
 

@@ -673,7 +673,7 @@ fn landing_drain_answers_a_pending_landing_job_with_no_verdict(cx: &mut TestAppC
     assert!(
         world
             .engine
-            .read_with(cx, |engine, _| engine.landing.is_empty())
+            .read_with(cx, |engine, _| engine.landings.is_empty())
     );
 
     // A job that arrives while drained is answered at once.
