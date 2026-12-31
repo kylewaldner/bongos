@@ -521,7 +521,7 @@ impl ProjectRepo {
             return sources;
         }
         let mut sources = ActivitySources::global().all();
-        sources.extend(self.hooks().activity_sources.snapshot().iter().cloned());
+        crate::extend_unique(&mut sources, &self.hooks().activity_sources.snapshot());
         sources
     }
 

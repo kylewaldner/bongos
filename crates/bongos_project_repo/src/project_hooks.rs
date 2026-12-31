@@ -16,8 +16,9 @@ use bongos_approvals_model::{ApprovalSigner, TrustedApprovers};
 /// The hook points of project repositories, one typed field each, all empty when made.
 ///
 /// Every point whose registration is a process-global static today has its field already, so a
-/// later change moves a point by reading and writing the field instead of the static. Nothing
-/// reads these fields yet: the statics they will replace stay as they are.
+/// later change moves a point by reading and writing the field instead of the static. Services
+/// read these fields at use time, so an entry registered after a service started is seen; the
+/// statics stay until their points move.
 #[derive(Default)]
 pub struct ProjectHooks {
     /// Run by every project's state writer, in registration order.
@@ -46,6 +47,16 @@ pub struct ProjectHooks {
 impl ProjectHooks {
     pub fn new() -> Self {
         Self::default()
+    }
+}
+
+/// Adds to `into` the entries of `more` that are not already in it (the same `Arc`, by pointer),
+/// so an entry registered both globally and in the hooks is listed once.
+pub fn extend_unique<T: ?Sized>(into: &mut Vec<Arc<T>>, more: &[Arc<T>]) {
+    for entry in more {
+        if !into.iter().any(|known| Arc::ptr_eq(known, entry)) {
+            into.push(entry.clone());
+        }
     }
 }
 

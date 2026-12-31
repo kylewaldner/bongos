@@ -247,6 +247,11 @@ fn age(at: UnixSeconds, now: UnixSeconds) -> String {
 }
 
 impl ConnectionControl {
+    #[cfg(test)]
+    pub(crate) fn config(&self) -> &ConnectionConfig {
+        &self.inner.config
+    }
+
     /// Starts the controller: `Stopped` when a marker of this engine's handoff number is
     /// stored, otherwise `Unreachable` until a refresh succeeds. Either way new work is held in
     /// every source from here. A marker of another handoff number is a leftover and is deleted.
@@ -698,11 +703,7 @@ pub fn sources_with_hooks(
     hooks: &ProjectHooks,
 ) -> Vec<Arc<dyn ActivitySource>> {
     let mut all = sources.to_vec();
-    for source in hooks.activity_sources.snapshot().iter() {
-        if !all.iter().any(|known| Arc::ptr_eq(known, source)) {
-            all.push(source.clone());
-        }
-    }
+    bongos_project_repo::extend_unique(&mut all, &hooks.activity_sources.snapshot());
     all
 }
 

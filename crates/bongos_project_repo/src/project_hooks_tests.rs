@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use gpui::TestAppContext;
 
-use crate::project_hooks::{ProjectHooks, project_hooks, set_project_hooks};
+use crate::project_hooks::{ProjectHooks, extend_unique, project_hooks, set_project_hooks};
 
 #[gpui::test]
 fn the_global_is_the_arc_the_binary_passed_in(cx: &mut TestAppContext) {
@@ -145,4 +145,15 @@ fn remove_facts_built_before_a_registration_see_the_sources() {
         facts.record_sources().last().unwrap().name(),
         "late-records"
     );
+}
+
+#[test]
+fn extend_unique_skips_entries_already_listed() {
+    let first: Arc<dyn crate::state_hooks::StateApplyHook> = Arc::new(NoHook);
+    let second: Arc<dyn crate::state_hooks::StateApplyHook> = Arc::new(NoHook);
+    let mut all = vec![first.clone()];
+    extend_unique(&mut all, &[first.clone(), second.clone(), second.clone()]);
+    assert_eq!(all.len(), 2);
+    assert!(Arc::ptr_eq(&all[0], &first));
+    assert!(Arc::ptr_eq(&all[1], &second));
 }

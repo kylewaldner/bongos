@@ -80,14 +80,14 @@ impl RemoveFacts {
     /// The activity sources asked: `activity`, then those of the hooks now.
     pub fn activity_sources(&self) -> Vec<Arc<dyn ActivitySource>> {
         let mut sources = self.activity.clone();
-        sources.extend(self.hooks.activity_sources.snapshot().iter().cloned());
+        crate::extend_unique(&mut sources, &self.hooks.activity_sources.snapshot());
         sources
     }
 
     /// The record sources asked: `records`, then those of the hooks now.
     pub fn record_sources(&self) -> Vec<Arc<dyn MachineRecordSource>> {
         let mut sources = self.records.clone();
-        sources.extend(self.hooks.machine_record_sources.snapshot().iter().cloned());
+        crate::extend_unique(&mut sources, &self.hooks.machine_record_sources.snapshot());
         sources
     }
 }
