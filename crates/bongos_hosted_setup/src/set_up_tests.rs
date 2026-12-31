@@ -318,6 +318,55 @@ fn a_verify_that_times_out_on_the_fake_clock_is_pending() {
 }
 
 #[test]
+fn the_wait_for_the_record_follows_the_plans_verify_minutes() {
+    let world = green(false);
+    // Land the files on the host first, so that the verify has files to wait for.
+    let mut none = || Ok(None);
+    verifying(&world, true, "n-first", &mut none);
+    let files = host_files(&world);
+    let mut plan = world.input.plan.clone();
+    plan.as_mut().unwrap().timing.verify_minutes = 90;
+    let offline = OfflineInput {
+        plan: &plan,
+        ..world.input.offline()
+    };
+    let clock = StepClock::new();
+    // The record lands at 75 minutes: past the default 60, within the 90 minutes and the margin.
+    let landing = Duration::from_secs(75 * 60);
+    let body = record("n-long", true, &files);
+    let mut read = || Ok((clock.elapsed() >= landing).then(|| body.clone()));
+    let outcome = run_verify(
+        world.hub.forge(),
+        &world.input.call,
+        &RepoRef::parse(PROJECT).unwrap(),
+        &world.plan(PlanVerb::SetUp).proposal.files,
+        false,
+        &offline,
+        &mut SetUpVerify {
+            times: VerifyTimes::from_settings(60, None, 10),
+            nonce: "n-long".into(),
+            no_wait: false,
+            clock: &clock,
+            read_record: &mut read,
+            rules: RULES,
+        },
+    );
+    assert_eq!(
+        outcome.kind,
+        VerifyKind::Verified { passed: true },
+        "{outcome:?}"
+    );
+    assert!(
+        outcome
+            .lines
+            .iter()
+            .any(|line| line.starts_with("verify: passed")),
+        "{outcome:?}"
+    );
+    assert!(clock.elapsed() >= landing);
+}
+
+#[test]
 fn another_nonces_record_is_ignored() {
     let world = green(false);
     let files = host_files(&world);

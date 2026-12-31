@@ -30,7 +30,9 @@ pub const DISPATCH_ATTEMPTS: u32 = 3;
 pub const VERIFY_WAIT_MARGIN_SECONDS: u32 = 600;
 
 /// The `timing.verify_minutes` of the generated verify job when nothing says otherwise.
-const DEFAULT_VERIFY_MINUTES: u32 = 60;
+fn default_verify_minutes() -> u32 {
+    bongos_hosted_model::Timing::default().verify_minutes
+}
 
 /// How long to wait for the verify record: `override_seconds` when given, else the verify job's
 /// own timeout (`verify_minutes`) and [`VERIFY_WAIT_MARGIN_SECONDS`].
@@ -69,7 +71,7 @@ impl VerifyTimes {
             files_limit: Duration::from_secs(u64::from(files_wait)),
             verify_poll: poll,
             verify_limit: Duration::from_secs(u64::from(verify_wait_seconds(
-                DEFAULT_VERIFY_MINUTES,
+                default_verify_minutes(),
                 verify_wait,
             ))),
             verify_override: verify_wait.map(|seconds| Duration::from_secs(u64::from(seconds))),

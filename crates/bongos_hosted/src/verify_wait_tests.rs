@@ -93,7 +93,7 @@ fn record_body(nonce: &str, passed: bool) -> String {
     .unwrap()
 }
 
-/// The lines of the wait's outcome, as one text.
+/// [`run`] with the wait for the record on.
 fn run_wait(
     forge: &FakeForge,
     read: &mut dyn FnMut() -> Result<Option<String>, String>,
@@ -103,6 +103,7 @@ fn run_wait(
     run(forge, read, clock, nonce, false)
 }
 
+/// The lines of the wait's outcome, as one text.
 fn run(
     forge: &FakeForge,
     read: &mut dyn FnMut() -> Result<Option<String>, String>,
