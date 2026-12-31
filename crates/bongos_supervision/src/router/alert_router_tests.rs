@@ -16,14 +16,12 @@ use tempfile::TempDir;
 
 use crate::core::heal_error::HealError;
 use crate::router::alert_router::{Router, RouterConfig, RouterSeams, notices_path};
-use crate::router::router_seams::{
-    ClientPresence, DesktopNotifier, EnvironmentSink, HealAlertSink, HealingPolicy, InboxAlert,
-    InboxSink,
-};
+use crate::router::router_seams::{ClientPresence, DesktopNotifier, InboxAlert, InboxSink};
 use crate::router::router_store::{
     RouterCommit, RouterRows, RouterStore, StateWriterStore, StoredOffset,
 };
 use crate::router::toast_tracker::ToastTracker;
+use crate::test_support::FakeProject;
 use crate::watch::watcher_host::HostPaths;
 
 const T0: Timestamp = 1_800_000_000_000;
@@ -70,32 +68,11 @@ impl RouterStore for FakeStore {
 
 #[derive(Default)]
 struct Recorder {
-    healer: Mutex<Vec<String>>,
-    environment: Mutex<Vec<String>>,
     desktop: Mutex<Vec<String>>,
     /// The kind and key of each desktop notification.
     desktop_keys: Mutex<Vec<(String, String)>>,
     inbox: Mutex<Vec<InboxAlert>>,
-    healing_on: Mutex<bool>,
     client: Mutex<bool>,
-}
-
-impl HealAlertSink for Recorder {
-    fn alert(&self, _project: &str, row: &AlertRow) {
-        self.healer.lock().unwrap().push(row.line.key.clone());
-    }
-}
-
-impl EnvironmentSink for Recorder {
-    fn alert(&self, _project: &str, row: &AlertRow) {
-        self.environment.lock().unwrap().push(row.line.key.clone());
-    }
-}
-
-impl HealingPolicy for Recorder {
-    fn healing_on(&self, _project: &str, _run_id: &str) -> bool {
-        *self.healing_on.lock().unwrap()
-    }
 }
 
 impl ClientPresence for Recorder {
@@ -126,6 +103,7 @@ struct Fixture {
     state_dir: PathBuf,
     store: Arc<FakeStore>,
     recorder: Arc<Recorder>,
+    project: Arc<FakeProject>,
 }
 
 impl Fixture {
@@ -138,6 +116,7 @@ impl Fixture {
             state_dir,
             store: Arc::new(FakeStore::default()),
             recorder: Arc::new(Recorder::default()),
+            project: Arc::new(FakeProject::default()),
         }
     }
 
@@ -154,9 +133,7 @@ impl Fixture {
                 initial_wake: wake,
             },
             RouterSeams {
-                healing: recorder.clone(),
-                healer: recorder.clone(),
-                environment: recorder.clone(),
+                project: self.project.clone(),
                 presence: recorder.clone(),
                 desktop: recorder.clone(),
                 inbox: recorder,
@@ -441,9 +418,9 @@ fn a_healer_alert_is_only_shown_when_healing_is_off() {
     let (mut router, epoch) = fixture.router(WakeMode::Alerts);
     router.pass(epoch, T0 + MINUTE, false).unwrap();
     assert_eq!(fixture.row(&alert_key(1)).unwrap().state, AlertState::Shown);
-    assert!(fixture.recorder.healer.lock().unwrap().is_empty());
+    assert!(fixture.project.healer_alerts().is_empty());
 
-    *fixture.recorder.healing_on.lock().unwrap() = true;
+    fixture.project.set(|answers| answers.healing_on = true);
     fixture.append(&line(
         2,
         To::Healer,
@@ -451,10 +428,7 @@ fn a_healer_alert_is_only_shown_when_healing_is_off() {
         "stalled again",
     ));
     router.pass(epoch, T0 + 2 * MINUTE, false).unwrap();
-    assert_eq!(
-        *fixture.recorder.healer.lock().unwrap(),
-        vec!["stall:2".to_string()]
-    );
+    assert_eq!(fixture.project.healer_alerts(), vec!["stall:2".to_string()]);
     assert_eq!(
         fixture.row(&alert_key(2)).unwrap().routed_to,
         RoutedTo::Healer
@@ -464,7 +438,7 @@ fn a_healer_alert_is_only_shown_when_healing_is_off() {
 #[test]
 fn an_environment_alert_never_reaches_the_healer() {
     let fixture = Fixture::new();
-    *fixture.recorder.healing_on.lock().unwrap() = true;
+    fixture.project.set(|answers| answers.healing_on = true);
     fixture.append(&line(
         1,
         To::Environment,
@@ -474,41 +448,41 @@ fn an_environment_alert_never_reaches_the_healer() {
     let (mut router, epoch) = fixture.router(WakeMode::Alerts);
     router.pass(epoch, T0 + MINUTE, false).unwrap();
     assert_eq!(
-        *fixture.recorder.environment.lock().unwrap(),
+        fixture.project.environment_alerts(),
         vec!["stall:1".to_string()]
     );
-    assert!(fixture.recorder.healer.lock().unwrap().is_empty());
+    assert!(fixture.project.healer_alerts().is_empty());
 }
 
 #[test]
 fn a_failed_run_makes_one_halt_alert_for_the_healer() {
     let fixture = Fixture::new();
-    *fixture.recorder.healing_on.lock().unwrap() = true;
+    fixture.project.set(|answers| answers.healing_on = true);
     let (mut router, epoch) = fixture.router(WakeMode::Alerts);
     router.run_failed("r9", "build failed", "run r9 failed", T0);
     router.run_failed("r9", "build failed", "run r9 failed", T0);
     router.pass(epoch, T0 + MINUTE, false).unwrap();
     router.run_failed("r9", "build failed", "run r9 failed", T0);
     router.pass(epoch, T0 + 2 * MINUTE, false).unwrap();
-    assert_eq!(fixture.recorder.healer.lock().unwrap().len(), 1);
+    assert_eq!(fixture.project.healer_alerts().len(), 1);
 }
 
 #[test]
 fn a_rerun_under_the_same_run_id_that_fails_again_alerts_again() {
     let fixture = Fixture::new();
-    *fixture.recorder.healing_on.lock().unwrap() = true;
+    fixture.project.set(|answers| answers.healing_on = true);
     let (mut router, epoch) = fixture.router(WakeMode::Alerts);
     router.run_failed("r9", "build failed", "run r9 failed", T0);
     router.pass(epoch, T0 + MINUTE, false).unwrap();
     router.run_failed("r9", "build failed", "run r9 failed again", T0 + 5 * MINUTE);
     router.run_failed("r9", "build failed", "run r9 failed again", T0 + 5 * MINUTE);
     router.pass(epoch, T0 + 6 * MINUTE, false).unwrap();
-    assert_eq!(fixture.recorder.healer.lock().unwrap().len(), 2);
+    assert_eq!(fixture.project.healer_alerts().len(), 2);
     // A replay of either failure adds nothing.
     router.run_failed("r9", "build failed", "run r9 failed", T0);
     router.run_failed("r9", "build failed", "run r9 failed again", T0 + 5 * MINUTE);
     router.pass(epoch, T0 + 7 * MINUTE, false).unwrap();
-    assert_eq!(fixture.recorder.healer.lock().unwrap().len(), 2);
+    assert_eq!(fixture.project.healer_alerts().len(), 2);
 }
 
 #[test]

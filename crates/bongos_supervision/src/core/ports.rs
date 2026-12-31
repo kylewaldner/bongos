@@ -18,6 +18,7 @@ use bongos_supervision_model::FileSet;
 use bongos_supervision_model::bounds::EffectiveHeal;
 use bongos_supervision_model::brief::BriefInput;
 use bongos_supervision_model::heal::ActiveHeal;
+use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_unattended_model::routing::RoutingTable;
 use bongos_work_model::Author;
@@ -225,6 +226,19 @@ pub trait ProjectPort: Send + Sync {
     /// The queue flaky sightings of `project` are filed in, the path an authority token would
     /// ride on; `None` while there is none.
     fn flaky_queue(&self, project: &str) -> Option<String>;
+
+    // The alert router's hand-offs.
+
+    /// Whether healing is on for the run `run_id` of `project`: the effective `[heal] enabled` of
+    /// the run's workflow. A run whose workflow cannot be resolved is off, and so is every run
+    /// while no healer is installed.
+    fn healing_on(&self, project: &str, run_id: &str) -> bool;
+    /// Takes an alert the router handed to the healer (healing is on for the run). While no healer
+    /// is installed it is only logged.
+    fn alert_healer(&self, project: &str, row: &AlertRow);
+    /// Takes an alert about the environment: it waits for the environment and wakes nobody. Never
+    /// the healer. May be called from a background thread.
+    fn alert_environment(&self, project: &str, row: &AlertRow);
 }
 
 /// What heal and roll ask of the workflow engine and the lanes, called from any thread unless a

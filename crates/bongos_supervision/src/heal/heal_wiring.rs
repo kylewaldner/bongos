@@ -39,6 +39,7 @@ use bongos_supervision_model::brief::{BriefEvidence, BriefFailure, BriefInput};
 use bongos_supervision_model::heal::{ActiveHeal, HealLogRow, LOG_PREFIX};
 use bongos_supervision_model::heal_run::{TRIAGE_NODE, TestsReport, changed_paths};
 use bongos_supervision_model::protected::{PROJECT_ADDITIONS_FILE, ProtectedSection};
+use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::snapshot::Snapshot;
 use bongos_unattended_model::routing::RoutingTable;
 use bongos_work::OpenProjectRepos;
@@ -83,7 +84,7 @@ use crate::router::notices::NoticeFanout;
 use crate::router::router_seams::FixQueueFiler;
 use crate::router::router_store::StateWriterStore;
 use crate::router::writer_wiring::{
-    HandlerEnvironmentSink, ProcessPresence, SystemDesktop, context_inbox,
+    ProcessPresence, SystemDesktop, context_inbox, hand_environment_alert,
 };
 use crate::supervision_source::SupervisionSource as _;
 
@@ -509,7 +510,7 @@ impl HealContext {
         let seams = CoordinatorSeams {
             runs,
             bounds,
-            environment: Arc::new(HandlerEnvironmentSink(self.queue.clone())),
+            project: Arc::new(HealPorts::new(self.clone())),
             inbox: Arc::new(notices),
             start: Arc::new(QueuedHealStart {
                 starter,
@@ -1891,6 +1892,9 @@ pub(crate) struct HealPorts {
     context: Arc<HealContext>,
     /// The fix queue the router files stops in; without one self-healing is off.
     fix_queue: Option<Arc<dyn FixQueueFiler>>,
+    /// The heal coordinators the router's healer alerts go to; without them healing is off and
+    /// an alert for the healer is only logged.
+    hub: Option<Arc<HealHub>>,
 }
 
 impl HealPorts {
@@ -1898,7 +1902,14 @@ impl HealPorts {
         Self {
             context,
             fix_queue: None,
+            hub: None,
         }
+    }
+
+    /// These ports answering the healer's alerts and the healing policy from `hub`.
+    pub(crate) fn with_hub(mut self, hub: Arc<HealHub>) -> Self {
+        self.hub = Some(hub);
+        self
     }
 
     /// These ports filing stops in `fix_queue`.
@@ -2114,6 +2125,27 @@ impl ProjectPort for HealPorts {
     /// No seam of the heal wiring files flaky sightings yet, so there is no queue.
     fn flaky_queue(&self, _project: &str) -> Option<String> {
         None
+    }
+
+    fn healing_on(&self, project: &str, run_id: &str) -> bool {
+        self.hub
+            .as_ref()
+            .is_some_and(|hub| hub.healing_on(project, run_id))
+    }
+
+    fn alert_healer(&self, project: &str, row: &AlertRow) {
+        match &self.hub {
+            Some(hub) => hub.alert(project, row),
+            None => log::info!(
+                "supervision: alert for the healer in {project}: {} ({})",
+                row.line.text,
+                row.line.key
+            ),
+        }
+    }
+
+    fn alert_environment(&self, project: &str, row: &AlertRow) {
+        hand_environment_alert(self.context.queue(), project, row);
     }
 }
 
