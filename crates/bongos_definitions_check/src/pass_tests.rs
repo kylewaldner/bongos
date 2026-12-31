@@ -667,16 +667,22 @@ fn the_engines_workflow_folders_do_not_change_the_pass() {
         IMPLEMENT.replace("\"implement\"", "\"my-flow\""),
     )
     .unwrap();
-    // Only a profile folder: the rule set's shipped resolver, which other tests of this binary
-    // build, reads the shipped folder alone and stays as it was.
-    let previous = bongos_workflow::landing::resolver_dirs();
-    bongos_workflow::landing::set_resolver_dirs(Some(bongos_workflow_model::LayerDirs {
+    // Only a profile folder: the contributed resolver reads the shipped folder alone, so the
+    // engine's folders leave the pass as it was.
+    let wiring = std::sync::Arc::new(bongos_workflow::EngineWiring::new());
+    wiring.set_resolver_dirs(Some(bongos_workflow_model::LayerDirs {
         shipped: None,
         profile: Some(profile),
         project: None,
     }));
+    let mut contributed = bongos_project_repo::DefinitionRuleSet::new();
+    bongos_workflow::landing::contribute(
+        &mut contributed,
+        &bongos_project_repo::CheckSettings::shipped(),
+        &wiring,
+    );
+    assert!(!contributed.has_workflow_resolver());
     let during = run(&texts, &MachineFacts::none());
-    bongos_workflow::landing::set_resolver_dirs(previous);
     assert_eq!(before, during);
     one(&during, "pool-references", "my-flow");
 }

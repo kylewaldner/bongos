@@ -32,6 +32,8 @@ use crate::view_hooks::ViewHooks;
 #[derive(Default)]
 pub struct EngineWiring {
     pub(crate) repo_access: RepoAccessState,
+    pub(crate) landing: crate::landing::LandingState,
+    pub(crate) consents: crate::consent::ConsentState,
 }
 
 impl EngineWiring {

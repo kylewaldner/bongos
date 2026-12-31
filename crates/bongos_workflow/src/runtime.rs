@@ -84,7 +84,7 @@ use serde_json::Value;
 use crate::WorkflowsSettings;
 use crate::admission::{Admission, NodeAdmission, NodeWait};
 use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
-use crate::consent::{self, ConsentScope, Grant, RunConsentStore, RunConsents};
+use crate::consent::{self, ConsentScope, Grant, InMemoryRunConsents, RunConsentStore};
 use crate::env_waits::{NodeGo, StartGateQueue, WaitDue};
 use crate::fan_placement::{self, FanNews, FanPlacement, FanSpec, Placed};
 use crate::gate_policy::{
@@ -1103,7 +1103,7 @@ impl<R: Runner> Runtime<R> {
             case_slots: 0,
             draining: false,
             drain_waiters: Vec::new(),
-            consents: RunConsents::store(),
+            consents: Arc::new(InMemoryRunConsents::default()),
             graph_edits: false,
             graph_submissions: Vec::new(),
             admission: None,

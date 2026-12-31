@@ -1,6 +1,8 @@
 //! The rule set of the definitions check: what the app registers for check 1 and the landing
 //! checks, built with no app from the owning crates' `contribute` functions.
 
+use std::sync::Arc;
+
 use bongos_project_repo::{CheckSettings, DefinitionRuleSet, contribute_builtins};
 
 /// The rules the definitions check applies with `settings`: the built-in checks of the project
@@ -17,7 +19,7 @@ pub fn rule_set(settings: &CheckSettings) -> DefinitionRuleSet {
     bongos_project_profile::contribute(&mut set, settings);
     bongos_supervision::contribute(&mut set, settings);
     bongos_graph::contribute(&mut set, settings);
-    bongos_workflow::landing::contribute(&mut set, settings);
+    bongos_workflow::landing::contribute(&mut set, settings, &Arc::default());
     set
 }
 

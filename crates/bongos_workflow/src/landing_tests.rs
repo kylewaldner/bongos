@@ -24,9 +24,9 @@ use futures::future::BoxFuture;
 use super::task_link_tests::{Linked, linked};
 use super::*;
 use crate::engine::EditTarget;
+use crate::extensions::EngineWiring;
 use crate::landing::{
-    self, LandingRunEnd, LandingRuns, WORKFLOW_KIND, WorkflowValid, parse_workflow,
-    set_landing_runs, set_resolver_dirs, workflow_resolver,
+    self, LandingRunEnd, LandingRuns, WORKFLOW_KIND, WorkflowValid, parse_workflow, workflow_parser,
 };
 
 const PROJECT_TOML: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Repo project\"\n";
@@ -151,15 +151,6 @@ fn outcome_of<'a>(checks: &'a [(String, CheckOutcome)], name: &str) -> &'a Check
         .1
 }
 
-/// The tests that set the process-wide starter of landing runs take turns.
-static LANDING_RUNS_TURN: StdMutex<()> = StdMutex::new(());
-
-fn take_turn() -> std::sync::MutexGuard<'static, ()> {
-    LANDING_RUNS_TURN
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// Starts nothing: every run ends as `end`.
 struct EndsAs(LandingRunEnd);
 
@@ -186,21 +177,21 @@ impl LandingRuns for Signalling {
     }
 }
 
-// The turn is held for the whole test on purpose: the starter of runs is process-wide.
-#[allow(clippy::await_holding_lock)]
 #[gpui::test]
 async fn a_workflow_landing_check_starts_its_run_as_a_landing_run(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    let _turn = take_turn();
     let world = World::new();
     let temp = TempDir::new().unwrap();
     let repo = project(&temp, JUDGING_PROJECT_TOML, &[]);
-    repo.add_check_kind(WORKFLOW_KIND, parse_workflow);
     let linked = linked(&world, FakeRunner::new(), cx);
+    let wiring = linked.engine.wiring().clone();
+    repo.add_check_kind(WORKFLOW_KIND, workflow_parser(&wiring));
     cx.update(|cx| linked.engine.install_landing_runs(cx));
     let (first, started) = oneshot::channel();
-    set_landing_runs(Some(Arc::new(Signalling {
-        inner: landing::landing_runs().expect("the engine installed its runs"),
+    wiring.set_landing_runs(Some(Arc::new(Signalling {
+        inner: wiring
+            .landing_runs()
+            .expect("the engine installed its runs"),
         first: StdMutex::new(Some(first)),
     })));
 
@@ -238,36 +229,34 @@ async fn a_workflow_landing_check_starts_its_run_as_a_landing_run(cx: &mut TestA
         outcome_of(&checks, "judge"),
         &CheckOutcome::no_verdict("workflow single was cancelled")
     );
-    set_landing_runs(None);
 }
 
 #[test]
 fn the_landing_resolver_finds_a_user_workflow_and_refuses_a_missing_one() {
-    let _turn = take_turn();
     let temp = TempDir::new().unwrap();
     let profile = temp.path().join("profile");
     fs::create_dir_all(profile.join("review")).unwrap();
     fs::write(profile.join("review/workflow.toml"), review("review")).unwrap();
-    let resolver = workflow_resolver();
+    let wiring = Arc::new(EngineWiring::new());
+    let resolver = wiring.workflow_resolver();
     assert!(resolver("ghost"), "with no folders set every name resolves");
-    set_resolver_dirs(Some(LayerDirs {
+    wiring.set_resolver_dirs(Some(LayerDirs {
         shipped: None,
         profile: Some(profile),
         project: None,
     }));
     let found = resolver("review");
     let missing = resolver("ghost");
-    set_resolver_dirs(None);
     assert!(found);
     assert!(!missing);
 }
 
 #[test]
 fn a_workflow_check_turns_the_end_of_its_run_into_its_verdict() {
-    let _turn = take_turn();
     let temp = TempDir::new().unwrap();
     let repo = project(&temp, JUDGING_PROJECT_TOML, &[]);
-    repo.add_check_kind(WORKFLOW_KIND, parse_workflow);
+    let wiring = Arc::new(EngineWiring::new());
+    repo.add_check_kind(WORKFLOW_KIND, workflow_parser(&wiring));
     let cases = [
         (LandingRunEnd::Succeeded, CheckOutcome::Pass),
         (
@@ -285,7 +274,7 @@ fn a_workflow_check_turns_the_end_of_its_run_into_its_verdict() {
     ];
     let task = definition("t1", "Add one");
     for (index, (end, expected)) in cases.into_iter().enumerate() {
-        set_landing_runs(Some(Arc::new(EndsAs(end))));
+        wiring.set_landing_runs(Some(Arc::new(EndsAs(end))));
         let path = format!("tasks/one-{index}/task.toml");
         let change = block_on(copy_with(
             &repo,
@@ -297,7 +286,7 @@ fn a_workflow_check_turns_the_end_of_its_run_into_its_verdict() {
     }
 
     // No engine, no task to run on: no verdict either way.
-    set_landing_runs(None);
+    wiring.set_landing_runs(None);
     let change = block_on(copy_with(
         &repo,
         "no-engine",
@@ -308,7 +297,7 @@ fn a_workflow_check_turns_the_end_of_its_run_into_its_verdict() {
         outcome_of(&checks, "judge"),
         &CheckOutcome::no_verdict("the workflow engine is not running")
     );
-    set_landing_runs(Some(Arc::new(EndsAs(LandingRunEnd::Succeeded))));
+    wiring.set_landing_runs(Some(Arc::new(EndsAs(LandingRunEnd::Succeeded))));
     let change = block_on(copy_with(
         &repo,
         "no-task",
@@ -321,11 +310,53 @@ fn a_workflow_check_turns_the_end_of_its_run_into_its_verdict() {
             "the change adds or redefines no task for workflow single to run on"
         )
     );
-    set_landing_runs(None);
+}
+
+fn a_change() -> landing::ChangeRun {
+    landing::ChangeRun {
+        project: "p".to_string(),
+        snapshot: std::path::PathBuf::new(),
+        inputs: Default::default(),
+        failure_text: None,
+        result_of: None,
+    }
+}
+
+#[test]
+fn two_engines_wirings_do_not_see_each_others_landing_state() {
+    let first = Arc::new(EngineWiring::new());
+    let second = Arc::new(EngineWiring::new());
+    assert!(first.landing_runs().is_none() && second.landing_runs().is_none());
+    first.set_landing_runs(Some(Arc::new(EndsAs(LandingRunEnd::Succeeded))));
+    assert!(first.landing_runs().is_some());
+    assert!(second.landing_runs().is_none(), "the runs are the first's");
+    assert!(first.run_on_change("w", a_change()).is_some());
+    assert!(second.run_on_change("w", a_change()).is_none());
+
+    let temp = TempDir::new().unwrap();
+    let profile = temp.path().join("profile");
+    fs::create_dir_all(profile.join("review")).unwrap();
+    fs::write(profile.join("review/workflow.toml"), review("review")).unwrap();
+    first.set_resolver_dirs(Some(LayerDirs {
+        shipped: None,
+        profile: Some(profile),
+        project: None,
+    }));
+    assert!(second.resolver_dirs().is_none());
+    assert!(
+        second.workflow_resolver()("ghost"),
+        "the second has no folders set"
+    );
+    assert!(!first.workflow_resolver()("ghost"));
+
+    // A set during use is seen by the next read.
+    first.set_landing_runs(None);
+    assert!(first.landing_runs().is_none());
 }
 
 #[test]
 fn a_workflow_check_entry_must_name_a_workflow() {
+    let wiring = Arc::new(EngineWiring::new());
     for bad in [
         toml::Value::String(String::new()),
         toml::Value::String("  ".to_string()),
@@ -333,9 +364,9 @@ fn a_workflow_check_entry_must_name_a_workflow() {
         toml::Value::String("a\nb".to_string()),
         toml::Value::String("x".repeat(81)),
     ] {
-        assert!(parse_workflow(&bad).is_err(), "{bad:?}");
+        assert!(parse_workflow(&wiring, &bad).is_err(), "{bad:?}");
     }
-    let check = parse_workflow(&toml::Value::String(" review ".to_string())).unwrap();
+    let check = parse_workflow(&wiring, &toml::Value::String(" review ".to_string())).unwrap();
     assert_eq!(check.name(), "workflow review");
 }
 

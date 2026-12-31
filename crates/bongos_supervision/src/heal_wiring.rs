@@ -1165,7 +1165,7 @@ impl DefinitionBounds {
         if let Some(decl) = decls.and_then(|decls| decls.workflows.get(workflow)) {
             return decl.clone();
         }
-        let dirs = bongos_workflow::landing::resolver_dirs()?;
+        let dirs = self.0.engine()?.wiring().resolver_dirs()?;
         let (_, dir) = crate::heal_promote_engine::origin_of(workflow, &dirs)?;
         let text = std::fs::read_to_string(dir.join("workflow.toml")).ok()?;
         bongos_workflow_model::definition::parse(&text).ok()?.heal
@@ -1596,7 +1596,7 @@ impl HealFailures for EngineFailures {
             .as_ref()
             .filter(|(record, _)| record.layer != "project")
             .and_then(|(record, _)| {
-                let dirs = bongos_workflow::landing::resolver_dirs()?;
+                let dirs = self.0.engine()?.wiring().resolver_dirs()?;
                 crate::heal_promote_engine::origin_of(&record.workflow, &dirs).map(|(_, dir)| dir)
             });
         HealFailure {
@@ -1958,7 +1958,9 @@ impl HealCheckWork for RepoHealCheck {
                     .flatten()
             })
             .map(|heal| {
-                bongos_workflow::landing::resolver_dirs()
+                self.0
+                    .engine()
+                    .and_then(|engine| engine.wiring().resolver_dirs())
                     .and_then(|dirs| crate::heal_promote_engine::origin_of(&heal.workflow, &dirs))
                     .and_then(|(_, dir)| Some(dir.file_name()?.to_string_lossy().into_owned()))
                     .unwrap_or(heal.workflow)

@@ -275,7 +275,9 @@ fn sync_registration(cx: &mut App) {
         &CheckSettings::empty().with(ENABLED_KEY, enabled.into()),
     );
     DefinitionFolders::register_all(&rules, cx);
-    LandingChecks::register(Arc::new(PoolReferences), cx);
+    let wiring =
+        bongos_workflow::EngineExtensions::update(cx, |extensions| extensions.wiring.clone());
+    LandingChecks::register(Arc::new(PoolReferences::new(wiring)), cx);
     let goals = TaskGoals::default();
     let checks = PoolsForChecks::new();
     let check_goals = goals.clone();
@@ -657,7 +659,16 @@ pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
 
 /// The `pool-references` landing check (`InQueue`): [`reference_problems`] over the change's
 /// definitions, each problem one line naming its file and line.
-pub struct PoolReferences;
+pub struct PoolReferences {
+    wiring: Arc<bongos_workflow::EngineWiring>,
+}
+
+impl PoolReferences {
+    /// The check reading the workflow folders of the engine of `wiring`.
+    pub fn new(wiring: Arc<bongos_workflow::EngineWiring>) -> Self {
+        Self { wiring }
+    }
+}
 
 impl LandingCheck for PoolReferences {
     fn name(&self) -> &str {
@@ -670,7 +681,7 @@ impl LandingCheck for PoolReferences {
 
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
         let definitions = input.root.join(DEFINITIONS_DIR);
-        let other_layers = bongos_workflow::landing::resolver_dirs();
+        let other_layers = self.wiring.resolver_dirs();
         async move {
             if !enabled() {
                 return CheckOutcome::Pass;
@@ -710,9 +721,8 @@ pub fn workflow_reference_diagnostics(
     if source.read(PROJECT_FILE).is_err() {
         return Vec::new();
     }
-    let other = bongos_workflow::landing::resolver_dirs()
-        .map_or(OtherWorkflows::Unknown, OtherWorkflows::Layers);
-    workflow_reference_diagnostics_over(definition, source, other)
+    // A hook is a plain function with no engine in hand, so it reads no other layers.
+    workflow_reference_diagnostics_over(definition, source, OtherWorkflows::Unknown)
 }
 
 /// [`workflow_reference_diagnostics`] with the workflows outside the project given as `other`,

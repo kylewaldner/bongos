@@ -13,9 +13,10 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::{Author, AuthorKind, ChangeMeta};
 use bongos_work_model::ProjectFile;
+use bongos_workflow::EngineWiring;
 use bongos_workflow::landing::{
     CHANGE_MASTER_INPUT, CHANGE_SUBJECT_INPUT, CHANGE_SUMMARY_INPUT, CHANGE_TREE_INPUT, ChangeRun,
-    LandingRunEnd, LandingRuns, set_landing_runs,
+    LandingRunEnd, LandingRuns,
 };
 use bongos_workflow::shipped::REVIEW_GRAPH_EDIT;
 use bongos_workflow_model::InputValue;
@@ -28,14 +29,6 @@ use crate::review_checks::{
     REVIEW_NOT_REQUIRED, REVIEW_TEXT_FIELD, review_workflow, settings_problems,
 };
 use crate::test_support::{PROJECT_ID, PROJECT_TITLE, now, project_with, task_toml};
-
-/// The tests that set the process-wide starter of landing runs take turns.
-static TURN: Mutex<()> = Mutex::new(());
-
-fn take_turn() -> std::sync::MutexGuard<'static, ()> {
-    TURN.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 /// A review the fake started: its workflow, its request, and whether the change's new task was
 /// in its snapshot while it ran.
@@ -77,9 +70,9 @@ impl LandingRuns for Reviews {
 }
 
 /// Makes every review end as `end`; what they were started with.
-fn reviews_end(end: LandingRunEnd) -> Arc<Mutex<Vec<Started>>> {
+fn reviews_end(wiring: &EngineWiring, end: LandingRunEnd) -> Arc<Mutex<Vec<Started>>> {
     let started: Arc<Mutex<Vec<Started>>> = Arc::default();
-    set_landing_runs(Some(Arc::new(Reviews {
+    wiring.set_landing_runs(Some(Arc::new(Reviews {
         end,
         started: started.clone(),
     })));
@@ -93,8 +86,13 @@ fn project_toml(tables: &str) -> String {
 
 /// The test project, `project.toml` holding `tables` on master, with both checks.
 fn project(root: &TempDir, tables: &str) -> ProjectRepo {
+    project_over(root, tables, &Arc::default())
+}
+
+/// [`project`] whose review check starts its runs through `wiring`.
+fn project_over(root: &TempDir, tables: &str, wiring: &Arc<EngineWiring>) -> ProjectRepo {
     let repo = project_with(root, &[("project.toml", &project_toml(tables))]);
-    repo.add_landing_check(Arc::new(GraphReview));
+    repo.add_landing_check(Arc::new(GraphReview::new(wiring.clone())));
     repo.add_landing_check(Arc::new(GraphSettingsCheck));
     repo
 }
@@ -151,17 +149,17 @@ const REQUIRED: &str = "\n[graph]\nrequire_review = true\n";
 
 #[test]
 fn a_required_review_that_says_revise_refuses_the_landing_with_its_text_and_no_person() {
-    let _turn = take_turn();
     let root = TempDir::new().unwrap();
-    let repo = project(&root, REQUIRED);
-    let started = reviews_end(LandingRunEnd::Failed(
-        "revise: the review asks for changes: split d into two".to_string(),
-    ));
+    let wiring = Arc::new(EngineWiring::new());
+    let repo = project_over(&root, REQUIRED, &wiring);
+    let started = reviews_end(
+        &wiring,
+        LandingRunEnd::Failed("revise: the review asks for changes: split d into two".to_string()),
+    );
     let author = planner();
     let change_id = change(&repo, "revised", &author, &[]);
 
     let result = land(&repo, &change_id, &author, LandMode::Land);
-    set_landing_runs(None);
 
     // Refused by the check before the approval step: nobody is asked.
     let LandingResult::Refused { reasons } = result else {
@@ -204,17 +202,17 @@ fn a_required_review_that_says_revise_refuses_the_landing_with_its_text_and_no_p
 
 #[test]
 fn a_required_review_that_says_ship_passes() {
-    let _turn = take_turn();
     let root = TempDir::new().unwrap();
-    let repo = project(
+    let wiring = Arc::new(EngineWiring::new());
+    let repo = project_over(
         &root,
         "\n[graph]\nrequire_review = true\nreview_workflow = \"our review\"\n",
+        &wiring,
     );
-    let started = reviews_end(LandingRunEnd::Succeeded);
+    let started = reviews_end(&wiring, LandingRunEnd::Succeeded);
     let author = planner();
     let change_id = change(&repo, "shipped", &author, &[]);
     let outcome = checked(&repo, &change_id, &author, GRAPH_REVIEW_CHECK);
-    set_landing_runs(None);
     assert_eq!(outcome, CheckOutcome::Pass);
     let started = started.lock().unwrap();
     assert_eq!(started.len(), 1);
@@ -223,26 +221,26 @@ fn a_required_review_that_says_ship_passes() {
 
 #[test]
 fn no_review_runs_when_it_is_not_required_or_no_workflow_wrote_the_change() {
-    let _turn = take_turn();
-    let started = reviews_end(LandingRunEnd::Failed("never".to_string()));
+    let wiring = Arc::new(EngineWiring::new());
+    let started = reviews_end(&wiring, LandingRunEnd::Failed("never".to_string()));
 
     // Off by default.
     let root = TempDir::new().unwrap();
-    let repo = project(&root, "");
+    let repo = project_over(&root, "", &wiring);
     let author = planner();
     let change_id = change(&repo, "off", &author, &[]);
     let off = checked(&repo, &change_id, &author, GRAPH_REVIEW_CHECK);
 
     // On, but an agent wrote the change.
     let root = TempDir::new().unwrap();
-    let repo = project(&root, REQUIRED);
+    let repo = project_over(&root, REQUIRED, &wiring);
     let agent = Author::agent("helper");
     let change_id = change(&repo, "by-agent", &agent, &[]);
     let by_agent = checked(&repo, &change_id, &agent, GRAPH_REVIEW_CHECK);
 
     // On in master: the change turning it off for itself is still reviewed.
     let root = TempDir::new().unwrap();
-    let repo = project(&root, REQUIRED);
+    let repo = project_over(&root, REQUIRED, &wiring);
     let change_id = change(
         &repo,
         "self-exempt",
@@ -253,7 +251,6 @@ fn no_review_runs_when_it_is_not_required_or_no_workflow_wrote_the_change() {
         )],
     );
     let self_exempt = checked(&repo, &change_id, &author, GRAPH_REVIEW_CHECK);
-    set_landing_runs(None);
 
     assert_eq!(off, CheckOutcome::Pass);
     assert_eq!(by_agent, CheckOutcome::Pass);
@@ -288,9 +285,9 @@ fn no_review_runs_when_it_is_not_required_or_no_workflow_wrote_the_change() {
 #[test]
 fn graph_review_applies_only_to_changes_touching_tasks() {
     let mut summary = bongos_project_repo_model::ChangeSummary::default();
-    assert!(!GraphReview.applies(&summary));
+    assert!(!GraphReview::new(Arc::default()).applies(&summary));
     summary.tasks_redefined.push("a".to_string());
-    assert!(GraphReview.applies(&summary));
+    assert!(GraphReview::new(Arc::default()).applies(&summary));
 }
 
 fn parsed(tables: &str) -> ProjectFile {

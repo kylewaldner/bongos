@@ -45,7 +45,10 @@ pub(crate) fn promote_action(
         show_toast(workspace, NO_LANDED_HEAL_MESSAGE, cx);
         return;
     };
-    let dirs = bongos_workflow::landing::resolver_dirs().unwrap_or_default();
+    let dirs = cx
+        .try_global::<bongos_workflow::WorkflowEngine>()
+        .and_then(|engine| engine.wiring().resolver_dirs())
+        .unwrap_or_default();
     let (heal, folder) = promote_heal_of(row, &dirs);
     if let Err(message) = offered(&heal) {
         show_toast(workspace, &message, cx);

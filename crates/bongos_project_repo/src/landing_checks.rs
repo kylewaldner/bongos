@@ -96,7 +96,8 @@ pub trait AmendingCheck: Send + Sync + 'static {
 }
 
 /// Parses the value a `[[landing.checks]]` entry's `run` table holds under the kind's name.
-pub type CheckKindParser = fn(&toml::Value) -> Result<Arc<dyn LandingCheck>, String>;
+pub type CheckKindParser =
+    Arc<dyn Fn(&toml::Value) -> Result<Arc<dyn LandingCheck>, String> + Send + Sync>;
 
 /// Validates one file of a registered definition folder: its path relative to `definitions/`
 /// and its text.
@@ -140,7 +141,7 @@ impl CheckRegistry {
         self.kinds.extend(
             more.kinds
                 .iter()
-                .map(|(name, parse)| (name.clone(), *parse)),
+                .map(|(name, parse)| (name.clone(), parse.clone())),
         );
         self.folders.extend(more.folders.iter().cloned());
         for hook in &more.hooks {
