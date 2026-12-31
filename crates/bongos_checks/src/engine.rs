@@ -270,6 +270,7 @@ struct ActiveRun {
 }
 
 /// Everything a run needs, gathered before it starts.
+#[derive(Clone)]
 struct Plan {
     request: RunChecksRequest,
     task: TaskChecks,
@@ -296,35 +297,23 @@ struct Plan {
 impl Plan {
     /// The plan of one rerun of a check of this run for the flaky registry: clean, with
     /// `params` and `started_by`, stopped through `stop`, on the same trees, leases and settings.
-    fn rerun(&self, params: Params, started_by: StartedBy, stop: CancelToken) -> Plan {
+    fn for_rerun(&self, params: Params, started_by: StartedBy, stop: CancelToken) -> Plan {
         Plan {
             request: RunChecksRequest {
-                task_id: self.request.task_id.clone(),
                 checks: None,
                 clean: true,
                 started_by,
-                node: self.request.node.clone(),
                 params: Some(params),
+                ..self.request.clone()
             },
-            task: self.task.clone(),
             rows: Vec::new(),
-            tree: self.tree.clone(),
-            writer: self.writer.clone(),
             stop,
             // One try per rerun: a rerun with no verdict is inconclusive, not paused and retried.
             settings: TaskChecksSettings {
                 no_verdict_reruns: 0,
                 ..self.settings.clone()
             },
-            pools: self.pools.clone(),
-            trees: self.trees.clone(),
-            clock: self.clock.clone(),
-            now: self.now.clone(),
-            leases: self.leases.clone(),
-            recorded: self.recorded.clone(),
-            file_flaky: self.file_flaky,
-            env: self.env.clone(),
-            rerun_by: self.rerun_by,
+            ..self.clone()
         }
     }
 }
@@ -507,13 +496,8 @@ pub struct ChecksEngine {
     /// over this engine: whether their checks run, or they wait (for the next repeat, behind
     /// another run of the task, or for the drain to end). A drain names them all.
     pub(crate) node_tries: Vec<NodeTries>,
-    /// Files flaky tests and retries what they owe ([`crate::flaky_file`]), made at first use.
-    pub(crate) flaky_filer: Option<Rc<crate::flaky_file::Filer>>,
-    /// Whether the engine follows the changes of the fix queue.
-    pub(crate) flaky_watching: bool,
-    /// Closes the fix items of flaky tests after repeat runs ([`crate::flaky_close`]), made at
-    /// first use.
-    pub(crate) flaky_closer: Option<Rc<crate::flaky_close::Closer>>,
+    /// The flaky test filer and closer, and whether the fix queue is followed.
+    pub(crate) flaky: crate::flaky_registry::FlakyRegistry,
 }
 
 /// Reads the `(run, key)` of a checks node's tries in flight.
@@ -551,9 +535,7 @@ impl ChecksEngine {
             next_landing: 0,
             landing_jobs: None,
             node_tries: Vec::new(),
-            flaky_filer: None,
-            flaky_watching: false,
-            flaky_closer: None,
+            flaky: crate::flaky_registry::FlakyRegistry::default(),
         }
     }
 
@@ -1715,7 +1697,7 @@ async fn run_rerun(
     this: &WeakEntity<ChecksEngine>,
     cx: &mut AsyncApp,
 ) -> Option<EvidenceRecord> {
-    let rerun = plan.rerun(params, started_by, stop);
+    let rerun = plan.for_rerun(params, started_by, stop);
     let name = &row.decl.name;
     let (sender, messages) = mpsc::unbounded();
     let mut leftovers = Leftovers::default();
@@ -2213,4 +2195,93 @@ fn check_run(
         sandbox_probe: None,
     };
     Ok(check_run)
+}
+
+#[cfg(test)]
+mod for_rerun_tests {
+    use super::*;
+    use crate::engine_tests::{TASK, World};
+    use gpui::TestAppContext;
+
+    /// The plan of a rerun as it was built by hand, field by field.
+    fn built_by_hand(
+        plan: &Plan,
+        params: Params,
+        started_by: StartedBy,
+        stop: CancelToken,
+    ) -> Plan {
+        Plan {
+            request: RunChecksRequest {
+                task_id: plan.request.task_id.clone(),
+                checks: None,
+                clean: true,
+                started_by,
+                node: plan.request.node.clone(),
+                params: Some(params),
+            },
+            task: plan.task.clone(),
+            rows: Vec::new(),
+            tree: plan.tree.clone(),
+            writer: plan.writer.clone(),
+            stop,
+            settings: TaskChecksSettings {
+                no_verdict_reruns: 0,
+                ..plan.settings.clone()
+            },
+            pools: plan.pools.clone(),
+            trees: plan.trees.clone(),
+            clock: plan.clock.clone(),
+            now: plan.now.clone(),
+            leases: plan.leases.clone(),
+            recorded: plan.recorded.clone(),
+            file_flaky: plan.file_flaky,
+            env: plan.env.clone(),
+            rerun_by: plan.rerun_by,
+        }
+    }
+
+    #[gpui::test]
+    fn a_rerun_plan_is_the_hand_built_one(cx: &mut TestAppContext) {
+        let world = World::new(cx, true);
+        let mut request = RunChecksRequest::person(TASK);
+        request.checks = Some(vec!["docs".to_string()]);
+        let plan = world.engine.read_with(cx, |engine, cx| {
+            let prepared = engine.prepare_run(&request, cx).unwrap();
+            let mut plan = engine.plan(request.clone(), prepared, cx).unwrap();
+            plan.env = Some(vec![("A".to_string(), "b".to_string())]);
+            plan.file_flaky = false;
+            plan
+        });
+        assert!(!plan.rows.is_empty());
+        let params = Params {
+            items: vec!["one".to_string()],
+            repeat_index: Some(2),
+            tree: None,
+            at: Some("abc".to_string()),
+            flaky_rerun: true,
+        };
+        let started_by = StartedBy::GroupDecision;
+        let stop = CancelToken::default();
+        let new = plan.for_rerun(params.clone(), started_by.clone(), stop.clone());
+        let old = built_by_hand(&plan, params, started_by, stop);
+
+        assert_eq!(format!("{:?}", new.request), format!("{:?}", old.request));
+        assert_eq!(new.task.task_id, old.task.task_id);
+        assert_eq!(new.task.name, old.task.name);
+        assert_eq!(new.task.worktree, old.task.worktree);
+        assert!(new.rows.is_empty() && old.rows.is_empty());
+        assert_eq!(new.tree, old.tree);
+        assert!(Arc::ptr_eq(&new.writer, &old.writer));
+        assert_eq!(new.settings, old.settings);
+        assert_eq!(new.settings.no_verdict_reruns, 0);
+        assert_eq!(new.pools.is_some(), old.pools.is_some());
+        assert_eq!(new.trees.is_some(), old.trees.is_some());
+        assert!(Rc::ptr_eq(&new.clock, &old.clock));
+        assert!(Rc::ptr_eq(&new.leases, &old.leases));
+        assert!(Rc::ptr_eq(&new.leases, &plan.leases));
+        assert_eq!(new.file_flaky, old.file_flaky);
+        assert_eq!(new.env, old.env);
+        assert_eq!(new.rerun_by, old.rerun_by);
+        assert!(new.recorded.is_none() && old.recorded.is_none());
+    }
 }
