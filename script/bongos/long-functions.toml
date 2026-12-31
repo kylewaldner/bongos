@@ -1,0 +1,4 @@
+# The longest non-test function allowed in crates/bongos_checks/src, in lines.
+# This maximum may only go down: lower it whenever the longest function gets shorter, never raise it.
+[longest]
+max_lines = 134
