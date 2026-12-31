@@ -23,7 +23,9 @@ use serde_json::json;
 use crate::engine::{ChecksEngine, RunChecksRequest};
 use crate::flaky_history::history_of;
 use crate::flaky_run::registry_at;
-use crate::flaky_seams::{FlakyItemState, FlakyQueueRegistry};
+use bongos_pools_model::ItemState;
+
+use crate::flaky_seams::FlakyQueueRegistry;
 use crate::settings::TaskChecksSettings;
 
 /// The namespace of the host command.
@@ -244,14 +246,14 @@ pub fn flaky_listing(project: Option<&str>, cx: &mut App) -> Task<Result<FlakyLi
     })
 }
 
-fn status_of(state: FlakyItemState) -> ItemStatus {
+fn status_of(state: Option<ItemState>) -> ItemStatus {
     match state {
-        FlakyItemState::Open => ItemStatus::Open,
-        FlakyItemState::Claimed => ItemStatus::Claimed,
-        FlakyItemState::Done => ItemStatus::Done,
-        FlakyItemState::Exhausted => ItemStatus::Exhausted,
-        FlakyItemState::Closed => ItemStatus::Closed,
-        FlakyItemState::Missing => ItemStatus::Missing,
+        Some(ItemState::Open) => ItemStatus::Open,
+        Some(ItemState::Claimed) => ItemStatus::Claimed,
+        Some(ItemState::Done) => ItemStatus::Done,
+        Some(ItemState::Exhausted) => ItemStatus::Exhausted,
+        Some(ItemState::Closed) => ItemStatus::Closed,
+        None => ItemStatus::Missing,
     }
 }
 
