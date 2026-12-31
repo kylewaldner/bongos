@@ -5,6 +5,7 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use bongos_lanes_model::validate_lane_table;
 use bongos_lanes_model::{
@@ -15,7 +16,7 @@ use bongos_project_repo_model::Problem;
 use bongos_workflow_model::{
     Definition, DefinitionSource, Diagnostic, Severity, hook_folder, source::utf8,
 };
-use gpui::App;
+use gpui::{App, Global};
 
 /// The folder of `definitions/` that lanes own.
 pub const LANES_FOLDER: &str = "lanes";
@@ -31,17 +32,28 @@ pub const GITHUB_FILE: &str = "github.toml";
 /// validation ([`contribute`] adds both). The `github` folder is registered whatever `github_lanes.enabled` says, so a
 /// project's hosted settings are validated (and protected) on every machine.
 pub fn register(cx: &mut App) {
+    let context = LanesDefinitionsContext::get_or_install(cx);
     let mut rules = DefinitionRuleSet::new();
-    contribute(&mut rules, &CheckSettings::empty());
+    add_rules(&mut rules, move |path, text| {
+        context.validate_folder(path, text)
+    });
     DefinitionFolders::register_all(&rules, cx);
 }
 
 /// Adds the folders lanes own to `set`, whatever `settings` say: `lanes`, `github` (the hosted
 /// lanes' settings, which two validators read) and the hosted settings' own validator of the
-/// `github` folder, and the prompt check of workflow validation.
+/// `github` folder, and the prompt check of workflow validation. The `lanes` folder accepts no key
+/// beyond the lanes' own; the app's rules ([`register`]) accept those registered in its context.
 pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
+    add_rules(set, validate_folder);
+}
+
+fn add_rules(
+    set: &mut DefinitionRuleSet,
+    lanes: impl Fn(&Path, &str) -> Vec<Problem> + Send + Sync + 'static,
+) {
     set.add_hook(prompt_lane_diagnostics);
-    set.add_folder(LANES_FOLDER, validate_folder);
+    set.add_folder(LANES_FOLDER, lanes);
     set.add_folder(GITHUB_FOLDER, validate_github_folder);
     set.add_folder(
         crate::github_host::HOSTED_FOLDER,
@@ -119,48 +131,96 @@ pub fn set_pipelining(on: bool) {
     PIPELINING.store(on, Ordering::Relaxed);
 }
 
-static LANE_TABLE_FIELDS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// The lane table keys this app accepts beyond the lanes' own, held as a global so each app (and
+/// each test app) keeps its own. A clone shares the keys, so the folder validator registered in
+/// the app sees a key registered later.
+#[derive(Clone, Default)]
+pub struct LanesDefinitionsContext {
+    fields: Arc<Mutex<Vec<String>>>,
+}
+
+impl Global for LanesDefinitionsContext {}
+
+impl LanesDefinitionsContext {
+    /// A context accepting no extra keys.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The context of this app, installed empty when there is none yet.
+    pub fn get_or_install(cx: &mut App) -> Self {
+        cx.default_global::<Self>().clone()
+    }
+
+    /// The context of this app, `None` before anything installed one.
+    pub fn try_get(cx: &App) -> Option<Self> {
+        cx.try_global::<Self>().cloned()
+    }
+
+    fn keys(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+        self.fields
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The keys registered now, in the order they were registered.
+    pub fn registered(&self) -> Vec<String> {
+        self.keys().clone()
+    }
+
+    /// [`validate_folder_accepting`] with the keys registered in this context.
+    pub fn validate_folder(&self, path: &Path, text: &str) -> Vec<Problem> {
+        let registered = self.registered();
+        let accepted: Vec<&str> = registered.iter().map(String::as_str).collect();
+        validate_folder_accepting(path, text, &accepted)
+    }
+}
 
 /// The lane table keys other features define (`kind.pulls`, `kind.binding.pools`,
 /// `kind.binding.hooks`). The table refuses such a key ("pulls are not available yet") until the
 /// feature that reads it registers it; its value is kept raw on the kind or binding either way.
+/// The keys live in the app's [`LanesDefinitionsContext`].
 pub struct LaneTableFields;
 
 impl LaneTableFields {
     /// Accepts `key` in the lane table; registering it twice keeps it once.
-    pub fn register(key: &str) {
-        let mut keys = LANE_TABLE_FIELDS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    pub fn register(key: &str, cx: &mut App) {
+        let context = LanesDefinitionsContext::get_or_install(cx);
+        let mut keys = context.keys();
         if !keys.iter().any(|known| known == key) {
             keys.push(key.to_string());
         }
     }
 
     /// Refuses `key` again, as when the feature that reads it is turned off.
-    pub fn unregister(key: &str) {
-        LANE_TABLE_FIELDS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|known| known != key);
+    pub fn unregister(key: &str, cx: &App) {
+        if let Some(context) = LanesDefinitionsContext::try_get(cx) {
+            context.keys().retain(|known| known != key);
+        }
     }
 
     /// The keys registered now.
-    pub fn registered() -> Vec<String> {
-        LANE_TABLE_FIELDS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+    pub fn registered(cx: &App) -> Vec<String> {
+        LanesDefinitionsContext::try_get(cx)
+            .map(|context| context.registered())
+            .unwrap_or_default()
+    }
+
+    /// The problems of one file of the `lanes` folder, accepting the keys registered in this app.
+    pub fn validate_folder(path: &Path, text: &str, cx: &App) -> Vec<Problem> {
+        match LanesDefinitionsContext::try_get(cx) {
+            Some(context) => context.validate_folder(path, text),
+            None => validate_folder(path, text),
+        }
     }
 }
 
 /// The problems of one file of the `lanes` folder: `path` is relative to `definitions/`. Only
-/// `lanes/lanes.toml` is read; each problem names its line. The keys registered with
-/// [`LaneTableFields`] are accepted.
+/// `lanes/lanes.toml` is read; each problem names its line. No key beyond the lanes' own is
+/// accepted; [`LanesDefinitionsContext::validate_folder`] accepts those registered with
+/// [`LaneTableFields`].
 pub fn validate_folder(path: &Path, text: &str) -> Vec<Problem> {
-    let registered = LaneTableFields::registered();
-    let accepted: Vec<&str> = registered.iter().map(String::as_str).collect();
-    validate_folder_accepting(path, text, &accepted)
+    validate_folder_accepting(path, text, &[])
 }
 
 /// [`validate_folder`] with the lane table keys `accepted` (key paths such as `kind.pulls`).

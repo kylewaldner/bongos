@@ -30,7 +30,7 @@ bongos_inbox globals=4 static_registries=0
 bongos_inbox_engine globals=1 static_registries=0
 bongos_isearch globals=5 static_registries=0
 bongos_kotlin globals=7 static_registries=0
-bongos_lanes globals=30 static_registries=1
+bongos_lanes globals=31 static_registries=0
 bongos_lanes_ui globals=4 static_registries=0
 bongos_language_status globals=2 static_registries=0
 bongos_linear globals=11 static_registries=0
