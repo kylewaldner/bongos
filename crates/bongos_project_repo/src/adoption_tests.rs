@@ -15,8 +15,8 @@ use crate::test_support::{
     FakeSigner, client_of, fake_approvers, main_commit, outside_document, person, start, verified,
 };
 use crate::{
-    ClientKind, HostBoundary, MasterStatus, NEEDS_A_SIGNED_APPROVAL, NeedsSignature, PeerIdentity,
-    PersonClaim, ProjectRepo, RepoCommand, RepoError, RepoReply, SplitResolution, StateApplyHooks,
+    ClientKind, HostBoundary, MasterStatus, NeedsSignature, PeerIdentity, PersonClaim, ProjectRepo,
+    RepoCommand, RepoError, RepoReply, SplitResolution, StateApplyHooks,
 };
 
 fn verified_window() -> PeerIdentity {
@@ -171,7 +171,10 @@ fn a_peers_unsigned_adoption_claim_over_the_socket_is_refused() {
     let error =
         block_on(boundary.accept_now(adopt_command(&tip, None), &verified_window(), start()))
             .unwrap_err();
-    assert_eq!(error.to_string(), NEEDS_A_SIGNED_APPROVAL);
+    assert_eq!(
+        error.to_string(),
+        RepoError::NeedsSignedApproval.to_string()
+    );
     // A peer that may not attest a person is refused before anything is looked at.
     let cli = PeerIdentity::for_test(4242, ClientKind::Cli, true);
     let error =
@@ -180,6 +183,27 @@ fn a_peers_unsigned_adoption_claim_over_the_socket_is_refused() {
         error
             .to_string()
             .starts_with(RepoError::NeedsWindow.to_string().as_str()),
+        "{error:#}"
+    );
+
+    assert_eq!(verified(&host).as_deref(), Some(base.as_str()));
+    assert_eq!(host.adopted_approval(&tip).unwrap(), None);
+    assert_eq!(host.outside_change().unwrap().unwrap().commit, tip);
+}
+
+#[test]
+fn an_unsigned_adoption_is_refused_with_the_typed_error() {
+    let root = TempDir::new().unwrap();
+    let (host, base, _, tip) = outside_change(&root);
+    host.set_approval_signer(None);
+    let boundary = HostBoundary::new(host.clone());
+
+    let error =
+        block_on(boundary.accept_now(adopt_command(&tip, None), &verified_window(), start()))
+            .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<RepoError>(),
+        Some(&RepoError::NeedsSignedApproval),
         "{error:#}"
     );
 
@@ -236,7 +260,7 @@ fn a_signed_line_for_another_commit_is_refused() {
         .unwrap_err()
         .to_string()
     };
-    assert_eq!(send(&tip), NEEDS_A_SIGNED_APPROVAL);
+    assert_eq!(send(&tip), RepoError::NeedsSignedApproval.to_string());
     // Its own commit is no longer master's tip.
     assert_ne!(send(&middle), "");
 

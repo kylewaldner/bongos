@@ -16,11 +16,10 @@ use bongos_approvals_model::{
 use chrono::{DateTime, SecondsFormat, SubsecRound as _, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::approval::{
-    GrantOrigin, NEEDS_A_SIGNED_APPROVAL, PersonGrant, SIGNED_LINE_MAX_AGE, SIGNED_LINE_SKEW,
-};
+use crate::approval::{GrantOrigin, PersonGrant, SIGNED_LINE_MAX_AGE, SIGNED_LINE_SKEW};
 use crate::create::{MAIN_BRANCH, ProjectRepo};
 use crate::integrity::{APPROVAL_ROOT_KEY_ID_KEY, row_state, same_approval};
+use crate::repo_error::RepoError;
 use crate::sink::{PersonClaim, RepoCommand, RepoReply};
 use crate::state::StateTx;
 
@@ -206,7 +205,7 @@ impl ProjectRepo {
     /// `commit` (a split's resolution when `split`), signed by the window as `line`. A line is
     /// taken only when it reads, states the adoption the host computes now, is dated near `now`
     /// and verifies against the trusted approvers. Anything else, a claim with no line included,
-    /// is refused with [`NEEDS_A_SIGNED_APPROVAL`] and adopts nothing. Returns the new verified
+    /// is refused with [`RepoError::NeedsSignedApproval`] and adopts nothing. Returns the new verified
     /// commit.
     pub(crate) async fn adopt_for_peer(
         &self,
@@ -220,13 +219,13 @@ impl ProjectRepo {
         let grant = match line {
             Some(line) => match self.peer_adoption_line(&statement, line, now)? {
                 Some(signed) => PersonGrant::for_signed_peer(name.clone(), signed),
-                None => bail!(NEEDS_A_SIGNED_APPROVAL),
+                None => return Err(RepoError::NeedsSignedApproval.into()),
             },
             None => {
                 log::info!(
                     "refusing the unsigned adoption claim of {name} on {commit}: approval integrity is enforced"
                 );
-                bail!(NEEDS_A_SIGNED_APPROVAL)
+                return Err(RepoError::NeedsSignedApproval.into());
             }
         };
         let author = claimed_person(&name)?;
