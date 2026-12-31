@@ -95,14 +95,16 @@ pub const QUEUE_ITEMS_SCHEMA: &str = "queue-items 1";
 /// The schema a `trigger list --json` document names.
 pub const TRIGGERS_SCHEMA: &str = "triggers 1";
 
-pub const EXIT_DONE: i32 = 0;
-pub const EXIT_REFUSED: i32 = 1;
-pub const EXIT_USAGE: i32 = 2;
-pub const EXIT_HOST_START: i32 = 3;
-pub const EXIT_PROTOCOL: i32 = 4;
+use bongos_engine_protocol::exit::{CommandOutput, ExitClass};
+
+pub const EXIT_DONE: i32 = ExitClass::Done as i32;
+pub const EXIT_REFUSED: i32 = ExitClass::Refused as i32;
+pub const EXIT_USAGE: i32 = ExitClass::Usage as i32;
+pub const EXIT_HOST_START: i32 = ExitClass::HostStart as i32;
+pub const EXIT_PROTOCOL: i32 = ExitClass::Protocol as i32;
 /// The headless set up words are done but a step is pending (a pull request to merge, a verify
 /// to answer).
-pub const EXIT_PENDING: i32 = 5;
+pub const EXIT_PENDING: i32 = ExitClass::Pending as i32;
 
 /// Whether `first` (the argument after the program name) is one of the words of this module.
 pub fn is_lanes_word(first: Option<&str>) -> bool {
@@ -756,12 +758,7 @@ pub trait Session {
 }
 
 /// What the app binary printed in its read mode.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReadOutput {
-    pub code: i32,
-    pub stdout: String,
-    pub stderr: String,
-}
+pub type ReadOutput = CommandOutput;
 
 /// A proof of a person a person's command acquired for a plan's statement.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -915,30 +912,7 @@ fn acted_payload(reason: Option<&str>, var: &dyn Fn(&str) -> Option<String>) -> 
 }
 
 /// What a command printed and how it ended.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Outcome {
-    pub code: i32,
-    pub stdout: String,
-    pub stderr: String,
-}
-
-impl Outcome {
-    fn done(text: impl Into<String>) -> Self {
-        Self {
-            code: EXIT_DONE,
-            stdout: line(text.into()),
-            stderr: String::new(),
-        }
-    }
-
-    fn fail(code: i32, text: impl Into<String>) -> Self {
-        Self {
-            code,
-            stdout: String::new(),
-            stderr: line(text.into()),
-        }
-    }
-}
+pub type Outcome = CommandOutput;
 
 fn line(mut text: String) -> String {
     if !text.is_empty() && !text.ends_with('\n') {
@@ -997,14 +971,14 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
         Err(error) => {
             let text = error.render().to_string();
             return if error.use_stderr() {
-                Outcome::fail(EXIT_USAGE, text)
+                Outcome::fail(ExitClass::Usage, text)
             } else {
                 Outcome::done(text)
             };
         }
     };
     if let Err(text) = check_lanes(&parsed.word).and_then(|()| check_fields(&parsed.word, env)) {
-        return Outcome::fail(EXIT_USAGE, text);
+        return Outcome::fail(ExitClass::Usage, text);
     }
     // Writes files and needs no project or host. Its plan is built under the machine's
     // `github_lanes.job_budget`, as set up builds it: it names no project, so no runner's
@@ -1030,7 +1004,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
                     .map(|path| format!("{}\n", path.display()))
                     .collect::<String>(),
             ),
-            Err(text) => Outcome::fail(EXIT_USAGE, format!("github generate-files: {text}")),
+            Err(text) => Outcome::fail(ExitClass::Usage, format!("github generate-files: {text}")),
         };
     }
     let project = select_project(parsed.project.as_deref(), env);
@@ -1045,14 +1019,14 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             _ => None,
         })
     {
-        return Outcome::fail(EXIT_REFUSED, text);
+        return Outcome::fail(ExitClass::Refused, text);
     }
     let project = match project {
         Ok(project) => project,
         Err(text) => {
             return match scheduled_firing(&parsed.word) {
                 Some(trigger) => miss(parsed.project.as_deref(), trigger, &text, env),
-                None => Outcome::fail(EXIT_USAGE, text),
+                None => Outcome::fail(ExitClass::Usage, text),
             };
         }
     };
@@ -1080,7 +1054,10 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     } = &parsed.word
         && env.checkout_under_github(&project) == Some(false)
     {
-        return Outcome::fail(EXIT_REFUSED, bongos_hosted::github_words::AUTHORITY_REFUSAL);
+        return Outcome::fail(
+            ExitClass::Refused,
+            bongos_hosted::github_words::AUTHORITY_REFUSAL,
+        );
     }
     if let Word::Github { verb } = &parsed.word
         && let Some(outcome) = hosted_setup_cli::run(&project, verb, env)
@@ -1096,7 +1073,10 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     {
         return match kind {
             Some(kind) => github_job::run(&project, kind, firing.as_deref(), env),
-            None => Outcome::fail(EXIT_USAGE, "github job needs --kind <hosted lane kind>"),
+            None => Outcome::fail(
+                ExitClass::Usage,
+                "github job needs --kind <hosted lane kind>",
+            ),
         };
     }
     if let Word::Github {
@@ -1118,7 +1098,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             (Some(request), Some(round), Some(index)) => {
                 github_branch::run(&project, request, *round, *index, env)
             }
-            _ => Outcome::fail(EXIT_USAGE, github_branch::USAGE),
+            _ => Outcome::fail(ExitClass::Usage, github_branch::USAGE),
         };
     }
     if let Word::Github {
@@ -1165,7 +1145,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
                 "verify-job",
                 json!({ "nonce": nonce }),
             ),
-            Err(text) => Outcome::fail(EXIT_USAGE, text),
+            Err(text) => Outcome::fail(ExitClass::Usage, text),
         };
     }
     if let Word::Github {
@@ -1174,7 +1154,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     {
         return match bongos_hosted::cache_words::parse_profile(args) {
             Ok(profile) => github_dispatch::cache_key(&project, &profile, env),
-            Err(text) => Outcome::fail(EXIT_USAGE, text),
+            Err(text) => Outcome::fail(ExitClass::Usage, text),
         };
     }
     if let Word::Github {
@@ -1183,7 +1163,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     {
         return match bongos_hosted::cache_words::parse_profile_of("cache-budget", args) {
             Ok(profile) => github_dispatch::cache_budget(&project, &profile, env),
-            Err(text) => Outcome::fail(EXIT_USAGE, text),
+            Err(text) => Outcome::fail(ExitClass::Usage, text),
         };
     }
     if let Word::Github {
@@ -1192,7 +1172,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     {
         return match bongos_hosted::cache_words::parse_profile_of("cache-prune", args) {
             Ok(profile) => github_dispatch::cache_prune(&project, &profile, env),
-            Err(text) => Outcome::fail(EXIT_USAGE, text),
+            Err(text) => Outcome::fail(ExitClass::Usage, text),
         };
     }
     if let Word::Github {
@@ -1201,7 +1181,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     {
         return match bongos_hosted::cache_place::parse_args(args) {
             Ok((profile, index)) => github_dispatch::cache_place(&project, &profile, index, env),
-            Err(text) => Outcome::fail(EXIT_USAGE, text),
+            Err(text) => Outcome::fail(ExitClass::Usage, text),
         };
     }
     if let Word::Github {
@@ -1210,7 +1190,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     {
         return match bongos_hosted::cache_words::parse_profile_index_of("cache-fit", args) {
             Ok((profile, index)) => github_dispatch::cache_fit(&project, &profile, index, env),
-            Err(text) => Outcome::fail(EXIT_USAGE, text),
+            Err(text) => Outcome::fail(ExitClass::Usage, text),
         };
     }
     if let Word::Github {
@@ -1219,7 +1199,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     {
         return match bongos_hosted::warm_job::parse_args(args) {
             Ok((profile, phase)) => github_dispatch::warm(&project, &profile, phase, env),
-            Err(text) => Outcome::fail(EXIT_USAGE, text),
+            Err(text) => Outcome::fail(ExitClass::Usage, text),
         };
     }
     if let Word::Github {
@@ -1239,7 +1219,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
 /// and exits 1. A run id that names no record is refused before any host is asked.
 fn github_evidence(project: &ProjectRef, run: &str, env: &dyn Env) -> Outcome {
     if let Err(text) = bongos_hosted::evidence::check_run_id(run) {
-        return Outcome::fail(EXIT_USAGE, format!("github evidence: {text}"));
+        return Outcome::fail(ExitClass::Usage, format!("github evidence: {text}"));
     }
     let answered = github_dispatch::in_host(
         project,
@@ -1253,7 +1233,7 @@ fn github_evidence(project: &ProjectRef, run: &str, env: &dyn Env) -> Outcome {
     }
     let Ok(answer) = serde_json::from_str::<Value>(answered.stdout.trim()) else {
         return Outcome::fail(
-            EXIT_PROTOCOL,
+            ExitClass::Protocol,
             "github evidence: the host's answer is not JSON",
         );
     };
@@ -1264,7 +1244,7 @@ fn github_evidence(project: &ProjectRef, run: &str, env: &dyn Env) -> Outcome {
             stderr: String::new(),
         },
         _ => Outcome::fail(
-            EXIT_REFUSED,
+            ExitClass::Refused,
             format!("no evidence was pushed for run {run}"),
         ),
     }
@@ -1369,11 +1349,11 @@ fn miss(project: Option<&str>, trigger: &str, reason: &str, env: &dyn Env) -> Ou
     });
     match env.record_miss(&line.to_string()) {
         Ok(()) => Outcome::fail(
-            EXIT_USAGE,
+            ExitClass::Usage,
             format!("{reason}\nthis firing was recorded in {MISSES_FILE}"),
         ),
         Err(error) => Outcome::fail(
-            EXIT_USAGE,
+            ExitClass::Usage,
             format!("{reason}\nthis firing could not be recorded in {MISSES_FILE}: {error}"),
         ),
     }
@@ -2004,7 +1984,7 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
     let writer = env.writer(project);
     // A checkout has no state of its own to read: with no engine running there is nothing to show.
     if writer.is_none() && project.checkout.is_some() && reads_without_writer(&command) {
-        return Outcome::fail(EXIT_REFUSED, NO_CHECKOUT_ENGINE);
+        return Outcome::fail(ExitClass::Refused, NO_CHECKOUT_ENGINE);
     }
     match command {
         Command::Start(payload) => {
@@ -2071,7 +2051,7 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
                 }
                 (None, NoWriter::Refuse) => {
                     return Outcome::fail(
-                        EXIT_REFUSED,
+                        ExitClass::Refused,
                         format!(
                             "no process holds the writer of {}, so nothing was changed (start one with bongos lanes start)",
                             project.name
@@ -2122,7 +2102,7 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
                 |reply| message_of(&reply),
             ),
             None => Outcome::fail(
-                EXIT_REFUSED,
+                ExitClass::Refused,
                 format!(
                     "no process holds the writer of {}, so no run was cancelled",
                     project.name
@@ -2140,7 +2120,7 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
                 )
             }
             None => Outcome::fail(
-                EXIT_REFUSED,
+                ExitClass::Refused,
                 format!(
                     "no process holds the writer of {}, so no trigger was fired",
                     project.name
@@ -2204,7 +2184,7 @@ fn read_outcome(env: &dyn Env, project: &ProjectRef, args: &[String]) -> Outcome
             stdout: output.stdout,
             stderr: output.stderr,
         },
-        Err(text) => Outcome::fail(EXIT_REFUSED, text),
+        Err(text) => Outcome::fail(ExitClass::Refused, text),
     }
 }
 
@@ -2253,7 +2233,7 @@ fn log_tail(log: &Path, env: &dyn Env) -> String {
 
 fn start_failed(failure: &StartFailure, env: &dyn Env) -> Outcome {
     if let Some(message) = newer_schema_refusal(&failure.log) {
-        return Outcome::fail(EXIT_REFUSED, message);
+        return Outcome::fail(ExitClass::Refused, message);
     }
     let mut text = format!("{}; see {}", failure.message, failure.log.display());
     let tail = log_tail(&failure.log, env);
@@ -2261,7 +2241,7 @@ fn start_failed(failure: &StartFailure, env: &dyn Env) -> Outcome {
         text.push('\n');
         text.push_str(&tail);
     }
-    Outcome::fail(EXIT_HOST_START, text)
+    Outcome::fail(ExitClass::HostStart, text)
 }
 
 /// How long the writer's answer to `command` is waited for.
@@ -2287,7 +2267,7 @@ fn send(
 ) -> Outcome {
     let Some(socket) = &writer.socket else {
         return Outcome::fail(
-            EXIT_REFUSED,
+            ExitClass::Refused,
             format!(
                 "the process that holds this project (pid {}) serves no socket; start lanes in it from its window",
                 writer.pid
@@ -2301,7 +2281,7 @@ fn send(
     match session.request(&command, answer_timeout(&command)) {
         Ok(reply) => match render(reply) {
             Ok(text) => Outcome::done(text),
-            Err(text) => Outcome::fail(EXIT_PROTOCOL, text),
+            Err(text) => Outcome::fail(ExitClass::Protocol, text),
         },
         Err(error) => request_failed(error),
     }
@@ -2310,9 +2290,9 @@ fn send(
 fn request_failed(error: RequestError) -> Outcome {
     match error {
         RequestError::Refused(text) | RequestError::Unreachable(text) => {
-            Outcome::fail(EXIT_REFUSED, text)
+            Outcome::fail(ExitClass::Refused, text)
         }
-        RequestError::Protocol(text) => Outcome::fail(EXIT_PROTOCOL, text),
+        RequestError::Protocol(text) => Outcome::fail(ExitClass::Protocol, text),
     }
 }
 
@@ -2468,7 +2448,7 @@ fn read_document(
 ) -> Outcome {
     let output = match env.read_mode(project, args) {
         Ok(output) => output,
-        Err(text) => return Outcome::fail(EXIT_REFUSED, text),
+        Err(text) => return Outcome::fail(ExitClass::Refused, text),
     };
     let Some(doc) = doc.filter(|_| output.code == EXIT_DONE) else {
         return Outcome {
@@ -2488,7 +2468,7 @@ fn read_document(
             stdout: line(text),
             stderr: output.stderr,
         },
-        Err(text) => Outcome::fail(EXIT_PROTOCOL, text),
+        Err(text) => Outcome::fail(ExitClass::Protocol, text),
     }
 }
 

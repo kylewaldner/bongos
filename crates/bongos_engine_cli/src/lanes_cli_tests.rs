@@ -3545,3 +3545,35 @@ fn cli_process_is_matches_the_recorded_start_time() {
     assert!(!bongos_core::process::process_is(pid, None));
     assert!(!bongos_core::process::process_is(0, Some(started)));
 }
+
+// Each exit constant is the code of its exit class.
+#[test]
+fn exit_constants_are_the_codes_of_their_exit_classes() {
+    for (constant, class) in [
+        (EXIT_DONE, ExitClass::Done),
+        (EXIT_REFUSED, ExitClass::Refused),
+        (EXIT_USAGE, ExitClass::Usage),
+        (EXIT_HOST_START, ExitClass::HostStart),
+        (EXIT_PROTOCOL, ExitClass::Protocol),
+        (EXIT_PENDING, ExitClass::Pending),
+    ] {
+        assert_eq!(constant, class.code(), "{class:?}");
+    }
+}
+
+// A read mode child's exit code that is no exit class passes through, with its message.
+#[test]
+fn a_read_mode_exit_code_of_no_class_passes_through() {
+    let mut fake = Fake::new();
+    fake.read = Ok(ReadOutput {
+        code: 7,
+        stdout: String::new(),
+        stderr: "child said no\n".to_string(),
+    });
+    let outcome = fake.run("pool status");
+    assert_eq!(
+        (outcome.code, outcome.stderr.as_str()),
+        (7, "child said no\n")
+    );
+    assert_eq!(outcome.class(), None);
+}
