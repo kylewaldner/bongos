@@ -199,6 +199,8 @@ struct Inner {
     caches: Vec<CacheEntry>,
     /// The `(repository, workflow)` of each successful `workflow_disable`, in call order.
     disabled: Vec<(String, String)>,
+    /// The state `workflow_view` answers for a `(repository, workflow)` over git.
+    git_workflow_states: BTreeMap<(String, String), WorkflowState>,
     tree: Script<Vec<TreeBlob>>,
     list_dir: Script<Option<Vec<String>>>,
     /// Whether `tree` answers as the provider does for a tree too large to list.
@@ -712,6 +714,14 @@ impl FakeForge {
         }
     }
 
+    /// Sets the state `workflow_view` answers for a workflow of a repository over git, where no
+    /// store is seeded (so the repository stays served from git).
+    pub fn set_git_workflow_state(&self, repo: &RepoRef, workflow: &str, state: WorkflowState) {
+        self.lock()
+            .git_workflow_states
+            .insert((repo.to_string(), workflow.to_string()), state);
+    }
+
     /// Sets the enabled state of a workflow (named as the calls name it). Seeds the repository.
     pub fn set_workflow_state(&self, repo: &RepoRef, workflow: &str, state: WorkflowState) {
         self.lock()
@@ -1052,7 +1062,14 @@ impl Forge for FakeForge {
             workflow_view,
             "workflow_view",
             v([repo.to_string(), workflow.into()]),
-            inner => inner.stored(repo, |store| {
+            inner => inner.git_workflow_states
+                .get(&(repo.to_string(), workflow.to_string()))
+                .map(|state| Ok(WorkflowInfo {
+                    id: u64::from_str_radix(&fake_sha(workflow)[..12], 16).unwrap_or_default(),
+                    path: workflow.to_string(),
+                    state: *state,
+                }))
+                .or_else(|| inner.stored(repo, |store| {
                 Ok(WorkflowInfo {
                     id: u64::from_str_radix(&fake_sha(workflow)[..12], 16).unwrap_or_default(),
                     path: workflow.to_string(),
@@ -1062,7 +1079,7 @@ impl Forge for FakeForge {
                         .copied()
                         .unwrap_or(WorkflowState::Enabled),
                 })
-            })
+            }))
         )
     }
 

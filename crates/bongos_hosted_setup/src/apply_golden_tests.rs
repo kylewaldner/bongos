@@ -499,3 +499,67 @@ fn a_default_branch_that_requires_no_check_does_not_stop_the_verify() {
         "{output:?}"
     );
 }
+
+/// A set up while dispatch is off, with the dispatcher and the timer already disabled and every
+/// other workflow enabled; `forbid_disable` makes every disable call answer forbidden.
+fn set_up_with_switched_workflows_disabled(forbid_disable: bool) -> ApplyOutput {
+    let mut world = green(false);
+    world.input.plan.as_mut().unwrap().switches.dispatch = false;
+    for repo in [PROJECT, HOST] {
+        let repo = RepoRef::parse(repo).unwrap();
+        for workflow in ["bongos-dispatch.yml", "bongos-timer.yml"] {
+            world.hub.fake.set_git_workflow_state(
+                &repo,
+                workflow,
+                bongos_forge::WorkflowState::Disabled,
+            );
+        }
+    }
+    if forbid_disable {
+        world.hub.fail("workflow_disable", ForgeError::Forbidden);
+    }
+    run(
+        &world,
+        PlanVerb::SetUp,
+        true,
+        "n-disabled",
+        &mut none,
+        &*real_writes(&world),
+    )
+}
+
+fn assert_verify_started(output: &ApplyOutput) {
+    assert!(
+        !output.stdout.iter().any(|l| l.contains("NOT STARTED")
+            || l.contains("FAILED")
+            || l.starts_with("requirement missing")),
+        "{output:?}"
+    );
+    assert!(
+        output
+            .stdout
+            .iter()
+            .any(|l| l.starts_with("verify: PENDING, dispatched with nonce n-disabled")),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn workflows_the_set_up_disables_and_finds_disabled_do_not_stop_the_verify() {
+    let output = set_up_with_switched_workflows_disabled(false);
+    assert_verify_started(&output);
+    for name in ["bongos-dispatch.yml", "bongos-timer.yml"] {
+        let line = format!("disable {name}: disabled");
+        assert!(output.stdout.contains(&line), "{output:?}");
+    }
+}
+
+#[test]
+fn a_forbidden_disable_of_a_disabled_workflow_does_not_stop_the_verify() {
+    let output = set_up_with_switched_workflows_disabled(true);
+    assert_verify_started(&output);
+    for name in ["bongos-dispatch.yml", "bongos-timer.yml"] {
+        let line = format!("disable {name}: already disabled");
+        assert!(output.stdout.contains(&line), "{output:?}");
+    }
+}
