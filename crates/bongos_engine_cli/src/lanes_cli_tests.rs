@@ -3184,7 +3184,11 @@ fn a_failed_command_keeps_its_own_failure_when_the_host_outlasts_the_drain() {
         });
     let outcome = fake.run("github dispatch");
     assert_ne!(outcome.code, EXIT_DONE);
-    assert!(outcome.stderr.contains("no pass today"), "{}", outcome.stderr);
+    assert!(
+        outcome.stderr.contains("no pass today"),
+        "{}",
+        outcome.stderr
+    );
     assert!(!outcome.stderr.contains("warning"), "{}", outcome.stderr);
 }
 
