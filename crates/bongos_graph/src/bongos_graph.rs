@@ -56,8 +56,8 @@ use bongos_project_repo::{
     ApprovalHooks, CheckSettings, DefinitionFolders, DefinitionRuleSet, LandingChecks,
     StateExporters, outcome_problems,
 };
+use bongos_work_engine::TaskStartHooks;
 use bongos_work_engine::registry_engine::NeedsYouRegistry;
-use bongos_work_engine::start_hooks::TaskStartHooks;
 use bongos_workflow::{GraphEditSinks, NodeStatusSources, SummaryLines};
 use gpui::App;
 
