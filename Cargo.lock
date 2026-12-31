@@ -2484,7 +2484,6 @@ dependencies = [
  "bongos_authority",
  "bongos_checks",
  "bongos_core",
- "bongos_engine_cli",
  "bongos_engine_protocol",
  "bongos_notify_model",
  "bongos_project_profile_model",
