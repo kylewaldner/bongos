@@ -224,6 +224,7 @@ fn sighting(signature: &str, row: &PendingRow, evidence: &str) -> Sighting {
         evidence: evidence.to_string(),
         first_time: row.first_time,
         note: row.note.clone(),
+        platform: Platform::default(),
     }
 }
 

@@ -39,6 +39,7 @@ use bongos_checks_model::decl::{self, CheckDecl};
 use bongos_checks_model::evidence::{
     EvidenceRecord, Output, Params, PartRecord, Scope, StartedBy, TreeKind, Variant,
 };
+use bongos_checks_model::flaky::Platform;
 use bongos_checks_model::verdict::{
     MAX_PARTS, NoVerdictReason, ScopeAnswer, Verdict, combine, parse_plan_answer,
     parse_scope_answer, union_failing,
@@ -912,6 +913,7 @@ impl CheckRun {
             origin: None,
             // A project run's subject: its records name the run, so they satisfy no task row.
             project_run: crate::subject::run_of_subject(&self.task_id).map(str::to_string),
+            platform: Platform::default(),
             output: Output::Path(folder.to_string_lossy().into_owned()),
             cut: 0,
         }

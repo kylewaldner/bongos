@@ -165,7 +165,8 @@ fn the_window_keeps_the_newest_twenty_entries() {
     assert_eq!(kept.len(), 20);
     assert_eq!(kept.iter().filter(|flaked| **flaked).count(), 19);
     assert_eq!(kept.last(), Some(&false));
-    assert_eq!(history_for(&fx.writer, [sig.as_str()])[&sig], kept);
+    let id = FlakeId::new(CHECK, RETRY);
+    assert_eq!(history_for(&fx.writer, [&id])[&id], kept);
 }
 
 #[test]

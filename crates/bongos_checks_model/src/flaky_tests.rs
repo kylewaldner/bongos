@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use sha2::{Digest as _, Sha256};
+
 use crate::decl::FlakyPolicy;
 use crate::evidence::{EvidenceRecord, Params, Scope, StartedBy};
 use crate::evidence_tests::record;
@@ -473,10 +475,8 @@ fn a_registered_test_over_the_rate_threshold_is_not_accepted() {
     );
 
     let registry = registry(&["a"]);
-    let history: FlakeHistory = BTreeMap::from([(
-        Registry::signature(&FlakeId::new("unit", "a"), Platform::default()),
-        vec![true, true, true, false],
-    )]);
+    let history: FlakeHistory =
+        BTreeMap::from([(FlakeId::new("unit", "a"), vec![true, true, true, false])]);
     let failing = keys(&["a"]);
     let verdicts = run(
         &failing,
@@ -511,7 +511,8 @@ fn rows_list_each_entry_with_its_item_state_and_recent_flakes() {
     let items = BTreeMap::from([(slow.clone(), ItemStatus::Claimed)]);
     let mut outcomes = vec![false; 16];
     outcomes.extend([true, true, true, true]);
-    let histories: FlakeHistory = BTreeMap::from([(slow.clone(), outcomes)]);
+    let histories: FlakeHistory =
+        BTreeMap::from([(FlakeId::new("unit", "crate::a::slow"), outcomes)]);
 
     let listed = rows(&registry, &items, &histories);
 
@@ -694,6 +695,42 @@ fn fixture_registry_parses_to_its_entries_without_findings() {
 fn fixture_evidence_record_round_trips_byte_identically() {
     let record: EvidenceRecord = serde_json::from_str(FIXTURE_EVIDENCE).unwrap();
     assert_eq!(serde_json::to_string(&record).unwrap(), FIXTURE_EVIDENCE);
+}
+
+#[test]
+fn fixture_evidence_record_without_a_platform_reads_as_linux_and_writes_none() {
+    let record: EvidenceRecord = serde_json::from_str(FIXTURE_EVIDENCE).unwrap();
+    assert_eq!(record.platform, Platform::LinuxX86_64);
+    let written = serde_json::to_string(&record).unwrap();
+    assert!(!written.contains("platform"), "{written}");
+}
+
+#[test]
+fn evidence_record_of_another_platform_writes_its_platform() {
+    let mut record: EvidenceRecord = serde_json::from_str(FIXTURE_EVIDENCE).unwrap();
+    record.platform = Platform::TestOther;
+    let written = serde_json::to_string(&record).unwrap();
+    assert!(
+        written.contains(r#","platform":"test-other","output":"#),
+        "{written}"
+    );
+    assert_eq!(
+        serde_json::from_str::<EvidenceRecord>(&written).unwrap(),
+        record
+    );
+}
+
+#[test]
+fn signature_of_another_platform_hashes_its_stable_name() {
+    let id = FlakeId::new("unit", "crate::b");
+    let mut hasher = Sha256::new();
+    hasher.update(b"unit\0crate::b\0test-other");
+    let digest = hasher.finalize();
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        Registry::signature(&id, Platform::TestOther),
+        format!("flaky-{hex}")
+    );
 }
 
 #[test]

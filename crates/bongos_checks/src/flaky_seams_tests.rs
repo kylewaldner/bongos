@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use bongos_checks_model::flaky::Platform;
 use bongos_pools_model::ItemState;
 use gpui::TestAppContext;
 
@@ -19,6 +20,7 @@ fn sighting() -> Sighting {
         evidence: "r1".to_string(),
         first_time: true,
         note: None,
+        platform: Platform::default(),
     }
 }
 
@@ -105,4 +107,34 @@ fn the_hosted_runner_is_off_until_set(cx: &mut TestAppContext) {
     assert!(cx.update(|cx| HostedRunner::get(cx)));
     cx.update(|cx| HostedRunner::set(false, cx));
     assert!(!cx.update(|cx| HostedRunner::get(cx)));
+}
+
+const LINUX_SIGHTING: &str = r#"{"check":"tests","key":"suite::case","group":null,"signature":"sig-a","task":"t1","run":null,"evidence":"r1","first_time":true,"note":null}"#;
+
+#[test]
+fn a_linux_sighting_never_writes_its_platform() {
+    let written = serde_json::to_string(&sighting()).unwrap();
+    assert!(!written.contains("platform"), "{written}");
+    assert_eq!(written, LINUX_SIGHTING);
+}
+
+#[test]
+fn a_sighting_written_before_platforms_reads_as_linux() {
+    let read: Sighting = serde_json::from_str(LINUX_SIGHTING).unwrap();
+    assert_eq!(read.platform, Platform::LinuxX86_64);
+    assert_eq!(read, sighting());
+}
+
+#[test]
+fn a_sighting_of_another_platform_writes_its_platform() {
+    let other = Sighting {
+        platform: Platform::TestOther,
+        ..sighting()
+    };
+    let written = serde_json::to_string(&other).unwrap();
+    assert!(
+        written.ends_with(r#","platform":"test-other"}"#),
+        "{written}"
+    );
+    assert_eq!(serde_json::from_str::<Sighting>(&written).unwrap(), other);
 }
