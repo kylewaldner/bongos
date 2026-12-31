@@ -20,6 +20,7 @@ bongos_forge.workspace = true
 bongos_hosted_model.workspace = true
 bongos_inbox_model.workspace = true
 bongos_lanes_model.workspace = true
+bongos_pools_model.workspace = true
 bongos_project_profile_model.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_redact.workspace = true
@@ -37,7 +38,6 @@ util.workspace = true
 bongos_core = { workspace = true, features = ["test-support"] }
 bongos_forge = { workspace = true, features = ["test-support"] }
 bongos_hosted_model = { workspace = true, features = ["test-support"] }
-bongos_pools_model.workspace = true
 bongos_redact = { workspace = true, features = ["test-support"] }
 bongos_test_support.workspace = true
 tempfile.workspace = true
