@@ -2699,7 +2699,7 @@
       "files_wait_seconds": 600,
       // Seconds the setup waits for the verification run to finish. Unset, it waits for the
       // verify job's own timeout (`timing.verify_minutes`, 60 minutes by default) plus ten minutes.
-      // "verify_wait_seconds": 4200,
+      "verify_wait_seconds": null,
       // Seconds between two polls while the setup waits.
       "poll_seconds": 10,
       // Seconds the setup waits for the handoff statement.
