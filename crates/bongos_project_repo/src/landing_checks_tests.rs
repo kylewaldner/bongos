@@ -35,14 +35,14 @@ fn copy_author() -> Author {
 
 fn refusals(result: LandingResult) -> Vec<String> {
     match result {
-        LandingResult::Refused { reasons } => reasons,
+        LandingResult::Refused { reasons } => reasons.iter().map(ToString::to_string).collect(),
         other => panic!("expected a refusal, got {other:?}"),
     }
 }
 
 fn waiting(result: LandingResult) -> String {
     match result {
-        LandingResult::NoVerdict { reason } => reason,
+        LandingResult::NoVerdict { reason } => reason.to_string(),
         other => panic!("expected no verdict, got {other:?}"),
     }
 }

@@ -13,6 +13,8 @@ use bongos_supervision_model::router::{
     AlertRow, MuteRow, WakeMode, parse_alert_key, parse_mute_key, router_offset_key, wake_key,
 };
 
+use crate::heal_error::HealError;
+
 /// The `kv` namespace of the router's rows.
 pub const SUPERVISION_NAMESPACE: &str = "supervision";
 
@@ -74,9 +76,9 @@ impl RouterCommit {
 
 /// The project's state store as the router uses it.
 pub trait RouterStore: Send + Sync {
-    fn load(&self) -> Result<RouterRows, String>;
+    fn load(&self) -> Result<RouterRows, HealError>;
     /// Writes every part of `commit` in one transaction: all of it or none.
-    fn commit(&self, commit: &RouterCommit) -> Result<(), String>;
+    fn commit(&self, commit: &RouterCommit) -> Result<(), HealError>;
 }
 
 fn json_value(json: String) -> toml::Value {
@@ -122,14 +124,14 @@ pub fn decode_rows(entries: Vec<(String, toml::Value)>) -> RouterRows {
 pub struct StateWriterStore(pub Arc<StateWriter>);
 
 impl RouterStore for StateWriterStore {
-    fn load(&self) -> Result<RouterRows, String> {
+    fn load(&self) -> Result<RouterRows, HealError> {
         self.0
             .read(|read| read.kv(SUPERVISION_NAMESPACE).scan(ROW_PREFIX))
             .map(decode_rows)
-            .map_err(|error| format!("{error:#}"))
+            .map_err(HealError::Failed)
     }
 
-    fn commit(&self, commit: &RouterCommit) -> Result<(), String> {
+    fn commit(&self, commit: &RouterCommit) -> Result<(), HealError> {
         self.0
             .transact(|tx| {
                 let mut kv = tx.kv(SUPERVISION_NAMESPACE);
@@ -147,6 +149,6 @@ impl RouterStore for StateWriterStore {
                 }
                 Ok(())
             })
-            .map_err(|error| format!("{error:#}"))
+            .map_err(HealError::Failed)
     }
 }

@@ -3,12 +3,12 @@
 
 use anyhow::Result;
 
-use crate::LandingEvent;
 use crate::changes::{ChangeRow, ChangeState};
 use crate::check_run::CheckResult;
 use crate::create::ProjectRepo;
 use crate::master::{HistoryKind, OutsideChange, SplitMaster};
 use crate::quick_edit::NOT_LANDED_MARK;
+use crate::{LandingEnd, LandingEvent};
 
 /// What the amending checks did to a change: one fact however many checks amended it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +38,8 @@ pub struct ListedChange {
     /// The last landing event of the change in this process: in queue, checking, waiting,
     /// refused, in conflict, ended.
     pub landing: Option<LandingEvent>,
+    /// The end `landing` reports when it is an `Ended` event.
+    pub end: Option<LandingEnd>,
     /// The newest stored result of each check that ran on the change, by check name.
     pub checks: Vec<CheckResult>,
     pub amended: Option<AmendedBy>,
@@ -88,11 +90,14 @@ impl ProjectRepo {
             } else {
                 Vec::new()
             };
+            let (landing, end) = waiting
+                .then(|| self.landing_status_and_end(&row.change_id))
+                .flatten()
+                .map_or((None, None), |(event, end)| (Some(event), end));
             changes.push(ListedChange {
                 move_note,
-                landing: waiting
-                    .then(|| self.landing_status(&row.change_id))
-                    .flatten(),
+                landing,
+                end,
                 checks,
                 subject: subjects.get(&row.change_id).cloned(),
                 row,

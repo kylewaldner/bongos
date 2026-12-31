@@ -2859,3 +2859,261 @@ fn a_task_that_names_no_repository_runs_in_its_projects_only_one() {
     assert_eq!(crate::lifecycle::run_repositories(&work, &named), ["app"]);
     assert!(crate::lifecycle::run_repositories(&work, "no-such-task").is_empty());
 }
+
+// Every refusal the run runtime gives, with the command a person uses that meets it: its kind,
+// message and fix. Each refusal comes through its command except where no command reaches the
+// runtime's own error (said in the row).
+#[test]
+fn each_runtime_refusal_reaches_its_command_with_its_kind_message_and_fix() {
+    use crate::lifecycle::{NOTHING_TO_ANSWER, Refusal};
+    use crate::runtime::{RuntimeError, START_GATE_AS_IS};
+    use bongos_workflow_model::{
+        CannotArrive, ClearedBy, FailureReason, PrereqCleared, StopOptions,
+    };
+
+    struct Row {
+        origin: &'static str,
+        refusal: Refusal,
+        kind: RefusalKind,
+        message: String,
+        fix: &'static str,
+    }
+    fn row<T>(
+        origin: &'static str,
+        result: Result<T, Refusal>,
+        kind: RefusalKind,
+        message: String,
+        fix: &'static str,
+    ) -> Row {
+        let Err(refusal) = result else {
+            panic!("{origin} was not refused");
+        };
+        Row {
+            origin,
+            refusal,
+            kind,
+            message,
+            fix,
+        }
+    }
+    const CLEARED: &str = "It may have been cleared already.";
+
+    // A run with `work#1` in flight: no wait, question, block or gate of any kind.
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    let run = world
+        .start(&mut lifecycle, with_workflow("single"))
+        .unwrap();
+    settle(&mut lifecycle);
+    let work = NodeKey::new("work", 1);
+    let wait = Some(work.clone());
+    let not_in_flight = NodeKey::new("work", 2);
+    let mut rows = vec![
+        row(
+            "answer_unsandboxed",
+            lifecycle.answer_unsandboxed(&run, true, "person"),
+            RefusalKind::WrongState,
+            NOTHING_TO_ANSWER.to_string(),
+            "",
+        ),
+        row(
+            "clear_prereq_wait",
+            lifecycle.clear_prereq_wait(&run, &work, "arrived"),
+            RefusalKind::WrongState,
+            format!("Run {run} has no prerequisite wait at {work}."),
+            CLEARED,
+        ),
+        row(
+            "clear_prereq_wait_by",
+            lifecycle.clear_prereq_wait_by(
+                &run,
+                &work,
+                PrereqCleared::Person {
+                    by: "person".to_string(),
+                    answer: "go on".to_string(),
+                },
+                "go on",
+            ),
+            RefusalKind::WrongState,
+            format!("Run {run} has no prerequisite wait at {work}."),
+            CLEARED,
+        ),
+        row(
+            "record_prereq_cannot_arrive",
+            lifecycle.record_prereq_cannot_arrive(&run, &work, &CannotArrive::OwnTask),
+            RefusalKind::WrongState,
+            format!("Run {run} has no prerequisite wait at {work}."),
+            CLEARED,
+        ),
+        row(
+            "clear_wait at a key",
+            lifecycle.clear_wait(&run, &wait, ClearedBy::Person, None),
+            RefusalKind::WrongState,
+            format!("run {run} has no environment wait at {work}."),
+            CLEARED,
+        ),
+        row(
+            "clear_wait of the run",
+            lifecycle.clear_wait(&run, &None, ClearedBy::Person, None),
+            RefusalKind::WrongState,
+            format!("run {run} has no environment wait of the run."),
+            CLEARED,
+        ),
+        row(
+            "ask_wait",
+            lifecycle.ask_wait(&run, &wait, "a person looks".to_string()),
+            RefusalKind::NotWaiting,
+            format!("run {run} has no environment wait at {work}"),
+            "",
+        ),
+        row(
+            "record_cleanup",
+            lifecycle.record_cleanup(&run, &wait, 1, "cleaned".to_string()),
+            RefusalKind::NotWaiting,
+            format!("run {run} has no environment wait at {work}"),
+            "",
+        ),
+        row(
+            "record_recheck",
+            lifecycle.record_recheck(&run, &None, 1, false, "down".to_string()),
+            RefusalKind::NotWaiting,
+            format!("run {run} has no environment wait of the run"),
+            "",
+        ),
+        row(
+            "answer",
+            lifecycle.answer(&run, &work, "yes", "person"),
+            RefusalKind::WrongState,
+            format!("Run {run} has no question waiting at {work}."),
+            "",
+        ),
+        row(
+            "unblock",
+            lifecycle.unblock(&run, &work, "person", None),
+            RefusalKind::WrongState,
+            format!("Run {run} has no step blocked at {work}."),
+            "",
+        ),
+        row(
+            "stop_try",
+            lifecycle.stop_try(
+                &run,
+                &not_in_flight,
+                FailureReason::Stalled,
+                StopOptions::default(),
+            ),
+            RefusalKind::NoTry,
+            format!("run {run} has no try of {not_in_flight} in flight"),
+            "",
+        ),
+        row(
+            "record_ending",
+            lifecycle.record_ending(&run, "change"),
+            RefusalKind::Io,
+            format!("run {run} is not at its end"),
+            "",
+        ),
+    ];
+
+    // Paused, then drained: a resume starts nothing.
+    lifecycle.pause(&run).unwrap();
+    let _drained = lifecycle.runtime_mut().drain();
+    rows.push(row(
+        "resume while draining",
+        lifecycle.resume(&run),
+        RefusalKind::Draining,
+        "workflows are draining: no node starts until the drain is cancelled".to_string(),
+        "",
+    ));
+    lifecycle.runtime_mut().undrain();
+
+    // The runtime forgot the run the lifecycle still lists.
+    let mut forgotten = world.lifecycle();
+    let gone = world
+        .start(&mut forgotten, with_workflow("single"))
+        .unwrap();
+    forgotten.runtime_mut().remove(&gone);
+    rows.push(row(
+        "record_usage_probe of a run the runtime does not hold",
+        forgotten.record_usage_probe(&gone, true, 0.0),
+        RefusalKind::UnknownRun,
+        format!("No run {gone} is loaded."),
+        "Pick a task with an active run.",
+    ));
+
+    // A run that ended.
+    let ended_world = World::new();
+    let mut ended = ended_world.lifecycle();
+    let over = ended_world
+        .start(&mut ended, with_workflow("single"))
+        .unwrap();
+    finish_all(&mut ended);
+    rows.push(row(
+        "record_usage_probe of an ended run",
+        ended.record_usage_probe(&over, true, 0.0),
+        RefusalKind::WrongState,
+        "The run is over.".to_string(),
+        "Restart it (workflow: restart), or start a new one.",
+    ));
+
+    // A run halted at its cost cap, which the settings still hold.
+    let capped_world = World::new();
+    let mut capped = capped_world.lifecycle();
+    let mut settings = capped_world.settings();
+    settings.limits.run_max_cost_usd = Some(1.0);
+    capped.set_settings(settings);
+    capped.runtime_mut().runner_mut().cost("work", 1.5);
+    let costly = capped_world
+        .start(&mut capped, with_workflow("single"))
+        .unwrap();
+    finish_all(&mut capped);
+    rows.push(row(
+        "resume over the cost cap",
+        capped.resume(&costly),
+        RefusalKind::OverCap,
+        format!(
+            "run {costly} is over its cost cap: raise workflows.run_max_cost_usd above $1.50 first"
+        ),
+        "",
+    ));
+
+    // A lifecycle command checks an open gate before the runtime does, so the runtime's own
+    // refusal never reaches it; its conversion gives what the command does.
+    assert_eq!(
+        Refusal::from(RuntimeError::NoGate(work.clone())),
+        lifecycle.cancel_gate(&run, &work).unwrap_err()
+    );
+    rows.push(row(
+        "NoGate (converted)",
+        Err::<(), _>(Refusal::from(RuntimeError::NoGate(work.clone()))),
+        RefusalKind::NoGate,
+        format!("No gate is open at {work}."),
+        "Act on the gate the run is waiting at.",
+    ));
+    // `approve` with an edit and `revise` refuse a built-in's start gate before the runtime.
+    rows.push(row(
+        "StartGate (converted)",
+        Err::<(), _>(Refusal::from(RuntimeError::StartGate(
+            START_GATE_AS_IS.to_string(),
+        ))),
+        RefusalKind::StartGate,
+        START_GATE_AS_IS.to_string(),
+        "",
+    ));
+    // A second load is the loading call's own error, not a command's refusal.
+    rows.push(row(
+        "Duplicate (converted)",
+        Err::<(), _>(Refusal::from(RuntimeError::Duplicate(run.clone()))),
+        RefusalKind::AlreadyLoaded,
+        format!("run {run} is already loaded"),
+        "",
+    ));
+
+    for row in rows {
+        let origin = row.origin;
+        assert_eq!(row.refusal.kind, row.kind, "{origin}");
+        assert_eq!(row.refusal.message, row.message, "{origin}");
+        assert_eq!(row.refusal.fix, row.fix, "{origin}");
+        assert!(row.refusal.offers.is_empty(), "{origin}");
+    }
+}

@@ -6,6 +6,8 @@ use std::rc::Rc;
 use gpui::{App, Global, Task};
 use serde::{Deserialize, Serialize};
 
+use crate::error::ChecksError;
+
 /// The refusal of every call while no fix queue is set.
 pub const NO_QUEUE: &str = "no fix queue is available";
 
@@ -46,15 +48,20 @@ pub struct ItemRef {
 
 pub trait FlakyQueue: 'static {
     /// Files `sighting` in `queue`, or adds it to the open item of the same signature.
-    fn file(&self, queue: &str, sighting: &Sighting) -> Task<Result<ItemRef, String>>;
-    fn item(&self, queue: &str, id: &str) -> Task<Result<ItemRef, String>>;
+    fn file(&self, queue: &str, sighting: &Sighting) -> Task<Result<ItemRef, ChecksError>>;
+    fn item(&self, queue: &str, id: &str) -> Task<Result<ItemRef, ChecksError>>;
     /// Opens a Done item again, counting it as another attempt.
-    fn reopen_counted(&self, queue: &str, id: &str, why: &str) -> Task<Result<ItemRef, String>>;
-    fn close(&self, queue: &str, id: &str, why: &str) -> Task<Result<ItemRef, String>>;
+    fn reopen_counted(
+        &self,
+        queue: &str,
+        id: &str,
+        why: &str,
+    ) -> Task<Result<ItemRef, ChecksError>>;
+    fn close(&self, queue: &str, id: &str, why: &str) -> Task<Result<ItemRef, ChecksError>>;
     /// Puts `note` on the item, replacing an earlier note; its state does not change.
-    fn note(&self, queue: &str, id: &str, note: &str) -> Task<Result<ItemRef, String>>;
+    fn note(&self, queue: &str, id: &str, note: &str) -> Task<Result<ItemRef, ChecksError>>;
     /// The Done items of `queue`, each with its signature.
-    fn done_items(&self, queue: &str) -> Task<Result<Vec<(ItemRef, String)>, String>>;
+    fn done_items(&self, queue: &str) -> Task<Result<Vec<(ItemRef, String)>, ChecksError>>;
     /// Calls `callback` whenever an item changes.
     fn changed(&self, callback: Box<dyn Fn(&mut App)>);
 }
@@ -63,28 +70,33 @@ pub trait FlakyQueue: 'static {
 pub struct NoFlakyQueue;
 
 impl FlakyQueue for NoFlakyQueue {
-    fn file(&self, _queue: &str, _sighting: &Sighting) -> Task<Result<ItemRef, String>> {
-        Task::ready(Err(NO_QUEUE.to_string()))
+    fn file(&self, _queue: &str, _sighting: &Sighting) -> Task<Result<ItemRef, ChecksError>> {
+        Task::ready(Err(ChecksError::NoQueue))
     }
 
-    fn item(&self, _queue: &str, _id: &str) -> Task<Result<ItemRef, String>> {
-        Task::ready(Err(NO_QUEUE.to_string()))
+    fn item(&self, _queue: &str, _id: &str) -> Task<Result<ItemRef, ChecksError>> {
+        Task::ready(Err(ChecksError::NoQueue))
     }
 
-    fn reopen_counted(&self, _queue: &str, _id: &str, _why: &str) -> Task<Result<ItemRef, String>> {
-        Task::ready(Err(NO_QUEUE.to_string()))
+    fn reopen_counted(
+        &self,
+        _queue: &str,
+        _id: &str,
+        _why: &str,
+    ) -> Task<Result<ItemRef, ChecksError>> {
+        Task::ready(Err(ChecksError::NoQueue))
     }
 
-    fn close(&self, _queue: &str, _id: &str, _why: &str) -> Task<Result<ItemRef, String>> {
-        Task::ready(Err(NO_QUEUE.to_string()))
+    fn close(&self, _queue: &str, _id: &str, _why: &str) -> Task<Result<ItemRef, ChecksError>> {
+        Task::ready(Err(ChecksError::NoQueue))
     }
 
-    fn note(&self, _queue: &str, _id: &str, _note: &str) -> Task<Result<ItemRef, String>> {
-        Task::ready(Err(NO_QUEUE.to_string()))
+    fn note(&self, _queue: &str, _id: &str, _note: &str) -> Task<Result<ItemRef, ChecksError>> {
+        Task::ready(Err(ChecksError::NoQueue))
     }
 
-    fn done_items(&self, _queue: &str) -> Task<Result<Vec<(ItemRef, String)>, String>> {
-        Task::ready(Err(NO_QUEUE.to_string()))
+    fn done_items(&self, _queue: &str) -> Task<Result<Vec<(ItemRef, String)>, ChecksError>> {
+        Task::ready(Err(ChecksError::NoQueue))
     }
 
     fn changed(&self, _callback: Box<dyn Fn(&mut App)>) {}

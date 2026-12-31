@@ -603,7 +603,7 @@ impl Closer {
             match self.filer.waits_for_request(project, &sent, cx) {
                 Ok(true) => return Closing::Waiting,
                 Ok(false) => {}
-                Err(error) => return Closing::Failed(error),
+                Err(error) => return Closing::Failed(error.to_string()),
             }
             // The request landed or was abandoned: master tells which.
             row.sent = None;

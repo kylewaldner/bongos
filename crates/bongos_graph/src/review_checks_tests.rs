@@ -9,7 +9,8 @@
 use std::sync::{Arc, Mutex};
 
 use bongos_project_repo::{
-    CheckOutcome, LandMode, LandRequest, LandingCheck as _, LandingResult, ProjectRepo,
+    CheckFailure, CheckOutcome, LandMode, LandRequest, LandingCheck as _, LandingRefusal,
+    LandingResult, ProjectRepo,
 };
 use bongos_project_repo_model::{Author, AuthorKind, ChangeMeta};
 use bongos_work_model::ProjectFile;
@@ -169,10 +170,14 @@ fn a_required_review_that_says_revise_refuses_the_landing_with_its_text_and_no_p
     };
     assert_eq!(
         reasons,
-        [format!(
-            "{GRAPH_REVIEW_CHECK}: workflow {REVIEW_GRAPH_EDIT} failed: revise: the review asks \
-             for changes: split d into two"
-        )]
+        [LandingRefusal::Check {
+            check: GRAPH_REVIEW_CHECK.to_string(),
+            message: format!(
+                "workflow {REVIEW_GRAPH_EDIT} failed: revise: the review asks for changes: split d \
+                 into two"
+            ),
+            failure: CheckFailure::Other,
+        }]
     );
     let started = started.lock().unwrap().clone();
     assert_eq!(started.len(), 1);

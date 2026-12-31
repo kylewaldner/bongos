@@ -20,6 +20,7 @@ use bongos_workflow::{RunTree, StartRequest};
 use bongos_workflow_model::{InputValue, NodeTier, PassLimit, UnattendedChoice, record::StartedBy};
 
 use crate::heal_coordinator::{Coordinator, Outcome};
+use crate::heal_error::HealError;
 use crate::heal_notes::{HealLearning, notes_file};
 use crate::heal_seams::{HealBoundsSource, HealStart};
 
@@ -340,13 +341,19 @@ impl HealRunStarter {
         if fix_landed {
             coordinator.fix_landed(heal_id)?;
         }
-        coordinator.heal_ended(heal_id)
+        coordinator.heal_ended(heal_id).map_err(String::from)
     }
 }
 
 impl HealStart for HealRunStarter {
-    fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), String> {
-        let request = self.request(project, heal)?;
-        self.seams.engine.start(project, request).map(|_| ())
+    fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), HealError> {
+        let request = self
+            .request(project, heal)
+            .map_err(HealError::StartRefused)?;
+        self.seams
+            .engine
+            .start(project, request)
+            .map(|_| ())
+            .map_err(HealError::StartRefused)
     }
 }

@@ -1595,3 +1595,68 @@ fn a_log_cut_after_an_unattended_run_end_open_replays_as_a_gate_that_asks() {
             .is_err()
     );
 }
+
+#[test]
+fn typed_key_errors_render_the_fan_key_as_before() {
+    use crate::lifecycle::Refusal;
+    let fan = item("review", 2);
+    assert_eq!(fan.to_string(), "review[split=2]#1");
+    let tried = RuntimeError::NoTryRunning("r".to_string(), fan.clone());
+    assert_eq!(
+        tried.to_string(),
+        "run r has no try of review[split=2]#1 in flight"
+    );
+    let asked = RuntimeError::NoQuestion("r".to_string(), fan.clone());
+    assert_eq!(
+        asked.to_string(),
+        "run r has no question held at review[split=2]#1"
+    );
+    let blocked = RuntimeError::NotBlocked("r".to_string(), fan);
+    assert_eq!(
+        blocked.to_string(),
+        "run r has no blocked step review[split=2]#1"
+    );
+    assert_eq!(
+        Refusal::from(asked).message,
+        "Run r has no question waiting at review[split=2]#1."
+    );
+    assert_eq!(
+        Refusal::from(blocked).message,
+        "Run r has no step blocked at review[split=2]#1."
+    );
+    assert_eq!(
+        Refusal::from(tried).message,
+        "run r has no try of review[split=2]#1 in flight"
+    );
+}
+
+#[test]
+fn wait_errors_name_the_key_or_the_run() {
+    let at = Some(item("review", 2));
+    for error in [
+        RuntimeError::NotWaiting("r".to_string(), at.clone()),
+        RuntimeError::NoWaitHeld("r".to_string(), at),
+    ] {
+        assert_eq!(
+            error.to_string(),
+            "run r has no environment wait at review[split=2]#1"
+        );
+    }
+    for error in [
+        RuntimeError::NotWaiting("r".to_string(), None),
+        RuntimeError::NoWaitHeld("r".to_string(), None),
+    ] {
+        assert_eq!(
+            error.to_string(),
+            "run r has no environment wait of the run"
+        );
+    }
+}
+
+#[test]
+fn no_prereq_wait_names_the_run_and_the_key() {
+    assert_eq!(
+        RuntimeError::NoPrereqWait("r".to_string(), item("review", 2)).to_string(),
+        "run r has no environment wait at review[split=2]#1"
+    );
+}

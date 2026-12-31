@@ -30,6 +30,7 @@ use bongos_work_model::Author;
 use bongos_workflow_model::{PassLimit, RunState};
 
 use crate::heal_coordinator::{Coordinator, State};
+use crate::heal_error::HealError;
 use crate::heal_rows::{
     HealChangeKind, HealChangeRow, HealReviewRow, SHIP, change_key, review_key,
 };
@@ -67,11 +68,11 @@ pub enum ChangeNow {
 /// What the coordinator asks of the engine and landing at the end of a heal run.
 pub trait HealLandingSeam: Send + Sync {
     /// The replayed state of the heal run `heal_run`.
-    fn run(&self, project: &str, heal_run: &str) -> Result<HealRunRecord, String>;
+    fn run(&self, project: &str, heal_run: &str) -> Result<HealRunRecord, HealError>;
     /// The change of heal `heal_id`'s working copy.
-    fn change(&self, project: &str, heal_id: &str) -> Result<HealChange, String>;
+    fn change(&self, project: &str, heal_id: &str) -> Result<HealChange, HealError>;
     /// Requests landing of `change_id` (`ProjectRepo::land` with mode `Land`).
-    fn land(&self, project: &str, change_id: &str, meta: ChangeMeta) -> Result<(), String>;
+    fn land(&self, project: &str, change_id: &str, meta: ChangeMeta) -> Result<(), HealError>;
     /// The change's state now; `None` when it is unknown.
     fn change_now(&self, project: &str, change_id: &str) -> Option<ChangeNow>;
     /// Whether the landing of the `Requested` change `change_id` has stopped: no landing of it
@@ -82,8 +83,12 @@ pub trait HealLandingSeam: Send + Sync {
     /// landing.
     fn landing_stopped(&self, project: &str, change_id: &str) -> bool;
     /// Starts a heal run that reviews the rebased change `change_id` of `heal`.
-    fn review_again(&self, project: &str, heal: &ActiveHeal, change_id: &str)
-    -> Result<(), String>;
+    fn review_again(
+        &self,
+        project: &str,
+        heal: &ActiveHeal,
+        change_id: &str,
+    ) -> Result<(), HealError>;
     /// Whether a heal run of heal `heal_id` is going.
     fn heal_run_alive(&self, project: &str, heal_id: &str) -> bool;
     /// The heal run of heal `heal_id` that is going, if any (the one a wall-time end cancels).
@@ -94,16 +99,22 @@ pub trait HealLandingSeam: Send + Sync {
 pub struct NoLanding;
 
 impl HealLandingSeam for NoLanding {
-    fn run(&self, _: &str, heal_run: &str) -> Result<HealRunRecord, String> {
-        Err(format!("the state of heal run {heal_run} cannot be read"))
+    fn run(&self, _: &str, heal_run: &str) -> Result<HealRunRecord, HealError> {
+        Err(HealError::RunStateUnreadable {
+            run: heal_run.to_string(),
+        })
     }
 
-    fn change(&self, _: &str, heal_id: &str) -> Result<HealChange, String> {
-        Err(format!("the change of {heal_id} cannot be read"))
+    fn change(&self, _: &str, heal_id: &str) -> Result<HealChange, HealError> {
+        Err(HealError::ChangeUnreadable {
+            heal: heal_id.to_string(),
+        })
     }
 
-    fn land(&self, _: &str, change_id: &str, _: ChangeMeta) -> Result<(), String> {
-        Err(format!("landing {change_id} is not available"))
+    fn land(&self, _: &str, change_id: &str, _: ChangeMeta) -> Result<(), HealError> {
+        Err(HealError::LandingUnavailable {
+            change: change_id.to_string(),
+        })
     }
 
     fn change_now(&self, _: &str, _: &str) -> Option<ChangeNow> {
@@ -114,8 +125,10 @@ impl HealLandingSeam for NoLanding {
         false
     }
 
-    fn review_again(&self, _: &str, _: &ActiveHeal, change_id: &str) -> Result<(), String> {
-        Err(format!("reviewing {change_id} again is not available"))
+    fn review_again(&self, _: &str, _: &ActiveHeal, change_id: &str) -> Result<(), HealError> {
+        Err(HealError::ReviewAgainUnavailable {
+            change: change_id.to_string(),
+        })
     }
 
     fn heal_run_alive(&self, _: &str, _: &str) -> bool {
@@ -217,14 +230,14 @@ fn review_limit(limits: &[PassLimit]) -> u32 {
 }
 
 impl Coordinator {
-    pub(crate) fn heal_by_id(&self, heal_id: &str) -> Result<Option<ActiveHeal>, String> {
+    pub(crate) fn heal_by_id(&self, heal_id: &str) -> Result<Option<ActiveHeal>, HealError> {
         Ok(State::load(self.store.as_ref())?
             .active
             .into_values()
             .find(|heal| heal.heal_id == heal_id))
     }
 
-    pub(crate) fn heal_by_change(&self, change_id: &str) -> Result<Option<ActiveHeal>, String> {
+    pub(crate) fn heal_by_change(&self, change_id: &str) -> Result<Option<ActiveHeal>, HealError> {
         Ok(State::load(self.store.as_ref())?
             .active
             .into_values()
@@ -278,7 +291,11 @@ impl Coordinator {
 
     /// The heal run `heal_run` of heal `heal_id` ended (or stopped) past triage. `None` when
     /// `heal_id` is not a heal in progress.
-    pub fn heal_run_ended(&self, heal_id: &str, heal_run: &str) -> Result<Option<HealEnd>, String> {
+    pub fn heal_run_ended(
+        &self,
+        heal_id: &str,
+        heal_run: &str,
+    ) -> Result<Option<HealEnd>, HealError> {
         let end = {
             let _guard = self.lock();
             let Some(heal) = self.heal_by_id(heal_id)? else {
@@ -306,7 +323,7 @@ impl Coordinator {
 
     /// Ends the heal in the coordinator's books once `end` ended it. (A landed fix was counted
     /// when its event was decided.)
-    pub(crate) fn after(&self, heal_id: &str, end: HealEnd) -> Result<Option<HealEnd>, String> {
+    pub(crate) fn after(&self, heal_id: &str, end: HealEnd) -> Result<Option<HealEnd>, HealError> {
         if end.ended() {
             self.heal_ended(heal_id)?;
         }
@@ -319,7 +336,7 @@ impl Coordinator {
         heal_run: &str,
         record: &HealRunRecord,
         reading: &HealRunReading,
-    ) -> Result<HealEnd, String> {
+    ) -> Result<HealEnd, HealError> {
         match &reading.ending {
             HealEnding::Running => Ok(HealEnd::Running),
             HealEnding::Refused { why } => self.finish(
@@ -371,7 +388,7 @@ impl Coordinator {
         heal_run: &str,
         mut landing: HealLanding,
         reading: &HealRunReading,
-    ) -> Result<HealEnd, String> {
+    ) -> Result<HealEnd, HealError> {
         let independent = reading.review.as_ref().and_then(|review| {
             let session = review.session.clone()?;
             let shared =
@@ -458,7 +475,7 @@ impl Coordinator {
         change_id: &str,
         failed: &str,
         without_mark: bool,
-    ) -> Result<HealEnd, String> {
+    ) -> Result<HealEnd, HealError> {
         let mut landing = active.landing.clone().unwrap_or_default();
         let meta = Self::meta(active, &landing);
         if let Err(error) = self.seams.landing.land(self.project(), change_id, meta) {
@@ -487,7 +504,7 @@ impl Coordinator {
         heal_run: &str,
         landing: HealLanding,
         reading: &HealRunReading,
-    ) -> Result<HealEnd, String> {
+    ) -> Result<HealEnd, HealError> {
         match &reading.ending {
             HealEnding::Running => Ok(HealEnd::Running),
             HealEnding::Landable => self.request_landing(heal, heal_run, landing, reading),
@@ -511,7 +528,7 @@ impl Coordinator {
         commit: Option<String>,
         landing: Option<HealLanding>,
         propose: bool,
-    ) -> Result<HealEnd, String> {
+    ) -> Result<HealEnd, HealError> {
         let project = self.project();
         let mut change_id = None;
         if propose
@@ -572,7 +589,7 @@ impl Coordinator {
         why: String,
         change_id: Option<&str>,
         request: bool,
-    ) -> Result<HealEnd, String> {
+    ) -> Result<HealEnd, HealError> {
         let Some(change_id) = change_id else {
             self.end_row(heal, &why, None, None)?;
             return Ok(HealEnd::Escalated {
@@ -662,7 +679,7 @@ impl Coordinator {
         outcome: &str,
         change_id: Option<&str>,
         commit: Option<String>,
-    ) -> Result<HealLogRow, String> {
+    ) -> Result<HealLogRow, HealError> {
         let (op, row) = self.end_row_op(heal, outcome, change_id, commit);
         self.store.commit(&[op])?;
         Ok(row)

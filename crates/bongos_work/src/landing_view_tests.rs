@@ -4,7 +4,8 @@
 
 use bongos_project_repo::{
     AmendCommit, AmendedBy, ChangeListing, ChangeRow, ChangeState, CheckOutcome, CheckResult,
-    Identity, LandMode, LandRequest, LandingEvent, ListedChange, OutsideChange, SplitMaster,
+    Identity, LandMode, LandRequest, LandingEnd, LandingEvent, ListedChange, OutsideChange,
+    SplitMaster,
 };
 use bongos_project_repo_model::ChangeMeta;
 use bongos_work_model::Author;
@@ -40,6 +41,7 @@ fn listed(row: ChangeRow, summary: &str) -> ListedChange {
         findings: Vec::new(),
         not_landed: None,
         landing: None,
+        end: None,
         checks: Vec::new(),
         amended: None,
         move_note: None,
@@ -115,7 +117,9 @@ fn a_waiting_row_shows_its_state_its_checks_and_its_move_note() {
         ),
         (
             LandingEvent::Waiting {
-                reason: "waiting for approval".to_string(),
+                reason: bongos_project_repo::LandingWait::relayed(
+                    "waiting for approval".to_string(),
+                ),
                 approvals: 0,
             },
             "waiting for approval",
@@ -450,31 +454,29 @@ async fn show_changes_lists_a_real_repository_by_section_and_d_opens_the_task_di
 #[test]
 fn an_approval_passes_over_only_approval_waits_of_its_change_announced_before_it() {
     use crate::project_repos::is_passed_wait;
-    use bongos_project_repo::{LandingEvent, WAITING_MASTER_SPLIT};
+    use bongos_project_repo::{LandingEvent, LandingWait};
 
-    let wait = |id: &str, reason: &str, approvals: usize| {
-        (
-            id.to_string(),
-            LandingEvent::Waiting {
-                reason: reason.to_string(),
-                approvals,
-            },
-        )
+    let wait = |id: &str, reason: LandingWait, approvals: usize| {
+        (id.to_string(), LandingEvent::Waiting { reason, approvals })
     };
-    let approval = "waiting for approval: the project's approval policy asks a person";
+    let approval = || LandingWait::Approval {
+        pending: "the project's approval policy asks a person".to_string(),
+    };
+    // The host-relayed text of the wait decodes to the same variant.
+    assert_eq!(LandingWait::relayed(approval().to_string()), approval());
     // The approval written made the change's rows number 1: a wait that saw none is over.
-    assert!(is_passed_wait(&wait("c1", approval, 0), "c1", 1));
+    assert!(is_passed_wait(&wait("c1", approval(), 0), "c1", 1));
     // A wait announced again after the approval (it saw the row, which was not enough: a
     // second approver, a stale tip) still holds.
-    assert!(!is_passed_wait(&wait("c1", approval, 1), "c1", 1));
+    assert!(!is_passed_wait(&wait("c1", approval(), 1), "c1", 1));
     // A second approval passes over the wait that saw only the first.
-    assert!(is_passed_wait(&wait("c1", approval, 1), "c1", 2));
+    assert!(is_passed_wait(&wait("c1", approval(), 1), "c1", 2));
     assert!(!is_passed_wait(
-        &wait("c1", WAITING_MASTER_SPLIT, 0),
+        &wait("c1", LandingWait::MasterSplit, 0),
         "c1",
         1
     ));
-    assert!(!is_passed_wait(&wait("c2", approval, 0), "c1", 1));
+    assert!(!is_passed_wait(&wait("c2", approval(), 0), "c1", 1));
     assert!(!is_passed_wait(
         &("c1".to_string(), LandingEvent::Checking),
         "c1",
@@ -612,4 +614,38 @@ async fn ctrl_n_and_ctrl_p_move_the_landing_selection(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-p");
     assert_eq!(modal.read_with(cx, |modal, _| modal.selected()), 0);
     assert!(modal_open(&fixture, cx));
+}
+
+#[test]
+fn an_ended_landing_shows_its_typed_end() {
+    let ended = |end: LandingEnd| {
+        let mut change = listed(row("c1", "fresh", ChangeState::Requested, 1), "adds 1 task");
+        change.landing = Some(LandingEvent::Ended {
+            reason: end.to_string(),
+        });
+        change.end = Some(end);
+        LandingView::build(&listing(vec![change]), start(), 14).lines()[1].clone()
+    };
+    let base = "  fresh (chat 1, idle 1d): adds 1 task";
+    // A failed landing, also a quick edit that failed before its landing started.
+    assert_eq!(
+        ended(LandingEnd::Failed {
+            error: "boom".to_string()
+        }),
+        format!("{base} [the landing failed: boom]")
+    );
+    assert_eq!(
+        ended(LandingEnd::Abandoned),
+        format!("{base} [no verdict: the change was abandoned]")
+    );
+    assert_eq!(
+        ended(LandingEnd::NotRequested),
+        format!("{base} [no verdict: the change was not asked to land]")
+    );
+    assert_eq!(
+        ended(LandingEnd::NoVerdict(
+            bongos_project_repo::LandingWait::relayed("the schema check timed out".to_string())
+        )),
+        format!("{base} [no verdict: the schema check timed out]")
+    );
 }

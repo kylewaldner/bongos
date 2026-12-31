@@ -22,6 +22,7 @@ use bongos_workflow_model::StopOptions;
 use bongos_hosted_model::healing::{HealBegin, HealBudget, HealClaim, StopFacts};
 
 use crate::heal_coordinator::{BUDGET_PREFIX, Coordinator, CoordinatorSeams, Outcome};
+use crate::heal_error::HealError;
 use crate::heal_landing_tests::FakeLanding;
 use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal_seams::{
@@ -42,10 +43,12 @@ pub(crate) const PROJECT: &str = "p1";
 pub(crate) struct FakeStore {
     rows: Mutex<BTreeMap<(String, String), toml::Value>>,
     commits: Mutex<usize>,
+    /// When set, every commit fails with this text.
+    fail_commits: Mutex<Option<String>>,
 }
 
 impl HealStore for FakeStore {
-    fn scan(&self, namespace: &str, prefix: &str) -> Result<Vec<(String, toml::Value)>, String> {
+    fn scan(&self, namespace: &str, prefix: &str) -> Result<Vec<(String, toml::Value)>, HealError> {
         Ok(self
             .rows
             .lock()
@@ -58,8 +61,11 @@ impl HealStore for FakeStore {
 
     /// All of `ops` or none, like the writer's transaction; a lane's job commit is checked as
     /// the lanes' own store checks it.
-    fn commit(&self, ops: &[HealOp]) -> Result<(), String> {
+    fn commit(&self, ops: &[HealOp]) -> Result<(), HealError> {
         *self.commits.lock().unwrap() += 1;
+        if let Some(text) = self.fail_commits.lock().unwrap().clone() {
+            return Err(HealError::Failed(anyhow::anyhow!(text)));
+        }
         let mut rows = self.rows.lock().unwrap();
         let mut next = rows.clone();
         for op in ops {
@@ -79,18 +85,19 @@ impl HealStore for FakeStore {
                     let mut record: LaneRecord = next
                         .get(&at)
                         .cloned()
-                        .ok_or_else(|| format!("lane {lane} has no record"))?
+                        .ok_or_else(|| {
+                            HealError::Failed(anyhow::anyhow!("lane {lane} has no record"))
+                        })?
                         .try_into()
-                        .map_err(|error| format!("{error}"))?;
-                    let job = record
-                        .job
-                        .as_mut()
-                        .ok_or_else(|| format!("lane {lane} runs no job"))?;
+                        .map_err(|error| HealError::Failed(anyhow::anyhow!("{error}")))?;
+                    let job = record.job.as_mut().ok_or_else(|| {
+                        HealError::Failed(anyhow::anyhow!("lane {lane} runs no job"))
+                    })?;
                     if job.run_id != *run {
-                        return Err(format!(
+                        return Err(HealError::Failed(anyhow::anyhow!(
                             "lane {lane} runs the job of run {}, not of run {run}",
                             job.run_id
-                        ));
+                        )));
                     }
                     job.definition_commit = Some(commit.clone());
                     next.insert(at, toml::Value::try_from(&record).unwrap());
@@ -324,14 +331,19 @@ impl EnvironmentSink for Recorder {
 }
 
 impl InboxSink for Recorder {
-    fn deliver(&self, _project: &str, item: &InboxAlert) -> Result<(), String> {
+    fn deliver(&self, _project: &str, item: &InboxAlert) -> Result<(), HealError> {
         self.inbox.lock().unwrap().push(item.clone());
         Ok(())
     }
 }
 
 impl StallStops for Recorder {
-    fn stop_stalled(&self, _project: &str, run_id: &str, node_key: &str) -> Result<(), String> {
+    fn stop_stalled(
+        &self,
+        _project: &str,
+        run_id: &str,
+        node_key: &str,
+    ) -> Result<(), crate::heal_error::HealError> {
         self.stalls
             .lock()
             .unwrap()
@@ -341,7 +353,12 @@ impl StallStops for Recorder {
 }
 
 impl JobHeals for Recorder {
-    fn set_heals(&self, _project: &str, job: &str, heals: u32) -> Result<(), String> {
+    fn set_heals(
+        &self,
+        _project: &str,
+        job: &str,
+        heals: u32,
+    ) -> Result<(), crate::heal_error::HealError> {
         self.heals.lock().unwrap().push((job.to_string(), heals));
         Ok(())
     }
@@ -362,7 +379,7 @@ impl OverrunStops for FakeOverrunStops {
         run_id: &str,
         node_key: &str,
         stop: StopOptions,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::heal_error::HealError> {
         let row_written = self
             .store
             .scan(HEAL_NAMESPACE, OVERRUN_PREFIX)
@@ -378,7 +395,7 @@ impl OverrunStops for FakeOverrunStops {
             row_written,
         ));
         match self.refuse.lock().unwrap().clone() {
-            Some(why) => Err(why),
+            Some(why) => Err(crate::heal_error::HealError::Failed(anyhow::anyhow!(why))),
             None => Ok(()),
         }
     }
@@ -808,6 +825,26 @@ fn an_alert_on_a_run_parked_on_a_prerequisite_is_shown_and_never_queued_or_count
 }
 
 #[test]
+fn a_store_failure_reaches_the_caller_with_its_exact_text() {
+    let fixture = Fixture::new();
+    *fixture.store.fail_commits.lock().unwrap() = Some("the state store is gone".to_string());
+
+    assert_eq!(
+        fixture.coordinator.pause().unwrap_err().to_string(),
+        "the state store is gone"
+    );
+    assert_eq!(
+        fixture
+            .coordinator
+            .job_ended("job1")
+            .unwrap_err()
+            .to_string(),
+        "the state store is gone"
+    );
+    assert!(fixture.store.get(HEAL_NAMESPACE, PAUSED_KEY).is_none());
+}
+
+#[test]
 fn pause_stops_new_heals_and_stops_no_run_or_running_heal() {
     let fixture = Fixture::new();
     fixture.run("r1", facts("build", "job1"));
@@ -1098,8 +1135,10 @@ impl crate::heal_seams::HealStart for Refuses {
         &self,
         _project: &str,
         _heal: &bongos_supervision_model::heal::ActiveHeal,
-    ) -> Result<(), String> {
-        Err("heal tier x is not in the routing table".into())
+    ) -> Result<(), crate::heal_error::HealError> {
+        Err(crate::heal_error::HealError::StartRefused(
+            "heal tier x is not in the routing table".into(),
+        ))
     }
 }
 
@@ -1126,6 +1165,30 @@ fn heal_coordinator_does_not_count_a_heal_whose_start_is_refused() {
         fixture.recorder.heals.lock().unwrap().last(),
         Some(&("job1".to_string(), 0))
     );
+}
+
+#[test]
+fn toggling_a_definition_with_no_edit_keeps_its_error_text() {
+    let fixture = Fixture::new();
+    assert_eq!(
+        fixture
+            .coordinator
+            .toggle_definition("build")
+            .map_err(|error| error.to_string()),
+        Err("editing a workflow definition's [heal] enabled is not available yet".to_string())
+    );
+}
+
+#[test]
+fn heal_seam_errors_keep_their_text() {
+    use crate::heal_seams::{NoOverrunStops, OverrunStops as _};
+    let refused = NoOverrunStops
+        .stop_overrun("p", "r1", "work#1", StopOptions::default())
+        .unwrap_err();
+    assert_eq!(refused.to_string(), "no engine stops tries in this process");
+    let chained =
+        crate::heal_error::HealError::from(anyhow::anyhow!("disk full").context("ledger"));
+    assert_eq!(String::from(chained), "ledger: disk full");
 }
 
 /// One item of the fake fix queue.
@@ -1491,7 +1554,7 @@ impl crate::heal_seams::HealStart for SeesTheCount {
         &self,
         _project: &str,
         _heal: &bongos_supervision_model::heal::ActiveHeal,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::heal_error::HealError> {
         let heals = self.0.only().heals;
         self.1.lock().unwrap().push(heals);
         Ok(())
@@ -1753,7 +1816,10 @@ fn a_crash_claim_is_released_once_the_budget_becomes_ready_after_the_start() {
 
     let restarted = fixture.another_coordinator();
     restarted.started().unwrap();
-    assert_eq!(restarted.sweep_claims_due(), None, "no budget: nothing due");
+    assert!(
+        restarted.sweep_claims_due().is_none(),
+        "no budget: nothing due"
+    );
     assert_eq!(queue.only().claim.as_deref(), Some("desk"));
 
     fixture.heal_budget(&queue, "desk", 2);
@@ -1762,9 +1828,8 @@ fn a_crash_claim_is_released_once_the_budget_becomes_ready_after_the_start() {
     assert_eq!(swept.released, vec!["fixes#1".to_string()]);
     let item = queue.only();
     assert_eq!((item.claim, item.done, item.heals), (None, false, 1));
-    assert_eq!(
-        restarted.sweep_claims_due(),
-        None,
+    assert!(
+        restarted.sweep_claims_due().is_none(),
         "swept once: no other due"
     );
 }
@@ -1791,7 +1856,7 @@ fn a_sweep_whose_queue_is_not_ready_stays_due() {
 
     assert_eq!(swept.released, vec!["fixes#1".to_string()]);
     assert_eq!(queue.only().claim, None);
-    assert_eq!(restarted.sweep_claims_due(), None);
+    assert!(restarted.sweep_claims_due().is_none());
 }
 
 // A due sweep never releases the claim of a heal in progress, and a claim end that fails makes
@@ -1812,7 +1877,7 @@ fn a_due_sweep_keeps_a_live_heals_claim_and_a_failed_end_makes_it_due_again() {
         .unwrap();
     assert_eq!(swept, Default::default());
     assert_eq!(queue.only().claim.as_deref(), Some("desk"));
-    assert_eq!(fixture.coordinator.sweep_claims_due(), None);
+    assert!(fixture.coordinator.sweep_claims_due().is_none());
 
     *queue.unreachable.lock().unwrap() = true;
     fixture.coordinator.heal_ended(&heal_id).unwrap();

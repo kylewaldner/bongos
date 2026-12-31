@@ -359,7 +359,7 @@ impl Coordinator {
             "Failure key: {}\nFailed run: {}\nHeal: {}",
             heal.key, heal.run, heal.heal_id
         );
-        self.seams.landing.land(project, &change.change_id, meta)
+        Ok(self.seams.landing.land(project, &change.change_id, meta)?)
     }
 
     /// Lists the working copy `name` of a notes change that was not landed.

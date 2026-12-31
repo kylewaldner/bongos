@@ -187,7 +187,7 @@ async fn until_waiting(
                 if id == change_id
                     && let LandingEvent::Waiting { reason, .. } = event
                 {
-                    return reason;
+                    return reason.to_string();
                 }
             }
         }

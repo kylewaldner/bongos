@@ -944,6 +944,29 @@ fn a_refused_start_is_recorded_skipped_with_its_reason(cx: &mut TestAppContext) 
     ));
 }
 
+// A refusal of the run's own state fails the firing with its text, as an I/O refusal does.
+#[test]
+fn a_runtime_refusal_fails_the_firing() {
+    let engine = RunEngine::default();
+    for kind in [
+        RefusalKind::AlreadyLoaded,
+        RefusalKind::Draining,
+        RefusalKind::OverCap,
+        RefusalKind::NoTry,
+        RefusalKind::NotWaiting,
+        RefusalKind::Io,
+    ] {
+        let refusal = Refusal::new(kind, "refused", "");
+        assert_eq!(
+            crate::triggers::refusal_result(&refusal, &engine, "check"),
+            FiringResult::Failed {
+                why: "refused".to_string()
+            },
+            "{kind:?}"
+        );
+    }
+}
+
 // A workflow action with a repo starts on the project with a fresh tree of that repository; one
 // naming a repository the project does not have fails with no start.
 #[gpui::test]

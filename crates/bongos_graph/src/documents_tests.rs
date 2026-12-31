@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use bongos_project_repo::{
     ApprovalHook, ApprovalInput, ApprovalOpinion, AutomaticRule, ChangeFilter, ChangeState,
-    CheckInput, LandingCheck, LandingEvent, MAIN_BRANCH, ProjectRepo,
+    CheckFailure, CheckInput, LandingCheck, LandingEvent, LandingRefusal, LandingResult,
+    MAIN_BRANCH, ProjectRepo,
 };
 use bongos_project_repo_model::checks::{CheckOutcome, CheckPhase};
 use bongos_project_repo_model::documents::{DocumentFolder, DocumentPath, TaskFolder};
@@ -627,7 +628,7 @@ async fn a_write_that_stopped_after_its_row_lands_once_when_it_comes_again(
     let stopped = world.write(write.clone(), cx);
     wait_for_event(&mut events, |_, event| {
         matches!(event, LandingEvent::Waiting { reason, .. }
-            if reason.starts_with("waiting for approval"))
+            if reason.to_string().starts_with("waiting for approval"))
     })
     .await;
     drop(stopped);
@@ -796,7 +797,7 @@ async fn two_writes_held_for_approval_at_once_land_one_and_refuse_the_other(
     while waiting.len() < 2 {
         let (change_id, _) = wait_for_event(&mut events, |_, event| {
             matches!(event, LandingEvent::Waiting { reason, .. }
-                if reason.starts_with("waiting for approval"))
+                if reason.to_string().starts_with("waiting for approval"))
         })
         .await;
         waiting.insert(change_id);
@@ -1113,4 +1114,32 @@ async fn a_hosted_document_lands_scrubbed_on_the_remote_main(cx: &mut TestAppCon
         clear_document_sink(cx);
     });
     remove_view(&run_dir);
+}
+
+#[test]
+fn a_concurrent_document_change_is_a_conflict_directly_and_as_relayed() {
+    let write = request("run", 1, NOTES, "text", None);
+    let changed = LandingRefusal::Check {
+        check: "document-changed-test".to_string(),
+        message: "DOCUMENT_CHANGED: the document moved".to_string(),
+        failure: CheckFailure::DocumentChanged,
+    };
+    let relayed = LandingRefusal::relayed(changed.to_string());
+    assert_eq!(relayed.to_string(), changed.to_string());
+    for refusal in [changed, relayed] {
+        let result = Ok(LandingResult::Refused {
+            reasons: vec![refusal],
+        });
+        assert!(matches!(
+            crate::documents::landing_refusal(&write, &result),
+            DocumentRefusal::Conflict { .. }
+        ));
+    }
+    let other = Ok(LandingResult::Refused {
+        reasons: vec![LandingRefusal::relayed("secrets: found a key".to_string())],
+    });
+    assert!(!matches!(
+        crate::documents::landing_refusal(&write, &other),
+        DocumentRefusal::Conflict { .. }
+    ));
 }

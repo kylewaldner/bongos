@@ -870,7 +870,7 @@ async fn the_landed_handoff_passes_protected_changes_while_a_jobs_would_not(
     assert!(
         reasons
             .iter()
-            .any(|reason| reason.contains("only a person")),
+            .any(|reason| reason.to_string().contains("only a person")),
         "{reasons:?}"
     );
     job_side.assert_local_in_force();

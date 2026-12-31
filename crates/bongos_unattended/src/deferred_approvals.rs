@@ -10,12 +10,12 @@
 //! and halts the run again ([`restore`]).
 //!
 //! Only a verified window, where approvals are given, releases a halted task ([`release`], with a
-//! [`Releaser`]; any other caller is refused with [`APPROVALS_DEFERRED`]): the release swaps the
+//! [`Releaser`]; any other caller is refused with [`RepoError::ApprovalsDeferred`]): the release swaps the
 //! task's ref on the shared state at the version it read, counting the release in its body, so
 //! of two releases of one task exactly one goes through; then it appends the release to the log,
 //! resumes the run and appends the resume. A crash between the release and the resume is
 //! resumed by [`restore`]. Every approve and grant path of this engine refuses meanwhile with
-//! [`APPROVALS_DEFERRED`].
+//! [`RepoError::ApprovalsDeferred`].
 //!
 //! Nothing here turns itself on: the caller asks with the project's opened authority system. In
 //! this process the engine's changes of a run reach [`run_changed`] (also for every live run of a
@@ -32,7 +32,8 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_approvals::window::ProcessKind;
 use bongos_project_repo::{
-    AuthoritySystem, PeerIdentity, ProjectRepo, RecordWrite, SharedState, SharedWrites, StateError,
+    AuthoritySystem, PeerIdentity, ProjectRepo, RecordWrite, RepoError, SharedState, SharedWrites,
+    StateError,
 };
 use bongos_project_repo_model::authority::RecordKey;
 use bongos_unattended_model::decisions::{Decision, DecisionStatus};
@@ -44,8 +45,6 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use futures::FutureExt as _;
 use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
-
-pub use bongos_project_repo::APPROVALS_DEFERRED;
 
 /// The run's log of deferred-approval halts and releases, in its run directory: one JSON entry a
 /// line, only ever appended to.
@@ -234,7 +233,7 @@ pub fn pending_reasons(run: &str, state: &RunState, decisions: &[Decision]) -> V
 
 /// The text a halt for `reason` shows.
 pub fn halt_text(reason: &str) -> String {
-    format!("Waiting on you: {reason}; {APPROVALS_DEFERRED}")
+    format!("Waiting on you: {reason}; {}", RepoError::ApprovalsDeferred)
 }
 
 /// What the run waits on: its open deferred-approval halt first, as "needs you", then what its
@@ -351,15 +350,15 @@ pub enum Releaser {
 }
 
 impl Releaser {
-    /// The name of the person at the verified window, or [`APPROVALS_DEFERRED`].
+    /// The name of the person at the verified window, or [`RepoError::ApprovalsDeferred`].
     fn verified(self) -> Result<String> {
         let name = match self {
             Releaser::Window { person: _, name } => name,
             Releaser::Peer { identity, name } if identity.may_attest_person() => name,
-            Releaser::Peer { .. } | Releaser::Headless => bail!(APPROVALS_DEFERRED),
+            Releaser::Peer { .. } | Releaser::Headless => bail!(RepoError::ApprovalsDeferred),
         };
         if name.trim().is_empty() {
-            bail!(APPROVALS_DEFERRED);
+            bail!(RepoError::ApprovalsDeferred);
         }
         Ok(name)
     }
@@ -389,7 +388,7 @@ fn counted_release(body: &str) -> Result<String> {
     toml::to_string(&table).context("writing the task's ref")
 }
 
-/// Releases the halted `run` for `releaser`: refused with [`APPROVALS_DEFERRED`] unless it is a
+/// Releases the halted `run` for `releaser`: refused with [`RepoError::ApprovalsDeferred`] unless it is a
 /// verified window, and with [`NOT_HALTED`] when the log holds no open halt. With `task_ref`, the
 /// task's ref is swapped at the version just read, its release count one higher, so of two
 /// releases of one task the one whose swap loses is refused with [`RELEASED_ELSEWHERE`] and
@@ -474,7 +473,7 @@ pub fn halted_for_approval(system: &dyn AuthoritySystem, log: &DeferredLog) -> b
 
 /// What any path of this engine that is not a verified window's release is told when it would
 /// let the halted `run` go on: what [`release`] answers [`Releaser::Headless`]
-/// ([`APPROVALS_DEFERRED`]). `None` when the run is not halted for an approval.
+/// ([`RepoError::ApprovalsDeferred`]). `None` when the run is not halted for an approval.
 pub fn refusal(
     system: &dyn AuthoritySystem,
     log: &DeferredLog,
@@ -487,10 +486,10 @@ pub fn refusal(
     // A headless release is refused before it reads anything, so it answers at once.
     let refused = release(Releaser::Headless, None, log, run, at, |_| Ok(()))
         .now_or_never()
-        .unwrap_or_else(|| Err(anyhow!(APPROVALS_DEFERRED)));
+        .unwrap_or_else(|| Err(anyhow!(RepoError::ApprovalsDeferred)));
     Some(match refused {
         Err(error) => error.to_string(),
-        Ok(()) => APPROVALS_DEFERRED.to_string(),
+        Ok(()) => RepoError::ApprovalsDeferred.to_string(),
     })
 }
 
@@ -511,7 +510,8 @@ fn system_of(repo: &ProjectRepo, cx: &App) -> Result<Option<Arc<dyn AuthoritySys
 fn unopened_refusal(log: &DeferredLog, error: &anyhow::Error) -> Option<String> {
     log.open_halt().ok().flatten().map(|_| {
         format!(
-            "{APPROVALS_DEFERRED} (the project's authority could not be opened here: {error:#})"
+            "{} (the project's authority could not be opened here: {error:#})",
+            RepoError::ApprovalsDeferred
         )
     })
 }

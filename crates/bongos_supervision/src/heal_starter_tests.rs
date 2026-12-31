@@ -220,7 +220,10 @@ fn heal_starter_refuses_a_tier_the_table_lacks() {
     let fakes = Fakes::new(Some(TABLE));
     fakes.limits.lock().unwrap().fix_tier = Some("missing".into());
     let error = fakes.starter().start("p", &heal()).unwrap_err();
-    assert_eq!(error, "heal tier missing is not in the routing table");
+    assert_eq!(
+        error.to_string(),
+        "heal tier missing is not in the routing table"
+    );
     assert!(fakes.started.lock().unwrap().is_empty());
     assert!(fakes.authors.lock().unwrap().is_empty());
 }
@@ -233,6 +236,7 @@ fn heal_starter_refuses_a_runner_that_cannot_enforce_policy() {
     )));
     *fakes.blind_runner.lock().unwrap() = Some("codex".into());
     let error = fakes.starter().start("p", &heal()).unwrap_err();
+    let error = error.to_string();
     assert!(error.contains("heal tier review") && error.contains("cannot enforce"));
     assert!(fakes.started.lock().unwrap().is_empty());
 }

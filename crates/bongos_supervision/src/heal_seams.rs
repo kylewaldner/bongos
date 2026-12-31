@@ -3,6 +3,8 @@
 
 use std::sync::Mutex;
 
+use crate::heal_error::HealError;
+
 use bongos_supervision_model::bounds::EffectiveHeal;
 use bongos_supervision_model::heal::ActiveHeal;
 
@@ -50,7 +52,7 @@ pub trait HealBoundsSource: Send + Sync {
 /// Starts a heal. An error is a refusal or failure to start: the coordinator logs it and does not
 /// count the heal as started.
 pub trait HealStart: Send + Sync {
-    fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), String>;
+    fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), HealError>;
 }
 
 /// The default [`HealStart`]: keeps a "would heal" entry per heal.
@@ -70,7 +72,7 @@ impl WouldHeal {
 }
 
 impl HealStart for WouldHeal {
-    fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), String> {
+    fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), HealError> {
         log::info!(
             "supervision: would heal {} of {project} for {} ({})",
             heal.workflow,
@@ -88,14 +90,19 @@ impl HealStart for WouldHeal {
 /// Stops the try of a stalled node: the node's own retries follow.
 pub trait StallStops: Send + Sync {
     /// Stops the try of `node_key` (as `work#1` reads) of `run_id` as `Stalled`.
-    fn stop_stalled(&self, project: &str, run_id: &str, node_key: &str) -> Result<(), String>;
+    fn stop_stalled(&self, project: &str, run_id: &str, node_key: &str) -> Result<(), HealError>;
 }
 
 /// Stops nothing.
 pub struct NoStallStops;
 
 impl StallStops for NoStallStops {
-    fn stop_stalled(&self, _project: &str, _run_id: &str, _node_key: &str) -> Result<(), String> {
+    fn stop_stalled(
+        &self,
+        _project: &str,
+        _run_id: &str,
+        _node_key: &str,
+    ) -> Result<(), HealError> {
         Ok(())
     }
 }
@@ -110,7 +117,7 @@ pub trait OverrunStops: Send + Sync {
         run_id: &str,
         node_key: &str,
         stop: bongos_workflow_model::StopOptions,
-    ) -> Result<(), String>;
+    ) -> Result<(), HealError>;
 }
 
 /// Stops nothing: every stop is refused, so it is recorded as refused.
@@ -123,8 +130,8 @@ impl OverrunStops for NoOverrunStops {
         _run_id: &str,
         _node_key: &str,
         _stop: bongos_workflow_model::StopOptions,
-    ) -> Result<(), String> {
-        Err("no engine stops tries in this process".into())
+    ) -> Result<(), HealError> {
+        Err(HealError::NoTryStops)
     }
 }
 
@@ -192,14 +199,13 @@ impl HealBudgets for NoHealBudgets {
 
 /// Sets the heal count of a job in the ledger.
 pub trait JobHeals: Send + Sync {
-    fn set_heals(&self, project: &str, job: &str, heals: u32) -> Result<(), String>;
+    fn set_heals(&self, project: &str, job: &str, heals: u32) -> Result<(), HealError>;
 }
 
 impl JobHeals for bongos_unattended::Ledger {
-    fn set_heals(&self, _project: &str, job: &str, heals: u32) -> Result<(), String> {
-        bongos_unattended::Ledger::set_heals(self, job, heals)
-            .map(|_| ())
-            .map_err(|error| format!("{error:#}"))
+    fn set_heals(&self, _project: &str, job: &str, heals: u32) -> Result<(), HealError> {
+        bongos_unattended::Ledger::set_heals(self, job, heals)?;
+        Ok(())
     }
 }
 
@@ -207,7 +213,7 @@ impl JobHeals for bongos_unattended::Ledger {
 pub struct NoJobHeals;
 
 impl JobHeals for NoJobHeals {
-    fn set_heals(&self, _project: &str, _job: &str, _heals: u32) -> Result<(), String> {
+    fn set_heals(&self, _project: &str, _job: &str, _heals: u32) -> Result<(), HealError> {
         Ok(())
     }
 }
@@ -217,15 +223,15 @@ impl JobHeals for NoJobHeals {
 /// `project.toml`.
 pub trait DefinitionHeal: Send + Sync {
     /// Flips the workflow's `enabled`; the new value.
-    fn toggle(&self, project: &str, workflow: &str) -> Result<bool, String>;
+    fn toggle(&self, project: &str, workflow: &str) -> Result<bool, HealError>;
 }
 
 /// The definition edit is not available yet.
 pub struct NoDefinitionEdit;
 
 impl DefinitionHeal for NoDefinitionEdit {
-    fn toggle(&self, _project: &str, _workflow: &str) -> Result<bool, String> {
-        Err("editing a workflow definition's [heal] enabled is not available yet".into())
+    fn toggle(&self, _project: &str, _workflow: &str) -> Result<bool, HealError> {
+        Err(HealError::DefinitionEditUnavailable)
     }
 }
 
@@ -261,7 +267,7 @@ impl QueuedStallStops {
 }
 
 impl StallStops for QueuedStallStops {
-    fn stop_stalled(&self, _project: &str, run_id: &str, node_key: &str) -> Result<(), String> {
+    fn stop_stalled(&self, _project: &str, run_id: &str, node_key: &str) -> Result<(), HealError> {
         self.queue
             .lock()
             .unwrap_or_else(|error| error.into_inner())

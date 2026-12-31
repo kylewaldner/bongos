@@ -10,13 +10,14 @@ use futures::executor::block_on;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
+use crate::LandingWait;
 use crate::check_fakes::{FakeAmender, FakeCheck, replace_in, write_in};
 use crate::landing::ProbePoint;
 use crate::test_support::{
     add_task, fixture_project, land, land_as, landed, main_commit, new_copy, request, run_git,
     start, task_with_todos, write_definition,
 };
-use crate::{CheckPhase, LandMode, LandRequest, LandingEvent, LandingResult, UNSAVED_EDITS};
+use crate::{CheckPhase, LandMode, LandRequest, LandingEvent, LandingResult};
 
 fn head(copy: &crate::WorkingCopy, repo: &crate::ProjectRepo) -> String {
     block_on(repo.git().rev_parse(&copy.path, "HEAD")).unwrap()
@@ -107,7 +108,9 @@ fn an_amending_check_that_amends_twice_in_a_row_gives_no_verdict() {
     assert_eq!(
         land(&repo, &copy, &author),
         LandingResult::NoVerdict {
-            reason: format!("restless: {}", crate::KEEPS_AMENDING)
+            reason: LandingWait::KeepsAmending {
+                check: "restless".to_string()
+            }
         }
     );
     assert_eq!(main_commit(&repo), old);
@@ -180,10 +183,12 @@ fn amendments_outside_their_bounds_give_no_verdict_and_commit_nothing() {
             panic!("{case}: expected no verdict, got {result:?}");
         };
         assert!(
-            reason.starts_with("rebalance: amendment outside its bounds"),
+            reason
+                .to_string()
+                .starts_with("rebalance: amendment outside its bounds"),
             "{case}: {reason}"
         );
-        assert!(reason.contains(named), "{case}: {reason}");
+        assert!(reason.to_string().contains(named), "{case}: {reason}");
         assert_eq!(main_commit(&repo), old, "{case}");
         let row = repo.change(&copy.change_id).unwrap().unwrap();
         assert!(row.amend_commits.is_empty(), "{case}");
@@ -264,7 +269,7 @@ fn dropping_amendments_while_the_working_copy_has_unsaved_edits_waits_and_loses_
     assert_eq!(
         second_result.unwrap(),
         LandingResult::NoVerdict {
-            reason: UNSAVED_EDITS.to_string()
+            reason: LandingWait::UnsavedEdits
         }
     );
     // Nothing is lost: the typed file, and the amend commit still on the branch.
@@ -382,7 +387,7 @@ fn an_amend_commit_the_working_copy_cannot_fast_forward_to_is_not_listed() {
     assert_eq!(
         land(&repo, &copy, &author),
         LandingResult::NoVerdict {
-            reason: UNSAVED_EDITS.to_string()
+            reason: LandingWait::UnsavedEdits
         }
     );
     assert_eq!(main_commit(&repo), old);
@@ -513,8 +518,10 @@ fn a_task_started_while_the_change_waits_sends_it_back_to_have_its_amendment_red
         panic!("expected no verdict, got {result:?}");
     };
     assert!(
-        reason.starts_with("rebalance: amendment outside its bounds")
-            && reason.contains("backfill"),
+        reason
+            .to_string()
+            .starts_with("rebalance: amendment outside its bounds")
+            && reason.to_string().contains("backfill"),
         "{reason}"
     );
     assert_eq!(*amender.times.lock(), 0, "the amendment ran twice");

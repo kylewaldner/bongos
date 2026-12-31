@@ -15,6 +15,7 @@ use bongos_project_repo_model::moves::{MovePlan, is_plain_name};
 use bongos_project_repo_model::{Author, TaskStateRecord};
 use serde::{Deserialize, Serialize};
 
+use crate::outcome::LandingRefusal;
 use crate::router::FileOp;
 use crate::state::{StateRead, StateTx};
 use crate::state_ops::StateOp;
@@ -406,7 +407,7 @@ pub(crate) enum Gate {
     Go,
     /// The target has not landed yet: the reason shown while waiting.
     Wait(String),
-    Refuse(String),
+    Refuse(LandingRefusal),
 }
 
 /// The gate of `change_id`: a move's source removal goes on only once its target landed.
@@ -424,16 +425,11 @@ pub(crate) fn gate(read: &StateRead, change_id: &str) -> Result<Gate> {
             MovePhase::Refused
             | MovePhase::RollingBack
             | MovePhase::RolledBack
-            | MovePhase::NeedsYou => Gate::Refuse(format!(
-                "move {} did not land in {}{}",
-                record.move_id,
-                record.plan.target.title,
-                record
-                    .problem
-                    .as_ref()
-                    .map(|problem| format!(": {problem}"))
-                    .unwrap_or_default()
-            )),
+            | MovePhase::NeedsYou => Gate::Refuse(LandingRefusal::MoveDidNotLand {
+                move_id: record.move_id,
+                target: record.plan.target.title,
+                problem: record.problem,
+            }),
         });
     }
     Ok(Gate::Go)
