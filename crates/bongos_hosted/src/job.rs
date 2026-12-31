@@ -39,6 +39,7 @@
 
 use std::time::Duration;
 
+use bongos_engine_protocol::exit::ExitClass;
 use bongos_hosted_model::note::EndClass;
 use serde_json::Value;
 
@@ -59,12 +60,12 @@ pub const GIVE_BACK_KEY: &str = "give_back";
 pub const HEALING_KEY: &str = "healing";
 
 /// The lane came to rest: it stopped (or paused) at a job boundary.
-pub const EXIT_AT_REST: i32 = 0;
+pub const EXIT_AT_REST: i32 = ExitClass::Done.code();
 /// The lane halted, or the host could not be read or stopped.
-pub const EXIT_FAILED: i32 = 1;
+pub const EXIT_FAILED: i32 = ExitClass::Refused.code();
 /// The job never started working: the host, the give-back, the preparation, the preflight or the
 /// lane start failed.
-pub const EXIT_NOT_READY: i32 = 3;
+pub const EXIT_NOT_READY: i32 = ExitClass::HostStart.code();
 
 /// The wait reason of a lane on a runner that holds its task while it starts the task's worktree.
 pub const RUNNER_STARTS_TASK: &str = "starting the task's worktree on this runner";
