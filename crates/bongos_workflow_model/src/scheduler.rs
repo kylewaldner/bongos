@@ -249,6 +249,14 @@ pub enum Command {
         state: EndState,
         failure: Option<Failure>,
     },
+    /// The run reached a `give_back` end of the definition and nothing else runs: the engine
+    /// hands the task back to its queue with the end's `reason` instead of failing the run.
+    GiveBack {
+        end: String,
+        /// The key whose result routed to the end.
+        from: NodeKey,
+        reason: String,
+    },
 }
 
 /// A failed branch.
@@ -302,6 +310,8 @@ pub struct ReachedEnd {
     /// The key whose result routed there.
     pub from: NodeKey,
     pub promised: Vec<Outcome>,
+    /// The end's own text.
+    pub reason: Option<String>,
 }
 
 /// Where every live branch of a run stands. Keys of a branch cancelled by a join `any` appear only
@@ -547,6 +557,13 @@ fn finish(plan: &Plan) -> Command {
             None,
             "the run reached no end",
         ));
+    }
+    if let Some(end) = plan.ends.iter().find(|end| end.kind == EndKind::GiveBack) {
+        return Command::GiveBack {
+            end: end.end.clone(),
+            from: end.from.clone(),
+            reason: end.reason.clone().unwrap_or_default(),
+        };
     }
     if let Some((outcome, end)) = plan.missing_outcomes().first() {
         return failed(Failure::new(
@@ -1252,6 +1269,7 @@ impl<'a> Walk<'a> {
                 kind: end.kind,
                 from: from.clone(),
                 promised: end.outcomes.clone(),
+                reason: end.reason.clone(),
             };
             if end.kind == EndKind::Failure {
                 let failed = Failed::End {

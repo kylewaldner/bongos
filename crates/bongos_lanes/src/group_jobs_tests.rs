@@ -760,6 +760,7 @@ fn held_claim(item: &str) -> String {
             ending: None,
             limit_ends: 0,
             usage_ends: 0,
+            give_backs: 0,
         }),
         ..TaskClaim::default()
     };

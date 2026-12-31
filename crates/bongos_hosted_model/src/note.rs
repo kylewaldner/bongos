@@ -68,6 +68,9 @@ pub enum EndClass {
     UsageLimit,
     /// A fan-out found no free hosted job under its wait policy, and the run was given back.
     FanWaited,
+    /// The workflow reached a `give_back` end: the task goes back to the queue, and the try does
+    /// not count.
+    GivenBack,
 }
 
 /// The note a given-back task keeps on its claim for the next run.
@@ -96,6 +99,10 @@ pub struct HostedNote {
     /// 0 when none. A usage limit with a reset time and any counted end clear it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub usage_ends: u32,
+    /// The workflow give-backs in a row on this task, kept across tree changes; 0 when none.
+    /// Any other end clears it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub give_backs: u32,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -154,7 +161,7 @@ pub fn after(prev: Option<&HostedNote>, end: RunEnd, tree: &str) -> HostedNote {
         (0, 0, carried_limit_ends.saturating_add(1))
     } else {
         let limit_ends = if progressed { 0 } else { carried_limit_ends };
-        let (attempts, cancels) = if end.usage_limit {
+        let (attempts, cancels) = if end.usage_limit || end.class == EndClass::GivenBack {
             (attempts, cancels)
         } else if end.cancel_recorded {
             let cancels = cancels.saturating_add(1);
@@ -172,10 +179,14 @@ pub fn after(prev: Option<&HostedNote>, end: RunEnd, tree: &str) -> HostedNote {
     let carried_usage_ends = prev.map_or(0, |prev| prev.usage_ends);
     let usage_ends = match (end.class, end.reset) {
         (EndClass::UsageLimit, UsageReset::NotNamed) => carried_usage_ends.saturating_add(1),
-        (EndClass::UsageLimit, UsageReset::Unknown) | (EndClass::FanWaited, _) => {
-            carried_usage_ends
-        }
+        (EndClass::UsageLimit, UsageReset::Unknown)
+        | (EndClass::FanWaited | EndClass::GivenBack, _) => carried_usage_ends,
         _ => 0,
+    };
+    let give_backs = if end.class == EndClass::GivenBack {
+        prev.map_or(0, |prev| prev.give_backs).saturating_add(1)
+    } else {
+        0
     };
     HostedNote {
         attempts,
@@ -186,16 +197,23 @@ pub fn after(prev: Option<&HostedNote>, end: RunEnd, tree: &str) -> HostedNote {
         ending: None,
         limit_ends,
         usage_ends,
+        give_backs,
     }
 }
 
 /// Whether the task of `note` has had `max_attempts` tries or more, `max_limit_ends`
 /// time-limit ends that made progress, or `max_attempts` usage-limit ends in a row with no
-/// reset time.
-pub fn reached(note: &HostedNote, max_attempts: u32, max_limit_ends: u32) -> bool {
+/// reset time, or `max_give_backs` workflow give-backs in a row.
+pub fn reached(
+    note: &HostedNote,
+    max_attempts: u32,
+    max_limit_ends: u32,
+    max_give_backs: u32,
+) -> bool {
     note.attempts >= max_attempts
         || note.limit_ends >= max_limit_ends
         || note.usage_ends >= max_attempts
+        || note.give_backs >= max_give_backs
 }
 
 #[cfg(test)]
@@ -264,6 +282,7 @@ mod tests {
                 ending: Some(ending),
                 limit_ends: 2,
                 usage_ends: 1,
+                give_backs: 2,
             };
             let json = serde_json::to_string(&note).unwrap();
             assert_eq!(serde_json::from_str::<HostedNote>(&json).unwrap(), note);
@@ -290,7 +309,7 @@ mod tests {
     }
 
     fn reached_with(note: &HostedNote, max_attempts: u32, max_limit_ends: u32) -> bool {
-        reached(note, max_attempts, max_limit_ends)
+        reached(note, max_attempts, max_limit_ends, 3)
     }
 
     #[test]
@@ -349,7 +368,7 @@ mod tests {
     fn three_usage_limit_ends_with_no_reset_time_reach_the_stop() {
         let mut note = after(None, no_reset_limit(), "tree-a");
         for step in 1..=3 {
-            assert_eq!(reached(&note, 3, 6), step == 3, "after end {step}");
+            assert_eq!(reached(&note, 3, 6, 3), step == 3, "after end {step}");
             assert_eq!((note.attempts, note.usage_ends), (0, step));
             if step < 3 {
                 note = after(Some(&note), no_reset_limit(), "tree-a");
@@ -391,7 +410,7 @@ mod tests {
         assert_eq!(note.usage_ends, 2);
         let reset = after(Some(&note), usage_limit(), "tree-a");
         assert_eq!(reset.usage_ends, 0);
-        assert!(!reached(&reset, 3, 6));
+        assert!(!reached(&reset, 3, 6, 3));
     }
 
     #[test]
@@ -420,8 +439,8 @@ mod tests {
         let third = after(Some(&second), end(EndClass::JobTimeLimit), "tree-a");
         assert_eq!([first.attempts, second.attempts, third.attempts], [1, 2, 3]);
         assert_eq!(third.class, EndClass::JobTimeLimit);
-        assert!(!reached(&second, 3, 6));
-        assert!(reached(&third, 3, 6));
+        assert!(!reached(&second, 3, 6, 3));
+        assert!(reached(&third, 3, 6, 3));
     }
 
     #[test]

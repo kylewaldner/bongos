@@ -517,7 +517,12 @@ struct HaltedRecord {
 }
 
 /// The released records kept halted with a note that reached `max_attempts`, by task.
-fn halted_records(records: &Records, max_attempts: u32, max_limit_ends: u32) -> Vec<HaltedRecord> {
+fn halted_records(
+    records: &Records,
+    max_attempts: u32,
+    max_limit_ends: u32,
+    max_give_backs: u32,
+) -> Vec<HaltedRecord> {
     let mut halted: Vec<HaltedRecord> = records
         .iter()
         .filter_map(|(key, stored)| {
@@ -529,11 +534,13 @@ fn halted_records(records: &Records, max_attempts: u32, max_limit_ends: u32) -> 
                 return None;
             }
             let note = note_of(&table)?;
-            note::reached(&note, max_attempts, max_limit_ends).then(|| HaltedRecord {
-                task: task.clone(),
-                version: stored.version.clone(),
-                table,
-                note,
+            note::reached(&note, max_attempts, max_limit_ends, max_give_backs).then(|| {
+                HaltedRecord {
+                    task: task.clone(),
+                    version: stored.version.clone(),
+                    table,
+                    note,
+                }
             })
         })
         .collect();
@@ -1280,7 +1287,12 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
             .or_else(|| prev.as_ref().map(|prev| prev.tree.clone()))
             .unwrap_or_default();
         let written = note::after(prev.as_ref(), end, &tree);
-        let halted = note::reached(&written, timing.max_attempts, timing.max_limit_ends);
+        let halted = note::reached(
+            &written,
+            timing.max_attempts,
+            timing.max_limit_ends,
+            timing.max_give_backs,
+        );
         // With self-healing on, the stop is filed before the cede, which then writes the kept
         // halted record held by the item: a crash between the two leaves the claim, and the next
         // pass folds into the same item and cedes.
@@ -1430,7 +1442,12 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         _ => BTreeSet::new(),
     };
     let mut kept: Vec<(String, HostedNote)> = Vec::new();
-    for record in halted_records(input.records, timing.max_attempts, timing.max_limit_ends) {
+    for record in halted_records(
+        input.records,
+        timing.max_attempts,
+        timing.max_limit_ends,
+        timing.max_give_backs,
+    ) {
         if !healing || remote_error {
             kept.push((record.task, record.note));
             continue;

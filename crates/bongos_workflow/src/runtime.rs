@@ -3188,6 +3188,10 @@ impl<R: Runner> Runtime<R> {
                     note: None,
                 });
             }
+            Command::GiveBack { end, reason, .. } => {
+                let id = self.runs[index].id.clone();
+                self.give_back(&id, "given-back".into(), format!("{end}: {reason}"));
+            }
             Command::Spread { fan, keys } => {
                 return (true, self.spread(index, fan, keys, freeze));
             }

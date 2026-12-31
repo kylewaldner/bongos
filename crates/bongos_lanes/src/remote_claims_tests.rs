@@ -2596,6 +2596,7 @@ fn hosted_note(attempts: u32, tree: &str) -> HostedNote {
         ending: None,
         limit_ends: 0,
         usage_ends: 0,
+        give_backs: 0,
     }
 }
 
@@ -3001,7 +3002,7 @@ async fn three_give_backs_with_an_unchanged_tree_reach_three_attempts(_cx: &mut 
         if index == 2 {
             let note = last.as_ref().unwrap();
             assert_eq!(note.attempts, 3);
-            assert!(reached(note, 3, 6));
+            assert!(reached(note, 3, 6, 3));
         }
     }
     // The tree changed on the fourth run, and a time-limit end that made progress is no try: the
@@ -3307,6 +3308,7 @@ fn class_at(end: RunEnd, tree: Option<&str>, max_attempts: u32) -> ClaimClass {
         tree,
         max_attempts,
         max_limit_ends: 6,
+        max_give_backs: 3,
     }
 }
 
@@ -3978,7 +3980,7 @@ async fn a_class_release_that_reaches_max_attempts_keeps_the_task_halted(_cx: &m
     let record = task_claim(&remote, "t1").unwrap();
     let note = record.note.clone().unwrap();
     assert_eq!(note.attempts, 3);
-    assert!(reached(&note, 3, 6));
+    assert!(reached(&note, 3, 6, 3));
     assert_eq!(
         record.kept().map(|kept| kept.state),
         Some(OwnerState::Halted)
@@ -4005,7 +4007,7 @@ async fn a_class_release_that_reaches_max_attempts_keeps_done_work_done(_cx: &mu
     let record = task_claim(&remote, "t1").unwrap();
     let note = record.note.clone().unwrap();
     assert_eq!(note.attempts, 3);
-    assert!(reached(&note, 3, 6));
+    assert!(reached(&note, 3, 6, 3));
     assert_eq!(record.kept().map(|kept| kept.state), Some(OwnerState::Done));
 }
 

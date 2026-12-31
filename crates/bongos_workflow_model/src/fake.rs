@@ -222,6 +222,21 @@ impl FakeRunner {
                 failure: failure.clone(),
                 note: None,
             }),
+            // The runtime records the give-back and its cancel ends the run Failed.
+            Command::GiveBack {
+                end, from, reason, ..
+            } => {
+                let text = format!("{end}: {reason}");
+                self.events.push(Event::Ended {
+                    state: EndState::Failed,
+                    failure: Some(Failure::new(
+                        FailureReason::InterruptedNotResumed,
+                        Some(from.clone()),
+                        text.clone(),
+                    )),
+                    note: Some(text),
+                });
+            }
             Command::ChooseWidth {
                 fan,
                 min,
