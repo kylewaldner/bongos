@@ -8,25 +8,27 @@ use crate::core::heal_error::HealError;
 use bongos_supervision_model::bounds::EffectiveHeal;
 use bongos_supervision_model::heal::ActiveHeal;
 
-pub use crate::core::run_facts::{RunFacts, RunFactsSource};
+pub(crate) use crate::core::run_facts::RunFacts;
 
 /// The effective `[heal]` bounds of a workflow (definition, project and app layers settled).
-pub trait HealBoundsSource: Send + Sync {
+pub(crate) trait HealBoundsSource: Send + Sync {
     fn effective(&self, project: &str, workflow: &str) -> EffectiveHeal;
 }
 
 /// Starts a heal. An error is a refusal or failure to start: the coordinator logs it and does not
 /// count the heal as started.
-pub trait HealStart: Send + Sync {
+pub(crate) trait HealStart: Send + Sync {
     fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), HealError>;
 }
 
 /// The default [`HealStart`]: keeps a "would heal" entry per heal.
 #[derive(Default)]
-pub struct WouldHeal {
+#[cfg(test)]
+pub(crate) struct WouldHeal {
     entries: Mutex<Vec<(String, ActiveHeal)>>,
 }
 
+#[cfg(test)]
 impl WouldHeal {
     /// Every heal that would have started, as `(project, heal)`.
     pub fn entries(&self) -> Vec<(String, ActiveHeal)> {
@@ -37,6 +39,7 @@ impl WouldHeal {
     }
 }
 
+#[cfg(test)]
 impl HealStart for WouldHeal {
     fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), HealError> {
         log::info!(
@@ -54,27 +57,13 @@ impl HealStart for WouldHeal {
 }
 
 /// Stops the try of a stalled node: the node's own retries follow.
-pub trait StallStops: Send + Sync {
+pub(crate) trait StallStops: Send + Sync {
     /// Stops the try of `node_key` (as `work#1` reads) of `run_id` as `Stalled`.
     fn stop_stalled(&self, project: &str, run_id: &str, node_key: &str) -> Result<(), HealError>;
 }
 
-/// Stops nothing.
-pub struct NoStallStops;
-
-impl StallStops for NoStallStops {
-    fn stop_stalled(
-        &self,
-        _project: &str,
-        _run_id: &str,
-        _node_key: &str,
-    ) -> Result<(), HealError> {
-        Ok(())
-    }
-}
-
 /// Stops the try of a node whose overrun line fired.
-pub trait OverrunStops: Send + Sync {
+pub(crate) trait OverrunStops: Send + Sync {
     /// Stops the try of `node_key` (as `work#1` reads) of `run_id` as `Overrun`, with `stop`.
     /// An error is a refusal: the run or the try has ended, and nothing was stopped.
     fn stop_overrun(
@@ -87,7 +76,7 @@ pub trait OverrunStops: Send + Sync {
 }
 
 /// Stops nothing: every stop is refused, so it is recorded as refused.
-pub struct NoOverrunStops;
+pub(crate) struct NoOverrunStops;
 
 impl OverrunStops for NoOverrunStops {
     fn stop_overrun(
@@ -102,12 +91,12 @@ impl OverrunStops for NoOverrunStops {
 }
 
 /// Whether an overrun line's test still fires on the watch snapshot.
-pub trait OverrunFiring: Send + Sync {
+pub(crate) trait OverrunFiring: Send + Sync {
     fn fires(&self, project: &str, run_id: &str, key: &str) -> bool;
 }
 
 /// Knows of no snapshot: no test is said to fire, so nothing is restarted.
-pub struct NoOverrunFiring;
+pub(crate) struct NoOverrunFiring;
 
 impl OverrunFiring for NoOverrunFiring {
     fn fires(&self, _project: &str, _run_id: &str, _key: &str) -> bool {
@@ -117,7 +106,7 @@ impl OverrunFiring for NoOverrunFiring {
 
 /// What the coordinator needs for the overrun stop and restart rules.
 #[derive(Clone)]
-pub struct OverrunSeams {
+pub(crate) struct OverrunSeams {
     pub stops: std::sync::Arc<dyn OverrunStops>,
     pub firing: std::sync::Arc<dyn OverrunFiring>,
     /// `watch.interval_seconds`, in milliseconds: at most one stop per interval.
@@ -135,12 +124,12 @@ impl Default for OverrunSeams {
 }
 
 /// A project's bound on the heals of a stop, shared by the passes of its coordinator.
-pub type SharedHealBudget =
+pub(crate) type SharedHealBudget =
     std::sync::Arc<Mutex<Box<dyn bongos_hosted_model::healing::HealBudget + Send>>>;
 
 /// The bound on the heals of a stop kept with its fix-queue item, so every engine counts the same
 /// heals (`[self_healing]` of the project's hosted settings).
-pub trait HealBudgets: Send + Sync {
+pub(crate) trait HealBudgets: Send + Sync {
     /// The budget heals of `project` begin through; `None` while self-healing is off or its queue
     /// is not ready, and the coordinator then bounds heals by its own count only.
     fn budget(&self, project: &str) -> Option<SharedHealBudget>;
@@ -150,21 +139,8 @@ pub trait HealBudgets: Send + Sync {
     fn claims(&self, project: &str) -> Option<SharedHealBudget>;
 }
 
-/// No budget: heals are bounded by the coordinator's own count only.
-pub struct NoHealBudgets;
-
-impl HealBudgets for NoHealBudgets {
-    fn budget(&self, _project: &str) -> Option<SharedHealBudget> {
-        None
-    }
-
-    fn claims(&self, _project: &str) -> Option<SharedHealBudget> {
-        None
-    }
-}
-
 /// Sets the heal count of a job in the ledger.
-pub trait JobHeals: Send + Sync {
+pub(crate) trait JobHeals: Send + Sync {
     fn set_heals(&self, project: &str, job: &str, heals: u32) -> Result<(), HealError>;
 }
 
@@ -175,26 +151,20 @@ impl JobHeals for bongos_unattended::Ledger {
     }
 }
 
-/// Does not count anywhere.
-pub struct NoJobHeals;
-
-impl JobHeals for NoJobHeals {
-    fn set_heals(&self, _project: &str, _job: &str, _heals: u32) -> Result<(), HealError> {
-        Ok(())
-    }
-}
-
 /// Changes `[heal] enabled` of a workflow definition as a person's quick edit, or, for a shipped
 /// or user-level definition, writes `[heal.workflow.<name>] enabled` in the project's
 /// `project.toml`.
-pub trait DefinitionHeal: Send + Sync {
+#[cfg(test)]
+pub(crate) trait DefinitionHeal: Send + Sync {
     /// Flips the workflow's `enabled`; the new value.
     fn toggle(&self, project: &str, workflow: &str) -> Result<bool, HealError>;
 }
 
 /// The definition edit is not available yet.
-pub struct NoDefinitionEdit;
+#[cfg(test)]
+pub(crate) struct NoDefinitionEdit;
 
+#[cfg(test)]
 impl DefinitionHeal for NoDefinitionEdit {
     fn toggle(&self, _project: &str, _workflow: &str) -> Result<bool, HealError> {
         Err(HealError::DefinitionEditUnavailable)
@@ -205,7 +175,7 @@ impl DefinitionHeal for NoDefinitionEdit {
 /// on the router's thread, queues each stop, and [`Self::apply`] (called where the participant
 /// has the engine handle) stops the tries.
 #[derive(Default)]
-pub struct QueuedStallStops {
+pub(crate) struct QueuedStallStops {
     queue: Mutex<Vec<(String, String)>>,
 }
 

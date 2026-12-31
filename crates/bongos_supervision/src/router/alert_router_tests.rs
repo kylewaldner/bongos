@@ -738,7 +738,7 @@ fn the_state_writer_store_commits_every_row_in_one_transaction() {
 
 #[test]
 fn the_wake_setting_names_three_policies() {
-    use crate::Wake;
+    use crate::supervision_settings::Wake;
     assert_eq!(Wake::parse("alerts"), Wake::Alerts);
     assert_eq!(Wake::parse(" Jobs "), Wake::Jobs);
     assert_eq!(Wake::parse("never"), Wake::Never);

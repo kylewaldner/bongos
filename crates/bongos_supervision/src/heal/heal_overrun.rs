@@ -54,20 +54,9 @@ const STOP_REFUSED: &str = "overrun: stop refused";
 
 /// The row `supervision/overrun/dismissed/<run id>`: who dismissed the run as legitimately long.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Dismissal {
+pub(crate) struct Dismissal {
     pub by: String,
     pub at: Timestamp,
-}
-
-/// What `overrun: status` reads from the rows.
-#[derive(Debug, Clone, PartialEq)]
-pub struct OverrunStatus {
-    /// `heal.overrun_cancel` for the project (its app or project layer).
-    pub cancel_on: bool,
-    /// The overrun lines and stops in the heal log, newest first.
-    pub records: Vec<HealLogRow>,
-    /// The stop rows, by task or run id.
-    pub stops: BTreeMap<String, OverrunStop>,
 }
 
 /// `heal.overrun_cancel` with the project layer over the app layer (`app_cancel`).
@@ -317,27 +306,6 @@ impl Coordinator {
         ])?)
     }
 
-    /// What `overrun: status` reads from the rows: whether stops are on, the recent overrun
-    /// records and the stop rows.
-    pub fn overrun_status(&self, workflow: &str) -> Result<OverrunStatus, String> {
-        let mut records: Vec<(u64, HealLogRow)> = self
-            .store
-            .scan(HEAL_NAMESPACE, bongos_supervision_model::heal::LOG_PREFIX)?
-            .iter()
-            .filter_map(|(key, value)| {
-                let n = key.rsplit('/').next()?.parse::<u64>().ok()?;
-                Some((n, HealLogRow::from_json(json_of(value)?).ok()?))
-            })
-            .filter(|(_, row)| row.is_overrun_record())
-            .collect();
-        records.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
-        Ok(OverrunStatus {
-            cancel_on: self.overrun_cancel(workflow),
-            records: records.into_iter().map(|(_, row)| row).collect(),
-            stops: self.overrun_stops()?,
-        })
-    }
-
     /// The fix of the overrun heal `heal` landed as `landed` while its run is live: the restart
     /// rule, else the heal ends "landed". Called with the pass lock held.
     pub(crate) fn overrun_landed(
@@ -536,7 +504,9 @@ pub(crate) fn overrun_triage(
 }
 
 /// The brief's overrun section of `heal`, when it is an overrun heal.
-pub fn overrun_brief(heal: &ActiveHeal) -> Option<bongos_supervision_model::brief::OverrunBrief> {
+pub(crate) fn overrun_brief(
+    heal: &ActiveHeal,
+) -> Option<bongos_supervision_model::brief::OverrunBrief> {
     let text = heal.overrun_line.clone()?;
     let values = overrun::read_line(&heal.run, &heal.key, &text)
         .map(|line| line.values)

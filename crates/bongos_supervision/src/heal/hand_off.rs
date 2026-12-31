@@ -15,7 +15,7 @@ use crate::supervision_rows::SupervisionRows;
 use crate::watch::watcher_host::write_atomic;
 
 /// The folder of the state folder a hand-off is written in.
-pub const HAND_OFF_FOLDER: &str = "supervision";
+pub(crate) const HAND_OFF_FOLDER: &str = "supervision";
 
 /// A decision waiting for a person, as plain data (the caller reads it from the ledger).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,7 +26,7 @@ pub struct OpenDecision {
 
 /// What a hand-off is rendered from.
 #[derive(Debug, Clone)]
-pub struct HandOffInput<'a> {
+pub(crate) struct HandOffInput<'a> {
     pub sections: &'a SupervisionSections,
     pub rows: &'a SupervisionRows,
     pub decisions: &'a [OpenDecision],
@@ -39,7 +39,7 @@ pub struct HandOffInput<'a> {
 }
 
 /// `hand-off-<YYYYMMDD-HHMM>.md` for `now` (UTC).
-pub fn file_name(now: Timestamp) -> String {
+pub(crate) fn file_name(now: Timestamp) -> String {
     let stamp: String = format_time(now)
         .chars()
         .filter(|c| *c != '-' && *c != ':')
@@ -49,7 +49,7 @@ pub fn file_name(now: Timestamp) -> String {
 }
 
 /// `<state dir>/supervision/hand-off-<YYYYMMDD-HHMM>.md`.
-pub fn path_in(state_dir: &Path, now: Timestamp) -> PathBuf {
+pub(crate) fn path_in(state_dir: &Path, now: Timestamp) -> PathBuf {
     state_dir.join(HAND_OFF_FOLDER).join(file_name(now))
 }
 
@@ -73,7 +73,7 @@ fn section(out: &mut String, title: &str, lines: Vec<String>) {
 }
 
 /// The markdown body of the hand-off.
-pub fn render(input: &HandOffInput<'_>) -> String {
+pub(crate) fn render(input: &HandOffInput<'_>) -> String {
     let sections = input.sections;
     let mut out = format!("# Hand-off {}\n\n", format_time(input.now));
     out.push_str(&format!(
@@ -214,10 +214,10 @@ pub fn render(input: &HandOffInput<'_>) -> String {
 }
 
 /// Renders the hand-off and writes it under `state_dir` as of `now`; returns the file's path.
-pub fn write(state_dir: &Path, input: &HandOffInput<'_>) -> Result<PathBuf, String> {
+pub(crate) fn write(state_dir: &Path, input: &HandOffInput<'_>) -> Result<PathBuf, String> {
     let path = path_in(state_dir, input.now);
     write_atomic(&path, render(input).as_bytes()).map_err(|error| error.to_string())?;
     Ok(path)
 }
 
-pub use crate::core::heal_hub::HandOffRun;
+pub(crate) use crate::core::heal_hub::HandOffRun;

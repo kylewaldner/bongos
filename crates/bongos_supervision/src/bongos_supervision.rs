@@ -8,7 +8,7 @@
 //! changes.
 
 pub mod compatibility_mark;
-pub mod core;
+pub(crate) mod core;
 pub mod declaration_edit;
 pub mod heal;
 pub mod roll;
@@ -58,55 +58,20 @@ use bongos_project_repo::{
 use gpui::App;
 use settings::{Settings as _, SettingsStore};
 
+use compatibility_mark::CompatibilityMarkCheck;
+use core::heal_hub::HealHubGlobal;
+use heal::heal_approval::{Switch, register_heal_hooks};
+use heal::heal_command_engine::HealCommand;
+use heal::heal_exporter::HealExporter;
+use heal::heal_guard::register_heal_guard;
+use heal::heal_tiers::HealTiers;
+use roll::roll_rollout::Agreement;
+use supervision_settings::WatchSettings;
+use unattended_protected::register_unattended_protected;
+
 pub use bongos_supervision_model;
-pub use compatibility_mark::{
-    COMPATIBILITY_MARK_CHECK, CompatibilityMarkCheck, compatibility_mark_outcome,
-};
-pub use core::heal_hub::{HealHub, HealHubGlobal};
-pub use heal::hand_off::{HandOffInput, HandOffRun, OpenDecision};
-pub use heal::heal_approval::{
-    HEALER_NOTES_HOOK, HEALER_PROTECTED_HOOK, HEALER_REVIEW_HOOK, Switch, heal_hooks,
-    register_heal_hooks,
-};
-pub use heal::heal_command_engine::{HealCommand, apply_with};
-pub use heal::heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
-pub use heal::heal_exporter::HealExporter;
-pub use heal::heal_guard::{HealGuard, register_heal_guard};
-pub use heal::heal_rows::{
-    HEAL_NAMESPACE, HealChangeKind, HealChangeRow, HealReviewRow, HealRows, ProjectStateRows,
-    change_digest, change_key, review_key,
-};
-pub use heal::heal_starter::{
-    HEAL_WORKFLOW, HealEngine, HealFailure, HealFailures, HealProject, HealRouting, HealRunSeams,
-    HealRunStarter, HealWorkingCopies,
-};
-pub use heal::heal_tiers::{HEAL_TIERS_CHECK, HealTiers, HealTree, heal_tier_problems};
-pub use heal::heal_triage::TriageOutcome;
-pub use roll::roll_coordinator::{
-    Applied, HandStartedRuns, NoHandStartedRuns, RollCoordinator, RollJobHook, RollNotices,
-    RollPolicy, RollRouting, RollSeams, install_roll,
-};
-pub use roll::roll_rollout::{
-    AGREE_NEEDS_A_WINDOW, Agreement, InboxNotices, LanesRollout, LogNotices, RolloutLanes,
-    install_rollout,
-};
-pub use router::notices::{InboxOff, NoticeFanout};
-pub use router::writer_wiring::{SupervisionWriter, init_writer};
-pub use sections::{OpenTarget, SectionsInput, SupervisionSections};
-pub use supervision_rows::SupervisionRows;
-pub use supervision_settings::{
-    DiskFloor, HealSettings, ReviewSettings, RollSettings, SupervisionSettings, Wake, WatchSettings,
-};
-pub use supervision_source::{StoreSupervision, SupervisionSource};
-pub use unattended_protected::{
-    UNATTENDED_PROTECTED_HOOK, UnattendedProtected, register_unattended_protected,
-};
-pub use watch::snapshot_writer::{
-    HostSpawner, Liveness, Observed, ObservedRun, SnapshotWriter, WATCHER_HOST_FLAG,
-};
-pub use watch::supervision_participant::{
-    RouterWiring, SnapshotSource, StoreFactory, SupervisionParticipant,
-};
+pub use router::writer_wiring::init_writer;
+pub use supervision_settings::SupervisionSettings;
 
 /// Registers the `supervision` settings, the `heal-tiers` and `compatibility-mark` landing
 /// checks, the `watchers`, `healing` and `supervision` definition folders, the approval hooks of

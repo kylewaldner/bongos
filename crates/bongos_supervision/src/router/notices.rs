@@ -35,6 +35,7 @@ use bongos_supervision_model::router::{
     parse_alert_key, synthetic_alert_key,
 };
 use bongos_supervision_model::router_delivery::render_notices;
+#[cfg(test)]
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Severity, Target, To};
 
@@ -54,7 +55,13 @@ pub(crate) const HEAL_NOTICE_WATCHER: &str = "heal";
 pub(crate) const PROMOTION_NOTICE_WATCHER: &str = "promote";
 
 /// The notice a promotion (`heal: promote` copied or patched a definition) tells the person.
-pub fn promotion_notice(target: &str, summary: &str, body: &str, at: Timestamp) -> InboxAlert {
+#[cfg(test)]
+pub(crate) fn promotion_notice(
+    target: &str,
+    summary: &str,
+    body: &str,
+    at: Timestamp,
+) -> InboxAlert {
     InboxAlert {
         kind: PROMOTION_KIND,
         target: target.to_string(),
@@ -88,7 +95,7 @@ pub struct NoticeFanout {
 impl NoticeFanout {
     /// A fan-out for the project whose state folder is `state_dir`; `inbox` is `None` while the
     /// inbox is off.
-    pub fn new(
+    pub(crate) fn new(
         state_dir: &Path,
         store: Arc<dyn RouterStore>,
         presence: Arc<dyn ClientPresence>,
@@ -183,13 +190,8 @@ impl InboxSink for NoticeFanout {
     }
 }
 
-/// The task an alert's key names: `stuck:<task>:<held>` (a stuck holder) and
+/// The task an alert key names: `stuck:<task>:<held>` (a stuck holder) and
 /// `waiting:check:<task>` (a check waiting in its pool). Other alerts name none.
-pub fn alert_task(line: &AlertLine) -> Option<String> {
-    key_task(&line.key)
-}
-
-/// The task an alert key names (see [`alert_task`]).
 fn key_task(key: &str) -> Option<String> {
     let task = if let Some(rest) = key.strip_prefix("waiting:check:") {
         rest

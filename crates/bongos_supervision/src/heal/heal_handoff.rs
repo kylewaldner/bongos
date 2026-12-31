@@ -18,11 +18,11 @@ use crate::heal::heal_coordinator::Coordinator;
 use crate::heal::heal_coordinator::State;
 
 /// The file of the heal run's files that carries the interim entry to the next step.
-pub const HANDOFF_FILE: &str = "heal-handoff.md";
+pub(crate) const HANDOFF_FILE: &str = "heal-handoff.md";
 
 /// An agent try of a heal run that ended.
 #[derive(Debug, Clone, Default)]
-pub struct TryEnd {
+pub(crate) struct TryEnd {
     /// The node of the try (`fix`, `review`, ...).
     pub node: String,
     /// The lines of the try's `stream.jsonl`.
@@ -42,7 +42,7 @@ pub struct TryEnd {
 
 /// A hand-off the coordinator made.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HandOff {
+pub(crate) struct HandOff {
     /// The healer line's generation after the hand-off.
     pub generation: u64,
     /// The percent of the tier's context the try filled.

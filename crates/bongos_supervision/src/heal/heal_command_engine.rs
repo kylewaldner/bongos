@@ -65,7 +65,7 @@ impl HealCommand {
 }
 
 /// The author a person's mute row names.
-pub const MUTE_AUTHOR: &str = "person";
+pub(crate) const MUTE_AUTHOR: &str = "person";
 
 impl Coordinator {
     /// Writes the wake mode the router reads (`supervision/wake`).
@@ -97,12 +97,13 @@ impl Coordinator {
 }
 
 /// Does `command` in `coordinator` and says what it did. A hand-off needs [`apply_with`].
-pub fn apply(command: &HealCommand, coordinator: &Coordinator) -> Result<String> {
+#[cfg(test)]
+pub(crate) fn apply(command: &HealCommand, coordinator: &Coordinator) -> Result<String> {
     apply_with(command, coordinator, None)
 }
 
 /// [`apply`], with what writes hand-offs.
-pub fn apply_with(
+pub(crate) fn apply_with(
     command: &HealCommand,
     coordinator: &Coordinator,
     hand_off: Option<&dyn HandOffRun>,
@@ -168,7 +169,7 @@ pub fn apply_with(
 }
 
 /// What `heal: now` says of `outcome`.
-pub fn now_message(now: &HealNow, outcome: &Outcome) -> String {
+pub(crate) fn now_message(now: &HealNow, outcome: &Outcome) -> String {
     match outcome {
         Outcome::Declined { message } => message.clone(),
         Outcome::Started { heal_id } => format!("Started {heal_id} for run {}", now.run),

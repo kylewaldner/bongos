@@ -18,7 +18,7 @@ use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::record::StartedBy;
 
 /// How long a case may take before it gets no verdict.
-pub const CASE_DEADLINE: Duration = Duration::from_secs(600);
+pub(crate) const CASE_DEADLINE: Duration = Duration::from_secs(600);
 
 /// How often a waiting case looks again.
 const WAIT_STEP: Duration = Duration::from_millis(200);
@@ -105,7 +105,7 @@ impl CaseResult {
 }
 
 /// A new folder for the scratch repositories of one run of a workflow's tests.
-pub fn scratch_root() -> Result<PathBuf, String> {
+pub(crate) fn scratch_root() -> Result<PathBuf, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = paths::temp_dir().join("workflow-tests").join(format!(
         "{}-{}",
@@ -119,7 +119,7 @@ pub fn scratch_root() -> Result<PathBuf, String> {
 
 /// A `wait` for [`CaseBench::run`] that steps [`WAIT_STEP`] at a time until [`CASE_DEADLINE`]
 /// has passed since it was made.
-pub fn deadline_wait() -> impl FnMut() -> bool {
+pub(crate) fn deadline_wait() -> impl FnMut() -> bool {
     let deadline = Instant::now() + CASE_DEADLINE;
     move || {
         if Instant::now() >= deadline {
@@ -132,7 +132,7 @@ pub fn deadline_wait() -> impl FnMut() -> bool {
 
 /// Runs every case of `cases` of `target` on `bench`, each in a folder of its own under
 /// `scratch`, calling `wait` whenever a case waits. Blocks: call it off the main thread.
-pub fn run_cases(
+pub(crate) fn run_cases(
     bench: &mut CaseBench,
     target: &TestsTarget,
     cases: &[Case],
@@ -169,7 +169,7 @@ pub fn run_cases(
 }
 
 /// The cases of a discovery; `None` for a workflow with no `tests/` folder.
-pub fn cases_of(discovery: Discovery) -> Option<Vec<Case>> {
+pub(crate) fn cases_of(discovery: Discovery) -> Option<Vec<Case>> {
     match discovery {
         Discovery::Untested => None,
         Discovery::Cases(cases) => Some(cases),
@@ -187,7 +187,7 @@ fn verdict_word(verdict: CaseVerdict) -> &'static str {
 
 /// The one line that sums `results` up: "workflow <name>: 2 passed, 1 failed, 0 skipped, 0 with
 /// no verdict"; "workflow <name> is untested" for `None`.
-pub fn summary_line(workflow: &str, results: Option<&[CaseResult]>) -> String {
+pub(crate) fn summary_line(workflow: &str, results: Option<&[CaseResult]>) -> String {
     let Some(results) = results else {
         return format!("workflow {workflow} is untested: it has no tests folder");
     };
@@ -238,7 +238,7 @@ pub fn report_text(workflow: &str, results: Option<&[CaseResult]>) -> String {
 
 /// The results as a heal's check reports them: a skipped case and a case with no verdict are
 /// both "no verdict", a case that does not parse failed.
-pub fn tests_report(results: Option<&[CaseResult]>) -> TestsReport {
+pub(crate) fn tests_report(results: Option<&[CaseResult]>) -> TestsReport {
     let Some(results) = results else {
         return TestsReport::Untested;
     };
