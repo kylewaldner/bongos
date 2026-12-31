@@ -2,6 +2,7 @@
 //! store, tree registry or project state writer knows, its records in a throwaway store under
 //! the job's scratch folder. Real check scripts, run by the engine of the test world.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -256,13 +257,16 @@ async fn prepared_run_seeded_over_the_threshold_does_not_accept_a_registered_tes
     let (world, _pool) = flaky_world(cx);
     world.forget_tasks();
     let tree = linked_tree(&world, "branch-tree");
-    let signature = Registry::signature(
-        &FlakeId::new("suite", "billing::retry"),
-        Platform::default(),
-    );
-    let history = FlakeHistory::from([(signature.clone(), (0..20).map(|n| n < 11).collect())]);
+    let id = FlakeId::new("suite", "billing::retry");
+    let signature = Registry::signature(&id, Platform::default());
+    let outcomes: Vec<bool> = (0..20).map(|n| n < 11).collect();
+    let history = FlakeHistory::from([(id.clone(), outcomes.clone())]);
     let text = history_toml(&history);
-    assert_eq!(parse_history(&text).unwrap(), history);
+    // Frozen under the test's signature, as the store keeps it.
+    assert_eq!(
+        parse_history(&text).unwrap(),
+        BTreeMap::from([(signature, outcomes)])
+    );
     let prepared = open_spec(
         cx,
         EphemeralTask {
@@ -289,9 +293,9 @@ async fn prepared_run_seeded_over_the_threshold_does_not_accept_a_registered_tes
         }
     );
     // The seeded history went on in the throwaway store: the run appended a not flaked entry.
-    let kept = crate::flaky_history::history_for(&state, [signature.as_str()]);
-    assert_eq!(kept[&signature].len(), 20);
-    assert_eq!(kept[&signature].last(), Some(&false));
+    let kept = crate::flaky_history::history_for(&state, [&id]);
+    assert_eq!(kept[&id].len(), 20);
+    assert_eq!(kept[&id].last(), Some(&false));
 }
 
 /// The keys of the pending filings in `state`, sorted.
@@ -388,11 +392,17 @@ fn open_refuses_a_spec_naming_no_task_or_no_project_and_opens_no_store(cx: &mut 
         },
     )
     .unwrap();
-    let signature = Registry::signature(
-        &FlakeId::new("suite", "billing::retry"),
-        Platform::default(),
-    );
-    assert!(
-        crate::flaky_history::history_for(&state_of(&prepared), [signature.as_str()]).is_empty()
+    let id = FlakeId::new("suite", "billing::retry");
+    assert!(crate::flaky_history::history_for(&state_of(&prepared), [&id]).is_empty());
+}
+
+#[test]
+fn a_frozen_history_is_written_under_the_signature_as_before() {
+    let history = FlakeHistory::from([(FlakeId::new("unit", "crate::b"), vec![true, false])]);
+    let text = history_toml(&history);
+    assert_eq!(text, "[tests]\nflaky-1b4333244dbb7e97 = [true, false]\n");
+    assert_eq!(
+        parse_history(&text).unwrap(),
+        BTreeMap::from([("flaky-1b4333244dbb7e97".to_string(), vec![true, false])])
     );
 }

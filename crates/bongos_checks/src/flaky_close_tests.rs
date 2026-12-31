@@ -102,6 +102,7 @@ impl ItemOne for FakeQueue {
             evidence: "fail-2".to_string(),
             first_time: false,
             note: None,
+            platform: bongos_checks_model::flaky::Platform::default(),
         };
         drop(self.file(QUEUE, &sighting));
     }

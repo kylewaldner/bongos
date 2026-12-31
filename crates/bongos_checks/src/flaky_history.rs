@@ -96,22 +96,23 @@ pub(crate) fn history_included(record: &EvidenceRecord, included: &Included) -> 
     }
 }
 
-/// The history rows of `signatures`; a signature with no row, and any row that cannot be read,
-/// is left out (an unreadable history never hides a failure).
+/// The history rows of the tests `ids` on the default platform, read under their signatures; a
+/// test with no row, and any row that cannot be read, is left out (an unreadable history never
+/// hides a failure).
 pub(crate) fn history_for<'a>(
     writer: &StateWriter,
-    signatures: impl IntoIterator<Item = &'a str>,
+    ids: impl IntoIterator<Item = &'a FlakeId>,
 ) -> FlakeHistory {
-    unreadable_as_empty(writer.read(|read| Ok(history_in(read, signatures))))
+    unreadable_as_empty(writer.read(|read| Ok(history_in(read, ids))))
 }
 
 /// [`history_for`] over a project's state handle, a writer or a reader, so a window that only
 /// reads the state sees the rows the writer's window does.
 pub(crate) fn history_of<'a>(
     state: &StateHandle,
-    signatures: impl IntoIterator<Item = &'a str>,
+    ids: impl IntoIterator<Item = &'a FlakeId>,
 ) -> FlakeHistory {
-    unreadable_as_empty(state.read(|read| Ok(history_in(read, signatures))))
+    unreadable_as_empty(state.read(|read| Ok(history_in(read, ids))))
 }
 
 fn unreadable_as_empty(read: anyhow::Result<FlakeHistory>) -> FlakeHistory {
@@ -121,12 +122,13 @@ fn unreadable_as_empty(read: anyhow::Result<FlakeHistory>) -> FlakeHistory {
     })
 }
 
-fn history_in<'a>(read: &StateRead, signatures: impl IntoIterator<Item = &'a str>) -> FlakeHistory {
+fn history_in<'a>(read: &StateRead, ids: impl IntoIterator<Item = &'a FlakeId>) -> FlakeHistory {
     let mut history = FlakeHistory::new();
-    for signature in signatures {
-        match crate::flaky_state::get_history(read, signature) {
+    for id in ids {
+        let signature = Registry::signature(id, Platform::default());
+        match crate::flaky_state::get_history(read, &signature) {
             Ok(Some(row)) => {
-                history.insert(signature.to_string(), row.outcomes);
+                history.insert(id.clone(), row.outcomes);
             }
             Ok(None) => {}
             Err(error) => {

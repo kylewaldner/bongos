@@ -804,23 +804,18 @@ impl DetachedBuiltin for ChecksNode {
         let mut frozen = FlakeHistory::new();
         for row in &rows {
             let window = FlakyPolicy::resolve(row.decl.flaky.as_ref()).rate_window as usize;
-            let signatures: Vec<String> = registry
+            let ids: Vec<FlakeId> = registry
                 .tests
                 .iter()
                 .filter(|entry| entry.check == row.decl.name)
-                .map(|entry| {
-                    Registry::signature(
-                        &FlakeId::new(&entry.check, &entry.key),
-                        Platform::default(),
-                    )
-                })
+                .map(|entry| FlakeId::new(&entry.check, &entry.key))
                 .collect();
-            let history = history_for(&writer, signatures.iter().map(String::as_str));
-            for (signature, mut outcomes) in history {
+            let history = history_for(&writer, &ids);
+            for (id, mut outcomes) in history {
                 let excess = outcomes.len().saturating_sub(window);
                 outcomes.drain(..excess);
                 if !outcomes.is_empty() {
-                    frozen.insert(signature, outcomes);
+                    frozen.insert(id, outcomes);
                 }
             }
         }

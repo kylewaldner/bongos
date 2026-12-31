@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use bongos_checks_model::flaky::Platform;
 use bongos_pools_model::ItemState;
 use gpui::{App, Global, Task};
 use serde::{Deserialize, Serialize};
@@ -68,6 +69,10 @@ pub struct Sighting {
     pub evidence: String,
     pub first_time: bool,
     pub note: Option<String>,
+    /// The platform the test was seen on; the default is left out of what is written, so a
+    /// sighting that names none reads as the default.
+    #[serde(default, skip_serializing_if = "Platform::is_default")]
+    pub platform: Platform,
 }
 
 /// A fix queue item.

@@ -38,6 +38,7 @@ fn sighting(signature: &str, run: &str) -> Sighting {
         evidence: format!("checks/evidence-{run}"),
         first_time: true,
         note: None,
+        platform: bongos_checks_model::flaky::Platform::default(),
     }
 }
 
