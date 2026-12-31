@@ -684,6 +684,56 @@ fn location(root: &Path) -> Location {
     }
 }
 
+/// The recorded bytes of the alert rows the real store writes: the on-disk format stays pinned.
+#[test]
+fn the_state_writer_store_writes_alert_rows_as_recorded_bytes() {
+    let root = TempDir::new().unwrap();
+    let writer = Arc::new(
+        StateStore::open_writer_with_hooks(&location(root.path()), &StateApplyHooks::new())
+            .unwrap(),
+    );
+    let store = StateWriterStore(writer.clone());
+    store
+        .commit(&RouterCommit {
+            puts: vec![
+                woke_person_row(1, AlertState::Woke),
+                woke_person_row(
+                    2,
+                    AlertState::Muted {
+                        heal_id: Some("heal-1".into()),
+                    },
+                ),
+            ],
+            ..RouterCommit::default()
+        })
+        .unwrap();
+    let entries = writer
+        .read(|read| read.kv("supervision").scan("supervision/"))
+        .unwrap();
+    let written: Vec<(String, String)> = entries
+        .iter()
+        .map(|(key, value)| {
+            let json = value.get("json").and_then(|json| json.as_str());
+            (key.clone(), json.unwrap_or_default().to_string())
+        })
+        .collect();
+    let expected = [
+        (
+            "supervision/alert/1",
+            r#"{"line":{"schema":"watch-alert 1","seq":1,"at":1800000000001,"watcher":"stall","kind":"alert","key":"stall:1","target":"project","severity":"alert","to":"person","text":"alert 1","late":false,"again":false},"state":"woke","routed_to":"person","at":1800000000000}"#,
+        ),
+        (
+            "supervision/alert/2",
+            r#"{"line":{"schema":"watch-alert 1","seq":2,"at":1800000000002,"watcher":"stall","kind":"alert","key":"stall:2","target":"project","severity":"alert","to":"person","text":"alert 2","late":false,"again":false},"state":{"muted":{"heal_id":"heal-1"}},"routed_to":"person","at":1800000000000}"#,
+        ),
+    ];
+    let expected: Vec<(String, String)> = expected
+        .iter()
+        .map(|(key, json)| (key.to_string(), json.to_string()))
+        .collect();
+    assert_eq!(written, expected);
+}
+
 #[test]
 fn the_state_writer_store_commits_every_row_in_one_transaction() {
     let root = TempDir::new().unwrap();
