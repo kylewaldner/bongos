@@ -73,6 +73,10 @@ pub const RUNNER_STARTS_TASK: &str = "starting the task's worktree on this runne
 /// How many status reads in a row may fail before the job gives up.
 pub const STATUS_FAILURES: u32 = 5;
 
+/// How long status reads may keep failing while the engine host is still alive and serving (a host
+/// starved by a compile answers slowly) before the job gives up.
+pub const SLOW_STATUS_BOUND: Duration = Duration::from_secs(20 * 60);
+
 /// How often the driver reads the cancel record (a fetch of the remote's refs): at the first tick
 /// and then once this much time has passed.
 pub const CANCEL_READ_EVERY: Duration = Duration::from_secs(10);
@@ -252,6 +256,11 @@ pub trait JobHost {
     fn lanes_status(&mut self) -> Result<Value, String>;
     /// `lanes stop`.
     fn stop_lanes(&mut self) -> Result<String, String>;
+    /// Whether the engine host process is still alive and serving, so a failed status read is
+    /// slowness, not loss.
+    fn host_serving(&mut self) -> bool {
+        false
+    }
     /// Stops the engine host at its job boundary.
     fn stop_host(&mut self) -> Result<String, String>;
     /// Keeps `text` (what the host said about `step`) in the host's detail file in full. The job's
@@ -573,6 +582,8 @@ fn watch(
     // Whether that early end is the run's own give-back ([`GIVE_BACK_KEY`]).
     let mut given_back_seen = false;
     let mut last: Option<LaneView> = None;
+    // When the current streak of failed status reads began.
+    let mut failing_since: Option<Duration> = None;
     let mut cancel_read_at: Option<Duration> = None;
     // What the host last said of the progress, recorded when it changes.
     let mut last_progress: Option<String> = None;
@@ -593,13 +604,23 @@ fn watch(
         let (view, doc) = match host.lanes_status() {
             Ok(doc) => {
                 failures = 0;
+                failing_since = None;
                 (LaneView::of(&doc, &lane), doc)
             }
             Err(text) => {
                 host.record("lanes status", &text);
                 failures += 1;
-                if failures >= STATUS_FAILURES {
+                let first = *failing_since.get_or_insert(clock.now());
+                let give_up = if host.host_serving() {
+                    clock.now().saturating_sub(first) >= SLOW_STATUS_BOUND
+                } else {
+                    failures >= STATUS_FAILURES
+                };
+                if give_up {
                     log("github job: the lanes' status could not be read; giving up");
+                    if let Err(text) = host.stop_lanes() {
+                        host.record("lanes stop", &text);
+                    }
                     if let Some(run) = &trigger_run
                         && probe_trigger(host, run) == Some(true)
                     {

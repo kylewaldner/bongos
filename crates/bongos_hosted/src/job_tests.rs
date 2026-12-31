@@ -9,8 +9,8 @@ use crate::evidence::{Begin, EvidenceWriter, Outcome as EvidenceOutcome};
 use crate::finish::{Caller, GiveBackRequest, JobOutcome, class_word, give_back};
 use crate::job::{
     EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, Fired, GIVE_BACK_KEY, JobClock, JobHost, JobOptions,
-    JobTiming, LaneView, LanesStartError, READY_WAIT, RUNNER_STARTS_TASK, STATUS_FAILURES,
-    USAGE_LIMIT_KEY, run_job,
+    JobTiming, LaneView, LanesStartError, READY_WAIT, RUNNER_STARTS_TASK, SLOW_STATUS_BOUND,
+    STATUS_FAILURES, USAGE_LIMIT_KEY, run_job,
 };
 use crate::progress::WriteResult;
 
@@ -69,6 +69,8 @@ struct FakeHost {
     cancel_found: bool,
     /// The cancel record cannot be read.
     cancel_read_fails: bool,
+    /// The engine host process is alive and serving.
+    serving: bool,
     /// How many times the cancel record was read, and when (the fake clock's time).
     cancel_reads: Vec<Duration>,
     now: Option<std::rc::Rc<Cell<Duration>>>,
@@ -371,6 +373,10 @@ impl JobHost for FakeHost {
     fn stop_lanes(&mut self) -> Result<String, String> {
         self.stop_sent = true;
         self.answer("lanes stop")
+    }
+
+    fn host_serving(&mut self) -> bool {
+        self.serving
     }
 
     fn stop_host(&mut self) -> Result<String, String> {
@@ -749,6 +755,57 @@ fn job_fails_when_the_status_cannot_be_read() {
         .count();
     assert_eq!(reads, STATUS_FAILURES as usize);
     assert_no_task_text(&log);
+}
+
+#[test]
+fn job_tolerates_slow_status_reads_while_the_host_is_alive() {
+    let mut statuses: VecDeque<Result<Value, String>> = (0..STATUS_FAILURES * 2)
+        .map(|_| Err("no answer".to_string()))
+        .collect();
+    statuses.push_back(Ok(status("stopped", None)));
+    let mut host = FakeHost {
+        serving: true,
+        statuses,
+        ..FakeHost::default()
+    };
+    let (code, _) = run(&mut host, &FakeClock::new());
+    assert_ne!(code, EXIT_FAILED);
+    assert_eq!(code, EXIT_AT_REST);
+    let first_stop = host.calls.iter().position(|call| call == "lanes stop");
+    let last_read = host.calls.iter().rposition(|call| call == "lanes status");
+    assert!(first_stop.is_none() || first_stop > last_read);
+}
+
+#[test]
+fn job_gives_up_after_the_bound_when_the_host_is_alive_but_never_answers() {
+    let mut host = FakeHost {
+        serving: true,
+        statuses: VecDeque::from([Err("no answer".to_string())]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, _) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_FAILED);
+    assert!(clock.now() >= SLOW_STATUS_BOUND);
+    assert!(host.calls.iter().any(|call| call == "lanes stop"));
+}
+
+#[test]
+fn job_stops_the_lane_when_it_gives_up_on_a_dead_host() {
+    let mut host = FakeHost {
+        serving: false,
+        statuses: VecDeque::from([Err("no answer".to_string())]),
+        ..FakeHost::default()
+    };
+    let (code, _) = run(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_FAILED);
+    let reads = host
+        .calls
+        .iter()
+        .filter(|call| *call == "lanes status")
+        .count();
+    assert_eq!(reads, STATUS_FAILURES as usize);
+    assert!(host.calls.iter().any(|call| call == "lanes stop"));
 }
 
 #[test]
@@ -2195,6 +2252,7 @@ fn job_run_reporting_a_status_that_cannot_be_read_cancels_the_live_trigger_run_w
         calls,
         [
             "lanes start",
+            "lanes stop",
             "cancel trig-1 end runner-lost",
             "give-back end runner-lost",
             "host stop",
