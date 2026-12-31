@@ -270,14 +270,7 @@ pub fn build_env_in(
 ) -> Vec<(String, String)> {
     let mut env: BTreeMap<String, String> =
         build_env(base, warm_env, secrets).into_iter().collect();
-    let uses_sccache = env
-        .get("RUSTC_WRAPPER")
-        .is_some_and(|wrapper| wrapper.contains("sccache"))
-        || env.keys().any(|name| name.starts_with("SCCACHE_"));
-    if uses_sccache {
-        env.entry("SCCACHE_BASEDIRS".to_string())
-            .or_insert_with(|| clone.display().to_string());
-    }
+    bongos_workflow_model::sccache::set_base_dirs(&mut env, clone);
     env.into_iter().collect()
 }
 
