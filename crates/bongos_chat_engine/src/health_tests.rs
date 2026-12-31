@@ -613,3 +613,123 @@ async fn test_a_fresh_store_has_only_claude(cx: &mut TestAppContext) {
         assert_eq!(agents, vec![Agent::Claude]);
     });
 }
+
+/// The help of a fake whose `--help` lists `--print` and a few other flags.
+const HELP_WITH_PRINT: &str = "Usage: claude [options] [command] [prompt]
+
+Options:
+  -p, --print                       Print response and exit
+  --output-format <format>          Output format
+  --session-id <uuid>               Use a specific session ID
+
+Commands:
+  auth                              Manage authentication
+";
+
+/// Writes a fake `claude` into `dir` that answers `--version` and `auth status`, and runs
+/// `help` (shell code) for `--help`.
+fn fake_with_help(dir: &Path, help: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let script = dir.join("claude");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             case \"${{1:-}}\" in\n\
+             --version) echo '2.1.319 (Claude Code)' ;;\n\
+             --help)\n{help}\n;;\n\
+             auth) echo '{{\"loggedIn\": true}}' ;;\n\
+             esac\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+/// Pumps until `ready` holds. The bound is a hang guard only.
+fn pump_until(cx: &mut TestAppContext, what: &str, mut ready: impl FnMut() -> bool) {
+    for _ in 0..3000 {
+        if ready() {
+            return;
+        }
+        pump(cx, 20);
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[gpui::test]
+async fn test_a_slow_first_help_is_read_again(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let marker = temp.path().join("help-started");
+    // The first `--help` hangs (until the probe timeout kills it); later ones answer.
+    let script = fake_with_help(
+        temp.path(),
+        &format!(
+            "if [ ! -e '{m}' ]; then : > '{m}'; exec sleep 5; fi\ncat <<'HELP'\n{HELP_WITH_PRINT}HELP",
+            m = marker.display()
+        ),
+    );
+    let setup = setup(cx, true, &command_of(&script), BTreeMap::new());
+    // The first `--help` is running and its timer is set: move the clock past that limit only.
+    pump_until(cx, "the first --help", || marker.exists());
+    cx.run_until_parked();
+    cx.executor().advance_clock(SHORT_TIMEOUT + SHORT_TIMEOUT / 2);
+    wait_round(cx, &setup.health, 1).await;
+
+    let claude = health_of(cx, &setup.health, Agent::Claude);
+    let caps = claude.caps.expect("capabilities read from a later --help");
+    assert!(caps.has_flag("--print"), "{caps:?}");
+    assert!(caps.has_flag("--session-id"), "{caps:?}");
+    assert_eq!(
+        claude.state,
+        HealthState::Ready {
+            version: "2.1.319".to_string(),
+            login_checked: true
+        }
+    );
+}
+
+#[gpui::test]
+async fn test_a_help_without_print_is_still_read_as_lacking_it(cx: &mut TestAppContext) {
+    let setup = setup_with_timeout(cx, true, &fakes(), BTreeMap::new(), GENEROUS_TIMEOUT);
+    wait_round(cx, &setup.health, 1).await;
+
+    let claude = health_of(cx, &setup.health, Agent::Claude);
+    assert!(matches!(claude.state, HealthState::Ready { .. }), "{claude:?}");
+    let caps = claude.caps.expect("capabilities read from the fake help");
+    assert!(caps.has_flag("--session-id"));
+    assert!(!caps.has_flag("--print"));
+}
+
+#[gpui::test]
+async fn test_a_help_that_never_answers_leaves_the_flags_unread(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("help-calls.log");
+    // Every `--help` exits saying nothing.
+    let script = fake_with_help(temp.path(), &format!("echo help >> '{}'", log.display()));
+    let setup = setup_with_timeout(
+        cx,
+        true,
+        &command_of(&script),
+        BTreeMap::new(),
+        GENEROUS_TIMEOUT,
+    );
+    wait_round(cx, &setup.health, 1).await;
+
+    assert_eq!(calls(&log).len(), 3, "every --help try ran");
+    let claude_health = health_of(cx, &setup.health, Agent::Claude);
+    assert_eq!(claude_health.state, HealthState::Unchecked);
+    assert!(claude_health.caps.is_none(), "{claude_health:?}");
+    assert!(
+        claude_health.fix.contains("did not answer `--help`"),
+        "{}",
+        claude_health.fix
+    );
+    assert!(claude_health.is_offered());
+    assert!(claude_health.chat_caps.is_some());
+    // An unread help is not cached: the next round reads it again.
+    setup.health.update(cx, |health, cx| health.refresh_now(cx));
+    wait_round(cx, &setup.health, 2).await;
+    assert_eq!(calls(&log).len(), 6);
+}
