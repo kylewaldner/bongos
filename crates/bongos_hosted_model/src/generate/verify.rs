@@ -7,6 +7,7 @@ pub(super) fn verify_body(plan: &HostedPlan) -> String {
         "on:\n  workflow_dispatch:\n    inputs:\n      nonce:\n        description: The nonce of the verify run\n        required: true\n        type: string\n",
     );
     out.push_str(permissions(plan));
+    out.push_str(&concurrency(VERIFY_CONCURRENCY));
     out.push_str(DEFAULTS);
     let mut env = secret_env(plan.lane_env_names());
     env.push((ENGINE_ID_ENV.into(), VERIFY_ENGINE.into()));

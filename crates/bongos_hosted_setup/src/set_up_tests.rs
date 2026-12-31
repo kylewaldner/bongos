@@ -309,12 +309,61 @@ fn a_verify_that_times_out_on_the_fake_clock_is_pending() {
     let (output, clock) = verifying(&world, false, "n-late", &mut read);
     assert_eq!(
         last(&output),
-        "verify: PENDING, dispatched with nonce n-late"
+        "verify: PENDING, dispatched with nonce n-late; the verify job is still running; github: status and github: switch accept the record when it lands"
     );
     assert_eq!(output.code, 5, "{output:?}");
     let limit = times().verify_limit;
     assert!(clock.elapsed() >= limit);
     assert!(clock.elapsed() < limit + times().verify_poll * 2);
+}
+
+#[test]
+fn the_wait_for_the_record_follows_the_plans_verify_minutes() {
+    let world = green(false);
+    // Land the files on the host first, so that the verify has files to wait for.
+    let mut none = || Ok(None);
+    verifying(&world, true, "n-first", &mut none);
+    let files = host_files(&world);
+    let mut plan = world.input.plan.clone();
+    plan.as_mut().unwrap().timing.verify_minutes = 90;
+    let offline = OfflineInput {
+        plan: &plan,
+        ..world.input.offline()
+    };
+    let clock = StepClock::new();
+    // The record lands at 75 minutes: past the default 60, within the 90 minutes and the margin.
+    let landing = Duration::from_secs(75 * 60);
+    let body = record("n-long", true, &files);
+    let mut read = || Ok((clock.elapsed() >= landing).then(|| body.clone()));
+    let outcome = run_verify(
+        world.hub.forge(),
+        &world.input.call,
+        &RepoRef::parse(PROJECT).unwrap(),
+        &world.plan(PlanVerb::SetUp).proposal.files,
+        false,
+        &offline,
+        &mut SetUpVerify {
+            times: VerifyTimes::from_settings(60, None, 10),
+            nonce: "n-long".into(),
+            no_wait: false,
+            clock: &clock,
+            read_record: &mut read,
+            rules: RULES,
+        },
+    );
+    assert_eq!(
+        outcome.kind,
+        VerifyKind::Verified { passed: true },
+        "{outcome:?}"
+    );
+    assert!(
+        outcome
+            .lines
+            .iter()
+            .any(|line| line.starts_with("verify: passed")),
+        "{outcome:?}"
+    );
+    assert!(clock.elapsed() >= landing);
 }
 
 #[test]
@@ -326,7 +375,10 @@ fn another_nonces_record_is_ignored() {
     let mut read = || Ok(Some(stale.clone()));
     let (output, _) = verifying(&world, false, "mine", &mut read);
     assert!(!has_line(&output, "verify: passed"), "{output:?}");
-    assert_eq!(last(&output), "verify: PENDING, dispatched with nonce mine");
+    assert_eq!(
+        last(&output),
+        "verify: PENDING, dispatched with nonce mine; the verify job is still running; github: status and github: switch accept the record when it lands"
+    );
     assert_eq!(output.code, 5, "{output:?}");
 
     // A second wait of the same files, over the same store, takes only its own nonce's record.
@@ -362,7 +414,9 @@ fn another_nonces_record_is_ignored() {
     assert_eq!(b.kind, VerifyKind::Pending);
     assert_eq!(
         b.lines.last().map(String::as_str),
-        Some("verify: PENDING, dispatched with nonce wait-b")
+        Some(
+            "verify: PENDING, dispatched with nonce wait-b; the verify job is still running; github: status and github: switch accept the record when it lands"
+        )
     );
 }
 
@@ -374,7 +428,7 @@ fn no_wait_dispatches_and_returns() {
     assert_eq!(dispatched(&world), ["n-now"]);
     assert_eq!(
         last(&output),
-        "verify: PENDING, dispatched with nonce n-now"
+        "verify: PENDING, dispatched with nonce n-now; the verify job is still running; github: status and github: switch accept the record when it lands"
     );
     assert_eq!(output.code, 5, "{output:?}");
     assert_eq!(clock.sleeps(), 0);
@@ -529,7 +583,7 @@ fn a_record_read_that_fails_is_retried_then_pending() {
     assert!(u64::from(reads.get()) > polls, "{}", reads.get());
     assert_eq!(
         last(&output),
-        "verify: PENDING, dispatched with nonce n-read"
+        "verify: PENDING, dispatched with nonce n-read; the verify job is still running; github: status and github: switch accept the record when it lands"
     );
     assert_eq!(output.code, 5, "{output:?}");
     assert!(clock.elapsed() >= times().verify_limit);
@@ -601,7 +655,7 @@ fn a_rerun_finds_the_record_of_the_files_on_the_host() {
     assert_eq!(dispatched(&world), ["n-crashed", "n-rerun"]);
     assert_eq!(
         last(&second),
-        "verify: PENDING, dispatched with nonce n-rerun"
+        "verify: PENDING, dispatched with nonce n-rerun; the verify job is still running; github: status and github: switch accept the record when it lands"
     );
     assert_eq!(second.code, 5, "{second:?}");
 
@@ -617,7 +671,7 @@ fn a_rerun_finds_the_record_of_the_files_on_the_host() {
     assert!(!has_line(&third, "last verify of these files"), "{third:?}");
     assert_eq!(
         last(&third),
-        "verify: PENDING, dispatched with nonce n-again"
+        "verify: PENDING, dispatched with nonce n-again; the verify job is still running; github: status and github: switch accept the record when it lands"
     );
 }
 

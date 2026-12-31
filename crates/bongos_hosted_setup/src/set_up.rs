@@ -113,6 +113,11 @@ pub fn run_verify(
                 )
             })
     };
+    // The wait for the record follows the verify job's own timeout, unless a setting overrides it.
+    let times = match offline.plan {
+        Ok(plan) => verify.times.with_verify_minutes(plan.timing.verify_minutes),
+        Err(_) => verify.times,
+    };
     let mut outcome = after_set_up_outcome(
         forge,
         call,
@@ -121,7 +126,7 @@ pub fn run_verify(
         &mut *verify.read_record,
         verify.clock,
         &WaitOptions {
-            times: &verify.times,
+            times: &times,
             nonce: &verify.nonce,
             no_wait: verify.no_wait,
         },
@@ -266,7 +271,7 @@ pub fn verify_times(cx: &gpui::App) -> VerifyTimes {
         VerifyTimes::default,
         |settings| {
             let setup = &settings.setup;
-            VerifyTimes::from_seconds(
+            VerifyTimes::from_settings(
                 setup.files_wait_seconds,
                 setup.verify_wait_seconds,
                 setup.poll_seconds,
