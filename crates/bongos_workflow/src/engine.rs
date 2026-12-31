@@ -406,6 +406,21 @@ pub fn refresh_claude_check(cx: &mut App) -> gpui::Task<()> {
     bongos_chat::health::wait_for_probe(&health, cx)
 }
 
+/// As [`refresh_claude_check`], with `timeout` for each probe of this round, bypassing the spacing
+/// of interactive refreshes. For a caller that probes again when the CLI did not answer.
+pub fn refresh_claude_check_with_timeout(
+    timeout: std::time::Duration,
+    cx: &mut App,
+) -> gpui::Task<()> {
+    let Some(health) = ChatHealth::global(cx) else {
+        return gpui::Task::ready(());
+    };
+    health.update(cx, |health, cx| {
+        health.refresh_now_with_timeout(timeout, cx)
+    });
+    bongos_chat::health::wait_until_settled(&health, timeout, cx)
+}
+
 /// The agent health part of an [`AppReading`].
 pub(crate) struct HealthReading {
     pub(crate) command: AgentCommand,
