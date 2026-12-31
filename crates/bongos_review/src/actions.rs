@@ -712,7 +712,7 @@ fn register_submit(workspace: &mut Workspace) {
             if !ReviewSettings::get_global(cx).enabled {
                 show_toast(workspace, OFF_MESSAGE.to_string(), cx);
             } else if let Some(view) = workspace.active_item_as::<ReviewView>(cx) {
-                crate::submit::open(workspace, &view, window, cx);
+                crate::submit_dialog::open(workspace, &view, window, cx);
             }
         },
     );
@@ -721,7 +721,7 @@ fn register_submit(workspace: &mut Workspace) {
             if !ReviewSettings::get_global(cx).enabled {
                 show_toast(workspace, OFF_MESSAGE.to_string(), cx);
             } else {
-                crate::submit::save_draft_body(workspace, cx);
+                crate::submit_dialog::save_draft_body(workspace, cx);
             }
         },
     );
@@ -730,7 +730,7 @@ fn register_submit(workspace: &mut Workspace) {
             if !ReviewSettings::get_global(cx).enabled {
                 show_toast(workspace, OFF_MESSAGE.to_string(), cx);
             } else {
-                crate::submit::cycle_verdict(workspace, cx);
+                crate::submit_dialog::cycle_verdict(workspace, cx);
             }
         },
     );
