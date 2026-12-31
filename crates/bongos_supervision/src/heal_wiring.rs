@@ -1360,19 +1360,17 @@ impl HealStart for QueuedHealStart {
         let context = self.context.clone();
         let project = project.to_string();
         let heal_id = heal.heal_id.clone();
-        self.context
-            .queue
-            .run(move |cx| {
-                // A heal run has no lane, so it gets the profile's project variables here (the
-                // agent's login token among them).
-                request.env = bongos_lanes::LaneProfiles::source(cx)
-                    .map(|source| source.project_env(&project))
-                    .unwrap_or_default();
-                match context.starts().start(request, cx) {
-                    Ok(run) => {
-                        context.shared().heal_runs.insert(heal_id, run);
-                    }
-                    Err(error) => {
+        self.context.queue.run(move |cx| {
+            // A heal run has no lane, so it gets the profile's project variables here (the
+            // agent's login token among them).
+            request.env = bongos_lanes::LaneProfiles::source(cx)
+                .map(|source| source.project_env(&project))
+                .unwrap_or_default();
+            match context.starts().start(request, cx) {
+                Ok(run) => {
+                    context.shared().heal_runs.insert(heal_id, run);
+                }
+                Err(error) => {
                     let hub = context.hub.clone();
                     cx.background_spawn(async move {
                         let Some(coordinator) = hub.coordinator(&project) else {
@@ -1383,9 +1381,9 @@ impl HealStart for QueuedHealStart {
                         }
                     })
                     .detach();
-                    }
                 }
-            });
+            }
+        });
         Ok(())
     }
 }

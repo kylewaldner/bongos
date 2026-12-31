@@ -228,10 +228,7 @@ fn a_heal_run_starts_with_the_profiles_project_variables(cx: &mut TestAppContext
         value: "token".to_string(),
     };
     cx.update(|cx| {
-        bongos_lanes::LaneProfiles::register(
-            Arc::new(EnvProfile(vec![token.clone()])),
-            cx,
-        )
+        bongos_lanes::LaneProfiles::register(Arc::new(EnvProfile(vec![token.clone()])), cx)
     });
     let starts = Arc::new(Starts::default());
     alert_failed_run(&project, starts.clone(), cx);
