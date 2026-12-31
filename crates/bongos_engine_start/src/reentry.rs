@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 use std::process;
 
+use bongos_engine_protocol::exit::ExitClass;
 use bongos_shell_env::StartEnv;
 
 use crate::engine_host::{self, Mode};
@@ -230,7 +231,7 @@ pub fn run_if_invoked(start_env: &StartEnv) {
             if let Some((mode, rest)) = words.split_first() {
                 bongos_chat_model::channel::client::main(mode, rest);
             }
-            process::exit(0);
+            process::exit(ExitClass::Done.code());
         }
         #[cfg(not(target_os = "windows"))]
         Reentry::Slack(words) => process::exit(slack_bridge(&words)),
@@ -263,7 +264,7 @@ pub fn run_watcher_host_if_invoked() {
 
 fn usage_exit(message: &str) -> ! {
     eprintln!("error: {message}");
-    process::exit(2)
+    process::exit(ExitClass::Usage.code())
 }
 
 /// The engine host never opens a window and is not the app's single instance.
@@ -287,11 +288,11 @@ fn run_engine_host(request: EngineHostRequest, start_env: StartEnv) -> ! {
         (Some(project_id), None) => project_id,
         (Some(_), Some(_)) => {
             eprintln!("{program} engine host: give a project id or --checkout, not both");
-            process::exit(2);
+            process::exit(ExitClass::Usage.code());
         }
         (None, None) => {
             eprintln!("{program} engine host: --engine-host needs a project id or --checkout");
-            process::exit(2);
+            process::exit(ExitClass::Usage.code());
         }
     };
     let mode = match request.read {
