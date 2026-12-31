@@ -657,7 +657,9 @@ impl AuthoritySystems {
         self.systems.remove(name);
     }
 
-    /// Adds the system `name`, unless one with its name is registered already.
+    /// Adds the system `name`, unless one with its name is registered already. The check and the
+    /// insert are two steps: registration happens on the main thread, from the settings observer,
+    /// so nothing races them.
     pub fn register(&self, name: &str, factory: AuthorityFactory) {
         if name == LOCAL || self.systems.get(name).is_some() {
             return;
