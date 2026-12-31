@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bongos_project_repo::{
     CreateRequest, Git, LayoutTemplates, LoadedProject, ProjectRepo, RepositoryLocations,
@@ -17,23 +17,25 @@ use bongos_supervision_model::heal::{HealLogRow, LOG_PREFIX};
 use bongos_supervision_model::router::HALT_WATCHER;
 use bongos_supervision_model::watchers::To;
 use bongos_work::OpenProjectRepos;
-use bongos_workflow::{RunStatus, RunTree, StartRequest};
+use bongos_workflow::{RunStatus, RunTree};
 use bongos_workflow_model::FailureClass;
 use bongos_workflow_model::RunState;
 use bongos_workflow_model::record::{FinishedNode, StartedBy, Tokens};
 use futures::executor::block_on;
-use gpui::{App, BorrowAppContext as _, TestAppContext};
+use gpui::{BorrowAppContext as _, TestAppContext};
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
 use crate::SupervisionSettings;
+use crate::core::heal_error::HealError;
 use crate::core::heal_hub::HealHubGlobal;
 use crate::core::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
 use crate::heal::heal_coordinator::Coordinator;
 use crate::heal::heal_coordinator_tests::{Runs, alert};
 use crate::heal::heal_seams::RunFacts;
 use crate::heal::heal_starter::HEAL_WORKFLOW;
-use crate::heal::heal_wiring::{RunStarts, install_with};
+use crate::heal::heal_wiring::install_with;
+use crate::test_support::FakeEngine;
 
 const RUN: &str = "run-1";
 const KEY: &str = "definition:program-exited-nonzero:work#1";
@@ -92,21 +94,9 @@ fn settings(heal_enabled: bool, cx: &mut TestAppContext) {
     });
 }
 
-/// The run starts the main thread was asked for; refused with `refusal` when it is set.
-#[derive(Default)]
-struct Starts {
-    requests: Mutex<Vec<StartRequest>>,
-    refusal: Option<String>,
-}
-
-impl RunStarts for Starts {
-    fn start(&self, request: StartRequest, _cx: &mut App) -> Result<String, String> {
-        self.requests.lock().unwrap().push(request);
-        match &self.refusal {
-            Some(refusal) => Err(refusal.clone()),
-            None => Ok("heal-run-1".to_string()),
-        }
-    }
+/// The run starts the main thread was asked for: the shared engine fake, which answers `run-1`.
+fn starts() -> Arc<FakeEngine> {
+    Arc::new(FakeEngine::default())
 }
 
 fn failed_run() -> Arc<Runs> {
@@ -127,7 +117,7 @@ fn failed_run() -> Arc<Runs> {
 
 /// Installs the wiring with the failed run and `starts`, then delivers the run's halt alert to
 /// the hub as the router does.
-fn alert_failed_run(project: &Project, starts: Arc<Starts>, cx: &mut TestAppContext) {
+fn alert_failed_run(project: &Project, starts: Arc<FakeEngine>, cx: &mut TestAppContext) {
     cx.update(|cx| {
         crate::install_roll_wiring(cx);
         install_with(Some(failed_run()), Some(starts), cx);
@@ -160,7 +150,7 @@ fn a_failed_runs_alert_starts_a_heal_run_in_a_new_working_copy_when_healing_is_o
 ) {
     settings(true, cx);
     let project = open_project(cx);
-    let starts = Arc::new(Starts::default());
+    let starts = starts();
     alert_failed_run(&project, starts.clone(), cx);
 
     let hub = cx.update(HealHubGlobal::get);
@@ -175,7 +165,7 @@ fn a_failed_runs_alert_starts_a_heal_run_in_a_new_working_copy_when_healing_is_o
     assert_eq!(heal.run, RUN);
     assert_eq!(heal.key, KEY);
 
-    let requests = starts.requests.lock().unwrap();
+    let requests = starts.take_started();
     assert_eq!(
         requests.len(),
         1,
@@ -206,7 +196,7 @@ fn a_failed_runs_alert_starts_a_heal_run_in_a_new_working_copy_when_healing_is_o
     let context = cx.update(crate::heal::heal_wiring::HealContext::global);
     assert_eq!(
         context.heal_run(&heal.heal_id).as_deref(),
-        Some("heal-run-1"),
+        Some("run-1"),
         "the heal run is known by its heal"
     );
 }
@@ -266,7 +256,7 @@ fn the_published_settings_snapshot_holds_what_the_refresh_read(cx: &mut TestAppC
 fn with_healing_off_a_failed_runs_alert_starts_nothing(cx: &mut TestAppContext) {
     settings(false, cx);
     let project = open_project(cx);
-    let starts = Arc::new(Starts::default());
+    let starts = starts();
     alert_failed_run(&project, starts.clone(), cx);
 
     let hub = cx.update(HealHubGlobal::get);
@@ -275,7 +265,7 @@ fn with_healing_off_a_failed_runs_alert_starts_nothing(cx: &mut TestAppContext) 
         .coordinator_of::<Coordinator>(&project.id)
         .expect("the project's coordinator");
     assert!(coordinator.active_heal("build").unwrap().is_none());
-    assert!(starts.requests.lock().unwrap().is_empty());
+    assert!(starts.take_started().is_empty());
     assert!(!copy_of(&project, "heal-1").exists(), "no working copy");
     assert!(log_rows(&project).is_empty(), "nothing logged");
 }
@@ -284,13 +274,13 @@ fn with_healing_off_a_failed_runs_alert_starts_nothing(cx: &mut TestAppContext) 
 fn a_heal_run_the_engine_refuses_ends_the_heal_and_drops_its_working_copy(cx: &mut TestAppContext) {
     settings(true, cx);
     let project = open_project(cx);
-    let starts = Arc::new(Starts {
-        refusal: Some("the disk is full".into()),
-        ..Starts::default()
+    let starts = starts();
+    starts.refuse("start_on_main", || {
+        HealError::Failed(anyhow::anyhow!("the disk is full"))
     });
     alert_failed_run(&project, starts.clone(), cx);
 
-    assert_eq!(starts.requests.lock().unwrap().len(), 1);
+    assert_eq!(starts.take_started().len(), 1);
     let hub = cx.update(HealHubGlobal::get);
     let coordinator = hub.coordinator_of::<Coordinator>(&project.id).unwrap();
     assert!(
