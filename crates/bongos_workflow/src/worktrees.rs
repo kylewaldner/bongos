@@ -3,7 +3,7 @@
 //! here writes the task worktree or the user's checkout: git runs there only to read, and to add
 //! worktrees and branches. Only [`crate::builtin_merge`] writes the task branch.
 //!
-//! Git runs as a subprocess through `util::command::new_command`; the `git` crate has no merge API.
+//! Git runs as a subprocess through the shared git layer (`bongos_git`); the `git` crate has no merge API.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -12,6 +12,7 @@ use std::process::Output;
 use std::time::{Duration, SystemTime};
 
 use bongos_confine::safe_git::{SafeGit, linked_git_dir_from_record};
+use bongos_git::{EnvPolicy, GitCommand};
 use bongos_work::group_branch::{GroupBranchError, GroupRepo, ensure as ensure_group_branch};
 use bongos_work_model::TaskFile;
 use bongos_workflow_model::record::{EndState, Lifecycle};
@@ -65,12 +66,14 @@ impl Git {
     /// Runs git with `args` in `directory` and returns its whole output, whatever the exit status.
     /// Replace refs are ignored (`GIT_NO_REPLACE_OBJECTS`): a program node may write `refs/`.
     pub async fn output(&self, directory: &Path, args: &[&str]) -> Result<Output, GitError> {
-        util::command::new_command(&self.binary)
-            .current_dir(directory)
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .args(args.iter().map(OsString::from))
-            .envs(self.envs.iter().map(|(key, value)| (key, value)))
-            // A call dropped on a timeout (a behind fetch) must not orphan its git children.
+        let mut command = GitCommand::new(&self.binary, &EnvPolicy::PLAIN);
+        command.current_dir(directory).args(args);
+        // The caller's variables are applied after the policy, so they win.
+        for (key, value) in &self.envs {
+            command.env(key, value);
+        }
+        // A call dropped on a timeout (a behind fetch) must not orphan its git children.
+        command
             .kill_on_drop(true)
             .output()
             .await

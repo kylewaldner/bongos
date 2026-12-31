@@ -3,18 +3,14 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bongos_approvals::keys::{ApprovalKeyStore as _, FakeKeyStore, KeyPair};
 use bongos_approvals_model::{
     FixedApprovers, FixedKey, ProofMethod, ProtectedChangeStatement, sign_protected_change_with,
 };
 use bongos_core::time::FakeClock;
-use bongos_forge::{
-    ActionsPermissions, BranchRule, CallOptions, EnvironmentInfo, FakeForge, FileContent, Forge,
-    ForgeError, JobInfo, PrInfo, PrRequest, PrState, RepoInfo, RepoRef, RunInfo, SecretScope,
-    SelectedActions, WorkflowInfo,
-};
+use bongos_forge::{CallOptions, FakeForge, ForgeError, PrState, RepoRef};
 use bongos_hosted::requirements_api::ApiLimits;
 use bongos_hosted::scrub::SECRET;
 use bongos_hosted::set_up::{BRANCH, Proposal, SetUpInput, Writes};
@@ -29,8 +25,7 @@ use chrono::{DateTime, Utc};
 use crate::apply::{ApplyOutput, ApplyRequest, NO_LINE, STALE, apply_plan, approval_policy_of};
 use crate::git_writes::GitWrites;
 use crate::plan::{
-    Call, GhListing, PlanOutput, PlanRequest, PlanVerb, compute_plan, fallback_scrub, parse_args,
-    workflows_of_listing,
+    Call, PlanOutput, PlanRequest, PlanVerb, compute_plan, fallback_scrub, parse_args,
 };
 
 pub(crate) const PROJECT: &str = "owner/project";
@@ -59,12 +54,7 @@ fn isolated() -> Vec<(&'static str, &'static str)> {
 }
 
 fn git_output(dir: &Path, args: &[&str]) -> std::process::Output {
-    let mut command = smol::process::Command::new("git");
-    command.current_dir(dir).args(args);
-    for (key, value) in isolated() {
-        command.env(key, value);
-    }
-    smol::block_on(command.output()).expect("git runs")
+    bongos_test_support::git::Isolation::new().output_in(dir, args)
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
@@ -77,23 +67,14 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-#[derive(Default)]
-struct State {
-    prs: Vec<(String, PrInfo)>,
-    /// The forge calls, by method name.
-    calls: Vec<String>,
-    /// Methods that fail with the given error, every time.
-    failures: BTreeMap<&'static str, ForgeError>,
-}
-
-/// The forge over a folder of bare repositories `<owner>/<name>.git`: files are read from them,
-/// a workflow exists when its file is on the default branch, pull requests are in memory, and
-/// the calls the requirements make are answered by a [`FakeForge`].
+/// A folder of bare repositories `<owner>/<name>.git` and the [`FakeForge`] over it: files are
+/// read from the repositories, a workflow exists when its file is on the default branch, and
+/// pull requests and every other call are answered in memory. Pass `hub.forge()` where a forge
+/// is needed.
 pub(crate) struct Hub {
     _root: tempfile::TempDir,
     base: PathBuf,
     defaults: BTreeMap<String, String>,
-    state: Mutex<State>,
     pub(crate) fake: Arc<FakeForge>,
 }
 
@@ -117,15 +98,22 @@ impl Hub {
             git(&work, &["push", "--quiet", bare.to_str().unwrap(), branch]);
             defaults.insert(slug.to_string(), branch.to_string());
         }
-        let fake = FakeForge::new();
+        let fake = FakeForge::over_git(&base);
+        fake.set_pr_url_base("https://example.com");
         fake.default_secret_names(Ok(Vec::new()));
+        fake.default_workflow_enable(Ok(()));
+        fake.default_environment_put(Ok(()));
         Arc::new(Self {
             _root: root,
             base,
             defaults,
-            state: Mutex::new(State::default()),
             fake,
         })
+    }
+
+    /// The forge to hand to the code under test.
+    pub(crate) fn forge(&self) -> &FakeForge {
+        &self.fake
     }
 
     pub(crate) fn bare(&self, repo: &str) -> PathBuf {
@@ -137,15 +125,6 @@ impl Hub {
             .get(repo)
             .cloned()
             .unwrap_or_else(|| "main".into())
-    }
-
-    fn enter(&self, method: &'static str) -> Result<(), ForgeError> {
-        let mut state = self.state.lock().unwrap();
-        state.calls.push(method.to_string());
-        match state.failures.get(method) {
-            Some(error) => Err(error.clone()),
-            None => Ok(()),
-        }
     }
 
     /// A fake merge of the open pull requests of `repo`: its default branch moves to the pushed
@@ -160,19 +139,26 @@ impl Hub {
                 &format!("refs/heads/{BRANCH}"),
             ],
         );
-        let mut state = self.state.lock().unwrap();
-        for (_, pr) in state.prs.iter_mut().filter(|(r, _)| r == repo) {
-            pr.state = PrState::Merged;
+        let repo = RepoRef::parse(repo).expect("a repository slug");
+        for pr in self.fake.prs(&repo) {
+            if pr.state == PrState::Open {
+                self.fake
+                    .merge_pr(&repo, pr.number)
+                    .expect("an open pull request");
+            }
         }
     }
 
     pub(crate) fn fail(&self, method: &'static str, error: ForgeError) {
-        self.state.lock().unwrap().failures.insert(method, error);
+        self.fake.fail_always(method, error);
     }
 
     pub(crate) fn count(&self, method: &str) -> usize {
-        let state = self.state.lock().unwrap();
-        state.calls.iter().filter(|call| *call == method).count()
+        self.fake
+            .calls()
+            .iter()
+            .filter(|call| call.method == method)
+            .count()
     }
 
     /// The text of `path` at `git_ref` of `repo`, `None` when it has none.
@@ -232,14 +218,19 @@ impl Hub {
     /// Every ref of every repository with its commit, and the open pull requests.
     pub(crate) fn snapshot(&self) -> (Vec<String>, usize) {
         let mut refs = Vec::new();
+        let mut pulls = 0;
         for repo in self.defaults.keys() {
+            pulls += self
+                .fake
+                .prs(&RepoRef::parse(repo).expect("a repository slug"))
+                .len();
             let listed = git(
                 &self.bare(repo),
                 &["for-each-ref", "--format=%(refname) %(objectname)"],
             );
             refs.extend(listed.lines().map(|line| format!("{repo} {line}")));
         }
-        (refs, self.state.lock().unwrap().prs.len())
+        (refs, pulls)
     }
 
     pub(crate) fn writes(&self) -> GitWrites {
@@ -253,237 +244,6 @@ impl Hub {
                 .map(|(key, value)| (key.into(), value.into()))
                 .collect(),
         }
-    }
-}
-
-impl Forge for Hub {
-    fn pr_open(
-        &self,
-        _: &CallOptions,
-        repo: &RepoRef,
-        request: &PrRequest,
-    ) -> Result<PrInfo, ForgeError> {
-        self.enter("pr_open")?;
-        let mut state = self.state.lock().unwrap();
-        let number = state.prs.len() as u64 + 1;
-        let pr = PrInfo {
-            number,
-            url: format!("https://example.com/{repo}/pull/{number}"),
-            state: PrState::Open,
-            head_branch: request.head.clone(),
-            base_branch: request.base.clone(),
-            merge_commit: None,
-        };
-        state.prs.push((repo.to_string(), pr.clone()));
-        Ok(pr)
-    }
-
-    fn pr_find(
-        &self,
-        _: &CallOptions,
-        repo: &RepoRef,
-        head_branch: &str,
-    ) -> Result<Option<PrInfo>, ForgeError> {
-        self.enter("pr_find")?;
-        let state = self.state.lock().unwrap();
-        Ok(state
-            .prs
-            .iter()
-            .rev()
-            .find(|(r, pr)| r == repo.as_str() && pr.head_branch == head_branch)
-            .map(|(_, pr)| pr.clone()))
-    }
-
-    fn pr_view(&self, call: &CallOptions, repo: &RepoRef, n: u64) -> Result<PrInfo, ForgeError> {
-        self.fake.pr_view(call, repo, n)
-    }
-
-    fn workflow_dispatch(
-        &self,
-        call: &CallOptions,
-        repo: &RepoRef,
-        workflow: &str,
-        git_ref: &str,
-        inputs: &[(String, String)],
-    ) -> Result<(), ForgeError> {
-        self.enter("workflow_dispatch")?;
-        self.fake
-            .workflow_dispatch(call, repo, workflow, git_ref, inputs)
-    }
-
-    fn workflow_enable(&self, _: &CallOptions, _: &RepoRef, _: &str) -> Result<(), ForgeError> {
-        self.enter("workflow_enable")
-    }
-
-    fn workflow_disable(
-        &self,
-        _: &CallOptions,
-        repo: &RepoRef,
-        workflow: &str,
-    ) -> Result<(), ForgeError> {
-        self.enter("workflow_disable")?;
-        let branch = self.default_of(repo.as_str());
-        match self.show(
-            repo.as_str(),
-            &branch,
-            &format!(".github/workflows/{workflow}"),
-        ) {
-            Some(_) => Ok(()),
-            None => Err(ForgeError::NotFound),
-        }
-    }
-
-    fn workflow_view(
-        &self,
-        call: &CallOptions,
-        repo: &RepoRef,
-        workflow: &str,
-    ) -> Result<WorkflowInfo, ForgeError> {
-        self.fake.workflow_view(call, repo, workflow)
-    }
-
-    fn runs_list(
-        &self,
-        call: &CallOptions,
-        repo: &RepoRef,
-        workflow: &str,
-        limit: u32,
-    ) -> Result<Vec<RunInfo>, ForgeError> {
-        self.fake.runs_list(call, repo, workflow, limit)
-    }
-
-    fn run_view(&self, call: &CallOptions, repo: &RepoRef, id: u64) -> Result<RunInfo, ForgeError> {
-        self.fake.run_view(call, repo, id)
-    }
-
-    fn run_cancel(&self, call: &CallOptions, repo: &RepoRef, id: u64) -> Result<(), ForgeError> {
-        self.enter("run_cancel")?;
-        self.fake.run_cancel(call, repo, id)
-    }
-
-    fn run_jobs(
-        &self,
-        call: &CallOptions,
-        repo: &RepoRef,
-        id: u64,
-    ) -> Result<Vec<JobInfo>, ForgeError> {
-        self.fake.run_jobs(call, repo, id)
-    }
-
-    fn secret_names(
-        &self,
-        call: &CallOptions,
-        repo: &RepoRef,
-        scope: &SecretScope,
-    ) -> Result<Vec<String>, ForgeError> {
-        self.enter("secret_names")?;
-        self.fake.secret_names(call, repo, scope)
-    }
-
-    fn environment_put(
-        &self,
-        _: &CallOptions,
-        _: &RepoRef,
-        _: &str,
-        _: &str,
-        _: &str,
-    ) -> Result<(), ForgeError> {
-        self.enter("environment_put")
-    }
-
-    fn repo_view(&self, _: &CallOptions, repo: &RepoRef) -> Result<RepoInfo, ForgeError> {
-        self.enter("repo_view")?;
-        if !self.bare(repo.as_str()).exists() {
-            return Err(ForgeError::NotFound);
-        }
-        Ok(RepoInfo {
-            default_branch: self.default_of(repo.as_str()),
-            visibility: "private".into(),
-            private: true,
-            allow_merge_commit: false,
-            allow_squash_merge: true,
-            allow_rebase_merge: true,
-        })
-    }
-
-    fn owner_is_user(&self, call: &CallOptions, owner: &str) -> Result<bool, ForgeError> {
-        self.fake.owner_is_user(call, owner)
-    }
-
-    fn file_view(
-        &self,
-        _: &CallOptions,
-        repo: &RepoRef,
-        path: &str,
-        git_ref: &str,
-    ) -> Result<FileContent, ForgeError> {
-        self.enter("file_view")?;
-        self.show(repo.as_str(), git_ref, path)
-            .map(|text| FileContent {
-                text,
-                sha: "sha".into(),
-            })
-            .ok_or(ForgeError::NotFound)
-    }
-
-    fn environment_view(
-        &self,
-        call: &CallOptions,
-        repo: &RepoRef,
-        environment: &str,
-    ) -> Result<EnvironmentInfo, ForgeError> {
-        self.fake.environment_view(call, repo, environment)
-    }
-
-    fn environment_secret_names(
-        &self,
-        call: &CallOptions,
-        repo: &RepoRef,
-        environment: &str,
-    ) -> Result<Vec<String>, ForgeError> {
-        self.fake.environment_secret_names(call, repo, environment)
-    }
-
-    fn repo_organization_secret_names(
-        &self,
-        call: &CallOptions,
-        repo: &RepoRef,
-    ) -> Result<Vec<String>, ForgeError> {
-        self.fake.repo_organization_secret_names(call, repo)
-    }
-
-    fn branch_required_checks(
-        &self,
-        call: &CallOptions,
-        repo: &RepoRef,
-        branch: &str,
-    ) -> Result<Vec<String>, ForgeError> {
-        self.fake.branch_required_checks(call, repo, branch)
-    }
-
-    fn branch_rules(
-        &self,
-        call: &CallOptions,
-        repo: &RepoRef,
-        branch: &str,
-    ) -> Result<Vec<BranchRule>, ForgeError> {
-        self.fake.branch_rules(call, repo, branch)
-    }
-
-    fn actions_permissions(
-        &self,
-        call: &CallOptions,
-        repo: &RepoRef,
-    ) -> Result<ActionsPermissions, ForgeError> {
-        self.fake.actions_permissions(call, repo)
-    }
-
-    fn selected_actions(
-        &self,
-        call: &CallOptions,
-        repo: &RepoRef,
-    ) -> Result<SelectedActions, ForgeError> {
-        self.fake.selected_actions(call, repo)
     }
 }
 
@@ -627,7 +387,7 @@ impl World {
             nonce,
             method: ProofMethod::Paired,
             input: &self.input,
-            forge: &**hub,
+            forge: hub.forge(),
             clock: &clock(),
             limits: ApiLimits::default(),
             list_workflows: &|repo| hub.list(repo),
@@ -666,7 +426,7 @@ impl World {
             project_id: PROJECT_ID,
             line,
             input: &self.input,
-            forge: &**hub,
+            forge: hub.forge(),
             writes_for: &writes,
             clock: &clock(),
             limits: ApiLimits::default(),
@@ -933,7 +693,7 @@ fn edited_files_are_kept() {
 }
 
 /// `content`'s header over another body, with that body's hash: an unedited older generation.
-fn older_generation(content: &str) -> String {
+pub(crate) fn older_generation(content: &str) -> String {
     let mut out = String::new();
     for line in content.split_inclusive('\n') {
         if line.starts_with(HASH_MARKER) {
@@ -1097,32 +857,4 @@ fn the_read_mode_takes_plan_and_apply() {
     }
     // The signer's word for the verb is the one the line carries.
     assert_eq!(PlanVerb::SetUp.proof_verb().as_word(), "set-up");
-}
-
-#[test]
-fn only_a_404_of_a_readable_repository_lists_no_workflows() {
-    let repo = RepoRef::parse(PROJECT).unwrap();
-    let readable = || Ok(());
-    let unreadable = || Err("HTTP 404".to_string());
-    let answer = |success, stdout, stderr| GhListing {
-        success,
-        stdout,
-        stderr,
-    };
-    assert_eq!(
-        workflows_of_listing(
-            &repo,
-            &answer(true, ".github/workflows/a.yml\n\n", ""),
-            &readable
-        ),
-        Ok(vec![".github/workflows/a.yml".to_string()])
-    );
-    let missing = answer(false, "", "gh: Not Found (HTTP 404)\n");
-    assert_eq!(
-        workflows_of_listing(&repo, &missing, &readable),
-        Ok(Vec::new())
-    );
-    assert!(workflows_of_listing(&repo, &missing, &unreadable).is_err());
-    let other = answer(false, "", "gh: Server Error (HTTP 500), id 404\n");
-    assert!(workflows_of_listing(&repo, &other, &readable).is_err());
 }

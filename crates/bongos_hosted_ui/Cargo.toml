@@ -16,6 +16,7 @@ doctest = false
 anyhow.workspace = true
 bongos_core.workspace = true
 bongos_forge.workspace = true
+bongos_git.workspace = true
 bongos_hosted.workspace = true
 bongos_hosted_model.workspace = true
 bongos_hosted_setup.workspace = true
@@ -42,7 +43,10 @@ ui.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+bongos_core = { workspace = true, features = ["test-support"] }
+bongos_forge = { workspace = true, features = ["test-support"] }
 bongos_hosted_model = { workspace = true, features = ["test-support"] }
+bongos_test_support.workspace = true
 bongos_work = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }

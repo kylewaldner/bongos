@@ -1224,7 +1224,14 @@ impl bongos_lanes::github_host::PassHolds for PassDeadHolds {
         let skew =
             u32::try_from(bongos_hosted::dispatch::START_CLOCK_SKEW_SECONDS).unwrap_or(u32::MAX);
         let now = bongos_pools_model::Timestamp(input.now.saturating_mul(1000));
-        let dead = bongos_pools_model::judge_dead_holds(&holds, slots.as_deref(), now, grace, skew);
+        // A listing cut short of the oldest run that can still be live proves no slot's run gone.
+        let whole = input.runs.is_some_and(|runs| {
+            input.kinds.iter().all(|kind| {
+                bongos_hosted::dispatch::listing_covers(runs, kind, input.now, input.settings)
+            })
+        });
+        let dead =
+            bongos_pools_model::judge_dead_holds(&holds, slots.as_deref(), whole, now, grace, skew);
         if dead.is_empty() {
             return report;
         }

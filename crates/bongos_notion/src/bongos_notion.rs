@@ -14,6 +14,7 @@ pub mod new_page;
 pub mod pull;
 pub mod push;
 mod settings;
+mod settings_rows;
 pub mod sync;
 mod token;
 pub mod visibility;
@@ -26,8 +27,8 @@ use gpui::App;
 pub use actions::{NotionToast, action_types, init_palette, notion, project_actions, register};
 pub use bridge::{NotionBridgeImpl, PULL_HOST, PUSH_HOST, init_bridge};
 pub use client::{
-    ENDPOINT, HttpNotion, Limiter, MAX_RESPONSE_BYTES, NOTION_VERSION, OVERRIDE_ENV,
-    REQUEST_SPACING, TIMEOUT, resolve_endpoint,
+    ENDPOINT, HttpNotion, Limiter, NOTION_VERSION, OVERRIDE_ENV, REQUEST_SPACING, RESPONSE_LIMIT,
+    TIMEOUT,
 };
 pub use diff_view::{RemoteChanges, open_diff_view, remote_changes};
 pub use docs_home::{GIT_HOME_MESSAGE, require_notion_home};
@@ -49,6 +50,7 @@ pub fn init(cx: &mut App) {
     sync::NotionSync::init(cx, Arc::new(sync::UnconfiguredNotion));
     bridge::init_bridge(cx);
     init_palette(cx);
+    settings_rows::register(cx);
 }
 
 /// Installs the builder of the client that talks to Notion over the application's HTTP client, so
@@ -79,6 +81,8 @@ mod pull_tests;
 mod push_tests;
 #[cfg(test)]
 mod repull_tests;
+#[cfg(test)]
+mod settings_rows_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]

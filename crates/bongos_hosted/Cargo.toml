@@ -35,7 +35,9 @@ util.workspace = true
 
 [dev-dependencies]
 bongos_core = { workspace = true, features = ["test-support"] }
+bongos_forge = { workspace = true, features = ["test-support"] }
 bongos_hosted_model = { workspace = true, features = ["test-support"] }
 bongos_pools_model.workspace = true
 bongos_redact = { workspace = true, features = ["test-support"] }
+bongos_test_support.workspace = true
 tempfile.workspace = true

@@ -96,6 +96,17 @@ pub enum RunState {
     Completed,
 }
 
+/// How a completed run ended, as far as the plan cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RunEnd {
+    /// Not completed, or ended another way (cancelled, skipped): neither a failure nor a success.
+    #[default]
+    Other,
+    Success,
+    /// `failure`, `startup_failure` or `timed_out`.
+    Failed,
+}
+
 /// A workflow run as the provider lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedRun {
@@ -104,6 +115,9 @@ pub struct ListedRun {
     pub state: RunState,
     pub age_minutes: u32,
     pub has_job: bool,
+    pub end: RunEnd,
+    /// The run's job claimed a task (a pass saw a task claim naming it).
+    pub claimed: bool,
 }
 
 /// A start recorded in a recent pass record.
@@ -176,6 +190,9 @@ pub struct PlanInput {
     pub fan_cap: u32,
     /// The fair plan's inputs; `None` plans as before.
     pub fair: Option<FairInput>,
+    /// A kind whose last this many completed runs in a row failed before any claim is held
+    /// (0: never).
+    pub max_failed_starts: u32,
 }
 
 /// The inputs of the fair plan: one ordered walk of every ready unit within a split budget.
@@ -227,6 +244,8 @@ pub enum WaitReason {
     KeptForMinimums,
     /// The fan room and the lanes' room left over are used.
     FanRoomFull,
+    /// Its kind is held ([`Plan::kind_holds`]).
+    KindHeld,
 }
 
 /// A unit of the fair plan left unstarted, in walk order.
@@ -250,6 +269,80 @@ pub struct Ghost {
     pub kind: String,
     pub slot: u32,
     pub run_name: String,
+}
+
+/// Why one kind is held while the others are still dispatched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KindHoldReason {
+    /// Its last runs in a row failed before their job claimed any work.
+    FailedBeforeClaim,
+    /// The provider refused the dispatcher's start of its run for authentication.
+    AuthRefused,
+}
+
+/// A kind held by its own runs' failures.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KindHold {
+    pub kind: String,
+    /// The failed runs in a row that held it (0 for an authentication refusal).
+    #[serde(default)]
+    pub failed: u32,
+    pub reason: KindHoldReason,
+}
+
+impl KindHold {
+    /// The hold as a person reads it.
+    pub fn text(&self) -> String {
+        match self.reason {
+            KindHoldReason::FailedBeforeClaim => format!(
+                "kind {} is held: its last {} runs failed before claiming any work; a run that succeeds or claims work clears it",
+                self.kind, self.failed
+            ),
+            KindHoldReason::AuthRefused => format!(
+                "kind {}: the provider refused to start its run (authentication); check the dispatcher's token",
+                self.kind
+            ),
+        }
+    }
+}
+
+/// The kinds held by failures before a claim: each kind whose completed runs, newest first, start
+/// with at least `max_failed_starts` failed runs that claimed nothing. A success or a claimed run
+/// ends the count; a run that ended another way (cancelled) is passed over.
+pub fn failing_kinds(input: &PlanInput) -> Vec<KindHold> {
+    if input.max_failed_starts == 0 {
+        return Vec::new();
+    }
+    let mut holds = Vec::new();
+    for kind in &input.kinds {
+        let mut runs: Vec<&ListedRun> = input
+            .runs
+            .iter()
+            .filter(|run| run.state == RunState::Completed)
+            .filter(|run| {
+                parse_run_name(&run.name, &input.kinds).is_some_and(|(k, _)| k == kind.name)
+            })
+            .collect();
+        runs.sort_by_key(|run| run.age_minutes);
+        let mut failed = 0u32;
+        for run in runs {
+            if run.claimed || run.end == RunEnd::Success {
+                break;
+            }
+            if run.end == RunEnd::Failed {
+                failed += 1;
+            }
+        }
+        if failed >= input.max_failed_starts {
+            holds.push(KindHold {
+                kind: kind.name.clone(),
+                failed,
+                reason: KindHoldReason::FailedBeforeClaim,
+            });
+        }
+    }
+    holds
 }
 
 /// Why a pass starts nothing.
@@ -283,6 +376,15 @@ pub struct Plan {
     /// units in walk order, then fans in walk order. Work an idle job of its kind will take is
     /// not a wait.
     pub waits: Vec<Wait>,
+    /// The kinds held by their own runs' failures: none of their work is started.
+    pub kind_holds: Vec<KindHold>,
+}
+
+impl Plan {
+    /// Whether `kind` is held by its own runs' failures.
+    pub fn kind_held(&self, kind: &str) -> bool {
+        self.kind_holds.iter().any(|hold| hold.kind == kind)
+    }
 }
 
 /// The workflow file a kind's lane is started from.
@@ -356,6 +458,7 @@ pub fn plan(input: &PlanInput) -> Plan {
         occupied.insert((start.kind.clone(), start.slot));
     }
 
+    out.kind_holds = failing_kinds(input);
     out.held = hold(input);
     if out.held.is_some() {
         return out;
@@ -395,6 +498,7 @@ pub fn plan(input: &PlanInput) -> Plan {
             .kinds
             .iter()
             .find(|k| k.name == firing.kind_or(trigger))
+        && !out.kind_held(&kind.name)
         && occupied.len() + (fan_jobs as usize) < input.total_cap as usize
         && let Some(slot) = lowest_free(&occupied, kind)
     {
@@ -411,10 +515,18 @@ pub fn plan(input: &PlanInput) -> Plan {
     let needs_reserve: Vec<bool> = input
         .kinds
         .iter()
-        .map(|k| ready_of(k) > 0 && jobs_of(&occupied, &k.name) == 0 && k.cap > 0)
+        .map(|k| {
+            ready_of(k) > 0
+                && jobs_of(&occupied, &k.name) == 0
+                && k.cap > 0
+                && !out.kind_held(&k.name)
+        })
         .collect();
 
     for (index, kind) in input.kinds.iter().enumerate() {
+        if out.kind_held(&kind.name) {
+            continue;
+        }
         let ready = ready_of(kind);
         let idle = occupied
             .iter()
@@ -569,7 +681,11 @@ fn plan_fair(
         .iter()
         .map(|kind| {
             let ready = kind.explain.iter().filter(|w| w.ready()).count() as u32;
-            if ready == 0 || kind.cap == 0 || jobs_of(&occupied, &kind.name) > 0 {
+            if ready == 0
+                || kind.cap == 0
+                || jobs_of(&occupied, &kind.name) > 0
+                || out.kind_held(&kind.name)
+            {
                 return 0;
             }
             let minimum = fair
@@ -593,6 +709,7 @@ fn plan_fair(
                 firing,
             } => {
                 let kind = &input.kinds[*index];
+                let held = out.kind_held(&kind.name);
                 let mut wait = |reason| {
                     out.waits.push(Wait {
                         id: id.to_string(),
@@ -602,6 +719,10 @@ fn plan_fair(
                 };
                 if firing.is_none() && idle[*index] > 0 {
                     idle[*index] -= 1;
+                    continue;
+                }
+                if held {
+                    wait(WaitReason::KindHeld);
                     continue;
                 }
                 let free_slot =
@@ -733,6 +854,7 @@ mod tests {
             fan_live: 0,
             fan_cap: 0,
             fair: None,
+            max_failed_starts: 3,
         }
     }
 
@@ -756,7 +878,106 @@ mod tests {
             state,
             age_minutes: age,
             has_job,
+            end: RunEnd::Other,
+            claimed: false,
         }
+    }
+
+    fn ended(name: &str, age: u32, end: RunEnd, claimed: bool) -> ListedRun {
+        ListedRun {
+            end,
+            claimed,
+            ..run(name, RunState::Completed, age, true)
+        }
+    }
+
+    fn failed_runs(kind: &str, count: u32) -> Vec<ListedRun> {
+        (1..=count)
+            .map(|n| ended(&format!("bongos {kind}-1"), n * 10, RunEnd::Failed, false))
+            .collect()
+    }
+
+    #[test]
+    fn dispatch_a_kind_whose_runs_fail_before_a_claim_is_held_and_others_still_start() {
+        let mut i = input(vec![kind("feature", 2, 2), kind("fix", 1, 1)]);
+        i.runs = failed_runs("feature", 3);
+        let p = plan(&i);
+        assert_eq!(
+            p.kind_holds,
+            vec![KindHold {
+                kind: "feature".into(),
+                failed: 3,
+                reason: KindHoldReason::FailedBeforeClaim,
+            }]
+        );
+        assert_eq!(starts(&p), vec![pair("fix", 1)]);
+        assert!(p.kind_holds[0].text().contains("feature is held"));
+        // Under the fair plan too, with the held kind's units waiting on the hold.
+        i.kinds = vec![
+            fair_kind("feature", 2, vec![item("f-1", WorkClass::Fix, 50)]),
+            fair_kind("fix", 1, vec![item("x-1", WorkClass::Step, 1)]),
+        ];
+        i.fair = Some(fair(4, 0));
+        let p = plan(&i);
+        assert_eq!(pick_ids(&p), vec!["x-1"]);
+        assert_eq!(
+            p.waits,
+            vec![fair_wait("f-1", Some("feature"), WaitReason::KindHeld)]
+        );
+    }
+
+    #[test]
+    fn dispatch_fewer_failures_than_the_setting_hold_nothing() {
+        let mut i = input(vec![kind("feature", 2, 1)]);
+        i.runs = failed_runs("feature", 2);
+        let p = plan(&i);
+        assert!(p.kind_holds.is_empty());
+        assert_eq!(starts(&p), vec![pair("feature", 1)]);
+    }
+
+    #[test]
+    fn dispatch_a_success_newer_than_the_failures_clears_the_hold() {
+        let mut i = input(vec![kind("feature", 1, 1)]);
+        i.runs = failed_runs("feature", 3);
+        i.runs
+            .push(ended("bongos feature-1", 5, RunEnd::Success, false));
+        let p = plan(&i);
+        assert!(p.kind_holds.is_empty());
+        assert_eq!(starts(&p), vec![pair("feature", 1)]);
+        // A success older than the failures does not.
+        i.runs.last_mut().unwrap().age_minutes = 99;
+        assert_eq!(plan(&i).kind_holds.len(), 1);
+    }
+
+    #[test]
+    fn dispatch_failed_runs_that_claimed_work_hold_nothing() {
+        let mut i = input(vec![kind("feature", 1, 1)]);
+        i.runs = failed_runs("feature", 3);
+        for run in &mut i.runs {
+            run.claimed = true;
+        }
+        let p = plan(&i);
+        assert!(p.kind_holds.is_empty());
+        assert_eq!(starts(&p), vec![pair("feature", 1)]);
+        // A claimed failure newest of all ends the count.
+        i.runs = failed_runs("feature", 3);
+        i.runs
+            .push(ended("bongos feature-1", 5, RunEnd::Failed, true));
+        assert!(plan(&i).kind_holds.is_empty());
+    }
+
+    #[test]
+    fn dispatch_cancelled_runs_are_not_failures() {
+        let mut i = input(vec![kind("feature", 1, 1)]);
+        i.runs = vec![
+            ended("bongos feature-1", 5, RunEnd::Other, false),
+            ended("bongos feature-1", 6, RunEnd::Other, false),
+            ended("bongos feature-1", 7, RunEnd::Other, false),
+        ];
+        assert!(plan(&i).kind_holds.is_empty());
+        // Passed over, not counted, between failures.
+        i.runs.extend(failed_runs("feature", 3));
+        assert_eq!(plan(&i).kind_holds.len(), 1);
     }
 
     fn starts(plan: &Plan) -> Vec<(String, u32)> {

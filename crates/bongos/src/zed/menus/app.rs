@@ -14,12 +14,10 @@ pub fn menu(platform: MenuPlatform, _cx: &mut App) -> MenuSpec {
     entries.push(Entry::Submenu(MenuSpec::new(
         "Settings",
         vec![
-            Entry::action("Settings Editor", zed_actions::settings::OpenEditor),
-            Entry::action("Open Settings", zed_actions::OpenSettings),
+            Entry::action("Settings Editor", zed_actions::OpenSettings),
             Entry::action("General Settings", zed_actions::settings::OpenGeneral),
             Entry::action("Run First-Run Setup", bongos_setup::setup::RunFirstRunSetup),
             Entry::action("Open Settings File", super::super::OpenSettingsFile),
-            Entry::action("Open Project Settings", zed_actions::OpenProjectSettings),
             Entry::action(
                 "Open Project Settings File",
                 super::super::OpenProjectSettingsFile,

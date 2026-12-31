@@ -2255,20 +2255,23 @@ const SLOW_ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 #[cfg_attr(not(unix), allow(dead_code))]
 fn answer_timeout(command: &Value) -> std::time::Duration {
     let extension = &command["extension"];
-    let slow = (extension["namespace"] == "github"
-        && matches!(
-            extension["payload"]["verb"].as_str(),
-            Some("give-back" | "prepare")
-        ))
-        // A hand over plans and runs against the remote's state.
-        || extension["namespace"] == "authority-handoff";
-    let branch = extension["namespace"] == "github" && extension["payload"]["verb"] == "branch";
-    if branch {
-        github_branch::ANSWER_TIMEOUT
-    } else if slow {
-        SLOW_ANSWER_TIMEOUT
-    } else {
-        ANSWER_TIMEOUT
+    // A hand over plans and runs against the remote's state.
+    if extension["namespace"] == "authority-handoff" {
+        return SLOW_ANSWER_TIMEOUT;
+    }
+    if extension["namespace"] != "github" {
+        return ANSWER_TIMEOUT;
+    }
+    match extension["payload"]["verb"].as_str() {
+        // A branch job runs for as long as the provider lets a job run; a verify job runs the
+        // profile's install steps and a preflight checks the same work, inside the one request.
+        Some("branch" | "verify-job" | "preflight") => github_branch::ANSWER_TIMEOUT,
+        Some(
+            "give-back" | "prepare" | "dispatch" | "warm" | "cache-key" | "cache-budget"
+            | "cache-prune" | "cache-place" | "cache-fit" | "evidence-write" | "firing" | "release"
+            | "clear-pause",
+        ) => SLOW_ANSWER_TIMEOUT,
+        _ => ANSWER_TIMEOUT,
     }
 }
 
@@ -2651,7 +2654,37 @@ pub(crate) mod real {
         answer_timeout,
     };
 
-    const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
+    pub(crate) const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
+    /// How long a host started from a checkout may probe the checkout's remote before naming
+    /// itself: `REMOTE_PROBE_TIMEOUT` in `bongos_engine_host::checkout` (kept equal by hand, as
+    /// this crate does not depend on the host).
+    pub(crate) const CHECKOUT_PROBE_LIMIT: Duration = Duration::from_secs(30);
+    /// How long a host started from a checkout may wait for the checkout to be ready before
+    /// naming itself: `READINESS_TIMEOUT` in `bongos_engine_host::checkout` (kept equal by hand).
+    pub(crate) const CHECKOUT_READINESS_LIMIT: Duration = Duration::from_secs(120);
+    /// How long the host may take to open the project once the checkout is ready:
+    /// `OPEN_TIMEOUT` in `bongos_engine_start::engine_host`. It must be kept equal to that by
+    /// hand, as this crate does not depend on it.
+    pub(crate) const CHECKOUT_OPEN_LIMIT: Duration = Duration::from_secs(120);
+    /// What a checkout start waits beyond the host's own limits, for its process start, git
+    /// time and the rest of its start.
+    const CHECKOUT_START_MARGIN: Duration = Duration::from_secs(60);
+
+    /// How long a start waits for the host to become the live writer: the setting (or
+    /// [`DEFAULT_START_TIMEOUT`], the handover wait); for a host started from a checkout, that
+    /// wait plus what the host may take before naming itself: its probe, readiness and project
+    /// open limits, and a margin.
+    pub(crate) fn host_start_wait(setting: Option<Duration>, checkout: bool) -> Duration {
+        let wait = setting.unwrap_or(DEFAULT_START_TIMEOUT);
+        if checkout {
+            wait + CHECKOUT_PROBE_LIMIT
+                + CHECKOUT_OPEN_LIMIT
+                + CHECKOUT_READINESS_LIMIT
+                + CHECKOUT_START_MARGIN
+        } else {
+            wait
+        }
+    }
     const POLL: Duration = Duration::from_millis(25);
     const MOVING_RETRY: Duration = Duration::from_millis(50);
     /// How long a caller waits for the writer that refused a started host to announce itself.
@@ -2747,11 +2780,16 @@ pub(crate) mod real {
             .unwrap_or(Value::Null)
     }
 
-    fn start_timeout() -> Duration {
+    /// The user's `lanes.host.start_timeout_seconds`, when set and positive.
+    fn start_timeout_setting() -> Option<Duration> {
         user_settings()["lanes"]["host"]["start_timeout_seconds"]
             .as_f64()
             .filter(|seconds| *seconds > 0.0)
-            .map_or(DEFAULT_START_TIMEOUT, Duration::from_secs_f64)
+            .map(Duration::from_secs_f64)
+    }
+
+    fn start_timeout() -> Duration {
+        start_timeout_setting().unwrap_or(DEFAULT_START_TIMEOUT)
     }
 
     fn host_file(project: &ProjectRef) -> Option<(HostInfo, bool)> {
@@ -2807,15 +2845,12 @@ pub(crate) mod real {
         }
 
         // One short `git show` before the word's process starts, as `main_profile_files` reads.
-        #[allow(clippy::disallowed_methods)]
         fn checkout_under_github(&self, project: &ProjectRef) -> Option<bool> {
             let checkout = project.checkout.as_deref()?;
-            let output = std::process::Command::new("git")
-                .arg("-C")
-                .arg(checkout)
+            let output = bongos_git::GitCommand::new("git", &bongos_git::EnvPolicy::PLAIN)
+                .current_dir(checkout)
                 .args(["show", &format!("main:{DEFINITIONS_DIR}/project.toml")])
-                .stdin(Stdio::null())
-                .output()
+                .output_blocking()
                 .ok()
                 .filter(|output| output.status.success())?;
             super::names_github_authority(&String::from_utf8_lossy(&output.stdout))
@@ -2888,7 +2923,7 @@ pub(crate) mod real {
                 reason,
                 hand_over,
                 &log,
-                start_timeout(),
+                host_start_wait(start_timeout_setting(), project.checkout.is_some()),
                 EXITED_GRACE,
             )
         }
@@ -3034,15 +3069,12 @@ pub(crate) mod real {
 
     /// The folder name and text of each `profile.toml` of `definitions/profiles` on the `main` of
     /// `checkout`, read with git; none when git cannot list the folder.
-    #[allow(clippy::disallowed_methods)]
     fn main_profile_files(checkout: &Path) -> Vec<(String, String)> {
         let git = |args: &[&str]| {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(checkout)
+            bongos_git::GitCommand::new("git", &bongos_git::EnvPolicy::PLAIN)
+                .current_dir(checkout)
                 .args(args)
-                .stdin(Stdio::null())
-                .output()
+                .output_blocking()
                 .ok()
                 .filter(|output| output.status.success())
                 .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
@@ -3067,18 +3099,15 @@ pub(crate) mod real {
     /// The checkout at `dir`: its real path and the project id in `definitions/project.toml` on
     /// its `main`, read with git. `None` when `dir` is no directory, git cannot read the file, or
     /// the file names no id.
-    #[allow(clippy::disallowed_methods)]
     pub(crate) fn checkout_info(dir: &Path) -> Option<CheckoutInfo> {
         let path = std::fs::canonicalize(dir).ok()?;
         if !path.is_dir() {
             return None;
         }
-        let output = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&path)
+        let output = bongos_git::GitCommand::new("git", &bongos_git::EnvPolicy::PLAIN)
+            .current_dir(&path)
             .args(["show", "main:definitions/project.toml"])
-            .stdin(Stdio::null())
-            .output()
+            .output_blocking()
             .ok()?;
         if !output.status.success() {
             return None;
@@ -3160,11 +3189,40 @@ pub(crate) mod real {
                 }
             }
             if Instant::now() >= deadline {
+                // The host may have named itself since the last check.
+                if let Some((file, true)) = host_file(project)
+                    && file.moving.is_none()
+                    && (!hand_over || file.mode == HostMode::Host)
+                {
+                    return Ok(writer_of(&file));
+                }
+                // A host left running would contend with the next start for the writer.
+                stop_host(&mut child);
                 return Err(failure(format!(
-                    "the engine host did not start within {}s",
-                    timeout.as_secs_f64()
+                    "the engine host did not start within {}s{}",
+                    timeout.as_secs_f64(),
+                    if project.checkout.is_some() {
+                        " (a start from a checkout)"
+                    } else {
+                        ""
+                    }
                 )));
             }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// How long a start that gave up on its host waits for that host to exit once killed.
+    const KILL_REAP_BOUND: Duration = Duration::from_secs(5);
+
+    /// Kills the host `child` (its whole process group) and reaps it, waiting up to
+    /// [`KILL_REAP_BOUND`] for it to exit.
+    fn stop_host(child: &mut util::process::Child) {
+        if child.kill().is_err() {
+            return;
+        }
+        let bound = Instant::now() + KILL_REAP_BOUND;
+        while !matches!(child.try_status(), Ok(Some(_)) | Err(_)) && Instant::now() < bound {
             std::thread::sleep(POLL);
         }
     }
@@ -3174,6 +3232,8 @@ pub(crate) mod real {
         socket: PathBuf,
         version: String,
         moving_timeout: Duration,
+        /// The wait for every answer in place of [`answer_timeout`]'s; tests set it.
+        answer_override: Option<Duration>,
         stream: std::sync::Mutex<(BufReader<UnixStream>, UnixStream)>,
     }
 
@@ -3218,6 +3278,14 @@ pub(crate) mod real {
         }
     }
 
+    /// Why one ask of the writer failed.
+    enum Asked {
+        /// The request did not reach the host or its connection closed: asking again is safe.
+        Retry(RequestError),
+        /// The request may have reached the host, or the answer cannot be read: it is not sent again.
+        Final(RequestError),
+    }
+
     impl SocketSession {
         pub fn connect(
             socket: &Path,
@@ -3228,35 +3296,71 @@ pub(crate) mod real {
                 socket: socket.to_path_buf(),
                 version: version.to_string(),
                 moving_timeout,
+                answer_override: None,
                 stream: std::sync::Mutex::new(open(socket, version)?),
             })
         }
 
-        fn ask(&self, id: u64, command: &Value) -> Result<Result<Value, String>, RequestError> {
+        /// Waits `timeout` for every answer, whatever the command.
+        #[cfg(test)]
+        pub(crate) fn with_answer_timeout(mut self, timeout: Duration) -> Self {
+            self.answer_override = Some(timeout);
+            self
+        }
+
+        fn ask(&self, id: u64, command: &Value) -> Result<Result<Value, String>, Asked> {
             let mut guard = self
                 .stream
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let (reader, writer) = &mut *guard;
-            reader
-                .get_ref()
-                .set_read_timeout(Some(answer_timeout(command)))
-                .ok();
+            let wait = self
+                .answer_override
+                .unwrap_or_else(|| answer_timeout(command));
+            reader.get_ref().set_read_timeout(Some(wait)).ok();
             let request = json!({ "message": "request", "id": id, "command": command });
             writeln!(writer, "{request}")
-                .map_err(|error| RequestError::Unreachable(error.to_string()))?;
+                .map_err(|error| Asked::Retry(RequestError::Unreachable(error.to_string())))?;
             loop {
                 let mut text = String::new();
                 let read = reader.read_line(&mut text).map_err(|error| {
-                    RequestError::Unreachable(format!("the engine host did not answer: {error}"))
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) {
+                        // The request is written: the host may still be running it, and sending
+                        // it again would run the work twice.
+                        let extension = &command["extension"];
+                        let name = match (
+                            extension["namespace"].as_str(),
+                            extension["payload"]["verb"].as_str(),
+                        ) {
+                            (Some(namespace), Some(verb)) => format!("{namespace} {verb}"),
+                            (Some(namespace), None) => namespace.to_string(),
+                            _ => command
+                                .as_object()
+                                .and_then(|object| object.keys().next().cloned())
+                                .unwrap_or_else(|| "request".to_string()),
+                        };
+                        Asked::Final(RequestError::Unreachable(format!(
+                            "the engine host did not answer {name} within {} s (the request may still be running)",
+                            wait.as_secs()
+                        )))
+                    } else {
+                        Asked::Retry(RequestError::Unreachable(format!(
+                            "the engine host did not answer: {error}"
+                        )))
+                    }
                 })?;
                 if read == 0 {
-                    return Err(RequestError::Unreachable(
+                    return Err(Asked::Retry(RequestError::Unreachable(
                         "the engine host closed the connection".to_string(),
-                    ));
+                    )));
                 }
                 let message: Value = serde_json::from_str(&text).map_err(|error| {
-                    RequestError::Protocol(format!("reading the engine host's answer: {error}"))
+                    Asked::Final(RequestError::Protocol(format!(
+                        "reading the engine host's answer: {error}"
+                    )))
                 })?;
                 if message["message"] != "reply" || message["id"] != id {
                     continue;
@@ -3267,9 +3371,9 @@ pub(crate) mod real {
                 } else if let Some(text) = result.get("refused").and_then(Value::as_str) {
                     Err(text.to_string())
                 } else {
-                    return Err(RequestError::Protocol(format!(
+                    return Err(Asked::Final(RequestError::Protocol(format!(
                         "unreadable reply {message}"
-                    )));
+                    ))));
                 });
             }
         }
@@ -3284,8 +3388,8 @@ pub(crate) mod real {
                     Ok(Ok(value)) => return Ok(value),
                     Ok(Err(text)) if text == MOVING_REFUSAL && Instant::now() < deadline => {}
                     Ok(Err(text)) => return Err(RequestError::Refused(text)),
-                    Err(error @ RequestError::Protocol(_)) => return Err(error),
-                    Err(error) => {
+                    Err(Asked::Final(error)) => return Err(error),
+                    Err(Asked::Retry(error)) => {
                         if Instant::now() >= deadline {
                             return Err(error);
                         }

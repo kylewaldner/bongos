@@ -18,13 +18,19 @@
 //!
 //! A clone or fetch that fails is an error naming the repository and its secret, classified as
 //! [`FailureReason::RepositoryUnavailable`], or [`FailureReason::HostingRateLimit`] when git's
-//! output says the host's rate limit refused it ([`classify_git_failure`]). Nothing is retried.
+//! output says the host's rate limit refused it ([`classify_git_failure`]). A fresh clone that
+//! fails in a transient way (a dropped connection, a name that does not resolve, a stall: see
+//! [`is_transient_git_failure`]) is removed and tried again, up to three times with a growing
+//! pause; a clone that runs 30 minutes is stopped, and so is one that moves under 1000 bytes a
+//! second for a minute. A refusal (authentication, not found) and a rate limit are not retried,
+//! and neither is a fetch.
 
 use std::{
     ffi::OsString,
     fmt, fs, io,
     path::{Component, Path, PathBuf},
     process::Output,
+    time::Duration,
 };
 
 use bongos_confine::safe_git::SafeGit;
@@ -231,6 +237,12 @@ pub async fn configure_checkout(
 pub(crate) struct GitSetup<'a> {
     pub(crate) envs: Vec<(OsString, OsString)>,
     pub(crate) lookup: &'a dyn Fn(&str) -> Option<OsString>,
+    /// How many times a fresh clone is tried when it fails in a transient way.
+    pub(crate) clone_attempts: u32,
+    /// The wait before the next clone attempt is this times the number of attempts made.
+    pub(crate) clone_pause: Duration,
+    /// How long one clone may run before it is stopped; `None` for no limit.
+    pub(crate) clone_deadline: Option<Duration>,
 }
 
 impl<'a> GitSetup<'a> {
@@ -238,6 +250,9 @@ impl<'a> GitSetup<'a> {
         Self {
             envs: Vec::new(),
             lookup,
+            clone_attempts: 3,
+            clone_pause: Duration::from_secs(5),
+            clone_deadline: Some(Duration::from_secs(30 * 60)),
         }
     }
 
@@ -417,29 +432,112 @@ async fn prepare_one(
 
     fs::create_dir_all(&repositories)
         .map_err(|error| unavailable(format!("creating {}: {error}", repositories.display())))?;
-    let clone_arg = clone.as_os_str().to_string_lossy().into_owned();
     // No work tree yet: git creates the directory, with its git directory at `.git`.
-    let cloning = with_helper(SafeGit::without_work_tree(&git_dir));
-    run(
-        &cloning,
-        &[
-            "clone",
-            "--quiet",
-            "--origin",
-            "origin",
-            "--",
-            &repository.url,
-            &clone_arg,
-        ],
-    )
-    .await
-    .map_err(failed)?;
+    let cloning = with_helper(SafeGit::without_work_tree(&git_dir))
+        .config("http.lowSpeedLimit", "1000")
+        .config("http.lowSpeedTime", "60");
+    clone_fresh(&cloning, repository, &clone, setup)
+        .await
+        .map_err(failed)?;
     configure(&in_clone(), repository, &helper)
         .await
         .map_err(failed)?;
     restore_held(&clone, &hold, &held);
     clear_hold(&hold);
     Ok(clone)
+}
+
+/// Clones `repository` into `clone` with `cloning`, up to `setup.clone_attempts` times. A clone
+/// that fails in a transient way ([`is_transient_git_failure`]) and has attempts left is removed
+/// (whatever it left), waits `clone_pause * attempt` and is tried again; any other failure, or the
+/// last one, is the error (git's standard error), with no partial clone left behind. Each clone
+/// is stopped when it runs longer than `setup.clone_deadline`.
+async fn clone_fresh(
+    cloning: &SafeGit,
+    repository: &Repository,
+    clone: &Path,
+    setup: &GitSetup<'_>,
+) -> Result<(), String> {
+    let clone_arg = clone.as_os_str().to_string_lossy().into_owned();
+    let mut attempt = 1;
+    loop {
+        let result = run_until(
+            cloning,
+            &[
+                "clone",
+                "--quiet",
+                "--origin",
+                "origin",
+                "--",
+                &repository.url,
+                &clone_arg,
+            ],
+            setup.clone_deadline,
+        )
+        .await;
+        let Err(stderr) = result else {
+            return Ok(());
+        };
+        // A clone that cannot be removed would make the next attempt fail with "already exists",
+        // hiding the real failure; so the removal is tried twice and the original failure wins.
+        if fs::symlink_metadata(clone).is_ok() && remove(clone).is_err() && remove(clone).is_err() {
+            return Err(stderr);
+        }
+        let retry = attempt < setup.clone_attempts
+            && classify_git_failure(&stderr) != FailureReason::HostingRateLimit
+            && is_transient_git_failure(&stderr);
+        if !retry {
+            return Err(stderr);
+        }
+        let pause = setup.clone_pause * attempt;
+        if !pause.is_zero() {
+            wait(pause).await;
+        }
+        attempt += 1;
+    }
+}
+
+/// Whether the standard error of a failed clone says the network or the host failed for a moment
+/// (so trying again can work), not that the credential or the repository is wrong: an allowlist
+/// of connection, transfer and server-error words that no authentication or not-found word
+/// overrules.
+pub(crate) fn is_transient_git_failure(stderr: &str) -> bool {
+    const TRANSIENT: &[&str] = &[
+        "could not resolve host",
+        "failed to connect",
+        "connection timed out",
+        "connection reset",
+        "connection refused",
+        "early eof",
+        "remote end hung up",
+        "rpc failed",
+        "operation too slow",
+        "operation timed out",
+        "transfer closed",
+        "unexpected disconnect",
+        "ssl_read",
+        "ssl_error_syscall",
+        "ssl connection",
+        "gnutls",
+        "index-pack failed",
+        "returned error: 50",
+        "git clone stalled",
+    ];
+    const REFUSED: &[&str] = &[
+        "authentication failed",
+        "could not read username",
+        "permission denied",
+        "repository not found",
+        "not found",
+        "does not appear to be a git repository",
+        "returned error: 401",
+        "returned error: 403",
+        "returned error: 404",
+        "terminal prompts disabled",
+    ];
+    let text = stderr.to_ascii_lowercase();
+    !REFUSED.iter().any(|marker| text.contains(marker))
+        && TRANSIENT.iter().any(|marker| text.contains(marker))
 }
 
 /// A line on standard error about a kept path; never a failure.
@@ -607,20 +705,56 @@ fn remove(path: &Path) -> io::Result<()> {
 /// Runs `args` through `git` with no standard input; the error is git's standard error (or why
 /// git did not start).
 async fn run(git: &SafeGit, args: &[&str]) -> Result<Output, String> {
+    run_until(git, args, None).await
+}
+
+/// Waits `duration` on the real clock: a clone pause and deadline are about real network time, not
+/// something a test scheduler advances.
+#[allow(clippy::disallowed_methods)]
+async fn wait(duration: Duration) {
+    smol::Timer::after(duration).await;
+}
+
+/// [`run`], and git is killed when it has not ended within `deadline` (`None`: no limit); the error
+/// then says it stalled.
+async fn run_until(
+    git: &SafeGit,
+    args: &[&str],
+    deadline: Option<Duration>,
+) -> Result<Output, String> {
+    let subcommand = args.first().copied().unwrap_or_default();
     let mut command = git.command(args).await.map_err(|error| error.to_string())?;
     command
         .stdin(util::command::Stdio::null())
         .stdout(util::command::Stdio::piped())
         .stderr(util::command::Stdio::piped());
-    let output = command
-        .output()
-        .await
-        .map_err(|error| format!("cannot run git: {error}"))?;
+    if deadline.is_some() {
+        // Only a command with a deadline is dropped while it runs; stop git then.
+        command.kill_on_drop(true);
+    }
+    let output = match deadline {
+        None => command.output().await,
+        Some(limit) => {
+            let ran = async { Some(command.output().await) };
+            let timer = async {
+                wait(limit).await;
+                None
+            };
+            match smol::future::or(ran, timer).await {
+                Some(output) => output,
+                None => {
+                    return Err(format!(
+                        "git {subcommand} stalled: no end within {limit:?}; stopped"
+                    ));
+                }
+            }
+        }
+    }
+    .map_err(|error| format!("cannot run git: {error}"))?;
     if output.status.success() {
         Ok(output)
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let subcommand = args.first().copied().unwrap_or_default();
         Err(if stderr.is_empty() {
             format!("git {subcommand} failed with {}", output.status)
         } else {
@@ -959,6 +1093,7 @@ mod remote_head_tests {
     use std::path::Path;
 
     use super::{GitSetup, Repository, remote_head_with};
+    use bongos_test_support::git::Isolation;
 
     /// Git isolated from the user's and the system's configuration.
     fn isolated(home: &Path) -> Vec<(OsString, OsString)> {
@@ -969,20 +1104,10 @@ mod remote_head_tests {
         ]
     }
 
-    fn git(dir: &Path, home: &Path, args: &[&str]) -> String {
-        let mut command = util::command::new_command("git");
-        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
-            command.env_remove(name);
-        }
-        command
-            .current_dir(dir)
-            .envs(isolated(home))
-            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
-            .args(["-c", "commit.gpgsign=false"])
-            .args(args);
-        let output = smol::block_on(command.output()).unwrap();
-        assert!(output.status.success(), "git {args:?}: {output:?}");
-        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    fn git(isolation: &Isolation, dir: &Path, args: &[&str]) -> String {
+        let mut all = vec!["-c", "commit.gpgsign=false"];
+        all.extend_from_slice(args);
+        isolation.git_in(dir, &all)
     }
 
     #[test]
@@ -993,22 +1118,23 @@ mod remote_head_tests {
         let source = base.join("source");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&source).unwrap();
+        let isolation = Isolation::new();
         git(
+            &isolation,
             &base,
-            &home,
             &["init", "-q", "--bare", "-b", "trunk", "app.git"],
         );
-        git(&source, &home, &["init", "-q", "-b", "trunk"]);
+        git(&isolation, &source, &["init", "-q", "-b", "trunk"]);
         std::fs::write(source.join("README"), "one\n").unwrap();
-        git(&source, &home, &["add", "README"]);
-        git(&source, &home, &["commit", "-q", "-m", "one"]);
+        git(&isolation, &source, &["add", "README"]);
+        git(&isolation, &source, &["commit", "-q", "-m", "one"]);
         let bare = base.join("app.git");
         git(
+            &isolation,
             &source,
-            &home,
             &["push", "-q", bare.to_str().unwrap(), "trunk"],
         );
-        let tip = git(&source, &home, &["rev-parse", "HEAD"]);
+        let tip = git(&isolation, &source, &["rev-parse", "HEAD"]);
         let repository = Repository {
             name: "app".into(),
             url: format!("file://{}", bare.display()),

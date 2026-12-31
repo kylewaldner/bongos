@@ -4,7 +4,6 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use bongos_workflow_model::{FailureClass, FailureReason};
 use gpui::{TestAppContext, UpdateGlobal as _};
@@ -15,23 +14,8 @@ use super::*;
 use crate::settings::DEFAULT_BRANCH_TEMPLATE;
 
 /// Runs git in `dir` with no user or system configuration, and returns its trimmed output.
-// Blocking is fine here: the fixtures are made before, or between, the steps of a test.
-#[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-        .args(args)
-        .output()
-        .expect("git runs");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
+    bongos_test_support::git::Isolation::new().git_in(dir, args)
 }
 
 struct Fixture {
@@ -139,15 +123,9 @@ impl Fixture {
     }
 }
 
-#[allow(clippy::disallowed_methods)]
 fn tip(dir: &Path, reference: &str) -> Option<String> {
-    let output = Command::new("git")
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["rev-parse", "--verify", "--quiet", reference])
-        .output()
-        .expect("git runs");
+    let output = bongos_test_support::git::Isolation::new()
+        .output_in(dir, &["rev-parse", "--verify", "--quiet", reference]);
     output
         .status
         .success()
@@ -1093,6 +1071,7 @@ impl bongos_hosted::finish::GiveBackSeams for GuardedSeams {
             run: None,
             this_run: true,
             succeeded: false,
+            usage_ends: 0,
         }))
     }
     fn push(&mut self, _task: &str) -> Result<(), String> {
@@ -1170,6 +1149,8 @@ fn a_give_back_whose_snapshot_holds_a_written_document_fails_with_the_claim_held
         outcome: JobOutcome::AtRest,
         pause_until: None,
         now: 0,
+        no_reset_pause_minutes: 30,
+        max_pause_minutes: 360,
     };
 
     let error = bongos_hosted::finish::give_back(&mut seams, &request).unwrap_err();
@@ -1478,5 +1459,25 @@ fn a_snapshot_on_top_of_the_tip_is_where_a_branch_made_from_origin_starts() {
     assert_eq!(
         smol::block_on(snapshot_from(&target, "t1", &work)).unwrap(),
         None
+    );
+}
+
+#[test]
+fn the_setup_marker_directory_is_the_work_repositorys_whatever_git_variables_are_inherited() {
+    use crate::hostile_fixture::{assert_child_passes, pair, repository, work_directory};
+
+    if bongos_git::testing::in_hostile_child() {
+        let work = work_directory();
+        let found = smol::block_on(git_dir(&work)).expect("the git directory");
+        assert_eq!(found, work.join(".git"));
+        return;
+    }
+    let (_temp, decoy, work) = pair();
+    repository(&decoy);
+    repository(&work);
+    assert_child_passes(
+        "branch_sync::tests::the_setup_marker_directory_is_the_work_repositorys_whatever_git_variables_are_inherited",
+        &decoy,
+        &work,
     );
 }

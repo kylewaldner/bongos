@@ -188,8 +188,14 @@ pub trait JobHost {
         pause_until: Option<u64>,
     ) -> Result<String, String>;
     /// Sets the end class of the claim the lane of `kind` holds, so its release writes the note
-    /// of `class` ([`crate::finish::mark_end`]).
-    fn mark_end(&mut self, kind: &str, class: EndClass) -> Result<String, String>;
+    /// of `class` ([`crate::finish::mark_end`]); for a usage limit, `pause_until` is its reset
+    /// time, `None` when it named none.
+    fn mark_end(
+        &mut self,
+        kind: &str,
+        class: EndClass,
+        pause_until: Option<u64>,
+    ) -> Result<String, String>;
     /// Cancels the workflow run `run`; `end` is why it ends (the host records it on the run's
     /// report), `None` a plain cancel. A host that refuses `end` answers an error, and the driver
     /// then cancels again with `None`.
@@ -667,6 +673,7 @@ fn watch(
                     &lane,
                     class,
                     EndWork {
+                        pause_until: until,
                         given_back: given_back_seen,
                         stop_sent,
                         live_trigger,
@@ -802,6 +809,8 @@ fn lane_entry<'a>(doc: &'a Value, lane: &str) -> Option<&'a Value> {
 
 /// What [`end_work`] knows besides the lane and the class.
 struct EndWork<'a> {
+    /// A usage limit's reset time, `None` when it named none (or the end is no usage limit).
+    pause_until: Option<u64>,
     /// The early end is the run's own give-back ([`GIVE_BACK_KEY`]).
     given_back: bool,
     /// `lanes stop` was sent already.
@@ -842,7 +851,7 @@ fn end_work(
         EndClass::Cancelled => ("cancel request", "a cancel record names this run"),
         _ => ("time limit", "the job's time is up"),
     };
-    match host.mark_end(&options.kind, class) {
+    match host.mark_end(&options.kind, class, more.pause_until) {
         Ok(text) => host.record(step, &text),
         Err(text) => {
             host.record(step, &text);

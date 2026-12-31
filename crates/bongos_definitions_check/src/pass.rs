@@ -640,6 +640,7 @@ fn hosted(tree: &BTreeMap<String, Vec<u8>>, settings: &CheckSettings, found: &mu
         budget,
         warm_setup,
         cache_limits,
+        scoped_tokens: false,
     };
     let plan = match plan_from_files(&inputs, plan_settings) {
         Ok(plan) => Ok(plan),

@@ -16,6 +16,7 @@ doctest = false
 bongos_approvals_model.workspace = true
 bongos_core.workspace = true
 bongos_forge.workspace = true
+bongos_git.workspace = true
 bongos_hosted.workspace = true
 bongos_hosted_model.workspace = true
 bongos_project_profile_model.workspace = true
@@ -31,7 +32,10 @@ toml.workspace = true
 util.workspace = true
 
 [dev-dependencies]
+bongos_forge = { workspace = true, features = ["test-support"] }
 bongos_approvals.workspace = true
+bongos_git = { workspace = true, features = ["test-support"] }
+bongos_test_support.workspace = true
 bongos_workflow.workspace = true
 futures.workspace = true
 tempfile.workspace = true

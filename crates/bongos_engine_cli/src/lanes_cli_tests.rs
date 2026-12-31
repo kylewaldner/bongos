@@ -822,6 +822,86 @@ fn a_real_host_that_exits_at_start_has_its_reason_in_the_error() {
 }
 
 #[test]
+fn a_checkout_start_waits_for_the_hosts_probe_and_readiness_limits() {
+    use crate::lanes_cli::real::{
+        CHECKOUT_OPEN_LIMIT, CHECKOUT_PROBE_LIMIT, CHECKOUT_READINESS_LIMIT, DEFAULT_START_TIMEOUT,
+        host_start_wait,
+    };
+    use std::time::Duration;
+
+    let limits = CHECKOUT_PROBE_LIMIT + CHECKOUT_OPEN_LIMIT + CHECKOUT_READINESS_LIMIT;
+    assert_eq!(host_start_wait(None, false), DEFAULT_START_TIMEOUT);
+    assert_eq!(
+        host_start_wait(Some(Duration::from_secs(5)), false),
+        Duration::from_secs(5)
+    );
+    assert!(host_start_wait(None, true) > limits + DEFAULT_START_TIMEOUT);
+    assert!(host_start_wait(Some(Duration::from_secs(5)), true) > limits + Duration::from_secs(5));
+    // The handover wait is added to what the host may take, not absorbed by it.
+    assert_eq!(
+        host_start_wait(Some(Duration::from_secs(1000)), true)
+            - host_start_wait(Some(Duration::from_secs(0)), true),
+        Duration::from_secs(1000)
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_host_that_does_not_start_in_time_is_killed() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::create_dir_all(root.join("state")).unwrap();
+    let script = root.join("host.sh");
+    // Never announces itself; stops on its own after a minute so a failing run leaves nothing.
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho $$ > {}\ni=0\nwhile [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n",
+            root.join("pid").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut project = project("p1", "/work");
+    project.state = root.join("state");
+    let failure = crate::lanes_cli::real::start_host_process(
+        &script,
+        &project,
+        "bongos lanes start",
+        false,
+        &root.join("logs").join("engine-host.log"),
+        // The timeout is the behavior under test.
+        std::time::Duration::from_millis(200),
+        std::time::Duration::from_millis(100),
+    )
+    .unwrap_err();
+    assert!(
+        failure.message.contains("did not start within"),
+        "{}",
+        failure.message
+    );
+    let script_name = script.to_string_lossy().into_owned();
+    // A process whose command line names the script (a reaped or zombie process has none, and
+    // a reused pid does not run the script).
+    let running = || {
+        std::fs::read_dir("/proc").unwrap().any(|entry| {
+            let Ok(entry) = entry else { return false };
+            std::fs::read(entry.path().join("cmdline")).is_ok_and(|cmdline| {
+                String::from_utf8_lossy(&cmdline).contains(script_name.as_str())
+            })
+        })
+    };
+    // A hang guard: the host should already be gone when the error returns.
+    let bound = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while running() && std::time::Instant::now() < bound {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(!running(), "the host that did not start still runs");
+}
+
+#[test]
 fn a_host_refused_by_a_newer_state_is_one_line_and_exit_one() {
     let directory = tempfile::tempdir().unwrap();
     let log = directory.path().join("engine-host-abc.log");
@@ -3085,6 +3165,152 @@ fn the_give_back_and_prepare_wait_past_the_write_budget_for_their_answer() {
     );
 }
 
+fn github_verb(verb: &str) -> Value {
+    json!({ "extension": { "namespace": "github", "payload": { "verb": verb } } })
+}
+
+#[test]
+fn the_verify_job_and_preflight_wait_as_long_as_a_job_may_run() {
+    // `verify-job` runs the profile's install steps inside the one request.
+    let limit = std::time::Duration::from_secs(
+        u64::from(
+            bongos_hosted_model::HostedSettings::default()
+                .timing
+                .provider_job_limit_minutes,
+        ) * 60,
+    );
+    for verb in ["verify-job", "preflight"] {
+        assert!(answer_timeout(&github_verb(verb)) >= limit, "{verb}");
+    }
+}
+
+#[test]
+fn the_quick_github_verbs_keep_the_short_answer_timeout() {
+    for verb in [
+        "status",
+        "progress",
+        "cancel-check",
+        "healing",
+        "run-live",
+        "planned-pick",
+    ] {
+        assert_eq!(answer_timeout(&github_verb(verb)), ANSWER_TIMEOUT, "{verb}");
+    }
+}
+
+#[test]
+fn the_github_verbs_that_do_real_work_wait_past_the_short_timeout() {
+    for verb in [
+        "dispatch",
+        "warm",
+        "cache-key",
+        "cache-budget",
+        "cache-prune",
+        "cache-place",
+        "cache-fit",
+        "evidence-write",
+        "firing",
+        "release",
+        "clear-pause",
+    ] {
+        assert!(
+            answer_timeout(&github_verb(verb)) > ANSWER_TIMEOUT,
+            "{verb}"
+        );
+    }
+}
+
+/// A host on a unix socket that welcomes every connection, counts the requests it reads, and
+/// answers the first one only when released.
+#[cfg(unix)]
+struct SilentHost {
+    requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    seen: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+#[cfg(unix)]
+fn silent_host(socket: &Path) -> SilentHost {
+    use std::io::{BufRead as _, Write as _};
+    use std::sync::atomic::Ordering;
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (seen_tx, seen) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = std::sync::Arc::new(std::sync::Mutex::new(release_rx));
+    let counted = requests.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let counted = counted.clone();
+            let seen_tx = seen_tx.clone();
+            let release_rx = release_rx.clone();
+            std::thread::spawn(move || {
+                let mut writer = stream.try_clone().unwrap();
+                let mut reader = std::io::BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                writeln!(writer, "{}", json!({ "message": "welcome" })).unwrap();
+                line.clear();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    seen_tx.send(()).ok();
+                    let released = release_rx
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(std::time::Duration::from_secs(30));
+                    if released.is_err() {
+                        return;
+                    }
+                    let reply = json!({
+                        "message": "reply", "id": request["id"], "result": { "ok": {} }
+                    });
+                    if writeln!(writer, "{reply}").is_err() {
+                        return;
+                    }
+                    line.clear();
+                }
+            });
+        }
+    });
+    SilentHost {
+        requests,
+        seen,
+        release,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_the_host_has_not_answered_is_not_sent_again_and_the_error_names_it() {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("host.sock");
+    let host = silent_host(&socket);
+    let session = real::SocketSession::connect(&socket, "test", std::time::Duration::from_secs(3))
+        .unwrap()
+        .with_answer_timeout(std::time::Duration::from_secs(1));
+    let error = session
+        .request(json!({
+            "extension": { "namespace": "github", "payload": { "verb": "verify-job" } }
+        }))
+        .unwrap_err();
+    host.seen
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .unwrap();
+    // The host answers only now, after the client's wait has ended.
+    host.release.send(()).ok();
+    assert_eq!(host.requests.load(Ordering::SeqCst), 1);
+    let RequestError::Unreachable(text) = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        text,
+        "the engine host did not answer github verify-job within 1 s (the request may still be running)"
+    );
+}
+
 #[test]
 fn github_finish_with_no_writer_starts_a_host_for_the_give_back() {
     // The job's own host has stopped when the workflow's finish step runs.
@@ -3412,4 +3638,36 @@ fn cli_process_is_matches_the_recorded_start_time() {
     ));
     assert!(!bongos_core::process::process_is(pid, None));
     assert!(!bongos_core::process::process_is(0, Some(started)));
+}
+
+const HOSTILE_CHECKOUT_TEST: &str =
+    "lanes_cli::tests::checkout_info_reads_the_named_checkout_despite_hostile_git_variables";
+
+#[test]
+fn checkout_info_reads_the_named_checkout_despite_hostile_git_variables() {
+    if bongos_git::testing::in_hostile_child() {
+        // The child: the hostile variables name the decoy, and the read still gets the id of the
+        // checkout it was given.
+        let work = PathBuf::from(
+            std::env::var_os(bongos_git::testing::WORK_VARIABLE).expect("work directory"),
+        );
+        let info = crate::lanes_cli::real::checkout_info(&work).expect("the work checkout's id");
+        assert_eq!(info.id, "work-id");
+        assert_eq!(info.path, std::fs::canonicalize(&work).unwrap());
+        return;
+    }
+    let decoy = bongos_test_support::git::TempRepo::new();
+    decoy.write("definitions/project.toml", "id = \"decoy-id\"\n");
+    decoy.commit_all("decoy commit");
+    let work = bongos_test_support::git::TempRepo::new();
+    work.write("definitions/project.toml", "id = \"work-id\"\n");
+    work.commit_all("work commit");
+    let output =
+        bongos_git::testing::hostile_child(HOSTILE_CHECKOUT_TEST, decoy.path(), work.path());
+    assert!(
+        bongos_git::testing::passed(&output),
+        "the child run failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

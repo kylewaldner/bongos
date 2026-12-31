@@ -432,7 +432,6 @@ fn no_bongos_crate_uses_the_dock_api_in_its_tests() {
 
 /// Sources of Zed's crates moved off the dock API: whole crates end in `/`.
 const MOVED_OFF_DOCKS: &[&str] = &[
-    "crates/settings_ui/",
     "crates/git_ui/",
     "crates/editor/src/edit_prediction_tests.rs",
 ];

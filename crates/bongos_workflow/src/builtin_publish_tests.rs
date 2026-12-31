@@ -629,6 +629,7 @@ fn under_github_authority_the_push_and_the_forge_calls_carry_the_repositorys_tok
         name: "widgets".to_string(),
         url: case.world.remote.to_string_lossy().into_owned(),
         token: "WIDGETS_TOKEN".to_string(),
+        other_tokens: Vec::new(),
     };
     let node = PublishNode::new(case.forge.clone())
         .with_git(test_git(&case.world.home))
@@ -673,6 +674,7 @@ fn under_github_authority_the_pull_request_is_opened_in_the_declared_repository(
         name: "widgets".to_string(),
         url: declared_url.to_string(),
         token: "WIDGETS_TOKEN".to_string(),
+        other_tokens: Vec::new(),
     };
     let node = PublishNode::new(case.forge.clone())
         .with_git(test_git(&case.world.home))

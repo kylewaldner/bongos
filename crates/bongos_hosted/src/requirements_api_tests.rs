@@ -217,7 +217,7 @@ fn a_forbidden_read_leaves_the_item_not_visible_with_the_reason() {
 #[test]
 fn a_requirement_the_api_finds_unmet_is_missing() {
     type Break = fn(&FakeForge);
-    let cases: [(&str, Break); 7] = [
+    let cases: [(&str, Break); 6] = [
         ("bongos-timer", |f| {
             f.set_environment_view(EnvironmentInfo {
                 exists: false,
@@ -229,9 +229,6 @@ fn a_requirement_the_api_finds_unmet_is_missing() {
                 exists: true,
                 wait_timer: None,
             })
-        }),
-        ("required status checks", |f| {
-            f.set_branch_required_checks(Vec::new())
         }),
         (WORKFLOWS_ENABLED, |f| {
             f.set_actions_permissions(ActionsPermissions {
@@ -640,4 +637,22 @@ fn a_failing_secrets_listing_leaves_the_alert_token_unknown_and_failing() {
 fn with_alerts_off_no_alert_token_is_required() {
     let list = list_of(&healthy());
     assert!(!list.iter().any(|r| r.name.contains("ALERTS_TOKEN")));
+}
+
+#[test]
+fn a_default_branch_that_requires_no_check_is_noted_and_does_not_fail() {
+    let forge = healthy();
+    forge.set_branch_required_checks(Vec::new());
+    let list = list_of(&forge);
+    let checks = row(&list, "required status checks");
+    assert_eq!(checks.presence, Presence::Present);
+    assert!(
+        checks
+            .notes
+            .iter()
+            .any(|n| n.contains("requires no status check")),
+        "{:?}",
+        checks.notes
+    );
+    assert_eq!(exit_class(&api_rows(&list)), ExitClass::Pass);
 }

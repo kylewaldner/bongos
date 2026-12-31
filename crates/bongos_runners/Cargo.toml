@@ -49,7 +49,7 @@ util.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
-bongos_forge.workspace = true
+bongos_forge = { workspace = true, features = ["test-support"] }
 bongos_hosted.workspace = true
 bongos_hosted_model = { workspace = true, features = ["test-support"] }
 bongos_isearch.workspace = true

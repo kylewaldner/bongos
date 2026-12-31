@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bongos_forge::{CallOptions, FakeForge, ForgeError, RepoRef, RunInfo};
 use bongos_hosted_model::dispatch::WorkItem;
 use bongos_hosted_model::healing::{Ending, Filed, HealthStop, StopFacts, StopFired, StopSource};
-use bongos_hosted_model::note::{self, EndClass, HostedNote, RunEnd};
+use bongos_hosted_model::note::{self, EndClass, HostedNote, RunEnd, UsageReset};
 use bongos_hosted_model::{HostedSettings, SelfHealing};
 use bongos_project_repo_model::authority::{EngineId, LockRecord, RecordKey};
 
@@ -115,6 +115,7 @@ fn prev_note(attempts: u32) -> HostedNote {
         held_by: None,
         ending: None,
         limit_ends: 0,
+        usage_ends: 0,
     }
 }
 
@@ -551,6 +552,7 @@ fn end(class: EndClass) -> RunEnd {
         class,
         usage_limit: false,
         cancel_recorded: class == EndClass::Cancelled,
+        reset: UsageReset::Named,
     }
 }
 
@@ -1132,6 +1134,51 @@ fn only_expired_locks_of_hosted_engines_with_no_live_run_are_broken_at_the_recor
     pass.forge.push_run_view(Ok(run(300, "in_progress", None)));
     pass.run(&mut fake, &read);
     assert!(fake.broken.is_empty());
+}
+
+/// A full listing of [`crate::dispatch::RUNS_LIMIT`] completed `build` runs of slot 1, the
+/// oldest created `oldest_age` seconds before `NOW`.
+fn full_build_listing(oldest_age: u64) -> Vec<RunInfo> {
+    (0..u64::from(crate::dispatch::RUNS_LIMIT))
+        .map(|i| {
+            let created = if i == 0 { NOW - oldest_age } else { NOW - 60 };
+            RunInfo {
+                created_at: chrono::DateTime::from_timestamp(created as i64, 0)
+                    .unwrap()
+                    .to_rfc3339(),
+                ..run(1000 + i, "completed", Some("success"))
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn an_expired_slot_lock_whose_run_may_be_older_than_a_full_listing_is_not_broken() {
+    let read = Read::default().0;
+    let mut fake = Fake::new(&read);
+    fake.locks = vec![("old-slot".to_string(), lock("hosted-build-5"))];
+    let mut pass = Pass::new(true);
+    // The newest runs of the workflow, all of slot 1, reach back one hour: a live run of slot 5
+    // started two hours ago is not among them.
+    pass.runs = full_build_listing(3600);
+    pass.run(&mut fake, &read);
+    assert!(fake.broken.is_empty(), "{:?}", fake.broken);
+}
+
+#[test]
+fn an_expired_slot_lock_absent_from_a_full_listing_that_covers_the_job_limit_is_broken() {
+    let read = Read::default().0;
+    let mut fake = Fake::new(&read);
+    fake.locks = vec![("old-slot".to_string(), lock("hosted-build-5"))];
+    let mut pass = Pass::new(true);
+    let timing = &pass.settings.timing;
+    let window = u64::from(timing.provider_job_limit_minutes + timing.queued_grace_minutes) * 60;
+    pass.runs = full_build_listing(window);
+    pass.run(&mut fake, &read);
+    assert_eq!(
+        fake.broken,
+        vec![("old-slot".to_string(), lock("hosted-build-5"))]
+    );
 }
 
 #[test]

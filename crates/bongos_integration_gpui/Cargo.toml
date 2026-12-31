@@ -1,0 +1,25 @@
+[package]
+name = "bongos_integration_gpui"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_integration_gpui.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+bongos_core.workspace = true
+bongos_integration_core.workspace = true
+credentials_provider.workspace = true
+gpui.workspace = true
+log.workspace = true
+zed_credentials_provider.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

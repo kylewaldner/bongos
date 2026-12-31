@@ -5,8 +5,8 @@ use std::time::Duration;
 use anyhow::Result;
 use bongos_checks::{DoneRecord, OwedMarker, put_done, put_marker};
 use bongos_hosted_model::note::{
-    EndClass, HostedNote, HostedRun, RUN_ATTEMPT_ENV, RUN_ID_ENV, RUN_URL_ENV, RunEnd, after,
-    reached,
+    EndClass, HostedNote, HostedRun, RUN_ATTEMPT_ENV, RUN_ID_ENV, RUN_URL_ENV, RunEnd, UsageReset,
+    after, reached,
 };
 use bongos_lanes_model::{
     Author, LaneId, LaneState, LanesState, OwnerState, PickGraph, PickTask, Progress,
@@ -2595,6 +2595,7 @@ fn hosted_note(attempts: u32, tree: &str) -> HostedNote {
         held_by: None,
         ending: None,
         limit_ends: 0,
+        usage_ends: 0,
     }
 }
 
@@ -2603,6 +2604,7 @@ fn timed_out() -> RunEnd {
         class: EndClass::JobTimeLimit,
         usage_limit: false,
         cancel_recorded: false,
+        reset: UsageReset::Named,
     }
 }
 
@@ -2685,6 +2687,34 @@ async fn a_claim_taken_with_the_three_variables_carries_the_run(_cx: &mut TestAp
         "{outcome:?}"
     );
     assert_eq!(task_claim(&remote, "t1").unwrap().run, Some(run));
+}
+
+#[gpui::test]
+async fn a_hosted_runs_claim_leaves_its_marker_after_the_release(_cx: &mut TestAppContext) {
+    let _notes = ClaimNotes::scoped();
+    let remote = Arc::new(FakeRemote::default());
+    let marker = RecordKey::Hosted("claimed-r1".to_string());
+
+    let outcome = claim_on(&remote, &hosted(1, &["t1"], "r1")).await;
+    assert!(
+        matches!(outcome, ClaimOutcome::Claimed { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(remote.body(&marker).as_deref(), Some("task = \"t1\"\n"));
+
+    assert_eq!(
+        release_from(&remote, &runner_engine(), 1, "t1", None).await,
+        Ok(true)
+    );
+    assert_eq!(remote.body(&marker).as_deref(), Some("task = \"t1\"\n"));
+
+    // The same run's next claim rewrites its marker at the version read.
+    let outcome = claim_on(&remote, &hosted(1, &["t2"], "r1")).await;
+    assert!(
+        matches!(outcome, ClaimOutcome::Claimed { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(remote.body(&marker).as_deref(), Some("task = \"t2\"\n"));
 }
 
 #[gpui::test]
@@ -2991,6 +3021,7 @@ async fn a_usage_limit_and_the_first_cancel_given_back_do_not_count(_cx: &mut Te
                 class: EndClass::UsageLimit,
                 usage_limit: true,
                 cancel_recorded: false,
+                reset: UsageReset::Named,
             },
             1,
         ),
@@ -2999,6 +3030,7 @@ async fn a_usage_limit_and_the_first_cancel_given_back_do_not_count(_cx: &mut Te
                 class: EndClass::Cancelled,
                 usage_limit: false,
                 cancel_recorded: true,
+                reset: UsageReset::Named,
             },
             1,
         ),
@@ -3007,6 +3039,7 @@ async fn a_usage_limit_and_the_first_cancel_given_back_do_not_count(_cx: &mut Te
                 class: EndClass::Cancelled,
                 usage_limit: false,
                 cancel_recorded: true,
+                reset: UsageReset::Named,
             },
             2,
         ),
@@ -3862,6 +3895,70 @@ async fn a_class_release_counts_from_the_records_note_in_one_swap(_cx: &mut Test
 }
 
 #[gpui::test]
+async fn a_class_release_of_a_usage_limit_with_no_reset_time_counts_once_and_keeps_the_count(
+    _cx: &mut TestAppContext,
+) {
+    let _notes = ClaimNotes::scoped();
+    let remote = Arc::new(FakeRemote::default());
+    let limited = RunEnd {
+        class: EndClass::UsageLimit,
+        usage_limit: true,
+        cancel_recorded: false,
+        reset: UsageReset::NotNamed,
+    };
+    let lane = build(1);
+    for end in 1..=3 {
+        claim_on(&remote, &hosted(1, &["t1"], "r2")).await;
+        ClaimNotes::set_class(&runner_engine(), &task("t1"), class_at(limited, None, 3));
+        assert_eq!(
+            release_from(&remote, &runner_engine(), 1, "t1", None).await,
+            Ok(true)
+        );
+        // A second release of the same claim (the job's give-back) finds it gone: no count.
+        ClaimNotes::set_class(&runner_engine(), &task("t1"), class_at(limited, None, 3));
+        assert_eq!(
+            release_from(&remote, &runner_engine(), 1, "t1", None).await,
+            Ok(false)
+        );
+        let note = task_claim(&remote, "t1").unwrap().note.unwrap();
+        assert_eq!(
+            (note.attempts, note.usage_ends),
+            (0, end),
+            "after end {end}"
+        );
+        assert_eq!(
+            ClaimNotes::released_usage_ends(&runner_engine(), &lane),
+            Some(end)
+        );
+        if end == 3 {
+            assert_eq!(
+                task_claim(&remote, "t1")
+                    .unwrap()
+                    .kept()
+                    .map(|kept| kept.state),
+                Some(OwnerState::Halted),
+                "the third end keeps the task halted"
+            );
+        }
+    }
+    // Any other class written forgets the count.
+    released(&remote, "t1", None, Some(&hosted_note(0, "tree-a")));
+    claim_on(&remote, &hosted(1, &["t1"], "r3")).await;
+    ClaimNotes::set_class(
+        &runner_engine(),
+        &task("t1"),
+        class_at(timed_out(), None, 3),
+    );
+    release_from(&remote, &runner_engine(), 1, "t1", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        ClaimNotes::released_usage_ends(&runner_engine(), &lane),
+        None
+    );
+}
+
+#[gpui::test]
 async fn a_class_release_that_reaches_max_attempts_keeps_the_task_halted(_cx: &mut TestAppContext) {
     let _notes = ClaimNotes::scoped();
     let remote = Arc::new(FakeRemote::default());
@@ -3924,6 +4021,7 @@ async fn a_class_release_for_a_usage_limit_does_not_count_and_a_new_tree_restart
         class: EndClass::UsageLimit,
         usage_limit: true,
         cancel_recorded: false,
+        reset: UsageReset::Named,
     };
     ClaimNotes::set_class(
         &runner_engine(),

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+use bongos_git::testing::{hostile_child, in_hostile_child, passed};
 use bongos_test_support::git::TempRepo;
 use bongos_work::REVIEW_HEAD_FILE;
 use bongos_work::WriteError;
@@ -30,7 +31,7 @@ use tempfile::TempDir;
 use crate::settings::ReviewSettings;
 use crate::start_dialog::{
     NONE_LABEL, Row, StartDialog, StartInput, Started, WorktreeCheck, WorktreeMove, check_worktree,
-    move_back, move_worktree, rows,
+    move_back, move_worktree, record_path, rows, write_record,
 };
 use crate::store::PrData;
 use crate::store_tests::pull_request;
@@ -771,4 +772,34 @@ fn moving_back_leaves_a_worktree_that_left_the_head_or_has_changes() {
     move_back(&repo.worktree, &repo.first, &repo.second).unwrap();
     assert_eq!(repo.head(), repo.first);
     assert_eq!(repo.recorded(), repo.first);
+}
+
+const HOSTILE_RECORD_TEST: &str =
+    "start_dialog_tests::the_head_record_lands_in_the_named_worktrees_git_directory";
+
+#[test]
+fn the_head_record_lands_in_the_named_worktrees_git_directory() {
+    if in_hostile_child() {
+        // The child: the git variables name the decoy repository, and the record still goes to
+        // the worktree it was given.
+        let work = PathBuf::from(std::env::var_os("GIT_TEST_DIRECTORY").unwrap());
+        let oid = "a".repeat(40);
+        write_record(&work, &oid).unwrap();
+        let expected = work.join(".git").join(REVIEW_HEAD_FILE);
+        assert_eq!(record_path(&work).unwrap(), expected);
+        assert_eq!(fs::read_to_string(&expected).unwrap().trim(), oid);
+        let decoy = std::env::var_os("GIT_WORK_TREE")
+            .map(PathBuf::from)
+            .unwrap();
+        assert!(!decoy.join(".git").join(REVIEW_HEAD_FILE).exists());
+        return;
+    }
+    let (work, decoy) = (TempRepo::new(), TempRepo::new());
+    let output = hostile_child(HOSTILE_RECORD_TEST, decoy.path(), work.path());
+    assert!(
+        passed(&output),
+        "the child run failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

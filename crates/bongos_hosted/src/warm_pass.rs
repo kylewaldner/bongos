@@ -20,7 +20,7 @@ use bongos_hosted_model::cache_key::{self, KeyError};
 use bongos_hosted_model::dispatch::RunState;
 use bongos_hosted_model::plan::{PlanCache, PlanWarm};
 use bongos_hosted_model::warm::{
-    self, CurrentKey, ProfileWarm, WarmInput, WarmRun, WarmStart, parse_run_name,
+    self, CurrentKey, ProfileWarm, RunOutcome, WarmInput, WarmRun, WarmStart, parse_run_name,
 };
 use bongos_project_profile_model::format::{Cache, CacheBudget};
 
@@ -107,6 +107,11 @@ fn completed_of(runs: &[RunInfo], profile: &str) -> Vec<WarmRun> {
             (name == profile).then(|| WarmRun {
                 key_set: key_set.to_string(),
                 started_at,
+                outcome: match run.conclusion.as_deref() {
+                    Some("success") => RunOutcome::Succeeded,
+                    Some("cancelled") => RunOutcome::Cancelled,
+                    _ => RunOutcome::Failed,
+                },
             })
         })
         .collect()

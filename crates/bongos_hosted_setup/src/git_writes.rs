@@ -14,13 +14,13 @@ use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
 use bongos_forge::RepoRef;
+use bongos_git::{EnvPolicy, GitCommand};
 use bongos_hosted::checkouts::credential_helper;
 use bongos_hosted::requirements::repo_ref_of_url;
 use bongos_hosted::set_up::{Proposal, Writes};
 use bongos_hosted_model::generate::GeneratedFile;
 use bongos_hosted_model::tokens::TokenRef;
 use bongos_redact::{Redactor, SecretValue};
-use smol::process::Command;
 
 /// Where repositories live when none is injected.
 pub const GITHUB_BASE: &str = "https://github.com";
@@ -107,14 +107,16 @@ impl GitWrites {
         }
     }
 
-    fn git_output(
+    /// The git command of `args` in `dir`: the token is in its environment alone, never in an
+    /// argument.
+    pub(crate) fn command(
         &self,
         dir: &Path,
         args: &[&str],
         token: &Option<(String, OsString)>,
         step: &str,
-    ) -> Result<std::process::Output, String> {
-        let mut command = Command::new("git");
+    ) -> Result<GitCommand, String> {
+        let mut command = GitCommand::new("git", &EnvPolicy::PLAIN);
         command
             .current_dir(dir)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -127,14 +129,29 @@ impl GitWrites {
         if let Some((name, value)) = token {
             let helper = credential_helper(&self.headless, name)
                 .map_err(|error| format!("{step}: {error}"))?;
+            match value.to_str() {
+                Some(text) => command.secret_env(name, SecretValue::new(text)),
+                None => command.env(name, value),
+            };
             command
-                .env(name, value)
                 .args(["-c", "credential.helper="])
                 .arg("-c")
                 .arg(format!("credential.helper={helper}"));
         }
         command.args(args);
-        smol::block_on(command.output()).map_err(|error| format!("{step}: running git: {error}"))
+        Ok(command)
+    }
+
+    fn git_output(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        token: &Option<(String, OsString)>,
+        step: &str,
+    ) -> Result<std::process::Output, String> {
+        self.command(dir, args, token, step)?
+            .output_blocking()
+            .map_err(|error| format!("{step}: running git: {error}"))
     }
 
     /// Makes `target` of `repo` hold `files` in one commit on top of what it holds (or, when it

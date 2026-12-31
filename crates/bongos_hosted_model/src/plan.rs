@@ -23,7 +23,9 @@ use bongos_lanes_model::{LaneKind, LaneTable};
 use bongos_project_profile_model::Profile;
 use bongos_project_profile_model::format::{CacheBudget, CacheSave};
 use bongos_project_profile_model::scope::{Target, VariableScope};
-use bongos_project_repo_model::{DeclaredRepository, GateRule, declared_repositories, gate_rules};
+use bongos_project_repo_model::{
+    DeclaredRepository, GateRule, RepositoryToken, declared_repositories, gate_rules,
+};
 use bongos_work_model::ProjectFile;
 
 use crate::budget::{Derived, derive};
@@ -94,15 +96,57 @@ pub struct PlanRepository {
     pub merge_method: String,
     pub merge_is_ship: bool,
     pub deployments: bool,
-    /// The secret name of the repository's token.
+    /// The secret name of the repository's token: its default token's secret.
     pub token: String,
     /// The secret name of a read-only token, when declared.
     pub read_token: Option<String>,
     /// Whether this repository hosts the workflows.
     pub is_host: bool,
+    /// The tokens of the repository's `tokens` table, in name order; empty when it declares only
+    /// `token`.
+    pub tokens: Vec<PlanToken>,
+}
+
+/// One named token of a code repository, by its secret's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanToken {
+    pub name: String,
+    /// The secret's name, never its value.
+    pub secret: String,
+    pub purpose: String,
+    /// Whether it may merge to the default branch.
+    pub merges: bool,
+    /// Whether it is the repository's default token.
+    pub default: bool,
 }
 
 impl PlanRepository {
+    /// Whether `token` is the repository's default token: declared so, and the secret `token`
+    /// names. Every other named token is mapped only where a profile binds it.
+    pub fn is_default_token(&self, token: &PlanToken) -> bool {
+        token.default && token.secret == self.token
+    }
+
+    /// The name of the default token, for a repository with a `tokens` table.
+    pub fn default_token_name(&self) -> Option<&str> {
+        self.tokens
+            .iter()
+            .find(|token| self.is_default_token(token))
+            .map(|token| token.name.as_str())
+    }
+
+    /// Every secret name of the repository's tokens, the default first, without repeats; never
+    /// the read token.
+    pub fn token_secrets(&self) -> Vec<&str> {
+        let mut out = vec![self.token.as_str()];
+        for token in &self.tokens {
+            if !out.contains(&token.secret.as_str()) {
+                out.push(token.secret.as_str());
+            }
+        }
+        out
+    }
+
     /// The repository's token, by name.
     pub fn token_ref(&self) -> TokenRef {
         TokenRef::new(self.token.as_str())
@@ -126,6 +170,17 @@ impl PlanRepository {
             branch_template: None,
             token: Some(self.token.clone()),
             read_token: self.read_token.clone(),
+            named_tokens: self
+                .tokens
+                .iter()
+                .map(|token| RepositoryToken {
+                    name: token.name.clone(),
+                    secret: token.secret.clone(),
+                    purpose: token.purpose.clone(),
+                    merges: token.merges,
+                    default: token.default,
+                })
+                .collect(),
         }
     }
 }
@@ -175,6 +230,9 @@ pub struct PlanSecret {
     pub scope: String,
     /// The code repository it belongs to, for a repository token.
     pub repository: Option<String>,
+    /// The token of the repository's `tokens` table it holds, by name; `None` for every other
+    /// secret and for the token of a repository that declares only `token`.
+    pub token: Option<String>,
     pub home: SecretHome,
     /// Whether the lane workflow maps it into the job's `env`.
     pub in_lane_env: bool,
@@ -324,6 +382,13 @@ pub enum PlanError {
     AlertTokenIsRepositoryToken { repository: String, secret: String },
     /// The `[alerts] token` is also the project, wake or Actions token's name.
     AlertTokenIsEngineToken { secret: String, which: &'static str },
+    /// A named token other than a repository's default uses a secret that another secret of the
+    /// hosted setup also uses, so it would reach every job that holds that one.
+    NamedTokenShared {
+        repository: String,
+        token: String,
+        secret: String,
+    },
 }
 
 impl fmt::Display for PlanError {
@@ -397,6 +462,15 @@ impl fmt::Display for PlanError {
                 "[alerts] token \"{secret}\" is also the name of the {which} token; \
                  give the alerts an issues-only token of their own"
             ),
+            PlanError::NamedTokenShared {
+                repository,
+                token,
+                secret,
+            } => write!(
+                f,
+                "token {token} of code repository \"{repository}\" uses secret \"{secret}\", \
+                 which another token of the hosted setup also uses; give it a secret of its own"
+            ),
         }
     }
 }
@@ -422,9 +496,28 @@ impl HostedPlan {
         !self.is_empty() && self.caps.fan_out > 0
     }
 
+    /// Whether `secret` is a code repository's token other than its default: a named token such
+    /// as `ship`, mapped only into the lane files of the kinds a profile variable binding it
+    /// reaches, and into no other file.
+    pub fn is_scoped_token(&self, secret: &PlanSecret) -> bool {
+        if secret.role != SecretRole::RepositoryToken {
+            return false;
+        }
+        let Some(name) = secret.token.as_deref() else {
+            return false;
+        };
+        let default = self
+            .repositories
+            .iter()
+            .find(|repository| secret.repository.as_deref() == Some(repository.name.as_str()))
+            .and_then(PlanRepository::default_token_name);
+        default != Some(name)
+    }
+
     /// The secret names the fan workflow's branch job holds in its `env`, sorted and without
-    /// repeats: the project token and repository URL, the code repositories' tokens (never their
-    /// read tokens) and the agent's credential. Empty without a fan file.
+    /// repeats: the project token and repository URL, the code repositories' default tokens
+    /// (never another named token or a read token) and the agent's credential. Empty without a
+    /// fan file.
     pub fn fan_branch_env_names(&self) -> Vec<&str> {
         if !self.has_fan_file() {
             return Vec::new();
@@ -442,13 +535,14 @@ impl HostedPlan {
                         | SecretRole::Agent
                 )
             })
+            .filter(|secret| !self.is_scoped_token(secret))
             .map(|secret| secret.name.as_str())
             .collect();
         names.into_iter().collect()
     }
 
-    /// The code repositories' token names the dispatcher's `env` holds on top of its own with a
-    /// fan file (its pass deletes the refs of finished fans), sorted and without repeats.
+    /// The code repositories' default token names the dispatcher's `env` holds on top of its own
+    /// with a fan file (its pass deletes the refs of finished fans), sorted and without repeats.
     pub fn fan_dispatcher_token_names(&self) -> Vec<&str> {
         if !self.has_fan_file() {
             return Vec::new();
@@ -457,17 +551,39 @@ impl HostedPlan {
             .secrets
             .iter()
             .filter(|secret| secret.role == SecretRole::RepositoryToken)
+            .filter(|secret| !self.is_scoped_token(secret))
             .map(|secret| secret.name.as_str())
             .collect();
         names.into_iter().collect()
     }
 
-    /// The names the lane workflow maps into `env`, sorted and without repeats.
+    /// The names every job that runs the engine maps into `env` (each lane file and the verify
+    /// file), sorted and without repeats: every secret of the lane `env` but the scoped tokens
+    /// ([`Self::is_scoped_token`]).
     pub fn lane_env_names(&self) -> Vec<&str> {
         let names: BTreeSet<&str> = self
             .secrets
             .iter()
+            .filter(|secret| secret.in_lane_env && !self.is_scoped_token(secret))
+            .map(|secret| secret.name.as_str())
+            .collect();
+        names.into_iter().collect()
+    }
+
+    /// The names the lane file of `kind` maps into `env`, sorted and without repeats:
+    /// [`Self::lane_env_names`] and each scoped token a profile variable of the kind binds.
+    pub fn lane_env_names_of(&self, kind: &str) -> Vec<&str> {
+        let names: BTreeSet<&str> = self
+            .secrets
+            .iter()
             .filter(|secret| secret.in_lane_env)
+            .filter(|secret| {
+                !self.is_scoped_token(secret)
+                    || secret
+                        .receivers
+                        .iter()
+                        .any(|receiver| receiver.kind == kind)
+            })
             .map(|secret| secret.name.as_str())
             .collect();
         names.into_iter().collect()
@@ -533,14 +649,26 @@ impl HostedPlan {
                 }
                 Some(_) => {}
             }
+            for named in scoped_tokens(repository) {
+                if hosted.tokens.project.as_deref() == Some(named.secret.as_str()) {
+                    errors.push(PlanError::RepositoryUsesProjectToken {
+                        repository: repository.name.clone(),
+                        secret: named.secret.clone(),
+                    });
+                }
+            }
             let repository_tokens = [
                 repository.token.as_deref(),
                 repository.read_token.as_deref(),
             ];
+            let named_secrets = repository
+                .named_tokens
+                .iter()
+                .map(|named| named.secret.as_str());
             if let Some(secret) = alert_token(hosted)
                 && hosted
                     .alerts
-                    .token_is_any_of(repository_tokens.into_iter().flatten())
+                    .token_is_any_of(repository_tokens.into_iter().flatten().chain(named_secrets))
             {
                 errors.push(PlanError::AlertTokenIsRepositoryToken {
                     repository: repository.name.clone(),
@@ -548,6 +676,7 @@ impl HostedPlan {
                 });
             }
         }
+        errors.extend(shared_named_tokens(hosted, &declared));
         if let Some(secret) = alert_token(hosted) {
             let tokens = &hosted.tokens;
             for (which, name) in [
@@ -765,6 +894,64 @@ fn alert_token(hosted: &HostedSettings) -> Option<&str> {
     alerts.token.as_deref().filter(|name| !name.is_empty())
 }
 
+/// The named tokens of `repository` other than its default (the one `token` names): those mapped
+/// only where a profile binds them.
+fn scoped_tokens(repository: &DeclaredRepository) -> impl Iterator<Item = &RepositoryToken> {
+    repository
+        .named_tokens
+        .iter()
+        .filter(|named| !(named.default && repository.token.as_deref() == Some(&named.secret)))
+}
+
+/// A scoped token whose secret another secret of the hosted setup also uses: any repository's
+/// token, read token or other named token, or the project repository, Actions, wake or agent
+/// name. The project and alert tokens have their own errors.
+fn shared_named_tokens(hosted: &HostedSettings, declared: &[DeclaredRepository]) -> Vec<PlanError> {
+    let tokens = &hosted.tokens;
+    let mut errors = Vec::new();
+    for repository in declared {
+        for named in scoped_tokens(repository) {
+            let secret = named.secret.as_str();
+            if secret.is_empty() {
+                continue;
+            }
+            let hosted_names = [
+                tokens.project_repository.as_deref(),
+                tokens
+                    .actions
+                    .as_deref()
+                    .filter(|name| *name != crate::JOB_TOKEN),
+                tokens.wake.as_deref(),
+                tokens.agent.as_deref(),
+            ];
+            let other_repositories = declared.iter().flat_map(|other| {
+                let others_named = other
+                    .named_tokens
+                    .iter()
+                    .filter(move |token| {
+                        !(other.name == repository.name && token.name == named.name)
+                    })
+                    .map(|token| Some(token.secret.as_str()));
+                [other.token.as_deref(), other.read_token.as_deref()]
+                    .into_iter()
+                    .chain(others_named)
+            });
+            if hosted_names
+                .into_iter()
+                .chain(other_repositories)
+                .any(|name| name == Some(secret))
+            {
+                errors.push(PlanError::NamedTokenShared {
+                    repository: repository.name.clone(),
+                    token: named.name.clone(),
+                    secret: secret.to_string(),
+                });
+            }
+        }
+    }
+    errors
+}
+
 fn plan_repository(repository: &DeclaredRepository, host: Option<&str>) -> PlanRepository {
     PlanRepository {
         name: repository.name.clone(),
@@ -776,6 +963,17 @@ fn plan_repository(repository: &DeclaredRepository, host: Option<&str>) -> PlanR
         token: repository.token.clone().unwrap_or_default(),
         read_token: repository.read_token.clone(),
         is_host: host == Some(repository.name.as_str()),
+        tokens: repository
+            .named_tokens
+            .iter()
+            .map(|token| PlanToken {
+                name: token.name.clone(),
+                secret: token.secret.clone(),
+                purpose: token.purpose.clone(),
+                merges: token.merges,
+                default: token.default,
+            })
+            .collect(),
     }
 }
 
@@ -799,7 +997,7 @@ fn scope_reaching(scope: &str, kind: &str) -> Option<VariableScope> {
 }
 
 /// The nodes that receive each secret: the hosted kinds on a profile, by the profile's variables.
-fn receivers_by_secret(
+pub(crate) fn receivers_by_secret(
     profiles: &[Profile],
     kinds: &[PlanKind],
 ) -> BTreeMap<String, Vec<SecretReceiver>> {
@@ -843,6 +1041,7 @@ fn plan_secrets(
                    purpose: String,
                    scope: &str,
                    repository: Option<&str>,
+                   token: Option<&str>,
                    home: SecretHome,
                    in_lane_env: bool| {
         // A profile secret that is already planned under another role keeps that role.
@@ -855,6 +1054,7 @@ fn plan_secrets(
             purpose,
             scope: scope.to_string(),
             repository: repository.map(str::to_string),
+            token: token.map(str::to_string),
             home,
             in_lane_env,
             engine_only: engine_only.contains(name),
@@ -870,6 +1070,7 @@ fn plan_secrets(
                 .to_string(),
             SCOPE_PROJECT_TOKEN,
             None,
+            None,
             SecretHome::Host,
             true,
         );
@@ -882,6 +1083,7 @@ fn plan_secrets(
                 .to_string(),
             SCOPE_PROJECT_REPOSITORY,
             None,
+            None,
             SecretHome::Host,
             true,
         );
@@ -892,6 +1094,7 @@ fn plan_secrets(
             SecretRole::Actions,
             "the engine's credential for the Actions API of the workflow host".to_string(),
             SCOPE_ACTIONS,
+            None,
             None,
             SecretHome::Host,
             true,
@@ -905,6 +1108,7 @@ fn plan_secrets(
                 .to_string(),
             SCOPE_WAKE,
             None,
+            None,
             SecretHome::ProjectRepository,
             false,
         );
@@ -916,27 +1120,59 @@ fn plan_secrets(
             "the agent's credential".to_string(),
             SCOPE_AGENT,
             None,
+            None,
             SecretHome::Host,
             true,
         );
     }
     for repository in repositories {
-        let scope = format!(
-            "contents and pull requests of {} and nothing else",
-            repository.name
-        );
+        let default = repository
+            .tokens
+            .iter()
+            .find(|token| repository.is_default_token(token));
+        let (purpose, scope) = match default {
+            // A repository that declares only `token`: its one token does everything.
+            None => (
+                format!(
+                    "clones, pushes and merges for code repository {}",
+                    repository.name
+                ),
+                format!(
+                    "contents, pull requests and commit statuses of {}; changing workflow \
+                     files needs the workflows permission, which a project may leave out",
+                    repository.name
+                ),
+            ),
+            Some(token) => named_token_texts(&repository.name, token),
+        };
         add(
             &repository.token,
             SecretRole::RepositoryToken,
-            format!(
-                "clones, pushes and merges for code repository {}",
-                repository.name
-            ),
+            purpose,
             &scope,
             Some(&repository.name),
+            default.map(|token| token.name.as_str()),
             SecretHome::Host,
             true,
         );
+        // Every other named token: mapped only where a profile binds it.
+        for token in repository
+            .tokens
+            .iter()
+            .filter(|token| !repository.is_default_token(token))
+        {
+            let (purpose, scope) = named_token_texts(&repository.name, token);
+            add(
+                &token.secret,
+                SecretRole::RepositoryToken,
+                purpose,
+                &scope,
+                Some(&repository.name),
+                Some(&token.name),
+                SecretHome::Host,
+                true,
+            );
+        }
         if let Some(read) = &repository.read_token {
             let scope = format!("read-only contents of {} and nothing else", repository.name);
             add(
@@ -945,6 +1181,7 @@ fn plan_secrets(
                 format!("reads code repository {}", repository.name),
                 &scope,
                 Some(&repository.name),
+                None,
                 SecretHome::Host,
                 true,
             );
@@ -961,8 +1198,11 @@ fn plan_secrets(
         add(
             name,
             SecretRole::AlertToken,
-            format!("the dispatcher opens and updates the alert issues in {repository}"),
+            format!(
+                "the dispatcher and the verify job open, update and close the alert issues in {repository}"
+            ),
             &scope,
+            None,
             None,
             SecretHome::Host,
             false,
@@ -990,11 +1230,26 @@ fn plan_secrets(
             format!("declared by profile {profile}"),
             SCOPE_PROFILE,
             None,
+            None,
             SecretHome::Host,
             true,
         );
     }
     out
+}
+
+/// The purpose and scope of a named token of `repository`.
+fn named_token_texts(repository: &str, token: &PlanToken) -> (String, String) {
+    let purpose = format!(
+        "token {} of code repository {repository}: {}",
+        token.name, token.purpose
+    );
+    let scope = if token.merges {
+        format!("merge pull requests of {repository}, this repository only")
+    } else {
+        format!("push non-main branches and open pull requests of {repository}")
+    };
+    (purpose, scope)
 }
 
 fn plan_caches(profiles: &[Profile], kinds: &[PlanKind]) -> Vec<PlanCache> {
@@ -1282,6 +1537,56 @@ wake = "WAKE_TOKEN"
             &[PROFILE_TWO],
         )
     }
+
+    const PROFILE_NAMED: &str = r#"
+schema = 1
+name = "ci"
+[runner]
+labels = ["ubuntu-24.04", "ubuntu-latest"]
+[[variable]]
+scope = "all"
+name = "GH_TOKEN"
+secret = "APP_WORK_TOKEN"
+[[variable]]
+scope = "kind:finish"
+name = "SHIP_TOKEN"
+secret = "APP_SHIP_TOKEN"
+"#;
+
+    /// A code repository with named tokens: `work` (the default) and `ship` (merges), which the
+    /// profile binds for kind `finish` only. Two hosted kinds, `implement` and `finish`.
+    pub fn named_tokens() -> Fixture {
+        assemble(
+            r#"
+title = "Named"
+repositories = ["app"]
+[code_repository.app]
+url = "https://example.com/owner/app.git"
+[code_repository.app.tokens.work]
+secret = "APP_WORK_TOKEN"
+purpose = "push work branches and open pull requests"
+default = true
+[code_repository.app.tokens.ship]
+secret = "APP_SHIP_TOKEN"
+purpose = "merge to main"
+merges = true
+"#,
+            r#"
+schema = 1
+release_source = "https://example.com/owner/repo/releases"
+trigger_kind = "implement"
+[switches]
+dispatch = true
+[tokens]
+project = "PROJECT_TOKEN"
+project_repository = "PROJECT_REPOSITORY"
+actions = "job"
+agent = "AGENT_TOKEN"
+"#,
+            LANES_TWO,
+            &[PROFILE_NAMED],
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1360,7 +1665,7 @@ mod tests {
         assert_eq!(app.repository.as_deref(), Some("app"));
         assert_eq!(
             app.scope,
-            "contents and pull requests of app and nothing else"
+            "contents, pull requests and commit statuses of app; changing workflow files needs the workflows permission, which a project may leave out"
         );
         assert_eq!(
             app.receivers,
@@ -1965,6 +2270,212 @@ FLAVOR = "fast"
                 )
             );
         }
+    }
+
+    #[test]
+    fn plan_of_a_single_token_project_has_no_named_token_and_one_lane_env() {
+        for fixture in [host_is_project(), private_with_host()] {
+            let mut fan = fixture.clone();
+            fan.hosted.caps.fan_out = 3;
+            let plan = fan.build().unwrap();
+            assert!(plan.repositories.iter().all(|r| r.tokens.is_empty()));
+            assert!(plan.secrets.iter().all(|secret| secret.token.is_none()));
+            assert!(!plan.secrets.iter().any(|s| plan.is_scoped_token(s)));
+            let in_lane_env: BTreeSet<&str> = plan
+                .secrets
+                .iter()
+                .filter(|secret| secret.in_lane_env)
+                .map(|secret| secret.name.as_str())
+                .collect();
+            assert_eq!(
+                plan.lane_env_names(),
+                in_lane_env.into_iter().collect::<Vec<_>>()
+            );
+            for kind in &plan.kinds {
+                assert_eq!(plan.lane_env_names_of(&kind.name), plan.lane_env_names());
+            }
+            let repository_tokens: BTreeSet<&str> = plan
+                .secrets
+                .iter()
+                .filter(|secret| secret.role == SecretRole::RepositoryToken)
+                .map(|secret| secret.name.as_str())
+                .collect();
+            assert_eq!(
+                plan.fan_dispatcher_token_names(),
+                repository_tokens.into_iter().collect::<Vec<_>>()
+            );
+            for repository in &plan.repositories {
+                assert_eq!(repository.token_secrets(), [repository.token.as_str()]);
+                assert!(repository.to_declared().named_tokens.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn plan_of_named_tokens_maps_ship_only_into_the_kind_that_binds_it() {
+        let plan = fixtures::named_tokens().build().unwrap();
+        let app = &plan.repositories[0];
+        assert_eq!(app.token, "APP_WORK_TOKEN");
+        assert_eq!(app.default_token_name(), Some("work"));
+        assert_eq!(
+            app.tokens,
+            vec![
+                PlanToken {
+                    name: "ship".into(),
+                    secret: "APP_SHIP_TOKEN".into(),
+                    purpose: "merge to main".into(),
+                    merges: true,
+                    default: false,
+                },
+                PlanToken {
+                    name: "work".into(),
+                    secret: "APP_WORK_TOKEN".into(),
+                    purpose: "push work branches and open pull requests".into(),
+                    merges: false,
+                    default: true,
+                },
+            ]
+        );
+        assert_eq!(app.token_secrets(), ["APP_WORK_TOKEN", "APP_SHIP_TOKEN"]);
+
+        let work = secret(&plan, "APP_WORK_TOKEN");
+        assert_eq!(work.role, SecretRole::RepositoryToken);
+        assert_eq!(work.repository.as_deref(), Some("app"));
+        assert_eq!(work.token.as_deref(), Some("work"));
+        assert_eq!(
+            work.scope,
+            "push non-main branches and open pull requests of app"
+        );
+        assert!(!plan.is_scoped_token(work));
+        let ship = secret(&plan, "APP_SHIP_TOKEN");
+        assert_eq!(ship.role, SecretRole::RepositoryToken);
+        assert_eq!(ship.repository.as_deref(), Some("app"));
+        assert_eq!(ship.token.as_deref(), Some("ship"));
+        assert_eq!(
+            ship.scope,
+            "merge pull requests of app, this repository only"
+        );
+        assert_eq!(
+            ship.purpose,
+            "token ship of code repository app: merge to main"
+        );
+        assert!(ship.in_lane_env && !ship.engine_only);
+        assert!(plan.is_scoped_token(ship));
+        let kinds: Vec<&str> = ship.receivers.iter().map(|r| r.kind.as_str()).collect();
+        assert_eq!(kinds, ["finish"]);
+        // In tokens.rs it is the repository's token role, as the default is.
+        assert_eq!(
+            ship.role.token_role(ship.repository.as_deref()),
+            Some(crate::tokens::TokenRole::Repository("app".into()))
+        );
+
+        assert!(!plan.lane_env_names().contains(&"APP_SHIP_TOKEN"));
+        assert!(plan.lane_env_names().contains(&"APP_WORK_TOKEN"));
+        assert!(
+            !plan
+                .lane_env_names_of("implement")
+                .contains(&"APP_SHIP_TOKEN")
+        );
+        let finish = plan.lane_env_names_of("finish");
+        assert!(finish.contains(&"APP_SHIP_TOKEN") && finish.contains(&"APP_WORK_TOKEN"));
+        let mut expected = plan.lane_env_names();
+        expected.push("APP_SHIP_TOKEN");
+        expected.sort_unstable();
+        assert_eq!(finish, expected);
+    }
+
+    #[test]
+    fn plan_fan_branch_and_dispatcher_hold_only_the_default_token() {
+        // Even when a profile variable of every kind binds ship.
+        for scope in ["kind:finish", "all"] {
+            let mut fixture = fixtures::named_tokens();
+            fixture.hosted.caps.fan_out = 3;
+            fixture.profiles[0].variable[1].scope = scope.into();
+            let plan = fixture.build().unwrap();
+            let branch = plan.fan_branch_env_names();
+            assert!(branch.contains(&"APP_WORK_TOKEN"), "{scope}: {branch:?}");
+            assert!(!branch.contains(&"APP_SHIP_TOKEN"), "{scope}: {branch:?}");
+            assert_eq!(
+                plan.fan_dispatcher_token_names(),
+                ["APP_WORK_TOKEN"],
+                "{scope}"
+            );
+        }
+    }
+
+    #[test]
+    fn plan_error_a_named_token_equal_to_the_project_or_alert_token() {
+        let mut fixture = fixtures::named_tokens();
+        fixture.hosted.tokens.project = Some("APP_SHIP_TOKEN".into());
+        // The profile binding that name is its own error.
+        fixture.profiles[0].variable.truncate(1);
+        assert_eq!(
+            only_error(&fixture),
+            PlanError::RepositoryUsesProjectToken {
+                repository: "app".into(),
+                secret: "APP_SHIP_TOKEN".into(),
+            }
+        );
+
+        let mut fixture = fixtures::named_tokens();
+        fixture.hosted.alerts = crate::Alerts::on_for_tests("owner/alerts");
+        fixture.hosted.alerts.token = Some("APP_SHIP_TOKEN".into());
+        fixture.profiles[0].variable.truncate(1);
+        assert_eq!(
+            only_error(&fixture),
+            PlanError::AlertTokenIsRepositoryToken {
+                repository: "app".into(),
+                secret: "APP_SHIP_TOKEN".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn plan_error_a_named_token_shared_with_another_secret() {
+        let expected = PlanError::NamedTokenShared {
+            repository: "app".into(),
+            token: "ship".into(),
+            secret: "SHARED_TOKEN".into(),
+        };
+        assert_eq!(
+            expected.to_string(),
+            "token ship of code repository \"app\" uses secret \"SHARED_TOKEN\", which another \
+             token of the hosted setup also uses; give it a secret of its own"
+        );
+        // Another repository's token, or the agent's credential.
+        let mut fixture = fixtures::named_tokens();
+        fixture.project = toml::from_str(
+            r#"
+title = "Named"
+repositories = ["app", "lib"]
+[code_repository.app]
+url = "https://example.com/owner/app.git"
+[code_repository.app.tokens.work]
+secret = "APP_WORK_TOKEN"
+purpose = "push"
+default = true
+[code_repository.app.tokens.ship]
+secret = "SHARED_TOKEN"
+purpose = "merge"
+merges = true
+[code_repository.lib]
+url = "https://example.com/owner/lib.git"
+token = "SHARED_TOKEN"
+"#,
+        )
+        .unwrap();
+        fixture.profiles[0].variable.truncate(1);
+        assert_eq!(only_error(&fixture), expected);
+        let mut agent = fixtures::named_tokens();
+        agent.hosted.tokens.agent = Some("APP_SHIP_TOKEN".into());
+        assert_eq!(
+            only_error(&agent),
+            PlanError::NamedTokenShared {
+                repository: "app".into(),
+                token: "ship".into(),
+                secret: "APP_SHIP_TOKEN".into(),
+            }
+        );
     }
 
     #[test]

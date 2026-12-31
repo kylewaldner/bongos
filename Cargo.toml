@@ -152,7 +152,6 @@ settings = { path = "crates/settings" }
 settings_content = { path = "crates/settings_content" }
 settings_json = { path = "crates/settings_json" }
 settings_macros = { path = "crates/settings_macros" }
-settings_ui = { path = "crates/settings_ui" }
 shell_command_parser = { path = "crates/shell_command_parser" }
 snippet = { path = "crates/snippet" }
 snippet_provider = { path = "crates/snippet_provider" }
@@ -232,7 +231,9 @@ bongos_inbox = { path = "crates/bongos_inbox" }
 bongos_inbox_engine = { path = "crates/bongos_inbox_engine" }
 bongos_inbox_model = { path = "crates/bongos_inbox_model" }
 bongos_java = { path = "crates/bongos_java" }
+bongos_jdk = { path = "crates/bongos_jdk" }
 bongos_kotlin = { path = "crates/bongos_kotlin" }
+bongos_server_install = { path = "crates/bongos_server_install" }
 bongos_language_status = { path = "crates/bongos_language_status" }
 bongos_linear = { path = "crates/bongos_linear" }
 bongos_linear_model = { path = "crates/bongos_linear_model" }
@@ -241,6 +242,9 @@ bongos_emacs = { path = "crates/bongos_emacs" }
 bongos_emacs_model = { path = "crates/bongos_emacs_model" }
 bongos_extensions = { path = "crates/bongos_extensions" }
 bongos_extensions_model = { path = "crates/bongos_extensions_model" }
+bongos_integration_core = { path = "crates/bongos_integration_core" }
+bongos_integration_gpui = { path = "crates/bongos_integration_gpui" }
+bongos_integration_ui = { path = "crates/bongos_integration_ui" }
 bongos_isearch = { path = "crates/bongos_isearch" }
 bongos_isearch_model = { path = "crates/bongos_isearch_model" }
 bongos_query_replace = { path = "crates/bongos_query_replace" }
@@ -280,6 +284,7 @@ bongos_notify_macos = { path = "crates/bongos_notify_macos" }
 bongos_notify_model = { path = "crates/bongos_notify_model" }
 bongos_notion = { path = "crates/bongos_notion" }
 bongos_notion_model = { path = "crates/bongos_notion_model" }
+bongos_git = { path = "crates/bongos_git" }
 bongos_graph = { path = "crates/bongos_graph" }
 bongos_graph_ui = { path = "crates/bongos_graph_ui" }
 bongos_graph_model = { path = "crates/bongos_graph_model" }

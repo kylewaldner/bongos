@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Fails when a raw git or gh process spawn is added outside bongos_git.
+
+Counts, in the .rs files under <root>/crates/bongos_* (skipping crates/bongos_git/ and
+crates/bongos_test_support/src/git.rs), the spawns of the git and gh programs and the GH_TOKEN
+environment writes, and compares each count with its ceiling in the ceilings file (lines
+`<kind> <max>: <reason>`). A count above its ceiling fails; a count at or below it passes.
+Usage: git-layer-check [ROOT] [--ceilings FILE]   (env GIT_LAYER_CEILINGS also sets the file)
+Standard library only.
+"""
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True
+
+SKIPPED_DIRS = ("crates/bongos_git/",)
+SKIPPED_FILES = ("crates/bongos_test_support/src/git.rs",)
+KINDS = ("git_spawn", "gh_spawn", "test_git_spawn", "gh_token_env")
+ADVICE = "run git through bongos_git::GitCommand and gh through bongos_git::gh::GhCommand (CLAUDE.md, One git and gh layer)"
+
+SPAWN = re.compile(r"(?<!\w)(?:Command::new|new_command|new_std_command)\s*\(\s*&?\s*(?:\"(git|gh)\"|([A-Za-z_][\w.]*))")
+TOKEN_ENV = re.compile(r"\.env\(\s*\"GH_TOKEN\"")
+CFG_TEST = re.compile(r"#\[cfg\(test\)\]")
+
+
+def program(literal, ident):
+    """"git", "gh" or None for the program a spawn names."""
+    if literal:
+        return literal
+    if not ident:
+        return None
+    low = ident.lower()
+    if "git" in low:
+        return "git"
+    if "gh" in re.split(r"[._]", low):
+        return "gh"
+    return None
+
+
+def is_test_path(rel):
+    name = os.path.basename(rel)
+    parts = rel.split("/")
+    return name.endswith("_tests.rs") or "tests" in parts[:-1] or any("test_support" in p for p in parts)
+
+
+def scan(root):
+    """The (path, line) hits of each kind under root/crates/bongos_*."""
+    hits = {kind: [] for kind in KINDS}
+    crates = os.path.join(root, "crates")
+    if not os.path.isdir(crates):
+        return hits
+    for crate in sorted(os.listdir(crates)):
+        if not crate.startswith("bongos_"):
+            continue
+        for base, dirs, files in os.walk(os.path.join(crates, crate)):
+            dirs[:] = sorted(d for d in dirs if d not in ("target", ".git"))
+            for name in sorted(files):
+                if not name.endswith(".rs"):
+                    continue
+                rel = os.path.relpath(os.path.join(base, name), root).replace(os.sep, "/")
+                if rel.startswith(SKIPPED_DIRS) or rel in SKIPPED_FILES:
+                    continue
+                in_test = is_test_path(rel)
+                with open(os.path.join(base, name), encoding="utf-8", errors="replace") as handle:
+                    for number, line in enumerate(handle, 1):
+                        if CFG_TEST.search(line):
+                            in_test = True
+                        code = re.sub(r"//.*", "", line)
+                        for match in SPAWN.finditer(code):
+                            prog = program(match.group(1), match.group(2))
+                            if prog is None:
+                                continue
+                            if in_test:
+                                kind = "test_git_spawn"
+                            else:
+                                kind = "git_spawn" if prog == "git" else "gh_spawn"
+                            hits[kind].append((rel, number))
+                        for _ in TOKEN_ENV.finditer(code):
+                            hits["gh_token_env"].append((rel, number))
+    return hits
+
+
+def read_ceilings(path):
+    ceilings = {}
+    with open(path, encoding="utf-8") as handle:
+        for raw in handle:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            match = re.match(r"(\w+)\s+(\d+)\s*:\s*(.+)$", line)
+            if not match:
+                raise ValueError(f"bad ceilings line: {line}")
+            ceilings[match.group(1)] = int(match.group(2))
+    return ceilings
+
+
+def main(argv):
+    here = os.path.dirname(os.path.abspath(__file__))
+    ceilings_path = os.environ.get("GIT_LAYER_CEILINGS") or os.path.join(here, "git-layer-ceilings")
+    root = os.path.dirname(os.path.dirname(here))
+    args = list(argv[1:])
+    while args:
+        arg = args.pop(0)
+        if arg == "--ceilings" and args:
+            ceilings_path = args.pop(0)
+        elif arg.startswith("--ceilings="):
+            ceilings_path = arg.split("=", 1)[1]
+        else:
+            root = arg
+    ceilings = read_ceilings(ceilings_path)
+    hits = scan(root)
+    failed = False
+    for kind in KINDS:
+        count, ceiling = len(hits[kind]), ceilings.get(kind, 0)
+        if count > ceiling:
+            failed = True
+            for rel, number in hits[kind]:
+                print(f"{rel}:{number}: {kind}")
+            print(f"git-layer-check: {kind} has {count}, ceiling {ceiling}: {ADVICE}")
+        else:
+            print(f"git-layer-check: {kind} {count} (ceiling {ceiling})")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -4,7 +4,7 @@
 # IntelliJ an EULA.txt), jdtls.tar.gz (the launcher at bin/jdtls, the layout of the real jdtls
 # archive) and terraform-ls.zip (the launcher as `terraform-ls` at the archive root, like the real
 # release zip), a tampered copy of each (one byte changed, so the pinned digest no longer matches),
-# and a servers.toml (the format of crates/bongos_kotlin/servers.toml) with the SHA-256 of the
+# and a servers.toml (the format of crates/bongos_server_install/servers.toml) with the SHA-256 of the
 # genuine archives and http://127.0.0.1:<port>/ URLs. jdtls and terraform-ls are pinned at 0.0.2
 # with no expiry, like their real pins.
 set -euo pipefail
@@ -72,7 +72,7 @@ tamper "$out/terraform-ls.zip" "$out/terraform-ls.tampered.zip"
 
 digest() { sha256sum "$1" | cut -d' ' -f1; }
 platforms="linux-x64 linux-arm64 macos-arm64 macos-x64"
-# Same format as crates/bongos_kotlin/servers.toml. The fixture archives have no top directory, so
+# Same format as crates/bongos_server_install/servers.toml. The fixture archives have no top directory, so
 # strip_components is 0, and one build is pinned for every platform.
 {
   for name in kotlin-lsp intellij; do
