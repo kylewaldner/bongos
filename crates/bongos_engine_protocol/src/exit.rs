@@ -21,7 +21,7 @@ pub enum ExitClass {
 
 impl ExitClass {
     /// The process exit code of this class.
-    pub fn code(self) -> i32 {
+    pub const fn code(self) -> i32 {
         self as i32
     }
 

@@ -46,6 +46,7 @@ use std::process::Output;
 
 use bongos_confine::safe_git::SafeGit;
 use bongos_core::time::{Clock, SystemClock};
+use bongos_engine_protocol::exit::ExitClass;
 use bongos_hosted_model::cache_key;
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_project_profile_model::confirmation::{Files, sha256_hex};
@@ -990,7 +991,7 @@ pub(crate) fn run_answer_with(
         Ok(request) => request,
         Err(error) => {
             log(&format!("{LOG_PREFIX}: {error}"));
-            return 1;
+            return ExitClass::Refused.code();
         }
     };
     let secrets: Vec<String> = request
@@ -1026,30 +1027,30 @@ pub(crate) fn run_answer_with(
                     say(format!(
                         "{LOG_PREFIX}: profile `{profile}`: checkout failed; nothing written: {error}"
                     ));
-                    return 1;
+                    return ExitClass::Refused.code();
                 }
             };
             let Some(path) = env(OUTPUT_ENV).filter(|path| !path.is_empty()) else {
                 say(format!(
                     "{LOG_PREFIX}: {OUTPUT_ENV} is not set; no output written"
                 ));
-                return 1;
+                return ExitClass::Refused.code();
             };
             if let Err(error) = cache_words::append_output(Path::new(&path), &text) {
                 say(format!(
                     "{LOG_PREFIX}: the output file could not be written: {error}"
                 ));
-                return 1;
+                return ExitClass::Refused.code();
             }
             for line in text.lines().filter(|line| line.contains('=')) {
                 say(format!("{LOG_PREFIX}: {line}"));
             }
-            0
+            ExitClass::Done.code()
         }
         Phase::Install => {
             let Some(project_dir) = env(PROJECT_DIR_ENV).filter(|dir| !dir.is_empty()) else {
                 say(format!("{LOG_PREFIX}: {PROJECT_DIR_ENV} is not set"));
-                return 1;
+                return ExitClass::Refused.code();
             };
             let base: Vec<(String, String)> = BASE_VARIABLES
                 .iter()
@@ -1063,10 +1064,10 @@ pub(crate) fn run_answer_with(
                 &mut |line| say(line),
             ));
             match result {
-                Ok(()) => 0,
+                Ok(()) => ExitClass::Done.code(),
                 Err(error) => {
                     say(format!("{LOG_PREFIX}: profile `{profile}`: {error}"));
-                    1
+                    ExitClass::Refused.code()
                 }
             }
         }
@@ -1083,11 +1084,11 @@ pub(crate) fn run_answer_with(
                     say(format!(
                         "{LOG_PREFIX}: profile `{profile}`: the [warm] run succeeded"
                     ));
-                    0
+                    ExitClass::Done.code()
                 }
                 Err(error) => {
                     say(format!("{LOG_PREFIX}: {error}"));
-                    1
+                    ExitClass::Refused.code()
                 }
             }
         }

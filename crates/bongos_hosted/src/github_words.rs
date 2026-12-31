@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use bongos_engine_protocol::exit::ExitClass;
 use bongos_forge::Forge;
 use bongos_hosted_model::alerts::{ALERTS_RECORD, AlertsRecord, OpenIssue, SyncOutcome};
 use bongos_hosted_model::budget::{Derived, Source, Value, derive};
@@ -83,7 +84,7 @@ pub struct Refusal {
 impl Refusal {
     fn refused(message: impl Into<String>) -> Self {
         Self {
-            code: 1,
+            code: ExitClass::Refused.code(),
             message: message.into(),
             report: false,
         }
@@ -91,7 +92,7 @@ impl Refusal {
 
     fn usage(message: impl Into<String>) -> Self {
         Self {
-            code: 2,
+            code: ExitClass::Usage.code(),
             message: message.into(),
             report: false,
         }
@@ -539,7 +540,7 @@ fn requirements_answer(loaded: &Loaded, forge: &dyn Forge, json: bool) -> Result
         == bongos_hosted_model::requirements::ExitClass::Fail
     {
         return Err(Refusal {
-            code: 1,
+            code: ExitClass::Refused.code(),
             message: text,
             report: true,
         });
