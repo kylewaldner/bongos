@@ -598,6 +598,10 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
                 "heal_wait_minutes": hosted.self_healing.heal_wait_minutes,
             },
         });
+        if !hosted.timing.unit_minutes_by_kind.is_empty() {
+            doc["timing"]["unit_minutes_by_kind"] =
+                serde_json::json!(hosted.timing.unit_minutes_by_kind);
+        }
         if hosted.caps.fan_out > 0 {
             doc["caps"]["fan_out"] = hosted.caps.fan_out.into();
         }

@@ -92,6 +92,7 @@ const TIMING_KEYS: &[&str] = &[
     "max_give_backs",
     "max_failed_starts",
     "unit_minutes",
+    "unit_minutes_by_kind",
 ];
 
 /// A problem with a line (1-based; 1 when the file gives none).
@@ -237,6 +238,9 @@ pub struct Timing {
     /// The expected minutes one unit of work takes; 0 turns the bound off. A lane starts no
     /// unit later than this many minutes before the job is cut.
     pub unit_minutes: u32,
+    /// The expected minutes one unit of work takes, by lane kind; a kind written here uses its
+    /// own number in place of `unit_minutes` (0 turns the bound off for that kind).
+    pub unit_minutes_by_kind: BTreeMap<String, u32>,
 }
 
 impl Default for Timing {
@@ -262,6 +266,7 @@ impl Default for Timing {
             max_give_backs: 3,
             max_failed_starts: 3,
             unit_minutes: 0,
+            unit_minutes_by_kind: BTreeMap::new(),
         }
     }
 }
@@ -851,6 +856,20 @@ impl HostedSettings {
             }
         }
 
+        if let Some(table) = reader.section(root, "timing") {
+            if let Some(kinds) = reader.section(table, "unit_minutes_by_kind") {
+                for (name, item) in kinds.iter() {
+                    let path = format!("timing.unit_minutes_by_kind.{name}");
+                    if let Some(value) = reader.number(&path, name, item) {
+                        settings
+                            .timing
+                            .unit_minutes_by_kind
+                            .insert(name.to_string(), value);
+                    }
+                }
+            }
+        }
+
         if let Some(table) = reader.section(root, "fan") {
             reader.check_keys(table, FAN_KEYS, "[fan]");
             let fan = &mut settings.fan;
@@ -1183,6 +1202,18 @@ impl HostedSettings {
                     timing.unit_minutes, timing.job_minutes
                 ),
             );
+        }
+
+        for (name, minutes) in &timing.unit_minutes_by_kind {
+            if *minutes > 0 && *minutes >= timing.job_minutes.saturating_sub(20) {
+                problem(
+                    &[&format!("timing.unit_minutes_by_kind.{name}")],
+                    format!(
+                        "unit_minutes_by_kind.{name} ({minutes}) must be below job_minutes ({}) minus 20",
+                        timing.job_minutes
+                    ),
+                );
+            }
         }
 
         let caps = &self.caps;

@@ -51,6 +51,8 @@ struct FakeHost {
     timing: Option<(u64, u64)>,
     /// `job_minutes` of the hosted status; its default when `None`.
     job_minutes: Option<u64>,
+    /// Extra `timing` keys (`unit_minutes`, `unit_minutes_by_kind`) merged into the hosted status.
+    unit_timing: Option<Value>,
     recorded: Vec<String>,
     /// How many status reads to answer before the lane stops after a stop was sent.
     stopped_after_stop: Option<Value>,
@@ -181,6 +183,11 @@ impl JobHost for FakeHost {
             "stop_new_work_minutes": stop,
             "job_minutes": job,
         } });
+        if let Some(Value::Object(extra)) = &self.unit_timing {
+            for (key, value) in extra {
+                doc["timing"][key] = value.clone();
+            }
+        }
         if self.run_reporting {
             doc["run_reporting"] = json!(true);
         }
@@ -851,6 +858,67 @@ fn job_with_unit_minutes_stops_new_work_earlier() {
     assert_eq!(
         JobTiming::from_status(&off).stop_new_work,
         Duration::from_secs(210 * 60)
+    );
+}
+
+#[test]
+fn job_unit_minutes_by_kind_takes_a_short_unit_late_and_skips_a_long_one() {
+    // The deadline is 310 minutes. A 45 minute step may start until 265; a 190 minute finish
+    // only until 120; a kind with no entry uses the global unit_minutes (here 60, so 250).
+    let doc = json!({ "timing": {
+        "job_minutes": 330, "stop_new_work_minutes": 300, "unit_minutes": 60,
+        "unit_minutes_by_kind": { "step": 45, "finish": 190 }
+    } });
+    let stop = |kind: &str| JobTiming::from_status_of_kind(&doc, kind).stop_new_work;
+    assert_eq!(stop("step"), Duration::from_secs(265 * 60));
+    assert_eq!(stop("finish"), Duration::from_secs(120 * 60));
+    assert_eq!(stop("other"), Duration::from_secs(250 * 60));
+    // Without the table the global number is unchanged.
+    assert_eq!(
+        JobTiming::from_status(&doc).stop_new_work,
+        Duration::from_secs(250 * 60)
+    );
+}
+
+#[test]
+fn job_stops_new_work_at_the_unit_minutes_of_its_own_kind() {
+    // Deadline 310 minutes. The global 190 minute unit would stop new work at 120; the
+    // "build" entry (45) at 265, which is what run_job must use for a build job.
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("running", Some("run-1")))]),
+        stopped_after_stop: Some(status("stopped", None)),
+        timing: Some((30, 300)),
+        unit_timing: Some(json!({
+            "unit_minutes": 190,
+            "unit_minutes_by_kind": { "build": 45, "finish": 190 }
+        })),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert!(clock.now() >= Duration::from_secs(265 * 60));
+    assert!(clock.now() <= Duration::from_secs(265 * 60 + 4));
+    assert!(
+        log.iter()
+            .any(|line| line.contains("no new work after stop_new_work_minutes")),
+        "{log:#?}"
+    );
+}
+
+#[test]
+fn job_unit_minutes_by_kind_zero_turns_the_bound_off_for_that_kind() {
+    let doc = json!({ "timing": {
+        "job_minutes": 330, "stop_new_work_minutes": 300, "unit_minutes": 60,
+        "unit_minutes_by_kind": { "step": 0 }
+    } });
+    assert_eq!(
+        JobTiming::from_status_of_kind(&doc, "step").stop_new_work,
+        Duration::from_secs(300 * 60)
+    );
+    assert_eq!(
+        JobTiming::from_status_of_kind(&doc, "other").stop_new_work,
+        Duration::from_secs(250 * 60)
     );
 }
 
