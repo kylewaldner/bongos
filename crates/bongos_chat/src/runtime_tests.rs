@@ -349,7 +349,7 @@ impl Harness {
 
     /// Waits for the chat to reach `expected`; [`STARTUP`] is only a hang guard.
     async fn wait_state(&self, id: &str, expected: ChatState, cx: &mut TestAppContext) {
-        if try_wait_for(cx, STARTUP,|cx| self.state(id, cx) == expected).await {
+        if try_wait_for(cx, STARTUP, |cx| self.state(id, cx) == expected).await {
             return;
         }
         let content = self.runtime.update(cx, |runtime, cx| {
