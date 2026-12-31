@@ -16,6 +16,7 @@ use bongos_work_model::Author;
 use bongos_workflow::{RunStatus, WorkflowEvent};
 use tempfile::TempDir;
 
+use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of};
 use crate::heal::heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
 use crate::heal::heal_coordinator_tests::{Fixture, PROJECT, alert, facts};
 use crate::heal::heal_landing::{ChangeNow, HealEnd, HealRunRecord};
@@ -33,7 +34,6 @@ use crate::heal::heal_rerun_tests::{
 use crate::heal::heal_rows::change_key;
 use crate::heal::heal_seams::NoDefinitionEdit;
 use crate::heal::heal_starter::{HealWorkingCopies, pass_limits};
-use crate::heal::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of};
 
 /// One working copy of the fake project.
 #[derive(Debug, Clone)]

@@ -27,11 +27,11 @@ use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
 use crate::SupervisionSettings;
+use crate::core::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
 use crate::heal::heal_coordinator_tests::{Runs, alert};
 use crate::heal::heal_hub::HealHubGlobal;
 use crate::heal::heal_seams::RunFacts;
 use crate::heal::heal_starter::HEAL_WORKFLOW;
-use crate::heal::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
 use crate::heal::heal_wiring::{RunStarts, install_with};
 use crate::router::router_seams::{HealAlertSink as _, HealingPolicy as _};
 

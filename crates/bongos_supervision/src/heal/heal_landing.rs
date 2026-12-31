@@ -29,12 +29,12 @@ use bongos_supervision_model::snapshot::Timestamp;
 use bongos_work_model::Author;
 use bongos_workflow_model::{PassLimit, RunState};
 
+use crate::core::heal_error::HealError;
+use crate::core::heal_store::{HEAL_NAMESPACE, HealOp};
 use crate::heal::heal_coordinator::{Coordinator, State};
-use crate::heal::heal_error::HealError;
 use crate::heal::heal_rows::{
     HealChangeKind, HealChangeRow, HealReviewRow, SHIP, change_key, review_key,
 };
-use crate::heal::heal_store::{HEAL_NAMESPACE, HealOp};
 use crate::heal::heal_triage::class_label;
 use crate::router::router_seams::{INBOX_KIND, InboxAlert};
 

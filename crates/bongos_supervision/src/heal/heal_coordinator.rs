@@ -53,13 +53,14 @@ use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Target, To};
 use bongos_workflow_model::FailureClass;
 
-use crate::heal::heal_error::HealError;
+use crate::core::heal_error::HealError;
+use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
+use crate::core::run_facts::RunFactsSource;
 use crate::heal::heal_seams::{
     DefinitionHeal, HealBoundsSource, HealBudgets, HealStart, JobHeals, OverrunSeams, RunFacts,
-    RunFactsSource, StallStops,
+    StallStops,
 };
 use crate::heal::heal_starter::{HealEngine, HealWorkingCopies};
-use crate::heal::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
 use crate::router::router_seams::{EnvironmentSink, INBOX_KIND, InboxAlert, InboxSink};
 use crate::router::router_store::SUPERVISION_NAMESPACE;
 use crate::watch::supervision_participant::Clock;
@@ -130,9 +131,9 @@ pub struct CoordinatorSeams {
     /// What a heal run did, its change and the change's landing, once triage sent it to fix.
     pub landing: Arc<dyn crate::heal::heal_landing::HealLandingSeam>,
     /// Which commit a healed run's lane may take now.
-    pub roll: Arc<dyn crate::heal::heal_rerun::HealRoll>,
+    pub roll: Arc<dyn crate::core::rerun::HealRoll>,
     /// Reruns a healed run's failed node on a fresh definition.
-    pub rerun: Arc<dyn crate::heal::heal_rerun::HealRerunEngine>,
+    pub rerun: Arc<dyn crate::core::rerun::HealRerunEngine>,
     /// The bound on the heals of a stop kept with its fix-queue item, while self-healing is on.
     pub budgets: Arc<dyn HealBudgets>,
     /// Whether `supervision.enabled` is on.

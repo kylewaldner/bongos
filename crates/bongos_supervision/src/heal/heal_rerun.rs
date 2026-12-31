@@ -26,50 +26,11 @@ use bongos_supervision_model::heal::{
 use bongos_supervision_model::roll::{LaneCommit, RerunRow, lane_key, rerun_key};
 use bongos_supervision_model::snapshot::Timestamp;
 
+use crate::core::heal_error::HealError;
+use crate::core::heal_store::HealOp;
+use crate::core::rerun::{HealRerunEngine, RerunCommit, RetryRefusal};
 use crate::heal::heal_coordinator::{Coordinator, State};
-use crate::heal::heal_error::HealError;
 use crate::heal::heal_landing::HealEnd;
-use crate::heal::heal_store::HealOp;
-
-/// The commit a lane may take now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RerunCommit {
-    /// The lane may take this commit.
-    Use(String),
-    /// The lane may not take a newer commit yet; why.
-    Wait(String),
-}
-
-/// The roll coordinator's answer for a rerun (see `roll_coordinator`).
-pub trait HealRoll: Send + Sync {
-    /// The commit the job of `lane` may be rerun on now; `None` for a hand-started run, which
-    /// takes master.
-    fn commit_for_rerun(&self, project: &str, lane: Option<&str>) -> RerunCommit;
-    /// Whether `commit` includes the commit `landed` (it is `landed` or comes after it).
-    fn includes(&self, project: &str, commit: &str, landed: &str) -> bool;
-}
-
-/// Why the engine refused a rerun.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RetryRefusal {
-    pub reason: String,
-    /// The refusal is the new graph dropping a completed node: a restart is offered.
-    pub restart: bool,
-}
-
-/// The engine's rerun of a failed node.
-pub trait HealRerunEngine: Send + Sync {
-    /// Reruns the failed node of `run` whose failure has the same-failure key `failure_key`,
-    /// with the definition read fresh at `commit` (which the attempt records). The engine
-    /// refuses a run that is not Failed.
-    fn retry_fresh_at(
-        &self,
-        project: &str,
-        run: &str,
-        failure_key: &str,
-        commit: &str,
-    ) -> Result<(), RetryRefusal>;
-}
 
 /// No engine: every rerun is refused, so a heal that reaches it goes to the person.
 pub struct NoRerunEngine;
@@ -283,7 +244,7 @@ impl Coordinator {
         let streak = streak_key(&heal.job);
         if self
             .store
-            .scan(crate::heal::heal_store::HEAL_NAMESPACE, STREAK_PREFIX)?
+            .scan(crate::core::heal_store::HEAL_NAMESPACE, STREAK_PREFIX)?
             .iter()
             .any(|(key, _)| *key == streak)
         {

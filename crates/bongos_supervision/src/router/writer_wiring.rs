@@ -45,10 +45,10 @@ use futures::channel::mpsc;
 use gpui::{App, Global};
 use settings::Settings as _;
 
+use crate::core::heal_error::HealError;
+use crate::core::heal_store::StateWriterHealStore;
 use crate::heal::estimate_writer::read_entries;
-use crate::heal::heal_error::HealError;
 use crate::heal::heal_hub::HealHubGlobal;
-use crate::heal::heal_store::StateWriterHealStore;
 use crate::heal::heal_wiring::{HealContext, MainQueue};
 use crate::roll::roll_rollout::INBOX_SOURCE;
 use crate::router::alert_router::RouterSeams;

@@ -1,8 +1,8 @@
 use bongos_supervision_model::heal::{PAUSED_KEY, RunSwitch, run_key};
 
+use crate::core::heal_store::{HEAL_NAMESPACE, json_of};
 use crate::heal::heal_command_engine::{HealCommand, apply};
 use crate::heal::heal_coordinator_tests::{Fixture, facts};
-use crate::heal::heal_store::{HEAL_NAMESPACE, json_of};
 
 #[test]
 fn the_payloads_are_tagged_by_their_verb() {
