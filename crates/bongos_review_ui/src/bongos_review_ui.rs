@@ -16,6 +16,7 @@ pub mod note_blocks;
 pub mod open_editor;
 pub mod pr_picker;
 pub mod refresh;
+pub mod session;
 pub mod start_dialog;
 pub mod strip;
 pub mod submit;
@@ -68,6 +69,8 @@ mod post_note_tests;
 mod pr_picker_tests;
 #[cfg(test)]
 mod refresh_tests;
+#[cfg(test)]
+mod session_tests;
 #[cfg(test)]
 mod start_dialog_tests;
 #[cfg(test)]

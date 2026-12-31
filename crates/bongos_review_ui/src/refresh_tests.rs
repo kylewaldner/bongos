@@ -85,7 +85,7 @@ fn head_moves_with(
     cx: &mut VisualTestContext,
 ) {
     rig.view
-        .update(cx, |view, _| view.set_relocator(Arc::new(NoTexts)));
+        .update(cx, |view, cx| view.set_relocator(Arc::new(NoTexts), cx));
     rig.session.update(cx, |session, cx| {
         session.set_head_moved_for_test(
             data,

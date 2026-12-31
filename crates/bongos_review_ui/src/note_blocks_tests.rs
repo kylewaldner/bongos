@@ -322,7 +322,7 @@ async fn rig<'a>(
     });
     cx.run_until_parked();
     let diff = view.read_with(cx, |view, _| view.diff().cloned().expect("the diff"));
-    let notes = view.read_with(cx, |view, _| view.notes().cloned().expect("the notes"));
+    let notes = view.read_with(cx, |view, cx| view.notes(cx).expect("the notes"));
     diff.update(cx, |diff, _| diff.set_author("kyle"));
     let shown = diff.update_in(cx, |diff, window, cx| {
         let pair = BlobPair {
@@ -779,7 +779,7 @@ async fn a_head_move_relocates_the_notes_and_removes_the_prev_head_marker(cx: &m
         },
         removed: removed.clone(),
     });
-    rig.view.update(cx, |view, _| view.set_relocator(relocator));
+    rig.view.update(cx, |view, cx| view.set_relocator(relocator, cx));
     // The diff is built again at the new head; it reads from here, not from git.
     install_source(
         &rig.diff,
