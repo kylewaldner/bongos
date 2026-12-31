@@ -1,37 +1,33 @@
 //! The snapshot writer and the supervision participant, with the real watcher host passing over
 //! what the writer leaves, and a fake spawner, fake processes and an injected clock.
 
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
+use bongos_core::time::{FakeClock, Timestamp as CoreTimestamp};
 use bongos_engine_host::{HOST_FILE, HostInfo, HostMode, Moving};
 use bongos_supervision_model::alert::AlertLine;
 use bongos_supervision_model::host_exit::{self, Decision};
-use bongos_supervision_model::pass::{Inputs, Thresholds};
+use bongos_supervision_model::pass::Thresholds;
 use bongos_supervision_model::snapshot::{
-    Lane, LaneState, Lifecycle, Node, Snapshot, Timestamp, UncountedWait, Writer,
+    Lane, LaneState, Lifecycle, Node, Snapshot, Timestamp, UncountedWait,
 };
 use bongos_supervision_model::watchers::{Target, To};
 use bongos_workflow_model::record::{LaneRef, RUN_SCHEMA, RunSubject, RunToml, StartedBy};
-use gpui::{App, BorrowAppContext as _, TestAppContext};
+use gpui::{BorrowAppContext as _, TestAppContext};
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
 use crate::SupervisionSettings;
+use crate::test_support::FakeHostPort;
 use crate::watch::snapshot_writer::{
-    HostAction, HostSpawner, Liveness, Observed, ObservedRun, RESTART_LIMIT_KEY, RESTARTED_KEY,
-    SnapshotWriter, WriterConfig, WriterIdentity, WriterSeams,
+    HostAction, Observed, ObservedRun, RESTART_LIMIT_KEY, RESTARTED_KEY, SnapshotWriter,
+    WriterConfig, WriterIdentity,
 };
-use crate::watch::supervision_participant::{SnapshotSource, SupervisionParticipant};
-use crate::watch::watcher_host::{
-    DefinitionReader, HostConfig, HostPaths, HostRecord, Probe, Seams, WatcherHost,
-};
-use crate::watch::watcher_scripts::{ScriptJob, ScriptRunner};
+use crate::watch::supervision_participant::SupervisionParticipant;
+use crate::watch::watcher_host::{HostConfig, HostPaths, HostRecord, Seams, WatcherHost};
 
 /// A fixed point in time; nothing here reads a clock of its own.
 const T0: Timestamp = 1_800_000_000_000;
@@ -41,83 +37,31 @@ const HOST_START: u64 = 7;
 const NEXT_WRITER_PID: u32 = 200;
 const NEXT_WRITER_START: u64 = 9;
 
-type Alive = Arc<Mutex<BTreeSet<(u32, Option<u64>)>>>;
-type Spawns = Arc<Mutex<Vec<String>>>;
-
-struct FakeSpawner(Spawns);
-
-impl HostSpawner for FakeSpawner {
-    fn spawn(&self, project_id: &str) -> Result<(), String> {
-        self.0.lock().unwrap().push(project_id.to_string());
-        Ok(())
-    }
-}
-
-struct FakeLiveness(Alive);
-
-impl Liveness for FakeLiveness {
-    fn alive(&self, pid: u32, start_time: Option<u64>) -> bool {
-        self.0.lock().unwrap().contains(&(pid, start_time))
-    }
-}
-
-struct NoDefinitions;
-
-impl DefinitionReader for NoDefinitions {
-    fn watcher_files(&mut self) -> Result<BTreeMap<String, String>, String> {
-        Ok(BTreeMap::new())
-    }
-}
-
-struct FakeProbe(Rc<Cell<bool>>);
-
-impl Probe for FakeProbe {
-    fn writer_alive(&self, _writer: &Writer) -> bool {
-        self.0.get()
-    }
-
-    fn inputs(&self, _snapshot: &Snapshot) -> Inputs {
-        Inputs::default()
-    }
-}
-
-struct NoScripts;
-
-impl ScriptRunner for NoScripts {
-    fn run(&mut self, _job: &ScriptJob) -> Result<serde_json::Value, String> {
-        Err("no script runs in this test".to_string())
-    }
-}
-
 struct Fixture {
     _dir: TempDir,
     state: PathBuf,
     paths: HostPaths,
-    alive: Alive,
-    spawns: Spawns,
-    /// What the watcher host's probe says of the snapshot's writer.
-    writer_alive: Rc<Cell<bool>>,
+    port: Arc<FakeHostPort>,
 }
 
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let state = dir.path().join("state");
-        Self {
+        let fixture = Self {
             paths: HostPaths::new(&state),
             state,
             _dir: dir,
-            alive: Alive::default(),
-            spawns: Spawns::default(),
-            writer_alive: Rc::new(Cell::new(true)),
-        }
+            port: Arc::new(FakeHostPort::default()),
+        };
+        fixture.set_writer_alive(true);
+        fixture
     }
 
-    fn seams(&self) -> WriterSeams {
-        WriterSeams {
-            spawner: Box::new(FakeSpawner(self.spawns.clone())),
-            liveness: Box::new(FakeLiveness(self.alive.clone())),
-        }
+    /// What the watcher host's probe says of the snapshot's writer.
+    fn set_writer_alive(&self, alive: bool) {
+        self.port
+            .set(|answers| answers.writer_alive_default = alive);
     }
 
     fn writer_as(&self, pid: u32, start_time: i64, mode: &str) -> SnapshotWriter {
@@ -133,7 +77,7 @@ impl Fixture {
                 host_restarts_per_hour: 3,
                 start_grace_ms: MINUTE,
             },
-            self.seams(),
+            self.port.clone(),
         )
     }
 
@@ -142,16 +86,21 @@ impl Fixture {
     }
 
     fn spawn_count(&self) -> usize {
-        self.spawns.lock().unwrap().len()
+        self.port
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("spawn_host("))
+            .count()
     }
 
     fn set_alive(&self, pid: u32, start_time: Option<u64>, alive: bool) {
-        let mut set = self.alive.lock().unwrap();
-        if alive {
-            set.insert((pid, start_time));
-        } else {
-            set.remove(&(pid, start_time));
-        }
+        self.port.set(|answers| {
+            if alive {
+                answers.alive_exact.insert((pid, start_time));
+            } else {
+                answers.alive_exact.remove(&(pid, start_time));
+            }
+        });
     }
 
     /// The watcher host process the fake spawner stood for, now running.
@@ -166,9 +115,7 @@ impl Fixture {
                 bongos_version: "0.0.0-test".to_string(),
             },
             Seams {
-                reader: Box::new(NoDefinitions),
-                probe: Box::new(FakeProbe(self.writer_alive.clone())),
-                scripts: Box::new(NoScripts),
+                port: self.port.clone(),
                 notify: Box::new(|_, _| {}),
             },
         )
@@ -362,7 +309,7 @@ fn closing_every_window_leaves_the_host_running_with_its_alerts_logged() {
     assert_eq!(handover.to_pid, NEXT_WRITER_PID);
     assert!(handover.to_alive);
     drop(writer);
-    fixture.writer_alive.set(false);
+    fixture.set_writer_alive(false);
 
     for minute in 1..=5 {
         let report = host.pass(T0 + minute * MINUTE).unwrap();
@@ -397,7 +344,7 @@ fn a_handover_keeps_the_same_host_when_the_old_writer_exits_first() {
     let drained = old.drain(&done(live_run()), T0 + MINUTE).unwrap();
     assert!(!drained.live);
     drop(old);
-    fixture.writer_alive.set(false);
+    fixture.set_writer_alive(false);
     let at = T0 + 2 * MINUTE;
     let timeout = Thresholds::default().handover_timeout_seconds;
     let linger = Thresholds::default().linger_minutes;
@@ -417,7 +364,7 @@ fn a_handover_keeps_the_same_host_when_the_old_writer_exits_first() {
     assert_eq!(host.pass(at).unwrap().decision, Decision::Stay);
 
     let mut next = fixture.writer_as(NEXT_WRITER_PID, NEXT_WRITER_START as i64, "host");
-    fixture.writer_alive.set(true);
+    fixture.set_writer_alive(true);
     assert_eq!(
         next.start(&live_run(), T0 + 3 * MINUTE).unwrap(),
         HostAction::Adopted
@@ -454,7 +401,7 @@ fn a_killed_writer_leaves_the_host_running_and_reporting_dead_process() {
     let mut host = fixture.start_host();
     // Killed: no last snapshot, `live: true` stays.
     drop(writer);
-    fixture.writer_alive.set(false);
+    fixture.set_writer_alive(false);
     for minute in 1..=10 {
         let report = host.pass(T0 + minute * MINUTE).unwrap();
         assert_eq!(report.decision, Decision::Stay, "minute {minute}");
@@ -647,25 +594,10 @@ fn the_snapshot_takes_identity_and_test_mode_from_the_run_definition() {
 
 // The participant.
 
-struct FakeSource {
-    state: PathBuf,
-    observed: Rc<RefCell<Observed>>,
-}
-
-impl SnapshotSource for FakeSource {
-    fn state_dir(&self, _project: &str, _cx: &App) -> Option<PathBuf> {
-        Some(self.state.clone())
-    }
-
-    fn observe(&self, _project: &str, _cx: &App) -> Observed {
-        self.observed.borrow().clone()
-    }
-}
-
 fn participant(
     fixture: &Fixture,
     observed: Observed,
-    clock: Arc<AtomicI64>,
+    clock: FakeClock,
     enabled: bool,
     cx: &mut TestAppContext,
 ) -> Rc<SupervisionParticipant> {
@@ -678,21 +610,13 @@ fn participant(
                 content.supervision.get_or_insert_default().enabled = Some(enabled);
             });
         });
-        let source = Rc::new(FakeSource {
-            state: fixture.state.clone(),
-            observed: Rc::new(RefCell::new(observed)),
+        fixture.port.set(|answers| {
+            answers
+                .state_dirs
+                .insert("project-1".to_string(), fixture.state.clone());
+            answers.observed.insert("project-1".to_string(), observed);
         });
-        let spawns = fixture.spawns.clone();
-        let alive = fixture.alive.clone();
-        SupervisionParticipant::with_seams(
-            source,
-            Box::new(move || WriterSeams {
-                spawner: Box::new(FakeSpawner(spawns.clone())),
-                liveness: Box::new(FakeLiveness(alive.clone())),
-            }),
-            Arc::new(move || clock.load(Ordering::SeqCst)),
-        )
-        .register(cx)
+        SupervisionParticipant::new(fixture.port.clone(), Arc::new(clock)).register(cx)
     })
 }
 
@@ -704,7 +628,7 @@ fn interval(cx: &mut TestAppContext) -> Duration {
 fn the_participant_writes_drains_resumes_and_quits(cx: &mut TestAppContext) {
     use bongos_engine_host::WriterParticipant as _;
     let fixture = Fixture::new();
-    let clock = Arc::new(AtomicI64::new(T0));
+    let clock = FakeClock::starting_at(CoreTimestamp::from_unix_millis(T0));
     let participant = participant(&fixture, live_run(), clock.clone(), true, cx);
     cx.update(|cx| participant.started("project-1", cx));
     cx.run_until_parked();
@@ -713,13 +637,13 @@ fn the_participant_writes_drains_resumes_and_quits(cx: &mut TestAppContext) {
     assert_eq!(fixture.spawn_count(), 1);
 
     let interval = interval(cx);
-    clock.store(T0 + MINUTE, Ordering::SeqCst);
+    clock.set(CoreTimestamp::from_unix_millis(T0 + MINUTE));
     cx.executor().advance_clock(interval);
     cx.run_until_parked();
     assert_eq!(fixture.snapshot().at, T0 + MINUTE, "the timer wrote again");
 
     fixture.record_moving();
-    clock.store(T0 + 2 * MINUTE, Ordering::SeqCst);
+    clock.set(CoreTimestamp::from_unix_millis(T0 + 2 * MINUTE));
     cx.update(|cx| participant.drain("project-1", cx)).detach();
     cx.run_until_parked();
     let snapshot = fixture.snapshot();
@@ -728,7 +652,7 @@ fn the_participant_writes_drains_resumes_and_quits(cx: &mut TestAppContext) {
         snapshot.handover.map(|handover| handover.to_pid),
         Some(NEXT_WRITER_PID)
     );
-    clock.store(T0 + 3 * MINUTE, Ordering::SeqCst);
+    clock.set(CoreTimestamp::from_unix_millis(T0 + 3 * MINUTE));
     cx.executor().advance_clock(interval * 3);
     cx.run_until_parked();
     assert_eq!(fixture.snapshot().at, T0 + 2 * MINUTE, "drained: no timer");
@@ -739,7 +663,7 @@ fn the_participant_writes_drains_resumes_and_quits(cx: &mut TestAppContext) {
     assert_eq!(fixture.snapshot().at, T0 + 3 * MINUTE);
     assert_eq!(fixture.snapshot().handover, None);
 
-    clock.store(T0 + 4 * MINUTE, Ordering::SeqCst);
+    clock.set(CoreTimestamp::from_unix_millis(T0 + 4 * MINUTE));
     cx.update(|cx| participant.quit_all(cx));
     let last = fixture.snapshot();
     assert_eq!(last.at, T0 + 4 * MINUTE);
@@ -750,7 +674,7 @@ fn the_participant_writes_drains_resumes_and_quits(cx: &mut TestAppContext) {
 fn the_participant_does_nothing_while_supervision_is_off(cx: &mut TestAppContext) {
     use bongos_engine_host::WriterParticipant as _;
     let fixture = Fixture::new();
-    let clock = Arc::new(AtomicI64::new(T0));
+    let clock = FakeClock::starting_at(CoreTimestamp::from_unix_millis(T0));
     let participant = participant(&fixture, live_run(), clock, false, cx);
     cx.update(|cx| participant.started("project-1", cx));
     cx.run_until_parked();
@@ -931,7 +855,7 @@ fn a_drain_overtaken_by_a_reopen_writes_nothing() {
 fn a_drain_before_the_first_pass_keeps_the_handover_mark(cx: &mut TestAppContext) {
     use bongos_engine_host::WriterParticipant as _;
     let fixture = Fixture::new();
-    let clock = Arc::new(AtomicI64::new(T0));
+    let clock = FakeClock::starting_at(CoreTimestamp::from_unix_millis(T0));
     let participant = participant(&fixture, live_run(), clock, true, cx);
     fixture.record_moving();
     cx.update(|cx| {
@@ -954,7 +878,7 @@ fn a_drain_before_the_first_pass_keeps_the_handover_mark(cx: &mut TestAppContext
 fn a_quit_before_the_first_pass_keeps_live_false(cx: &mut TestAppContext) {
     use bongos_engine_host::WriterParticipant as _;
     let fixture = Fixture::new();
-    let clock = Arc::new(AtomicI64::new(T0));
+    let clock = FakeClock::starting_at(CoreTimestamp::from_unix_millis(T0));
     let participant = participant(&fixture, live_run(), clock, true, cx);
     cx.update(|cx| {
         participant.started("project-1", cx);
