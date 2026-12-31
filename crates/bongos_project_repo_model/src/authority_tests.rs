@@ -239,7 +239,9 @@ fn default_retries_suit_many_hosted_jobs_and_are_bounded() {
     assert!(policy.max >= 12, "{policy:?}");
     assert!(policy.max_delay >= Duration::from_secs(10), "{policy:?}");
     // The most a swap waits in all stays bounded.
-    let total: Duration = (0..policy.max).map(|attempt| policy.delay(attempt, 1.0)).sum();
+    let total: Duration = (0..policy.max)
+        .map(|attempt| policy.delay(attempt, 1.0))
+        .sum();
     assert!(total <= Duration::from_secs(300), "{total:?}");
     assert_eq!(policy.total_delay(), total);
 }
@@ -249,8 +251,14 @@ fn a_release_policy_allows_more_retries_than_a_claim() {
     let policy = RetryPolicy::default();
     let release = policy.for_release();
     assert!(release.max > policy.max);
-    assert_eq!((release.base_delay, release.max_delay), (policy.base_delay, policy.max_delay));
-    let tiny = RetryPolicy { max: u32::MAX, ..policy };
+    assert_eq!(
+        (release.base_delay, release.max_delay),
+        (policy.base_delay, policy.max_delay)
+    );
+    let tiny = RetryPolicy {
+        max: u32::MAX,
+        ..policy
+    };
     assert_eq!(tiny.for_release().max, u32::MAX);
 }
 
