@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-use bongos_project_repo::{MachineRecordSource, MachineRecordSources, remove_files};
+use bongos_project_repo::{MachineRecordSource, ProjectHooks, remove_files};
 
 use crate::approvals_dir;
 use crate::verify_view::{file_stem, last_verify_path};
@@ -97,7 +97,9 @@ impl MachineRecordSource for ApprovalRecords {
     }
 }
 
-/// Registers the approvals source over `data_dir` with the project repository registry.
-pub fn init(data_dir: &Path) {
-    MachineRecordSources::global().register(Arc::new(ApprovalRecords::new(data_dir.to_path_buf())));
+/// Registers the approvals source over `data_dir` in `hooks`.
+pub fn init(data_dir: &Path, hooks: &ProjectHooks) {
+    hooks
+        .machine_record_sources
+        .push(Arc::new(ApprovalRecords::new(data_dir.to_path_buf())));
 }

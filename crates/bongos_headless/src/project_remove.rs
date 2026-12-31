@@ -272,20 +272,18 @@ pub(crate) fn run_if_invoked(args: &[String]) -> Option<ExitCode> {
             return Some(ExitCode::from(1));
         }
     };
-    bongos_approvals::project_sources::init(paths::data_dir());
+    let hooks = Arc::new(bongos_project_repo::ProjectHooks::new());
+    bongos_approvals::project_sources::init(paths::data_dir(), &hooks);
     // Without a home directory there is no inbox to find, and a relative path would name the
     // wrong one, so the inbox source is left out.
     if let Some(home) = dirs::home_dir() {
         bongos_inbox_engine::project_sources::init(
             bongos_inbox_engine::InboxDirs::new(&home.join(".bongos")),
             task_of_project(locations.path().to_path_buf()),
+            &hooks,
         );
     }
-    let facts = RemoveFacts::machine(
-        locations,
-        git,
-        Arc::new(bongos_project_repo::ProjectHooks::new()),
-    );
+    let facts = RemoveFacts::machine(locations, git, hooks);
     let cwd = std::env::current_dir().unwrap_or_default();
     let stdin = std::io::stdin();
     let is_terminal = stdin.is_terminal() && std::io::stderr().is_terminal();

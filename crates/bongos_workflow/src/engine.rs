@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use bongos_chat::model::Agent;
 use bongos_chat::{AgentCommand, ChatHealth, Health, HealthState};
 use bongos_project_repo::{
-    ActivitySources, CommitId, LiveSources, PeerIdentity, PinGuard, ProjectRepo, SnapshotReason,
+    CommitId, LiveSources, PeerIdentity, PinGuard, ProjectRepo, SnapshotReason,
 };
 use bongos_work::registry_engine::{ActiveRun, LiveModesRegistry, NeedsYouRegistry};
 use bongos_work_model::commands::Context as WorkContext;
@@ -3101,7 +3101,11 @@ impl WorkflowEngine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(self.live_run_index());
         LiveSources::register(Arc::new(self.live_source()), cx);
-        ActivitySources::global().register(Arc::new(self.activity_source()));
+        if let Some(hooks) = bongos_project_repo::project_hooks(cx) {
+            hooks
+                .activity_sources
+                .push(Arc::new(self.activity_source()));
+        }
     }
 
     pub(crate) fn live_source(&self) -> WorkflowLiveSource {

@@ -22,7 +22,7 @@ use crate::project_values::{
     PUSH_RETRY_MAX_KEY, PUSH_RETRY_MIN_KEY, ProjectValueOverrides, RUN_RECORD_COPY_INTERVAL_KEY,
     SNAPSHOT_INTERVAL_KEY,
 };
-use crate::registries::{ActivitySource, ActivitySources, StateExporter, StateExporters};
+use crate::registries::{ActivitySource, StateExporter, StateExporters};
 use crate::settings::ProjectRepositorySettings;
 use crate::snapshot::{self, Secrets, Withheld};
 use crate::state::StateWriter;
@@ -514,15 +514,13 @@ impl ProjectRepo {
         self.engine.backup.hooks.lock().clone()
     }
 
-    /// The activity sources of this project: those a test set, or those registered in the app
-    /// followed by those of the project hooks.
+    /// The activity sources of this project: those a test set, or those of the project hooks
+    /// now.
     pub fn activity_sources(&self) -> Vec<Arc<dyn ActivitySource>> {
         if let Some(sources) = self.engine.backup.activity.lock().clone() {
             return sources;
         }
-        let mut sources = ActivitySources::global().all();
-        crate::extend_unique(&mut sources, &self.hooks().activity_sources.snapshot());
-        sources
+        self.hooks().activity_sources.snapshot().to_vec()
     }
 
     /// The push timeout of this project: the one a test set, or [`PUSH_TIMEOUT`].

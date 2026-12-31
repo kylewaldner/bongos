@@ -79,7 +79,7 @@ mod work_ahead_watch;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_project_repo::{ActivitySources, LiveSources};
+use bongos_project_repo::{LiveSources, project_hooks};
 use gpui::App;
 
 pub use accept_graph::{
@@ -236,7 +236,11 @@ pub fn init(cx: &mut App) {
     }));
     let runs = LaneRuns::default();
     LiveSources::register(Arc::new(LaneLiveSource { runs: runs.clone() }), cx);
-    ActivitySources::global().register(Arc::new(LaneActivity { runs: runs.clone() }));
+    if let Some(hooks) = project_hooks(cx) {
+        hooks
+            .activity_sources
+            .push(Arc::new(LaneActivity { runs: runs.clone() }));
+    }
     LaneRunScope::register(runs.clone(), cx);
     bongos_work_engine::BlockerSources::register(
         Rc::new(blocker_source::LaneBlockers::new(runs.clone())),
