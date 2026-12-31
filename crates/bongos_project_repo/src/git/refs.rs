@@ -122,6 +122,9 @@ impl Git {
         self.run(repository, &["worktree", "prune"]).await?;
         match removed {
             Err(_) if !path.exists() => Ok(()),
+            Err(GitError::Failed { args, stderr }) if stderr.contains("locked working tree") => {
+                Err(GitError::WorktreeLocked { args, stderr })
+            }
             other => other.map(|_| ()),
         }
     }

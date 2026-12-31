@@ -364,7 +364,7 @@ fn landed(result: LandingResult) -> String {
 
 fn no_verdict(result: LandingResult) -> String {
     match result {
-        LandingResult::NoVerdict { reason } => reason,
+        LandingResult::NoVerdict { reason } => reason.to_string(),
         other => panic!("expected no verdict, got {other:?}"),
     }
 }

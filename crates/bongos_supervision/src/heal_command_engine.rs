@@ -70,10 +70,10 @@ pub const MUTE_AUTHOR: &str = "person";
 impl Coordinator {
     /// Writes the wake mode the router reads (`supervision/wake`).
     pub fn set_wake_mode(&self, mode: router::WakeMode) -> Result<(), String> {
-        self.store.commit(&[HealOp::put_alert(
+        Ok(self.store.commit(&[HealOp::put_alert(
             router::wake_key().to_string(),
             mode.to_json(),
-        )])
+        )])?)
     }
 
     /// Writes a mute row for `run` (`supervision/mute/<run>`).
@@ -82,16 +82,17 @@ impl Coordinator {
             by: MUTE_AUTHOR.to_string(),
             at: (self.clock)(),
         };
-        self.store
-            .commit(&[HealOp::put_alert(router::mute_key(run), row.to_json())])
+        Ok(self
+            .store
+            .commit(&[HealOp::put_alert(router::mute_key(run), row.to_json())])?)
     }
 
     /// Deletes the mute row of `run`.
     pub fn unmute_run(&self, run: &str) -> Result<(), String> {
-        self.store.commit(&[HealOp::Delete {
+        Ok(self.store.commit(&[HealOp::Delete {
             namespace: crate::router_store::SUPERVISION_NAMESPACE,
             key: router::mute_key(run),
-        }])
+        }])?)
     }
 }
 

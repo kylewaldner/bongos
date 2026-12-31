@@ -2,11 +2,12 @@
 //! (see [`crate::heal_landing`]), and the restart that resumes from that row and the change's
 //! state.
 
-use bongos_project_repo::LandingEvent;
+use bongos_project_repo::{LandingEvent, LandingRefusal};
 use bongos_supervision_model::heal::{ActiveHeal, HealLanding, active_key};
 
 use crate::compatibility_mark::COMPATIBILITY_MARK_CHECK;
 use crate::heal_coordinator::{Coordinator, State};
+use crate::heal_error::HealError;
 use crate::heal_landing::{ChangeNow, HealEnd};
 use crate::heal_rows::{
     HealChangeKind, HealChangeRow, HealReviewRow, SHIP, change_key, review_key,
@@ -20,7 +21,7 @@ impl Coordinator {
         &self,
         change_id: &str,
         event: &LandingEvent,
-    ) -> Result<Option<HealEnd>, String> {
+    ) -> Result<Option<HealEnd>, HealError> {
         let (heal_id, end) = {
             let _guard = self.lock();
             let Some(heal) = self.heal_by_change(change_id)? else {
@@ -37,7 +38,7 @@ impl Coordinator {
         heal: &ActiveHeal,
         change_id: &str,
         event: &LandingEvent,
-    ) -> Result<HealEnd, String> {
+    ) -> Result<HealEnd, HealError> {
         let mut landing = heal.landing.clone().unwrap_or_default();
         let seen = format!("{event:?}");
         let acts = matches!(
@@ -77,9 +78,12 @@ impl Coordinator {
             LandingEvent::Refused { reasons }
                 if landing.mark_safe == Some(true)
                     && !landing.mark_dropped
-                    && reasons
-                        .iter()
-                        .any(|reason| reason.contains(COMPATIBILITY_MARK_CHECK)) =>
+                    && reasons.iter().any(|reason| {
+                        matches!(
+                            LandingRefusal::relayed(reason.clone()),
+                            LandingRefusal::Check { check, .. } if check == COMPATIBILITY_MARK_CHECK
+                        )
+                    }) =>
             {
                 landing.mark_dropped = true;
                 landing.mark_safe = None;
@@ -156,7 +160,7 @@ impl Coordinator {
 
     /// Starts the review of the rebased change `change_id`, decided and recorded on `active`'s
     /// row before (`reviewing`).
-    fn review_recorded(&self, active: &ActiveHeal, change_id: &str) -> Result<HealEnd, String> {
+    fn review_recorded(&self, active: &ActiveHeal, change_id: &str) -> Result<HealEnd, HealError> {
         if let Err(error) = self
             .seams
             .landing
@@ -177,9 +181,9 @@ impl Coordinator {
         heal: &ActiveHeal,
         landing: &HealLanding,
         now: &ChangeNow,
-    ) -> Result<Option<HealEnd>, String> {
+    ) -> Result<Option<HealEnd>, HealError> {
         let change_id = landing.change_id.as_str();
-        let record = |decision: &str| -> Result<ActiveHeal, String> {
+        let record = |decision: &str| -> Result<ActiveHeal, HealError> {
             let mut landing = landing.clone();
             landing.decisions.push(format!("restart: {decision}"));
             let mut active = heal.clone();
@@ -222,8 +226,8 @@ impl Coordinator {
     }
 
     /// The change `change_id` has a review row that said ship and a row that says fix.
-    fn shipped_fix(&self, change_id: &str) -> Result<bool, String> {
-        let row = |key: String| -> Result<Option<toml::Value>, String> {
+    fn shipped_fix(&self, change_id: &str) -> Result<bool, HealError> {
+        let row = |key: String| -> Result<Option<toml::Value>, HealError> {
             Ok(self
                 .store
                 .scan(HEAL_NAMESPACE, &key)?
@@ -243,7 +247,7 @@ impl Coordinator {
     /// change that landed or was abandoned meanwhile is decided as its event would have been; for
     /// one still open or requested, a step recorded but not taken before the restart is taken
     /// (landing requested, again without the mark, or the review of the rebased change started).
-    pub fn resume_landings(&self) -> Result<Vec<(String, HealEnd)>, String> {
+    pub fn resume_landings(&self) -> Result<Vec<(String, HealEnd)>, HealError> {
         let heals: Vec<ActiveHeal> = {
             let _guard = self.lock();
             State::load(self.store.as_ref())?

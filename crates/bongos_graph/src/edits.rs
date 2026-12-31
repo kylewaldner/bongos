@@ -23,7 +23,7 @@ use anyhow::{Context as _, Result};
 use bongos_graph_model::{ApplyCtx, EditRefusal, GraphEditBatch, GraphOp, apply};
 use bongos_project_repo::{
     AbandonRefused, ChangeFilter, ChangeRow, ChangeState, LandMode, LandRequest, LandingEvent,
-    LandingResult, ProjectRepo, TreeRef, WAITING_MASTER_SPLIT, WorkingCopy,
+    LandingRefusal, LandingResult, LandingWait, ProjectRepo, RepoError, TreeRef, WorkingCopy,
 };
 use bongos_project_repo_model::{ChangeMeta, DefinitionTree};
 use bongos_work_model::{Author, new_id};
@@ -111,12 +111,14 @@ impl PendingLanding {
     pub fn status_line(&self) -> String {
         let project = &self.project_title;
         match self.repo.landing_status(&self.change_id) {
-            Some(LandingEvent::Waiting { reason, .. }) if is_approval_wait(&reason) => {
-                approval_wait_line(project)
-            }
-            Some(LandingEvent::Waiting { reason, .. }) if reason == WAITING_MASTER_SPLIT => {
-                format!("landing: master is split in {project}")
-            }
+            Some(LandingEvent::Waiting {
+                reason: LandingWait::Approval { .. },
+                ..
+            }) => approval_wait_line(project),
+            Some(LandingEvent::Waiting {
+                reason: LandingWait::MasterSplit,
+                ..
+            }) => format!("landing: master is split in {project}"),
             Some(LandingEvent::Waiting { reason, .. }) => format!("landing: {reason}"),
             Some(LandingEvent::Queued { .. }) => {
                 format!("landing: in the landing queue of {project}")
@@ -131,13 +133,12 @@ impl PendingLanding {
     pub fn waits_for_approval(&self) -> bool {
         matches!(
             self.repo.landing_status(&self.change_id),
-            Some(LandingEvent::Waiting { reason, .. }) if is_approval_wait(&reason)
+            Some(LandingEvent::Waiting {
+                reason: LandingWait::Approval { .. },
+                ..
+            })
         )
     }
-}
-
-fn is_approval_wait(reason: &str) -> bool {
-    reason.starts_with("waiting for approval")
 }
 
 /// The status line and needs-you reason of a landing that waits for a person's approval.
@@ -564,7 +565,15 @@ pub(crate) async fn working_copy_named(
         match repo.create_working_copy(&name, &prefix, author, now).await {
             Ok(copy) => return Ok(copy),
             // An earlier copy of the same step kept the name: take the next one.
-            Err(error) if error.to_string().contains("already a working copy") => {
+            // `downcast_ref` sees the value through `.context` layers, but not through `{e:#}`
+            // text. On this path `create_working_copy` and `create_working_copy_as` add no
+            // context around it, so the typed error arrives as the root.
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<RepoError>(),
+                    Some(RepoError::WorkingCopyExists { .. })
+                ) =>
+            {
                 last = Some(error);
             }
             Err(error) => return Err(error),
@@ -697,7 +706,11 @@ pub(crate) fn write_submitted_row(
 /// The cause of a landing that did not land.
 pub(crate) fn landing_cause(result: &Result<LandingResult>) -> String {
     match result {
-        Ok(LandingResult::Refused { reasons }) => reasons.join("; "),
+        Ok(LandingResult::Refused { reasons }) => reasons
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; "),
         Ok(LandingResult::Conflict { files }) => format!("conflict in {}", files.join(", ")),
         Ok(LandingResult::NoVerdict { reason }) => format!("no verdict: {reason}"),
         Ok(LandingResult::Abandoned) => bongos_project_repo::LANDING_ABANDONED.to_string(),
@@ -731,12 +744,19 @@ pub(crate) async fn next_end(
 fn landing_end(event: LandingEvent) -> Option<LandingResult> {
     match event {
         LandingEvent::Landed { commit } => Some(LandingResult::Landed { commit }),
-        LandingEvent::Refused { reasons } => Some(LandingResult::Refused { reasons }),
+        LandingEvent::Refused { reasons } => Some(LandingResult::Refused {
+            reasons: reasons.into_iter().map(LandingRefusal::relayed).collect(),
+        }),
         LandingEvent::Conflict { files } => Some(LandingResult::Conflict { files }),
-        LandingEvent::Ended { reason } if reason == bongos_project_repo::LANDING_ABANDONED => {
+        LandingEvent::Ended { .. }
+            if bongos_project_repo::LandingEnd::of_event(&event)
+                == Some(bongos_project_repo::LandingEnd::Abandoned) =>
+        {
             Some(LandingResult::Abandoned)
         }
-        LandingEvent::Ended { reason } => Some(LandingResult::NoVerdict { reason }),
+        LandingEvent::Ended { reason } => Some(LandingResult::NoVerdict {
+            reason: bongos_project_repo::LandingWait::relayed(reason),
+        }),
         LandingEvent::Queued { .. } | LandingEvent::Checking | LandingEvent::Waiting { .. } => None,
     }
 }
@@ -839,7 +859,9 @@ pub(crate) async fn land_change_with(
         }
         NoVerdictPolicy::Retry(landings) => {
             let mut result = Ok(LandingResult::NoVerdict {
-                reason: "the landing did not run".to_string(),
+                reason: bongos_project_repo::LandingWait::relayed(
+                    "the landing did not run".to_string(),
+                ),
             });
             for _ in 0..landings.max(1) {
                 // Taken before each landing starts, so only an end after it is heard.
@@ -847,9 +869,12 @@ pub(crate) async fn land_change_with(
                 result = cx
                     .update(|cx| repo.land(change_id, land(meta.clone()), cx))
                     .await;
-                if matches!(&result, Ok(LandingResult::NoVerdict { reason })
-                    if reason == bongos_project_repo::ALREADY_LANDING)
-                {
+                if matches!(
+                    &result,
+                    Ok(LandingResult::NoVerdict {
+                        reason: bongos_project_repo::LandingWait::AlreadyLanding
+                    })
+                ) {
                     result = next_end(&mut ends, change_id).await;
                 }
                 if !matches!(&result, Ok(LandingResult::NoVerdict { .. })) {

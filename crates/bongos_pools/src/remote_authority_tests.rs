@@ -754,12 +754,17 @@ fn held_by(holder: &str, mut item: Item) -> RemoteItem {
     });
     RemoteItem {
         holder: Some(engine(holder)),
+        run: None,
         item,
     }
 }
 
 fn open(item: Item) -> RemoteItem {
-    RemoteItem { holder: None, item }
+    RemoteItem {
+        holder: None,
+        run: None,
+        item,
+    }
 }
 
 /// Writes the record of `queue` with `items`, one sequence on from the record there, as another

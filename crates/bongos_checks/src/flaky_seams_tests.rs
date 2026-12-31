@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use gpui::TestAppContext;
 
+use crate::ChecksError;
 use crate::flaky_seams::{
     FlakyItemState, FlakyQueueRegistry, HostedRunner, ItemRef, NO_QUEUE, Sighting,
 };
@@ -36,14 +37,28 @@ fn item() -> ItemRef {
 async fn the_default_queue_refuses_every_call(cx: &mut TestAppContext) {
     let queue = cx.update(|cx| FlakyQueueRegistry::get(cx));
     let refusal = Err(NO_QUEUE.to_string());
-    assert_eq!(queue.file("flaky", &sighting()).await, refusal.clone());
-    assert_eq!(queue.item("flaky", "flaky#1").await, refusal.clone());
+    let said = |result: Result<ItemRef, ChecksError>| result.map_err(|error| error.to_string());
     assert_eq!(
-        queue.reopen_counted("flaky", "flaky#1", "why").await,
+        said(queue.file("flaky", &sighting()).await),
         refusal.clone()
     );
-    assert_eq!(queue.close("flaky", "flaky#1", "why").await, refusal);
-    assert_eq!(queue.done_items("flaky").await, Err(NO_QUEUE.to_string()));
+    assert_eq!(said(queue.item("flaky", "flaky#1").await), refusal.clone());
+    assert_eq!(
+        said(queue.reopen_counted("flaky", "flaky#1", "why").await),
+        refusal.clone()
+    );
+    assert_eq!(
+        said(queue.close("flaky", "flaky#1", "why").await),
+        refusal.clone()
+    );
+    assert_eq!(said(queue.note("flaky", "flaky#1", "why").await), refusal);
+    assert_eq!(
+        queue
+            .done_items("flaky")
+            .await
+            .map_err(|error| error.to_string()),
+        Err(NO_QUEUE.to_string())
+    );
 
     let called = Rc::new(Cell::new(false));
     queue.changed(Box::new({
@@ -57,8 +72,8 @@ async fn the_default_queue_refuses_every_call(cx: &mut TestAppContext) {
 async fn a_set_queue_replaces_the_default(cx: &mut TestAppContext) {
     cx.update(|cx| FlakyQueueRegistry::set(Rc::new(FakeQueue::default().answer_all(item())), cx));
     let queue = cx.update(|cx| FlakyQueueRegistry::get(cx));
-    assert_eq!(queue.file("flaky", &sighting()).await, Ok(item()));
-    assert_eq!(queue.done_items("flaky").await, Ok(Vec::new()));
+    assert_eq!(queue.file("flaky", &sighting()).await.ok(), Some(item()));
+    assert_eq!(queue.done_items("flaky").await.ok(), Some(Vec::new()));
 }
 
 #[gpui::test]

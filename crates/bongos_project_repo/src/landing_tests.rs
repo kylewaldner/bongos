@@ -14,6 +14,7 @@ use futures::future::BoxFuture;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
+use crate::LandingWait;
 use crate::landing::ProbePoint;
 use crate::landing_queue::LandingLock;
 use crate::test_support::{
@@ -484,7 +485,9 @@ fn a_failing_hook_leaves_verified_and_main_and_ends_as_no_verdict_naming_it() {
     match &result {
         LandingResult::NoVerdict { reason } => {
             assert!(
-                reason.contains("state hook failing-hook failed"),
+                reason
+                    .to_string()
+                    .contains("state hook failing-hook failed"),
                 "{reason}"
             )
         }
@@ -756,7 +759,7 @@ fn check_only_runs_the_checks_without_queueing_or_landing() {
     // Landing it is refused by the same check.
     assert!(matches!(
         land(&repo, &copy, &author),
-        LandingResult::Refused { reasons } if reasons[0].contains("junk.txt")
+        LandingResult::Refused { reasons } if reasons[0].to_string().contains("junk.txt")
     ));
 }
 
@@ -811,7 +814,10 @@ fn a_killed_queue_holder_releases_the_lock() {
 
     match land(&repo, &copy, &author) {
         LandingResult::NoVerdict { reason } => {
-            assert!(reason.contains(&format!("pid {}", child.id())), "{reason}")
+            assert!(
+                reason.to_string().contains(&format!("pid {}", child.id())),
+                "{reason}"
+            )
         }
         other => panic!("expected no verdict, got {other:?}"),
     }
@@ -868,6 +874,56 @@ fn a_change_abandoned_while_it_took_the_lock_never_lands() {
 }
 
 #[test]
+fn a_second_land_of_a_change_being_landed_announces_no_event_and_the_first_reports_the_end() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let author = Author::agent("chat 1");
+    let copy = new_copy(&repo, "amber-otter-0001", &author);
+    add_task(&copy, "alpha", "a1");
+    let second_result = Arc::new(Mutex::new(None));
+    {
+        let repo_in_probe = repo.clone();
+        let second_result = second_result.clone();
+        repo.set_probe(Arc::new(move |point, change| {
+            let repo = repo_in_probe.clone();
+            let second_result = second_result.clone();
+            async move {
+                if point == ProbePoint::InQueue {
+                    let author = Author::agent("chat 1");
+                    let second = land_as(&repo, &change, request("again", &author), start());
+                    *second_result.lock() = Some(second.await.unwrap());
+                }
+                false
+            }
+            .boxed()
+        }));
+    }
+    let mut events = repo.landing_events();
+    let commit = landed(land(&repo, &copy, &author));
+    assert_eq!(
+        second_result.lock().clone(),
+        Some(LandingResult::NoVerdict {
+            reason: LandingWait::AlreadyLanding
+        })
+    );
+    let mut terminal = Vec::new();
+    while let Ok((change, event)) = events.try_recv() {
+        if change == copy.change_id
+            && matches!(
+                event,
+                LandingEvent::Landed { .. }
+                    | LandingEvent::Ended { .. }
+                    | LandingEvent::Refused { .. }
+                    | LandingEvent::Conflict { .. }
+            )
+        {
+            terminal.push(event);
+        }
+    }
+    assert_eq!(terminal, vec![LandingEvent::Landed { commit }]);
+}
+
+#[test]
 fn a_second_land_of_a_change_being_landed_waits_and_the_first_lands() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
@@ -896,7 +952,7 @@ fn a_second_land_of_a_change_being_landed_waits_and_the_first_lands() {
     assert_eq!(
         seen.lock().clone(),
         Some(LandingResult::NoVerdict {
-            reason: crate::ALREADY_LANDING.to_string()
+            reason: LandingWait::AlreadyLanding
         })
     );
     assert_eq!(main_commit(&repo), commit);
@@ -965,7 +1021,7 @@ fn edits_typed_while_a_landing_waits_for_a_split_master_are_never_discarded() {
     assert_eq!(
         land(&repo, &copy, &author),
         LandingResult::NoVerdict {
-            reason: crate::UNSAVED_EDITS.to_string()
+            reason: LandingWait::UnsavedEdits
         }
     );
     assert_eq!(std::fs::read_to_string(&typed).unwrap(), "my notes\n");
@@ -1009,7 +1065,7 @@ fn land_typing_into(file: &str) {
     assert_eq!(
         land(&repo, &copy, &author),
         LandingResult::NoVerdict {
-            reason: crate::UNSAVED_EDITS.to_string()
+            reason: LandingWait::UnsavedEdits
         },
         "{file}"
     );
@@ -1347,9 +1403,57 @@ fn under_the_local_route_an_outside_commit_is_still_recorded_and_landings_refuse
     assert_eq!(
         land(&repo, &copy, &author),
         LandingResult::Refused {
-            reasons: vec![crate::UNAPPROVED_OUTSIDE_CHANGE.to_string()]
+            reasons: vec![crate::outcome::LandingRefusal::UnapprovedOutsideChange]
         }
     );
     assert_eq!(verified(&repo).as_deref(), Some(before.as_str()));
     assert_eq!(main_commit(&repo), outside);
+}
+
+#[test]
+fn an_end_is_kept_with_its_event_and_a_later_event_replaces_it() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let mut events = repo.landing_events();
+    assert_eq!(repo.landing_status_and_end("c1"), None);
+
+    repo.engine.end(
+        "c1",
+        crate::LandingEnd::Failed {
+            error: "boom".to_string(),
+        },
+    );
+    let (event, end) = repo.landing_status_and_end("c1").unwrap();
+    assert_eq!(
+        event,
+        LandingEvent::Ended {
+            reason: "the landing failed: boom".to_string()
+        }
+    );
+    assert_eq!(
+        end,
+        Some(crate::LandingEnd::Failed {
+            error: "boom".to_string()
+        })
+    );
+    assert_eq!(repo.landing_status("c1"), Some(event.clone()));
+    assert_eq!(events.try_recv().unwrap(), ("c1".to_string(), event));
+
+    repo.engine.end("c2", crate::LandingEnd::Abandoned);
+    assert_eq!(
+        repo.landing_status_and_end("c2"),
+        Some((
+            LandingEvent::Ended {
+                reason: "the change was abandoned".to_string()
+            },
+            Some(crate::LandingEnd::Abandoned)
+        ))
+    );
+
+    // A new event of the change replaces the end in the same insert.
+    repo.engine.emit("c1", LandingEvent::Checking);
+    assert_eq!(
+        repo.landing_status_and_end("c1"),
+        Some((LandingEvent::Checking, None))
+    );
 }

@@ -280,7 +280,9 @@ fn an_agreement_from_the_cli_is_refused_and_the_ask_stays() {
     assert_eq!(only_stop(&roll).state, StopState::Asked);
 
     assert_eq!(
-        roll.coordinator.agree(2, Agreement::Keyboard(&mut cli())),
+        roll.coordinator
+            .agree(2, Agreement::Keyboard(&mut cli()))
+            .map_err(|error| error.to_string()),
         Err(AGREE_NEEDS_A_WINDOW.to_string())
     );
     let applied = roll
@@ -340,7 +342,8 @@ fn an_agreement_from_an_untrusted_client_is_refused() {
     for (person, peer) in [("kim", &cli), ("  ", &window)] {
         assert_eq!(
             roll.coordinator
-                .agree(2, Agreement::Client { person, peer }),
+                .agree(2, Agreement::Client { person, peer })
+                .map_err(|error| error.to_string()),
             Err(AGREE_NEEDS_A_WINDOW.to_string()),
             "{person:?} {peer:?}"
         );

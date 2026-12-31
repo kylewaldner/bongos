@@ -37,6 +37,7 @@ use bongos_workflow_model::{FailureClass, FailureReason, NodeKey, StopOptions};
 use serde::{Deserialize, Serialize};
 
 use crate::heal_coordinator::{Coordinator, Input, Outcome, State};
+use crate::heal_error::HealError;
 use crate::heal_landing::HealEnd;
 use crate::heal_rerun::RerunCommit;
 use crate::heal_seams::RunFacts;
@@ -100,7 +101,7 @@ impl Coordinator {
     }
 
     /// The stop rows, by task or run id.
-    fn overrun_stops(&self) -> Result<BTreeMap<String, OverrunStop>, String> {
+    fn overrun_stops(&self) -> Result<BTreeMap<String, OverrunStop>, HealError> {
         Ok(self
             .store
             .scan(HEAL_NAMESPACE, OVERRUN_PREFIX)?
@@ -117,7 +118,7 @@ impl Coordinator {
     /// try was stopped but before its log row also reads `false`, so a re-firing on the same
     /// cause may then make one more counted stop; that is accepted (it needs a crash in that
     /// window and the line still firing).
-    fn stop_recorded(&self, stop: &OverrunStop) -> Result<bool, String> {
+    fn stop_recorded(&self, stop: &OverrunStop) -> Result<bool, HealError> {
         Ok(self
             .store
             .scan(HEAL_NAMESPACE, bongos_supervision_model::heal::LOG_PREFIX)?
@@ -138,7 +139,7 @@ impl Coordinator {
         key: &str,
         action: String,
         at: Timestamp,
-    ) -> Result<(), String> {
+    ) -> Result<(), HealError> {
         let row = HealLogRow {
             at,
             run: run.to_string(),
@@ -163,7 +164,7 @@ impl Coordinator {
         state: &State,
         enabled: bool,
         now: Timestamp,
-    ) -> Result<Option<Outcome>, String> {
+    ) -> Result<Option<Outcome>, HealError> {
         let Some(line) = overrun::read_line(&input.run, &input.key, &row.line.text) else {
             log::error!(
                 "supervision: the overrun line {} of {} names no test",
@@ -247,7 +248,7 @@ impl Coordinator {
         &self,
         run_id: &str,
         facts: &RunFacts,
-    ) -> Result<Option<(String, String)>, String> {
+    ) -> Result<Option<(String, String)>, HealError> {
         let ended = matches!(
             facts.status,
             Some(
@@ -306,14 +307,14 @@ impl Coordinator {
             action: format!("overrun: dismissed by {person}"),
             ..HealLogRow::default()
         };
-        self.store.commit(&[
+        Ok(self.store.commit(&[
             HealOp::Put {
                 namespace: SUPERVISION_NAMESPACE,
                 key: dismissed_key(run_id),
                 value: json_value(serde_json::to_string(&dismissal).unwrap_or_default()),
             },
             HealOp::put_heal(log_key(self.next_log_number()), row.to_json()),
-        ])
+        ])?)
     }
 
     /// What `overrun: status` reads from the rows: whether stops are on, the recent overrun
@@ -345,9 +346,9 @@ impl Coordinator {
         change_id: &str,
         landed: &str,
         facts: &RunFacts,
-    ) -> Result<HealEnd, String> {
+    ) -> Result<HealEnd, HealError> {
         let project = self.project();
-        let landed_only = |why: &str| -> Result<HealEnd, String> {
+        let landed_only = |why: &str| -> Result<HealEnd, HealError> {
             log::info!(
                 "supervision: {} landed {landed} for run {} and restarts nothing: {why}",
                 heal.heal_id,

@@ -23,6 +23,7 @@ use tempfile::TempDir;
 
 use crate::heal_coordinator::{Coordinator, CoordinatorSeams};
 use crate::heal_coordinator_tests::{Fixture, NOW, PROJECT, alert, facts};
+use crate::heal_error::HealError;
 use crate::heal_handoff::{HANDOFF_FILE, TryEnd};
 use crate::heal_landing::{ChangeNow, HealChange, HealEnd, HealLandingSeam, HealRunRecord};
 use crate::heal_landing_tests::{
@@ -100,11 +101,11 @@ pub(crate) struct Landing {
 pub(crate) const NOTES_CHANGE: &str = "notes-";
 
 impl HealLandingSeam for Landing {
-    fn run(&self, project: &str, heal_run: &str) -> Result<HealRunRecord, String> {
+    fn run(&self, project: &str, heal_run: &str) -> Result<HealRunRecord, HealError> {
         self.inner.run(project, heal_run)
     }
 
-    fn change(&self, project: &str, heal_id: &str) -> Result<HealChange, String> {
+    fn change(&self, project: &str, heal_id: &str) -> Result<HealChange, HealError> {
         if heal_id.contains("-notes") {
             return Ok(HealChange {
                 change_id: format!("{NOTES_CHANGE}{heal_id}"),
@@ -115,12 +116,12 @@ impl HealLandingSeam for Landing {
         self.inner.change(project, heal_id)
     }
 
-    fn land(&self, project: &str, change_id: &str, meta: ChangeMeta) -> Result<(), String> {
+    fn land(&self, project: &str, change_id: &str, meta: ChangeMeta) -> Result<(), HealError> {
         let Some(name) = change_id.strip_prefix(NOTES_CHANGE) else {
             return self.inner.land(project, change_id, meta);
         };
         if let Some(error) = self.fail.lock().unwrap().clone() {
-            return Err(error);
+            return Err(HealError::Failed(anyhow::anyhow!(error)));
         }
         let file = self.root.join(name).join("definitions").join(NOTES_PATH);
         *self.learning.master.lock().unwrap() = Some(std::fs::read_to_string(file).unwrap());
@@ -144,7 +145,7 @@ impl HealLandingSeam for Landing {
         project: &str,
         heal: &ActiveHeal,
         change_id: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), HealError> {
         self.inner.review_again(project, heal, change_id)
     }
 

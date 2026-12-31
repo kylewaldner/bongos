@@ -21,6 +21,7 @@ use bongos_project_repo_model::{Author, ChangeMeta};
 use chrono::{DateTime, Utc};
 use gpui::{App, AppContext as _, Task};
 
+use crate::error::ChecksError;
 use crate::flaky_writer::{LandOutcome, RegistryRepo, land_outcome};
 use crate::run::Now;
 use crate::task_source::TaskSource;
@@ -42,20 +43,22 @@ impl ProjectRegistryRepo {
         }
     }
 
-    fn repo(&self, project: &str, cx: &App) -> Result<ProjectRepo, String> {
+    fn repo(&self, project: &str, cx: &App) -> Result<ProjectRepo, ChecksError> {
         self.source
             .project(project, cx)
-            .ok_or_else(|| format!("the project {project} is not open here"))
+            .ok_or_else(|| ChecksError::ProjectNotOpen {
+                project: project.to_string(),
+            })
     }
 }
 
 /// The leftovers among `changes` (the writer's open and requested change ids): those no landing
 /// of this process holds and that do not wait for a pull request. A change whose wait cannot be
 /// read is kept, as discarding a sent change would abandon its request.
-pub(crate) fn leftovers(
+pub(crate) fn leftovers<E: std::fmt::Display>(
     changes: Vec<String>,
     landing_here: impl Fn(&str) -> bool,
-    waits_for_request: impl Fn(&str) -> Result<bool, String>,
+    waits_for_request: impl Fn(&str) -> Result<bool, E>,
 ) -> Vec<String> {
     changes
         .into_iter()
@@ -107,7 +110,11 @@ async fn read_master(repo: &ProjectRepo) -> anyhow::Result<Option<String>> {
 }
 
 impl RegistryRepo for ProjectRegistryRepo {
-    fn master_registry(&self, project: &str, cx: &mut App) -> Task<Result<Option<String>, String>> {
+    fn master_registry(
+        &self,
+        project: &str,
+        cx: &mut App,
+    ) -> Task<Result<Option<String>, ChecksError>> {
         let repo = match self.repo(project, cx) {
             Ok(repo) => repo,
             Err(error) => return Task::ready(Err(error)),
@@ -115,7 +122,7 @@ impl RegistryRepo for ProjectRegistryRepo {
         cx.background_spawn(async move {
             read_master(&repo)
                 .await
-                .map_err(|error| format!("reading flaky.toml at master: {error:#}"))
+                .map_err(|error| ChecksError::ReadingMaster(format!("{error:#}")))
         })
     }
 
@@ -124,7 +131,7 @@ impl RegistryRepo for ProjectRegistryRepo {
         project: &str,
         author: &Author,
         cx: &mut App,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<String>, ChecksError> {
         let repo = self.repo(project, cx)?;
         let filter = ChangeFilter {
             author_kind: Some(author.kind()),
@@ -133,17 +140,14 @@ impl RegistryRepo for ProjectRegistryRepo {
         };
         let changes = repo
             .changes(&filter)
-            .map_err(|error| format!("listing the changes: {error:#}"))?
+            .map_err(|error| ChecksError::ListingChanges(format!("{error:#}")))?
             .into_iter()
             .map(|row| row.change_id)
             .collect();
         Ok(leftovers(
             changes,
             |id| repo.landing_in_process(id),
-            |id| {
-                repo.waits_for_request(id)
-                    .map_err(|error| format!("{error:#}"))
-            },
+            |id| repo.waits_for_request(id).map_err(ChecksError::Failed),
         ))
     }
 
@@ -152,14 +156,16 @@ impl RegistryRepo for ProjectRegistryRepo {
         project: &str,
         author: &Author,
         cx: &mut App,
-    ) -> Task<Result<String, String>> {
+    ) -> Task<Result<String, ChecksError>> {
         let repo = match self.repo(project, cx) {
             Ok(repo) => repo,
             Err(error) => return Task::ready(Err(error)),
         };
         let at = match copy_time(&(self.now)()) {
             Ok(at) => at,
-            Err(error) => return Task::ready(Err(error)),
+            Err(error) => {
+                return Task::ready(Err(ChecksError::Failed(anyhow::anyhow!(error))));
+            }
         };
         let author = author.clone();
         let name = format!("checks-flaky-{}", uuid::Uuid::now_v7().simple());
@@ -167,7 +173,7 @@ impl RegistryRepo for ProjectRegistryRepo {
             let prefix = repo.land_options().branch_prefix;
             repo.create_working_copy(&name, &prefix, &author, at)
                 .await
-                .map_err(|error| format!("making the working copy: {error:#}"))
+                .map_err(|error| ChecksError::MakingWorkingCopy(format!("{error:#}")))
         });
         let copies = self.copies.clone();
         cx.spawn(async move |_| {
@@ -179,19 +185,31 @@ impl RegistryRepo for ProjectRegistryRepo {
         })
     }
 
-    fn write_registry(&self, _project: &str, change_id: &str, text: &str) -> Result<(), String> {
+    fn write_registry(
+        &self,
+        _project: &str,
+        change_id: &str,
+        text: &str,
+    ) -> Result<(), ChecksError> {
         let folder = self
             .copies
             .borrow()
             .get(change_id)
             .cloned()
-            .ok_or_else(|| format!("no working copy of the change {change_id} is known"))?;
+            .ok_or_else(|| ChecksError::NoWorkingCopy {
+                change_id: change_id.to_string(),
+            })?;
         let path = folder.join(registry_path());
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| format!("creating {}: {error}", parent.display()))?;
+            std::fs::create_dir_all(parent).map_err(|error| ChecksError::CreatingFolder {
+                path: parent.display().to_string(),
+                why: error.to_string(),
+            })?;
         }
-        std::fs::write(&path, text).map_err(|error| format!("writing {}: {error}", path.display()))
+        std::fs::write(&path, text).map_err(|error| ChecksError::WritingFile {
+            path: path.display().to_string(),
+            why: error.to_string(),
+        })
     }
 
     fn land(
@@ -200,7 +218,7 @@ impl RegistryRepo for ProjectRegistryRepo {
         change_id: &str,
         meta: ChangeMeta,
         cx: &mut App,
-    ) -> Task<Result<LandOutcome, String>> {
+    ) -> Task<Result<LandOutcome, ChecksError>> {
         let repo = match self.repo(project, cx) {
             Ok(repo) => repo,
             Err(error) => return Task::ready(Err(error)),
@@ -216,12 +234,20 @@ impl RegistryRepo for ProjectRegistryRepo {
         let change_id = change_id.to_string();
         cx.spawn(async move |_| {
             Ok(land_outcome(landing.await.map_err(|error| {
-                format!("landing the change {change_id}: {error:#}")
+                ChecksError::Landing {
+                    change_id,
+                    why: format!("{error:#}"),
+                }
             })?))
         })
     }
 
-    fn discard(&self, project: &str, change_id: &str, cx: &mut App) -> Task<Result<(), String>> {
+    fn discard(
+        &self,
+        project: &str,
+        change_id: &str,
+        cx: &mut App,
+    ) -> Task<Result<(), ChecksError>> {
         self.copies.borrow_mut().remove(change_id);
         let repo = match self.repo(project, cx) {
             Ok(repo) => repo,
@@ -231,7 +257,7 @@ impl RegistryRepo for ProjectRegistryRepo {
         cx.background_spawn(async move {
             abandoning
                 .await
-                .map_err(|error| format!("abandoning the change: {error}"))
+                .map_err(|error| ChecksError::Abandoning(error.to_string()))
         })
     }
 
@@ -240,9 +266,12 @@ impl RegistryRepo for ProjectRegistryRepo {
         project: &str,
         change_id: &str,
         cx: &mut App,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, ChecksError> {
         self.repo(project, cx)?
             .waits_for_request(change_id)
-            .map_err(|error| format!("reading the pull request of {change_id}: {error:#}"))
+            .map_err(|error| ChecksError::ReadingPullRequest {
+                change_id: change_id.to_string(),
+                why: format!("{error:#}"),
+            })
     }
 }

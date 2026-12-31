@@ -512,7 +512,7 @@ pub async fn land_overturn(
                 .await?;
             repo.landing_result(&change.change_id)?
                 .unwrap_or(LandingResult::NoVerdict {
-                    reason: "the landing is still under way".to_string(),
+                    reason: bongos_project_repo::LandingWait::StillUnderWay,
                 })
         }
         Overturner::AtKeyboard(_) | Overturner::Unattested { .. } => {

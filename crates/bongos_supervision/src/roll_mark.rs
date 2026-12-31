@@ -10,7 +10,7 @@ use bongos_supervision_model::roll::{ChangeRow, MarkRow, SetBy};
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_work_model::AuthorKind;
 
-use crate::compatibility_mark::never_safe_message;
+use crate::roll_error::RollError;
 
 /// The author of a change as the project repository recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,35 +79,34 @@ pub fn decide_landed_mark(
     person: &str,
     reason: &str,
     now: Timestamp,
-) -> Result<MarkRow, String> {
+) -> Result<MarkRow, RollError> {
     if reason.trim().is_empty() {
-        return Err(REASON_NEEDED.to_string());
+        return Err(RollError::ReasonNeeded);
     }
     if existing.is_some() || change.mark != Mark::None {
-        return Err(format!(
-            "change {} is marked already ({:?})",
-            change.seq, change.mark
-        ));
+        return Err(RollError::MarkedAlready {
+            seq: change.seq,
+            mark: change.mark,
+        });
     }
     if !taken_by.is_empty() {
-        return Err(format!(
-            "change {} is taken by {} already; a mark cannot change what a lane runs",
-            change.seq,
-            taken_by.join(", ")
-        ));
+        return Err(RollError::TakenAlready {
+            seq: change.seq,
+            lanes: taken_by.to_vec(),
+        });
     }
     if !author.is_some_and(|author| author.is_person(person)) {
-        return Err(not_the_author(author));
+        return Err(RollError::NotTheAuthor(author.cloned()));
     }
     if let (_, Some(never_safe)) = kind_of(&change.files, Mark::Safe) {
-        return Err(never_safe_message(&never_safe));
+        return Err(RollError::NeverSafe(never_safe));
     }
     if matches!(
         change.kind,
         bongos_supervision_model::compat::Kind::Outside
             | bongos_supervision_model::compat::Kind::Live
     ) {
-        return Err(format!("change {} rolls without a mark", change.seq));
+        return Err(RollError::RollsWithoutAMark { seq: change.seq });
     }
     Ok(MarkRow {
         mark: Mark::Safe,

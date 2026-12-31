@@ -1284,6 +1284,7 @@ mod held_and_pause {
             stops: 1,
             run: None,
             run_name: None,
+            claimed_at: None,
         }
     }
 
