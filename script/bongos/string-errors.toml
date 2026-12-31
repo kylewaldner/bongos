@@ -58,11 +58,15 @@ string_results = 31
 text_matches = 0
 
 [crates.bongos_engine_cli]
-string_results = 44
+string_results = 45
 text_matches = 0
 
 [crates.bongos_engine_host]
 string_results = 8
+text_matches = 0
+
+[crates.bongos_engine_protocol]
+string_results = 4
 text_matches = 0
 
 [crates.bongos_engine_start]

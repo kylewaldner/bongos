@@ -22,6 +22,7 @@ use std::fmt::Write as _;
 
 use anyhow::{Context as _, Result, anyhow};
 use bongos_engine_host::{ReadExit, ReadModes, ReadProject};
+use bongos_engine_protocol::exit::ExitClass;
 use bongos_project_profile_model::confirmation::{Comparison, sha256_hex};
 use bongos_project_profile_model::uninstall::{UninstallLine, report as uninstall_report};
 use bongos_project_repo::{Git, Location, ProjectRepo, StateHandle, StateReader, StateStore};
@@ -45,10 +46,10 @@ pub const USAGE: &str = "usage: bongos profile install [--profile <slug>] | unin
                          [--confirm <code>] | verify [--deep] [--json]";
 
 /// Exit code of a refusal or a failure.
-pub const EXIT_FAILED: i32 = 1;
+pub const EXIT_FAILED: i32 = ExitClass::Refused as i32;
 
 /// Exit code of a usage error.
-pub const EXIT_USAGE: i32 = 2;
+pub const EXIT_USAGE: i32 = ExitClass::Usage as i32;
 
 /// Serves the read mode `profile`.
 pub fn init(cx: &mut App) {
@@ -115,7 +116,7 @@ pub struct Answer {
 impl Answer {
     fn done(stdout: String) -> Self {
         Self {
-            code: 0,
+            code: ExitClass::Done.code(),
             stdout,
             stderr: String::new(),
         }
@@ -240,7 +241,11 @@ async fn verify(
         .filter(|result| !result.advisory && matches!(result.status, Status::Failed { .. }))
         .count();
     Answer {
-        code: if required == 0 { 0 } else { EXIT_FAILED },
+        code: if required == 0 {
+            ExitClass::Done.code()
+        } else {
+            EXIT_FAILED
+        },
         stdout,
         stderr: if required == 0 {
             String::new()
@@ -368,7 +373,11 @@ async fn install(
                 _ => line.clone(),
             };
             Answer {
-                code: if installed_all(&line) { 0 } else { EXIT_FAILED },
+                code: if installed_all(&line) {
+                    ExitClass::Done.code()
+                } else {
+                    EXIT_FAILED
+                },
                 stdout: text,
                 stderr: String::new(),
             }
@@ -455,7 +464,7 @@ async fn uninstall(
             code: if outcome.counts().3 > 0 {
                 EXIT_FAILED
             } else {
-                0
+                ExitClass::Done.code()
             },
             stdout: outcome.report_lines().join("\n"),
             stderr: String::new(),
