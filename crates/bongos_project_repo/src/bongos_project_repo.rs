@@ -173,8 +173,8 @@ pub use project_values::{
 pub use protected::hosted_settings_refusal;
 pub use quick_edit::{
     LANDING_MARK, NOT_LANDED_MARK, QUICK_EDIT_APPROVAL_GONE, QUICK_EDIT_APPROVAL_WAIT,
-    QUICK_EDIT_NEEDS_A_SIGNATURE, QUICK_EDITS_NAMESPACE, QuickEdit, QuickEditStarted,
-    STALE_SNAPSHOT, check_fresh, written_tasks,
+    QUICK_EDIT_NEEDS_A_SIGNATURE, QUICK_EDITS_NAMESPACE, QuickEdit, QuickEditStarted, check_fresh,
+    written_tasks,
 };
 pub use record_checks::{
     RECORD_APPENDS_NAMESPACE, RECORD_CHANGED, RECORD_CONFINED_CHECK, RECORD_UNCHANGED_CHECK,
