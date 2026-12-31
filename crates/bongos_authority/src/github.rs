@@ -746,28 +746,24 @@ impl HandoffSide for GithubHandoff {
 }
 
 /// The systems opened in this process, told of each change of the settings while they live.
+#[derive(Default)]
 pub struct OpenedSystems {
     systems: Mutex<Vec<Weak<dyn AuthoritySystem>>>,
 }
 
-static GLOBAL_OPENED: OpenedSystems = OpenedSystems::new();
-
-impl Default for OpenedSystems {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl OpenedSystems {
-    pub const fn new() -> Self {
-        OpenedSystems {
-            systems: Mutex::new(Vec::new()),
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    /// The systems the app's factory opened.
-    pub fn global() -> &'static Self {
-        &GLOBAL_OPENED
+    /// How many systems are still open.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.systems
+            .lock()
+            .iter()
+            .filter(|opened| opened.strong_count() > 0)
+            .count()
     }
 
     /// Tells `system` of the settings from now on, until it is dropped.
@@ -791,30 +787,88 @@ impl OpenedSystems {
     }
 }
 
+/// What the authority crate wires once, where the engine starts its authority part: the project
+/// hooks the `github` system is registered in (and every project reads through) and the systems
+/// opened, told of each change of the settings. It is made explicitly by [`crate::init`] and
+/// handed to what reads it; no static holds it.
+#[derive(Clone)]
+pub struct AuthorityContext {
+    hooks: Arc<ProjectHooks>,
+    opened: Arc<OpenedSystems>,
+}
+
+impl AuthorityContext {
+    /// A context over `hooks` with no system opened yet.
+    pub fn new(hooks: Arc<ProjectHooks>) -> Self {
+        Self {
+            hooks,
+            opened: Arc::new(OpenedSystems::new()),
+        }
+    }
+
+    /// The project hooks the systems are registered in.
+    pub fn hooks(&self) -> &Arc<ProjectHooks> {
+        &self.hooks
+    }
+
+    /// The systems opened by the factory this context registers.
+    pub fn opened(&self) -> &Arc<OpenedSystems> {
+        &self.opened
+    }
+
+    /// The factory of the system for this context: each system it opens follows the settings
+    /// through [`Self::opened`]. See [`factory`].
+    pub fn factory(&self, executor: BackgroundExecutor) -> AuthorityFactory {
+        factory(executor, self.opened.clone())
+    }
+
+    /// [`sync_registration`] in the authority systems of this context's hooks.
+    pub fn sync_registration(
+        &self,
+        settings: &AuthoritySettings,
+        executor: &BackgroundExecutor,
+    ) -> bool {
+        sync_registration(
+            &self.hooks.authority_systems,
+            &self.opened,
+            settings,
+            executor,
+        )
+    }
+
+    /// Follows a change of the settings: the registration, then every opened system.
+    pub fn settings_changed(&self, settings: &AuthoritySettings, executor: &BackgroundExecutor) {
+        self.sync_registration(settings, executor);
+        self.opened.settings_changed(settings);
+    }
+}
+
 /// The factory of the system, opening each project on `executor` with the wall clocks and
-/// starting its automatic refresh. Each system it opens follows the settings through
-/// [`OpenedSystems::global`].
-pub fn factory(executor: BackgroundExecutor) -> AuthorityFactory {
+/// starting its automatic refresh. Each system it opens is added to `opened`, which tells it of
+/// the settings.
+pub fn factory(executor: BackgroundExecutor, opened: Arc<OpenedSystems>) -> AuthorityFactory {
     Arc::new(
         move |open: AuthorityOpen| -> Result<Arc<dyn AuthoritySystem>> {
             let system = GithubAuthority::open(open, GithubOptions::new(executor.clone()))?;
             system.start_auto_refresh(Arc::new(ExecutorTimer(executor.clone())));
             let system: Arc<dyn AuthoritySystem> = Arc::new(system);
-            OpenedSystems::global().add(&system);
+            opened.add(&system);
             Ok(system)
         },
     )
 }
 
 /// Registers the system in `systems` while `settings` turn project authority on, and removes it
-/// while they do not. Answers whether it is registered.
+/// while they do not. Answers whether it is registered. The systems it opens are added to
+/// `opened`.
 pub fn sync_registration(
     systems: &AuthoritySystems,
+    opened: &Arc<OpenedSystems>,
     settings: &AuthoritySettings,
     executor: &BackgroundExecutor,
 ) -> bool {
     if settings.enabled {
-        systems.register(GITHUB, factory(executor.clone()));
+        systems.register(GITHUB, factory(executor.clone(), opened.clone()));
         true
     } else {
         systems.unregister(GITHUB);

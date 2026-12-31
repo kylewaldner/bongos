@@ -24,27 +24,30 @@ pub mod pull_request;
 pub mod store;
 pub mod view;
 
-use bongos_project_repo::{AuthoritySettings, AuthoritySystems};
+use std::sync::Arc;
+
+use bongos_project_repo::{AuthoritySettings, ProjectHooks};
 use settings::{Settings as _, SettingsStore};
 
-/// Registers the `github` system in the app's [`AuthoritySystems`] while
-/// `project_authority.enabled` is on, and follows the setting: turning it off removes the system
-/// (a project naming it then refuses to open), turning it on adds it. Every system opened stays
-/// told of the settings (a changed write budget reaches its connection). Needs the authority
-/// settings registered (`bongos_project_repo::init`).
-pub fn init(cx: &mut gpui::App) {
+pub use github::AuthorityContext;
+
+/// Registers the `github` system in the authority systems of `hooks` (the project hooks the
+/// engine installed, which every project reads) while `project_authority.enabled` is on, and
+/// follows the setting: turning it off removes the system (a project naming it then refuses to
+/// open), turning it on adds it. Every system opened stays told of the settings (a changed write
+/// budget reaches its connection). Answers the [`AuthorityContext`] it made, which holds `hooks`
+/// and the opened systems. Needs the authority settings registered
+/// (`bongos_project_repo::init`).
+pub fn init(hooks: Arc<ProjectHooks>, cx: &mut gpui::App) -> AuthorityContext {
+    let context = AuthorityContext::new(hooks);
     let executor = cx.background_executor().clone();
-    github::sync_registration(
-        AuthoritySystems::global(),
-        AuthoritySettings::get_global(cx),
-        &executor,
-    );
+    context.sync_registration(AuthoritySettings::get_global(cx), &executor);
+    let followed = context.clone();
     cx.observe_global::<SettingsStore>(move |cx| {
-        let settings = AuthoritySettings::get_global(cx);
-        github::sync_registration(AuthoritySystems::global(), settings, &executor);
-        github::OpenedSystems::global().settings_changed(settings);
+        followed.settings_changed(AuthoritySettings::get_global(cx), &executor);
     })
     .detach();
+    context
 }
 
 #[cfg(test)]

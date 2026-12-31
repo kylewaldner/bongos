@@ -3,11 +3,10 @@
 
 use std::sync::Arc;
 
-use anyhow::Result;
 use bongos_registry::{Registry, Slot};
 use gpui::{App, Global};
 
-use crate::authority::{AfterRefresh, AuthorityDropped, AuthorityOpen, AuthoritySystem};
+use crate::authority::{AfterRefresh, AuthorityDropped, AuthoritySystems};
 use crate::project_values::ProjectValueOverride;
 use crate::registries::{ActivitySource, MachineRecordSource, StateExporter};
 use crate::state_hooks::StateApplyHook;
@@ -33,9 +32,10 @@ pub struct ProjectHooks {
     pub authority_dropped: Registry<dyn AuthorityDropped>,
     /// Run after each successful refresh of an authority system.
     pub after_refresh: Registry<dyn AfterRefresh>,
-    /// The authority systems this process knows, by name.
-    pub authority_systems:
-        Registry<dyn Fn(AuthorityOpen) -> Result<Arc<dyn AuthoritySystem>> + Send + Sync>,
+    /// The authority systems this process knows, by name. A project reads them through its
+    /// [`ProjectRepo::hooks`](crate::ProjectRepo::hooks) handle, so the one registered here is the
+    /// one every open, backup-mode and restore read; no static holds them.
+    pub authority_systems: AuthoritySystems,
     /// Values given in place of a project's `project.toml` keys.
     pub project_value_overrides: Registry<dyn ProjectValueOverride>,
     /// The signer of person approvals, set by a window and never by a headless host.
@@ -74,4 +74,15 @@ pub fn set_project_hooks(hooks: Arc<ProjectHooks>, cx: &mut App) {
 pub fn project_hooks(cx: &App) -> Option<Arc<ProjectHooks>> {
     cx.try_global::<GlobalProjectHooks>()
         .map(|global| global.0.clone())
+}
+
+impl crate::ProjectRepo {
+    /// Makes this project read the project hooks the engine installed (see [`set_project_hooks`]),
+    /// when it installed some, so a project made outside the engine's own paths still sees the
+    /// systems and hooks registered there. Seen by every clone.
+    pub fn use_installed_hooks(&self, cx: &App) {
+        if let Some(hooks) = project_hooks(cx) {
+            self.use_hooks(hooks);
+        }
+    }
 }

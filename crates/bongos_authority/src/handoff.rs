@@ -65,9 +65,9 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_project_repo::{
-    ActivitySource, AuthoritySettings, AuthoritySystems, Git, Identity, LandMode, LandRequest,
-    LandingResult, LandingRoute, MAIN_BRANCH, ProjectRepo, PushFailure, RefSwap, RetryWaiter,
-    StateError, StateWriter,
+    ActivitySource, AuthoritySettings, Git, Identity, LandMode, LandRequest, LandingResult,
+    LandingRoute, MAIN_BRANCH, ProjectRepo, PushFailure, RefSwap, RetryWaiter, StateError,
+    StateWriter,
 };
 use bongos_project_repo_model::ChangeMeta;
 use bongos_project_repo_model::authority::{
@@ -583,8 +583,12 @@ impl HandoffConfig {
             hold_sources: repo.activity_sources(),
             retry: repo.retry_policy(&settings.retry_default),
             reopen: Arc::new(move |repo: &ProjectRepo| {
-                repo.authority_with(reopen_engine.clone(), &settings, AuthoritySystems::global())
-                    .map(|_| ())
+                repo.authority_with(
+                    reopen_engine.clone(),
+                    &settings,
+                    &repo.hooks().authority_systems,
+                )
+                .map(|_| ())
             }),
             retry_waiter: Arc::new(ExecutorRetryWaiter(executor.clone())),
             lock_clock: Arc::new(SystemClock),

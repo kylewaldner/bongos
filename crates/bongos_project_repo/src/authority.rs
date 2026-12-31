@@ -15,6 +15,7 @@ use bongos_project_repo_model::authority::{
     UnixSeconds,
 };
 use bongos_project_repo_model::checks::LiveSource;
+use bongos_registry::Registry;
 use gpui::Task;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -638,59 +639,44 @@ pub struct AuthorityOpen {
 pub type AuthorityFactory =
     Arc<dyn Fn(AuthorityOpen) -> Result<Arc<dyn AuthoritySystem>> + Send + Sync>;
 
-/// The authority systems this bongos knows, by name. `local` is always known and never
-/// registered.
+/// The authority systems this bongos knows, by name, in registration order. `local` is always
+/// known and never registered. The process's systems are the [`crate::ProjectHooks::authority_systems`]
+/// of the hooks the engine installed; a project reads them through [`ProjectRepo::hooks`].
+#[derive(Default)]
 pub struct AuthoritySystems {
-    systems: Mutex<Vec<(String, AuthorityFactory)>>,
-}
-
-static GLOBAL_SYSTEMS: AuthoritySystems = AuthoritySystems::new();
-
-impl Default for AuthoritySystems {
-    fn default() -> Self {
-        Self::new()
-    }
+    systems: Registry<dyn Fn(AuthorityOpen) -> Result<Arc<dyn AuthoritySystem>> + Send + Sync>,
 }
 
 impl AuthoritySystems {
-    pub const fn new() -> Self {
-        Self {
-            systems: Mutex::new(Vec::new()),
-        }
-    }
-
-    pub fn global() -> &'static Self {
-        &GLOBAL_SYSTEMS
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Removes the system `name`; projects that name it then refuse to open.
     pub fn unregister(&self, name: &str) {
-        self.systems.lock().retain(|(known, _)| known != name);
+        self.systems.remove(name);
     }
 
-    /// Adds the system `name`, unless one with its name is registered already.
+    /// Adds the system `name`, unless one with its name is registered already. The check and the
+    /// insert are two steps: registration happens on the main thread, from the settings observer,
+    /// so nothing races them.
     pub fn register(&self, name: &str, factory: AuthorityFactory) {
-        let mut systems = self.systems.lock();
-        if name == LOCAL || systems.iter().any(|(known, _)| known == name) {
+        if name == LOCAL || self.systems.get(name).is_some() {
             return;
         }
-        systems.push((name.to_string(), factory));
+        self.systems.insert(name, factory);
     }
 
     pub fn factory(&self, name: &str) -> Option<AuthorityFactory> {
-        self.systems
-            .lock()
-            .iter()
-            .find(|(known, _)| known == name)
-            .map(|(_, factory)| factory.clone())
+        self.systems.get(name)
     }
 
     /// The registered names; `local` is not among them.
     pub fn names(&self) -> Vec<String> {
         self.systems
-            .lock()
+            .names()
             .iter()
-            .map(|(name, _)| name.clone())
+            .map(|name| name.to_string())
             .collect()
     }
 }
@@ -949,7 +935,7 @@ impl ProjectRepo {
         engine: EngineId,
         settings: &AuthoritySettings,
     ) -> Result<Arc<dyn AuthoritySystem>> {
-        self.authority_with(engine, settings, AuthoritySystems::global())
+        self.authority_with(engine, settings, &self.hooks().authority_systems)
     }
 
     /// [`Self::authority`] with `systems`. An unknown system is refused, and so is any system
@@ -1123,7 +1109,7 @@ impl ProjectRepo {
     /// Any other (under the local system, under a system that would be refused, or whose
     /// definitions cannot be read here) is backed up by snapshots.
     pub fn backup_mode(&self) -> BackupMode {
-        self.backup_mode_with(AuthoritySystems::global())
+        self.backup_mode_with(&self.hooks().authority_systems)
     }
 
     /// [`Self::backup_mode`] with `systems`.
@@ -1158,7 +1144,7 @@ impl ProjectRepo {
         engine: EngineId,
         settings: &AuthoritySettings,
     ) -> Result<Option<RemoteRestore>> {
-        self.restore_from_authority_with(engine, settings, AuthoritySystems::global())
+        self.restore_from_authority_with(engine, settings, &self.hooks().authority_systems)
             .await
     }
 
