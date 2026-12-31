@@ -38,11 +38,6 @@ pub struct ScriptJob {
     pub timeout: Duration,
 }
 
-/// Runs watcher scripts; the result is the raw `$BONGOS_RESULT` value, or why there is none.
-pub trait ScriptRunner {
-    fn run(&mut self, job: &ScriptJob) -> Result<Value, String>;
-}
-
 /// The fixed schema of a script's result.
 pub(crate) fn result_schema() -> &'static OutputSchema {
     static SCHEMA: LazyLock<OutputSchema> = LazyLock::new(|| {
@@ -150,6 +145,33 @@ impl ProgramScripts {
             poll: Duration::from_millis(20),
         }
     }
+
+    /// Runs one script; the result is the raw `$BONGOS_RESULT` value, or why there is none.
+    pub fn run(&mut self, job: &ScriptJob) -> Result<Value, String> {
+        let runner = self.runner.as_mut().map_err(|reason| reason.clone())?;
+        let node = script_node(job)?;
+        let run = format!("watcher-{}", job.watcher);
+        let key = NodeKey::new(job.watcher.clone(), 1);
+        let failure_text = |failure: bongos_workflow_model::Failure| {
+            if failure.detail.is_empty() {
+                failure.reason.label().to_string()
+            } else {
+                failure.detail
+            }
+        };
+        runner.start(&run, &key, 1, node).map_err(failure_text)?;
+        // The runner's own timer stops the script at `job.timeout`.
+        loop {
+            if let Some(finish) = runner
+                .poll()
+                .into_iter()
+                .find(|finish| finish.run == run && finish.key == key)
+            {
+                return finish.outcome.map_err(failure_text);
+            }
+            std::thread::sleep(self.poll);
+        }
+    }
 }
 
 /// The program node a watcher script runs as: its script in a read-only tree of its own, a
@@ -238,34 +260,6 @@ pub(crate) fn script_node(job: &ScriptJob) -> Result<ProgramNode, String> {
         branch_label: None,
         files_dir: None,
     })
-}
-
-impl ScriptRunner for ProgramScripts {
-    fn run(&mut self, job: &ScriptJob) -> Result<Value, String> {
-        let runner = self.runner.as_mut().map_err(|reason| reason.clone())?;
-        let node = script_node(job)?;
-        let run = format!("watcher-{}", job.watcher);
-        let key = NodeKey::new(job.watcher.clone(), 1);
-        let failure_text = |failure: bongos_workflow_model::Failure| {
-            if failure.detail.is_empty() {
-                failure.reason.label().to_string()
-            } else {
-                failure.detail
-            }
-        };
-        runner.start(&run, &key, 1, node).map_err(failure_text)?;
-        // The runner's own timer stops the script at `job.timeout`.
-        loop {
-            if let Some(finish) = runner
-                .poll()
-                .into_iter()
-                .find(|finish| finish.run == run && finish.key == key)
-            {
-                return finish.outcome.map_err(failure_text);
-            }
-            std::thread::sleep(self.poll);
-        }
-    }
 }
 
 #[cfg(test)]

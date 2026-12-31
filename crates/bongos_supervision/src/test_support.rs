@@ -1169,6 +1169,12 @@ impl EnginePort for FakeEngine {
     }
 }
 
+/// Answers a script run for [`HostAnswers::script_responder`].
+pub type ScriptResponder = Box<
+    dyn FnMut(&crate::watch::watcher_scripts::ScriptJob) -> Result<serde_json::Value, HostError>
+        + Send,
+>;
+
 /// What [`FakeHostPort`] answers. A missing entry answers the empty or false answer.
 #[derive(Default)]
 pub struct HostAnswers {
@@ -1178,14 +1184,20 @@ pub struct HostAnswers {
     pub watcher_files_error: Option<String>,
     /// `writer_alive(writer)` by the writer's pid.
     pub writer_alive: BTreeMap<u32, bool>,
+    /// `writer_alive(writer)` for a pid `writer_alive` has no entry for.
+    pub writer_alive_default: bool,
     /// `probe_inputs(snapshot)`.
     pub inputs: bongos_supervision_model::pass::Inputs,
     /// `run_script(job)` by `(watcher, program)`; a script with no entry fails.
     pub scripts: BTreeMap<(String, String), Result<serde_json::Value, HostError>>,
+    /// When set, answers every `run_script(job)` instead of `scripts`.
+    pub script_responder: Option<ScriptResponder>,
     /// Fails `spawn_host(project)` with this when set.
     pub spawn_error: Option<String>,
     /// `process_alive(pid, ..)` by pid.
     pub alive: BTreeMap<u32, bool>,
+    /// The `(pid, start time)` pairs `process_alive` says run, besides the pids of `alive`.
+    pub alive_exact: std::collections::BTreeSet<(u32, Option<u64>)>,
     /// `state_dir(project, ..)` by project.
     pub state_dirs: BTreeMap<String, PathBuf>,
     /// `observe(project, ..)` by project.
@@ -1230,11 +1242,12 @@ impl crate::watch::host_port::HostPort for FakeHostPort {
 
     fn writer_alive(&self, writer: &bongos_supervision_model::snapshot::Writer) -> bool {
         self.calls.push("writer_alive", &[&writer.pid.to_string()]);
-        self.answers()
+        let answers = self.answers();
+        answers
             .writer_alive
             .get(&writer.pid)
             .copied()
-            .unwrap_or(false)
+            .unwrap_or(answers.writer_alive_default)
     }
 
     fn probe_inputs(
@@ -1251,7 +1264,11 @@ impl crate::watch::host_port::HostPort for FakeHostPort {
         job: &crate::watch::watcher_scripts::ScriptJob,
     ) -> Result<serde_json::Value, HostError> {
         self.calls.push("run_script", &[&job.watcher, &job.program]);
-        self.answers()
+        let mut answers = self.answers();
+        if let Some(responder) = answers.script_responder.as_mut() {
+            return responder(job);
+        }
+        answers
             .scripts
             .get(&(job.watcher.clone(), job.program.clone()))
             .map_or_else(
@@ -1272,7 +1289,9 @@ impl crate::watch::host_port::HostPort for FakeHostPort {
         let start = start_time.map_or_else(|| "none".to_string(), |time| time.to_string());
         self.calls
             .push("process_alive", &[&pid.to_string(), &start]);
-        self.answers().alive.get(&pid).copied().unwrap_or(false)
+        let answers = self.answers();
+        answers.alive_exact.contains(&(pid, start_time))
+            || answers.alive.get(&pid).copied().unwrap_or(false)
     }
 
     fn state_dir(&self, project: &str, _cx: &App) -> Option<PathBuf> {

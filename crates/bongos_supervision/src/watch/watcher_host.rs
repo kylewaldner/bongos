@@ -17,19 +17,21 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bongos_core::jsonl;
 use bongos_supervision_model::alert::AlertLine;
 use bongos_supervision_model::host_exit::{self, Decision};
 use bongos_supervision_model::pass::{self, Inputs, Line, Thresholds, WatcherState};
-use bongos_supervision_model::snapshot::{Snapshot, Timestamp, Writer};
+use bongos_supervision_model::snapshot::{Snapshot, Timestamp};
 use bongos_supervision_model::watchers::{Builtin, Declaration, Severity, Target, To};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::watch::host_port::{HostError, HostPort};
 use crate::watch::watcher_folder;
-use crate::watch::watcher_scripts::{self, ScriptJob, ScriptRunner};
+use crate::watch::watcher_scripts::{self, ScriptJob};
 
 /// The files of the watcher host, under `<project folder>/state/watchers`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,21 +164,6 @@ pub(crate) struct WatcherRecord {
     pub script: Value,
 }
 
-/// Reads the project's watcher files at master's verified commit.
-pub trait DefinitionReader {
-    /// Every file under `watchers/` (declarations and scripts), text by path relative to the
-    /// definitions folder. Empty when no commit is verified yet.
-    fn watcher_files(&mut self) -> Result<BTreeMap<String, String>, String>;
-}
-
-/// What the host reads live.
-pub trait Probe {
-    /// Whether the snapshot's writer process still exists.
-    fn writer_alive(&self, writer: &Writer) -> bool;
-    /// The free space and the mounts the snapshot's locations and drives need.
-    fn inputs(&self, snapshot: &Snapshot) -> Inputs;
-}
-
 /// Shows one desktop notification (`title`, `body`).
 pub type Notify = Box<dyn FnMut(&str, &str)>;
 
@@ -202,9 +189,8 @@ pub struct HostConfig {
 
 /// The seams of a host.
 pub struct Seams {
-    pub reader: Box<dyn DefinitionReader>,
-    pub probe: Box<dyn Probe>,
-    pub scripts: Box<dyn ScriptRunner>,
+    /// The declarations, the live probes and the scripts.
+    pub port: Arc<dyn HostPort>,
     pub notify: Notify,
 }
 
@@ -350,7 +336,7 @@ impl WatcherHost {
     /// The declarations in force now: the shipped ones under the project's at the verified commit.
     /// A read that fails keeps the last files read (the shipped ones before any).
     fn declarations(&mut self) -> (BTreeMap<String, Declaration>, BTreeMap<String, String>) {
-        match self.seams.reader.watcher_files() {
+        match self.seams.port.watcher_files() {
             Ok(files) => self.last_files = Some(files),
             Err(error) => log::warn!("watchers: could not read the declarations: {error}"),
         }
@@ -400,7 +386,7 @@ impl WatcherHost {
         let mut snapshot = self.read_snapshot();
         let writer_alive = snapshot
             .as_ref()
-            .is_some_and(|snapshot| self.seams.probe.writer_alive(&snapshot.writer));
+            .is_some_and(|snapshot| self.seams.port.writer_alive(&snapshot.writer));
         if let Some(snapshot) = snapshot.as_mut() {
             snapshot.writer.gone = !writer_alive;
         }
@@ -447,7 +433,7 @@ impl WatcherHost {
                 let outcome = match builtin {
                     Some(builtin) => {
                         let inputs =
-                            inputs.get_or_insert_with(|| self.seams.probe.inputs(snapshot));
+                            inputs.get_or_insert_with(|| self.seams.port.probe_inputs(snapshot));
                         self.run_builtin(
                             builtin,
                             declaration,
@@ -577,9 +563,15 @@ impl WatcherHost {
             dir: dir.clone(),
             timeout: self.config.script_timeout,
         };
-        let scripts = &mut self.seams.scripts;
-        let result = catch_unwind(AssertUnwindSafe(|| scripts.run(&job)))
-            .unwrap_or_else(|panic| Err(format!("it panicked: {}", panic_text(panic.as_ref()))));
+        let port = &self.seams.port;
+        let result = catch_unwind(AssertUnwindSafe(|| port.run_script(&job)))
+            .unwrap_or_else(|panic| {
+                Err(HostError(format!(
+                    "it panicked: {}",
+                    panic_text(panic.as_ref())
+                )))
+            })
+            .map_err(|error| error.0);
         if let Err(error) = fs::remove_dir_all(&dir) {
             log::warn!("watchers: could not delete {}: {error}", dir.display());
         }

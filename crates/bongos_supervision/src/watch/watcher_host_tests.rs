@@ -1,14 +1,15 @@
 //! The watcher host driven over a snapshot file each test writes, with injected declarations,
 //! probes, scripts, desktop and clock.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bongos_supervision_model::alert::AlertLine;
-use bongos_supervision_model::pass::{self, Inputs, Thresholds};
+use bongos_supervision_model::pass::{self, Thresholds};
 use bongos_supervision_model::snapshot::{
     Failure, Lifecycle, QueueExhausted, Run, Snapshot, Timestamp, Writer,
 };
@@ -17,67 +18,38 @@ use bongos_workflow::runner_program::{Interpreter, ProgramRunner};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::test_support::FakeHostPort;
+use crate::watch::host_port::HostError;
 use crate::watch::watcher_folder::{self, SHIPPED_DECLARATIONS};
-use crate::watch::watcher_host::{
-    DefinitionReader, HostConfig, HostPaths, Probe, Seams, StartError, WatcherHost,
-};
-use crate::watch::watcher_scripts::{ProgramScripts, ScriptJob, ScriptRunner};
+use crate::watch::watcher_host::{HostConfig, HostPaths, Seams, StartError, WatcherHost};
+use crate::watch::watcher_scripts::{ProgramScripts, ScriptJob};
 
 /// A fixed point in time; the host never reads a clock of its own.
 const T0: Timestamp = 1_800_000_000_000;
 const MINUTE: Timestamp = 60_000;
 
-type Files = Rc<RefCell<BTreeMap<String, String>>>;
 type Notices = Rc<RefCell<Vec<(String, String)>>>;
 
-struct FakeReader(Files);
-
-impl DefinitionReader for FakeReader {
-    fn watcher_files(&mut self) -> Result<BTreeMap<String, String>, String> {
-        Ok(self.0.borrow().clone())
-    }
-}
-
-struct FakeProbe(Rc<Cell<bool>>);
-
-impl Probe for FakeProbe {
-    fn writer_alive(&self, _writer: &Writer) -> bool {
-        self.0.get()
-    }
-
-    fn inputs(&self, _snapshot: &Snapshot) -> Inputs {
-        Inputs::default()
-    }
-}
-
-type Respond = Box<dyn FnMut(&ScriptJob) -> Result<Value, String>>;
-
-struct FakeScripts(Respond);
-
-impl ScriptRunner for FakeScripts {
-    fn run(&mut self, job: &ScriptJob) -> Result<Value, String> {
-        (self.0)(job)
-    }
-}
+type Respond = Box<dyn FnMut(&ScriptJob) -> Result<Value, String> + Send>;
 
 struct Fixture {
     dir: TempDir,
     paths: HostPaths,
-    files: Files,
+    port: Arc<FakeHostPort>,
     notices: Notices,
-    writer_alive: Rc<Cell<bool>>,
 }
 
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let paths = HostPaths::new(&dir.path().join("state"));
+        let port = Arc::new(FakeHostPort::default());
+        port.set(|answers| answers.writer_alive_default = true);
         Self {
             dir,
             paths,
-            files: Files::default(),
+            port,
             notices: Notices::default(),
-            writer_alive: Rc::new(Cell::new(true)),
         }
     }
 
@@ -91,12 +63,14 @@ impl Fixture {
         }
     }
 
-    fn seams(&self, scripts: Box<dyn ScriptRunner>) -> Seams {
+    fn seams(&self, scripts: Respond) -> Seams {
         let notices = self.notices.clone();
+        let mut scripts = scripts;
+        self.port.set(|answers| {
+            answers.script_responder = Some(Box::new(move |job| scripts(job).map_err(HostError)));
+        });
         Seams {
-            reader: Box::new(FakeReader(self.files.clone())),
-            probe: Box::new(FakeProbe(self.writer_alive.clone())),
-            scripts,
+            port: self.port.clone(),
             notify: Box::new(move |title, body| {
                 notices
                     .borrow_mut()
@@ -105,7 +79,7 @@ impl Fixture {
         }
     }
 
-    fn start_with(&self, scripts: Box<dyn ScriptRunner>) -> Result<WatcherHost, StartError> {
+    fn start_with(&self, scripts: Respond) -> Result<WatcherHost, StartError> {
         WatcherHost::start(self.paths.clone(), Self::config(), self.seams(scripts))
     }
 
@@ -127,16 +101,22 @@ impl Fixture {
     }
 
     fn declare(&self, path: &str, text: &str) {
-        self.files
-            .borrow_mut()
-            .insert(path.to_string(), text.to_string());
+        self.port.set(|answers| {
+            answers
+                .watcher_files
+                .insert(path.to_string(), text.to_string());
+        });
+    }
+
+    /// What the watcher host's probe says of the snapshot's writer.
+    fn set_writer_alive(&self, alive: bool) {
+        self.port
+            .set(|answers| answers.writer_alive_default = alive);
     }
 }
 
-fn no_scripts() -> Box<dyn ScriptRunner> {
-    Box::new(FakeScripts(Box::new(|_| {
-        Err("no script runs in this test".to_string())
-    })))
+fn no_scripts() -> Respond {
+    Box::new(|_| Err("no script runs in this test".to_string()))
 }
 
 fn snapshot(at: Timestamp) -> Snapshot {
@@ -270,7 +250,10 @@ fn a_script_that_writes_kills_or_connects_is_refused_with_no_sandbox() {
     }
     fixture.write_snapshot(&snapshot(T0));
     let mut host = fixture
-        .start_with(Box::new(refusing_runner()))
+        .start_with(Box::new({
+            let mut runner = refusing_runner();
+            move |job| runner.run(job)
+        }))
         .expect("the host starts");
     let report = host.pass(T0).expect("a pass");
     for (name, _) in SCRIPTS {
@@ -312,7 +295,7 @@ fn a_script_the_sandbox_stops_raises_watcher_failed() {
     }
     fixture.write_snapshot(&snapshot(T0));
     // A sandbox refuses what the script tries; the runner fails the try with the denial.
-    let sandbox = FakeScripts(Box::new(|job: &ScriptJob| {
+    let sandbox: Respond = Box::new(|job: &ScriptJob| {
         let denied = if job.script.contains("open(") {
             "write outside the writable roots refused"
         } else if job.script.contains("subprocess") {
@@ -321,10 +304,8 @@ fn a_script_the_sandbox_stops_raises_watcher_failed() {
             "network connection to 127.0.0.1:9 is not allowed"
         };
         Err(denied.to_string())
-    }));
-    let mut host = fixture
-        .start_with(Box::new(sandbox))
-        .expect("the host starts");
+    });
+    let mut host = fixture.start_with(sandbox).expect("the host starts");
     let report = host.pass(T0).expect("a pass");
     for (name, _) in SCRIPTS {
         let failed: Vec<&AlertLine> = report
@@ -462,22 +443,20 @@ fn a_failing_timed_out_or_invalid_script_raises_one_alert_and_keeps_its_state() 
         fixture.declare(&format!("watchers/{name}.toml"), &script_declaration(name));
         fixture.declare(&format!("watchers/scripts/{name}.py"), "pass\n");
         fixture.write_snapshot(&snapshot(T0));
-        let calls = Rc::new(Cell::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
         let counted = calls.clone();
         let mut failure = Some(failure);
-        let scripts = FakeScripts(Box::new(move |job: &ScriptJob| {
+        let scripts: Respond = Box::new(move |job: &ScriptJob| {
             assert_eq!(job.timeout, Duration::from_secs(20));
             assert!(job.input.get("snapshot").is_some());
-            counted.set(counted.get() + 1);
-            if counted.get() == 1 {
+            let count = counted.fetch_add(1, Ordering::SeqCst) + 1;
+            if count == 1 {
                 Ok(good_result(1))
             } else {
                 failure.take().expect("one failure")
             }
-        }));
-        let mut host = fixture
-            .start_with(Box::new(scripts))
-            .expect("the host starts");
+        });
+        let mut host = fixture.start_with(scripts).expect("the host starts");
         host.pass(T0).expect("the first pass");
         let saved = std::fs::read(fixture.paths.state(name)).expect("the saved state");
         let report = host.pass(T0 + MINUTE).expect("the second pass");
@@ -498,7 +477,7 @@ fn a_failing_timed_out_or_invalid_script_raises_one_alert_and_keeps_its_state() 
             saved,
             "the state of {name} is unchanged"
         );
-        assert_eq!(calls.get(), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }
 
@@ -508,15 +487,14 @@ fn a_good_script_result_becomes_lines_and_state() {
     fixture.declare("watchers/release.toml", &script_declaration("release"));
     fixture.declare("watchers/scripts/release.py", "pass\n");
     fixture.write_snapshot(&snapshot(T0));
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let states = seen.clone();
-    let scripts = FakeScripts(Box::new(move |job: &ScriptJob| {
-        states.borrow_mut().push(job.input["state"].clone());
-        Ok(good_result(states.borrow().len() as u64))
-    }));
-    let mut host = fixture
-        .start_with(Box::new(scripts))
-        .expect("the host starts");
+    let scripts: Respond = Box::new(move |job: &ScriptJob| {
+        let mut states = states.lock().unwrap();
+        states.push(job.input["state"].clone());
+        Ok(good_result(states.len() as u64))
+    });
+    let mut host = fixture.start_with(scripts).expect("the host starts");
     let first = host.pass(T0).expect("a pass");
     let line = first
         .lines
@@ -526,7 +504,11 @@ fn a_good_script_result_becomes_lines_and_state() {
     assert_eq!(line.key, "release:late");
     assert_eq!(line.to, To::Person);
     host.pass(T0 + MINUTE).expect("a pass");
-    assert_eq!(seen.borrow()[1], json!({ "n": 1 }), "the state comes back");
+    assert_eq!(
+        seen.lock().unwrap()[1],
+        json!({ "n": 1 }),
+        "the state comes back"
+    );
 }
 
 #[test]
@@ -567,7 +549,7 @@ fn with_no_writer_live_each_person_alert_is_one_desktop_notice() {
         at: T0,
     });
     fixture.write_snapshot(&quiet);
-    fixture.writer_alive.set(false);
+    fixture.set_writer_alive(false);
     let mut host = fixture.start();
     host.pass(T0).expect("a pass");
     host.pass(T0 + MINUTE).expect("a pass");
@@ -628,7 +610,7 @@ fn a_line_the_host_notified_says_so_in_the_log() {
         at: T0,
     });
     fixture.write_snapshot(&quiet);
-    fixture.writer_alive.set(false);
+    fixture.set_writer_alive(false);
     fixture.start().pass(T0).expect("a pass");
     let lines = fixture.alerts();
     let notified: Vec<&AlertLine> = lines.iter().filter(|line| line.notified).collect();
@@ -759,7 +741,7 @@ fn the_log_is_not_cut_while_no_writer_is_alive() {
     routed.alerts_offset = (lines[0].to_json().len() + lines[1].to_json().len() + 2) as u64;
     routed.alerts_seq = 2;
     fixture.write_snapshot(&routed);
-    fixture.writer_alive.set(false);
+    fixture.set_writer_alive(false);
     let mut host = fixture.start();
     host.pass(T0).expect("a pass");
     host.pass(T0 + DAY).expect("a pass");
@@ -777,7 +759,7 @@ fn the_notice_is_sent_before_the_state_is_saved_and_not_again_after_a_crash() {
         at: T0,
     });
     fixture.write_snapshot(&quiet);
-    fixture.writer_alive.set(false);
+    fixture.set_writer_alive(false);
     let mut crashing = fixture
         .start()
         .with_fault(Box::new(|watcher| watcher == "queue-exhausted"));
@@ -799,7 +781,7 @@ fn a_failure_repeat_survives_a_restart() {
     let mut quiet = snapshot(T0);
     quiet.live = false;
     fixture.write_snapshot(&quiet);
-    fixture.writer_alive.set(false);
+    fixture.set_writer_alive(false);
     let breaking = |host: WatcherHost| {
         host.with_builtin_pass(Box::new(
             |builtin, snapshot, state, thresholds, inputs, now| {
@@ -862,7 +844,7 @@ fn watcher_wait_is_the_full_interval_with_no_snapshot_or_a_stale_one() {
         &format!("{}interval_seconds = 5\n", script_declaration("quick")),
     );
     stale.write_snapshot(&snapshot(T0));
-    stale.writer_alive.set(false);
+    stale.set_writer_alive(false);
     let mut host = stale.start();
     host.pass(T0).expect("a pass");
     assert_eq!(host.next_wait(T0, floor), default);
@@ -880,7 +862,7 @@ fn watcher_state_save_failure_does_not_announce_the_line_twice() {
         at: T0,
     });
     fixture.write_snapshot(&quiet);
-    fixture.writer_alive.set(false);
+    fixture.set_writer_alive(false);
     let mut host = fixture.start();
     // A directory where the state file goes makes the save's rename fail.
     std::fs::create_dir_all(fixture.paths.state("queue-exhausted")).expect("a blocking directory");
@@ -900,15 +882,13 @@ fn watcher_script_line_with_the_reserved_key_is_an_invalid_result() {
     fixture.declare("watchers/rogue.toml", &script_declaration("rogue"));
     fixture.declare("watchers/scripts/rogue.py", "pass\n");
     fixture.write_snapshot(&snapshot(T0));
-    let scripts = FakeScripts(Box::new(|_| {
+    let scripts: Respond = Box::new(|_| {
         Ok(json!({
             "lines": [{ "kind": "alert", "key": "watcher:rogue", "target": "project", "text": "x" }],
             "state": {},
         }))
-    }));
-    let mut host = fixture
-        .start_with(Box::new(scripts))
-        .expect("the host starts");
+    });
+    let mut host = fixture.start_with(scripts).expect("the host starts");
     let report = host.pass(T0).expect("a pass");
     let mine: Vec<&AlertLine> = report
         .lines
