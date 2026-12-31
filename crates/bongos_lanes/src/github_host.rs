@@ -5770,8 +5770,34 @@ pub fn publish_hosted_view(project: &str, view: HostedView, cx: &mut App) {
     cx.set_global(views);
 }
 
-/// How long the verify job waits for the agent's health to be read.
-const AGENT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// The limit of each probe of the agent CLI in the verify job's tries: a first start right after
+/// the install can be slow, so each try waits longer than the one before.
+const AGENT_PROBE_TRIES: [std::time::Duration; 3] = [
+    std::time::Duration::from_secs(10),
+    std::time::Duration::from_secs(20),
+    std::time::Duration::from_secs(40),
+];
+
+/// Reads the agent's health for the verify job: probes, and when the CLI did not answer
+/// `--version`, probes again with the next (longer) limit of `tries`.
+pub(crate) async fn agent_check(
+    tries: &[std::time::Duration],
+    cx: &mut gpui::AsyncApp,
+) -> Result<String, String> {
+    for timeout in tries {
+        cx.update(|cx| bongos_workflow::engine::refresh_claude_check_with_timeout(*timeout, cx))
+            .await;
+        if let Some(found) = cx.update(|cx| bongos_workflow::engine::claude_check_now(cx)) {
+            return found;
+        }
+    }
+    let last = tries.last().copied().unwrap_or_default();
+    Err(format!(
+        "the agent's `--version` probe did not answer within {} s after {} tries, so the check could not run",
+        last.as_secs_f64(),
+        tries.len()
+    ))
+}
 
 /// The runner checks of a verify job, each run before the job's checks are read.
 pub(crate) struct RanChecks {
@@ -5843,23 +5869,7 @@ pub(crate) async fn runner_checks(
         })
         .await;
 
-    cx.update(bongos_workflow::engine::refresh_claude_check)
-        .await;
-    let waited = std::time::Instant::now();
-    let agent = loop {
-        if let Some(found) = cx.update(|cx| bongos_workflow::engine::claude_check_now(cx)) {
-            break found;
-        }
-        if waited.elapsed() >= AGENT_WAIT {
-            break Err(format!(
-                "the agent's health was not read within {} seconds, so the check could not run",
-                AGENT_WAIT.as_secs()
-            ));
-        }
-        cx.background_executor()
-            .timer(std::time::Duration::from_secs(1))
-            .await;
-    };
+    let agent = agent_check(&AGENT_PROBE_TRIES, cx).await;
 
     let headless = std::env::current_exe().context("finding this executable")?;
     let mut clones = BTreeMap::new();
