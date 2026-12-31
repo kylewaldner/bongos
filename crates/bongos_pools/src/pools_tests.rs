@@ -106,9 +106,11 @@ fn nothing_is_registered_or_judged_while_disabled(cx: &mut TestAppContext) {
         );
         assert!(pools_for_checks(cx).is_none());
     });
-    assert!(LaneTableFields::registered().is_empty());
+    let refused = cx.update(|cx| {
+        assert!(LaneTableFields::registered(cx).is_empty());
+        LaneTableFields::validate_folder(Path::new("lanes/lanes.toml"), PULLS_TABLE, cx)
+    });
     assert!(validate_pools_folder(Path::new("pools/pools.toml"), BAD_POOLS).is_empty());
-    let refused = bongos_lanes::validate_folder(Path::new("lanes/lanes.toml"), PULLS_TABLE);
     assert_eq!(refused.len(), 2, "{refused:?}");
 }
 
@@ -161,12 +163,17 @@ fn enabling_registers_the_folders_and_the_lane_table_keys(cx: &mut TestAppContex
             "waiting for `jobs` (release check holds it exclusive, queued 03:00)"
         );
     });
-    let mut registered = LaneTableFields::registered();
+    let (mut registered, accepted) = cx.update(|cx| {
+        (
+            LaneTableFields::registered(cx),
+            LaneTableFields::validate_folder(Path::new("lanes/lanes.toml"), PULLS_TABLE, cx),
+        )
+    });
     registered.sort();
     let mut expected = LANE_TABLE_KEYS.map(String::from).to_vec();
     expected.sort();
     assert_eq!(registered, expected);
-    assert!(bongos_lanes::validate_folder(Path::new("lanes/lanes.toml"), PULLS_TABLE).is_empty());
+    assert!(accepted.is_empty(), "{accepted:?}");
 
     let problems = validate_pools_folder(Path::new("pools/pools.toml"), BAD_POOLS);
     assert_eq!(problems.len(), 1, "{problems:?}");
@@ -194,7 +201,7 @@ fn enabling_registers_the_folders_and_the_lane_table_keys(cx: &mut TestAppContex
     );
 
     set_enabled(cx, false);
-    assert!(LaneTableFields::registered().is_empty());
+    cx.update(|cx| assert!(LaneTableFields::registered(cx).is_empty()));
     assert!(validate_pools_folder(Path::new("pools/pools.toml"), BAD_POOLS).is_empty());
 }
 

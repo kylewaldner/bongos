@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use bongos_project_repo_model::{Problem, RelPath};
 use bongos_workflow_model::{
@@ -60,8 +61,8 @@ impl DefinitionRuleSet {
     }
 
     /// Adds the folder `name` with the `validator` of its files.
-    pub fn add_folder(&mut self, name: &str, validator: FolderValidator) {
-        self.folders.push((name.to_string(), validator));
+    pub fn add_folder(&mut self, name: &str, validator: impl Fn(&Path, &str) -> Vec<Problem> + Send + Sync + 'static) {
+        self.folders.push((name.to_string(), Arc::new(validator)));
     }
 
     /// The folders with their validators, in the order they were added.

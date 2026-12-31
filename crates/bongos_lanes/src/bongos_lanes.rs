@@ -94,7 +94,7 @@ pub use bongos_lanes_model::{AssignedWork, Assignment, EnvEdit, LaneId, Problem,
 pub use bongos_workflow::ProjectUnattended;
 pub use create::{CreateError, check_root, create_below_existing, lexical};
 pub use definitions::{
-    LANES_FILE, LANES_FOLDER, LaneTableFields, contribute, prompt_lane_diagnostics,
+    LANES_FILE, LANES_FOLDER, LaneTableFields, LanesDefinitionsContext, contribute, prompt_lane_diagnostics,
     validate_folder, validate_folder_accepting,
 };
 pub use dispatch_job::{DROPPED_BEFORE_START, HISTORY_BY};

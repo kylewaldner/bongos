@@ -227,9 +227,8 @@ fn folder_file_problems(rules: &DefinitionRuleSet, path: &str, bytes: &[u8]) -> 
         .folders()
         .iter()
         .filter(|(name, _)| name == folder)
-        .flat_map(|(_, validator)| {
-            let lanes = bongos_lanes::validate_folder as bongos_project_repo::FolderValidator;
-            if std::ptr::fn_addr_eq(*validator, lanes) {
+        .flat_map(|(name, validator)| {
+            if name == bongos_lanes::LANES_FOLDER {
                 bongos_lanes::validate_folder_accepting(Path::new(path), &text, &lane_table_keys)
             } else {
                 validator(Path::new(path), &text)

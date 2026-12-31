@@ -100,7 +100,7 @@ pub type CheckKindParser = fn(&toml::Value) -> Result<Arc<dyn LandingCheck>, Str
 
 /// Validates one file of a registered definition folder: its path relative to `definitions/`
 /// and its text.
-pub type FolderValidator = fn(&Path, &str) -> Vec<Problem>;
+pub type FolderValidator = Arc<dyn Fn(&Path, &str) -> Vec<Problem> + Send + Sync>;
 
 /// Whether a todo's workflow resolves in the user's or the shipped workflows (the project's own
 /// `workflows/` folder is read from the tree).
@@ -215,14 +215,16 @@ impl CheckKinds {
 pub struct DefinitionFolders;
 
 impl DefinitionFolders {
-    pub fn register(name: &str, validator: FolderValidator, cx: &mut App) {
-        global_mut(cx).folders.push((name.to_string(), validator));
+    pub fn register(name: &str, validator: impl Fn(&Path, &str) -> Vec<Problem> + Send + Sync + 'static, cx: &mut App) {
+        global_mut(cx)
+            .folders
+            .push((name.to_string(), Arc::new(validator)));
     }
 
     /// Registers every folder and every workflow validation hook of `rules`, in order.
     pub fn register_all(rules: &crate::DefinitionRuleSet, cx: &mut App) {
         for (name, validator) in rules.folders() {
-            Self::register(name, *validator, cx);
+            global_mut(cx).folders.push((name.clone(), validator.clone()));
         }
         for hook in rules.hooks() {
             Self::register_hook(*hook, cx);
@@ -288,12 +290,12 @@ impl ProjectRepo {
     }
 
     /// Adds a definition folder to this project's landings only.
-    pub fn add_definition_folder(&self, name: &str, validator: FolderValidator) {
+    pub fn add_definition_folder(&self, name: &str, validator: impl Fn(&Path, &str) -> Vec<Problem> + Send + Sync + 'static) {
         self.engine
             .local
             .lock()
             .folders
-            .push((name.to_string(), validator));
+            .push((name.to_string(), Arc::new(validator)));
     }
 
     /// Adds an approval hook to this project's landings only.

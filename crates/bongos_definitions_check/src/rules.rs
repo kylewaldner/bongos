@@ -28,14 +28,15 @@ mod tests {
     use gpui::TestAppContext;
     use settings::SettingsStore;
 
-    /// What a rule set holds, as plain values: folder names with their validators, hooks, kind and
+    /// What a rule set holds, as plain values: folder names with what their validators answer for
+    /// a probe file (a validator is a closure, so it has no address to compare), hooks, kind and
     /// check names, amending checks with their stamp paths and whether a workflow resolver is
     /// installed. Tree checks are left out because the registry never holds them (the no-init
     /// test asserts them directly), and `bongos_checks::landing::register(engine)` is not part
     /// of the comparison. Each list is sorted, since the init functions register in their own order.
     #[derive(Debug, PartialEq)]
     struct Snapshot {
-        folders: Vec<(String, usize)>,
+        folders: Vec<(String, String)>,
         hooks: Vec<usize>,
         kinds: Vec<String>,
         checks: Vec<String>,
@@ -54,7 +55,11 @@ mod tests {
             folders: sorted(
                 set.folders()
                     .iter()
-                    .map(|(name, validator)| (name.clone(), *validator as usize))
+                    .map(|(name, validator)| {
+                        let probe = format!("{name}/{name}.toml");
+                        let answer = validator(std::path::Path::new(&probe), "not toml [\n");
+                        (name.clone(), format!("{answer:?}"))
+                    })
                     .collect(),
             ),
             hooks: sorted(set.hooks().iter().map(|hook| *hook as usize).collect()),
