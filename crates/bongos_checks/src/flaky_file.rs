@@ -52,7 +52,7 @@ use crate::engine::ChecksEngine;
 use crate::error::ChecksError;
 use crate::flaky_guard::{proof_row, prune_proofs};
 use crate::flaky_repo::ProjectRegistryRepo;
-use crate::flaky_seams::{FlakyItemState, FlakyQueue, FlakyQueueRegistry, Sighting};
+use crate::flaky_seams::{FlakyQueue, FlakyQueueRegistry, Sighting};
 use crate::flaky_state::{
     EarlierLabel, PendingRow, delete_pending, get_pending_in, proof_key, put_pending, put_proof,
     scan_pending,
@@ -60,6 +60,7 @@ use crate::flaky_state::{
 use crate::flaky_writer::{Applied, RegistryChange, RegistryProof, RegistryRepo, RegistryWriter};
 use crate::run::Now;
 use crate::settings::TaskChecksSettings;
+use bongos_pools_model::ItemState;
 
 /// The note of a sighting of a registered test past the rate threshold.
 pub const TOO_OFTEN: &str = "flaking too often to hide";
@@ -698,7 +699,7 @@ impl Filer {
             }
             if let Some(old) = &entry.item {
                 let old = queue.item(&queue_name, old).await?;
-                if !matches!(old.state, FlakyItemState::Closed | FlakyItemState::Missing) {
+                if !matches!(old.state, None | Some(ItemState::Closed)) {
                     return Ok(Step::Done);
                 }
             }
