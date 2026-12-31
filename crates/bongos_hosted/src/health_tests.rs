@@ -352,7 +352,7 @@ impl HealthSeams for Fake {
         Ok(self.locks.clone())
     }
 
-    fn listed_locks(&mut self) -> Result<Vec<(String, LockRecord)>, String> {
+    fn listed_locks(&mut self) -> Result<Vec<(String, LockRecord)>, WriteError> {
         Ok(self.listed_locks.clone())
     }
 

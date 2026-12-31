@@ -133,7 +133,7 @@ pub trait HealthSeams {
     fn expired_locks(&mut self) -> Result<Vec<(String, LockRecord)>, String>;
     /// Every lock the store lists, expired or not, each with the record it holds; the health
     /// step ages them from the pass record's first sightings. By default none.
-    fn listed_locks(&mut self) -> Result<Vec<(String, LockRecord)>, String> {
+    fn listed_locks(&mut self) -> Result<Vec<(String, LockRecord)>, WriteError> {
         Ok(Vec::new())
     }
     /// Breaks the lock `name` only while it holds `seen`.
