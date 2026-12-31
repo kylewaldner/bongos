@@ -7,7 +7,6 @@
 //! definition folders, the landing check `compatibility-mark` and the approval hooks of heals'
 //! changes.
 
-pub mod alert_router;
 pub mod compatibility_mark;
 pub mod declaration_edit;
 pub mod estimate_writer;
@@ -37,15 +36,12 @@ pub mod heal_store;
 mod heal_tiers;
 pub mod heal_triage;
 pub mod heal_wiring;
-pub mod notices;
 pub mod progress_input;
 pub mod roll_coordinator;
 pub mod roll_error;
 pub mod roll_mark;
 pub mod roll_rollout;
 pub mod roll_wiring;
-pub mod router_seams;
-pub mod router_store;
 pub mod run_tests;
 pub mod sections;
 pub mod settings_rows;
@@ -56,14 +52,10 @@ pub mod supervision_source;
 pub mod test_mode;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
-pub mod toast_tracker;
-pub mod toast_wiring;
 pub mod unattended_protected;
+pub mod router;
 pub mod watch;
-pub mod writer_wiring;
 
-#[cfg(test)]
-mod alert_router_tests;
 #[cfg(test)]
 mod compatibility_mark_tests;
 #[cfg(test)]
@@ -111,8 +103,6 @@ mod heal_wiring_tests;
 #[cfg(test)]
 mod hosted_watch_tests;
 #[cfg(test)]
-mod notices_tests;
-#[cfg(test)]
 mod perf_tests;
 #[cfg(test)]
 mod progress_input_tests;
@@ -136,8 +126,6 @@ mod test_mode_tests;
 mod unattended_protected_tests;
 #[cfg(test)]
 mod wait_graph_starved_tests;
-#[cfg(test)]
-mod writer_wiring_tests;
 
 use std::sync::Arc;
 
@@ -171,7 +159,7 @@ pub use heal_starter::{
 };
 pub use heal_tiers::{HEAL_TIERS_CHECK, HealTiers, HealTree, heal_tier_problems};
 pub use heal_triage::TriageOutcome;
-pub use notices::{InboxOff, NoticeFanout};
+pub use router::notices::{InboxOff, NoticeFanout};
 pub use roll_coordinator::{
     Applied, HandStartedRuns, NoHandStartedRuns, RollCoordinator, RollJobHook, RollNotices,
     RollPolicy, RollRouting, RollSeams, install_roll,
@@ -195,7 +183,7 @@ pub use watch::snapshot_writer::{
 pub use watch::supervision_participant::{
     RouterWiring, SnapshotSource, StoreFactory, SupervisionParticipant,
 };
-pub use writer_wiring::{SupervisionWriter, init_writer};
+pub use router::writer_wiring::{SupervisionWriter, init_writer};
 
 /// Registers the `supervision` settings, the `heal-tiers` and `compatibility-mark` landing
 /// checks, the `watchers`, `healing` and `supervision` definition folders, the approval hooks of
