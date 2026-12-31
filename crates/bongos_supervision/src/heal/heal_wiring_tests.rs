@@ -450,3 +450,64 @@ fn the_claim_sweep_backoff_is_bounded() {
     }
     assert!(skipped <= 31, "{skipped}");
 }
+
+// The repository lookups of the adapters when the project is not held here: each keeps its own
+// text.
+const GHOST: &str = "ghost";
+
+fn no_project_context(cx: &mut TestAppContext) -> Arc<crate::heal::heal_wiring::HealContext> {
+    cx.update(crate::heal::heal_wiring::HealContext::global)
+}
+
+#[gpui::test]
+fn the_working_copies_say_this_process_does_not_hold_the_writer(cx: &mut TestAppContext) {
+    use crate::heal::heal_starter::HealWorkingCopies as _;
+    let copies = crate::heal::heal_wiring::RepoCopies(no_project_context(cx));
+    let text = "this process does not hold the writer of project ghost";
+    let author = bongos_work_model::Author::healer("healer");
+    assert_eq!(copies.create(GHOST, "heal-1", &author).unwrap_err(), text);
+    assert_eq!(copies.abandon(GHOST, "heal-1").unwrap_err(), text);
+    assert_eq!(
+        copies
+            .put_run_file(GHOST, "heal-1", "brief.md", "text")
+            .unwrap_err(),
+        text
+    );
+}
+
+#[gpui::test]
+fn the_recovery_says_the_project_is_not_open_here(cx: &mut TestAppContext) {
+    use crate::heal::heal_recovery::HealRecovery as _;
+    let recovery = crate::heal::heal_wiring::RepoRecovery(no_project_context(cx));
+    let text = "project ghost is not open here";
+    assert_eq!(recovery.open_healer_copies(GHOST).unwrap_err(), text);
+    assert_eq!(recovery.healer_copy(GHOST, "c1").unwrap_err(), text);
+    assert_eq!(recovery.change_copy(GHOST, "c1").unwrap_err(), text);
+    assert_eq!(recovery.abandon_change(GHOST, "c1").unwrap_err(), text);
+}
+
+#[gpui::test]
+fn the_landing_says_the_project_is_not_open_here(cx: &mut TestAppContext) {
+    use crate::heal::heal_landing::HealLandingSeam as _;
+    let landing = crate::heal::heal_wiring::RepoLanding(no_project_context(cx));
+    let text = "project ghost is not open here";
+    let change = landing.change(GHOST, "heal-1").unwrap_err();
+    assert!(
+        matches!(&change, crate::core::heal_error::HealError::NotOpenHere { project } if project == GHOST),
+        "{change:?}"
+    );
+    assert_eq!(change.to_string(), text);
+    let land = landing
+        .land(
+            GHOST,
+            "c1",
+            bongos_project_repo_model::ChangeMeta::new(
+                "fix",
+                bongos_work_model::Author::healer("healer"),
+            ),
+        )
+        .unwrap_err();
+    assert_eq!(land.to_string(), text);
+    assert_eq!(landing.change_now(GHOST, "c1"), None);
+    assert!(!landing.landing_stopped(GHOST, "c1"));
+}

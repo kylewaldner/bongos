@@ -1428,7 +1428,7 @@ impl HealRoll for HubRoll {
 }
 
 /// The healer's working copies in the project's repository.
-struct RepoCopies(Arc<HealContext>);
+pub(crate) struct RepoCopies(pub(crate) Arc<HealContext>);
 
 impl RepoCopies {
     fn repo(&self, project: &str) -> Result<ProjectRepo, HealError> {
@@ -1655,7 +1655,7 @@ impl HealLearning for RepoLearning {
 }
 
 /// The healer's working copies at a restart.
-struct RepoRecovery(Arc<HealContext>);
+pub(crate) struct RepoRecovery(pub(crate) Arc<HealContext>);
 
 impl RepoRecovery {
     fn repo(&self, project: &str) -> Result<ProjectRepo, HealError> {
@@ -1731,7 +1731,7 @@ impl HealRecovery for RepoRecovery {
 
 /// The heal run's state from the engine, the heal's change from its working copy, and landing
 /// through the repository.
-struct RepoLanding(Arc<HealContext>);
+pub(crate) struct RepoLanding(pub(crate) Arc<HealContext>);
 
 impl RepoLanding {
     fn repo(&self, project: &str) -> Result<ProjectRepo, HealError> {
