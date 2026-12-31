@@ -1605,7 +1605,7 @@ fn body_lines(content: &str) -> Vec<&str> {
 }
 
 #[test]
-fn generate_alerts_on_adds_only_the_alert_token_to_the_dispatcher_env() {
+fn generate_alerts_on_adds_one_alert_token_line_to_the_dispatcher_and_verify_files() {
     for (fixture, fan_out) in [
         (host_is_project(), 0),
         (private_with_host(), 0),
@@ -1626,6 +1626,34 @@ fn generate_alerts_on_adds_only_the_alert_token_to_the_dispatcher_env() {
         };
         assert_eq!(paths(&on), paths(&off));
         for (on, off) in on.iter().zip(&off) {
+            if on.path == VERIFY_FILE {
+                // The Verify step gains the token on its own env; the job env does not.
+                assert!(!job_env(&on.content).contains(&"ALERTS_TOKEN".to_string()));
+                assert_eq!(on.content.matches("ALERTS_TOKEN").count(), 2);
+                let at = on.content.find("ALERTS_TOKEN").unwrap();
+                let step = on.content[..at].rfind("      - name:").unwrap();
+                assert!(on.content[step..].starts_with("      - name: Verify\n"));
+                let without: Vec<&str> = on
+                    .content
+                    .lines()
+                    .filter(|line| !line.contains("ALERTS_TOKEN") && !line.contains("sha256="))
+                    .collect();
+                assert_eq!(
+                    on.content
+                        .lines()
+                        .filter(|line| line.contains("ALERTS_TOKEN"))
+                        .count(),
+                    1
+                );
+                // The header's body hash differs by design; every other line is the same.
+                let off_lines: Vec<&str> = off
+                    .content
+                    .lines()
+                    .filter(|line| !line.contains("sha256="))
+                    .collect();
+                assert_eq!(without, off_lines);
+                continue;
+            }
             if on.path != DISPATCH_FILE {
                 assert_eq!(on, off, "{} changed with alerts on", on.path);
                 assert!(!on.content.contains("ALERTS_TOKEN"), "{}", on.path);

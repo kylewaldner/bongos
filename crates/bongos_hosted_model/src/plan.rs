@@ -1198,7 +1198,9 @@ fn plan_secrets(
         add(
             name,
             SecretRole::AlertToken,
-            format!("the dispatcher opens and updates the alert issues in {repository}"),
+            format!(
+                "the dispatcher and the verify job open, update and close the alert issues in {repository}"
+            ),
             &scope,
             None,
             None,
