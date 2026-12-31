@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -10,12 +11,15 @@ type Replies = Rc<dyn Fn(&Value) -> Result<Value, RequestError>>;
 
 struct FakeSession {
     sent: Rc<RefCell<Vec<Value>>>,
+    timeouts: Rc<RefCell<Vec<Duration>>>,
     replies: Replies,
 }
 
 impl Session for FakeSession {
-    fn request(&self, command: Value) -> Result<Value, RequestError> {
+    fn request(&self, command: &CliCommand, timeout: Duration) -> Result<Value, RequestError> {
+        let command = serde_json::to_value(command).unwrap();
         self.sent.borrow_mut().push(command.clone());
+        self.timeouts.borrow_mut().push(timeout);
         (self.replies)(&command)
     }
 }
@@ -45,6 +49,8 @@ struct Fake {
     replies: Replies,
     log: RefCell<Vec<String>>,
     sent: Rc<RefCell<Vec<Value>>>,
+    /// The answer timeout of each command in `sent`.
+    timeouts: Rc<RefCell<Vec<Duration>>>,
     /// The process environment the command reads, when set; the real one otherwise.
     vars: Option<std::collections::BTreeMap<String, String>>,
     /// The provider the command calls itself, when set.
@@ -103,6 +109,7 @@ impl Fake {
             replies: Rc::new(|command| Ok(json!({ "message": format!("ok {command}") }))),
             log: RefCell::new(Vec::new()),
             sent: Rc::default(),
+            timeouts: Rc::default(),
             vars: None,
             forge: None,
         }
@@ -132,6 +139,10 @@ impl Fake {
 
     fn sent(&self) -> Vec<Value> {
         self.sent.borrow().clone()
+    }
+
+    fn timeouts(&self) -> Vec<Duration> {
+        self.timeouts.borrow().clone()
     }
 }
 
@@ -177,6 +188,7 @@ impl Env for Fake {
         }
         Ok(Box::new(FakeSession {
             sent: self.sent.clone(),
+            timeouts: self.timeouts.clone(),
             replies: self.replies.clone(),
         }))
     }
@@ -1622,6 +1634,8 @@ mod socket {
     use std::os::unix::net::UnixListener;
     use std::time::Duration;
 
+    use bongos_engine_protocol::client::BlockingClient;
+
     use super::*;
     use crate::lanes_cli::RealEnv;
 
@@ -1806,7 +1820,7 @@ mod socket {
             crate::lanes_cli::real::live_writer(project)
         }
         fn connect(&self, socket: &Path) -> Result<Box<dyn Session>, RequestError> {
-            Ok(Box::new(crate::lanes_cli::real::SocketSession::connect(
+            Ok(Box::new(BlockingClient::connect(
                 socket,
                 "9.9.9",
                 Duration::from_millis(1),
@@ -1958,7 +1972,7 @@ fi
             })
         }
         fn connect(&self, socket: &Path) -> Result<Box<dyn Session>, RequestError> {
-            Ok(Box::new(crate::lanes_cli::real::SocketSession::connect(
+            Ok(Box::new(BlockingClient::connect(
                 socket,
                 &self.inner.bongos_version,
                 Duration::from_millis(1),
@@ -3074,13 +3088,130 @@ fn the_give_back_and_prepare_wait_past_the_write_budget_for_their_answer() {
     assert_eq!(fake.run("github finish --kind build").code, EXIT_DONE);
     assert_eq!(fake.run("github prepare").code, EXIT_DONE);
     assert_eq!(fake.run("github status").code, EXIT_DONE);
-    let sent = fake.sent();
-    assert_eq!(answer_timeout(&sent[0]), SLOW_ANSWER_TIMEOUT);
-    assert_eq!(answer_timeout(&sent[1]), SLOW_ANSWER_TIMEOUT);
-    assert_eq!(answer_timeout(&sent[2]), ANSWER_TIMEOUT);
+    let timeouts = fake.timeouts();
+    assert_eq!(timeouts[0], SLOW_ANSWER_TIMEOUT);
+    assert_eq!(timeouts[1], SLOW_ANSWER_TIMEOUT);
+    assert_eq!(timeouts[2], ANSWER_TIMEOUT);
     assert!(SLOW_ANSWER_TIMEOUT > std::time::Duration::from_secs(60));
     assert_eq!(
-        answer_timeout(&json!({ "lanes": { "verb": "status" } })),
+        answer_timeout(&CliCommand::Lanes {
+            verb: LanesVerb::Status,
+            payload: json!({}),
+        }),
+        ANSWER_TIMEOUT
+    );
+}
+
+/// The line the writer reads for the one command `words` sends to a live writer.
+fn wire_of(words: &str) -> String {
+    let fake = Fake::new().with_writer(host_writer());
+    let outcome = fake.run(words);
+    assert_eq!(outcome.code, EXIT_DONE, "{words}: {outcome:?}");
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 1, "{words}: {sent:?}");
+    serde_json::to_string(&sent[0]).unwrap()
+}
+
+#[test]
+fn lanes_start_sends_the_bytes_it_always_sent() {
+    assert_eq!(
+        wire_of("lanes start --max-jobs 3 --unattended on"),
+        r#"{"lanes":{"verb":"start","payload":{"until":null,"max_jobs":3,"within":null,"unattended":"on","only_kind":null}}}"#
+    );
+}
+
+#[test]
+fn host_stop_sends_the_bytes_it_always_sent() {
+    assert_eq!(
+        wire_of("host stop"),
+        r#"{"host":{"stop":{"at_job_boundary":true}}}"#
+    );
+    assert_eq!(
+        wire_of("host stop --now"),
+        r#"{"host":{"stop":{"at_job_boundary":false}}}"#
+    );
+    assert_eq!(wire_of("host status"), r#"{"host":"status"}"#);
+}
+
+#[test]
+fn run_sends_the_bytes_it_always_sent() {
+    assert_eq!(
+        wire_of("run build --task t1"),
+        r#"{"workflow":{"verb":"start","payload":{"task_id":"t1","workflow":"build","queue":false,"unattended":null}}}"#
+    );
+}
+
+#[test]
+fn a_trigger_extension_sends_the_bytes_it_always_sent() {
+    assert_eq!(
+        wire_of("trigger fire nightly"),
+        r#"{"extension":{"namespace":"trigger","payload":{"name":"nightly","scheduled":false,"verb":"fire"}}}"#
+    );
+}
+
+#[test]
+fn each_command_waits_for_its_answer_as_long_as_it_always_did() {
+    let extension = |namespace: &str, verb: &str| {
+        CliCommand::extension(namespace, json!({ "verb": verb, "caller": "finish" }))
+    };
+    // A hand over plans and runs against the remote's state, whatever its verb.
+    assert_eq!(
+        answer_timeout(&extension("authority-handoff", "statement")),
+        SLOW_ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&extension("authority-handoff", "run")),
+        SLOW_ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&CliCommand::extension("authority-handoff", json!({}))),
+        SLOW_ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&extension("github", "give-back")),
+        SLOW_ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&extension("github", "prepare")),
+        SLOW_ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&extension("github", "branch")),
+        github_branch::ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&extension("github", "status")),
+        ANSWER_TIMEOUT
+    );
+    // The verb only counts in the namespace that names it.
+    assert_eq!(
+        answer_timeout(&extension("trigger", "prepare")),
+        ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&extension("trigger", "branch")),
+        ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&CliCommand::extension("github", json!({}))),
+        ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&CliCommand::Workflow {
+            verb: CliWorkflowVerb::Start,
+            payload: json!({ "verb": "prepare" }),
+        }),
+        ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&CliCommand::Lanes {
+            verb: LanesVerb::Start,
+            payload: json!({}),
+        }),
+        ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&CliCommand::Host(HostCtl::Status)),
         ANSWER_TIMEOUT
     );
 }
@@ -3148,12 +3279,13 @@ fn github_branch_prepares_the_writer_then_sends_the_branch() {
     assert_eq!(payload["round"], 2);
     assert_eq!(payload["index"], 3);
     // The answer outlasts the longest branch job, so a node at its full limit is answered.
-    assert!(answer_timeout(&sent[2]) > std::time::Duration::from_secs(152 * 60));
+    let timeouts = fake.timeouts();
+    assert!(timeouts[2] > std::time::Duration::from_secs(152 * 60));
     let longest = bongos_hosted_model::HostedSettings::default()
         .timing
         .provider_job_limit_minutes;
     assert_eq!(u64::from(longest), github_branch::BRANCH_JOB_LIMIT_MINUTES);
-    assert!(answer_timeout(&sent[2]) > std::time::Duration::from_secs(u64::from(longest) * 60));
+    assert!(timeouts[2] > std::time::Duration::from_secs(u64::from(longest) * 60));
     assert!(
         !fake.log().iter().any(|line| line.starts_with("start_host")),
         "{:?}",

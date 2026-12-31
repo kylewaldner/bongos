@@ -9,21 +9,11 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::command::CliCommand;
+pub use crate::wire::RequestError;
 use crate::wire::{
     ANSWER_TIMEOUT, ClientKind, ClientMessage, HostResult, MOVING_REFUSAL, MOVING_RETRY,
     PROTOCOL_VERSION, ServerMessage, encode_line,
 };
-
-/// What a request to the writer ended in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RequestError {
-    /// The writer refused, with its text.
-    Refused(String),
-    /// The protocol or the version differs, or the writer's answer cannot be read.
-    Protocol(String),
-    /// The writer cannot be reached.
-    Unreachable(String),
-}
 
 type Streams = (BufReader<UnixStream>, UnixStream);
 

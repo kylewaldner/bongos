@@ -10,6 +10,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use bongos_engine_protocol::wire::LanesVerb;
 use bongos_hosted::finish::{Caller, JobOutcome, class_word};
 use bongos_hosted::job::{
     Fired, HEALING_KEY, JobClock, JobHost, JobOptions, LanesStartError, run_job,
@@ -248,12 +249,12 @@ impl JobHost for CliJobHost<'_> {
     }
 
     fn lanes_status(&mut self) -> Result<Value, String> {
-        let text = self.run(lane_verb("status", None, true))?;
+        let text = self.run(lane_verb(LanesVerb::Status, None, true))?;
         Self::json(&text)
     }
 
     fn stop_lanes(&mut self) -> Result<String, String> {
-        self.run(lane_verb("stop", None, false))
+        self.run(lane_verb(LanesVerb::Stop, None, false))
     }
 
     fn stop_host(&mut self) -> Result<String, String> {

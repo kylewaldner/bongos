@@ -2468,7 +2468,6 @@ dependencies = [
  "clap",
  "futures 0.3.32",
  "paths",
- "serde",
  "serde_json",
  "serde_json_lenient",
  "tempfile",
