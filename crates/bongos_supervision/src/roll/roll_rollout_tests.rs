@@ -25,7 +25,7 @@ use crate::core::heal_store::HealOp;
 use crate::core::roll_error::AGREE_NEEDS_A_WINDOW;
 use crate::core::run_facts::RunFacts;
 use crate::roll::roll_coordinator_tests::{
-    Bench, DEFINITION, LANES, LIVE_PROMPTS, NOW, PROMPT, Roll, bare_roll, use_of,
+    Bench, DEFINITION, LANES, LIVE_PROMPTS, NOW, PROJECT, PROMPT, Roll, bare_roll, use_of,
 };
 use crate::roll::roll_rollout::{Agreement, LanesRollout, RolloutLanes, install_rollout};
 
@@ -193,7 +193,7 @@ async fn lane_table_change_asked(
     let ask = only_stop(&bench.roll);
     assert_eq!((ask.seq, ask.commit.as_str()), (2, c2.as_str()));
     assert_eq!(ask.state, StopState::Asked);
-    assert_eq!(bench.roll.runs.asks.lock().unwrap().len(), 1, "one notice");
+    assert_eq!(bench.roll.repo.project.roll_asks().len(), 1, "one notice");
 
     // Nothing stops until a person agrees: lanes take jobs on the commit before the change.
     bench.end("build-1", RunStatus::Succeeded, cx);
@@ -443,7 +443,7 @@ async fn at_rollout_a_cancelled_runs_rerun_row_goes_and_a_failed_one_reruns(
         *roll.runs.reruns.lock().unwrap(),
         [("r-failed".to_string(), "c2".to_string())]
     );
-    let notes: BTreeMap<String, String> = roll.runs.notes.lock().unwrap().iter().cloned().collect();
+    let notes: BTreeMap<String, String> = roll.repo.project.roll_notes().into_iter().collect();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(notes["r-failed"], "rerun after rollout: rerun on c2");
 }
@@ -458,7 +458,7 @@ async fn a_fix_landed_after_its_run_was_cancelled_rolls_like_any_change(cx: &mut
     roll.repo.land(&[(DEFINITION, Some("a"), "b")], "", "");
     roll.coordinator.verified_commit_changed().unwrap();
     assert_eq!(only_stop(&roll).state, StopState::Asked);
-    assert_eq!(roll.runs.asks.lock().unwrap().len(), 1);
+    assert_eq!(roll.repo.project.roll_asks().len(), 1);
 
     roll.coordinator
         .agree(2, Agreement::Keyboard(&mut keyboard()))
@@ -481,7 +481,11 @@ async fn a_fix_landed_after_its_run_was_cancelled_rolls_like_any_change(cx: &mut
 async fn with_no_dispatcher_running_an_agreed_ask_resolves_at_once(cx: &mut TestAppContext) {
     let root = TempDir::new().unwrap();
     let (roll, _rollout) = no_dispatcher(&root, cx);
-    *roll.runs.hand_started.lock().unwrap() = vec!["r-by-hand".to_string()];
+    roll.engine.set(|answers| {
+        answers
+            .hand_started
+            .insert(PROJECT.to_string(), vec!["r-by-hand".to_string()]);
+    });
     roll.repo.land(&[(DEFINITION, Some("a"), "b")], "", "");
     roll.coordinator.verified_commit_changed().unwrap();
     assert_eq!(only_stop(&roll).hand_started, ["r-by-hand"]);
@@ -506,7 +510,7 @@ async fn the_ask_is_written_once_and_a_half_done_rollout_resumes_without_a_secon
     bench.roll.coordinator.verified_commit_changed().unwrap();
     bench.roll.coordinator.started().unwrap();
     assert_eq!(only_stop(&bench.roll).asked_at, NOW);
-    assert_eq!(bench.roll.runs.asks.lock().unwrap().len(), 1);
+    assert_eq!(bench.roll.repo.project.roll_asks().len(), 1);
 
     bench
         .roll
@@ -592,7 +596,7 @@ async fn a_lane_halted_by_a_failed_run_stays_halted_through_the_rollout_and_its_
         *bench.roll.runs.reruns.lock().unwrap(),
         [(run.clone(), c2.clone())]
     );
-    let notes = bench.roll.runs.notes.lock().unwrap().clone();
+    let notes = bench.roll.repo.project.roll_notes();
     assert_eq!(
         notes,
         [(run, format!("rerun after rollout: rerun on {c2}"))]
@@ -616,7 +620,7 @@ fn a_waiting_rollout_notes_its_ask_and_tells_a_person_once() {
     }
 
     assert_eq!(only_stop(&roll).note, WAITING_FOR_A_HELD_JOB);
-    let waits = roll.runs.waits.lock().unwrap().clone();
+    let waits = roll.repo.project.roll_waits();
     assert_eq!(waits.len(), 1, "{waits:?}");
     assert_eq!(waits[0].note, WAITING_FOR_A_HELD_JOB);
 }
@@ -641,7 +645,7 @@ async fn a_refused_rerun_keeps_its_row_for_the_next_rollout(cx: &mut TestAppCont
         rows.len() == 1 && rows[0].ends_with("r-refused"),
         "the row stays: {rows:?}"
     );
-    let notes = roll.runs.notes.lock().unwrap().clone();
+    let notes = roll.repo.project.roll_notes();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(
         notes[0].1.starts_with("rerun after rollout: refused: "),
