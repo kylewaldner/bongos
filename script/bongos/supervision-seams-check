@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Guards the supervision seams: trait count, DesktopNotifier, direct bongos_notify::notify uses.
+
+Usage: supervision-seams-check [root] [ceilings.toml]   check a tree (default: the repository)
+       supervision-seams-check --self-test             run the fixtures under fixtures/supervision-seams
+A count above its ceiling exits 1 with a message; a count below prints a hint (not fatal).
+Standard library only.
+"""
+import os
+import re
+import subprocess
+import sys
+import tomllib
+
+sys.dont_write_bytecode = True
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CEILINGS = os.path.join(HERE, "supervision-seams-ceilings.toml")
+FIXTURES = os.path.join(HERE, "fixtures", "supervision-seams")
+SKIP_DIRS = {"target", ".git", "node_modules"}
+PUB_TRAIT = re.compile(r"^\s*pub\s+(?:unsafe\s+)?trait\s+(\w+)")
+CRATE_TRAIT = re.compile(r"^\s*pub\(crate\)\s+(?:unsafe\s+)?trait\s+(\w+)")
+NOTIFY = re.compile(r"\bbongos_notify::notify\b|\buse\s+bongos_notify::\{[^}]*\bnotify\b")
+
+
+def code_of(line):
+    """The line without string literals and // comments (doc comments included)."""
+    line = re.sub(r'"(?:\\.|[^"\\])*"', '""', line)
+    return re.sub(r"//.*", "", line)
+
+
+def is_test_file(rel):
+    name = os.path.basename(rel)
+    return name.endswith("_tests.rs") or name == "tests.rs" or "/tests/" in rel
+
+
+def rust_files(root):
+    for base, dirs, files in os.walk(root):
+        rel_base = os.path.relpath(base, root).replace(os.sep, "/")
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and f"{rel_base}/{d}".lstrip("./") != "script/bongos"]
+        for name in files:
+            if name.endswith(".rs"):
+                path = os.path.join(base, name)
+                yield path, os.path.relpath(path, root).replace(os.sep, "/")
+
+
+def measure(root):
+    result = {"pub": [], "pub_crate": [], "desktop": [], "notify": {}}
+    for path, rel in rust_files(root):
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            lines = [(n, code_of(l)) for n, l in enumerate(handle, 1)]
+        in_supervision = rel.startswith("crates/bongos_supervision/src/")
+        crate = rel.split("/")[1] if rel.startswith("crates/") and rel.count("/") >= 2 else None
+        for number, code in lines:
+            if "DesktopNotifier" in code:
+                result["desktop"].append(f"{rel}:{number}")
+            if in_supervision:
+                for kind, pattern in (("pub", PUB_TRAIT), ("pub_crate", CRATE_TRAIT)):
+                    m = pattern.match(code)
+                    if m:
+                        result[kind].append((m.group(1), f"{rel}:{number}"))
+            if crate and crate != "bongos_notify" and not is_test_file(rel) and NOTIFY.search(code):
+                result["notify"].setdefault(crate, []).append(f"{rel}:{number}")
+    return result
+
+
+def check(root, ceilings_path):
+    """Returns (failures, hints) for the tree at root."""
+    with open(ceilings_path, "rb") as handle:
+        ceilings = tomllib.load(handle)
+    found = measure(root)
+    failures, hints = [], []
+
+    def compare(label, count, ceiling, where):
+        if count > ceiling:
+            failures.append(f"{label}: {count} is above the ceiling {ceiling}" + "".join(f"\n  {w}" for w in where))
+        elif count < ceiling:
+            hints.append(f"{label}: {count} is below the ceiling {ceiling}; lower it in {os.path.basename(ceilings_path)}")
+
+    traits = ceilings["traits"]
+    compare("pub trait in bongos_supervision", len(found["pub"]), traits["pub"], [f"{n} {w}" for n, w in found["pub"]])
+    compare("pub(crate) trait in bongos_supervision", len(found["pub_crate"]), traits["pub_crate"],
+            [f"{n} {w}" for n, w in found["pub_crate"]])
+    names = {n for n, _ in found["pub"] + found["pub_crate"]}
+    for allowed in traits.get("allowed_non_port", []):
+        if allowed not in names:
+            hints.append(f"allowed non-port seam {allowed} is gone; remove it from allowed_non_port")
+    total = len(found["pub"]) + len(found["pub_crate"])
+    if total > traits.get("target_total", total):
+        hints.append(f"trait total {total} is above the target {traits['target_total']}")
+    compare("DesktopNotifier uses", len(found["desktop"]), ceilings["desktop_notifier"]["ceiling"], found["desktop"])
+    per_crate = ceilings["notify"].get("crates", {})
+    for crate in sorted(set(per_crate) | set(found["notify"])):
+        where = found["notify"].get(crate, [])
+        compare(f"direct bongos_notify::notify uses in {crate}", len(where), per_crate.get(crate, 0), where)
+    return failures, hints
+
+
+def report(root, ceilings_path):
+    failures, hints = check(root, ceilings_path)
+    for hint in hints:
+        print(f"supervision-seams: hint: {hint}")
+    for failure in failures:
+        print(f"supervision-seams: FAIL: {failure}")
+    return 1 if failures else 0
+
+
+def self_test():
+    ceilings = os.path.join(FIXTURES, "ceilings.toml")
+    ok = True
+    for case, expect_fail in (("clean", False), ("too-many-traits", True), ("desktop-notifier", True), ("new-notify", True)):
+        failures, _ = check(os.path.join(FIXTURES, case), ceilings)
+        good = bool(failures) == expect_fail
+        ok = ok and good
+        print(f"supervision-seams self-test: {case}: {'ok' if good else 'WRONG'}")
+    failures, _ = check(os.path.dirname(os.path.dirname(HERE)), CEILINGS)
+    print(f"supervision-seams self-test: real tree: {'ok' if not failures else 'FAILS'}")
+    for failure in failures:
+        print(f"  {failure}")
+    return 0 if ok and not failures else 1
+
+
+def main(argv):
+    if argv[1:] == ["--self-test"]:
+        return self_test()
+    root = argv[1] if len(argv) > 1 else subprocess.check_output(
+        ["git", "-C", HERE, "rev-parse", "--show-toplevel"], text=True).strip()
+    return report(root, argv[2] if len(argv) > 2 else CEILINGS)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

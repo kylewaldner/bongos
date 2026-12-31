@@ -1,0 +1,10 @@
+# Ceilings for the fixture trees.
+[traits]
+pub = 1
+pub_crate = 1
+allowed_non_port = ["Seams"]
+[desktop_notifier]
+ceiling = 0
+[notify]
+[notify.crates]
+bongos_lanes = 1
