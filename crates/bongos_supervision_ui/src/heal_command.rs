@@ -2,7 +2,7 @@
 //!
 //! The heal rows of a project live in its writer's state, so the commands change them only in
 //! the process that holds the writer: the actions send the host command `supervision` through
-//! `EngineAccess::extension` (served by `bongos_supervision::heal_host_command`), and write
+//! `EngineAccess::extension` (served by `bongos_supervision::heal::heal_host_command`), and write
 //! nothing themselves. The commands write the override and pause rows and never create a
 //! person's context (the coordinator records no author), so they need no entry in the
 //! person-context allowlist.
@@ -21,7 +21,7 @@ use settings::Settings as _;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
-pub use bongos_supervision::heal_command_engine::{
+pub use bongos_supervision::heal::heal_command_engine::{
     HealCommand, MUTE_AUTHOR, NO_RUN_MESSAGE, OFF_MESSAGE, SUPERVISION_COMMAND_NAMESPACE, apply,
     apply_with, now_message, roll_message,
 };

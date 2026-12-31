@@ -1,6 +1,6 @@
 //! The approval hooks of heals' changes.
 //!
-//! Each looks the change up by its id in the heal coordinator's rows ([`crate::heal_rows`]),
+//! Each looks the change up by its id in the heal coordinator's rows ([`crate::heal::heal_rows`]),
 //! never in the author's claims:
 //!
 //! - `healer-protected` judges every change: a healer's change that touches the protected
@@ -28,7 +28,9 @@ use bongos_supervision_model::FileSet;
 use bongos_supervision_model::protected::{self, ProtectedSection, violations};
 use gpui::App;
 
-use crate::heal_rows::{HealChangeKind, HealRows, SHIP, change_digest, has_symlink, safe_relative};
+use crate::heal::heal_rows::{
+    HealChangeKind, HealRows, SHIP, change_digest, has_symlink, safe_relative,
+};
 
 /// The name of the hook that holds a healer's protected change for a person.
 pub const HEALER_PROTECTED_HOOK: &str = "healer-protected";

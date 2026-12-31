@@ -24,7 +24,7 @@ use bongos_workflow::runtime::EVENTS_FILE;
 use bongos_workflow_model::record::StartedBy;
 use gpui::{App, Global, Task};
 
-use crate::heal_wiring::{HealContext, QueuedRerun};
+use crate::heal::heal_wiring::{HealContext, QueuedRerun};
 use crate::roll::roll_coordinator::{
     HandStartedRuns, ProjectRepoRoll, RollAlerts, RollCoordinator, RollSeams, VerificationLog,
     WriterLanes, install_roll,
@@ -66,7 +66,7 @@ pub fn build_roll(context: &Arc<HealContext>, project: &str) -> Option<Arc<RollC
     };
     Some(Arc::new(RollCoordinator::new(
         project,
-        Arc::new(crate::heal_store::StateWriterHealStore(writer)),
+        Arc::new(crate::heal::heal_store::StateWriterHealStore(writer)),
         seams,
         crate::watch::supervision_participant::system_clock(),
     )))

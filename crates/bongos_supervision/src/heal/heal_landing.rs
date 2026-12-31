@@ -30,12 +30,12 @@ use bongos_work_model::Author;
 use bongos_workflow_model::{PassLimit, RunState};
 
 use crate::heal::heal_coordinator::{Coordinator, State};
-use crate::heal::heal_triage::class_label;
-use crate::heal_error::HealError;
-use crate::heal_rows::{
+use crate::heal::heal_error::HealError;
+use crate::heal::heal_rows::{
     HealChangeKind, HealChangeRow, HealReviewRow, SHIP, change_key, review_key,
 };
-use crate::heal_store::{HEAL_NAMESPACE, HealOp};
+use crate::heal::heal_store::{HEAL_NAMESPACE, HealOp};
+use crate::heal::heal_triage::class_label;
 use crate::router::router_seams::{INBOX_KIND, InboxAlert};
 
 /// A heal run as the engine recorded it.
@@ -52,7 +52,7 @@ pub struct HealChange {
     pub change_id: String,
     /// The changed paths, relative to `definitions/`.
     pub files: Vec<String>,
-    /// [`crate::heal_rows::change_digest`] of the change's files now.
+    /// [`crate::heal::heal_rows::change_digest`] of the change's files now.
     pub digest: String,
 }
 

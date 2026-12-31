@@ -29,8 +29,8 @@ use bongos_workflow_model::RunState;
 use serde_json::Value;
 
 use crate::heal::heal_coordinator::Coordinator;
-use crate::heal_rows::{HealChangeKind, HealChangeRow, change_key};
-use crate::heal_store::{HEAL_NAMESPACE, HealOp, json_of};
+use crate::heal::heal_rows::{HealChangeKind, HealChangeRow, change_key};
+use crate::heal::heal_store::{HEAL_NAMESPACE, HealOp, json_of};
 
 /// What filing learnings reads from and writes to the project besides the working-copy and
 /// landing seams the fix already uses.

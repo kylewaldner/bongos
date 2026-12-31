@@ -35,7 +35,7 @@ use crate::supervision_view::{
 };
 use bongos_supervision::SupervisionSettings;
 use bongos_supervision::declaration_edit::FileEdit;
-use bongos_supervision::hand_off::OpenDecision;
+use bongos_supervision::heal::hand_off::OpenDecision;
 use bongos_supervision::sections::{OpenTarget, SectionsInput};
 use bongos_supervision::supervision_rows::SupervisionRows;
 use bongos_supervision::supervision_source::{

@@ -35,9 +35,9 @@ use settings::Settings as _;
 
 use crate::SupervisionSettings;
 use crate::declaration_edit::{FileEdit, write_into_copy};
-use crate::hand_off::{self, HandOffInput, OpenDecision};
-use crate::heal_command_engine::{HealCommand, SUPERVISION_COMMAND_NAMESPACE, roll_message};
-use crate::heal_hub::HealHubGlobal;
+use crate::heal::hand_off::{self, HandOffInput, OpenDecision};
+use crate::heal::heal_command_engine::{HealCommand, SUPERVISION_COMMAND_NAMESPACE, roll_message};
+use crate::heal::heal_hub::HealHubGlobal;
 use crate::roll::roll_rollout::Agreement;
 use crate::sections::{DeclaredWatcher, LaneCounts, SectionsInput, SupervisionSections};
 use crate::supervision_rows::SupervisionRows;
@@ -531,7 +531,7 @@ pub fn recorded_author_of(
         .into_iter()
         .map(|loaded| loaded.repo().clone())
         .find(|repo| repo.location().id == project)
-        .ok_or_else(|| crate::heal_error::HealError::NotOpenHere {
+        .ok_or_else(|| crate::heal::heal_error::HealError::NotOpenHere {
             project: project.to_string(),
         })?;
     Ok(repo
@@ -589,7 +589,7 @@ pub fn write_hand_off_of(project: &str, cx: &App) -> Result<PathBuf> {
         .into_iter()
         .map(|loaded| loaded.repo().clone())
         .find(|repo| repo.location().id == project)
-        .ok_or_else(|| crate::heal_error::HealError::NotOpenHere {
+        .ok_or_else(|| crate::heal::heal_error::HealError::NotOpenHere {
             project: project.to_string(),
         })?;
     write_hand_off(

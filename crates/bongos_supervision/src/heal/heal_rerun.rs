@@ -27,9 +27,9 @@ use bongos_supervision_model::roll::{LaneCommit, RerunRow, lane_key, rerun_key};
 use bongos_supervision_model::snapshot::Timestamp;
 
 use crate::heal::heal_coordinator::{Coordinator, State};
+use crate::heal::heal_error::HealError;
 use crate::heal::heal_landing::HealEnd;
-use crate::heal_error::HealError;
-use crate::heal_store::HealOp;
+use crate::heal::heal_store::HealOp;
 
 /// The commit a lane may take now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,7 +283,7 @@ impl Coordinator {
         let streak = streak_key(&heal.job);
         if self
             .store
-            .scan(crate::heal_store::HEAL_NAMESPACE, STREAK_PREFIX)?
+            .scan(crate::heal::heal_store::HEAL_NAMESPACE, STREAK_PREFIX)?
             .iter()
             .any(|(key, _)| *key == streak)
         {

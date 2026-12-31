@@ -18,7 +18,7 @@ use bongos_supervision_model::heal_export::{
 use util::rel_path::{RelPath, RelPathBuf};
 
 use crate::heal::heal_approval::Switch;
-use crate::heal_store::{HEAL_NAMESPACE, json_of, json_value};
+use crate::heal::heal_store::{HEAL_NAMESPACE, json_of, json_value};
 
 /// Writes the heal log and the healer lines into a snapshot and reads them back.
 pub struct HealExporter {

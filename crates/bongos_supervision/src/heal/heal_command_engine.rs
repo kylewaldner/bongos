@@ -8,9 +8,9 @@ use serde_json::Value;
 use bongos_supervision_model::heal::HealNow;
 use bongos_supervision_model::router;
 
-use crate::hand_off::HandOffRun;
+use crate::heal::hand_off::HandOffRun;
 use crate::heal::heal_coordinator::{Coordinator, Outcome};
-use crate::heal_store::HealOp;
+use crate::heal::heal_store::HealOp;
 use crate::sections::wake_label;
 
 /// The namespace of the host command.

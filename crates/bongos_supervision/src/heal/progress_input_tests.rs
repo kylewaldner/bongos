@@ -3,7 +3,7 @@
 use bongos_supervision_model::heal::HealLogRow;
 use bongos_supervision_model::router::AlertState;
 
-use crate::progress_input::lines;
+use crate::heal::progress_input::lines;
 use crate::sections_tests::{T0, alert};
 use crate::supervision_rows::SupervisionRows;
 

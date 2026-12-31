@@ -29,10 +29,10 @@ use bongos_workflow::{RunStatus, WorkflowEvent};
 use serde::{Deserialize, Serialize};
 
 use crate::heal::heal_coordinator::{Coordinator, State};
+use crate::heal::heal_error::HealError;
 use crate::heal::heal_landing::{ChangeNow, HealEnd};
-use crate::heal_error::HealError;
-use crate::heal_rows::{HealChangeRow, change_key};
-use crate::heal_store::{HEAL_NAMESPACE, HealOp, json_of};
+use crate::heal::heal_rows::{HealChangeRow, change_key};
+use crate::heal::heal_store::{HEAL_NAMESPACE, HealOp, json_of};
 
 /// The outcome of a heal whose healed run was cancelled.
 pub const RUN_CANCELLED: &str = "run cancelled (adopt or person)";
