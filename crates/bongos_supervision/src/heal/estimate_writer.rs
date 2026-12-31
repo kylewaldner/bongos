@@ -16,7 +16,7 @@ use bongos_supervision_model::estimate::{
 use bongos_supervision_model::snapshot::{EstimateEntry, Timestamp};
 use bongos_unattended_model::ledger::{JobOutcome, JobRow};
 
-use crate::heal_store::{HealOp, HealStore, json_of, json_value};
+use crate::heal::heal_store::{HealOp, HealStore, json_of, json_value};
 use crate::router::router_store::SUPERVISION_NAMESPACE;
 
 /// The ledger's job rows (53's `Ledger::jobs`).

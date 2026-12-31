@@ -28,7 +28,7 @@ use bongos_workflow_model::{
 };
 use gpui::App;
 
-use crate::heal_starter::WORKFLOWS_DIR;
+use crate::heal::heal_starter::WORKFLOWS_DIR;
 
 /// The `use` name of the built-in.
 pub const HEAL_CHECK: &str = "heal-check";

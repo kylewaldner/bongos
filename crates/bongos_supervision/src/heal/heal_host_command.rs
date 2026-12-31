@@ -12,10 +12,10 @@ use serde_json::{Value, json};
 use settings::Settings as _;
 
 use crate::SupervisionSettings;
-use crate::heal_command_engine::{
+use crate::heal::heal_command_engine::{
     HealCommand, OFF_MESSAGE, SUPERVISION_COMMAND_NAMESPACE, apply_with, roll_message,
 };
-use crate::heal_hub::{HealHub, HealHubGlobal};
+use crate::heal::heal_hub::{HealHub, HealHubGlobal};
 
 fn enabled(cx: &App) -> bool {
     SupervisionSettings::try_get(cx).is_some_and(|settings| settings.enabled)

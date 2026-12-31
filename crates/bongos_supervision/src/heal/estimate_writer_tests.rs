@@ -12,9 +12,11 @@ use bongos_unattended_model::ledger::{JobOutcome, JobRow};
 use bongos_workflow_model::record::Tokens;
 use chrono::{DateTime, SecondsFormat, TimeZone as _, Utc};
 
-use crate::estimate_writer::{EstimateWriter, JobHistory, history_of, lane_kind_of, read_entries};
-use crate::heal_error::HealError;
-use crate::heal_store::{HealOp, HealStore, json_of, json_value};
+use crate::heal::estimate_writer::{
+    EstimateWriter, JobHistory, history_of, lane_kind_of, read_entries,
+};
+use crate::heal::heal_error::HealError;
+use crate::heal::heal_store::{HealOp, HealStore, json_of, json_value};
 use crate::router::router_store::SUPERVISION_NAMESPACE;
 
 /// The clock of the tests: 2030 in Unix milliseconds, never compared with the system clock.

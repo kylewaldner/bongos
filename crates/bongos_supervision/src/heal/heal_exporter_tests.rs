@@ -8,8 +8,8 @@ use tempfile::TempDir;
 use util::rel_path::RelPath;
 
 use crate::heal::heal_approval::Switch;
-use crate::heal_exporter::HealExporter;
-use crate::heal_store::{HEAL_NAMESPACE, json_value};
+use crate::heal::heal_exporter::HealExporter;
+use crate::heal::heal_store::{HEAL_NAMESPACE, json_value};
 
 fn writer(root: &TempDir) -> Arc<StateWriter> {
     let folder = root.path().join("project");
@@ -112,7 +112,7 @@ fn the_exporter_writes_a_file_per_month_and_restores_rows_and_lines() {
     let restored = scan(&target, "log/");
     assert_eq!(restored.len(), 2);
     assert!(
-        crate::heal_store::json_of(&restored[0].1)
+        crate::heal::heal_store::json_of(&restored[0].1)
             .unwrap()
             .contains("tab\\there\\nline"),
     );

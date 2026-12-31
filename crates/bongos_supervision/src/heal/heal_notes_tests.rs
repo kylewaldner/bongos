@@ -23,19 +23,19 @@ use tempfile::TempDir;
 
 use crate::heal::heal_coordinator::{Coordinator, CoordinatorSeams};
 use crate::heal::heal_coordinator_tests::{Fixture, NOW, PROJECT, alert, facts};
+use crate::heal::heal_error::HealError;
+use crate::heal::heal_handoff::{HANDOFF_FILE, TryEnd};
 use crate::heal::heal_landing::{ChangeNow, HealChange, HealEnd, HealLandingSeam, HealRunRecord};
 use crate::heal::heal_landing_tests::{
     CAUSE, CHANGE, HEAL_RUN, KEY, check, drive, ended, event, fix, healing, log_rows,
     passing_tests, review, triage,
 };
-use crate::heal_error::HealError;
-use crate::heal_handoff::{HANDOFF_FILE, TryEnd};
-use crate::heal_notes::HealLearning;
-use crate::heal_rows::{HealChangeKind, HealChangeRow, change_key};
-use crate::heal_seams::{NoDefinitionEdit, RunFacts};
-use crate::heal_starter::pass_limits;
-use crate::heal_starter_tests::{Fakes, TABLE, heal};
-use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore};
+use crate::heal::heal_notes::HealLearning;
+use crate::heal::heal_rows::{HealChangeKind, HealChangeRow, change_key};
+use crate::heal::heal_seams::{NoDefinitionEdit, RunFacts};
+use crate::heal::heal_starter::pass_limits;
+use crate::heal::heal_starter_tests::{Fakes, TABLE, heal};
+use crate::heal::heal_store::{HEAL_NAMESPACE, HealOp, HealStore};
 
 pub(crate) const NOTES_PATH: &str = "healing/build.md";
 const DAY: i64 = 86_400_000;
@@ -68,7 +68,7 @@ struct Copies {
     files: Mutex<Vec<(String, String, String)>>,
 }
 
-impl crate::heal_starter::HealWorkingCopies for Copies {
+impl crate::heal::heal_starter::HealWorkingCopies for Copies {
     fn create(&self, _: &str, name: &str, _: &Author) -> Result<PathBuf, String> {
         let path = self.root.join(name);
         std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;

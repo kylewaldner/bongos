@@ -1,8 +1,8 @@
 use bongos_supervision_model::heal::{PAUSED_KEY, RunSwitch, run_key};
 
+use crate::heal::heal_command_engine::{HealCommand, apply};
 use crate::heal::heal_coordinator_tests::{Fixture, facts};
-use crate::heal_command_engine::{HealCommand, apply};
-use crate::heal_store::{HEAL_NAMESPACE, json_of};
+use crate::heal::heal_store::{HEAL_NAMESPACE, json_of};
 
 #[test]
 fn the_payloads_are_tagged_by_their_verb() {
@@ -48,7 +48,7 @@ fn toggle_writes_the_run_override_and_pause_and_resume_write_the_pause_row() {
 fn the_wake_mode_and_mute_payloads_are_tagged_and_the_writer_applies_them() {
     use bongos_supervision_model::router::{MuteRow, WakeMode, mute_key, wake_key};
 
-    use crate::heal_command_engine::{MUTE_AUTHOR, apply_with};
+    use crate::heal::heal_command_engine::{MUTE_AUTHOR, apply_with};
     use crate::router::router_store::SUPERVISION_NAMESPACE;
 
     let wake = HealCommand::WakeMode {
@@ -99,7 +99,7 @@ fn the_wake_mode_and_mute_payloads_are_tagged_and_the_writer_applies_them() {
     // A hand-off needs what writes it.
     assert!(apply(&HealCommand::HandOff, &fixture.coordinator).is_err());
     struct Writes;
-    impl crate::hand_off::HandOffRun for Writes {
+    impl crate::heal::hand_off::HandOffRun for Writes {
         fn write(&self, project: &str) -> Result<std::path::PathBuf, String> {
             Ok(std::path::PathBuf::from(format!("{project}/hand-off.md")))
         }

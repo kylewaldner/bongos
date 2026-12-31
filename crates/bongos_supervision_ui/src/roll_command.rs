@@ -26,8 +26,8 @@ use workspace::Workspace;
 use crate::heal_command::HealCommand;
 use crate::supervision_commands::{send_and_say, show_toast, source_or_toast};
 use crate::supervision_view::{Section, SupervisionView, show_supervision_view};
+use bongos_supervision::heal::run_tests::{self, TestsTarget, definition_dir_of};
 use bongos_supervision::roll::roll_mark::{RecordedAuthor, decide_open_mark};
-use bongos_supervision::run_tests::{self, TestsTarget, definition_dir_of};
 use bongos_supervision::supervision_source::{StoreSupervision, SupervisionSource};
 use bongos_supervision::test_mode::RunTestsPlan;
 
