@@ -4,9 +4,9 @@ use crate::decl::FlakyPolicy;
 use crate::evidence::{EvidenceRecord, Params, Scope, StartedBy};
 use crate::evidence_tests::record;
 use crate::flaky::{
-    ClassifyInput, FlakeHistory, ItemStatus, PlanInput, Registry, Rerun, RerunPlan, RerunResult,
-    SliceOf, TestVerdict, WatchRow, classify, over_threshold, parse, plan_reruns, rows, signature,
-    watch_pass, watch_result,
+    ClassifyInput, FlakeHistory, FlakeId, ItemStatus, PlanInput, Platform, Registry, Rerun,
+    RerunPlan, RerunResult, SliceOf, TestVerdict, WatchRow, classify, over_threshold, parse,
+    plan_reruns, rows, signature, watch_pass, watch_result,
 };
 use crate::verdict::Verdict;
 
@@ -623,4 +623,86 @@ fn a_watched_record_failing_the_key_is_a_fail_of_the_watch() {
     assert!(!watch_pass(&slice, &fail, "x"));
     fail.check = "smoke".to_string();
     assert_eq!(watch_result(&slice, &fail, "x"), None, "another check");
+}
+
+const FIXTURE_REGISTRY: &str = include_str!("../test-fixtures/flaky_registry.toml");
+const FIXTURE_EVIDENCE: &str = include_str!("../test-fixtures/evidence_record.json");
+const FIXTURE_SIGNATURES: &str = include_str!("../test-fixtures/flaky_signatures.tsv");
+
+#[test]
+fn fixture_registry_parses_to_its_entries_without_findings() {
+    let (registry, findings) = parse(FIXTURE_REGISTRY);
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_eq!(registry.queue, "fixes");
+    assert_eq!(registry.tests.len(), 2);
+    let slow = registry.lookup("unit", "crate::a::slow").unwrap();
+    assert_eq!(slow.group.as_deref(), Some("timing"));
+    assert_eq!(slow.first_seen.as_deref(), Some("first run"));
+    assert_eq!(slow.evidence, ["run 1", "run 2"]);
+    assert_eq!(slow.item.as_deref(), Some("FIX-1"));
+    let bare = registry.lookup("unit", "crate::b").unwrap();
+    assert_eq!(bare.group, None);
+    assert!(bare.evidence.is_empty());
+}
+
+#[test]
+fn fixture_evidence_record_round_trips_byte_identically() {
+    let record: EvidenceRecord = serde_json::from_str(FIXTURE_EVIDENCE).unwrap();
+    assert_eq!(serde_json::to_string(&record).unwrap(), FIXTURE_EVIDENCE);
+}
+
+#[test]
+fn fixture_signatures_match_the_current_signature() {
+    let mut lines = 0;
+    for line in FIXTURE_SIGNATURES.lines() {
+        let [check, key, sig] = line.split('\t').collect::<Vec<_>>()[..] else {
+            panic!("bad fixture line {line:?}");
+        };
+        assert_eq!(signature(check, key), sig);
+        lines += 1;
+    }
+    assert_eq!(lines, 3);
+}
+
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct WithPlatform {
+    id: String,
+    #[serde(default, skip_serializing_if = "Platform::is_default")]
+    platform: Platform,
+}
+
+#[test]
+fn platform_defaults_to_linux_x86_64_and_is_omitted_when_default() {
+    assert_eq!(Platform::default(), Platform::LinuxX86_64);
+    assert!(Platform::default().is_default());
+    let read: WithPlatform = serde_json::from_str(r#"{"id":"a"}"#).unwrap();
+    assert_eq!(read.platform, Platform::LinuxX86_64);
+    assert_eq!(serde_json::to_string(&read).unwrap(), r#"{"id":"a"}"#);
+}
+
+#[test]
+fn platform_explicit_form_reads_and_its_name_is_stable() {
+    let read: WithPlatform =
+        serde_json::from_str(r#"{"id":"a","platform":"linux-x86_64"}"#).unwrap();
+    assert_eq!(read.platform, Platform::LinuxX86_64);
+    assert_eq!(
+        serde_json::to_string(&Platform::LinuxX86_64).unwrap(),
+        r#""linux-x86_64""#
+    );
+}
+
+#[test]
+fn flake_id_round_trips_and_orders_by_check_then_key() {
+    let id = FlakeId {
+        check: "unit".into(),
+        key: "crate::a".into(),
+    };
+    let json = serde_json::to_string(&id).unwrap();
+    assert_eq!(json, r#"{"check":"unit","key":"crate::a"}"#);
+    assert_eq!(serde_json::from_str::<FlakeId>(&json).unwrap(), id);
+    let later = FlakeId {
+        check: "unit".into(),
+        key: "crate::b".into(),
+    };
+    assert!(id < later);
 }

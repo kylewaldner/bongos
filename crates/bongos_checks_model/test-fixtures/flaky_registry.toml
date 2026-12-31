@@ -1,0 +1,16 @@
+version = 1
+
+[registry]
+queue = "fixes"
+
+[[test]]
+check = "unit"
+key = "crate::a::slow"
+group = "timing"
+first_seen = "first run"
+evidence = ["run 1", "run 2"]
+item = "FIX-1"
+
+[[test]]
+check = "unit"
+key = "crate::b"
