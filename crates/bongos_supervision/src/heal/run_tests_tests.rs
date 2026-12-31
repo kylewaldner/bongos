@@ -1,4 +1,4 @@
-//! Tests of the app's runner of workflow tests ([`crate::run_tests`]): the definition folder of a
+//! Tests of the app's runner of workflow tests ([`crate::heal::run_tests`]): the definition folder of a
 //! file is found, a target reads its workflow's name and agent nodes with its folder as the
 //! project layer, and the results read as one summary line, one line per case, and the heal
 //! check's report (a skipped case and one with no verdict both count as no verdict).
@@ -7,7 +7,7 @@ use bongos_supervision_model::heal_run::{self, TestsReport};
 use bongos_workflow::workflow_tests::{CaseOutcome, CaseVerdict};
 use bongos_workflow_model::{LayerDirs, TestModeRefusal};
 
-use crate::run_tests::{
+use crate::heal::run_tests::{
     CaseResult, TestsTarget, definition_dir_of, report_text, summary_line, tests_report,
 };
 

@@ -28,11 +28,11 @@ use tempfile::TempDir;
 
 use crate::SupervisionSettings;
 use crate::heal::heal_coordinator_tests::{Runs, alert};
-use crate::heal_hub::HealHubGlobal;
-use crate::heal_seams::RunFacts;
-use crate::heal_starter::HEAL_WORKFLOW;
-use crate::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
-use crate::heal_wiring::{RunStarts, install_with};
+use crate::heal::heal_hub::HealHubGlobal;
+use crate::heal::heal_seams::RunFacts;
+use crate::heal::heal_starter::HEAL_WORKFLOW;
+use crate::heal::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
+use crate::heal::heal_wiring::{RunStarts, install_with};
 use crate::router::router_seams::{HealAlertSink as _, HealingPolicy as _};
 
 const RUN: &str = "run-1";
@@ -202,7 +202,7 @@ fn a_failed_runs_alert_starts_a_heal_run_in_a_new_working_copy_when_healing_is_o
         .join(bongos_supervision_model::brief::BRIEF_FILE);
     let text = std::fs::read_to_string(&brief).expect("the brief was written");
     assert!(text.contains(KEY), "{text}");
-    let context = cx.update(crate::heal_wiring::HealContext::global);
+    let context = cx.update(crate::heal::heal_wiring::HealContext::global);
     assert_eq!(
         context.heal_run(&heal.heal_id).as_deref(),
         Some("heal-run-1"),
@@ -285,7 +285,7 @@ fn each_agent_try_of_a_heal_run_is_told_once_with_its_tier_and_notes() {
     use bongos_unattended_model::routing::RoutingTable;
     use bongos_workflow_model::record::NodeTier;
 
-    use crate::heal_wiring::try_ends;
+    use crate::heal::heal_wiring::try_ends;
 
     let attempt = TempDir::new().unwrap();
     let fix_key: bongos_workflow_model::NodeKey = "fix#1".parse().unwrap();
@@ -401,7 +401,7 @@ fn the_watcher_host_is_silent_only_while_work_is_live_and_it_stopped_passing() {
 // skipped before the next, until a sweep does all its work or the settings change.
 #[test]
 fn a_claim_sweep_in_flight_blocks_the_next_pass() {
-    let mut pacing = crate::heal_wiring::SweepPacing::default();
+    let mut pacing = crate::heal::heal_wiring::SweepPacing::default();
     assert!(pacing.begin());
     assert!(!pacing.begin(), "still running");
     assert!(!pacing.begin(), "still running");
@@ -411,7 +411,7 @@ fn a_claim_sweep_in_flight_blocks_the_next_pass() {
 
 #[test]
 fn a_claim_sweep_that_stays_due_backs_off_and_a_settings_change_resets_it() {
-    let mut pacing = crate::heal_wiring::SweepPacing::default();
+    let mut pacing = crate::heal::heal_wiring::SweepPacing::default();
     let mut gaps = Vec::new();
     for _ in 0..4 {
         let mut skipped = 0;
@@ -437,7 +437,7 @@ fn a_claim_sweep_that_stays_due_backs_off_and_a_settings_change_resets_it() {
 
 #[test]
 fn the_claim_sweep_backoff_is_bounded() {
-    let mut pacing = crate::heal_wiring::SweepPacing::default();
+    let mut pacing = crate::heal::heal_wiring::SweepPacing::default();
     for _ in 0..40 {
         while !pacing.begin() {}
         pacing.finish(false);

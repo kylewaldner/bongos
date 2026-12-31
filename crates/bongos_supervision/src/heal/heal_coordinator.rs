@@ -53,13 +53,13 @@ use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Target, To};
 use bongos_workflow_model::FailureClass;
 
-use crate::heal_error::HealError;
-use crate::heal_seams::{
+use crate::heal::heal_error::HealError;
+use crate::heal::heal_seams::{
     DefinitionHeal, HealBoundsSource, HealBudgets, HealStart, JobHeals, OverrunSeams, RunFacts,
     RunFactsSource, StallStops,
 };
-use crate::heal_starter::{HealEngine, HealWorkingCopies};
-use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
+use crate::heal::heal_starter::{HealEngine, HealWorkingCopies};
+use crate::heal::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
 use crate::router::router_seams::{EnvironmentSink, INBOX_KIND, InboxAlert, InboxSink};
 use crate::router::router_store::SUPERVISION_NAMESPACE;
 use crate::watch::supervision_participant::Clock;
@@ -306,7 +306,7 @@ pub struct Coordinator {
     pub(crate) seams: CoordinatorSeams,
     pub(crate) clock: Clock,
     /// Reads the notes from master and attaches them to a failure; none: nothing is filed.
-    pub(crate) learning: Option<Arc<dyn crate::heal_notes::HealLearning>>,
+    pub(crate) learning: Option<Arc<dyn crate::heal::heal_notes::HealLearning>>,
     /// Lists and abandons the healer's working copies at a restart; none: none is touched.
     pub(crate) recovery: Option<Arc<dyn crate::heal::heal_recovery::HealRecovery>>,
     /// What the overrun stop and restart rules call out to.
@@ -340,7 +340,10 @@ impl Coordinator {
     }
 
     /// The coordinator files what each heal learned through `learning`.
-    pub fn with_learning(mut self, learning: Arc<dyn crate::heal_notes::HealLearning>) -> Self {
+    pub fn with_learning(
+        mut self,
+        learning: Arc<dyn crate::heal::heal_notes::HealLearning>,
+    ) -> Self {
         self.learning = Some(learning);
         self
     }

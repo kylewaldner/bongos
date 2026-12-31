@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 
-use crate::heal_error::HealError;
+use crate::heal::heal_error::HealError;
 
 use bongos_supervision_model::bounds::EffectiveHeal;
 use bongos_supervision_model::heal::ActiveHeal;

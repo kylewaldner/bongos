@@ -11,8 +11,8 @@ use bongos_work_model::{Author, AuthorKind};
 use bongos_workflow::{RunTree, StartRequest};
 use bongos_workflow_model::{InputValue, UnattendedChoice, UnattendedSource, record::StartedBy};
 
-use crate::heal_seams::{HealBoundsSource, HealStart};
-use crate::heal_starter::*;
+use crate::heal::heal_seams::{HealBoundsSource, HealStart};
+use crate::heal::heal_starter::*;
 
 pub(crate) const TABLE: &str = r#"
 [tiers.light]

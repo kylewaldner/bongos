@@ -19,8 +19,8 @@ use crate::heal::heal_coordinator_tests::{Fixture, NOW, alert, facts};
 use crate::heal::heal_landing::HealEnd;
 use crate::heal::heal_landing_tests::{CHANGE, KEY, event, healing, log_rows, requested, told};
 use crate::heal::heal_rerun::{RESTART_OFFER, RerunCommit, RetryRefusal};
-use crate::heal_seams::RunFacts;
-use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, StateWriterHealStore, json_of};
+use crate::heal::heal_seams::RunFacts;
+use crate::heal::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, StateWriterHealStore, json_of};
 
 pub(crate) const LANDED: &str = "abc";
 pub(crate) const LANE: &str = "build-1";

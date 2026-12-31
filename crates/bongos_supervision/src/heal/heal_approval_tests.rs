@@ -17,7 +17,7 @@ use tempfile::TempDir;
 use crate::heal::heal_approval::{
     HEALER_NOTES_HOOK, HEALER_PROTECTED_HOOK, HEALER_REVIEW_HOOK, Switch, heal_hooks,
 };
-use crate::heal_rows::{
+use crate::heal::heal_rows::{
     HEAL_NAMESPACE, HealChangeKind, HealChangeRow, HealReviewRow, HealRows, ProjectStateRows,
     change_digest, change_key, review_key,
 };

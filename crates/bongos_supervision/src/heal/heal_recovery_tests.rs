@@ -29,11 +29,11 @@ use crate::heal::heal_recovery::{
 use crate::heal::heal_rerun_tests::{
     LANDED, LANE, OTHER_KEY, job_commit, landed, landing_with_rerun, lane_record, reruns,
 };
+use crate::heal::heal_rows::change_key;
+use crate::heal::heal_seams::NoDefinitionEdit;
+use crate::heal::heal_starter::{HealWorkingCopies, pass_limits};
+use crate::heal::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of};
 use crate::heal_notes_tests::{Landing, Learning, NOTES_CHANGE};
-use crate::heal_rows::change_key;
-use crate::heal_seams::NoDefinitionEdit;
-use crate::heal_starter::{HealWorkingCopies, pass_limits};
-use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of};
 
 /// One working copy of the fake project.
 #[derive(Debug, Clone)]
