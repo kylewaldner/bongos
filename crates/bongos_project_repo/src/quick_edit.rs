@@ -36,8 +36,9 @@ use crate::changes::{ChangeRow, ChangeState};
 use crate::create::ProjectRepo;
 use crate::git::Git;
 use crate::integrity::same_approval;
-use crate::landing::{ALREADY_LANDING, LandMode, LandRequest, LandingResult, author_identity};
+use crate::landing::{LandMode, LandRequest, LandingResult, author_identity};
 use crate::landing_queue::Engine;
+use crate::outcome::LandingWait;
 use crate::router::{
     DefinitionOp, FileOp, check_file_op, project_of, staged_file_op, staged_file_ops,
 };
@@ -60,8 +61,6 @@ pub const QUICK_EDIT_NEEDS_A_SIGNATURE: &str =
 pub const LANDING_MARK: &str = "landing";
 /// The mark of a task whose quick edit was refused or stopped.
 pub const NOT_LANDED_MARK: &str = "not landed";
-/// Why a write computed on an older snapshot of a task's definition is refused.
-pub const STALE_SNAPSHOT: &str = "changed since it was read; try again";
 
 /// A quick edit as the router computed it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -180,7 +179,8 @@ pub fn check_fresh(
     tree: &WorkTree,
     change: &Change,
     definitions: &DefinitionTree,
-) -> Result<(), String> {
+) -> Result<(), crate::repo_error::RepoError> {
+    use crate::repo_error::RepoError;
     for write in &change.writes {
         let file = match write {
             Write::Task { file, .. } => file,
@@ -189,7 +189,9 @@ pub fn check_fresh(
             Write::Project { dir, file } => {
                 let read = project_of(tree, dir);
                 if read != Some(file) && read != definitions.project.as_ref() {
-                    return Err(format!("the project {STALE_SNAPSHOT}"));
+                    return Err(RepoError::StaleSnapshot {
+                        subject: "the project".to_string(),
+                    });
                 }
                 continue;
             }
@@ -205,7 +207,9 @@ pub fn check_fresh(
             Path::new(&node.folder) == folder.as_path() && node.definition == split(read).0
         });
         if !fresh {
-            return Err(format!("{} {STALE_SNAPSHOT}", task.named_goal()));
+            return Err(RepoError::StaleSnapshot {
+                subject: task.named_goal(),
+            });
         }
     }
     Ok(())
@@ -311,7 +315,7 @@ impl ProjectRepo {
             .as_ref()
             .is_some_and(PersonAtKeyboard::is_refused)
         {
-            bail!(crate::approval::NEEDS_A_WINDOW);
+            bail!(crate::repo_error::RepoError::NeedsWindow);
         }
         let grant =
             attestation.and_then(|marker| PersonGrant::from_marker(&edit.meta.author, marker));
@@ -839,10 +843,10 @@ impl ProjectRepo {
                 // The landing never started, so no landing reports its end, unless a landing
                 // of the change already runs: that one reports its own.
                 if !self.engine.is_landing(change_id) {
-                    self.engine.emit(
+                    self.engine.end(
                         change_id,
-                        crate::LandingEvent::Ended {
-                            reason: format!("the landing failed: {error:#}"),
+                        crate::LandingEnd::Failed {
+                            error: format!("{error:#}"),
                         },
                     );
                 }
@@ -859,10 +863,16 @@ impl ProjectRepo {
                     }
                     Ok(())
                 })?;
-                Some(reasons.join("; "))
+                Some(
+                    reasons
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                )
             }
             LandingResult::Conflict { files } => Some(format!("conflict in {}", files.join(", "))),
-            LandingResult::NoVerdict { reason } if reason != ALREADY_LANDING => {
+            LandingResult::NoVerdict { reason } if *reason != LandingWait::AlreadyLanding => {
                 Some(format!("no verdict: {reason}"))
             }
             _ => None,

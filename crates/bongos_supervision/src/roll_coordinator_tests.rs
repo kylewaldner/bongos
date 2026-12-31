@@ -20,7 +20,8 @@ use bongos_project_repo_model::{DefinitionTree, RelPath};
 use bongos_supervision_model::FileSet;
 use bongos_supervision_model::compat::{Kind, Mark};
 use bongos_supervision_model::roll::{
-    CanaryState, JsonRow, LaneCommit, MarkRow, RerunRow, SetBy, StopRow, lane_key, mark_key,
+    CanaryState, JsonRow, LaneCommit, MarkRow, RerunRow, Restart, SetBy, StopRow, lane_key,
+    mark_key,
 };
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_unattended::{VerificationEvent, VerificationEvents};
@@ -40,6 +41,7 @@ use crate::roll_coordinator::{
     RollCoordinator, RollJobHook, RollLanes, RollNotices, RollPolicy, RollRepo, RollSeams,
     VerificationLog, WriterLanes, install_roll, install_roll_seams,
 };
+use crate::roll_error::RollError;
 use crate::roll_rollout::Agreement;
 use crate::supervision_settings::RollSettings;
 
@@ -106,7 +108,7 @@ impl RollRepo for FakeRepo {
             .map(|(landing, _)| landing.commit.clone())
     }
 
-    fn landings(&self) -> Result<Vec<Landing>, String> {
+    fn landings(&self) -> Result<Vec<Landing>, RollError> {
         Ok(self
             .landings
             .lock()
@@ -116,14 +118,14 @@ impl RollRepo for FakeRepo {
             .collect())
     }
 
-    fn details(&self, landing: &Landing) -> Result<LandingDetails, String> {
+    fn details(&self, landing: &Landing) -> Result<LandingDetails, RollError> {
         self.landings
             .lock()
             .unwrap()
             .iter()
             .find(|(each, _)| each.seq == landing.seq)
             .map(|(_, details)| details.clone())
-            .ok_or_else(|| format!("no landing {}", landing.commit))
+            .ok_or_else(|| RollError::History(anyhow::anyhow!("no landing {}", landing.commit)))
     }
 }
 
@@ -217,7 +219,7 @@ impl RollAlerts for FakeRuns {
 pub(crate) struct NoLanes(usize);
 
 impl RollLanes for NoLanes {
-    fn lane_count(&self) -> Result<usize, String> {
+    fn lane_count(&self) -> Result<usize, RollError> {
         Ok(self.0)
     }
 
@@ -261,13 +263,24 @@ pub(crate) fn roll_over(
     lanes: Arc<dyn RollLanes>,
     runs: Arc<FakeRuns>,
 ) -> Roll {
+    roll_switched(true, store, repo, lanes, runs)
+}
+
+/// [`roll_over`] with supervision switched on or off.
+fn roll_switched(
+    on: bool,
+    store: Arc<dyn HealStore>,
+    repo: Arc<FakeRepo>,
+    lanes: Arc<dyn RollLanes>,
+    runs: Arc<FakeRuns>,
+) -> Roll {
     let automatic = Arc::new(Mutex::new(true));
     let setting = automatic.clone();
     let coordinator = Arc::new(RollCoordinator::new(
         PROJECT,
         store.clone(),
         RollSeams {
-            enabled: Arc::new(|| true),
+            enabled: Arc::new(move || on),
             settings: Arc::new(move || RollSettings {
                 canary_jobs: 1,
                 automatic: *setting.lock().unwrap(),
@@ -1095,7 +1108,7 @@ async fn a_stop_first_change_keeps_every_lane_on_the_commit_before_it(cx: &mut T
 struct BusyLanes;
 
 impl RollLanes for BusyLanes {
-    fn lane_count(&self) -> Result<usize, String> {
+    fn lane_count(&self) -> Result<usize, RollError> {
         Ok(3)
     }
 
@@ -1244,6 +1257,75 @@ fn an_installed_roll_answers_its_projects_lanes_and_the_hub_until_released(
     );
 }
 
+/// Lanes that cannot be counted.
+struct BrokenLanes;
+
+impl RollLanes for BrokenLanes {
+    fn lane_count(&self) -> Result<usize, RollError> {
+        Err(RollError::LaneCount(anyhow::anyhow!("state is locked")))
+    }
+
+    fn table_commit(&self) -> Option<String> {
+        None
+    }
+
+    fn has_job(&self, _lane: &str) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_roll_command_while_supervision_is_off_says_so() {
+    let root = TempDir::new().unwrap();
+    let repo = Arc::new(FakeRepo::default());
+    let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer(&root)));
+    let roll = roll_switched(false, store, repo, Arc::new(NoLanes(1)), Arc::default());
+    let refused = roll
+        .coordinator
+        .mark_safe(1, "kim", "why", None)
+        .unwrap_err();
+    assert!(matches!(refused, RollError::SupervisionOff));
+    assert_eq!(refused.to_string(), "supervision is off");
+}
+
+#[test]
+fn a_change_that_is_not_classified_is_named() {
+    let root = TempDir::new().unwrap();
+    let roll = bare_roll(&root, 3);
+    let refused = roll
+        .coordinator
+        .mark_safe(99, "kim", "why", None)
+        .unwrap_err();
+    assert!(matches!(refused, RollError::NotClassified { seq: 99 }));
+    assert_eq!(refused.to_string(), "change 99 is not classified");
+}
+
+#[test]
+fn a_change_that_asks_for_no_stop_is_named() {
+    let root = TempDir::new().unwrap();
+    let roll = bare_roll(&root, 3);
+    let refused = roll
+        .coordinator
+        .stopping(7, Restart::default())
+        .unwrap_err();
+    assert!(matches!(refused, RollError::NoStopAsked { seq: 7 }));
+    assert_eq!(refused.to_string(), "change 7 asks for no stop");
+}
+
+#[test]
+fn lanes_that_cannot_be_read_make_a_job_wait_with_the_same_words() {
+    let root = TempDir::new().unwrap();
+    let repo = Arc::new(FakeRepo::default());
+    repo.land(&[("plan.md", None, "plan")], "", "");
+    let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer(&root)));
+    let roll = roll_over(store, repo, Arc::new(BrokenLanes), Arc::default());
+    roll.coordinator.started().unwrap();
+    assert_eq!(
+        roll.coordinator.commit_for_job(Some("build-1"), "c1"),
+        JobCommit::Wait("the lanes cannot be read: state is locked".to_string())
+    );
+}
+
 /// A git failure read through `ProjectRepoRoll` reaches the roll as git's own words, unchanged.
 #[test]
 fn project_repo_roll_reports_a_failed_git_log_as_git_said_it() {
@@ -1280,7 +1362,7 @@ fn project_repo_roll_reports_a_failed_git_log_as_git_said_it() {
         .expect("a missing commit cannot be read");
 
     assert_eq!(
-        error,
+        error.to_string(),
         "git log -1 --format=%ct%n%B 0123456789abcdef0123456789abcdef01234567 failed: fatal: bad object 0123456789abcdef0123456789abcdef01234567"
     );
 }

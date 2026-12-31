@@ -14,8 +14,14 @@ use bongos_workflow::RunId;
 use futures::channel::oneshot;
 use gpui::{App, Task};
 
+use crate::ChecksError;
 use crate::flaky_guard::{diff, proven, read_facts};
-use crate::flaky_seams::{FlakyItemState, FlakyQueue, ItemRef, NO_QUEUE, Sighting};
+use crate::flaky_seams::{FlakyItemState, FlakyQueue, ItemRef, Sighting};
+
+/// A fake's failure text as the error of a seam.
+fn fail(text: impl Into<String>) -> ChecksError {
+    ChecksError::Failed(anyhow::anyhow!(text.into()))
+}
 use crate::flaky_state::{ChangeKind, get_proof};
 use crate::flaky_writer::{LandOutcome, RegistryRepo, WRITER};
 use crate::task_source::{TaskChecks, TaskSource};
@@ -224,7 +230,7 @@ pub struct FakeItem {
 struct QueueState {
     items: Vec<FakeItem>,
     style: FileStyle,
-    /// While set, every call fails with [`NO_QUEUE`].
+    /// While set, every call fails with [`ChecksError::NoQueue`].
     down: bool,
     /// While set, only `item` fails.
     item_down: bool,
@@ -264,7 +270,7 @@ pub struct FakeQueue {
 }
 
 impl FakeQueue {
-    /// A queue that refuses every call with [`NO_QUEUE`], while it records the key of every
+    /// A queue that refuses every call with [`ChecksError::NoQueue`], while it records the key of every
     /// sighting filed and counts its watchers.
     pub fn no_queue() -> Self {
         let queue = FakeQueue::default();
@@ -412,27 +418,27 @@ impl FakeQueue {
     }
 
     /// What every call answers before it looks at the items: a panic when `call` is forbidden,
-    /// its error when refused, the fixed item, or [`NO_QUEUE`] while down.
-    fn preempt(&self, call: QueueCall) -> Option<Result<ItemRef, String>> {
+    /// its error when refused, the fixed item, or [`ChecksError::NoQueue`] while down.
+    fn preempt(&self, call: QueueCall) -> Option<Result<ItemRef, ChecksError>> {
         let state = self.state.borrow();
         if let Some(why) = state.forbidden.get(&call) {
             unreachable!("{why}");
         }
         if let Some(error) = state.refused.get(&call) {
-            return Some(Err(error.clone()));
+            return Some(Err(fail(error.clone())));
         }
         if let Some(item) = &state.answer_all {
             return Some(Ok(item.clone()));
         }
         if state.down {
-            return Some(Err(NO_QUEUE.to_string()));
+            return Some(Err(ChecksError::NoQueue));
         }
         None
     }
 }
 
 impl FlakyQueue for FakeQueue {
-    fn file(&self, queue: &str, sighting: &Sighting) -> Task<Result<ItemRef, String>> {
+    fn file(&self, queue: &str, sighting: &Sighting) -> Task<Result<ItemRef, ChecksError>> {
         self.state.borrow_mut().filed.push(sighting.key.clone());
         let fold = self.state.borrow().style == FileStyle::Fold;
         if fold && self.state.borrow().answer_all.is_none() {
@@ -486,17 +492,17 @@ impl FlakyQueue for FakeQueue {
         Task::ready(Ok(FakeQueue::reference(item)))
     }
 
-    fn item(&self, _queue: &str, id: &str) -> Task<Result<ItemRef, String>> {
+    fn item(&self, _queue: &str, id: &str) -> Task<Result<ItemRef, ChecksError>> {
         if let Some(answer) = self.preempt(QueueCall::Item) {
             return Task::ready(answer);
         }
         let state = self.state.borrow();
         if state.item_down {
-            return Task::ready(Err(NO_QUEUE.to_string()));
+            return Task::ready(Err(ChecksError::NoQueue));
         }
         Task::ready(match state.items.iter().find(|item| item.id == id) {
             Some(item) => Ok(FakeQueue::reference(item)),
-            None if state.strict_items => Err("no such item".to_string()),
+            None if state.strict_items => Err(fail("no such item")),
             None => Ok(ItemRef {
                 queue: FAKE_QUEUE.to_string(),
                 id: id.to_string(),
@@ -507,14 +513,19 @@ impl FlakyQueue for FakeQueue {
         })
     }
 
-    fn reopen_counted(&self, _queue: &str, id: &str, why: &str) -> Task<Result<ItemRef, String>> {
+    fn reopen_counted(
+        &self,
+        _queue: &str,
+        id: &str,
+        why: &str,
+    ) -> Task<Result<ItemRef, ChecksError>> {
         if let Some(answer) = self.preempt(QueueCall::ReopenCounted) {
             return Task::ready(answer);
         }
         let mut state = self.state.borrow_mut();
         let item = state.items.iter_mut().find(|item| item.id == id).unwrap();
         if item.state != FlakyItemState::Done {
-            return Task::ready(Err(format!("{id} is not done")));
+            return Task::ready(Err(fail(format!("{id} is not done"))));
         }
         item.state = FlakyItemState::Open;
         item.attempts += 1;
@@ -523,14 +534,14 @@ impl FlakyQueue for FakeQueue {
         Task::ready(Ok(reference))
     }
 
-    fn close(&self, _queue: &str, id: &str, why: &str) -> Task<Result<ItemRef, String>> {
+    fn close(&self, _queue: &str, id: &str, why: &str) -> Task<Result<ItemRef, ChecksError>> {
         if let Some(answer) = self.preempt(QueueCall::Close) {
             return Task::ready(answer);
         }
         let mut state = self.state.borrow_mut();
         if state.close_failures > 0 {
             state.close_failures -= 1;
-            return Task::ready(Err("the queue is busy".to_string()));
+            return Task::ready(Err(fail("the queue is busy")));
         }
         let item = state.items.iter_mut().find(|item| item.id == id).unwrap();
         item.state = FlakyItemState::Closed;
@@ -539,14 +550,14 @@ impl FlakyQueue for FakeQueue {
         Task::ready(Ok(reference))
     }
 
-    fn note(&self, _queue: &str, id: &str, note: &str) -> Task<Result<ItemRef, String>> {
+    fn note(&self, _queue: &str, id: &str, note: &str) -> Task<Result<ItemRef, ChecksError>> {
         if let Some(answer) = self.preempt(QueueCall::Note) {
             return Task::ready(answer);
         }
         let mut state = self.state.borrow_mut();
         if state.note_failures > 0 {
             state.note_failures -= 1;
-            return Task::ready(Err("the queue is busy".to_string()));
+            return Task::ready(Err(fail("the queue is busy")));
         }
         let item = state.items.iter().find(|item| item.id == id).unwrap();
         let reference = FakeQueue::reference(item);
@@ -554,7 +565,7 @@ impl FlakyQueue for FakeQueue {
         Task::ready(Ok(reference))
     }
 
-    fn done_items(&self, queue: &str) -> Task<Result<Vec<(ItemRef, String)>, String>> {
+    fn done_items(&self, queue: &str) -> Task<Result<Vec<(ItemRef, String)>, ChecksError>> {
         match self.preempt(QueueCall::DoneItems) {
             Some(Err(error)) => return Task::ready(Err(error)),
             Some(Ok(_)) => return Task::ready(Ok(Vec::new())),
@@ -848,7 +859,7 @@ impl FakeRegistryRepo {
         }
     }
 
-    fn judge(&self, change_id: &str) -> Result<LandOutcome, String> {
+    fn judge(&self, change_id: &str) -> Result<LandOutcome, ChecksError> {
         let mut state = self.state.borrow_mut();
         match state.judge {
             Judge::ByRevision => judge_by_revision(&mut state, change_id),
@@ -908,9 +919,12 @@ fn proof_seen(state: &RegistryState, text: Option<&str>) -> Option<Vec<String>> 
     })
 }
 
-fn judge_by_revision(state: &mut RegistryState, change_id: &str) -> Result<LandOutcome, String> {
+fn judge_by_revision(
+    state: &mut RegistryState,
+    change_id: &str,
+) -> Result<LandOutcome, ChecksError> {
     let Some(base) = state.copies.get(change_id).map(|copy| copy.base) else {
-        return Err(format!("there is no change {change_id}"));
+        return Err(fail(format!("there is no change {change_id}")));
     };
     if base != state.revision {
         let revision = state.revision;
@@ -966,12 +980,16 @@ fn judge_into_master(state: &mut RegistryState, change_id: &str) -> LandOutcome 
 }
 
 impl RegistryRepo for FakeRegistryRepo {
-    fn master_registry(&self, project: &str, cx: &mut App) -> Task<Result<Option<String>, String>> {
+    fn master_registry(
+        &self,
+        project: &str,
+        cx: &mut App,
+    ) -> Task<Result<Option<String>, ChecksError>> {
         let gate = {
             let mut state = self.state.borrow_mut();
             state.calls.push(format!("read {project}"));
             if state.master_down {
-                return Task::ready(Err("the repository is busy".to_string()));
+                return Task::ready(Err(fail("the repository is busy")));
             }
             state.master_gate.take()
         };
@@ -992,7 +1010,7 @@ impl RegistryRepo for FakeRegistryRepo {
         _project: &str,
         author: &Author,
         _cx: &mut App,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<String>, ChecksError> {
         let state = self.state.borrow();
         if !state.lists_copies {
             return Ok(Vec::new());
@@ -1010,7 +1028,7 @@ impl RegistryRepo for FakeRegistryRepo {
         _project: &str,
         author: &Author,
         _cx: &mut App,
-    ) -> Task<Result<String, String>> {
+    ) -> Task<Result<String, ChecksError>> {
         let mut state = self.state.borrow_mut();
         state.next_id += 1;
         let id = format!("c{}", state.next_id);
@@ -1025,13 +1043,18 @@ impl RegistryRepo for FakeRegistryRepo {
         Task::ready(Ok(id))
     }
 
-    fn write_registry(&self, _project: &str, change_id: &str, text: &str) -> Result<(), String> {
+    fn write_registry(
+        &self,
+        _project: &str,
+        change_id: &str,
+        text: &str,
+    ) -> Result<(), ChecksError> {
         let mut state = self.state.borrow_mut();
         state.calls.push(format!("write {change_id}"));
         let copy = state
             .copies
             .get_mut(change_id)
-            .ok_or_else(|| format!("there is no change {change_id}"))?;
+            .ok_or_else(|| fail(format!("there is no change {change_id}")))?;
         copy.text = Some(text.to_string());
         Ok(())
     }
@@ -1042,7 +1065,7 @@ impl RegistryRepo for FakeRegistryRepo {
         change_id: &str,
         meta: ChangeMeta,
         cx: &mut App,
-    ) -> Task<Result<LandOutcome, String>> {
+    ) -> Task<Result<LandOutcome, ChecksError>> {
         assert_eq!(meta.author, Author::workflow(WRITER));
         let script = {
             let mut state = self.state.borrow_mut();
@@ -1073,7 +1096,7 @@ impl RegistryRepo for FakeRegistryRepo {
             }
             Some(Script::Fail(error)) => {
                 self.back_to_open(&change_id);
-                Err(error)
+                Err(fail(error))
             }
             Some(Script::Send) => {
                 let mut state = self.state.borrow_mut();
@@ -1100,12 +1123,17 @@ impl RegistryRepo for FakeRegistryRepo {
         Task::ready(outcome)
     }
 
-    fn discard(&self, _project: &str, change_id: &str, _cx: &mut App) -> Task<Result<(), String>> {
+    fn discard(
+        &self,
+        _project: &str,
+        change_id: &str,
+        _cx: &mut App,
+    ) -> Task<Result<(), ChecksError>> {
         let mut state = self.state.borrow_mut();
         if state.failing_discards > 0 {
             state.failing_discards -= 1;
             state.calls.push(format!("discard {change_id} failed"));
-            return Task::ready(Err("the worktree is busy".to_string()));
+            return Task::ready(Err(fail("the worktree is busy")));
         }
         state.calls.push(format!("discard {change_id}"));
         state.copies.remove(change_id);
@@ -1117,7 +1145,7 @@ impl RegistryRepo for FakeRegistryRepo {
         _project: &str,
         change_id: &str,
         _cx: &mut App,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, ChecksError> {
         let mut state = self.state.borrow_mut();
         state.calls.push(format!("waits {change_id}"));
         Ok(state.waiting.contains_key(change_id))

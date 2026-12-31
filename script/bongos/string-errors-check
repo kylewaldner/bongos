@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""Counts `Result<_, String>` types and message-text matches per crate and compares them with a table that only goes down.
+
+Counted in production code (comments blanked; tests, benches, examples, `test_support/` directories, the crates in SKIP_CRATES, and `#[cfg(test)]` and
+`test-support` feature items skipped):
+  string_results  every `Result<A, String>` (last top-level generic argument `String`, under any path prefix)
+  text_matches    the named comparisons and searches of message text in PATTERNS below
+A function preceded by the line `// string-errors-check: decoder (D4)` is skipped for text_matches: it decodes stored or wire text once.
+Usage: string-errors-check [--write] [--table <file>] [<crates dir>]
+(default crates dir: crates beside script/; default table: string-errors.toml next to this script; --write rewrites the table).
+Standard library only.
+"""
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_TABLE = os.path.join(HERE, "string-errors.toml")
+DEFAULT_CRATES = os.path.join(os.path.dirname(os.path.dirname(HERE)), "crates")
+MARKER = "string-errors-check: decoder (D4)"
+HEADER = (
+    "# Counted by script/bongos/string-errors-check. A count may only go down, and a change\n"
+    "# that lowers one lowers it here too. A crate with both counts at 0 has no section.\n"
+)
+
+P = r"(?:\w+::)*"
+PATTERNS = [
+    r"[=!]=\s*" + P + r"ALREADY_LANDING\b",
+    r"==\s*" + P + r"LANDING_ABANDONED\b",
+    r"==\s*" + P + r"UNSAVED_EDITS\b",
+    r"==\s*" + P + r"WAITING_MASTER_SPLIT\b",
+    r'starts_with\(\s*"waiting for approval',
+    r"starts_with\(\s*" + P + r"APPROVAL_WAIT",
+    r'starts_with\(\s*"the landing failed',
+    r"starts_with\(\s*" + P + r"MASTER_MOVED_PREFIX\s*\)",
+    r"starts_with\(\s*" + P + r"SENT_AS_PULL_REQUEST\s*\)",
+    r"starts_with\(\s*&check\s*\)",
+    r"contains\(\s*" + P + r"RECORD_CHANGED\s*\)",
+    r"contains\(\s*" + P + r"MASTER_MOVED\s*\)",
+    r"contains\(\s*" + P + r"DOCUMENT_CHANGED\s*\)",
+    r"contains\(\s*" + P + r"COMPATIBILITY_MARK_CHECK\s*\)",
+    r'contains\(\s*&format!\(\s*"at most \{MAX_LOGS\} logs',
+    r'contains\(\s*"already a working copy"',
+    r'contains\(\s*"locked"\s*\)',
+]
+PATTERN_RES = [re.compile(p) for p in PATTERNS]
+
+RESULT = re.compile(r"\bResult\s*<")
+STRING_ARG = re.compile(r"(?:\w+::)*String")
+ATTRS = r"(?:#\[[^\]]*\]\s*)*"
+CFG_TEST = re.compile(
+    r"#\[\s*cfg\s*\(\s*(?:test\s*\)|[^\]]*feature\s*=\s*\"test-support\"[^\]]*)\]\s*" + ATTRS
+)
+FN = re.compile(r"\bfn\s+\w+")
+SKIP_DIRS = ("tests", "benches", "examples", "test_support")
+SKIP_CRATES = ("bongos_test_support", "bongos_test_window", "bongos_keymap_tests")
+
+
+def is_test_file(rel):
+    name = os.path.basename(rel)
+    return name.endswith("_tests.rs") or name in ("tests.rs", "test_support.rs") or any(d in SKIP_DIRS for d in rel.split("/")[:-1])
+
+
+def blank(chunk):
+    return "".join(c if c == "\n" else " " for c in chunk)
+
+
+def scan_text(text, blank_strings):
+    """`text` with comments blanked (and string literal insides when asked), plus the offsets of decoder markers."""
+    out, markers = [], []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            if text[i + 2 : j].strip() == MARKER:
+                markers.append(i)
+            out.append(blank(text[i:j]))
+            i = j
+        elif text.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif text.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            out.append(blank(text[i:j]))
+            i = j
+        elif c == "r" and (m := re.match(r'r(#*)"', text[i:])) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            end = text.find('"' + m.group(1), i + m.end())
+            j = n if end < 0 else end + 1 + len(m.group(1))
+            out.append(blank(text[i:j]) if blank_strings else text[i:j])
+            i = j
+        elif c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            j = min(j + 1, n)
+            out.append('"' + blank(text[i + 1 : j - 1]) + '"' if blank_strings else text[i:j])
+            i = j
+        elif c == "'" and (m := re.match(r"'(?:\\.[^']*|[^\\'])'", text[i:])):
+            out.append(blank(m.group(0)))
+            i += m.end()
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out), markers
+
+
+def match_close(text, start, open_ch, close_ch):
+    """The index just past the bracket closing the one at `start`, or len(text)."""
+    depth = 0
+    for j in range(start, len(text)):
+        ch = text[j]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return len(text)
+
+
+def item_end(text, start):
+    """The index just past the item starting at `start`: through its `;` or its brace-matched body."""
+    depth = 0
+    for j in range(start, len(text)):
+        ch = text[j]
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif depth <= 0 and ch == ";":
+            return j + 1
+        elif depth <= 0 and ch == "{":
+            if re.match(r"(?:pub(?:\s*\([^)]*\))?\s+)?use\b", text[start:j].lstrip()):
+                continue
+            return match_close(text, j, "{", "}")
+    return len(text)
+
+
+def test_ranges(code, literal):
+    """Ranges of the `#[cfg(test)]` and `test-support` feature items; `literal` keeps the strings the attributes need."""
+    ranges, pos = [], 0
+    while m := CFG_TEST.search(literal, pos):
+        end = item_end(code, m.end())
+        ranges.append((m.start(), end))
+        pos = max(end, m.end())
+    return ranges
+
+
+def apply_blank(text, ranges):
+    for start, end in sorted(ranges, reverse=True):
+        text = text[:start] + blank(text[start:end]) + text[end:]
+    return text
+
+
+def decoder_ranges(code, markers):
+    """From each marker through the end of the next function's body."""
+    ranges = []
+    for at in markers:
+        m = FN.search(code, at)
+        if m:
+            ranges.append((at, item_end(code, m.end())))
+    return ranges
+
+
+def split_args(text, open_at):
+    """The top-level generic arguments of the `<` at `open_at`."""
+    args, depth, cur, j = [], 0, [], open_at
+    while j < len(text):
+        ch = text[j]
+        if text.startswith("->", j):
+            cur.append("->")
+            j += 2
+            continue
+        if ch in "<([":
+            depth += 1
+            if depth > 1:
+                cur.append(ch)
+        elif ch in ">)]":
+            depth -= 1
+            if depth == 0:
+                args.append("".join(cur).strip())
+                return args
+            cur.append(ch)
+        elif ch == "," and depth == 1:
+            args.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+        j += 1
+    return args
+
+
+def count_text(text):
+    """(string_results, text_matches) of one file's text."""
+    code, markers = scan_text(text, True)
+    literal, _ = scan_text(text, False)
+    tests = test_ranges(code, literal)
+    code = apply_blank(code, tests)
+    literal = apply_blank(literal, tests + decoder_ranges(code, markers))
+    results = 0
+    for m in RESULT.finditer(code):
+        args = [a for a in split_args(code, m.end() - 1) if a]
+        if len(args) >= 2 and STRING_ARG.fullmatch(args[-1]):
+            results += 1
+    matches = sum(len(p.findall(literal)) for p in PATTERN_RES)
+    return results, matches
+
+
+def scan(crates):
+    """{crate: [string_results, text_matches]} for every crate directory under `crates`."""
+    counts = {}
+    for crate in sorted(os.listdir(crates)):
+        if crate in SKIP_CRATES or not os.path.isdir(os.path.join(crates, crate)):
+            continue
+        total = [0, 0]
+        for base, dirs, files in os.walk(os.path.join(crates, crate)):
+            dirs[:] = [d for d in dirs if d not in ("target", ".git")]
+            for name in files:
+                path = os.path.join(base, name)
+                rel = os.path.relpath(path, crates).replace(os.sep, "/")
+                if not name.endswith(".rs") or is_test_file(rel):
+                    continue
+                with open(path, encoding="utf-8") as handle:
+                    results, matches = count_text(handle.read())
+                total[0] += results
+                total[1] += matches
+        counts[crate] = total
+    return counts
+
+
+def read_table(path):
+    """{crate: [string_results, text_matches]} from the table file."""
+    table, current = {}, None
+    with open(path, encoding="utf-8") as handle:
+        for raw in handle:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if m := re.fullmatch(r"\[crates\.([\w-]+)\]", line):
+                current = table.setdefault(m.group(1), [0, 0])
+            elif (m := re.fullmatch(r"(string_results|text_matches)\s*=\s*(\d+)", line)) and current is not None:
+                current[0 if m.group(1) == "string_results" else 1] = int(m.group(2))
+            else:
+                raise ValueError(f"cannot read {line!r}")
+    return table
+
+
+def render(counts):
+    blocks = [
+        f"[crates.{crate}]\nstring_results = {a}\ntext_matches = {b}\n" for crate, (a, b) in sorted(counts.items()) if a or b
+    ]
+    return HEADER + ("\n" + "\n".join(blocks) if blocks else "")
+
+
+def main(argv):
+    args, write, table_path, crates = list(argv[1:]), False, DEFAULT_TABLE, DEFAULT_CRATES
+    positional = []
+    while args:
+        arg = args.pop(0)
+        if arg == "--write":
+            write = True
+        elif arg == "--table" and args:
+            table_path = args.pop(0)
+        else:
+            positional.append(arg)
+    if len(positional) > 1:
+        print("usage: string-errors-check [--write] [--table <file>] [<crates dir>]", file=sys.stderr)
+        return 2
+    if positional:
+        crates = positional[0]
+    counts = scan(crates)
+    if write:
+        with open(table_path, "w", encoding="utf-8") as handle:
+            handle.write(render(counts))
+        print(f"string-errors-check: wrote {table_path}")
+        return 0
+    try:
+        table = read_table(table_path)
+    except (OSError, ValueError) as err:
+        print(f"string-errors-check: cannot read {table_path}: {err}", file=sys.stderr)
+        return 2
+    problems = []
+    rel_table = "script/bongos/string-errors.toml"
+    for crate, (results, matches) in sorted(counts.items()):
+        if crate not in table:
+            if results or matches:
+                problems.append(f"{crate}: string_results {results}, text_matches {matches}, no section; add one to {rel_table}")
+            continue
+        for key, found, listed in (("string_results", results, table[crate][0]), ("text_matches", matches, table[crate][1])):
+            if found > listed:
+                problems.append(f"{crate}: {key} {found}, table {listed}")
+            elif found < listed:
+                problems.append(f"{crate}: {key} {found}, table {listed}; lower it in {rel_table}")
+    for crate in sorted(table):
+        if crate not in counts:
+            problems.append(f"{crate}: section in {rel_table} names a crate that does not exist")
+    if problems:
+        print("\n".join(problems))
+        return 1
+    print(
+        f"string-errors-check: ok ({sum(c[0] for c in counts.values())} string results, "
+        f"{sum(c[1] for c in counts.values())} text matches in {len(table)} crates)"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -52,7 +52,7 @@ pub fn main_commit(repo: &ProjectRepo) -> String {
 /// The reasons of a refused landing, or a panic naming the result.
 pub fn refusals(result: LandingResult) -> Vec<String> {
     match result {
-        LandingResult::Refused { reasons } => reasons,
+        LandingResult::Refused { reasons } => reasons.iter().map(ToString::to_string).collect(),
         other => panic!("expected a refusal, got {other:?}"),
     }
 }

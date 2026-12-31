@@ -62,10 +62,16 @@ impl Fixed {
 }
 
 impl ProofSource for Fixed {
-    fn facts(&self, project_id: &str) -> BoxFuture<'static, Result<ProofFacts, String>> {
+    fn facts(
+        &self,
+        project_id: &str,
+    ) -> BoxFuture<'static, Result<ProofFacts, crate::ChecksError>> {
         assert_eq!(project_id, "project-1");
         self.asked.fetch_add(1, Ordering::SeqCst);
-        let facts = self.facts.clone();
+        let facts = self
+            .facts
+            .clone()
+            .map_err(|error| crate::ChecksError::Failed(anyhow::anyhow!(error)));
         async move { facts }.boxed()
     }
 }

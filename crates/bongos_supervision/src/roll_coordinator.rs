@@ -58,6 +58,7 @@ use crate::heal_hub::{HealHub, HealHubGlobal};
 use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit};
 use crate::heal_seams::RunFactsSource;
 use crate::heal_store::{HealOp, HealStore, json_of};
+use crate::roll_error::RollError;
 use crate::roll_mark::{RecordedAuthor, decide_landed_mark};
 use crate::roll_rollout::Agreement;
 use crate::supervision_settings::RollSettings;
@@ -98,14 +99,14 @@ pub trait RollRepo: Send + Sync {
     /// The verified commit; `None` before there is one.
     fn master(&self) -> Option<String>;
     /// Every commit landed on master, oldest first.
-    fn landings(&self) -> Result<Vec<Landing>, String>;
-    fn details(&self, landing: &Landing) -> Result<LandingDetails, String>;
+    fn landings(&self) -> Result<Vec<Landing>, RollError>;
+    fn details(&self, landing: &Landing) -> Result<LandingDetails, RollError>;
 }
 
 /// What the roll reads of the lanes.
 pub trait RollLanes: Send + Sync {
     /// How many lanes the project has; an error when the lanes' records cannot be read.
-    fn lane_count(&self) -> Result<usize, String>;
+    fn lane_count(&self) -> Result<usize, RollError>;
     /// The commit the dispatcher reads the lane table at; `None` with no dispatcher record.
     fn table_commit(&self) -> Option<String>;
     /// Whether the lane holds a job (it asks for a commit it will not use now).
@@ -188,7 +189,7 @@ struct Rows {
 }
 
 impl Rows {
-    fn load(store: &dyn HealStore) -> Result<Self, String> {
+    fn load(store: &dyn HealStore) -> Result<Self, RollError> {
         let mut rows = Rows::default();
         for (key, value) in store.scan(ROLL_NAMESPACE, "")? {
             let Some(json) = json_of(&value) else {
@@ -316,18 +317,18 @@ impl RollCoordinator {
     }
 
     /// The writer started: the changes landed while no writer classified them are classified.
-    pub fn started(&self) -> Result<Vec<u64>, String> {
+    pub fn started(&self) -> Result<Vec<u64>, RollError> {
         self.reconcile()
     }
 
     /// `RepoEvent::VerifiedCommitChanged`: the new landings are classified.
-    pub fn verified_commit_changed(&self) -> Result<Vec<u64>, String> {
+    pub fn verified_commit_changed(&self) -> Result<Vec<u64>, RollError> {
         self.reconcile()
     }
 
     /// Classifies every landing after the last classified one, each in its own transaction, and
     /// applies the person's marks set since. The sequence numbers classified now.
-    pub fn reconcile(&self) -> Result<Vec<u64>, String> {
+    pub fn reconcile(&self) -> Result<Vec<u64>, RollError> {
         if !self.enabled() {
             return Ok(Vec::new());
         }
@@ -394,7 +395,7 @@ impl RollCoordinator {
 
     /// Writes the ask of every stop-first change past the fleet commit that has none, once, and
     /// tells a person of it.
-    fn ask_stop_first(&self) -> Result<(), String> {
+    fn ask_stop_first(&self) -> Result<(), RollError> {
         let rows = Rows::load(self.store.as_ref())?;
         let fleet = rows.fleet.as_ref().map_or(0, |fleet| fleet.seq);
         let now = (self.clock)();
@@ -424,7 +425,7 @@ impl RollCoordinator {
     }
 
     /// The asks to stop every lane, in landing order.
-    pub fn stops(&self) -> Result<Vec<StopRow>, String> {
+    pub fn stops(&self) -> Result<Vec<StopRow>, RollError> {
         Ok(Rows::load(self.store.as_ref())?
             .stops
             .into_values()
@@ -451,16 +452,16 @@ impl RollCoordinator {
     /// A person agrees to the ask of change `seq`: from then on every lane stops at its job
     /// boundary. Refused unless `via` is a person at a window; an ask agreed to or applied
     /// already is answered as it is.
-    pub fn agree(&self, seq: u64, via: Agreement<'_>) -> Result<StopRow, String> {
+    pub fn agree(&self, seq: u64, via: Agreement<'_>) -> Result<StopRow, RollError> {
         if !self.enabled() {
-            return Err("supervision is off".into());
+            return Err(RollError::SupervisionOff);
         }
-        let by = via.person()?;
+        let by = via.person().map_err(|_| RollError::AgreeNeedsAWindow)?;
         let row = {
             let _guard = self.guard();
             let rows = Rows::load(self.store.as_ref())?;
             let Some(row) = rows.stops.get(&seq) else {
-                return Err(format!("change {seq} asks for no stop"));
+                return Err(RollError::NoStopAsked { seq });
             };
             if row.state != StopState::Asked {
                 return Ok(row.clone());
@@ -479,9 +480,9 @@ impl RollCoordinator {
 
     /// A person's `roll: apply`: row `applied_upto` moves to master, a held change is released,
     /// and every pending ask is agreed to as `via` when it is a person at a window.
-    pub fn apply(&self, via: Agreement<'_>) -> Result<Applied, String> {
+    pub fn apply(&self, via: Agreement<'_>) -> Result<Applied, RollError> {
         if !self.enabled() {
-            return Err("supervision is off".into());
+            return Err(RollError::SupervisionOff);
         }
         let person = via.person();
         let master = self.seams.repo.master();
@@ -552,7 +553,7 @@ impl RollCoordinator {
     }
 
     /// The agreed ask the rollout works on: the newest one.
-    pub(crate) fn agreed_stop(&self) -> Result<Option<StopRow>, String> {
+    pub(crate) fn agreed_stop(&self) -> Result<Option<StopRow>, RollError> {
         Ok(Rows::load(self.store.as_ref())?
             .stops
             .into_values()
@@ -560,7 +561,7 @@ impl RollCoordinator {
     }
 
     /// An applied ask whose dispatcher is not restarted yet.
-    pub(crate) fn pending_restart(&self) -> Result<Option<StopRow>, String> {
+    pub(crate) fn pending_restart(&self) -> Result<Option<StopRow>, RollError> {
         Ok(Rows::load(self.store.as_ref())?
             .stops
             .into_values()
@@ -575,20 +576,20 @@ impl RollCoordinator {
 
     /// The rollout of `seq` asks the running dispatcher to stop, which it will restart with
     /// `restart`'s values.
-    pub(crate) fn stopping(&self, seq: u64, restart: Restart) -> Result<(), String> {
+    pub(crate) fn stopping(&self, seq: u64, restart: Restart) -> Result<(), RollError> {
         let _guard = self.guard();
         let rows = Rows::load(self.store.as_ref())?;
         let Some(row) = rows.stops.get(&seq) else {
-            return Err(format!("change {seq} asks for no stop"));
+            return Err(RollError::NoStopAsked { seq });
         };
         let mut row = row.clone();
         row.restart = Some(restart);
-        self.store.commit(&[put(stop_key(seq), &row)])
+        Ok(self.store.commit(&[put(stop_key(seq), &row)])?)
     }
 
     /// Every lane is at rest (or none ran): the ask of `seq` and every older one still open are
     /// `Applied` with `note`, and the fleet commit moves to master, in one transaction.
-    pub(crate) fn applied(&self, seq: u64, note: &str) -> Result<(), String> {
+    pub(crate) fn applied(&self, seq: u64, note: &str) -> Result<(), RollError> {
         let master = self.seams.repo.master();
         if let Some(master) = &master {
             self.ensure_classified(master);
@@ -634,11 +635,11 @@ impl RollCoordinator {
         if ops.is_empty() {
             return Ok(());
         }
-        self.store.commit(&ops)
+        Ok(self.store.commit(&ops)?)
     }
 
     /// Sets the note of the ask of `seq` to why its rollout waits, and tells a person once.
-    pub(crate) fn waiting(&self, seq: u64, note: &str) -> Result<(), String> {
+    pub(crate) fn waiting(&self, seq: u64, note: &str) -> Result<(), RollError> {
         let row = {
             let _guard = self.guard();
             let rows = Rows::load(self.store.as_ref())?;
@@ -657,7 +658,7 @@ impl RollCoordinator {
     }
 
     /// The dispatcher of the rollout of `seq` started again.
-    pub(crate) fn restarted(&self, seq: u64) -> Result<(), String> {
+    pub(crate) fn restarted(&self, seq: u64) -> Result<(), RollError> {
         let _guard = self.guard();
         let rows = Rows::load(self.store.as_ref())?;
         let Some(mut row) = rows.stops.get(&seq).cloned() else {
@@ -666,7 +667,7 @@ impl RollCoordinator {
         if let Some(restart) = &mut row.restart {
             restart.restarted = true;
         }
-        self.store.commit(&[put(stop_key(seq), &row)])
+        Ok(self.store.commit(&[put(stop_key(seq), &row)])?)
     }
 
     /// After a rollout: each `rerun/<run id>` row whose run is still Failed is rerun on the
@@ -674,7 +675,7 @@ impl RollCoordinator {
     /// run is no longer Failed (cancelled, restarted) is skipped. Each row is deleted once it is
     /// rerun or skipped, so a crash resumes where it stopped; a row whose rerun the engine refused,
     /// or whose lane may not take the fix yet, stays for the next rollout. The runs rerun.
-    pub fn rerun_after_rollout(&self) -> Result<Vec<String>, String> {
+    pub fn rerun_after_rollout(&self) -> Result<Vec<String>, RollError> {
         if !self.enabled() {
             return Ok(Vec::new());
         }
@@ -792,13 +793,13 @@ impl RollCoordinator {
         master: &'a str,
         stop_first: &'a BTreeMap<u64, String>,
         may_be_canary: bool,
-    ) -> Result<PickupInput<'a>, String> {
+    ) -> Result<PickupInput<'a>, RollError> {
         let settings = (self.seams.settings)();
         let lanes = self
             .seams
             .lanes
             .lane_count()
-            .map_err(|error| format!("the lanes cannot be read: {error}"))?;
+            .map_err(|error| RollError::LanesUnreadable(Box::new(error)))?;
         Ok(PickupInput {
             lane,
             lane_commit,
@@ -837,7 +838,7 @@ impl RollCoordinator {
                 .and_then(|commit| rows.point_of(&commit));
             let decision = match self.input(&rows, None, table, master, &stop_first, false) {
                 Ok(input) => pickup::decide(&input),
-                Err(reason) => return JobCommit::Wait(reason),
+                Err(reason) => return JobCommit::Wait(reason.to_string()),
             };
             return match decision.answer {
                 Answer::Use(commit) => JobCommit::Use(commit),
@@ -851,7 +852,7 @@ impl RollCoordinator {
         let free = !self.seams.lanes.has_job(lane);
         let decision = match self.input(&rows, Some(lane), lane_commit, master, &stop_first, free) {
             Ok(input) => pickup::decide(&input),
-            Err(reason) => return JobCommit::Wait(reason),
+            Err(reason) => return JobCommit::Wait(reason.to_string()),
         };
         let commit = match decision.answer {
             Answer::Use(commit) => commit,
@@ -909,7 +910,7 @@ impl RollCoordinator {
         workflow: &str,
         commit: Option<&str>,
         outcome: JobOutcome,
-    ) -> Result<(), String> {
+    ) -> Result<(), RollError> {
         if !self.enabled() || outcome == JobOutcome::Other {
             return Ok(());
         }
@@ -933,7 +934,13 @@ impl RollCoordinator {
 
     /// The canary's job `run` failed: with class Definition the change is held and the healer
     /// alerted, keyed `canary:<workflow>:<failure key>`.
-    fn hold(&self, canary: CanaryRow, lane: &str, run: &str, workflow: &str) -> Result<(), String> {
+    fn hold(
+        &self,
+        canary: CanaryRow,
+        lane: &str,
+        run: &str,
+        workflow: &str,
+    ) -> Result<(), RollError> {
         let facts = self.seams.runs.facts(&self.project, run);
         let Some(facts) =
             facts.filter(|facts| facts.failure_class == Some(FailureClass::Definition))
@@ -963,7 +970,7 @@ impl RollCoordinator {
     /// Run `run` changed to Failed. A lane's failed job keeps its lane (halted) and its task, so
     /// its job end comes later or never; the application calls this from its run observer. The
     /// job's commit is the one its lane's row names for it.
-    pub fn run_failed(&self, run: &str) -> Result<(), String> {
+    pub fn run_failed(&self, run: &str) -> Result<(), RollError> {
         if !self.enabled() {
             return Ok(());
         }
@@ -987,7 +994,7 @@ impl RollCoordinator {
     }
 
     /// Verification passed for run `run` of `lane` on `commit`.
-    pub fn verification_passed(&self, lane: &str, commit: Option<&str>) -> Result<(), String> {
+    pub fn verification_passed(&self, lane: &str, commit: Option<&str>) -> Result<(), RollError> {
         if !self.enabled() {
             return Ok(());
         }
@@ -1009,7 +1016,7 @@ impl RollCoordinator {
         (at.seq >= canary.seq).then(|| canary.clone())
     }
 
-    fn count_pass(&self, rows: &Rows, mut canary: CanaryRow, note: &str) -> Result<(), String> {
+    fn count_pass(&self, rows: &Rows, mut canary: CanaryRow, note: &str) -> Result<(), RollError> {
         canary.passes += 1;
         canary.note = note.to_string();
         let needed = (self.seams.settings)().canary_jobs.max(1);
@@ -1030,7 +1037,7 @@ impl RollCoordinator {
             }
         }
         ops.push(put(CANARY_KEY, &canary));
-        self.store.commit(&ops)
+        Ok(self.store.commit(&ops)?)
     }
 
     /// The commit the routing table at `path` (relative to the definitions folder) is read at:
@@ -1073,9 +1080,9 @@ impl RollCoordinator {
         person: &str,
         reason: &str,
         author: Option<&RecordedAuthor>,
-    ) -> Result<String, String> {
+    ) -> Result<String, RollError> {
         if !self.enabled() {
-            return Err("supervision is off".into());
+            return Err(RollError::SupervisionOff);
         }
         {
             let _guard = self.guard();
@@ -1084,7 +1091,7 @@ impl RollCoordinator {
                 .changes
                 .iter()
                 .find(|change| change.seq == seq)
-                .ok_or_else(|| format!("change {seq} is not classified"))?;
+                .ok_or(RollError::NotClassified { seq })?;
             let taken_by: Vec<String> = rows
                 .lanes
                 .iter()
@@ -1110,15 +1117,15 @@ impl RollCoordinator {
     }
 
     /// The rows of the classified changes, in landing order.
-    pub fn changes(&self) -> Result<Vec<ChangeRow>, String> {
+    pub fn changes(&self) -> Result<Vec<ChangeRow>, RollError> {
         Ok(Rows::load(self.store.as_ref())?.changes)
     }
 
-    pub fn canary(&self) -> Result<Option<CanaryRow>, String> {
+    pub fn canary(&self) -> Result<Option<CanaryRow>, RollError> {
         Ok(Rows::load(self.store.as_ref())?.canary)
     }
 
-    pub fn fleet(&self) -> Result<Option<CommitAt>, String> {
+    pub fn fleet(&self) -> Result<Option<CommitAt>, RollError> {
         Ok(Rows::load(self.store.as_ref())?.fleet)
     }
 }
@@ -1187,7 +1194,7 @@ impl RollCoordinator {
         let stop_first = agreed_stop_first(&rows.stops);
         let decision = match self.input(&rows, Some(lane), lane_commit, master, &stop_first, true) {
             Ok(input) => pickup::decide(&input),
-            Err(reason) => return RerunCommit::Wait(reason),
+            Err(reason) => return RerunCommit::Wait(reason.to_string()),
         };
         match decision.answer {
             Answer::Use(commit) => {
@@ -1621,11 +1628,11 @@ pub fn install_roll(
 pub struct WriterLanes(pub Arc<StateWriter>);
 
 impl RollLanes for WriterLanes {
-    fn lane_count(&self) -> Result<usize, String> {
+    fn lane_count(&self) -> Result<usize, RollError> {
         self.0
             .read(bongos_lanes::read_state)
             .map(|state| state.lanes.len())
-            .map_err(|error| format!("{error:#}"))
+            .map_err(RollError::LaneCount)
     }
 
     fn table_commit(&self) -> Option<String> {
@@ -1652,10 +1659,9 @@ impl RollLanes for WriterLanes {
 pub struct ProjectRepoRoll(pub ProjectRepo);
 
 impl ProjectRepoRoll {
-    fn git(&self, args: &[&str]) -> Result<String, String> {
+    fn git(&self, args: &[&str]) -> Result<String, RollError> {
         let repository = &self.0.location().repository;
-        bongos_git::run_blocking(self.0.git().run(repository, args))
-            .map_err(|error| error.to_string())
+        bongos_git::run_blocking(self.0.git().run(repository, args)).map_err(RollError::Git)
     }
 
     /// The definitions-relative contents of `paths` and every workflow definition at `rev`.
@@ -1694,8 +1700,8 @@ impl RollRepo for ProjectRepoRoll {
             .map(|commit| commit.0)
     }
 
-    fn landings(&self) -> Result<Vec<Landing>, String> {
-        let history = self.0.history().map_err(|error| format!("{error:#}"))?;
+    fn landings(&self) -> Result<Vec<Landing>, RollError> {
+        let history = self.0.history().map_err(RollError::History)?;
         Ok(history
             .into_iter()
             .rev()
@@ -1718,7 +1724,7 @@ impl RollRepo for ProjectRepoRoll {
             .collect())
     }
 
-    fn details(&self, landing: &Landing) -> Result<LandingDetails, String> {
+    fn details(&self, landing: &Landing) -> Result<LandingDetails, RollError> {
         let commit = landing.commit.as_str();
         let log = self.git(&["log", "-1", "--format=%ct%n%B", commit])?;
         let (time, message) = log.split_once('\n').unwrap_or((log.as_str(), ""));

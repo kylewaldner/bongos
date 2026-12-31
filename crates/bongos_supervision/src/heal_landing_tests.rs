@@ -25,6 +25,7 @@ use serde_json::json;
 
 use crate::heal_check::{CheckContext, CheckTrees, HealCheckWork, run_check};
 use crate::heal_coordinator_tests::{FakeStore, Fixture, alert, facts};
+use crate::heal_error::HealError;
 use crate::heal_landing::{ChangeNow, HealChange, HealEnd, HealLandingSeam, HealRunRecord};
 use crate::heal_rows::{HealChangeKind, HealChangeRow, HealReviewRow, change_key, review_key};
 use crate::heal_seams::RunFacts;
@@ -58,15 +59,15 @@ pub(crate) struct FakeLanding {
 }
 
 impl HealLandingSeam for FakeLanding {
-    fn run(&self, _: &str, _: &str) -> Result<HealRunRecord, String> {
+    fn run(&self, _: &str, _: &str) -> Result<HealRunRecord, HealError> {
         self.record
             .lock()
             .unwrap()
             .clone()
-            .ok_or_else(|| "no run".into())
+            .ok_or_else(|| HealError::Failed(anyhow::anyhow!("no run")))
     }
 
-    fn change(&self, _: &str, _: &str) -> Result<HealChange, String> {
+    fn change(&self, _: &str, _: &str) -> Result<HealChange, HealError> {
         Ok(HealChange {
             change_id: CHANGE.into(),
             files: self.files.lock().unwrap().clone(),
@@ -74,7 +75,7 @@ impl HealLandingSeam for FakeLanding {
         })
     }
 
-    fn land(&self, _: &str, change_id: &str, meta: ChangeMeta) -> Result<(), String> {
+    fn land(&self, _: &str, change_id: &str, meta: ChangeMeta) -> Result<(), HealError> {
         let row = self
             .store
             .lock()
@@ -98,7 +99,7 @@ impl HealLandingSeam for FakeLanding {
         *self.stopped.lock().unwrap()
     }
 
-    fn review_again(&self, _: &str, heal: &ActiveHeal, change_id: &str) -> Result<(), String> {
+    fn review_again(&self, _: &str, heal: &ActiveHeal, change_id: &str) -> Result<(), HealError> {
         self.reviews
             .lock()
             .unwrap()
@@ -672,6 +673,26 @@ fn heal_never_safe_change_marked_safe_is_landed_again_without_the_mark() {
 }
 
 #[test]
+fn heal_refusal_of_another_check_naming_the_mark_keeps_the_mark() {
+    let (fixture, _) = requested(true);
+    let end = event(
+        &fixture,
+        LandingEvent::Refused {
+            reasons: vec![
+                "checks: the compatibility-mark check passed but the build failed".into(),
+            ],
+        },
+    );
+    assert!(matches!(&end, HealEnd::Escalated { .. }), "{end:?}");
+    let landing = fixture
+        .coordinator
+        .active_heal("build")
+        .unwrap()
+        .and_then(|active| active.landing);
+    assert!(!landing.is_some_and(|landing| landing.mark_dropped));
+}
+
+#[test]
 fn heal_other_refusal_escalates_and_leaves_a_proposal() {
     let (fixture, _) = requested(false);
     let end = event(
@@ -750,7 +771,7 @@ fn heal_conflict_keeps_the_working_copy_as_a_proposal() {
 fn heal_waiting_gets_a_new_review_only_while_review_rounds_remain() {
     let (fixture, heal_id) = requested(false);
     let waiting = LandingEvent::Waiting {
-        reason: "the digest no longer matches".into(),
+        reason: bongos_project_repo::LandingWait::relayed("the digest no longer matches".into()),
         approvals: 0,
     };
     assert_eq!(
@@ -924,7 +945,7 @@ fn heal_restart_after_the_mark_was_dropped_requests_landing_without_it() {
 fn heal_restart_while_reviewing_with_no_run_going_reviews_again_once() {
     let (fixture, heal_id) = requested(false);
     let waiting = LandingEvent::Waiting {
-        reason: "the digest no longer matches".into(),
+        reason: bongos_project_repo::LandingWait::relayed("the digest no longer matches".into()),
         approvals: 0,
     };
     assert_eq!(
@@ -975,4 +996,31 @@ fn heal_review_in_a_fix_session_never_lands() {
     assert!(matches!(&end, HealEnd::Escalated { .. }), "{end:?}");
     assert_eq!(review_row(&fixture), None);
     assert_eq!(change_row(&fixture).unwrap().kind, HealChangeKind::Proposal);
+}
+
+#[test]
+fn no_landing_errors_keep_their_text() {
+    use crate::heal_landing::NoLanding;
+
+    let seam = NoLanding;
+    let text = |error: HealError| error.to_string();
+    assert_eq!(
+        text(seam.run("p", "r1").unwrap_err()),
+        "the state of heal run r1 cannot be read"
+    );
+    assert_eq!(
+        text(seam.change("p", "h1").unwrap_err()),
+        "the change of h1 cannot be read"
+    );
+    assert_eq!(
+        text(
+            seam.land(
+                "p",
+                "c1",
+                ChangeMeta::new("s".to_string(), bongos_work_model::Author::healer("healer"))
+            )
+            .unwrap_err()
+        ),
+        "landing c1 is not available"
+    );
 }
