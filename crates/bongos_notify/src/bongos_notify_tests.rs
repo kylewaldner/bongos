@@ -208,6 +208,171 @@ fn a_burst_fires_its_timer_once(cx: &mut TestAppContext) {
     assert_eq!(harness.sink.delivered().len(), 1);
 }
 
+/// Sends `events` through `notifier` on a real background thread and waits for it to finish.
+fn send_on_thread(notifier: &Notifier, events: Vec<Event>) -> std::thread::JoinHandle<()> {
+    let notifier = notifier.clone();
+    std::thread::spawn(move || {
+        for event in events {
+            notifier.send(event);
+        }
+    })
+}
+
+fn keyed(source: Source, key: &str, body: &str) -> Event {
+    Event {
+        body: body.to_string(),
+        ..event(source, key)
+    }
+}
+
+/// A host with a window attached forwards every event, so the forwarder sees arrival order.
+fn record_forwarded(cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
+    let forwarded = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        set_presence_provider(cx, Box::new(|_| Presence::Host { window_clients: 1 }));
+        let forwarded = forwarded.clone();
+        set_forwarder(
+            cx,
+            Box::new(move |event, _| forwarded.borrow_mut().push(event.key)),
+        );
+    });
+    forwarded
+}
+
+fn keys(prefix: &str) -> Vec<String> {
+    (0..20).map(|n| format!("{prefix}{n}")).collect()
+}
+
+fn lane_events(prefix: &str) -> Vec<Event> {
+    keys(prefix)
+        .iter()
+        .map(|key| event(Source::LaneGates, key))
+        .collect()
+}
+
+#[test]
+fn the_handle_is_shareable_across_threads() {
+    fn shareable<T: Clone + Send + Sync + 'static>() {}
+    shareable::<Notifier>();
+}
+
+// The test scheduler rejects a wake from a foreign thread, so in these tests every thread's sends
+// finish before the main thread first runs the draining task.
+
+#[gpui::test]
+fn sends_from_threads_arrive_in_send_order(cx: &mut TestAppContext) {
+    let _harness = setup(Some(on()), cx);
+    let forwarded = record_forwarded(cx);
+    let notifier = cx.update(|cx| Notifier::from_app(cx));
+
+    // Thread B starts once thread A's sends are done, so the whole order is fixed.
+    send_on_thread(&notifier, lane_events("a")).join().unwrap();
+    send_on_thread(&notifier, lane_events("b")).join().unwrap();
+    cx.run_until_parked();
+    let mut expected = keys("a");
+    expected.extend(keys("b"));
+    assert_eq!(*forwarded.borrow(), expected);
+}
+
+#[gpui::test]
+fn interleaved_sends_keep_each_threads_order(cx: &mut TestAppContext) {
+    let _harness = setup(Some(on()), cx);
+    let forwarded = record_forwarded(cx);
+    let notifier = cx.update(|cx| Notifier::from_app(cx));
+
+    let first = send_on_thread(&notifier, lane_events("p"));
+    let second = send_on_thread(&notifier, lane_events("q"));
+    first.join().unwrap();
+    second.join().unwrap();
+    cx.run_until_parked();
+    let arrived = forwarded.borrow().clone();
+    assert_eq!(arrived.len(), 40);
+    for prefix in ["p", "q"] {
+        let own: Vec<String> = arrived
+            .iter()
+            .filter(|key| key.starts_with(prefix))
+            .cloned()
+            .collect();
+        assert_eq!(own, keys(prefix));
+    }
+}
+
+#[gpui::test]
+fn sends_from_threads_go_through_dedupe_and_bursts_like_notify(cx: &mut TestAppContext) {
+    let thread_a = vec![
+        keyed(Source::LaneGates, "a", "lane a"),
+        keyed(Source::LaneGates, "b", "lane b"),
+        keyed(Source::LaneGates, "b", "lane b again"),
+        keyed(Source::Inbox, "k", "from a"),
+    ];
+    let thread_b = vec![
+        keyed(Source::LaneGates, "c", "lane c"),
+        keyed(Source::LaneGates, "a", "lane a again"),
+        keyed(Source::Inbox, "k", "from b"),
+    ];
+
+    let harness = setup(Some(on()), cx);
+    let notifier = cx.update(|cx| Notifier::from_app(cx));
+    send_on_thread(&notifier, thread_a.clone()).join().unwrap();
+    send_on_thread(&notifier, thread_b.clone()).join().unwrap();
+    cx.run_until_parked();
+
+    // The same events through `notify` directly, in another app on the same executor.
+    let mut direct_cx = cx.new_app();
+    let direct = setup(Some(on()), &mut direct_cx);
+    direct_cx.update(|cx| {
+        for event in thread_a.into_iter().chain(thread_b) {
+            notify(event, cx);
+        }
+    });
+
+    // Both fake clocks move before the shared executor fires the burst timers.
+    direct.clock.advance(BURST_WINDOW);
+    advance(&harness, BURST_WINDOW, cx);
+
+    let sorted = |harness: &Harness| {
+        let mut bodies = bodies(harness);
+        bodies.sort();
+        bodies
+    };
+    // Repeated keys are dropped (the first sender wins) and each source's burst is one notification.
+    assert_eq!(sorted(&harness), ["3 lanes need you", "from a"]);
+    assert_eq!(sorted(&harness), sorted(&direct));
+}
+
+#[gpui::test]
+fn a_send_before_init_is_dropped_and_logged_once(cx: &mut TestAppContext) {
+    let early = cx.update(|cx| Notifier::from_app(cx));
+    early.send(event(Source::LaneGates, "a"));
+    early.send(event(Source::LaneGates, "b"));
+    assert_eq!(early.drop_log_lines(), 1);
+    assert!(early.is_closed());
+
+    let harness = setup(Some(on()), cx);
+    advance(&harness, BURST_WINDOW * 2, cx);
+    assert!(harness.sink.delivered().is_empty());
+}
+
+#[gpui::test]
+fn dropping_the_app_ends_the_task(cx: &mut TestAppContext) {
+    let mut app_cx = cx.new_app();
+    let _harness = setup(Some(on()), &mut app_cx);
+    let notifier = app_cx.update(|cx| Notifier::from_app(cx));
+    notifier.send(event(Source::LaneGates, "a"));
+    app_cx.run_until_parked();
+    assert!(!notifier.is_closed());
+
+    // The handle outlives the app, yet the task stops and lets go of its receiver.
+    let app = Rc::downgrade(&app_cx.app);
+    drop(app_cx);
+    assert!(app.upgrade().is_none(), "the app is still alive");
+    cx.run_until_parked();
+    assert!(notifier.is_closed());
+    notifier.send(event(Source::LaneGates, "b"));
+    notifier.send(event(Source::LaneGates, "c"));
+    assert_eq!(notifier.drop_log_lines(), 1);
+}
+
 #[gpui::test]
 async fn the_test_needs_the_master_switch_and_reports_reasons(cx: &mut TestAppContext) {
     let harness = setup(Some(Policy::default()), cx);

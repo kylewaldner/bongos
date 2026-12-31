@@ -21,6 +21,9 @@ pub use bongos_notify_model::{
 };
 use fs::Fs;
 use futures::StreamExt as _;
+use futures::channel::mpsc::UnboundedSender;
+use futures::channel::oneshot;
+use futures::future::{self, Either};
 use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task, actions};
 use settings::{Settings as _, update_settings_file_with_completion};
 
@@ -39,7 +42,7 @@ actions!(
 
 /// The notifier of this process: what was seen, the open bursts and their timers, and the sink.
 /// Its state lives on the main thread; dropping it drops the pending timers.
-pub struct Notifier {
+struct NotifierState {
     clock: Arc<dyn Clock>,
     /// The clock's monotonic instant when the notifier was set up.
     start: Instant,
@@ -52,12 +55,103 @@ pub struct Notifier {
     last_test_seq: u64,
 }
 
-impl Global for Notifier {}
+impl Global for NotifierState {}
 
-impl Notifier {
+impl NotifierState {
     /// The time since the notifier was set up, on the clock's monotonic instants.
     fn elapsed(&self) -> Duration {
         self.clock.monotonic().saturating_duration_since(self.start)
+    }
+}
+
+/// An event on its way from any thread to the main thread.
+struct Delivery {
+    event: Event,
+}
+
+/// The handle for background threads: [`Notifier::send`] hands an event to the main thread, which
+/// takes it through [`notify`] (presence, policy, dedupe and bursts) in the order it arrived.
+#[derive(Clone)]
+pub struct Notifier {
+    /// `None` for a handle taken before [`init`].
+    sender: Option<UnboundedSender<Delivery>>,
+    /// Set once a dropped event is logged, so a handle logs at most one line.
+    drop_logged: Arc<AtomicBool>,
+    #[cfg(test)]
+    drop_log_lines: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Notifier {
+    fn new(sender: Option<UnboundedSender<Delivery>>) -> Self {
+        Self {
+            sender,
+            drop_logged: Arc::default(),
+            #[cfg(test)]
+            drop_log_lines: Arc::default(),
+        }
+    }
+
+    /// The handle of this app; before [`init`] its events are dropped.
+    pub fn from_app(cx: &App) -> Notifier {
+        cx.try_global::<NotifierChannel>()
+            .map(|channel| channel.notifier.clone())
+            .unwrap_or_else(|| Notifier::new(None))
+    }
+
+    /// Hands `event` to the main thread, from any thread. With no notifier set up, or once the app
+    /// is gone, the event is dropped and the first drop is logged.
+    pub fn send(&self, event: Event) {
+        let sent = self
+            .sender
+            .as_ref()
+            .is_some_and(|sender| sender.unbounded_send(Delivery { event }).is_ok());
+        if !sent && !self.drop_logged.swap(true, Ordering::SeqCst) {
+            #[cfg(test)]
+            self.drop_log_lines.fetch_add(1, Ordering::SeqCst);
+            log::warn!(
+                "notifications: the notifier is not running; dropping events from this handle"
+            );
+        }
+    }
+
+    /// Whether nothing drains this handle's events any more.
+    #[cfg(test)]
+    fn is_closed(&self) -> bool {
+        self.sender.as_ref().is_none_or(|sender| sender.is_closed())
+    }
+
+    /// How many lines this handle logged about dropped events.
+    #[cfg(test)]
+    fn drop_log_lines(&self) -> usize {
+        self.drop_log_lines.load(Ordering::SeqCst)
+    }
+}
+
+/// The app's handle, and what ends the task that drains it when the app drops.
+struct NotifierChannel {
+    notifier: Notifier,
+    _stop: oneshot::Sender<()>,
+}
+
+impl Global for NotifierChannel {}
+
+/// Starts the task that takes each sent event, in arrival order, through [`notify`] on the main
+/// thread. It ends when the app drops, even while background threads still hold handles.
+fn notifier_channel(cx: &mut App) -> NotifierChannel {
+    let (sender, mut receiver) = futures::channel::mpsc::unbounded::<Delivery>();
+    let (stop_sender, mut stop) = oneshot::channel::<()>();
+    cx.spawn(async move |cx| {
+        // The stop signal is polled first, so no event reaches an app that is gone.
+        while let Either::Right((Some(delivery), _)) =
+            future::select(&mut stop, receiver.next()).await
+        {
+            cx.update(|cx| notify(delivery.event, cx));
+        }
+    })
+    .detach();
+    NotifierChannel {
+        notifier: Notifier::new(Some(sender)),
+        _stop: stop_sender,
     }
 }
 
@@ -235,10 +329,13 @@ fn toggle(cx: &mut App) {
     .detach();
 }
 
-/// Sets up the notifier with the given clock and sink.
+/// Sets up the notifier with the given clock and sink, and the [`Notifier`] handle that background
+/// threads send through.
 pub fn init_with(clock: Arc<dyn Clock>, sink: Arc<dyn NotificationSink>, cx: &mut App) {
     register_actions(cx);
-    cx.set_global(Notifier {
+    let channel = notifier_channel(cx);
+    cx.set_global(channel);
+    cx.set_global(NotifierState {
         start: clock.monotonic(),
         clock,
         sink,
@@ -311,10 +408,10 @@ fn route(event: Event, presence: Presence, cx: &mut App) {
 
 /// Takes a fresh event into its source's burst, opening the burst's timer if it has none.
 fn accept(event: Event, cx: &mut App) {
-    if !cx.has_global::<Notifier>() {
+    if !cx.has_global::<NotifierState>() {
         return;
     }
-    cx.update_global::<Notifier, _>(|notifier, cx| {
+    cx.update_global::<NotifierState, _>(|notifier, cx| {
         let now = notifier.elapsed();
         if !notifier.dedupe.check(&event.key, now) {
             return;
@@ -338,11 +435,11 @@ fn start_timer(source: Source, after: Duration, cx: &mut App) -> Task<()> {
 
 /// The timer of `source` fired: every burst that is due becomes one notification.
 fn flush(source: Source, cx: &mut App) {
-    if !cx.has_global::<Notifier>() {
+    if !cx.has_global::<NotifierState>() {
         return;
     }
     let policy = policy(cx);
-    let due = cx.update_global::<Notifier, _>(|notifier, cx| {
+    let due = cx.update_global::<NotifierState, _>(|notifier, cx| {
         // This runs inside the timer's own task, which must finish rather than be dropped.
         if let Some(timer) = notifier.timers.remove(&source) {
             timer.detach();
@@ -370,7 +467,7 @@ fn flush(source: Source, cx: &mut App) {
 }
 
 fn deliver(notification: Notification, cx: &mut App) {
-    let Some(notifier) = cx.try_global::<Notifier>() else {
+    let Some(notifier) = cx.try_global::<NotifierState>() else {
         return;
     };
     let sink = notifier.sink.clone();
@@ -391,10 +488,10 @@ fn deliver(notification: Notification, cx: &mut App) {
 /// Sends the test notification, skipping the source switches, focus, dedupe and bursts; it
 /// needs only the master switch. The outcome also lands in [`LastTest`].
 pub fn send_test(cx: &mut App) -> Task<Result<(), Undelivered>> {
-    if !cx.has_global::<Notifier>() {
+    if !cx.has_global::<NotifierState>() {
         return Task::ready(Err(Undelivered::Off));
     }
-    let notifier = cx.global_mut::<Notifier>();
+    let notifier = cx.global_mut::<NotifierState>();
     notifier.last_test_seq += 1;
     let seq = notifier.last_test_seq;
     let sink = notifier.sink.clone();
