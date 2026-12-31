@@ -194,7 +194,11 @@ string_results = 3
 text_matches = 0
 
 [crates.bongos_review]
-string_results = 17
+string_results = 4
+text_matches = 0
+
+[crates.bongos_review_ui]
+string_results = 13
 text_matches = 0
 
 [crates.bongos_runners]
