@@ -374,7 +374,7 @@ impl ChecksEngine {
     /// Starts the check of `job`, or answers it at once when it cannot run here.
     pub(crate) fn start_landing(&mut self, job: LandingJob, cx: &mut Context<Self>) {
         let settings = TaskChecksSettings::get_global(cx).clone();
-        let refusal = if self.drained {
+        let refusal = if self.is_drained() {
             Some(MOVING_TO_HOST.to_string())
         } else if !settings.enabled {
             Some(CHECKS_OFF.to_string())
