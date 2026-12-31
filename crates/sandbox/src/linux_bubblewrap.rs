@@ -1113,7 +1113,7 @@ mod tests {
 
         for network in [NetworkAccess::None, NetworkAccess::All] {
             let args = build(network);
-            assert!(!args.iter().any(|arg| *arg == bridge_str));
+            assert!(!args.contains(&bridge_str));
         }
     }
 
