@@ -1,1 +1,3 @@
-pub fn notify() { bongos_notify::notify(); }
+pub fn notify() {
+    bongos_notify::notify();
+}

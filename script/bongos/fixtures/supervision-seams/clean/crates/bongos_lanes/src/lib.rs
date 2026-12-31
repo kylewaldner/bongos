@@ -1,1 +1,3 @@
-fn f() { bongos_notify::notify(e, cx); }
+fn f() {
+    bongos_notify::notify(e, cx);
+}
