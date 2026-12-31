@@ -34,32 +34,39 @@ pub struct Entry {
     pub first_seen: Option<String>,
     pub evidence: Vec<String>,
     pub item: Option<String>,
+    /// The platform the entry is for; the registry file names none, so it is the default.
+    pub platform: Platform,
     /// The line of the entry's table in the file.
     pub line: usize,
 }
 
 impl Registry {
-    /// The entry for exactly this check and key: byte-equal, with no trimming, case folding,
-    /// prefix match or other normalization.
-    pub fn lookup(&self, check: &str, key: &str) -> Option<&Entry> {
-        self.tests
-            .iter()
-            .find(|entry| entry.check == check && entry.key == key)
+    /// The entry for exactly this check and key on this platform: byte-equal, with no trimming,
+    /// case folding, prefix match or other normalization. An entry of another platform is ignored.
+    pub fn lookup(&self, id: &FlakeId, platform: Platform) -> Option<&Entry> {
+        self.tests.iter().find(|entry| {
+            entry.platform == platform && entry.check == id.check && entry.key == id.key
+        })
     }
-}
 
-/// `"flaky-"` and the first 16 hex digits of the SHA-256 of `check`, a 0 byte and `key`.
-pub fn signature(check: &str, key: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(check.as_bytes());
-    hasher.update([0u8]);
-    hasher.update(key.as_bytes());
-    let digest = hasher.finalize();
-    let mut out = String::from("flaky-");
-    for byte in digest.iter().take(8) {
-        out.push_str(&format!("{byte:02x}"));
+    /// `"flaky-"` and the first 16 hex digits of the SHA-256 of the check, a 0 byte and the key.
+    /// The default platform adds nothing to the hash, so its signature is the one always written.
+    pub fn signature(id: &FlakeId, platform: Platform) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(id.check.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(id.key.as_bytes());
+        if !platform.is_default() {
+            hasher.update([0u8]);
+            hasher.update(format!("{platform:?}").as_bytes());
+        }
+        let digest = hasher.finalize();
+        let mut out = String::from("flaky-");
+        for byte in digest.iter().take(8) {
+            out.push_str(&format!("{byte:02x}"));
+        }
+        out
     }
-    out
 }
 
 #[derive(Deserialize)]
@@ -242,6 +249,7 @@ pub fn parse(text: &str) -> (Registry, Vec<Finding>) {
             first_seen,
             evidence,
             item,
+            platform: Platform::default(),
             line,
         });
     }
@@ -455,7 +463,8 @@ pub fn rows(
         .tests
         .iter()
         .map(|entry| {
-            let signature = signature(&entry.check, &entry.key);
+            let signature =
+                Registry::signature(&FlakeId::new(&entry.check, &entry.key), Platform::default());
             let history = histories.get(&signature).map_or(&[][..], Vec::as_slice);
             FlakyRow {
                 check: entry.check.clone(),
@@ -527,9 +536,10 @@ pub struct PlanInput<'a> {
 }
 
 fn registered_signature(registry: &Registry, check: &str, key: &str) -> (bool, String) {
-    match registry.lookup(check, key) {
-        Some(entry) => (true, signature(&entry.check, &entry.key)),
-        None => (false, signature(check, key)),
+    let id = FlakeId::new(check, key);
+    match registry.lookup(&id, Platform::default()) {
+        Some(entry) => (true, Registry::signature(&id, entry.platform)),
+        None => (false, Registry::signature(&id, Platform::default())),
     }
 }
 
@@ -542,7 +552,11 @@ fn is_over(history: &FlakeHistory, signature: &str, policy: &FlakyPolicy) -> boo
 fn unregistered_count(registry: &Registry, check: &str, failing: &[String]) -> usize {
     failing
         .iter()
-        .filter(|key| registry.lookup(check, key).is_none())
+        .filter(|key| {
+            registry
+                .lookup(&FlakeId::new(check, key), Platform::default())
+                .is_none()
+        })
         .count()
 }
 
@@ -774,6 +788,19 @@ pub enum Platform {
     #[default]
     #[serde(rename = "linux-x86_64")]
     LinuxX86_64,
+    /// A platform no entry is for, so a test can tell one platform's entry from another's.
+    #[cfg(test)]
+    #[serde(rename = "test-other")]
+    TestOther,
+}
+
+impl FlakeId {
+    pub fn new(check: impl AsRef<str>, key: impl AsRef<str>) -> Self {
+        FlakeId {
+            check: check.as_ref().to_owned(),
+            key: key.as_ref().to_owned(),
+        }
+    }
 }
 
 impl Platform {

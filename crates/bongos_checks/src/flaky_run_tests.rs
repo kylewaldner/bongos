@@ -16,7 +16,9 @@ use bongos_checks_model::effective::{Declared, Row, Source};
 use bongos_checks_model::evidence::{
     CheckState, Current, EvidenceRecord, Params, RowStatus, Scope, StartedBy, TreeKind, row_status,
 };
-use bongos_checks_model::flaky::{self, FlakyOutcome, TestOutcome, TestVerdict};
+use bongos_checks_model::flaky::{
+    self, FlakeId, FlakyOutcome, Platform, Registry, TestOutcome, TestVerdict,
+};
 use bongos_checks_model::verdict::{Exit, NoVerdictReason, Verdict};
 use bongos_project_repo::{ProjectRepo, StateWriter};
 use futures::executor::block_on;
@@ -1015,7 +1017,7 @@ fn first_time_flakes_past_the_cap_are_not_accepted_in_the_order_of_the_failing_l
             .map(|key| TestOutcome {
                 check: CHECK.to_string(),
                 key: key.to_string(),
-                signature: flaky::signature(CHECK, key),
+                signature: Registry::signature(&FlakeId::new(CHECK, key), Platform::default()),
                 verdict: if *key == RETRY {
                     TestVerdict::KnownNotRerun
                 } else {
@@ -1360,7 +1362,10 @@ fn a_registered_test_is_known_under_every_shard_and_its_reruns_carry_the_shard()
             },
             "shard {shard}"
         );
-        assert_eq!(outcome.tests[0].signature, flaky::signature(CHECK, RETRY));
+        assert_eq!(
+            outcome.tests[0].signature,
+            Registry::signature(&FlakeId::new(CHECK, RETRY), Platform::default())
+        );
         let expected: Vec<Params> = (1..=3)
             .map(|n| Params {
                 repeat_index: Some(n),

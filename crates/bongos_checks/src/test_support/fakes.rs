@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_checks_model::flaky::{self, Registry};
+use bongos_checks_model::flaky::{self, FlakeId, Platform, Registry};
 use bongos_project_repo::{ProjectRepo, StateWriter};
 use bongos_project_repo_model::{Author, ChangeMeta};
 use bongos_workflow::RunId;
@@ -895,16 +895,22 @@ fn proof_seen(state: &RegistryState, text: Option<&str>) -> Option<Vec<String>> 
     let changed = landing
         .tests
         .iter()
-        .find(|entry| master.lookup(&entry.check, &entry.key) != Some(entry))
+        .find(|entry| {
+            master.lookup(&FlakeId::new(&entry.check, &entry.key), Platform::default())
+                != Some(entry)
+        })
         .or_else(|| {
-            landing
-                .tests
-                .iter()
-                .find(|entry| master.lookup(&entry.check, &entry.key).is_none())
+            landing.tests.iter().find(|entry| {
+                master
+                    .lookup(&FlakeId::new(&entry.check, &entry.key), Platform::default())
+                    .is_none()
+            })
         });
     changed.and_then(|entry| {
-        let signature = flaky::signature(&entry.check, &entry.key);
-        let kind = match master.lookup(&entry.check, &entry.key) {
+        let signature =
+            Registry::signature(&FlakeId::new(&entry.check, &entry.key), Platform::default());
+        let kind = match master.lookup(&FlakeId::new(&entry.check, &entry.key), Platform::default())
+        {
             None => ChangeKind::Add,
             Some(_) => ChangeKind::Relink,
         };

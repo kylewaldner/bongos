@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use bongos_checks_model::bundle::{EvidenceBundle, HistoryEntry};
 use bongos_checks_model::evidence::{EvidenceRecord, StartedBy};
-use bongos_checks_model::flaky::{self, FlakeHistory, FlakyOutcome, TestOutcome, TestVerdict};
+use bongos_checks_model::flaky::{
+    self, FlakeHistory, FlakeId, FlakyOutcome, Platform, Registry, TestOutcome, TestVerdict,
+};
 use bongos_checks_model::section::Tone;
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::StateWriter;
@@ -102,7 +104,7 @@ exit 1
 const LABEL: &str = "branch 2 of 'shard'";
 
 fn signature(check: &str) -> String {
-    flaky::signature(check, "billing::retry")
+    Registry::signature(&FlakeId::new(check, "billing::retry"), Platform::default())
 }
 
 /// A world whose task `l1` runs [`CHECKS`] with [`REGISTRY`] at master, the flaky registry on

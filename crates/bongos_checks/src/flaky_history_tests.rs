@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use bongos_checks_model::decl::{CheckDecl, FlakyDecl, FlakyPolicy};
 use bongos_checks_model::evidence::{EvidenceRecord, Params, Scope, StartedBy};
-use bongos_checks_model::flaky::{self, TestVerdict, over_threshold};
+use bongos_checks_model::flaky::{self, FlakeId, Platform, Registry, TestVerdict, over_threshold};
 use bongos_checks_model::verdict::{Exit, Verdict};
 use bongos_project_repo::{ProjectRepo, StateWriter};
 use futures::executor::block_on;
@@ -92,7 +92,7 @@ fn finished(fx: &Fixture, id: &str, verdict: Verdict, failing: &[&str]) -> Evide
 }
 
 fn signature(key: &str) -> String {
-    flaky::signature(CHECK, key)
+    Registry::signature(&FlakeId::new(CHECK, key), Platform::default())
 }
 
 fn outcomes(fx: &Fixture, key: &str) -> Option<Vec<bool>> {

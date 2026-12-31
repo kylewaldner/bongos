@@ -74,8 +74,8 @@ use std::time::{Duration, Instant};
 use bongos_checks_model::decl::{CheckDecl, FlakyPolicy, Severity};
 use bongos_checks_model::evidence::{EvidenceRecord, Params, StartedBy, TreeKind};
 use bongos_checks_model::flaky::{
-    self, ClassifyInput, FlakeHistory, FlakyOutcome, PlanInput, REGISTRY_PATH, Registry, Rerun,
-    RerunPlan, RerunResult, TestVerdict,
+    self, ClassifyInput, FlakeHistory, FlakeId, FlakyOutcome, PlanInput, Platform, REGISTRY_PATH,
+    Registry, Rerun, RerunPlan, RerunResult, TestVerdict,
 };
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::StateWriter;
@@ -166,8 +166,12 @@ where
     let signatures: Vec<String> = record
         .failing
         .iter()
-        .filter(|key| registry.lookup(&record.check, key).is_some())
-        .map(|key| flaky::signature(&record.check, key))
+        .filter(|key| {
+            registry
+                .lookup(&FlakeId::new(&record.check, key), Platform::default())
+                .is_some()
+        })
+        .map(|key| Registry::signature(&FlakeId::new(&record.check, key), Platform::default()))
         .collect();
     let history = history_for(failed.writer, signatures.iter().map(String::as_str));
     let skipped = near_limit(&failed, &registry, &policy);
@@ -220,7 +224,9 @@ where
             };
         } else if parameterized
             && !failed.slices
-            && registry.lookup(&record.check, &test.key).is_none()
+            && registry
+                .lookup(&FlakeId::new(&record.check, &test.key), Platform::default())
+                .is_none()
         {
             test.verdict = TestVerdict::NotAccepted {
                 why: NOT_REGISTERED.to_string(),
@@ -394,7 +400,9 @@ fn reruns_alone_in_slice(failed: &FailedRow<'_>, registry: &Registry, key: &str)
     let record = failed.record;
     record.variant.params.is_some()
         && failed.slices
-        && registry.lookup(&record.check, key).is_none()
+        && registry
+            .lookup(&FlakeId::new(&record.check, key), Platform::default())
+            .is_none()
 }
 
 /// What the rerun record `ran` of `key` of `failed`'s record shows ([`RerunResult::of`]), except
@@ -437,7 +445,10 @@ fn judged(record: &EvidenceRecord, registry: &Registry, key: &str, slices: bool)
     match &record.variant.params {
         None => true,
         Some(params) => {
-            (slices && !params.flaky_rerun) || registry.lookup(&record.check, key).is_some()
+            (slices && !params.flaky_rerun)
+                || registry
+                    .lookup(&FlakeId::new(&record.check, key), Platform::default())
+                    .is_some()
         }
     }
 }
@@ -754,7 +765,11 @@ pub(crate) fn cap_first_time(
     let mut accepted = 0u32;
     let unregistered = failing
         .iter()
-        .filter(|key| registry.lookup(check, key).is_none())
+        .filter(|key| {
+            registry
+                .lookup(&FlakeId::new(check, key), Platform::default())
+                .is_none()
+        })
         .count();
     for key in failing {
         let Some(test) = outcome.tests.iter_mut().find(|test| test.key == *key) else {
