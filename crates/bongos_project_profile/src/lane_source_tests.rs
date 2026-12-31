@@ -826,7 +826,7 @@ async fn a_profile_worktree_root_wins_over_the_settings_and_reports_the_profile(
     cx: &mut TestAppContext,
 ) {
     use bongos_lanes::{LocationInputs, RepositoryPlace, binding_of, resolve_lane};
-    use bongos_work_engine::root_resolvers::WorktreeRootResolvers;
+    use bongos_work_engine::WorktreeRootResolvers;
     use bongos_work_model::worktree_path::{Source, TemplateLayer};
     use settings::SettingsStore;
 

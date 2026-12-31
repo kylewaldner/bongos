@@ -247,10 +247,7 @@ pub fn init(cx: &mut App) {
         cx,
     );
     cx.set_global(runs.clone());
-    bongos_work_engine::root_resolvers::WorktreeRootResolvers::register(
-        Arc::new(LaneRootResolver),
-        cx,
-    );
+    bongos_work_engine::WorktreeRootResolvers::register(Arc::new(LaneRootResolver), cx);
     bongos_work_engine::overview::RootLayers::register(roots::open_project_root_layer, cx);
     let trees = LaneTaskTrees::new(
         runs,

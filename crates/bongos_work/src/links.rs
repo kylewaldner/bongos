@@ -435,16 +435,12 @@ fn show_blockers(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
             let Some(tree) = ready(workspace, cx) else {
                 return;
             };
-            let sources = cx
-                .try_global::<BlockerSources>()
-                .cloned()
-                .unwrap_or_default();
             let text = {
                 let app: &gpui::App = cx;
                 blockers_text_with(
                     &tree,
                     &id,
-                    &|project, task, top| sources.standing(project, task, top, app),
+                    &|project, task, top| BlockerSources::standing(project, task, top, app),
                     &|project, task| crate::wait_arrival::task_arrival(project, task, app),
                 )
             };

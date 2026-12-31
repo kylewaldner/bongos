@@ -30,10 +30,10 @@ use util::ResultExt as _;
 
 use crate::branch_sync::{self, BaseSource, Cut, SyncError, SyncTarget};
 use crate::group_settings::TaskGroupsSettings;
+use crate::registry_engine::{TaskStartHooks, WorktreeRootResolvers};
 use crate::repositories_engine::{RepositorySource, resolve_repository};
-use crate::root_resolvers::WorktreeRootResolvers;
+use crate::seam_types::TaskStarted;
 use crate::settings::Repository;
-use crate::start_hooks::{TaskStartHooks, TaskStarted};
 use crate::{WorkSettings, WorkStore};
 
 /// The directory under a repository's root that held the worktrees of its tasks before the

@@ -25,9 +25,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_registry::{LocalRegistry, LocalSlot, Registry};
+use bongos_work_model::commands::Change;
 use bongos_work_model::rollup::{self, Rollup};
+use bongos_work_model::store::{Project, WorkTree};
+use bongos_work_model::worktree_path::Source;
 use gpui::{App, Context, Global};
 
+use crate::seam_types::{
+    BlockerSource, DefinitionWriter, ProjectSource, Standing, TaskStartHook, TaskStarted,
+    WorktreeRootResolver, failure_message,
+};
 use crate::{WorkStore, WorkStoreEvent};
 
 /// Everything other features register into the work engine, in one global. Created on first use
@@ -43,6 +50,17 @@ pub struct WorkEngineExtensions {
     pub done_hold_refreshers: Arc<Registry<dyn DoneHoldRefresher>>,
     pub view_opened_observers: LocalRegistry<dyn Fn(&mut App)>,
     pub builtin_chips: LocalSlot<fn(&mut App)>,
+    /// Asked in registration order; the first standing wins.
+    pub blocker_sources: LocalRegistry<dyn BlockerSource>,
+    /// Asked in registration order; the first answer wins.
+    pub worktree_root_resolvers: Registry<dyn WorktreeRootResolver>,
+    /// Run in registration order after a start succeeded, off the main thread, from a snapshot.
+    pub task_start_hooks: Registry<dyn TaskStartHook>,
+    /// Shared with the store's background reader, so a source added after the store started is
+    /// seen by its next reload.
+    pub project_sources: Arc<Registry<dyn ProjectSource>>,
+    /// Shared with the store's background writer.
+    pub definition_writers: Arc<Registry<dyn DefinitionWriter>>,
 }
 
 impl WorkEngineExtensions {
@@ -279,6 +297,191 @@ impl DoneHolds {
     }
 }
 
+/// The blocker sources. A namespace for the global registry.
+pub struct BlockerSources;
+
+impl BlockerSources {
+    /// Adds `source` after the ones registered.
+    pub fn register(source: Rc<dyn BlockerSource>, cx: &mut App) {
+        cx.default_global::<WorkEngineExtensions>()
+            .blocker_sources
+            .push(source);
+    }
+
+    /// The first standing a source gives, in the order they were registered.
+    pub fn standing(project: &str, task: &str, top: &str, cx: &App) -> Option<Standing> {
+        let sources = cx
+            .try_global::<WorkEngineExtensions>()?
+            .blocker_sources
+            .snapshot();
+        sources
+            .iter()
+            .find_map(|source| source.standing(project, task, top, cx))
+    }
+
+    /// Whether no source is registered.
+    pub fn is_empty(cx: &App) -> bool {
+        cx.try_global::<WorkEngineExtensions>()
+            .is_none_or(|extensions| extensions.blocker_sources.is_empty())
+    }
+}
+
+/// The worktree root resolvers. A namespace for the global registry. A registered resolver
+/// answers the root of a project's repository before the user's worktree settings do. With none
+/// registered, or none answering, `task: start` uses the settings and the central directory.
+pub struct WorktreeRootResolvers;
+
+impl WorktreeRootResolvers {
+    /// Adds `resolver` after the ones registered.
+    pub fn register(resolver: Arc<dyn WorktreeRootResolver>, cx: &mut App) {
+        cx.default_global::<WorkEngineExtensions>()
+            .worktree_root_resolvers
+            .push(resolver);
+    }
+
+    /// The first answer of a registered resolver for `repo` in `project_id`.
+    pub fn root(project_id: &str, repo: &str, cx: &App) -> Option<(String, Source)> {
+        let resolvers = cx
+            .try_global::<WorkEngineExtensions>()?
+            .worktree_root_resolvers
+            .snapshot();
+        resolvers
+            .iter()
+            .find_map(|resolver| resolver.root(project_id, repo, cx))
+    }
+}
+
+/// The start hooks of one start: a snapshot of the registry taken on the main thread, to run off
+/// it. No lock is held while a hook runs.
+#[derive(Clone, Default)]
+pub struct TaskStartHooks {
+    hooks: Arc<[Arc<dyn TaskStartHook>]>,
+}
+
+impl TaskStartHooks {
+    /// Adds `hook` after the ones registered.
+    pub fn register(hook: Arc<dyn TaskStartHook>, cx: &mut App) {
+        cx.default_global::<WorkEngineExtensions>()
+            .task_start_hooks
+            .push(hook);
+    }
+
+    /// A set of `hooks` alone, outside any app.
+    pub fn of(hooks: impl IntoIterator<Item = Arc<dyn TaskStartHook>>) -> Self {
+        Self {
+            hooks: hooks.into_iter().collect(),
+        }
+    }
+
+    /// The hooks registered in `cx`'s app now, to run off the main thread.
+    pub fn registered(cx: &App) -> Self {
+        Self {
+            hooks: cx
+                .try_global::<WorkEngineExtensions>()
+                .map(|extensions| extensions.task_start_hooks.snapshot())
+                .unwrap_or_else(|| Arc::from(Vec::new())),
+        }
+    }
+
+    /// Runs every hook in turn after `started`; the message to show when one failed, after
+    /// which the rest do not run.
+    pub async fn run(self, started: TaskStarted) -> Option<String> {
+        for hook in self.hooks.iter() {
+            if let Err(failure) = hook.after_start(started.clone()).await {
+                return Some(failure_message(&started.repository, &failure));
+            }
+        }
+        None
+    }
+}
+
+/// The registered project sources. Cloning shares the registry, so the store's session sees a
+/// source added after it started.
+#[derive(Clone, Default)]
+pub struct ProjectSources(Arc<Registry<dyn ProjectSource>>);
+
+impl ProjectSources {
+    /// The app's registry.
+    pub fn global(cx: &mut App) -> Self {
+        Self(
+            cx.default_global::<WorkEngineExtensions>()
+                .project_sources
+                .clone(),
+        )
+    }
+
+    /// Adds `source`, replacing one of the same name, and refreshes the store.
+    pub fn register(source: Arc<dyn ProjectSource>, cx: &mut App) {
+        let sources = Self::global(cx).0;
+        sources.remove(source.name());
+        sources.insert(source.name().to_string(), source);
+        refresh_sources(cx);
+    }
+
+    /// Removes the source `name` and refreshes the store.
+    pub fn remove(name: &str, cx: &mut App) {
+        Self::global(cx).0.remove(name);
+        refresh_sources(cx);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Every source's projects, in registration order. No lock is held while a source runs.
+    #[doc(hidden)]
+    pub fn projects(&self) -> Vec<Project> {
+        self.0
+            .snapshot()
+            .iter()
+            .flat_map(|source| source.projects())
+            .collect()
+    }
+}
+
+fn refresh_sources(cx: &mut App) {
+    if let Some(store) = WorkStore::global(cx) {
+        store.update(cx, |store, cx| store.refresh_sources(cx));
+    }
+}
+
+/// The registered definition writers. Cloning shares the registry.
+#[derive(Clone, Default)]
+pub struct DefinitionWriters(Arc<Registry<dyn DefinitionWriter>>);
+
+impl DefinitionWriters {
+    /// The app's registry.
+    pub fn global(cx: &mut App) -> Self {
+        Self(
+            cx.default_global::<WorkEngineExtensions>()
+                .definition_writers
+                .clone(),
+        )
+    }
+
+    /// Adds `writer`, replacing one of the same name.
+    pub fn register(writer: Arc<dyn DefinitionWriter>, cx: &mut App) {
+        let writers = Self::global(cx).0;
+        writers.remove(writer.name());
+        writers.insert(writer.name().to_string(), writer);
+    }
+
+    /// Removes the writer `name`. The store is not refreshed.
+    pub fn remove(name: &str, cx: &mut App) {
+        Self::global(cx).0.remove(name);
+    }
+
+    /// The first writer that owns `change`. No lock is held while a writer runs.
+    #[doc(hidden)]
+    pub fn owner(&self, tree: &WorkTree, change: &Change) -> Option<Arc<dyn DefinitionWriter>> {
+        self.0
+            .snapshot()
+            .iter()
+            .find(|writer| writer.owns(tree, change))
+            .cloned()
+    }
+}
+
 /// Calls `f` each time the Work panel becomes active and each time `task: focus` runs. Observers
 /// stay for the life of the app.
 pub fn observe_view_opened(cx: &mut App, f: impl Fn(&mut App) + 'static) {
@@ -439,9 +642,10 @@ mod tests {
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use gpui::TestAppContext;
+    use gpui::{AppContext as _, TestAppContext};
 
     use super::*;
+    use crate::seam_types::StartHookFailure;
 
     struct Needs(&'static str);
 
@@ -555,6 +759,107 @@ mod tests {
         handle.refresh();
         assert_eq!(second.load(Ordering::SeqCst), 1);
         assert_eq!(replaced.load(Ordering::SeqCst), 2);
+    }
+
+    struct Stands(Option<&'static str>);
+
+    impl BlockerSource for Stands {
+        fn standing(&self, _: &str, _: &str, _: &str, _: &App) -> Option<Standing> {
+            self.0.map(|lane| Standing {
+                owner_lane: Some(lane.into()),
+                ..Standing::default()
+            })
+        }
+    }
+
+    struct Roots(Option<&'static str>);
+
+    impl WorktreeRootResolver for Roots {
+        fn root(&self, _: &str, _: &str, _: &App) -> Option<(String, Source)> {
+            self.0.map(|root| (root.into(), Source::Lane))
+        }
+    }
+
+    #[gpui::test]
+    fn the_first_blocker_standing_wins_in_registration_order(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            assert!(BlockerSources::is_empty(cx));
+            assert_eq!(BlockerSources::standing("p", "t", "top", cx), None);
+            BlockerSources::register(Rc::new(Stands(None)), cx);
+            BlockerSources::register(Rc::new(Stands(Some("first"))), cx);
+            BlockerSources::register(Rc::new(Stands(Some("second"))), cx);
+            assert!(!BlockerSources::is_empty(cx));
+            let standing = BlockerSources::standing("p", "t", "top", cx).unwrap();
+            assert_eq!(standing.owner_lane.as_deref(), Some("first"));
+        });
+    }
+
+    #[gpui::test]
+    fn the_first_worktree_root_wins_in_registration_order(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            assert_eq!(WorktreeRootResolvers::root("p", "app", cx), None);
+            WorktreeRootResolvers::register(Arc::new(Roots(None)), cx);
+            WorktreeRootResolvers::register(Arc::new(Roots(Some("first"))), cx);
+            WorktreeRootResolvers::register(Arc::new(Roots(Some("second"))), cx);
+            assert_eq!(
+                WorktreeRootResolvers::root("p", "app", cx),
+                Some(("first".to_string(), Source::Lane))
+            );
+        });
+    }
+
+    struct Counting(Arc<AtomicUsize>);
+
+    impl TaskStartHook for Counting {
+        fn after_start(
+            &self,
+            _: TaskStarted,
+        ) -> futures::future::BoxFuture<'static, Result<(), StartHookFailure>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn started() -> TaskStarted {
+        TaskStarted {
+            task_id: "t1".into(),
+            slug: "t".into(),
+            repository: "app".into(),
+            branch: "b".into(),
+            base: None,
+            base_sha: None,
+            worktree: None,
+            file: bongos_work_model::TaskFile::new("T", bongos_work_model::Kind::Other),
+            project: None,
+            repositories: Vec::new(),
+            default_worktree_root: None,
+            root_overrides: BTreeMap::new(),
+            home: "/home".into(),
+            central: "/central".into(),
+        }
+    }
+
+    #[gpui::test]
+    async fn start_hooks_run_in_the_background_from_a_snapshot(cx: &mut TestAppContext) {
+        let first = Arc::new(AtomicUsize::new(0));
+        let late = Arc::new(AtomicUsize::new(0));
+        let task = cx.update(|cx| {
+            TaskStartHooks::register(Arc::new(Counting(first.clone())), cx);
+            let hooks = TaskStartHooks::registered(cx);
+            // Registered after the snapshot: this run does not see it.
+            TaskStartHooks::register(Arc::new(Counting(late.clone())), cx);
+            cx.background_spawn(hooks.run(started()))
+        });
+        // Nothing ran on the main thread: the hooks run when the background executor does.
+        assert_eq!(first.load(Ordering::SeqCst), 0);
+        assert_eq!(task.await, None);
+        assert_eq!(first.load(Ordering::SeqCst), 1);
+        assert_eq!(late.load(Ordering::SeqCst), 0);
+        // The next snapshot has both.
+        let hooks = cx.update(|cx| TaskStartHooks::registered(cx));
+        assert_eq!(hooks.run(started()).await, None);
+        assert_eq!(first.load(Ordering::SeqCst), 2);
+        assert_eq!(late.load(Ordering::SeqCst), 1);
     }
 
     #[gpui::test]

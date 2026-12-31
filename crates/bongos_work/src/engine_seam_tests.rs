@@ -60,20 +60,12 @@ const ENGINE_MODULES: &[(&str, &str)] = &[
         include_str!("../../bongos_work_engine/src/root_engine.rs"),
     ),
     (
-        "root_resolvers",
-        include_str!("../../bongos_work_engine/src/root_resolvers.rs"),
-    ),
-    (
-        "seams",
-        include_str!("../../bongos_work_engine/src/seams.rs"),
+        "seam_types",
+        include_str!("../../bongos_work_engine/src/seam_types.rs"),
     ),
     (
         "settings",
         include_str!("../../bongos_work_engine/src/settings.rs"),
-    ),
-    (
-        "start_hooks",
-        include_str!("../../bongos_work_engine/src/start_hooks.rs"),
     ),
     (
         "store",
