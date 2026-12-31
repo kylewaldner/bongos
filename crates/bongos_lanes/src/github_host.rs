@@ -355,6 +355,41 @@ pub trait PassHolds: Send {
 /// Builds the dead-hold step of the dispatcher pass; `None` runs the pass with no such step.
 pub type PassHoldsFactory = Rc<dyn Fn(PassHoldsRequest, &mut App) -> Option<Box<dyn PassHolds>>>;
 
+/// What the queue-item give-back of the dispatcher pass is built from: the pass's engine and
+/// shared state, the project, its `[self_healing]` table and the queues file at the commit the
+/// pass reads.
+pub struct ItemGiveBackRequest {
+    pub project: String,
+    pub engine: EngineId,
+    pub state: Arc<dyn bongos_project_repo::SharedState>,
+    pub retry: RetryPolicy,
+    pub self_healing: bongos_hosted_model::SelfHealing,
+    /// The text of the queues file ([`QUEUES_DEFINITIONS_FILE`]) at that commit; empty when there
+    /// is none.
+    pub queues_text: String,
+}
+
+/// Gives back a queue item whose hosted run was lost: the health step's
+/// [`HealthSeams::give_back_item`], over the queue records the pools crate owns. It runs on the
+/// pass's own thread and blocks it.
+pub trait ItemGiveBack: Send {
+    /// Gives item `seq` of `queue` back after the run `run_id` of `holder` was lost (`why`), one
+    /// try used; `Ok(false)` when it is no longer claimed by `holder` under `run_id`.
+    fn give_back(
+        &mut self,
+        queue: &str,
+        seq: u64,
+        holder: &str,
+        run_id: &str,
+        why: &str,
+    ) -> Result<bool, bongos_hosted::health::WriteError>;
+}
+
+/// Builds the queue-item give-back of the dispatcher pass; `None` leaves the health step with no
+/// queue to write, so it gives back no item.
+pub type ItemGiveBackFactory =
+    Rc<dyn Fn(ItemGiveBackRequest, &mut App) -> Option<Box<dyn ItemGiveBack>>>;
+
 /// What the watchers step of the dispatcher pass judges with: the watcher declarations in force at
 /// the commit the pass reads (or why they could not be read) and the thresholds they override.
 pub struct PassWatchRules {
@@ -470,6 +505,7 @@ struct HostedHooks {
     verify: Option<RunnerVerify>,
     pass_triggers: Option<PassTriggersFactory>,
     pass_holds: Option<PassHoldsFactory>,
+    item_give_back: Option<ItemGiveBackFactory>,
     pass_queues: Option<PassQueuesFactory>,
     pass_watch: Option<PassWatchFactory>,
     stop_sink: Option<StopSinkFactory>,
@@ -509,6 +545,12 @@ pub fn set_pass_triggers(factory: PassTriggersFactory, cx: &mut App) {
 /// this one, owns the pool records and their declarations).
 pub fn set_pass_holds(factory: PassHoldsFactory, cx: &mut App) {
     cx.default_global::<HostedHooks>().pass_holds = Some(factory);
+}
+
+/// Sets what builds the queue-item give-back of the dispatcher pass's health step (the pools
+/// crate, which sits above this one, owns the queue records).
+pub fn set_item_give_back(factory: ItemGiveBackFactory, cx: &mut App) {
+    cx.default_global::<HostedHooks>().item_give_back = Some(factory);
 }
 
 /// Sets what names the queues the dispatcher pass reads for the links of their fixes (the pools
@@ -3434,6 +3476,9 @@ pub(crate) struct HostHealth {
     pub(crate) executor: gpui::BackgroundExecutor,
     /// The project's halt and alert triggers, fired for a halt whether or not self-healing is on.
     pub(crate) triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
+    /// Gives back a queue item whose hosted run was lost; `None` when no give-back is set, and
+    /// then no item is given back.
+    pub(crate) item_give_back: Option<Box<dyn ItemGiveBack>>,
 }
 
 /// The items of a fix queue's record `body` that ended (`Done` or `Closed`), each named
@@ -3470,8 +3515,8 @@ pub(crate) fn ended_items_of(body: &str) -> Result<Vec<bongos_hosted::health::En
 /// Every item of a fix queue's record `body`, as the needs of the alert sync read them: named
 /// `<queue>#<seq>` as [`ended_items_of`] names them, with its state, repair depth (1 for a first
 /// repair), whether only a person may take it, the tasks it holds, its last failure's reason
-/// (else why it ended), the reason of the stop it was filed for (its `reason` field) and how many
-/// stops it gathered.
+/// (else why it ended), the reason of the stop it was filed for (its `reason` field), how many
+/// stops it gathered and, while it is claimed, when its claim began.
 pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs::FixItem>, String> {
     use bongos_hosted::alert_needs::{FixItem, FixState};
     use bongos_pools_model::{ItemState, LinkKind};
@@ -3482,7 +3527,14 @@ pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs:
         .map(|entry| {
             let item = entry.item;
             let healing = item.healing.clone().unwrap_or_default();
+            let claimed_at = item
+                .claim
+                .as_ref()
+                .filter(|_| item.state == ItemState::Claimed)
+                .and_then(|claim| chrono::DateTime::parse_from_rfc3339(&claim.since).ok())
+                .and_then(|at| u64::try_from(at.timestamp()).ok());
             FixItem {
+                claimed_at,
                 name: bongos_pools_model::links::item_name(&item),
                 state: match item.state {
                     ItemState::Open => FixState::Open,
@@ -3673,11 +3725,34 @@ impl HealthSeams for HostHealth {
         .map_err(|error| error.to_string())
     }
 
+    fn give_back_item(
+        &mut self,
+        queue: &str,
+        seq: u64,
+        holder: &str,
+        run_id: &str,
+        why: &str,
+    ) -> Result<bool, WriteError> {
+        match self.item_give_back.as_mut() {
+            Some(give_back) => give_back.give_back(queue, seq, holder, run_id, why),
+            None => Err(WriteError::Remote("no queue writer".to_string())),
+        }
+    }
+
     fn expired_locks(
         &mut self,
     ) -> Result<Vec<(String, bongos_project_repo_model::authority::LockRecord)>, String> {
         match &self.locks {
             Some(locks) => smol::block_on(locks.expired()).map_err(|error| error.to_string()),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn listed_locks(
+        &mut self,
+    ) -> Result<Vec<(String, bongos_project_repo_model::authority::LockRecord)>, WriteError> {
+        match &self.locks {
+            Some(locks) => smol::block_on(locks.list()).map_err(write_error),
             None => Ok(Vec::new()),
         }
     }
@@ -4737,6 +4812,21 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         };
         let warm = HostWarm::of(&loaded.plan, code.clone(), Arc::new(GhForge::new()));
         let warm_on = warm.is_some();
+        // The health step gives back the queue items of hosted jobs that died.
+        let item_give_back = cx.update(|cx| {
+            let factory = cx.try_global::<HostedHooks>()?.item_give_back.clone()?;
+            factory(
+                ItemGiveBackRequest {
+                    project: project.clone(),
+                    engine: request.engine.clone(),
+                    state: request.state.clone(),
+                    retry: request.retry,
+                    self_healing: request.self_healing.clone(),
+                    queues_text: request.queues_text.clone(),
+                },
+                cx,
+            )
+        });
         let triggers = cx.update(|cx| {
             let factory = cx.try_global::<HostedHooks>()?.pass_triggers.clone()?;
             factory(request, cx)
@@ -4796,6 +4886,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 retry: remote.retry,
                 executor: cx.background_executor().clone(),
                 triggers: health_triggers,
+                item_give_back,
             },
             merged: HostMerged {
                 enabled: merged_enabled,

@@ -1354,6 +1354,27 @@ fn a_pass_record_without_fired_keys_parses_and_serializes_as_before() {
     assert_eq!(PassRecord::parse(&text), Some(with));
 }
 
+#[test]
+fn a_pass_record_without_lock_sightings_parses_empty_and_one_with_them_round_trips() {
+    let old = "at = 5\nstarted = []\npending = []\ngave_back = []\ncanceled = []\nskipped = []\n";
+    let record = PassRecord::parse(old).expect("an older record parses");
+    assert!(record.locks_seen.is_empty());
+    assert!(!record.to_toml_string().contains("locks_seen"));
+
+    let with = PassRecord {
+        locks_seen: vec![LockSeen {
+            name: "dead-slot".into(),
+            holder: "hosted-build-1".into(),
+            taken_at: 7,
+            at: 5,
+        }],
+        ..record
+    };
+    let text = with.to_toml_string();
+    assert!(text.contains("locks_seen"), "{text}");
+    assert_eq!(PassRecord::parse(&text), Some(with));
+}
+
 /// Seams whose fix pass names `stale` changed-file records, counting how often it was asked.
 struct StaleChanged {
     stale: Vec<(String, String)>,

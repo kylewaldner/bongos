@@ -696,19 +696,25 @@ pub(crate) fn remote_pool_store(
 }
 
 /// The queues of this engine on `remote`. Another engine's items show as stale after
-/// [`DEFAULT_LOCK_EXPIRY_SECONDS`], as its pool holds do.
+/// [`DEFAULT_LOCK_EXPIRY_SECONDS`], as its pool holds do. On a hosted engine each item it takes
+/// records the hosted run of this process's environment.
 pub(crate) fn remote_queue_store(
     remote: RemoteAuthority,
     background: &gpui::BackgroundExecutor,
 ) -> RemoteQueueStore {
-    RemoteQueueStore::new(
+    let hosted = remote.engine.is_hosted();
+    let store = RemoteQueueStore::new(
         remote.engine,
         remote.state,
         system_seconds(),
         remote.retry,
         Arc::new(ExecutorWaiter::new(background.clone())),
         DEFAULT_LOCK_EXPIRY_SECONDS,
-    )
+    );
+    if hosted {
+        store.set_hosted_run(bongos_hosted_model::note::HostedRun::from_env());
+    }
+    store
 }
 
 /// The wall clock in Unix seconds.

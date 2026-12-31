@@ -64,7 +64,7 @@ use chrono::{DateTime, Utc};
 use gpui::App;
 use settings::Settings as _;
 
-use crate::queues::PushRefused;
+use crate::queues::{PushRefused, QueueLimits};
 use crate::remote_queues::RemoteQueueStore;
 use crate::remote_triggers::{MarkOutcome, RemoteTriggerMarks, TipOutcome};
 use crate::trigger_push::{LS_REMOTE_LIMIT, PushRemote, PushToken, ls_remote_tip};
@@ -878,11 +878,106 @@ pub fn install(cx: &mut App) {
         }),
         cx,
     );
+    bongos_lanes::github_host::set_item_give_back(
+        std::rc::Rc::new(|request, cx| {
+            if !crate::PoolsSettings::get_global(cx).enabled {
+                return None;
+            }
+            let limits = crate::QueuesSettings::try_get(cx)
+                .map(|settings| QueueLimits {
+                    max_attempts: settings.max_attempts,
+                    failures_kept: settings.failures_kept,
+                })
+                .unwrap_or_default();
+            Some(Box::new(pass_item_give_back(
+                request,
+                limits,
+                cx.background_executor(),
+            )))
+        }),
+        cx,
+    );
     bongos_lanes::github_host::set_pass_queues(
         std::rc::Rc::new(|table, kinds, healing, cx| pass_queue_names(table, kinds, healing, cx)),
         cx,
     );
     bongos_lanes::github_host::set_changed_records(std::rc::Rc::new(changed_records), cx);
+}
+
+/// The health step's give-back of queue items whose hosted run was lost: through a store of the
+/// pass's engine that follows self-healing's repair rule, so an item exhausted by a give-back
+/// files its repair or owes its needs-you item as a settle does.
+pub struct PassItemGiveBack {
+    store: RemoteQueueStore,
+    limits: QueueLimits,
+    /// The `max_attempts` each queue declares, by queue.
+    max_attempts: BTreeMap<String, u32>,
+}
+
+/// The give-back of `request`, under `limits` where a queue sets no `max_attempts`.
+pub fn pass_item_give_back(
+    request: bongos_lanes::github_host::ItemGiveBackRequest,
+    limits: QueueLimits,
+    background: &gpui::BackgroundExecutor,
+) -> PassItemGiveBack {
+    let decls = bongos_pools_model::parse_queues(&request.queues_text)
+        .map(|parsed| parsed.decls)
+        .unwrap_or_default();
+    let clock: crate::remote_queues::SecondsClock = Arc::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs())
+    });
+    let store = RemoteQueueStore::new(
+        request.engine,
+        request.state,
+        clock,
+        request.retry,
+        Arc::new(bongos_lanes::ExecutorWaiter::new(background.clone())),
+        crate::DEFAULT_LOCK_EXPIRY_SECONDS,
+    );
+    let rule = crate::queues::RepairRule::from_settings(&request.self_healing).map(|rule| {
+        let decl = decls.iter().find(|decl| decl.name == rule.queue);
+        rule.declared_by(decl)
+    });
+    store.set_repair(rule, &request.project);
+    PassItemGiveBack {
+        store,
+        limits,
+        max_attempts: decls
+            .iter()
+            .filter_map(|decl| Some((decl.name.clone(), decl.max_attempts?)))
+            .collect(),
+    }
+}
+
+impl bongos_lanes::github_host::ItemGiveBack for PassItemGiveBack {
+    fn give_back(
+        &mut self,
+        queue: &str,
+        seq: u64,
+        holder: &str,
+        run_id: &str,
+        why: &str,
+    ) -> Result<bool, bongos_hosted::health::WriteError> {
+        let max_attempts = self
+            .max_attempts
+            .get(queue)
+            .copied()
+            .unwrap_or(self.limits.max_attempts);
+        let now = crate::triggers::stamp(&Utc::now());
+        smol::block_on(self.store.give_back_lost(
+            queue,
+            seq,
+            holder,
+            run_id,
+            why,
+            self.limits,
+            max_attempts,
+            &now,
+        ))
+        .map_err(|error| bongos_hosted::health::WriteError::Remote(format!("{error:#}")))
+    }
 }
 
 /// Whether a give-back writes the changed-file records of the tasks it pushed: `queues.fix_scope`.
