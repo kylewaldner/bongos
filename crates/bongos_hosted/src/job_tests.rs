@@ -791,6 +791,24 @@ fn job_gives_up_after_the_bound_when_the_host_is_alive_but_never_answers() {
 }
 
 #[test]
+fn job_gives_up_at_its_deadline_when_the_host_is_alive_but_never_answers() {
+    // job_minutes 21: the deadline is one minute in, well before SLOW_STATUS_BOUND.
+    let mut host = FakeHost {
+        serving: true,
+        statuses: VecDeque::from([Err("no answer".to_string())]),
+        timing: Some((30, 15)),
+        job_minutes: Some(21),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, _) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_FAILED);
+    assert!(clock.now() >= Duration::from_secs(60));
+    assert!(clock.now() < SLOW_STATUS_BOUND);
+    assert!(host.calls.iter().any(|call| call == "lanes stop"));
+}
+
+#[test]
 fn job_stops_the_lane_when_it_gives_up_on_a_dead_host() {
     let mut host = FakeHost {
         serving: false,

@@ -612,7 +612,10 @@ fn watch(
                 failures += 1;
                 let first = *failing_since.get_or_insert(clock.now());
                 let give_up = if host.host_serving() {
+                    // The blind streak never outlasts the job's own deadline, so the stop and
+                    // the give-back still run before the job is cut.
                     clock.now().saturating_sub(first) >= SLOW_STATUS_BOUND
+                        || clock.now().saturating_sub(started) >= timing.deadline
                 } else {
                     failures >= STATUS_FAILURES
                 };
