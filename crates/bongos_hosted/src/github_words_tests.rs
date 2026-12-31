@@ -44,6 +44,55 @@ fn no_args() -> Vec<String> {
 }
 
 #[test]
+fn the_verbs_of_the_word_are_the_listed_github_verbs_in_order() {
+    use bongos_hosted_model::github_request::GithubVerb;
+    let listed: Vec<&str> = GithubVerb::LISTED
+        .iter()
+        .map(|verb| verb.as_str())
+        .collect();
+    assert_eq!(VERBS.to_vec(), listed);
+    assert_eq!(
+        VERBS,
+        [
+            "requirements",
+            "status",
+            "dispatch",
+            "job",
+            "finish",
+            "prepare",
+            "verify-job",
+            "branch",
+            "cache-key",
+            "warm",
+            "cache-budget",
+            "cache-prune",
+            "cache-place",
+            "cache-fit",
+            "release",
+            "clear-pause",
+        ]
+    );
+    // A verb only the host serves on its own is not a verb of the word.
+    let forge = FakeForge::new();
+    for verb in ["evidence", "healing", "run-live", "nope"] {
+        let refusal = answer(
+            verb,
+            &no_args(),
+            false,
+            || panic!("{verb} loaded"),
+            forge.as_ref(),
+        )
+        .unwrap_err();
+        assert_eq!(refusal.code, 2, "{verb}");
+        assert_eq!(
+            refusal.message,
+            format!("github {verb} is not a verb; try {}", VERBS.join(", ")),
+            "{verb}"
+        );
+    }
+}
+
+#[test]
 fn every_verb_refuses_under_local_authority_before_reading_anything() {
     let forge = FakeForge::new();
     for verb in VERBS {

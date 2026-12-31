@@ -60,15 +60,15 @@ pub const BRANCH_PROCESS: &str = "runs as bongos-headless github branch --projec
 pub const ENVIRONMENT_NOTE: &str =
     "not checked: bongos does not read the protection rules of an environment";
 
-/// The verbs of the word.
-pub const VERBS: [&str; 16] = {
-    let mut names = [""; 16];
-    let mut index = 0;
-    while index < names.len() {
-        names[index] = GithubVerb::LISTED[index].as_str();
-        index += 1;
+/// The verbs of the word: the names of [`GithubVerb::LISTED`], in its order.
+pub const VERBS: [&str; GithubVerb::LISTED.len()] = {
+    let mut verbs = [""; GithubVerb::LISTED.len()];
+    let mut at = 0;
+    while at < verbs.len() {
+        verbs[at] = GithubVerb::LISTED[at].as_str();
+        at += 1;
     }
-    names
+    verbs
 };
 
 /// A verb that did not answer: the text for standard error and the exit code.
@@ -413,71 +413,74 @@ pub fn answer(
     if in_transaction {
         return Err(Refusal::refused(AUTHORITY_REFUSAL));
     }
-    let Some(known) = GithubVerb::parse(verb) else {
-        return Err(not_a_verb(verb));
-    };
-    match known {
-        GithubVerb::Requirements | GithubVerb::Status => {
+    match GithubVerb::parse(verb) {
+        Some(GithubVerb::Requirements | GithubVerb::Status) => {
             let json = parse_json_flag(verb, args)?;
             let loaded = load().map_err(Refusal::refused)?;
-            if known == GithubVerb::Requirements {
+            if verb == "requirements" {
                 requirements_answer(&loaded, forge, json)
             } else {
                 Ok(status_text(&loaded, json))
             }
         }
-        GithubVerb::Prepare
-        | GithubVerb::GiveBack
-        | GithubVerb::Preflight
-        | GithubVerb::Progress
-        | GithubVerb::EvidenceWrite
-        | GithubVerb::CancelCheck
-        | GithubVerb::Firing
-        | GithubVerb::PlannedPick
-        | GithubVerb::Release
-        | GithubVerb::ClearPause => Err(Refusal::refused(format!("github {verb} {HOST_ONLY}"))),
-        GithubVerb::Job => Err(Refusal::refused(format!("github job {JOB_PROCESS}"))),
-        GithubVerb::Dispatch => Err(Refusal::refused(format!(
+        Some(
+            GithubVerb::Prepare
+            | GithubVerb::GiveBack
+            | GithubVerb::Preflight
+            | GithubVerb::Progress
+            | GithubVerb::EvidenceWrite
+            | GithubVerb::CancelCheck
+            | GithubVerb::Firing
+            | GithubVerb::PlannedPick
+            | GithubVerb::Release
+            | GithubVerb::ClearPause,
+        ) => Err(Refusal::refused(format!("github {verb} {HOST_ONLY}"))),
+        Some(GithubVerb::Job) => Err(Refusal::refused(format!("github job {JOB_PROCESS}"))),
+        Some(GithubVerb::Dispatch) => Err(Refusal::refused(format!(
             "github dispatch {DISPATCH_PROCESS}"
         ))),
-        GithubVerb::VerifyJob => Err(Refusal::refused(format!(
+        Some(GithubVerb::VerifyJob) => Err(Refusal::refused(format!(
             "github verify-job {VERIFY_JOB_PROCESS}"
         ))),
-        GithubVerb::Finish => Err(Refusal::refused(format!("github finish {FINISH_PROCESS}"))),
-        GithubVerb::Branch => Err(Refusal::refused(format!("github branch {BRANCH_PROCESS}"))),
-        GithubVerb::CacheKey => Err(Refusal::refused(format!(
+        Some(GithubVerb::Finish) => {
+            Err(Refusal::refused(format!("github finish {FINISH_PROCESS}")))
+        }
+        Some(GithubVerb::Branch) => {
+            Err(Refusal::refused(format!("github branch {BRANCH_PROCESS}")))
+        }
+        Some(GithubVerb::CacheKey) => Err(Refusal::refused(format!(
             "github cache-key {}",
             crate::cache_words::CACHE_KEY_PROCESS
         ))),
-        GithubVerb::Warm => Err(Refusal::refused(format!(
+        Some(GithubVerb::Warm) => Err(Refusal::refused(format!(
             "github warm {}",
             crate::warm_job::WARM_PROCESS
         ))),
-        GithubVerb::CacheBudget => Err(Refusal::refused(format!(
+        Some(GithubVerb::CacheBudget) => Err(Refusal::refused(format!(
             "github cache-budget {}",
             crate::cache_words::CACHE_BUDGET_PROCESS
         ))),
-        GithubVerb::CachePrune => Err(Refusal::refused(format!(
+        Some(GithubVerb::CachePrune) => Err(Refusal::refused(format!(
             "github cache-prune {}",
             crate::cache_words::CACHE_PRUNE_PROCESS
         ))),
-        GithubVerb::CachePlace => Err(Refusal::refused(format!(
+        Some(GithubVerb::CachePlace) => Err(Refusal::refused(format!(
             "github cache-place {}",
             crate::cache_words::CACHE_PLACE_PROCESS
         ))),
-        GithubVerb::CacheFit => Err(Refusal::refused(format!(
+        Some(GithubVerb::CacheFit) => Err(Refusal::refused(format!(
             "github cache-fit {}",
             crate::cache_words::CACHE_FIT_PROCESS
         ))),
-        GithubVerb::Evidence | GithubVerb::Healing | GithubVerb::RunLive => Err(not_a_verb(verb)),
+        // The verbs the host serves on its own (`evidence`, `healing`, `run-live`) and any other
+        // name are not verbs of the word.
+        Some(GithubVerb::Evidence | GithubVerb::Healing | GithubVerb::RunLive) | None => {
+            Err(Refusal::usage(format!(
+                "github {verb} is not a verb; try {}",
+                VERBS.join(", ")
+            )))
+        }
     }
-}
-
-fn not_a_verb(verb: &str) -> Refusal {
-    Refusal::usage(format!(
-        "github {verb} is not a verb; try {}",
-        VERBS.join(", ")
-    ))
 }
 
 fn parse_json_flag(verb: &str, args: &[String]) -> Result<bool, Refusal> {

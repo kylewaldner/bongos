@@ -34,9 +34,12 @@ use serde_json::{Value, json};
 pub use bongos_engine_protocol::command::CliCommand;
 use bongos_engine_protocol::command::CliWorkflowVerb;
 use bongos_engine_protocol::wire::{ANSWER_TIMEOUT, HostCtl, LanesVerb, SLOW_ANSWER_TIMEOUT};
+use bongos_hosted_model::github_request::{GithubRequest, GithubVerb};
 
 #[path = "checks_cli.rs"]
 mod checks_cli;
+#[path = "lanes_cli/github.rs"]
+mod github;
 #[path = "github_branch.rs"]
 mod github_branch;
 #[path = "github_dispatch.rs"]
@@ -396,38 +399,38 @@ enum GithubWord {
 impl GithubWord {
     /// The verb as typed, and the arguments after it as the read mode of the word takes them.
     fn mode_args(&self) -> Vec<String> {
-        let (verb, rest): (&str, Vec<String>) =
-            match self {
-                GithubWord::Requirements { json } | GithubWord::Status { json } => {
-                    let verb = if matches!(self, GithubWord::Requirements { .. }) {
-                        "requirements"
-                    } else {
-                        "status"
-                    };
-                    (
-                        verb,
-                        json.then(|| "--json".to_string()).into_iter().collect(),
+        let (verb, rest): (&str, Vec<String>) = match self {
+            GithubWord::Requirements { json } | GithubWord::Status { json } => {
+                let verb = if matches!(self, GithubWord::Requirements { .. }) {
+                    GithubVerb::Requirements
+                } else {
+                    GithubVerb::Status
+                };
+                (
+                    verb.as_str(),
+                    json.then(|| "--json".to_string()).into_iter().collect(),
+                )
+            }
+            GithubWord::Dispatch { args } => (GithubVerb::Dispatch.as_str(), args.clone()),
+            GithubWord::Job { kind, firing } => (
+                GithubVerb::Job.as_str(),
+                kind.iter()
+                    .flat_map(|kind| ["--kind".to_string(), kind.clone()])
+                    .chain(
+                        firing
+                            .iter()
+                            .flat_map(|firing| ["--firing".to_string(), firing.clone()]),
                     )
-                }
-                GithubWord::Dispatch { args } => ("dispatch", args.clone()),
-                GithubWord::Job { kind, firing } => (
-                    "job",
-                    kind.iter()
-                        .flat_map(|kind| ["--kind".to_string(), kind.clone()])
-                        .chain(
-                            firing
-                                .iter()
-                                .flat_map(|firing| ["--firing".to_string(), firing.clone()]),
-                        )
-                        .collect(),
-                ),
-                GithubWord::Finish { args } => ("finish", args.clone()),
-                GithubWord::Prepare => ("prepare", Vec::new()),
-                GithubWord::GenerateFiles {
-                    repository,
-                    directory,
-                    definitions_commit,
-                } => (
+                    .collect(),
+            ),
+            GithubWord::Finish { args } => (GithubVerb::Finish.as_str(), args.clone()),
+            GithubWord::Prepare => (GithubVerb::Prepare.as_str(), Vec::new()),
+            GithubWord::GenerateFiles {
+                repository,
+                directory,
+                definitions_commit,
+            } => {
+                (
                     "generate-files",
                     [repository.clone(), directory.clone()]
                         .into_iter()
@@ -435,43 +438,44 @@ impl GithubWord {
                             ["--definitions-commit".to_string(), commit.clone()]
                         }))
                         .collect(),
-                ),
-                GithubWord::VerifyJob { args } => ("verify-job", args.clone()),
-                GithubWord::CacheKey { args } => ("cache-key", args.clone()),
-                GithubWord::Warm { args } => ("warm", args.clone()),
-                GithubWord::CacheBudget { args } => ("cache-budget", args.clone()),
-                GithubWord::CachePrune { args } => ("cache-prune", args.clone()),
-                GithubWord::CachePlace { args } => ("cache-place", args.clone()),
-                GithubWord::CacheFit { args } => ("cache-fit", args.clone()),
-                GithubWord::Evidence { run } => ("evidence", vec![run.clone()]),
-                GithubWord::Release { task, .. } => ("release", vec![task.clone()]),
-                GithubWord::ClearPause { .. } => ("clear-pause", Vec::new()),
-                // Taken by `hosted_setup_cli` before any read mode is named from this.
-                GithubWord::SetUp { .. }
-                | GithubWord::Regenerate { .. }
-                | GithubWord::Switch { .. } => ("hosted-setup", Vec::new()),
-                GithubWord::Branch {
-                    request,
-                    round,
-                    index,
-                } => (
-                    "branch",
-                    request
-                        .iter()
-                        .flat_map(|request| ["--request".to_string(), request.clone()])
-                        .chain(
-                            round
-                                .iter()
-                                .flat_map(|round| ["--round".to_string(), round.to_string()]),
-                        )
-                        .chain(
-                            index
-                                .iter()
-                                .flat_map(|index| ["--index".to_string(), index.to_string()]),
-                        )
-                        .collect(),
-                ),
-            };
+                )
+            }
+            GithubWord::VerifyJob { args } => (GithubVerb::VerifyJob.as_str(), args.clone()),
+            GithubWord::CacheKey { args } => (GithubVerb::CacheKey.as_str(), args.clone()),
+            GithubWord::Warm { args } => (GithubVerb::Warm.as_str(), args.clone()),
+            GithubWord::CacheBudget { args } => (GithubVerb::CacheBudget.as_str(), args.clone()),
+            GithubWord::CachePrune { args } => (GithubVerb::CachePrune.as_str(), args.clone()),
+            GithubWord::CachePlace { args } => (GithubVerb::CachePlace.as_str(), args.clone()),
+            GithubWord::CacheFit { args } => (GithubVerb::CacheFit.as_str(), args.clone()),
+            GithubWord::Evidence { run } => (GithubVerb::Evidence.as_str(), vec![run.clone()]),
+            GithubWord::Release { task, .. } => (GithubVerb::Release.as_str(), vec![task.clone()]),
+            GithubWord::ClearPause { .. } => (GithubVerb::ClearPause.as_str(), Vec::new()),
+            // Taken by `hosted_setup_cli` before any read mode is named from this.
+            GithubWord::SetUp { .. }
+            | GithubWord::Regenerate { .. }
+            | GithubWord::Switch { .. } => ("hosted-setup", Vec::new()),
+            GithubWord::Branch {
+                request,
+                round,
+                index,
+            } => (
+                GithubVerb::Branch.as_str(),
+                request
+                    .iter()
+                    .flat_map(|request| ["--request".to_string(), request.clone()])
+                    .chain(
+                        round
+                            .iter()
+                            .flat_map(|round| ["--round".to_string(), round.to_string()]),
+                    )
+                    .chain(
+                        index
+                            .iter()
+                            .flat_map(|index| ["--index".to_string(), index.to_string()]),
+                    )
+                    .collect(),
+            ),
+        };
         std::iter::once("github".to_string())
             .chain(std::iter::once(verb.to_string()))
             .chain(rest)
@@ -900,17 +904,6 @@ pub trait Env {
     }
 }
 
-/// The payload of `github clear-pause` and `github release`: the actor this process is, by the
-/// variables `var` looks up, and the reason when one is given.
-fn acted_payload(reason: Option<&str>, var: &dyn Fn(&str) -> Option<String>) -> Value {
-    let actor = bongos_hosted_model::acted::Actor::from_vars(var);
-    let mut payload = json!({ "actor": actor });
-    if let Some(reason) = reason {
-        payload["reason"] = json!(reason);
-    }
-    payload
-}
-
 /// What a command printed and how it ended.
 pub type Outcome = CommandOutput;
 
@@ -1067,187 +1060,20 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     if let Word::Project { verb } = &parsed.word {
         return hosted_setup_cli::hand_over(&project, verb, env);
     }
-    if let Word::Github {
-        verb: GithubWord::Job { kind, firing },
-    } = &parsed.word
+    // The process modes of the word, their arguments read once into the requests they send.
+    if let Word::Github { verb } = &parsed.word
+        && let Some(call) = github::GithubCall::of(verb, env)
     {
-        return match kind {
-            Some(kind) => github_job::run(&project, kind, firing.as_deref(), env),
-            None => Outcome::fail(
-                ExitClass::Usage,
-                "github job needs --kind <hosted lane kind>",
-            ),
-        };
-    }
-    if let Word::Github {
-        verb: GithubWord::Dispatch { args },
-    } = &parsed.word
-    {
-        return github_dispatch::run(&project, args, env);
-    }
-    if let Word::Github {
-        verb:
-            GithubWord::Branch {
-                request,
-                round,
-                index,
-            },
-    } = &parsed.word
-    {
-        return match (request, round, index) {
-            (Some(request), Some(round), Some(index)) => {
-                github_branch::run(&project, request, *round, *index, env)
-            }
-            _ => Outcome::fail(ExitClass::Usage, github_branch::USAGE),
-        };
-    }
-    if let Word::Github {
-        verb: GithubWord::Evidence { run },
-    } = &parsed.word
-    {
-        return github_evidence(&project, run, env);
-    }
-    if let Word::Github {
-        verb: GithubWord::Release { task, reason },
-    } = &parsed.word
-    {
-        let mut payload = acted_payload(reason.as_deref(), &|name| env.var(name));
-        payload["task"] = json!(task);
-        return github_dispatch::in_host(
-            &project,
-            env,
-            "bongos github release",
-            "release",
-            payload,
-        );
-    }
-    if let Word::Github {
-        verb: GithubWord::ClearPause { reason },
-    } = &parsed.word
-    {
-        return github_dispatch::in_host(
-            &project,
-            env,
-            "bongos github clear-pause",
-            "clear-pause",
-            acted_payload(reason.as_deref(), &|name| env.var(name)),
-        );
-    }
-    if let Word::Github {
-        verb: GithubWord::VerifyJob { args },
-    } = &parsed.word
-    {
-        return match bongos_hosted::verify_job::parse_nonce(args) {
-            Ok(nonce) => github_dispatch::in_host(
-                &project,
-                env,
-                "bongos github verify-job",
-                "verify-job",
-                json!({ "nonce": nonce }),
-            ),
+        return match call {
+            Ok(call) => call.run(&project, env),
             Err(text) => Outcome::fail(ExitClass::Usage, text),
         };
-    }
-    if let Word::Github {
-        verb: GithubWord::CacheKey { args },
-    } = &parsed.word
-    {
-        return match bongos_hosted::cache_words::parse_profile(args) {
-            Ok(profile) => github_dispatch::cache_key(&project, &profile, env),
-            Err(text) => Outcome::fail(ExitClass::Usage, text),
-        };
-    }
-    if let Word::Github {
-        verb: GithubWord::CacheBudget { args },
-    } = &parsed.word
-    {
-        return match bongos_hosted::cache_words::parse_profile_of("cache-budget", args) {
-            Ok(profile) => github_dispatch::cache_budget(&project, &profile, env),
-            Err(text) => Outcome::fail(ExitClass::Usage, text),
-        };
-    }
-    if let Word::Github {
-        verb: GithubWord::CachePrune { args },
-    } = &parsed.word
-    {
-        return match bongos_hosted::cache_words::parse_profile_of("cache-prune", args) {
-            Ok(profile) => github_dispatch::cache_prune(&project, &profile, env),
-            Err(text) => Outcome::fail(ExitClass::Usage, text),
-        };
-    }
-    if let Word::Github {
-        verb: GithubWord::CachePlace { args },
-    } = &parsed.word
-    {
-        return match bongos_hosted::cache_place::parse_args(args) {
-            Ok((profile, index)) => github_dispatch::cache_place(&project, &profile, index, env),
-            Err(text) => Outcome::fail(ExitClass::Usage, text),
-        };
-    }
-    if let Word::Github {
-        verb: GithubWord::CacheFit { args },
-    } = &parsed.word
-    {
-        return match bongos_hosted::cache_words::parse_profile_index_of("cache-fit", args) {
-            Ok((profile, index)) => github_dispatch::cache_fit(&project, &profile, index, env),
-            Err(text) => Outcome::fail(ExitClass::Usage, text),
-        };
-    }
-    if let Word::Github {
-        verb: GithubWord::Warm { args },
-    } = &parsed.word
-    {
-        return match bongos_hosted::warm_job::parse_args(args) {
-            Ok((profile, phase)) => github_dispatch::warm(&project, &profile, phase, env),
-            Err(text) => Outcome::fail(ExitClass::Usage, text),
-        };
-    }
-    if let Word::Github {
-        verb: GithubWord::Finish { args },
-    } = &parsed.word
-    {
-        return github_dispatch::finish(&project, args, env);
     }
     if let Word::Checks { verb } = &parsed.word {
         return run_command(&project, verb.command(Some(&project.id)), env);
     }
     let command = command_of(&parsed.word, env);
     run_command(&project, command, env)
-}
-
-/// `github evidence <run>`: prints the evidence record of a run as it is, or says none was pushed
-/// and exits 1. A run id that names no record is refused before any host is asked.
-fn github_evidence(project: &ProjectRef, run: &str, env: &dyn Env) -> Outcome {
-    if let Err(text) = bongos_hosted::evidence::check_run_id(run) {
-        return Outcome::fail(ExitClass::Usage, format!("github evidence: {text}"));
-    }
-    let answered = github_dispatch::in_host(
-        project,
-        env,
-        "bongos github evidence",
-        "evidence",
-        json!({ "run": run }),
-    );
-    if answered.code != EXIT_DONE {
-        return answered;
-    }
-    let Ok(answer) = serde_json::from_str::<Value>(answered.stdout.trim()) else {
-        return Outcome::fail(
-            ExitClass::Protocol,
-            "github evidence: the host's answer is not JSON",
-        );
-    };
-    match answer["record"].as_str() {
-        Some(record) if answer["found"] == true => Outcome {
-            code: EXIT_DONE,
-            stdout: record.to_string(),
-            stderr: String::new(),
-        },
-        _ => Outcome::fail(
-            ExitClass::Refused,
-            format!("no evidence was pushed for run {run}"),
-        ),
-    }
 }
 
 /// The text naming the first setting the word needs that is off. `runner` is the settings of a
@@ -1486,6 +1312,8 @@ enum Command {
         namespace: &'static str,
         verb: &'static str,
         payload: Value,
+        /// The request of a `github` command, which says how long its answer is waited for.
+        github: Option<GithubRequest>,
         /// What to do when no process holds the writer.
         no_writer: NoWriter,
         /// The document the answer carries, for a command that lists.
@@ -1675,35 +1503,23 @@ fn command_of(word: &Word, env: &dyn Env) -> Command {
         ),
         // Taken by `hosted_setup_cli` before any command is made from this.
         Word::Project { .. } => Command::HostStatus,
-        // `job`, `dispatch`, `verify-job`, `cache-key`, `warm`, `cache-budget`, `cache-prune`, `cache-place`, `cache-fit`, `finish` and `branch` are process modes of their own
-        // (`github_job`, `github_dispatch`, `github_branch`), taken before this. The others answer through the
-        // read mode, which asks the project's
-        // authority first. `requirements`, `status` and `prepare` are the host commands of the
-        // word: the writer serves them when there is one.
+        // The process modes of the word ([`github::GithubCall`]) are taken before this. The others
+        // answer through the read mode, which asks the project's authority first.
+        // `requirements`, `status` and `prepare` are the host commands of the word: the writer
+        // serves them when there is one.
         Word::Github { verb } => {
             let args = verb.mode_args();
-            match verb {
-                GithubWord::Requirements { json } | GithubWord::Status { json } => {
-                    let name = if matches!(verb, GithubWord::Requirements { .. }) {
-                        "requirements"
-                    } else {
-                        "status"
-                    };
-                    let mut command = extension("github", name, json!({ "json": json }));
-                    if let Command::Extension { no_writer, .. } = &mut command {
-                        *no_writer = NoWriter::Read(args);
-                    }
-                    command
-                }
-                GithubWord::Prepare => {
-                    let mut command = extension("github", "prepare", json!({}));
-                    if let Command::Extension { no_writer, .. } = &mut command {
-                        *no_writer = NoWriter::Read(args);
-                    }
-                    command
-                }
-                _ => Command::Read(args),
+            let request = match verb {
+                GithubWord::Requirements { json } => GithubRequest::Requirements { json: *json },
+                GithubWord::Status { json } => GithubRequest::Status { json: *json },
+                GithubWord::Prepare => GithubRequest::Prepare,
+                _ => return Command::Read(args),
+            };
+            let mut command = github_extension(request);
+            if let Command::Extension { no_writer, .. } = &mut command {
+                *no_writer = NoWriter::Read(args);
             }
+            command
         }
         Word::Wait {
             verb: WaitWord::Probe { run, lane, trigger },
@@ -1772,6 +1588,21 @@ fn extension(namespace: &'static str, verb: &'static str, mut payload: Value) ->
         namespace,
         verb,
         payload,
+        github: None,
+        no_writer: NoWriter::StartHost,
+        doc: None,
+        json: false,
+    }
+}
+
+/// The `github` host command `request`, its payload the request's own and its answer waited for
+/// as long as the request says ([`GithubRequest::answer_timeout`]).
+fn github_extension(request: GithubRequest) -> Command {
+    Command::Extension {
+        namespace: "github",
+        verb: request.verb().as_str(),
+        payload: request.payload(),
+        github: Some(request),
         no_writer: NoWriter::StartHost,
         doc: None,
         json: false,
@@ -2032,6 +1863,7 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
             namespace,
             verb,
             payload,
+            github,
             no_writer,
             doc,
             json: as_json,
@@ -2061,15 +1893,15 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
             };
             // A reply that names an `exit` (a report that found something failing) ends with it.
             let exit = std::cell::Cell::new(EXIT_DONE);
-            let mut outcome = send(
-                env,
-                &writer,
-                CliCommand::extension(namespace, payload),
-                |reply| {
-                    if let Some(code) = reply.get("exit").and_then(Value::as_i64) {
-                        exit.set(code as i32);
-                    }
-                    match doc {
+            let command = CliCommand::extension(namespace, payload);
+            let timeout = github
+                .as_ref()
+                .map_or_else(|| answer_timeout(&command), GithubRequest::answer_timeout);
+            let mut outcome = send_within(env, &writer, command, timeout, |reply| {
+                if let Some(code) = reply.get("exit").and_then(Value::as_i64) {
+                    exit.set(code as i32);
+                }
+                match doc {
                     Some(doc) => render_document(doc, reply.get(doc.key()), as_json),
                     // `wait explain --json` prints the structured answer the writer sends.
                     None if as_json => match reply.get("explain") {
@@ -2080,8 +1912,7 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
                     },
                     None => message_of(&reply),
                 }
-                },
-            );
+            });
             if outcome.code == EXIT_DONE {
                 outcome.code = exit.get();
             }
@@ -2246,14 +2077,13 @@ fn start_failed(failure: &StartFailure, env: &dyn Env) -> Outcome {
 
 /// How long the writer's answer to `command` is waited for.
 fn answer_timeout(command: &CliCommand) -> std::time::Duration {
-    let CliCommand::Extension { namespace, payload } = command else {
+    // A `github` command waits as long as its request says (`Command::Extension`'s `github`).
+    let CliCommand::Extension { namespace, .. } = command else {
         return ANSWER_TIMEOUT;
     };
-    match (namespace.as_str(), payload["verb"].as_str()) {
-        ("github", Some("branch")) => github_branch::ANSWER_TIMEOUT,
-        ("github", Some("give-back" | "prepare")) => SLOW_ANSWER_TIMEOUT,
+    match namespace.as_str() {
         // A hand over plans and runs against the remote's state.
-        ("authority-handoff", _) => SLOW_ANSWER_TIMEOUT,
+        "authority-handoff" => SLOW_ANSWER_TIMEOUT,
         _ => ANSWER_TIMEOUT,
     }
 }
@@ -2263,6 +2093,18 @@ fn send(
     env: &dyn Env,
     writer: &WriterInfo,
     command: CliCommand,
+    render: impl FnOnce(Value) -> Result<String, String>,
+) -> Outcome {
+    let timeout = answer_timeout(&command);
+    send_within(env, writer, command, timeout, render)
+}
+
+/// [`send`], waiting `timeout` for the answer.
+fn send_within(
+    env: &dyn Env,
+    writer: &WriterInfo,
+    command: CliCommand,
+    timeout: std::time::Duration,
     render: impl FnOnce(Value) -> Result<String, String>,
 ) -> Outcome {
     let Some(socket) = &writer.socket else {
@@ -2278,7 +2120,7 @@ fn send(
         Ok(session) => session,
         Err(error) => return request_failed(error),
     };
-    match session.request(&command, answer_timeout(&command)) {
+    match session.request(&command, timeout) {
         Ok(reply) => match render(reply) {
             Ok(text) => Outcome::done(text),
             Err(text) => Outcome::fail(ExitClass::Protocol, text),

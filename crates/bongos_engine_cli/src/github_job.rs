@@ -15,12 +15,14 @@ use bongos_hosted::finish::{Caller, JobOutcome, class_word};
 use bongos_hosted::job::{
     Fired, HEALING_KEY, JobClock, JobHost, JobOptions, LanesStartError, run_job,
 };
+use bongos_hosted_model::github_request::{GithubRequest, GiveBackOrder};
 use bongos_hosted_model::note::EndClass;
 use bongos_project_repo_model::removal::refuse_unfinished_removal;
 use serde_json::{Value, json};
 
 use super::{
-    Command, Env, NoWriter, Outcome, ProjectRef, extension, lane_verb, run_command, start_failed,
+    Command, Env, NoWriter, Outcome, ProjectRef, github_extension, lane_verb, run_command,
+    start_failed,
 };
 
 /// What the host answers a start with while a restore holds work back.
@@ -96,8 +98,8 @@ impl CliJobHost<'_> {
     }
 
     /// A `github` command only a live writer serves.
-    fn github(&self, verb: &'static str, payload: Value) -> Result<String, String> {
-        let mut command = extension("github", verb, payload);
+    fn github(&self, request: GithubRequest) -> Result<String, String> {
+        let mut command = github_extension(request);
         if let Command::Extension { no_writer, .. } = &mut command {
             *no_writer = NoWriter::Refuse;
         }
@@ -134,7 +136,7 @@ impl JobHost for CliJobHost<'_> {
     }
 
     fn hosted_status(&mut self) -> Result<Value, String> {
-        let text = self.github("status", json!({ "json": true }))?;
+        let text = self.github(GithubRequest::Status { json: true })?;
         Self::json(&text)
     }
 
@@ -145,22 +147,11 @@ impl JobHost for CliJobHost<'_> {
         outcome: JobOutcome,
         pause_until: Option<u64>,
     ) -> Result<String, String> {
-        self.github(
-            "give-back",
-            json!({
-                "kind": kind,
-                "caller": caller.word(),
-                "outcome": outcome_word(outcome),
-                "until": pause_until,
-            }),
-        )
+        self.github(give_back_request(kind, caller, outcome, pause_until))
     }
 
     fn mark_end(&mut self, kind: &str, class: EndClass) -> Result<String, String> {
-        self.github(
-            "give-back",
-            json!({ "kind": kind, "caller": "mark-end", "outcome": class_word(class) }),
-        )
+        self.github(mark_end_request(kind, class))
     }
 
     fn cancel_run(&mut self, run: &str, end: Option<EndClass>) -> Result<String, String> {
@@ -171,30 +162,40 @@ impl JobHost for CliJobHost<'_> {
     }
 
     fn run_live(&mut self, run: &str) -> Result<bool, String> {
-        let text = self.github("run-live", json!({ "run": run }))?;
+        let text = self.github(GithubRequest::RunLive {
+            run: run.to_string(),
+        })?;
         Ok(Self::json(&text)?["live"].as_bool().unwrap_or(false))
     }
 
     fn progress(&mut self, kind: &str) -> Result<String, String> {
-        self.github("progress", json!({ "kind": kind }))
+        self.github(GithubRequest::Progress {
+            kind: kind.to_string(),
+        })
     }
 
     fn evidence(&mut self, kind: &str) -> Result<String, String> {
-        self.github("evidence-write", json!({ "kind": kind }))
+        self.github(GithubRequest::EvidenceWrite {
+            kind: kind.to_string(),
+        })
     }
 
     fn healing(&mut self, kind: &str) -> Result<bool, String> {
-        let text = self.github("healing", json!({ "kind": kind }))?;
+        let text = self.github(GithubRequest::Healing {
+            kind: kind.to_string(),
+        })?;
         Ok(Self::json(&text)?[HEALING_KEY].as_bool().unwrap_or(false))
     }
 
     fn cancel_requested(&mut self) -> Result<bool, String> {
-        let text = self.github("cancel-check", json!({}))?;
+        let text = self.github(GithubRequest::CancelCheck)?;
         Ok(Self::json(&text)?["cancel"].as_bool().unwrap_or(false))
     }
 
     fn fire_firing(&mut self, firing: &str) -> Result<Fired, String> {
-        let text = self.github("firing", json!({ "firing": firing }))?;
+        let text = self.github(GithubRequest::Firing {
+            firing: firing.to_string(),
+        })?;
         let answer = Self::json(&text)?;
         if answer["claimed"].as_bool() != Some(true) {
             return Ok(Fired {
@@ -217,16 +218,20 @@ impl JobHost for CliJobHost<'_> {
     }
 
     fn prepare(&mut self) -> Result<String, String> {
-        self.github("prepare", json!({}))
+        self.github(GithubRequest::Prepare)
     }
 
     fn preflight(&mut self) -> Result<String, String> {
-        self.github("preflight", json!({}))
+        self.github(GithubRequest::Preflight)
     }
 
     fn planned_pick(&mut self, kind: &str) -> Option<String> {
         // A host that cannot answer (or an older one) leaves the lane to take work as it did.
-        let text = self.github("planned-pick", json!({ "kind": kind })).ok()?;
+        let text = self
+            .github(GithubRequest::PlannedPick {
+                kind: kind.to_string(),
+            })
+            .ok()?;
         Self::json(&text).ok()?["pick"].as_str().map(str::to_string)
     }
 
@@ -296,6 +301,34 @@ fn fired_of(reply: &str) -> Fired {
         .filter(|run| !run.is_empty())
         .map(str::to_string);
     Fired { text, run }
+}
+
+/// The give-back the job sends for `kind`: who gives back, how the job ended, and the pause it
+/// names (`until`, `null` with none).
+pub(super) fn give_back_request(
+    kind: &str,
+    caller: Caller,
+    outcome: JobOutcome,
+    pause_until: Option<u64>,
+) -> GithubRequest {
+    GithubRequest::GiveBack {
+        kind: Some(kind.to_string()),
+        caller: caller.word().to_string(),
+        outcome: outcome_word(outcome).to_string(),
+        until: Some(pause_until),
+        order: GiveBackOrder::Job,
+    }
+}
+
+/// The give-back that marks the end class of the job of `kind` before it ends, naming no pause.
+pub(super) fn mark_end_request(kind: &str, class: EndClass) -> GithubRequest {
+    GithubRequest::GiveBack {
+        kind: Some(kind.to_string()),
+        caller: "mark-end".to_string(),
+        outcome: class_word(class).to_string(),
+        until: None,
+        order: GiveBackOrder::Job,
+    }
 }
 
 /// The word of a job's outcome in the `give-back` payload.
