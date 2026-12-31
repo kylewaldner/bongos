@@ -92,7 +92,7 @@ struct EnvWriters;
 #[cfg(unix)]
 impl Writers for EnvWriters {
     fn writer(&self, project: &ProjectRef) -> Option<WriterInfo> {
-        use bongos_engine_cli::lanes_cli::{Env as _, RealEnv};
+        use bongos_engine_cli::lanes_cli::{RealEnv, Writer as _};
         RealEnv {
             program: PathBuf::new(),
             bongos_version: String::new(),
