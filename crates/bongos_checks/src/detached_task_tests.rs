@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bongos_checks_model::evidence::{EvidenceRecord, Params, TreeKind};
-use bongos_checks_model::flaky::{self, FlakeHistory, TestVerdict};
+use bongos_checks_model::flaky::{FlakeHistory, FlakeId, Platform, Registry, TestVerdict};
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::{ProjectRepo, StateWriter};
 use gpui::TestAppContext;
@@ -256,7 +256,10 @@ async fn prepared_run_seeded_over_the_threshold_does_not_accept_a_registered_tes
     let (world, _pool) = flaky_world(cx);
     world.forget_tasks();
     let tree = linked_tree(&world, "branch-tree");
-    let signature = flaky::signature("suite", "billing::retry");
+    let signature = Registry::signature(
+        &FlakeId::new("suite", "billing::retry"),
+        Platform::default(),
+    );
     let history = FlakeHistory::from([(signature.clone(), (0..20).map(|n| n < 11).collect())]);
     let text = history_toml(&history);
     assert_eq!(parse_history(&text).unwrap(), history);
@@ -385,7 +388,10 @@ fn open_refuses_a_spec_naming_no_task_or_no_project_and_opens_no_store(cx: &mut 
         },
     )
     .unwrap();
-    let signature = flaky::signature("suite", "billing::retry");
+    let signature = Registry::signature(
+        &FlakeId::new("suite", "billing::retry"),
+        Platform::default(),
+    );
     assert!(
         crate::flaky_history::history_for(&state_of(&prepared), [signature.as_str()]).is_empty()
     );

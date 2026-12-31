@@ -46,7 +46,7 @@ use bongos_checks_model::decl::{CheckDecl, FlakyPolicy};
 use bongos_checks_model::evidence::{
     EvidenceRecord, Origin, Output, Params, Scope, StartedBy, TreeKind, cleared_node_fail,
 };
-use bongos_checks_model::flaky::{self, FlakeHistory, Registry};
+use bongos_checks_model::flaky::{FlakeHistory, FlakeId, Platform, Registry};
 use bongos_checks_model::section::Live;
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::{MAIN_BRANCH, StateWriter};
@@ -808,7 +808,12 @@ impl DetachedBuiltin for ChecksNode {
                 .tests
                 .iter()
                 .filter(|entry| entry.check == row.decl.name)
-                .map(|entry| flaky::signature(&entry.check, &entry.key))
+                .map(|entry| {
+                    Registry::signature(
+                        &FlakeId::new(&entry.check, &entry.key),
+                        Platform::default(),
+                    )
+                })
                 .collect();
             let history = history_for(&writer, signatures.iter().map(String::as_str));
             for (signature, mut outcomes) in history {
@@ -1144,7 +1149,10 @@ fn rate_windows(task: &TaskChecks, registry: Option<&Registry>) -> BTreeMap<Stri
         .filter_map(|entry| {
             let row = rows.iter().find(|row| row.decl.name == entry.check)?;
             let window = FlakyPolicy::resolve(row.decl.flaky.as_ref()).rate_window;
-            Some((flaky::signature(&entry.check, &entry.key), window))
+            Some((
+                Registry::signature(&FlakeId::new(&entry.check, &entry.key), Platform::default()),
+                window,
+            ))
         })
         .collect()
 }

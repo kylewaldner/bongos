@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use bongos_checks_model::flaky::{self, Entry};
+use bongos_checks_model::flaky::{self, Entry, Platform};
 use bongos_project_repo::{CheckFailure, LandingRefusal, LandingResult, LandingWait};
 use bongos_project_repo_model::{Author, AuthorKind};
 use futures::channel::oneshot;
@@ -40,6 +40,7 @@ fn entry(key: &str) -> Entry {
         first_seen: Some("2026-12-01".to_string()),
         evidence: vec!["r1".to_string()],
         item: Some("flaky#2".to_string()),
+        platform: Platform::default(),
         line: 0,
     }
 }

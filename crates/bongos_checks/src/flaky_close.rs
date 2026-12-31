@@ -56,7 +56,9 @@ use std::sync::Arc;
 
 use bongos_checks_model::decl::FlakyPolicy;
 use bongos_checks_model::evidence::{EvidenceRecord, Params, StartedBy, TreeKind};
-use bongos_checks_model::flaky::{self, Entry, RerunResult, TestVerdict};
+use bongos_checks_model::flaky::{
+    self, Entry, FlakeId, Platform, Registry, RerunResult, TestVerdict,
+};
 use bongos_project_repo::{StateHandle, StateWriter};
 use gpui::{App, AsyncApp, Context, Task, WeakEntity};
 
@@ -258,10 +260,10 @@ impl Closer {
             if item.state != FlakyItemState::Done {
                 continue;
             }
-            let entry = master
-                .tests
-                .iter()
-                .find(|entry| flaky::signature(&entry.check, &entry.key) == signature);
+            let entry = master.tests.iter().find(|entry| {
+                Registry::signature(&FlakeId::new(&entry.check, &entry.key), Platform::default())
+                    == signature
+            });
             if entry.is_some() {
                 watched.insert(signature.clone());
             }
