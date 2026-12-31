@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
+use bongos_lanes::DispatcherRecord;
 use bongos_project_repo::{
     AbandonRefused, ChangeFilter, ChangeState, LandMode, LandRequest, ProjectRepo,
 };
@@ -53,7 +55,10 @@ use crate::SupervisionSettings;
 use crate::core::heal_error::HealError;
 use crate::core::heal_hub::{HealHub, HealHubGlobal, HubCoordinator};
 use crate::core::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
+use crate::core::ports::{EnginePort, Landing, LandingDetails, ProjectPort};
+use crate::core::project_reads;
 use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
+use crate::core::roll_error::RollError;
 use crate::core::roll_starter::{RollInputs, RollStarter};
 use crate::core::run_facts::RunFactsSource;
 use crate::heal::estimate_writer::EstimateWriter;
@@ -67,14 +72,15 @@ use crate::heal::heal_rows::change_digest;
 #[cfg(test)]
 use crate::heal::heal_seams::NoDefinitionEdit;
 use crate::heal::heal_seams::{
-    HealBoundsSource, HealBudgets, HealStart, OverrunFiring, OverrunSeams, OverrunStops,
-    QueuedStallStops, RunFacts, SharedHealBudget,
+    HealBoundsSource, HealBudgets, HealStart, JobHeals, OverrunFiring, OverrunSeams, OverrunStops,
+    QueuedStallStops, RunFacts, SharedHealBudget, StallStops,
 };
 use crate::heal::heal_starter::{
     HEAL_WORKFLOW, HealBriefs, HealEngine, HealFailure, HealFailures, HealProject, HealRouting,
     HealRunSeams, HealRunStarter, HealWorkingCopies,
 };
 use crate::router::notices::NoticeFanout;
+use crate::router::router_seams::FixQueueFiler;
 use crate::router::router_store::StateWriterStore;
 use crate::router::writer_wiring::{
     HandlerEnvironmentSink, ProcessPresence, SystemDesktop, context_inbox,
@@ -1431,11 +1437,42 @@ impl HealRoll for HubRoll {
 pub(crate) struct RepoCopies(pub(crate) Arc<HealContext>);
 
 impl RepoCopies {
+    /// [`HealPorts::repo`], said as the writer this process does not hold.
     fn repo(&self, project: &str) -> Result<ProjectRepo, HealError> {
-        self.0.repo(project).ok_or_else(|| HealError::NotTheWriter {
-            project: project.to_string(),
-        })
+        HealPorts::new(self.0.clone())
+            .repo(project)
+            .map_err(|_| HealError::NotTheWriter {
+                project: project.to_string(),
+            })
     }
+}
+
+/// A working copy called `name` of `repo`, authored by `author`; its path.
+fn create_copy(repo: &ProjectRepo, name: &str, author: &Author) -> Result<PathBuf, HealError> {
+    let prefix = repo.land_options().branch_prefix;
+    block_on(repo.create_working_copy(name, &prefix, author, chrono::Utc::now()))
+        .map(|copy| copy.path)
+        .map_err(|error| relayed(format!("making the working copy {name}: {error:#}")))
+}
+
+/// Abandons the healer's working copy `name` of `repo`.
+fn abandon_copy(repo: &ProjectRepo, name: &str) -> Result<(), HealError> {
+    let change =
+        healer_change(repo, name).ok_or_else(|| HealError::NoWorkingCopy(name.to_string()))?;
+    abandon(repo, &change.change_id)
+}
+
+/// Writes `file` into the files of the heal run made for the copy `name` of `repo`.
+fn put_run_file(repo: &ProjectRepo, name: &str, file: &str, text: &str) -> Result<(), HealError> {
+    let dir = repo.location().files.join(HEAL_RUN_FILES).join(name);
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(dir.join(file), text))
+        .map_err(|error| relayed(format!("writing {file} for {name}: {error}")))
+}
+
+/// A seam's text as a [`HealError`] that renders it unchanged.
+fn relayed(text: String) -> HealError {
+    HealError::Failed(anyhow::anyhow!("{text}"))
 }
 
 /// The open (or requested) change of the healer's working copy `name`.
@@ -1459,18 +1496,11 @@ fn abandon(repo: &ProjectRepo, change_id: &str) -> Result<(), HealError> {
 
 impl HealWorkingCopies for RepoCopies {
     fn create(&self, project: &str, name: &str, author: &Author) -> Result<PathBuf, String> {
-        let repo = self.repo(project)?;
-        let prefix = repo.land_options().branch_prefix;
-        block_on(repo.create_working_copy(name, &prefix, author, chrono::Utc::now()))
-            .map(|copy| copy.path)
-            .map_err(|error| format!("making the working copy {name}: {error:#}"))
+        Ok(create_copy(&self.repo(project)?, name, author)?)
     }
 
     fn abandon(&self, project: &str, name: &str) -> Result<(), String> {
-        let repo = self.repo(project)?;
-        let change =
-            healer_change(&repo, name).ok_or_else(|| HealError::NoWorkingCopy(name.to_string()))?;
-        Ok(abandon(&repo, &change.change_id)?)
+        Ok(abandon_copy(&self.repo(project)?, name)?)
     }
 
     fn put_run_file(
@@ -1480,11 +1510,7 @@ impl HealWorkingCopies for RepoCopies {
         file: &str,
         text: &str,
     ) -> Result<(), String> {
-        let repo = self.repo(project)?;
-        let dir = repo.location().files.join(HEAL_RUN_FILES).join(name);
-        std::fs::create_dir_all(&dir)
-            .and_then(|()| std::fs::write(dir.join(file), text))
-            .map_err(|error| format!("writing {file} for {name}: {error}"))
+        Ok(put_run_file(&self.repo(project)?, name, file, text)?)
     }
 }
 
@@ -1631,11 +1657,7 @@ pub(crate) const FAILURE_NOTES_FILE: &str = "heal-notes.md";
 
 impl HealLearning for RepoLearning {
     fn master_notes(&self, project: &str, path: &str) -> Result<Option<String>, String> {
-        let repo = self.0.repo(project).ok_or_else(|| HealError::NotOpenHere {
-            project: project.to_string(),
-        })?;
-        let commit = shown_commit(&repo)?;
-        Ok(definition_at(&repo, &commit, path))
+        Ok(HealPorts::new(self.0.clone()).master_notes(project, path)?)
     }
 
     fn attach_to_failure(&self, _project: &str, run: &str, text: &str) -> Result<(), String> {
@@ -1658,70 +1680,80 @@ impl HealLearning for RepoLearning {
 pub(crate) struct RepoRecovery(pub(crate) Arc<HealContext>);
 
 impl RepoRecovery {
+    /// [`HealPorts::repo`], as it says it.
     fn repo(&self, project: &str) -> Result<ProjectRepo, HealError> {
-        self.0.repo(project).ok_or_else(|| HealError::NotOpenHere {
-            project: project.to_string(),
-        })
+        HealPorts::new(self.0.clone()).repo(project)
     }
+}
 
-    fn copy_of(&self, repo: &ProjectRepo, row: &bongos_project_repo::ChangeRow) -> HealerCopy {
-        let path = repo.working_copy_path(&row.name);
-        let (clean, commits_beyond_base) = if path.exists() {
-            let clean = git(repo, &path, &["status", "--porcelain"])
-                .map(|status| status.trim().is_empty())
-                .unwrap_or(false);
-            let commits = shown_commit(repo)
-                .and_then(|base| {
-                    git(
-                        repo,
-                        &path,
-                        &["rev-list", "--count", &format!("{base}..HEAD")],
-                    )
-                })
-                .ok()
-                .and_then(|count| count.trim().parse::<u32>().ok())
-                .unwrap_or(1);
-            (clean, commits)
-        } else {
-            (true, 0)
-        };
-        HealerCopy {
-            change_id: row.change_id.clone(),
-            name: row.name.clone(),
-            run: row.author.run.clone(),
-            clean,
-            commits_beyond_base,
-        }
+/// The healer copy of the change `row` of `repo` as it is now.
+fn copy_of(repo: &ProjectRepo, row: &bongos_project_repo::ChangeRow) -> HealerCopy {
+    let path = repo.working_copy_path(&row.name);
+    let (clean, commits_beyond_base) = if path.exists() {
+        let clean = git(repo, &path, &["status", "--porcelain"])
+            .map(|status| status.trim().is_empty())
+            .unwrap_or(false);
+        let commits = shown_commit(repo)
+            .and_then(|base| {
+                git(
+                    repo,
+                    &path,
+                    &["rev-list", "--count", &format!("{base}..HEAD")],
+                )
+            })
+            .ok()
+            .and_then(|count| count.trim().parse::<u32>().ok())
+            .unwrap_or(1);
+        (clean, commits)
+    } else {
+        (true, 0)
+    };
+    HealerCopy {
+        change_id: row.change_id.clone(),
+        name: row.name.clone(),
+        run: row.author.run.clone(),
+        clean,
+        commits_beyond_base,
     }
+}
+
+/// The open changes of `repo` authored by the healer.
+fn open_healer_copies(repo: &ProjectRepo) -> Result<Vec<HealerCopy>, HealError> {
+    let rows = repo.changes(&ChangeFilter {
+        author_kind: Some(AuthorKind::Healer),
+        state: Some(ChangeState::Open),
+        ..ChangeFilter::default()
+    })?;
+    Ok(rows.iter().map(|row| copy_of(repo, row)).collect())
+}
+
+/// The open healer change `change_id` of `repo`; `None` when it is no longer open.
+fn healer_copy(repo: &ProjectRepo, change_id: &str) -> Result<Option<HealerCopy>, HealError> {
+    let row = repo.change(change_id)?;
+    Ok(row
+        .filter(|row| row.state == ChangeState::Open && row.author.kind() == AuthorKind::Healer)
+        .map(|row| copy_of(repo, &row)))
+}
+
+/// The working copy of the change `change_id` of `repo`; `None` once it is gone.
+fn change_copy(repo: &ProjectRepo, change_id: &str) -> Result<Option<HealerCopy>, HealError> {
+    let row = repo.change(change_id)?;
+    Ok(row
+        .filter(|row| repo.working_copy_path(&row.name).exists())
+        .map(|row| copy_of(repo, &row)))
 }
 
 impl HealRecovery for RepoRecovery {
     fn open_healer_copies(&self, project: &str) -> Result<Vec<HealerCopy>, String> {
-        let repo = self.repo(project)?;
-        let rows = repo
-            .changes(&ChangeFilter {
-                author_kind: Some(AuthorKind::Healer),
-                state: Some(ChangeState::Open),
-                ..ChangeFilter::default()
-            })
-            .map_err(HealError::from)?;
-        Ok(rows.iter().map(|row| self.copy_of(&repo, row)).collect())
+        Ok(open_healer_copies(&self.repo(project)?)?)
     }
 
     fn healer_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, String> {
-        let repo = self.repo(project)?;
-        let row = repo.change(change_id).map_err(HealError::from)?;
-        Ok(row
-            .filter(|row| row.state == ChangeState::Open && row.author.kind() == AuthorKind::Healer)
-            .map(|row| self.copy_of(&repo, &row)))
+        Ok(healer_copy(&self.repo(project)?, change_id)?)
     }
 
     fn change_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, String> {
-        let repo = self.repo(project)?;
-        let row = repo.change(change_id).map_err(HealError::from)?;
-        Ok(row
-            .filter(|row| repo.working_copy_path(&row.name).exists())
-            .map(|row| self.copy_of(&repo, &row)))
+        Ok(change_copy(&self.repo(project)?, change_id)?)
     }
 
     fn abandon_change(&self, project: &str, change_id: &str) -> Result<(), String> {
@@ -1734,10 +1766,9 @@ impl HealRecovery for RepoRecovery {
 pub(crate) struct RepoLanding(pub(crate) Arc<HealContext>);
 
 impl RepoLanding {
+    /// [`HealPorts::repo`], as it says it.
     fn repo(&self, project: &str) -> Result<ProjectRepo, HealError> {
-        self.0.repo(project).ok_or_else(|| HealError::NotOpenHere {
-            project: project.to_string(),
-        })
+        HealPorts::new(self.0.clone()).repo(project)
     }
 }
 
@@ -1849,6 +1880,379 @@ impl HealLandingSeam for RepoLanding {
                 .is_some_and(|id| id == heal_id)
                 && engine.run_project_id(run).as_deref() == Some(project)
         })
+    }
+}
+
+/// The project and engine ports over this process's wiring: each method answers through the
+/// adapter or the shared read the coordinators' seams use today, with the one repository lookup
+/// [`HealPorts::repo`]. The coordinators are pointed at these methods in later changes; until then
+/// the adapters reach them for the lookup.
+pub(crate) struct HealPorts {
+    context: Arc<HealContext>,
+    /// The fix queue the router files stops in; without one self-healing is off.
+    fix_queue: Option<Arc<dyn FixQueueFiler>>,
+}
+
+impl HealPorts {
+    pub(crate) fn new(context: Arc<HealContext>) -> Self {
+        Self {
+            context,
+            fix_queue: None,
+        }
+    }
+
+    /// These ports filing stops in `fix_queue`.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the router's fix queue is handed over with the ports"
+        )
+    )]
+    pub(crate) fn with_fix_queue(mut self, fix_queue: Arc<dyn FixQueueFiler>) -> Self {
+        self.fix_queue = Some(fix_queue);
+        self
+    }
+
+    /// The repository of `project`, while this process holds its writer. Each caller says a
+    /// missing one its own way by mapping this error.
+    pub(crate) fn repo(&self, project: &str) -> Result<ProjectRepo, HealError> {
+        self.context
+            .repo(project)
+            .ok_or_else(|| HealError::NotOpenHere {
+                project: project.to_string(),
+            })
+    }
+
+    /// The state writer of `project`'s repository.
+    fn writer(&self, project: &str) -> Result<Arc<bongos_project_repo::StateWriter>, HealError> {
+        self.repo(project)?
+            .state()
+            .and_then(|state| state.writer())
+            .cloned()
+            .ok_or_else(|| HealError::NotTheWriter {
+                project: project.to_string(),
+            })
+    }
+
+    fn landing(&self) -> RepoLanding {
+        RepoLanding(self.context.clone())
+    }
+
+    fn project_seams(&self) -> ContextProject {
+        ContextProject(self.context.clone())
+    }
+
+    fn engine_seams(&self) -> QueuedEngine {
+        QueuedEngine(self.context.clone())
+    }
+}
+
+impl ProjectPort for HealPorts {
+    fn master(&self, project: &str) -> Option<String> {
+        project_reads::master(&self.repo(project).ok()?)
+    }
+
+    fn landings(&self, project: &str) -> Result<Vec<Landing>, RollError> {
+        project_reads::landings(&self.repo(project)?)
+    }
+
+    fn details(&self, project: &str, landing: &Landing) -> Result<LandingDetails, RollError> {
+        project_reads::details(&self.repo(project)?, landing)
+    }
+
+    fn create_copy(
+        &self,
+        project: &str,
+        name: &str,
+        author: &Author,
+    ) -> Result<PathBuf, HealError> {
+        create_copy(&self.repo(project)?, name, author)
+    }
+
+    fn abandon_copy(&self, project: &str, name: &str) -> Result<(), HealError> {
+        abandon_copy(&self.repo(project)?, name)
+    }
+
+    fn put_run_file(
+        &self,
+        project: &str,
+        name: &str,
+        file: &str,
+        text: &str,
+    ) -> Result<(), HealError> {
+        put_run_file(&self.repo(project)?, name, file, text)
+    }
+
+    fn open_healer_copies(&self, project: &str) -> Result<Vec<HealerCopy>, HealError> {
+        open_healer_copies(&self.repo(project)?)
+    }
+
+    fn healer_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, HealError> {
+        healer_copy(&self.repo(project)?, change_id)
+    }
+
+    fn change_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, HealError> {
+        change_copy(&self.repo(project)?, change_id)
+    }
+
+    fn abandon_change(&self, project: &str, change_id: &str) -> Result<(), HealError> {
+        abandon(&self.repo(project)?, change_id)
+    }
+
+    fn heal_run(&self, project: &str, heal_run: &str) -> Result<HealRunRecord, HealError> {
+        self.landing().run(project, heal_run)
+    }
+
+    fn heal_change(&self, project: &str, heal_id: &str) -> Result<HealChange, HealError> {
+        self.landing().change(project, heal_id)
+    }
+
+    fn land(&self, project: &str, change_id: &str, meta: ChangeMeta) -> Result<(), HealError> {
+        self.landing().land(project, change_id, meta)
+    }
+
+    fn change_now(&self, project: &str, change_id: &str) -> Option<ChangeNow> {
+        self.landing().change_now(project, change_id)
+    }
+
+    fn landing_stopped(&self, project: &str, change_id: &str) -> bool {
+        self.landing().landing_stopped(project, change_id)
+    }
+
+    fn review_again(
+        &self,
+        project: &str,
+        heal: &ActiveHeal,
+        change_id: &str,
+    ) -> Result<(), HealError> {
+        self.landing().review_again(project, heal, change_id)
+    }
+
+    fn heal_run_alive(&self, project: &str, heal_id: &str) -> bool {
+        self.landing().heal_run_alive(project, heal_id)
+    }
+
+    fn heal_run_of(&self, project: &str, heal_id: &str) -> Option<String> {
+        self.landing().heal_run_of(project, heal_id)
+    }
+
+    fn effective_heal(&self, project: &str, workflow: &str) -> EffectiveHeal {
+        DefinitionBounds(self.context.clone()).effective(project, workflow)
+    }
+
+    /// The app has no edit of a definition's `[heal] enabled` yet, like the coordinator's seam.
+    fn toggle_heal(&self, _project: &str, _workflow: &str) -> Result<bool, HealError> {
+        Err(HealError::DefinitionEditUnavailable)
+    }
+
+    fn failure(&self, project: &str, heal: &ActiveHeal) -> HealFailure {
+        EngineFailures(self.context.clone()).failure(project, heal)
+    }
+
+    fn unattended(&self, project: &str) -> UnattendedChoice {
+        self.project_seams().unattended(project)
+    }
+
+    fn max_fix_rounds(&self, project: &str) -> Option<u32> {
+        self.project_seams().max_fix_rounds(project)
+    }
+
+    fn master_notes(&self, project: &str, path: &str) -> Result<Option<String>, HealError> {
+        let repo = self.repo(project)?;
+        let commit = shown_commit(&repo)?;
+        Ok(definition_at(&repo, &commit, path))
+    }
+
+    fn attach_to_failure(&self, project: &str, run: &str, text: &str) -> Result<(), HealError> {
+        RepoLearning(self.context.clone())
+            .attach_to_failure(project, run, text)
+            .map_err(relayed)
+    }
+
+    /// Without the project's writer there are no heal log rows to read, only the run's facts.
+    fn brief_input(&self, project: &str, heal: &ActiveHeal) -> BriefInput {
+        let store: Arc<dyn HealStore> = match self.writer(project) {
+            Ok(writer) => Arc::new(StateWriterHealStore(writer)),
+            Err(_) => Arc::new(NoHealRows),
+        };
+        StoreBriefs {
+            context: self.context.clone(),
+            store,
+        }
+        .input(project, heal)
+    }
+
+    fn routing_table(&self, project: &str) -> Option<RoutingTable> {
+        self.project_seams().table(project)
+    }
+
+    fn runner_enforces_policy(&self, project: &str, runner: &str) -> bool {
+        self.project_seams().runner_enforces_policy(project, runner)
+    }
+
+    fn fix_queue(&self, project: &str) -> Option<String> {
+        self.fix_queue.as_ref()?.fix_queue(project)
+    }
+
+    fn file_stop(&self, project: &str, stop: &StopFacts) -> Result<Filed, HealError> {
+        match &self.fix_queue {
+            Some(fix_queue) => fix_queue.file(project, stop),
+            None => Err(HealError::SelfHealingOffFor {
+                project: project.to_string(),
+            }),
+        }
+    }
+
+    fn fire_triggers(&self, project: &str, stop: &StopFacts) -> Result<Vec<StopFired>, HealError> {
+        match &self.fix_queue {
+            Some(fix_queue) => fix_queue.fire_triggers(project, stop),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// No seam of the heal wiring files flaky sightings yet, so there is no queue.
+    fn flaky_queue(&self, _project: &str) -> Option<String> {
+        None
+    }
+}
+
+/// A heal store with no rows, for a project whose writer this process does not hold.
+struct NoHealRows;
+
+impl HealStore for NoHealRows {
+    fn scan(
+        &self,
+        _namespace: &str,
+        _prefix: &str,
+    ) -> Result<Vec<(String, toml::Value)>, HealError> {
+        Ok(Vec::new())
+    }
+
+    fn commit(&self, _ops: &[crate::core::heal_store::HealOp]) -> Result<(), HealError> {
+        Err(relayed(
+            "this process holds no writer to keep heal rows in".to_string(),
+        ))
+    }
+}
+
+impl EnginePort for HealPorts {
+    fn start(&self, project: &str, request: StartRequest) -> Result<String, HealError> {
+        self.engine_seams().start(project, request).map_err(relayed)
+    }
+
+    fn start_on_main(&self, request: StartRequest, cx: &mut App) -> Result<String, HealError> {
+        self.context.starts().start(request, cx).map_err(relayed)
+    }
+
+    fn cancel(&self, project: &str, run: &str, reason: &str) -> Result<(), HealError> {
+        self.engine_seams()
+            .cancel(project, run, reason)
+            .map_err(relayed)
+    }
+
+    fn retry(
+        &self,
+        project: &str,
+        run: &str,
+        key: &str,
+        fresh_session: bool,
+    ) -> Result<(), HealError> {
+        self.engine_seams()
+            .retry(project, run, key, fresh_session)
+            .map_err(relayed)
+    }
+
+    fn revise(&self, project: &str, run: &str, key: &str, comment: &str) -> Result<(), HealError> {
+        self.engine_seams()
+            .revise(project, run, key, comment)
+            .map_err(relayed)
+    }
+
+    fn cost_usd(&self, project: &str, run: &str) -> f64 {
+        self.engine_seams().cost_usd(project, run)
+    }
+
+    fn set_heals(&self, project: &str, job: &str, heals: u32) -> Result<(), HealError> {
+        let repo = self.repo(project)?;
+        let writer = self.writer(project)?;
+        JobHeals::set_heals(&self.context.ledger(&repo, writer), project, job, heals)
+    }
+
+    fn stop_stalled(&self, project: &str, run_id: &str, node_key: &str) -> Result<(), HealError> {
+        self.context
+            .stalls_of(project)
+            .stop_stalled(project, run_id, node_key)
+    }
+
+    fn stop_overrun(
+        &self,
+        project: &str,
+        run_id: &str,
+        node_key: &str,
+        stop: bongos_workflow_model::StopOptions,
+    ) -> Result<(), HealError> {
+        EngineOverrunStops(self.context.clone()).stop_overrun(project, run_id, node_key, stop)
+    }
+
+    fn overrun_fires(&self, project: &str, run_id: &str, key: &str) -> bool {
+        SnapshotOverrunFiring(self.context.clone()).fires(project, run_id, key)
+    }
+
+    fn run_facts(&self, project: &str, run_id: &str) -> Option<RunFacts> {
+        self.context.runs().facts(project, run_id)
+    }
+
+    fn retry_fresh_at(
+        &self,
+        project: &str,
+        run: &str,
+        failure_key: &str,
+        commit: &str,
+    ) -> Result<(), RetryRefusal> {
+        QueuedRerun(self.context.clone()).retry_fresh_at(project, run, failure_key, commit)
+    }
+
+    fn commit_for_rerun(&self, project: &str, lane: Option<&str>) -> RerunCommit {
+        HubRoll(self.context.clone()).commit_for_rerun(project, lane)
+    }
+
+    fn includes(&self, project: &str, commit: &str, landed: &str) -> bool {
+        HubRoll(self.context.clone()).includes(project, commit, landed)
+    }
+
+    fn live_hand_started(&self, project: &str) -> Vec<String> {
+        match self.writer(project) {
+            Ok(writer) => {
+                project_reads::live_hand_started(self.context.engine().as_ref(), &writer, project)
+            }
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn verification_ran(&self, _project: &str, run: &str) -> bool {
+        project_reads::verification_ran(self.context.engine().as_ref(), run)
+    }
+
+    fn lane_count(&self, project: &str) -> Result<usize, RollError> {
+        project_reads::lane_count(&*self.writer(project)?)
+    }
+
+    fn table_commit(&self, project: &str) -> Option<String> {
+        project_reads::table_commit(&*self.writer(project).ok()?)
+    }
+
+    fn has_job(&self, project: &str, lane: &str) -> bool {
+        self.writer(project)
+            .is_ok_and(|writer| project_reads::has_job(&writer, lane))
+    }
+
+    fn dispatcher(&self, project: &str) -> Result<Option<DispatcherRecord>, RollError> {
+        project_reads::dispatcher(&*self.writer(project)?)
+    }
+
+    fn lanes_at_rest(&self, project: &str) -> Result<bool, RollError> {
+        project_reads::lanes_at_rest(&*self.writer(project)?)
     }
 }
 

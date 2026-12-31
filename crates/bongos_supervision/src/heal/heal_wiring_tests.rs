@@ -511,3 +511,127 @@ fn the_landing_says_the_project_is_not_open_here(cx: &mut TestAppContext) {
     assert_eq!(landing.change_now(GHOST, "c1"), None);
     assert!(!landing.landing_stopped(GHOST, "c1"));
 }
+
+fn stop_facts() -> bongos_hosted_model::healing::StopFacts {
+    bongos_hosted_model::healing::StopFacts {
+        run: Some(RUN.into()),
+        workflow: Some("build".into()),
+        task: None,
+        reason: "stalled".into(),
+        class: "definition".into(),
+        source: bongos_hosted_model::healing::StopSource::Halt,
+        evidence: None,
+        extra: Default::default(),
+    }
+}
+
+#[gpui::test]
+fn the_ports_look_the_repository_up_once_and_say_the_project_is_not_open_here(
+    cx: &mut TestAppContext,
+) {
+    use crate::core::ports::{EnginePort as _, ProjectPort as _};
+    let ports = crate::heal::heal_wiring::HealPorts::new(no_project_context(cx));
+    let text = "project ghost is not open here";
+    assert_eq!(ports.repo(GHOST).unwrap_err().to_string(), text);
+    let author = bongos_work_model::Author::healer("healer");
+    assert_eq!(
+        ports
+            .create_copy(GHOST, "heal-1", &author)
+            .unwrap_err()
+            .to_string(),
+        text
+    );
+    assert_eq!(
+        ports.open_healer_copies(GHOST).unwrap_err().to_string(),
+        text
+    );
+    assert_eq!(
+        ports.heal_change(GHOST, "heal-1").unwrap_err().to_string(),
+        text
+    );
+    assert_eq!(
+        ports
+            .master_notes(GHOST, "notes.md")
+            .unwrap_err()
+            .to_string(),
+        text
+    );
+    assert_eq!(ports.landings(GHOST).unwrap_err().to_string(), text);
+    assert_eq!(ports.lane_count(GHOST).unwrap_err().to_string(), text);
+    assert_eq!(ports.master(GHOST), None);
+    assert_eq!(ports.table_commit(GHOST), None);
+    assert!(!ports.has_job(GHOST, "build-1"));
+    assert!(ports.live_hand_started(GHOST).is_empty());
+    assert_eq!(
+        ports.set_heals(GHOST, RUN, 1).unwrap_err().to_string(),
+        text
+    );
+    assert!(matches!(
+        ports.toggle_heal(GHOST, "build"),
+        Err(crate::core::heal_error::HealError::DefinitionEditUnavailable)
+    ));
+    assert_eq!(ports.fix_queue(GHOST), None);
+    assert_eq!(
+        ports
+            .file_stop(GHOST, &stop_facts())
+            .unwrap_err()
+            .to_string(),
+        "self-healing is off for ghost"
+    );
+    assert!(
+        ports
+            .fire_triggers(GHOST, &stop_facts())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(ports.flaky_queue(GHOST), None);
+}
+
+#[gpui::test]
+fn the_ports_file_stops_in_the_fix_queue_they_are_given(cx: &mut TestAppContext) {
+    use crate::core::ports::ProjectPort as _;
+    let ports = crate::heal::heal_wiring::HealPorts::new(no_project_context(cx))
+        .with_fix_queue(Arc::new(crate::router::router_seams::FixQueueOff));
+    assert_eq!(
+        ports
+            .file_stop(GHOST, &stop_facts())
+            .unwrap_err()
+            .to_string(),
+        "self-healing is off"
+    );
+}
+
+#[gpui::test]
+fn the_ports_make_and_abandon_a_working_copy_of_a_held_project(cx: &mut TestAppContext) {
+    use crate::core::ports::{EnginePort as _, ProjectPort as _};
+    settings(true, cx);
+    let project = open_project(cx);
+    let context = no_project_context(cx);
+    cx.update(|cx| context.refresh(cx));
+    let ports = crate::heal::heal_wiring::HealPorts::new(context);
+    assert!(ports.repo(&project.id).is_ok());
+
+    let author = bongos_work_model::Author::healer("healer");
+    let path = ports
+        .create_copy(&project.id, "heal-ports", &author)
+        .unwrap();
+    assert!(path.is_dir(), "{}", path.display());
+    let copies = ports.open_healer_copies(&project.id).unwrap();
+    assert!(
+        copies.iter().any(|copy| copy.name == "heal-ports"),
+        "{copies:?}"
+    );
+    ports.abandon_copy(&project.id, "heal-ports").unwrap();
+    let copies = ports.open_healer_copies(&project.id).unwrap();
+    assert!(
+        copies.iter().all(|copy| copy.name != "heal-ports"),
+        "{copies:?}"
+    );
+    assert!(matches!(
+        ports.abandon_copy(&project.id, "heal-none"),
+        Err(crate::core::heal_error::HealError::NoWorkingCopy(_))
+    ));
+    assert_eq!(ports.lane_count(&project.id).unwrap(), 0);
+    assert_eq!(ports.dispatcher(&project.id).unwrap(), None);
+    assert!(ports.lanes_at_rest(&project.id).unwrap());
+}
