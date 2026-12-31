@@ -1259,6 +1259,90 @@ async fn health_on_path(cx: &mut TestAppContext, bin: &std::path::Path) {
     );
 }
 
+/// A fake agent CLI whose first `--version` never answers (a cold first start) and whose later
+/// ones do. `marker` is created by the first call.
+fn install_slow_first_claude(bin: &std::path::Path, marker: &std::path::Path, always_hang: bool) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = bin.join("claude");
+    let hang = if always_hang {
+        "exec /bin/sleep 300".to_string()
+    } else {
+        format!(
+            "if [ ! -e '{m}' ]; then : > '{m}'; exec /bin/sleep 300; fi",
+            m = marker.display()
+        )
+    };
+    let script = FAKE_CLAUDE.replace(
+        "case \"$1\" in\n",
+        &format!("case \"$1\" in\n  --version) {hang}; echo \"2.1.400 (Claude Code)\" ;;\n"),
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[gpui::test]
+async fn the_agent_check_probes_again_when_the_first_version_probe_times_out(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    health_on_path(cx, &bin).await;
+    install_slow_first_claude(&bin, &root.path().join("first-call"), false);
+
+    let tries = [
+        std::time::Duration::from_millis(300),
+        std::time::Duration::from_secs(60),
+    ];
+    let marker = root.path().join("first-call");
+    let task = cx.spawn(async move |mut cx| crate::github_host::agent_check(&tries, &mut cx).await);
+    // The first `--version` call is running and hangs; the test clock moves only here.
+    for _ in 0..3000 {
+        if marker.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+    assert!(marker.exists(), "the first probe started");
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    let checked = task.await;
+    assert!(checked.is_ok(), "the second try reads the agent: {checked:?}");
+}
+
+#[gpui::test]
+async fn the_agent_check_failure_names_the_probe_the_limit_and_the_tries(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    health_on_path(cx, &bin).await;
+    install_slow_first_claude(&bin, &root.path().join("unused"), true);
+
+    let tries = [
+        std::time::Duration::from_millis(200),
+        std::time::Duration::from_millis(300),
+    ];
+    let task = cx.spawn(async move |mut cx| crate::github_host::agent_check(&tries, &mut cx).await);
+    // Each try's `--version` call hangs; move the test clock past each limit once its timer is set.
+    let mut task = std::pin::pin!(task);
+    let checked = loop {
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        if let Some(done) = futures::FutureExt::now_or_never(&mut task) {
+            break done;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let message = checked.expect_err("a CLI that never answers fails the check");
+    assert!(
+        message.contains("`--version` probe did not answer within 0.3 s after 2 tries"),
+        "{message}"
+    );
+}
+
 #[gpui::test]
 async fn preflight_reads_the_agent_health_again_after_the_install(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
