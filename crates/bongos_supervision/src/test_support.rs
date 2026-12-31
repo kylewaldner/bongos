@@ -215,6 +215,19 @@ pub(crate) struct ProjectAnswers {
 /// [`ProjectAnswers::effective`].
 type BoundsHook = Arc<dyn Fn(&str, &str) -> EffectiveHeal + Send + Sync>;
 
+/// What a test makes a [`FakeProject`]'s working copies do in place of its table answers: each
+/// hook, when set, is called with the port method's arguments but the project.
+#[derive(Default, Clone)]
+#[cfg_attr(not(test), allow(dead_code, reason = "used by the crate's tests"))]
+pub(crate) struct ProjectHooks {
+    /// `create_copy(name, author)`.
+    pub create_copy: Option<Arc<dyn Fn(&str, &Author) -> Result<PathBuf, HealError> + Send + Sync>>,
+    /// `abandon_copy(name)`.
+    pub abandon_copy: Option<Arc<dyn Fn(&str) -> Result<(), HealError> + Send + Sync>>,
+    /// `put_run_file(name, file, text)`.
+    pub put_run_file: Option<Arc<dyn Fn(&str, &str, &str) -> Result<(), HealError> + Send + Sync>>,
+}
+
 /// The shared fake of [`ProjectPort`]: records every call in order and answers from its
 /// [`ProjectAnswers`]. A method a test refuses ([`Self::refuse`], [`Self::refuse_roll`]) fails
 /// with the error it gives.
@@ -245,6 +258,7 @@ pub(crate) struct FakeProject {
     filer: Mutex<Option<Arc<dyn FixQueueFiler>>>,
     /// Answers `effective_heal` in place of the table, when set.
     bounds: Mutex<Option<BoundsHook>>,
+    hooks: Mutex<ProjectHooks>,
 }
 
 #[cfg_attr(not(test), allow(dead_code, reason = "used by the crate's tests"))]
@@ -316,6 +330,15 @@ impl FakeProject {
         *lock(&self.bounds) = Some(Arc::new(bounds));
     }
 
+    /// Sets the hooks that replace the working copies' table answers.
+    pub fn hook(&self, edit: impl FnOnce(&mut ProjectHooks)) {
+        edit(&mut lock(&self.hooks));
+    }
+
+    fn hooks(&self) -> ProjectHooks {
+        lock(&self.hooks).clone()
+    }
+
     /// Refuses the method `method` (as the trait names it) with `error`.
     pub fn refuse(
         &self,
@@ -378,6 +401,9 @@ impl ProjectPort for FakeProject {
             .push("create_copy", &[project, name, &author.name]);
         self.refusals.check("create_copy")?;
         lock(&self.authors).push(author.clone());
+        if let Some(create) = self.hooks().create_copy {
+            return create(name, author);
+        }
         self.answers()
             .copies
             .get(name)
@@ -387,6 +413,9 @@ impl ProjectPort for FakeProject {
 
     fn abandon_copy(&self, project: &str, name: &str) -> Result<(), HealError> {
         self.calls.push("abandon_copy", &[project, name]);
+        if let Some(abandon) = self.hooks().abandon_copy {
+            return abandon(name);
+        }
         self.refusals.check("abandon_copy")
     }
 
@@ -400,6 +429,9 @@ impl ProjectPort for FakeProject {
         self.calls
             .push("put_run_file", &[project, name, file, text]);
         self.refusals.check("put_run_file")?;
+        if let Some(put) = self.hooks().put_run_file {
+            return put(name, file, text);
+        }
         lock(&self.run_files).push((name.into(), file.into(), text.into()));
         Ok(())
     }
@@ -721,6 +753,14 @@ pub(crate) struct EngineHooks {
     pub start_heal: Option<Arc<dyn Fn(&str, &ActiveHeal) -> Result<(), HealError> + Send + Sync>>,
     /// `run_facts(run)`.
     pub run_facts: Option<Arc<dyn Fn(&str) -> Option<RunFacts> + Send + Sync>>,
+    /// `cancel(run, reason)`.
+    pub cancel: Option<Arc<dyn Fn(&str, &str) -> Result<(), HealError> + Send + Sync>>,
+    /// `retry(run, key, fresh_session)`.
+    pub retry: Option<Arc<dyn Fn(&str, &str, bool) -> Result<(), HealError> + Send + Sync>>,
+    /// `revise(run, key, comment)`.
+    pub revise: Option<Arc<dyn Fn(&str, &str, &str) -> Result<(), HealError> + Send + Sync>>,
+    /// `cost_usd(run)`.
+    pub cost_usd: Option<Arc<dyn Fn(&str) -> f64 + Send + Sync>>,
 }
 
 /// The shared fake of [`EnginePort`]: records every call in order and answers from its
@@ -847,6 +887,9 @@ impl EnginePort for FakeEngine {
 
     fn cancel(&self, project: &str, run: &str, reason: &str) -> Result<(), HealError> {
         self.calls.push("cancel", &[project, run, reason]);
+        if let Some(cancel) = self.hooks().cancel {
+            return cancel(run, reason);
+        }
         self.refusals.check("cancel")
     }
 
@@ -859,16 +902,25 @@ impl EnginePort for FakeEngine {
     ) -> Result<(), HealError> {
         self.calls
             .push("retry", &[project, run, key, &fresh_session.to_string()]);
+        if let Some(retry) = self.hooks().retry {
+            return retry(run, key, fresh_session);
+        }
         self.refusals.check("retry")
     }
 
     fn revise(&self, project: &str, run: &str, key: &str, comment: &str) -> Result<(), HealError> {
         self.calls.push("revise", &[project, run, key, comment]);
+        if let Some(revise) = self.hooks().revise {
+            return revise(run, key, comment);
+        }
         self.refusals.check("revise")
     }
 
     fn cost_usd(&self, project: &str, run: &str) -> f64 {
         self.calls.push("cost_usd", &[project, run]);
+        if let Some(cost) = self.hooks().cost_usd {
+            return cost(run);
+        }
         self.answers().costs.get(run).copied().unwrap_or_default()
     }
 
