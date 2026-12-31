@@ -38,7 +38,8 @@ pub use settings::NotesSettings;
 
 /// Registers the settings, declares the prefix argument meaning of each action, and starts the
 /// note counts and their Work panel chips and section (all idle while `notes.enabled` is false).
-/// Installs the palette gate ([`init_palette`]). Call after `bongos_work::init`.
+/// Installs the palette gate ([`init_palette`]). Call after `Part::Work` started by
+/// `engine_parts::init` (`bongos_work::init`).
 pub fn init(cx: &mut App) {
     use ::settings::Settings as _;
     NotesSettings::register(cx);

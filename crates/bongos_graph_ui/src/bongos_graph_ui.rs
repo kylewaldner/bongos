@@ -15,7 +15,7 @@ pub use rebalance_action::{Rebalance, init_palette, register};
 use gpui::App;
 
 /// Registers what the views need of the engine: the `repos` row chip. Call after
-/// [`bongos_graph::init`].
+/// `Part::Graph` started by `engine_parts::init` ([`bongos_graph::init`]).
 pub fn init(cx: &mut App) {
     repos_chip::install(cx);
     init_palette(cx);

@@ -20,7 +20,8 @@ pub use wait_command::{ProbeNow, action_types, init_palette, register};
 
 /// Registers the views' side of unattended runs: the toast that tells a person about a wait, the
 /// actions of the items the inbox bridge posts, and the prefix arguments of the throughput and
-/// progress reports. Call after [`bongos_unattended::init`].
+/// progress reports. Call after `Part::Unattended` started by
+/// `engine_parts::init` ([`bongos_unattended::init`]).
 pub fn init(cx: &mut App) {
     bongos_unattended::wait_keeping::set_notifier(wait_keeping_window::notify, cx);
     inbox_bridge_window::register_actions(cx);

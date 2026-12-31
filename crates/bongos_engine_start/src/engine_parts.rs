@@ -4,9 +4,11 @@
 //! their engine through [`init`], each with its own [`order`].
 //!
 //! The core of a process (its database, settings, shell environment, network and the [`Fs`]
-//! global) is set up by each binary before [`init`]. What a window starts between two parts (its
-//! views, its languages, the crates a headless binary never links) runs in the `between` hook,
-//! which is called after each part.
+//! global) is set up by each binary before [`init`]. The window's views (and the crates a headless
+//! binary never links) start after [`init`] returns, each view's init preceded by [`require`] of
+//! the part its documentation says to call after. The two window setups that a later part's start
+//! reads (what the window's languages and clients need before its work, and its chats before the
+//! MCP server) are [`WindowInputs`] called at their part's place.
 
 use std::sync::Arc;
 
@@ -45,7 +47,7 @@ pub enum PartGroup {
     Engines,
     /// The wiring of one engine into another, after every engine has started.
     Extensions,
-    /// The window's views, started by the app between parts; no [`Part`] is in this group.
+    /// The window's views, started by the app after [`init`]; no [`Part`] is in this group.
     Ui,
 }
 
@@ -294,6 +296,14 @@ impl RoleInputs {
 pub struct WindowInputs {
     /// Whether the app was started attachable: then it signs no person approvals.
     pub attached: bool,
+    /// What the window sets up right after [`Part::ApprovalSigner`] starts: its globals,
+    /// clients, languages and node runtime, which the work setup and the views read.
+    pub after_signer: Box<dyn FnOnce(&mut App)>,
+    /// What the window sets up right after [`Part::Work`] starts and before [`Part::Workflow`]:
+    /// its chats (which [`Part::Mcp`] reads when its server starts), the inbox seams and the
+    /// project removal records, which register in the project hooks. The other views of work
+    /// (prompts, builder, extensions, Linear, Slack, Notion, terminal) start after `init` returns.
+    pub after_work: Box<dyn FnOnce(&mut App)>,
     /// The inbox with its views (`bongos_inbox::init`), for [`Part::InboxEngine`].
     pub inbox_view: Box<dyn FnOnce(bongos_inbox_engine::InboxDirs, Arc<dyn Fs>, &mut App)>,
     /// Work with its views (`bongos_work::init`), for [`Part::Work`].
@@ -322,28 +332,17 @@ pub fn started(cx: &App) -> &[Part] {
         .map_or(&[], |started| started.0.as_slice())
 }
 
-/// Starts the parts of the engine in the order of the role `inputs` are for, calling `between`
-/// after each.
-pub fn init(inputs: EngineInputs, between: &mut dyn FnMut(Part, &mut App), cx: &mut App) {
+/// Starts the parts of the engine in the order of the role `inputs` are for.
+pub fn init(inputs: EngineInputs, cx: &mut App) {
     let role = inputs.role.role();
     let mut bodies = Bodies::new(inputs);
     // Before any part, so the parts that register in the hooks find them.
     bongos_project_repo::set_project_hooks(bodies.project_hooks.clone(), cx);
-    run(
-        order(role),
-        &mut |part, cx| bodies.start(part, cx),
-        between,
-        cx,
-    );
+    run(order(role), &mut |part, cx| bodies.start(part, cx), cx);
 }
 
-/// Records and starts each of `parts` in turn, calling `between` after each.
-pub(crate) fn run(
-    parts: &[Part],
-    start: &mut dyn FnMut(Part, &mut App),
-    between: &mut dyn FnMut(Part, &mut App),
-    cx: &mut App,
-) {
+/// Records and starts each of `parts` in turn.
+pub(crate) fn run(parts: &[Part], start: &mut dyn FnMut(Part, &mut App), cx: &mut App) {
     for &part in parts {
         for &needed in part.requires() {
             if parts.contains(&needed) && !started(cx).contains(&needed) {
@@ -352,7 +351,6 @@ pub(crate) fn run(
         }
         cx.default_global::<StartedParts>().0.push(part);
         start(part, cx);
-        between(part, cx);
     }
 }
 
@@ -366,13 +364,41 @@ struct Bodies {
 }
 
 /// The window's inputs, each taken by the part that uses it.
-struct WindowParts {
+pub(crate) struct WindowParts {
     attached: bool,
+    after_signer: Option<Box<dyn FnOnce(&mut App)>>,
+    after_work: Option<Box<dyn FnOnce(&mut App)>>,
     inbox_view: Option<Box<dyn FnOnce(bongos_inbox_engine::InboxDirs, Arc<dyn Fs>, &mut App)>>,
     work_view: Option<Box<dyn FnOnce(Arc<dyn Fs>, WorkDirs, &mut App)>>,
     production_seams: Option<Box<dyn FnOnce(&mut App)>>,
     records_sink: Option<Box<dyn FnOnce(&mut App)>>,
     echo: Option<Box<dyn Fn(&str, &mut App)>>,
+}
+
+impl WindowParts {
+    pub(crate) fn new(window: WindowInputs) -> Self {
+        Self {
+            attached: window.attached,
+            after_signer: Some(window.after_signer),
+            after_work: Some(window.after_work),
+            inbox_view: Some(window.inbox_view),
+            work_view: Some(window.work_view),
+            production_seams: Some(window.production_seams),
+            records_sink: Some(window.records_sink),
+            echo: Some(window.echo),
+        }
+    }
+
+    /// Runs what the window sets up right after `part` started: its signer setup after
+    /// [`Part::ApprovalSigner`], its work setup after [`Part::Work`], once each.
+    pub(crate) fn run_after(&mut self, part: Part, cx: &mut App) {
+        let after = match part {
+            Part::ApprovalSigner => self.after_signer.take().expect("one signer start"),
+            Part::Work => self.after_work.take().expect("one work start"),
+            _ => return,
+        };
+        after(cx);
+    }
 }
 
 impl Bodies {
@@ -385,14 +411,7 @@ impl Bodies {
             role,
         } = inputs;
         let window = match role {
-            RoleInputs::Window(window) => Some(WindowParts {
-                attached: window.attached,
-                inbox_view: Some(window.inbox_view),
-                work_view: Some(window.work_view),
-                production_seams: Some(window.production_seams),
-                records_sink: Some(window.records_sink),
-                echo: Some(window.echo),
-            }),
+            RoleInputs::Window(window) => Some(WindowParts::new(window)),
             RoleInputs::Host(HostInputs) => None,
         };
         Self {
@@ -428,6 +447,7 @@ impl Bodies {
                 } else {
                     bongos_approvals::window::init_window(cx);
                 }
+                self.window(part).run_after(part, cx);
             }
             Part::WindowHosting => bongos_engine_host::install_window(window_hosting(cx), cx),
             Part::InboxEngine => {
@@ -457,6 +477,7 @@ impl Bodies {
                 if self.is_window() {
                     let view = self.window(part).work_view.take().expect("one work start");
                     view(fs, dirs, cx);
+                    self.window(part).run_after(part, cx);
                 } else {
                     bongos_work::init(fs, dirs, cx);
                 }
@@ -464,13 +485,7 @@ impl Bodies {
             Part::Workflow => bongos_workflow::init(cx),
             Part::Mcp => {
                 let dirs = self.mcp.take().expect("one MCP start");
-                if self.is_window() {
-                    bongos_mcp::init(dirs, cx);
-                } else {
-                    // The nodes this host launches reach its own MCP server (`mcp-host-<pid>.sock`),
-                    // so their outcome reports go to the engine that runs them.
-                    bongos_mcp::init_headless(dirs, cx);
-                }
+                start_mcp(dirs, self.is_window(), cx);
             }
             Part::Checks => bongos_checks::init(cx),
             Part::Lanes => bongos_lanes::init(cx),
@@ -542,6 +557,13 @@ impl Bodies {
             }
         }
     }
+}
+
+/// Registers the MCP settings and installs the server: a window serves its agents (a chat seam
+/// and a call log); a host's nodes reach its own `mcp-host-<pid>.sock`, so their outcome reports
+/// go to the engine that runs them, with no chat seam and a memory-only log.
+fn start_mcp(dirs: bongos_mcp::McpDirs, window: bool, cx: &mut App) {
+    bongos_mcp::start(dirs, !window, cx);
 }
 
 /// How a window attaches to or serves a project's host: the first process to open a project holds
