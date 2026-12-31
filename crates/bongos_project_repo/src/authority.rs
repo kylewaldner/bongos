@@ -336,11 +336,12 @@ pub struct Swapped {
     pub versions: Vec<(RecordKey, Option<String>)>,
 }
 
-/// One entry added to an engine's ledger.
+/// Entries added to an engine's ledger in one write, oldest first. Each entry is its own ledger
+/// commit, so readers see the same rows whether they came in one append or many.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LedgerAppend {
     pub engine: EngineId,
-    pub entry: String,
+    pub entries: Vec<String>,
 }
 
 /// The ledgers of every engine as one read of the remote found them ([`SharedState::read_ledgers`]).
