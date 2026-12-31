@@ -144,7 +144,7 @@ fn shared_writes_go_to_any_shared_state() {
     };
     block_on(written.append(LedgerAppend {
         engine: EngineId::new("laptop").unwrap(),
-        entry: "row".to_string(),
+        entries: vec!["row".to_string()],
     }))
     .unwrap();
 
