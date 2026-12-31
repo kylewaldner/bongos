@@ -2,8 +2,8 @@
 //! admitted for. The run is a project run started by the healer, in a working copy made for it,
 //! with the tiers and pass limits the effective healing bounds give.
 //!
-//! Everything it touches is a seam ([`HealEngine`], [`HealWorkingCopies`], [`HealRouting`],
-//! [`HealProject`], [`HealFailures`]) so it needs no engine and no repository to be tested.
+//! Everything it touches goes through the two ports ([`ProjectPort`], [`EnginePort`]) so it needs
+//! no engine and no repository to be tested.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -11,17 +11,17 @@ use std::sync::Arc;
 
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_supervision_model::bounds::EffectiveHeal;
-use bongos_supervision_model::brief::{BRIEF_FILE, BriefInput, build as build_brief};
+use bongos_supervision_model::brief::{BRIEF_FILE, build as build_brief};
 use bongos_supervision_model::heal::ActiveHeal;
 use bongos_supervision_model::heal_run::{RAISED_REVIEW_NODE, REVIEW_NODE};
-use bongos_unattended_model::routing::RoutingTable;
 use bongos_work_model::Author;
 use bongos_workflow::{RunTree, StartRequest};
-use bongos_workflow_model::{InputValue, NodeTier, PassLimit, UnattendedChoice, record::StartedBy};
+use bongos_workflow_model::{InputValue, NodeTier, PassLimit, record::StartedBy};
 
 use crate::core::heal_error::HealError;
+use crate::core::ports::{EnginePort, ProjectPort};
 use crate::heal::heal_notes::{HealLearning, notes_file};
-use crate::heal::heal_seams::{HealBoundsSource, HealStart};
+use crate::heal::heal_seams::HealStart;
 
 /// The shipped workflow a heal runs.
 pub(crate) const HEAL_WORKFLOW: &str = "heal";
@@ -32,7 +32,8 @@ pub(crate) const BRIEF_INPUT: &str = "brief";
 /// The folder of the project's workflow definitions, under `definitions/`.
 pub(crate) const WORKFLOWS_DIR: &str = "workflows";
 
-/// Starts a workflow run (the engine, on its own thread).
+/// What the coordinator's seams still take of the engine (it moves onto [`EnginePort`] in a
+/// later change).
 pub(crate) trait HealEngine: Send + Sync {
     /// Starts `request` in `project`; the id of the run.
     fn start(&self, project: &str, request: StartRequest) -> Result<String, String>;
@@ -48,7 +49,8 @@ pub(crate) trait HealEngine: Send + Sync {
     fn cost_usd(&self, project: &str, run: &str) -> f64;
 }
 
-/// Makes the working copy a heal works in.
+/// What the coordinator's seams still take of the working copies (they move onto
+/// [`ProjectPort`] in a later change).
 pub(crate) trait HealWorkingCopies: Send + Sync {
     /// A working copy called `name` of `project`, authored by `author`; its path.
     fn create(&self, project: &str, name: &str, author: &Author) -> Result<PathBuf, String>;
@@ -64,22 +66,6 @@ pub(crate) trait HealWorkingCopies: Send + Sync {
     /// `name`; the file is the run's, never part of the working copy's changes.
     fn put_run_file(&self, project: &str, name: &str, file: &str, text: &str)
     -> Result<(), String>;
-}
-
-/// The project's routing table and what its runners can do.
-pub(crate) trait HealRouting: Send + Sync {
-    /// The routing table; `None` when the project has none (nodes run on their own model).
-    fn table(&self, project: &str) -> Option<RoutingTable>;
-    /// Whether `runner` can enforce workflow policy (a runner with no hook cannot).
-    fn runner_enforces_policy(&self, project: &str, runner: &str) -> bool;
-}
-
-/// What a heal takes from the project.
-pub(crate) trait HealProject: Send + Sync {
-    /// Whether the project runs unattended, and who decided it.
-    fn unattended(&self, project: &str) -> UnattendedChoice;
-    /// The app's `unattended.max_fix_rounds`, when it is known.
-    fn max_fix_rounds(&self, project: &str) -> Option<u32>;
 }
 
 pub(crate) use crate::core::ports::HealFailure;
@@ -115,18 +101,6 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Looks up the failure of the run a heal was admitted for.
-pub(crate) trait HealFailures: Send + Sync {
-    fn failure(&self, project: &str, heal: &ActiveHeal) -> HealFailure;
-}
-
-/// What a heal's brief is made of, gathered from the project (the notes file on main, the heal
-/// log, the failure record and the paths of the run's evidence, the watchers' last reports, the
-/// waiting list and the recurrence).
-pub(crate) trait HealBriefs: Send + Sync {
-    fn input(&self, project: &str, heal: &ActiveHeal) -> BriefInput;
-}
-
 /// The bounds of the two loops back into `fix`: `check -> fix` is `fix_rounds`, each review's
 /// `-> fix` is `review_rounds`, both lowered to `cap` (`unattended.max_fix_rounds` in an
 /// unattended heal) so the heal escalates through its own bound before the unattended stop list
@@ -153,16 +127,11 @@ fn refusal(tier: &str) -> String {
     format!("heal tier {tier} is not in the routing table")
 }
 
-/// The seams of a [`HealRunStarter`].
+/// The ports of a [`HealRunStarter`].
 #[derive(Clone)]
 pub(crate) struct HealRunSeams {
-    pub engine: Arc<dyn HealEngine>,
-    pub copies: Arc<dyn HealWorkingCopies>,
-    pub routing: Arc<dyn HealRouting>,
-    pub project: Arc<dyn HealProject>,
-    pub failures: Arc<dyn HealFailures>,
-    pub briefs: Arc<dyn HealBriefs>,
-    pub bounds: Arc<dyn HealBoundsSource>,
+    pub project: Arc<dyn ProjectPort>,
+    pub engine: Arc<dyn EnginePort>,
 }
 
 /// The [`HealStart`] that starts the `heal` workflow.
@@ -192,7 +161,7 @@ impl HealRunStarter {
         effective: &EffectiveHeal,
         program_node: bool,
     ) -> Result<Vec<NodeTier>, String> {
-        let Some(table) = self.seams.routing.table(project) else {
+        let Some(table) = self.seams.project.routing_table(project) else {
             return Ok(Vec::new());
         };
         let triage = &effective.triage_tier.value;
@@ -222,7 +191,7 @@ impl HealRunStarter {
             let tier = &table.tiers[position(name).expect("declared")];
             if !self
                 .seams
-                .routing
+                .project
                 .runner_enforces_policy(project, &tier.runner)
             {
                 return Err(format!(
@@ -270,12 +239,12 @@ impl HealRunStarter {
 
     /// The text of `heal-brief.md` of `heal`.
     pub fn brief(&self, project: &str, heal: &ActiveHeal) -> String {
-        let mut input = self.seams.briefs.input(project, heal);
+        let mut input = self.seams.project.brief_input(project, heal);
         input.class_by_person = heal.edit_by.clone();
         input.recurring = heal.recurring;
         input.overrun = crate::heal::heal_overrun::overrun_brief(heal);
         if let Some(learning) = &self.learning {
-            let effective = self.seams.bounds.effective(project, &heal.workflow);
+            let effective = self.seams.project.effective_heal(project, &heal.workflow);
             let path = notes_file(&effective, &heal.workflow);
             match learning.master_notes(project, &path) {
                 Ok(text) => input.notes = text.unwrap_or_default(),
@@ -291,20 +260,23 @@ impl HealRunStarter {
     /// The request that starts the heal, with its working copy made. Refused before anything is
     /// made when a tier is not usable.
     pub fn request(&self, project: &str, heal: &ActiveHeal) -> Result<StartRequest, String> {
-        let effective = self.seams.bounds.effective(project, &heal.workflow);
-        let failure = self.seams.failures.failure(project, heal);
+        let effective = self.seams.project.effective_heal(project, &heal.workflow);
+        let failure = self.seams.project.failure(project, heal);
         let node_tiers = self.node_tiers(project, &effective, failure.program_node)?;
         let unattended = self.seams.project.unattended(project);
         let pass_limits = self.pass_limits(project, &effective, unattended.value);
         let mut author = Author::healer("healer");
         author.run = Some(heal.run.clone());
-        let path = self.seams.copies.create(project, &heal.heal_id, &author)?;
+        let path = self
+            .seams
+            .project
+            .create_copy(project, &heal.heal_id, &author)?;
         if let Some(from) = &failure.override_from {
             copy_as_override(from, &path)?;
         }
         let brief = self.brief(project, heal);
         self.seams
-            .copies
+            .project
             .put_run_file(project, &heal.heal_id, BRIEF_FILE, &brief)?;
         let mut request = StartRequest::project(project);
         request.workflow = Some(HEAL_WORKFLOW.to_string());
@@ -330,6 +302,6 @@ impl HealStart for HealRunStarter {
             .engine
             .start(project, request)
             .map(|_| ())
-            .map_err(HealError::StartRefused)
+            .map_err(|error| HealError::StartRefused(error.to_string()))
     }
 }

@@ -213,6 +213,10 @@ pub(crate) struct FakeProject {
     answers: Mutex<ProjectAnswers>,
     refusals: Refusals<HealError>,
     roll_refusals: Refusals<RollError>,
+    /// The authors the working copies were made for, in order.
+    authors: Mutex<Vec<Author>>,
+    /// The run files written, as `(copy name, file, text)`, in order.
+    run_files: Mutex<Vec<(String, String, String)>>,
     /// The key of each alert handed to the healer, in order.
     healer_alerts: Mutex<Vec<String>>,
     /// The key of each alert about the environment, in order.
@@ -224,6 +228,16 @@ impl FakeProject {
     /// Every call so far, in order, as `method(arg, ..)`.
     pub fn calls(&self) -> Vec<String> {
         self.calls.all()
+    }
+
+    /// The authors `create_copy` was asked for, in order.
+    pub fn authors(&self) -> Vec<Author> {
+        lock(&self.authors).clone()
+    }
+
+    /// The run files `put_run_file` took, as `(copy name, file, text)`, in order.
+    pub fn run_files(&self) -> Vec<(String, String, String)> {
+        lock(&self.run_files).clone()
     }
 
     /// The key of each alert handed to the healer so far, in order.
@@ -302,6 +316,7 @@ impl ProjectPort for FakeProject {
         self.calls
             .push("create_copy", &[project, name, &author.name]);
         self.refusals.check("create_copy")?;
+        lock(&self.authors).push(author.clone());
         self.answers()
             .copies
             .get(name)
@@ -323,7 +338,9 @@ impl ProjectPort for FakeProject {
     ) -> Result<(), HealError> {
         self.calls
             .push("put_run_file", &[project, name, file, text]);
-        self.refusals.check("put_run_file")
+        self.refusals.check("put_run_file")?;
+        lock(&self.run_files).push((name.into(), file.into(), text.into()));
+        Ok(())
     }
 
     fn open_healer_copies(&self, project: &str) -> Result<Vec<HealerCopy>, HealError> {
@@ -587,6 +604,8 @@ pub(crate) struct FakeEngine {
     calls: CallLog,
     answers: Mutex<EngineAnswers>,
     starts: Mutex<u32>,
+    /// The requests the starts were asked for (refused or not), until [`Self::take_started`] drains them.
+    started: Mutex<Vec<StartRequest>>,
     refusals: Refusals<HealError>,
     roll_refusals: Refusals<RollError>,
 }
@@ -596,6 +615,11 @@ impl FakeEngine {
     /// Every call so far, in order, as `method(arg, ..)`.
     pub fn calls(&self) -> Vec<String> {
         self.calls.all()
+    }
+
+    /// The requests `start` and `start_on_main` were asked for since the last call, in order.
+    pub fn take_started(&self) -> Vec<StartRequest> {
+        std::mem::take(&mut *lock(&self.started))
     }
 
     /// Changes the answers.
@@ -640,12 +664,14 @@ fn workflow_of(request: &StartRequest) -> &str {
 impl EnginePort for FakeEngine {
     fn start(&self, project: &str, request: StartRequest) -> Result<String, HealError> {
         self.calls.push("start", &[project, workflow_of(&request)]);
+        lock(&self.started).push(request);
         self.refusals.check("start")?;
         Ok(self.next_run())
     }
 
     fn start_on_main(&self, request: StartRequest, _cx: &mut App) -> Result<String, HealError> {
         self.calls.push("start_on_main", &[workflow_of(&request)]);
+        lock(&self.started).push(request);
         self.refusals.check("start_on_main")?;
         Ok(self.next_run())
     }
