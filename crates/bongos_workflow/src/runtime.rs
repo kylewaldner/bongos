@@ -908,18 +908,24 @@ pub enum RuntimeError {
     NoPrereqWait(String, NodeKey),
     /// No environment wait to clear ([`Runtime::clear_wait_at`]); the second field is `at <key>`
     /// or `of the run`.
-    #[error("run {0} has no environment wait {1}")]
-    NotWaiting(String, String),
+    #[error("run {0} has no environment wait {}", wait_at(.1))]
+    NotWaiting(String, WaitKey),
     /// No environment wait to act on ([`Runtime::ask_wait`], [`Runtime::record_cleanup`],
     /// [`Runtime::record_recheck`]); the second field is `at <key>` or `of the run`.
-    #[error("run {0} has no environment wait {1}")]
-    NoWaitHeld(String, String),
+    #[error("run {0} has no environment wait {}", wait_at(.1))]
+    NoWaitHeld(String, WaitKey),
     #[error("run {0} has no question held at {1}")]
-    NoQuestion(String, String),
+    NoQuestion(String, NodeKey),
     #[error("run {0} has no blocked step {1}")]
-    NotBlocked(String, String),
+    NotBlocked(String, NodeKey),
     #[error("run {0} has no try of {1} in flight")]
-    NoTryRunning(String, String),
+    NoTryRunning(String, NodeKey),
+}
+
+/// `at <key>` or `of the run`: where an environment wait was looked for.
+fn wait_at(key: &WaitKey) -> String {
+    key.as_ref()
+        .map_or("of the run".to_string(), |key| format!("at {key}"))
 }
 
 /// Who a retry step of a blocked step is recorded as letting it go.
@@ -2012,7 +2018,7 @@ impl<R: Runner> Runtime<R> {
         let index = self.live(id)?;
         let run = &mut self.runs[index];
         if key.is_verify() || !run.in_flight.remove(key) {
-            return Err(RuntimeError::NoTryRunning(id.to_string(), key.to_string()));
+            return Err(RuntimeError::NoTryRunning(id.to_string(), key.clone()));
         }
         let try_number = run.next_try(key).saturating_sub(1).max(1);
         self.stop_tries(vec![(id.to_string(), key.clone())]);
@@ -4587,7 +4593,7 @@ impl<R: Runner> Runtime<R> {
         let index = self.live(id)?;
         let state = self.runs[index].state();
         if !state.questions.contains_key(key) {
-            return Err(RuntimeError::NoQuestion(id.to_string(), key.to_string()));
+            return Err(RuntimeError::NoQuestion(id.to_string(), key.clone()));
         }
         // A yes to the question an `ask_once` refusal asked allows its rule for the rest of the
         // run; the consent is written first, so the next try carries it.
@@ -4635,7 +4641,7 @@ impl<R: Runner> Runtime<R> {
     ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         if !self.runs[index].state().blocked.contains_key(key) {
-            return Err(RuntimeError::NotBlocked(id.to_string(), key.to_string()));
+            return Err(RuntimeError::NotBlocked(id.to_string(), key.clone()));
         }
         self.runs[index]
             .try_append(Event::Unblocked {
@@ -4907,11 +4913,7 @@ impl<R: Runner> Runtime<R> {
     ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         let not_waiting = || {
-            RuntimeError::NotWaiting(
-                id.to_string(),
-                key.as_ref()
-                    .map_or("of the run".to_string(), |key| format!("at {key}")),
-            )
+            RuntimeError::NotWaiting(id.to_string(), key.clone())
         };
         let state = self.runs[index].state();
         let wait = state.env_waits.get(key).ok_or_else(not_waiting)?;
@@ -4974,11 +4976,7 @@ impl<R: Runner> Runtime<R> {
         let index = self.live(id)?;
         let state = self.runs[index].state();
         let Some(wait) = state.env_waits.get(key) else {
-            return Err(RuntimeError::NoWaitHeld(
-                id.to_string(),
-                key.as_ref()
-                    .map_or("of the run".to_string(), |key| format!("at {key}")),
-            ));
+            return Err(RuntimeError::NoWaitHeld(id.to_string(), key.clone()));
         };
         let mut wait = wait.clone();
         wait.action = WaitAction::Ask;
@@ -5015,11 +5013,7 @@ impl<R: Runner> Runtime<R> {
     ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         if !self.runs[index].state().env_waits.contains_key(key) {
-            return Err(RuntimeError::NoWaitHeld(
-                id.to_string(),
-                key.as_ref()
-                    .map_or("of the run".to_string(), |key| format!("at {key}")),
-            ));
+            return Err(RuntimeError::NoWaitHeld(id.to_string(), key.clone()));
         }
         self.runs[index].append(Event::EnvCleanupRan {
             key: key.clone(),
@@ -5044,11 +5038,7 @@ impl<R: Runner> Runtime<R> {
         if !state.env_waits.contains_key(key)
             || state.env_wait_count.get(key).copied() != Some(count)
         {
-            return Err(RuntimeError::NoWaitHeld(
-                id.to_string(),
-                key.as_ref()
-                    .map_or("of the run".to_string(), |key| format!("at {key}")),
-            ));
+            return Err(RuntimeError::NoWaitHeld(id.to_string(), key.clone()));
         }
         self.runs[index].append(Event::EnvRechecked {
             key: key.clone(),
