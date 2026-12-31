@@ -6,6 +6,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use bongos_core::time::FakeClock;
 use bongos_project_repo::{
     Git, LoadedProject, Location, ProjectRepo, StateApplyHooks, StateHandle, StateStore,
 };
@@ -25,7 +26,6 @@ use crate::SupervisionSettings;
 use crate::router::writer_wiring::{
     EngineSnapshotSource, SupervisionWriter, init_writer, lifecycle_of,
 };
-use crate::watch::supervision_participant::SnapshotSource as _;
 use crate::watch::watcher_host::HostPaths;
 
 const PROJECT: &str = "project-1";
@@ -95,8 +95,8 @@ fn the_app_registers_the_participant_once_and_it_writes_the_held_projects_snapsh
     settings(true, cx);
     let project = open_project(cx);
     cx.update(|cx| {
-        init_writer(true, cx);
-        init_writer(true, cx);
+        init_writer(true, Arc::new(FakeClock::new()), cx);
+        init_writer(true, Arc::new(FakeClock::new()), cx);
     });
     cx.run_until_parked();
 
@@ -132,7 +132,7 @@ fn with_supervision_off_the_participant_writes_nothing_until_it_is_turned_on(
 ) {
     settings(false, cx);
     let project = open_project(cx);
-    cx.update(|cx| init_writer(false, cx));
+    cx.update(|cx| init_writer(false, Arc::new(FakeClock::new()), cx));
     cx.run_until_parked();
     assert!(
         snapshot_of(&project).is_none(),
@@ -158,9 +158,9 @@ fn with_supervision_off_the_participant_writes_nothing_until_it_is_turned_on(
     );
 }
 
-/// What an engine host without windows does: `init` and `init_writer(false, cx)` in an app that
-/// opened no window and links no UI crate serve the `supervision` host command and wire the
-/// participant over the held project, which writes once supervision is on.
+/// What an engine host without windows does: `init` and `init_writer` with `window` false in an
+/// app that opened no window and links no UI crate serve the `supervision` host command and wire
+/// the participant over the held project, which writes once supervision is on.
 #[gpui::test]
 fn an_engine_host_wires_the_writer_and_serves_the_host_command_without_a_window(
     cx: &mut TestAppContext,
@@ -173,7 +173,7 @@ fn an_engine_host_wires_the_writer_and_serves_the_host_command_without_a_window(
     let project = open_project(cx);
     cx.update(|cx| {
         crate::init(cx);
-        init_writer(false, cx);
+        init_writer(false, Arc::new(FakeClock::new()), cx);
     });
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 0, "no window was opened");

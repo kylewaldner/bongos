@@ -1,8 +1,6 @@
 //! [`HostPort`]: the fake keeps its call log and answers its tables, and the real port answers
-//! as the six implementations it wraps.
+//! from the machine.
 
-use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,10 +11,8 @@ use serde_json::{Value, json};
 
 use crate::test_support::FakeHostPort;
 use crate::watch::host_port::{HostError, HostPort, RealHostPort};
-use crate::watch::snapshot_writer::{HostSpawner, Liveness, Observed};
-use crate::watch::supervision_participant::SnapshotSource;
-use crate::watch::watcher_host::{DefinitionReader, Probe};
-use crate::watch::watcher_scripts::{ScriptJob, ScriptRunner};
+use crate::watch::snapshot_writer::Observed;
+use crate::watch::watcher_scripts::{ProgramScripts, ScriptJob};
 
 fn writer(pid: u32) -> Writer {
     Writer {
@@ -112,137 +108,49 @@ fn the_fake_records_calls_in_order_and_answers_its_tables(cx: &mut TestAppContex
     );
 }
 
-/// The wrapped stubs read one fixture folder.
-struct Stub(PathBuf);
-
-impl Stub {
-    fn exists(&self, name: &str) -> bool {
-        self.0.join(name).exists()
-    }
-}
-
-impl DefinitionReader for Stub {
-    fn watcher_files(&mut self) -> Result<BTreeMap<String, String>, String> {
-        let mut files = BTreeMap::new();
-        for entry in fs::read_dir(self.0.join("watchers")).map_err(|error| error.to_string())? {
-            let entry = entry.map_err(|error| error.to_string())?;
-            let text = fs::read_to_string(entry.path()).map_err(|error| error.to_string())?;
-            files.insert(entry.file_name().to_string_lossy().into_owned(), text);
-        }
-        Ok(files)
-    }
-}
-
-impl Probe for Stub {
-    fn writer_alive(&self, writer: &Writer) -> bool {
-        self.exists(&format!("alive-{}", writer.pid))
-    }
-
-    fn inputs(&self, _snapshot: &Snapshot) -> Inputs {
-        let free = fs::read_to_string(self.0.join("free")).unwrap_or_default();
-        let mut inputs = Inputs::default();
-        inputs
-            .free_bytes
-            .insert("disk".to_string(), (free.trim().parse().unwrap_or(0), 100));
-        inputs
-    }
-}
-
-impl ScriptRunner for Stub {
-    fn run(&mut self, job: &ScriptJob) -> Result<Value, String> {
-        let text = fs::read_to_string(self.0.join(&job.program)).map_err(|e| e.to_string())?;
-        serde_json::from_str(&text).map_err(|error| error.to_string())
-    }
-}
-
-impl HostSpawner for Stub {
-    fn spawn(&self, project_id: &str) -> Result<(), String> {
-        if self.exists(&format!("project-{project_id}")) {
-            Ok(())
-        } else {
-            Err(format!("no project {project_id}"))
-        }
-    }
-}
-
-impl Liveness for Stub {
-    fn alive(&self, pid: u32, start_time: Option<u64>) -> bool {
-        let wanted = start_time.map(|time| time.to_string());
-        let found = fs::read_to_string(self.0.join(format!("pid-{pid}"))).ok();
-        match (found, wanted) {
-            (Some(found), Some(wanted)) => found.trim() == wanted,
-            (Some(_), None) => true,
-            (None, _) => false,
-        }
-    }
-}
-
-impl SnapshotSource for Stub {
-    fn state_dir(&self, project: &str, _cx: &App) -> Option<PathBuf> {
-        Some(self.0.join("projects").join(project)).filter(|path| path.exists())
-    }
-
-    fn observe(&self, project: &str, _cx: &App) -> Observed {
-        Observed {
-            last_job: fs::read_to_string(self.0.join("projects").join(project).join("job")).ok(),
-            ..Observed::default()
-        }
-    }
-}
-
 #[gpui::test]
-fn the_real_port_answers_as_the_six_it_wraps(cx: &mut TestAppContext) {
+fn the_real_port_answers_from_the_machine_and_says_what_a_process_lacks(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().expect("a temporary directory");
-    let root = dir.path();
-    fs::create_dir_all(root.join("watchers")).unwrap();
-    fs::write(root.join("watchers/a.toml"), "declaration").unwrap();
-    fs::write(root.join("watchers/b.py"), "script").unwrap();
-    fs::write(root.join("alive-7"), "").unwrap();
-    fs::write(root.join("free"), "42").unwrap();
-    fs::write(root.join("result.json"), r#"{"lines":[]}"#).unwrap();
-    fs::write(root.join("project-p"), "").unwrap();
-    fs::write(root.join("pid-9"), "123").unwrap();
-    fs::create_dir_all(root.join("projects/p")).unwrap();
-    fs::write(root.join("projects/p/job"), "job-1").unwrap();
-
-    let stub = || Stub(root.to_path_buf());
     let port = RealHostPort::new(
-        Box::new(stub()),
-        Box::new(stub()),
-        Box::new(stub()),
-        Box::new(stub()),
-        Box::new(stub()),
-        Box::new(stub()),
+        None,
+        Some(ProgramScripts::with_runner(Err(
+            "no interpreter here".to_string()
+        ))),
+        Err("no executable".to_string()),
     );
 
-    let files = port.watcher_files().unwrap();
-    assert_eq!(files, stub().watcher_files().unwrap());
-    assert_eq!(files["a.toml"], "declaration");
-    assert!(port.writer_alive(&writer(7)));
-    assert!(!port.writer_alive(&writer(8)));
-    let snapshot = Snapshot::default();
+    assert!(port.watcher_files().is_err(), "no definitions reader");
+    let run = job("w", "result.json", dir.path());
     assert_eq!(
-        port.probe_inputs(&snapshot).free_bytes,
-        stub().inputs(&snapshot).free_bytes
+        port.run_script(&run),
+        Err(HostError("no interpreter here".to_string()))
     );
-    assert_eq!(port.probe_inputs(&snapshot).free_bytes["disk"], (42, 100));
-    let run = job("w", "result.json", root);
-    assert_eq!(port.run_script(&run), stub().run(&run).map_err(HostError));
-    assert_eq!(port.run_script(&run), Ok(json!({ "lines": [] })));
-    assert!(port.run_script(&job("w", "missing.json", root)).is_err());
-    assert_eq!(port.spawn_host("p"), Ok(()));
     assert_eq!(
-        port.spawn_host("q"),
-        Err(HostError("no project q".to_string()))
+        port.spawn_host("p"),
+        Err(HostError("no executable".to_string()))
     );
-    assert!(port.process_alive(9, Some(123)));
-    assert!(!port.process_alive(9, Some(124)));
-    assert!(port.process_alive(9, None));
-    assert!(!port.process_alive(10, None));
+    assert!(
+        RealHostPort::new(None, None, Err(String::new()))
+            .run_script(&run)
+            .is_err()
+    );
+
+    let pid = std::process::id();
+    let start = bongos_workflow::process::start_time(pid).expect("this process has a start time");
+    assert!(port.process_alive(pid, None));
+    assert!(port.process_alive(pid, Some(start)));
+    assert!(!port.process_alive(pid, Some(start + 1)));
+    assert!(port.writer_alive(&Writer {
+        pid,
+        start_time: start as i64,
+        ..Writer::default()
+    }));
+    assert!(!port.writer_alive(&writer(0)));
+    assert_eq!(
+        port.probe_inputs(&Snapshot::default()).free_bytes,
+        Inputs::default().free_bytes
+    );
     cx.update(|cx: &mut App| {
-        assert_eq!(port.state_dir("p", cx), Some(root.join("projects/p")));
-        assert_eq!(port.state_dir("q", cx), None);
-        assert_eq!(port.observe("p", cx).last_job.as_deref(), Some("job-1"));
-        assert_eq!(port.observe("q", cx).last_job, None);
+        assert_eq!(port.state_dir("unknown", cx), None);
     });
 }

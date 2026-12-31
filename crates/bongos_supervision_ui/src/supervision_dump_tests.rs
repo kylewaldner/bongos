@@ -59,7 +59,7 @@ fn settings(enabled: bool, cx: &mut TestAppContext) {
 fn the_dump_names_the_writer_and_each_project_it_started(cx: &mut TestAppContext) {
     settings(true, cx);
     let _project = open_project(cx);
-    cx.update(|cx| init_writer(true, cx));
+    cx.update(|cx| init_writer(true, Arc::new(bongos_core::time::FakeClock::new()), cx));
     cx.run_until_parked();
 
     let text = cx.update(|cx| dump_text(cx));
@@ -80,7 +80,7 @@ fn the_dump_names_the_writer_and_each_project_it_started(cx: &mut TestAppContext
 fn the_dump_says_when_supervision_is_off(cx: &mut TestAppContext) {
     settings(false, cx);
     let _project = open_project(cx);
-    cx.update(|cx| init_writer(false, cx));
+    cx.update(|cx| init_writer(false, Arc::new(bongos_core::time::FakeClock::new()), cx));
     cx.run_until_parked();
     assert!(
         cx.update(|cx| dump_text(cx))

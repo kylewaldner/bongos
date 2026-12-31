@@ -8,7 +8,6 @@ use bongos_project_repo::{Git, Location, StateStore};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 
 use crate::watch::watcher_folder::WATCHERS_FOLDER;
-use crate::watch::watcher_host::DefinitionReader;
 
 /// Reads `watchers/` at the verified commit of the project at `location`.
 pub struct VerifiedDefinitions {
@@ -28,10 +27,10 @@ impl VerifiedDefinitions {
             .read(|read| read.verified_commit())
             .map_err(|error| format!("{error:#}"))
     }
-}
 
-impl DefinitionReader for VerifiedDefinitions {
-    fn watcher_files(&mut self) -> Result<BTreeMap<String, String>, String> {
+    /// Every file under `watchers/` (declarations and scripts), text by path relative to the
+    /// definitions folder. Empty when no commit is verified yet.
+    pub fn watcher_files(&self) -> Result<BTreeMap<String, String>, String> {
         let Some(commit) = self.verified_commit()? else {
             return Ok(BTreeMap::new());
         };
