@@ -5,33 +5,30 @@
 //! project exits at once. It logs to `<logs>/watcher-host-<12 hex>.log` and exits when the snapshot
 //! says the work is over. The writer of the project starts it while a run or lane is live (the
 //! supervision participant `bongos_supervision::init_writer` registers, through
-//! `ProgramHostSpawner`), and only while `supervision.enabled` is on.
+//! `RealHostPort`), and only while `supervision.enabled` is on.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::Path;
 use std::process;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use bongos_core::time::{Clock as _, SystemClock};
 use bongos_engine_host::project_hex;
 use bongos_lanes::LanesSettings;
 use bongos_notify::{Event, Presence, Source};
-use bongos_project_profile::ProfileDrive;
 use bongos_project_repo::{Git, Location};
 use bongos_supervision::bongos_supervision_model::host_exit::Decision;
-use bongos_supervision::bongos_supervision_model::pass::Inputs;
-use bongos_supervision::bongos_supervision_model::snapshot::{Snapshot, Writer};
+use bongos_supervision::watch::host_port::RealHostPort;
 use bongos_supervision::watch::watcher_folder::{shipped_layer_dir, write_shipped_layer};
 use bongos_supervision::watch::watcher_host::{
-    HostConfig, HostPaths, Probe, Seams, StartError, WatcherHost,
+    HostConfig, HostPaths, Seams, StartError, WatcherHost,
 };
 use bongos_supervision::watch::watcher_reader::VerifiedDefinitions;
 use bongos_supervision::watch::watcher_scripts::ProgramScripts;
 use bongos_supervision::{SupervisionSettings, WatchContext};
 use bongos_unattended::UnattendedRunsSettings;
-use bongos_unattended::mounts::{MountCheck, SystemMounts, expected_present};
-use bongos_workflow::process::{ProcessRecord, record_alive};
 use fs::{Fs, RealFs};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -51,67 +48,8 @@ pub(crate) fn watcher_log_path(logs_dir: &Path, project_id: &str) -> std::path::
     logs_dir.join(format!("watcher-host-{}.log", project_hex(project_id)))
 }
 
-/// The process and the disks, read live.
-struct SystemProbe;
-
-impl Probe for SystemProbe {
-    fn writer_alive(&self, writer: &Writer) -> bool {
-        writer.pid != 0
-            && record_alive(ProcessRecord {
-                pid: writer.pid,
-                start_time: writer.start_time.max(0) as u64,
-            })
-    }
-
-    fn inputs(&self, snapshot: &Snapshot) -> Inputs {
-        let mut inputs = Inputs::default();
-        if !snapshot.locations.is_empty() {
-            let disks = sysinfo::Disks::new_with_refreshed_list();
-            for location in &snapshot.locations {
-                let path = Path::new(&location.path);
-                let Some(existing) = path
-                    .ancestors()
-                    .find(|ancestor| ancestor.exists())
-                    .and_then(|existing| existing.canonicalize().ok())
-                else {
-                    continue;
-                };
-                if let Some(disk) = disks
-                    .list()
-                    .iter()
-                    .filter(|disk| existing.starts_with(disk.mount_point()))
-                    .max_by_key(|disk| disk.mount_point().as_os_str().len())
-                {
-                    inputs.free_bytes.insert(
-                        location.name.clone(),
-                        (disk.available_space(), disk.total_space()),
-                    );
-                }
-            }
-        }
-        for drive in &snapshot.drives {
-            let profile_drive = ProfileDrive {
-                name: drive.name.clone(),
-                mount: drive.mount.clone().into(),
-                label: None,
-                role: String::new(),
-                floor_bytes: None,
-                hint: None,
-            };
-            let present = !matches!(
-                expected_present(&profile_drive, &SystemMounts, None),
-                MountCheck::Missing
-            );
-            inputs.mounts_present.insert(drive.name.clone(), present);
-        }
-        inputs
-    }
-}
-
 fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as i64)
+    SystemClock.now().unix_millis()
 }
 
 /// Sends this process's log to the project's watcher host log, rotated at
@@ -272,10 +210,9 @@ fn pass_loop(started: Started) {
         Err(error) => fail(1, error),
     };
     let seams = Seams {
-        reader: Box::new(VerifiedDefinitions::new(location.clone(), git)),
-        probe: Box::new(SystemProbe),
-        scripts: Box::new(ProgramScripts::new(
-            std::env::vars().collect::<BTreeMap<_, _>>(),
+        port: Arc::new(RealHostPort::for_watcher_host(
+            VerifiedDefinitions::new(location.clone(), git),
+            ProgramScripts::new(std::env::vars().collect::<BTreeMap<_, _>>()),
         )),
         notify: notice_sender(notices),
     };

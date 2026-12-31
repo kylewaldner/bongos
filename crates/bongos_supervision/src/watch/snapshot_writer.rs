@@ -43,7 +43,7 @@
 //! ```
 //!
 //! A run's `id`, `workflow`, `lane` and `test_mode` come from its definition (`run.toml`:
-//! [`RunToml::is_test_mode`]); the rest is read live through a [`SnapshotSource`]. `handover` is
+//! [`RunToml::is_test_mode`]); the rest is read live through the [`HostPort`]. `handover` is
 //! set only by the snapshot written when the writer drains for a handover: `to_pid` is the
 //! process the writer moves to, as the project's `state/host.json` records it (`moving`), so the
 //! watcher host stays through the move ([`host_exit::decide`]). The last snapshot of a writer
@@ -77,6 +77,7 @@ use bongos_supervision_model::snapshot::{
 use bongos_supervision_model::watchers::{Severity, Target, To};
 use bongos_workflow_model::record::RunToml;
 
+use crate::watch::host_port::HostPort;
 use crate::watch::watcher_host::{
     HostPaths, HostRecord, PassError, append_lines, last_seq, write_atomic,
 };
@@ -163,12 +164,6 @@ impl Observed {
     }
 }
 
-/// Starts a watcher host process.
-pub trait HostSpawner: Send {
-    /// Starts the watcher host of `project_id`, detached in a session of its own.
-    fn spawn(&self, project_id: &str) -> Result<(), String>;
-}
-
 /// Runs `<program> --watcher-host <project id>` in a new session with no input or output (the
 /// host writes a log of its own), and reaps it whenever it exits.
 pub struct ProgramHostSpawner {
@@ -183,10 +178,9 @@ impl ProgramHostSpawner {
                 .map_err(|error| format!("finding this executable: {error}"))?,
         })
     }
-}
 
-impl HostSpawner for ProgramHostSpawner {
-    fn spawn(&self, project_id: &str) -> Result<(), String> {
+    /// Starts the watcher host of `project_id`, detached in a session of its own.
+    pub fn spawn(&self, project_id: &str) -> Result<(), String> {
         let mut command = std::process::Command::new(&self.program);
         command.arg(WATCHER_HOST_FLAG).arg(project_id);
         let mut child =
@@ -204,27 +198,17 @@ impl HostSpawner for ProgramHostSpawner {
     }
 }
 
-/// Whether a process runs now.
-pub trait Liveness: Send {
-    /// Whether `pid` runs with `start_time` (as the system reports it); with no start time
-    /// known, whether `pid` runs at all.
-    fn alive(&self, pid: u32, start_time: Option<u64>) -> bool;
-}
-
-/// The processes of this machine.
-pub(crate) struct SystemLiveness;
-
-impl Liveness for SystemLiveness {
-    fn alive(&self, pid: u32, start_time: Option<u64>) -> bool {
-        match start_time {
-            Some(start_time) => {
-                bongos_workflow::process::record_alive(bongos_workflow::process::ProcessRecord {
-                    pid,
-                    start_time,
-                })
-            }
-            None => bongos_engine_host::process_is(pid, None),
+/// Whether `pid` runs with `start_time` (as the system reports it); with no start time known,
+/// whether `pid` runs at all.
+pub(crate) fn system_process_alive(pid: u32, start_time: Option<u64>) -> bool {
+    match start_time {
+        Some(start_time) => {
+            bongos_workflow::process::record_alive(bongos_workflow::process::ProcessRecord {
+                pid,
+                start_time,
+            })
         }
+        None => bongos_engine_host::process_is(pid, None),
     }
 }
 
@@ -247,12 +231,6 @@ pub struct WriterConfig {
     pub host_restarts_per_hour: u32,
     /// How long a host this writer started has to write `host.json` before it counts as dead.
     pub start_grace_ms: Timestamp,
-}
-
-/// The seams of a writer.
-pub struct WriterSeams {
-    pub spawner: Box<dyn HostSpawner>,
-    pub liveness: Box<dyn Liveness>,
 }
 
 /// What the writer did about the watcher host.
@@ -282,7 +260,7 @@ pub struct SnapshotWriter {
     state_dir: PathBuf,
     paths: HostPaths,
     config: WriterConfig,
-    seams: WriterSeams,
+    port: Arc<dyn HostPort>,
     /// A host ran (adopted or started by this writer).
     host_seen: bool,
     /// When this writer last started a host that has not shown up in `host.json` yet.
@@ -307,12 +285,12 @@ pub struct SnapshotWriter {
 
 impl SnapshotWriter {
     /// The writer of the project whose state folder is `state_dir`.
-    pub fn new(state_dir: &Path, config: WriterConfig, seams: WriterSeams) -> Self {
+    pub fn new(state_dir: &Path, config: WriterConfig, port: Arc<dyn HostPort>) -> Self {
         Self {
             state_dir: state_dir.to_path_buf(),
             paths: HostPaths::new(state_dir),
             config,
-            seams,
+            port,
             host_seen: false,
             spawned_at: None,
             restarts: VecDeque::new(),
@@ -480,10 +458,7 @@ impl SnapshotWriter {
         let moving = info.moving?;
         Some(Handover {
             to_pid: moving.to_pid,
-            to_alive: self
-                .seams
-                .liveness
-                .alive(moving.to_pid, moving.to_start_time),
+            to_alive: self.port.process_alive(moving.to_pid, moving.to_start_time),
             since: Some(now),
         })
     }
@@ -492,9 +467,8 @@ impl SnapshotWriter {
     pub fn live_host(&self) -> Option<HostRecord> {
         let text = std::fs::read_to_string(self.paths.host_json()).ok()?;
         let record: HostRecord = serde_json::from_str(&text).ok()?;
-        self.seams
-            .liveness
-            .alive(record.pid, Some(record.start_time))
+        self.port
+            .process_alive(record.pid, Some(record.start_time))
             .then_some(record)
     }
 
@@ -547,7 +521,7 @@ impl SnapshotWriter {
     fn spawn(&mut self, now: Timestamp, action: HostAction) -> HostAction {
         self.host_seen = true;
         self.spawned_at = Some(now);
-        match self.seams.spawner.spawn(&self.config.project_id) {
+        match self.port.spawn_host(&self.config.project_id) {
             Ok(()) => action,
             Err(error) => {
                 log::error!(

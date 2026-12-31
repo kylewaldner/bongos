@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
+use bongos_core::time::Clock;
 use bongos_engine_host::WriterParticipant as _;
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::healing::{Filed, StopFacts, StopFired, StopSink, StopTriggers};
@@ -56,10 +57,9 @@ use crate::router::router_seams::{
     ClientPresence, DesktopNotifier, FixQueueFiler, InboxAlert, InboxSink,
 };
 use crate::router::router_store::{RouterStore, SUPERVISION_NAMESPACE, StateWriterStore};
+use crate::watch::host_port::RealHostPort;
 use crate::watch::snapshot_writer::{Observed, ObservedRun};
-use crate::watch::supervision_participant::{
-    RouterWiring, SnapshotSource, SupervisionParticipant, system_clock,
-};
+use crate::watch::supervision_participant::{RouterWiring, SupervisionParticipant, system_clock};
 
 /// The open project repository `project`, when this process has it open.
 fn repo_of(project: &str, cx: &App) -> Option<ProjectRepo> {
@@ -78,12 +78,14 @@ pub fn state_dir_of(project: &str, cx: &App) -> Option<PathBuf> {
 /// waits from its state store, and its folders from its location record.
 pub(crate) struct EngineSnapshotSource;
 
-impl SnapshotSource for EngineSnapshotSource {
-    fn state_dir(&self, project: &str, cx: &App) -> Option<PathBuf> {
+impl EngineSnapshotSource {
+    /// The project's state folder; `None` when this process does not know the project.
+    pub(crate) fn state_dir(&self, project: &str, cx: &App) -> Option<PathBuf> {
         state_dir_of(project, cx)
     }
 
-    fn observe(&self, project: &str, cx: &App) -> Observed {
+    /// The project's runs, lanes, waits, locations and drives as they are now.
+    pub(crate) fn observe(&self, project: &str, cx: &App) -> Observed {
         let repo = repo_of(project, cx);
         let dismissed = repo
             .as_ref()
@@ -830,8 +832,8 @@ impl SupervisionWriter {
 /// Registers the writer participant of supervision (snapshot, watcher host, alert router) over
 /// the projects open here, starts it for the projects whose writer this process already holds,
 /// and feeds the router from the workflow-run lifecycle events. Once per process; `window`: this
-/// process is a window rather than an engine host.
-pub fn init_writer(window: bool, cx: &mut App) {
+/// process is a window rather than an engine host. `clock` stamps the snapshots.
+pub fn init_writer(window: bool, clock: Arc<dyn Clock>, cx: &mut App) {
     if cx.has_global::<SupervisionWriter>() {
         return;
     }
@@ -857,7 +859,7 @@ pub fn init_writer(window: bool, cx: &mut App) {
         seams: router_seams(window, &context, fix_queue, HealHubGlobal::get(cx)),
         store_for: Rc::new(store_of),
     };
-    let participant = SupervisionParticipant::new(Rc::new(EngineSnapshotSource))
+    let participant = SupervisionParticipant::new(Arc::new(RealHostPort::for_writer()), clock)
         .with_router(wiring)
         .register(cx);
     cx.set_global(SupervisionWriter(participant.clone()));

@@ -391,7 +391,7 @@ fn init_engine(
     crate::project_check::init(cx);
     bongos_unattended::init(cx);
     bongos_supervision::init(cx);
-    bongos_supervision::init_writer(false, cx);
+    bongos_supervision::init_writer(false, Arc::new(bongos_core::time::SystemClock), cx);
     bongos_engine_host::init(cx);
     bongos_authority::init(cx);
 }

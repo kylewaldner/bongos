@@ -15,12 +15,12 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::Result;
+use bongos_core::time::{Clock as TimeClock, SystemClock};
 use bongos_engine_host::{EngineHostProcess, WriterParticipant, WriterParticipants};
 use bongos_supervision_model::snapshot::Timestamp;
 use gpui::{App, Task};
@@ -32,33 +32,15 @@ use crate::SupervisionSettings;
 use crate::router::alert_router::{Router, RouterConfig, RouterSeams, lock_router, run_pass};
 use crate::router::router_store::RouterStore;
 use crate::supervision_settings::Wake;
-use crate::watch::snapshot_writer::{
-    Observed, ProgramHostSpawner, SnapshotWriter, SystemLiveness, WriterConfig, WriterIdentity,
-    WriterSeams,
-};
-
-/// What the participant reads of a project in this process.
-pub trait SnapshotSource {
-    /// The project's state folder (`<project folder>/state`); `None` when this process does not
-    /// know the project.
-    fn state_dir(&self, project: &str, cx: &App) -> Option<PathBuf>;
-    /// The project's runs, lanes, waits, locations and drives as they are now.
-    fn observe(&self, project: &str, cx: &App) -> Observed;
-}
+use crate::watch::host_port::HostPort;
+use crate::watch::snapshot_writer::{SnapshotWriter, WriterConfig, WriterIdentity};
 
 /// The clock, in Unix milliseconds.
 pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 
-/// Makes the seams of each project's writer.
-pub(crate) type SeamsFactory = Box<dyn Fn() -> WriterSeams>;
-
 /// The system clock.
 pub fn system_clock() -> Clock {
-    Arc::new(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_millis() as Timestamp)
-    })
+    Arc::new(|| SystemClock.now().unix_millis())
 }
 
 /// How long a watcher host just started has to write its `host.json`, at least.
@@ -96,9 +78,8 @@ pub(crate) struct RouterWiring {
 }
 
 struct Inner {
-    source: Rc<dyn SnapshotSource>,
-    seams: SeamsFactory,
-    clock: Clock,
+    port: Arc<dyn HostPort>,
+    clock: Arc<dyn TimeClock>,
     router: RefCell<Option<RouterWiring>>,
     projects: RefCell<BTreeMap<String, Entry>>,
 }
@@ -109,28 +90,12 @@ pub struct SupervisionParticipant {
 }
 
 impl SupervisionParticipant {
-    /// The participant over `source`, starting `bongos --watcher-host` from this executable and
-    /// reading the system's processes and clock.
-    pub fn new(source: Rc<dyn SnapshotSource>) -> Self {
-        Self::with_seams(
-            source,
-            Box::new(|| WriterSeams {
-                spawner: match ProgramHostSpawner::current_exe() {
-                    Ok(spawner) => Box::new(spawner),
-                    Err(error) => Box::new(FailingSpawner(error)),
-                },
-                liveness: Box::new(SystemLiveness),
-            }),
-            system_clock(),
-        )
-    }
-
-    /// The participant with the seams `seams` makes and the clock `clock`.
-    pub fn with_seams(source: Rc<dyn SnapshotSource>, seams: SeamsFactory, clock: Clock) -> Self {
+    /// The participant over `port` (its projects, processes and host spawner), stamping what it
+    /// writes with `clock`.
+    pub fn new(port: Arc<dyn HostPort>, clock: Arc<dyn TimeClock>) -> Self {
         Self {
             inner: Rc::new(Inner {
-                source,
-                seams,
+                port,
                 clock,
                 router: RefCell::default(),
                 projects: RefCell::default(),
@@ -168,7 +133,7 @@ impl SupervisionParticipant {
     /// mode is `jobs`. The application calls it where it sees the job end.
     pub fn on_job_ended(&self, project: &str, job_id: &str, text: &str, cx: &mut App) {
         if let Some(router) = self.router_of(project) {
-            let now = (self.inner.clock)();
+            let now = now_of(&self.inner);
             lock_router(&router).job_ended(job_id, text, now);
             self.poke(project, cx);
         }
@@ -184,9 +149,8 @@ impl SupervisionParticipant {
             return;
         }
         let epoch = lock_router(&router).epoch();
-        let source = self.inner.source.clone();
-        let live = source.observe(project, cx).is_live();
-        let now = (self.inner.clock)();
+        let live = self.inner.port.observe(project, cx).is_live();
+        let now = now_of(&self.inner);
         let project = project.to_string();
         cx.background_executor()
             .spawn(async move {
@@ -260,6 +224,11 @@ pub struct ProjectStatus {
     pub drained: bool,
 }
 
+/// The clock's now in Unix milliseconds.
+fn now_of(inner: &Inner) -> Timestamp {
+    inner.clock.now().unix_millis()
+}
+
 fn enabled(cx: &App) -> bool {
     SupervisionSettings::try_get(cx).is_some_and(|settings| settings.enabled)
 }
@@ -297,7 +266,7 @@ fn resume(inner: &Rc<Inner>, project: &str, cx: &mut App) {
     // Opened here, before the timer exists, so a pass of an earlier timer still waiting for the
     // lock is stale, and a later drain or quit makes this timer's passes stale too.
     let epoch = lock(&writer).open();
-    let source = inner.source.clone();
+    let port = inner.port.clone();
     let clock = inner.clock.clone();
     let project = project.to_string();
     entry.timer = Some(cx.spawn(async move |cx| {
@@ -306,13 +275,13 @@ fn resume(inner: &Rc<Inner>, project: &str, cx: &mut App) {
             if !first {
                 cx.background_executor().timer(interval).await;
             }
-            let observed = cx.update(|cx| enabled(cx).then(|| source.observe(&project, cx)));
+            let observed = cx.update(|cx| enabled(cx).then(|| port.observe(&project, cx)));
             let Some(observed) = observed else {
                 first = false;
                 continue;
             };
             let writer = writer.clone();
-            let now = clock();
+            let now = clock.now().unix_millis();
             let project = project.clone();
             cx.background_executor()
                 .spawn(async move {
@@ -354,15 +323,15 @@ fn resume_router(inner: &Rc<Inner>, project: &str, cx: &mut App) {
         guard.set_store(Some(store));
         guard.open()
     };
-    let source = inner.source.clone();
+    let port = inner.port.clone();
     let clock = inner.clock.clone();
     let project = project.to_string();
     entry.router_timer = Some(cx.spawn(async move |cx| {
         loop {
-            let live = cx.update(|cx| enabled(cx).then(|| source.observe(&project, cx).is_live()));
+            let live = cx.update(|cx| enabled(cx).then(|| port.observe(&project, cx).is_live()));
             if let Some(live) = live {
                 let router = router.clone();
-                let now = clock();
+                let now = clock.now().unix_millis();
                 let project = project.clone();
                 cx.background_executor()
                     .spawn(async move {
@@ -397,7 +366,7 @@ fn quit_all(inner: &Rc<Inner>, cx: &mut App) {
     if !enabled(cx) {
         return;
     }
-    let now = (inner.clock)();
+    let now = now_of(inner);
     let projects: Vec<(String, Arc<Mutex<SnapshotWriter>>)> = inner
         .projects
         .borrow_mut()
@@ -409,7 +378,7 @@ fn quit_all(inner: &Rc<Inner>, cx: &mut App) {
         })
         .collect();
     for (project, writer) in projects {
-        let observed = inner.source.observe(&project, cx);
+        let observed = inner.port.observe(&project, cx);
         if let Err(error) = lock(&writer).quit(&observed, now) {
             log::error!("watchers: writing the last snapshot of {project}: {error}");
         }
@@ -453,8 +422,8 @@ impl WriterParticipant for SupervisionParticipant {
         if !enabled(cx) {
             return Task::ready(());
         }
-        let observed = self.inner.source.observe(project, cx);
-        let now = (self.inner.clock)();
+        let observed = self.inner.port.observe(project, cx);
+        let now = now_of(&self.inner);
         let project = project.to_string();
         cx.background_executor().spawn(async move {
             if let Err(error) = lock(&writer).drain_pass(epoch, &observed, now) {
@@ -474,7 +443,7 @@ impl WriterParticipant for SupervisionParticipant {
 
 impl SupervisionParticipant {
     fn entry(&self, project: &str, cx: &App) -> Option<Entry> {
-        let state_dir = self.inner.source.state_dir(project, cx)?;
+        let state_dir = self.inner.port.state_dir(project, cx)?;
         let settings = SupervisionSettings::get_global(cx);
         let config = WriterConfig {
             project_id: project.to_string(),
@@ -484,7 +453,7 @@ impl SupervisionParticipant {
                 .max(MIN_START_GRACE)
                 .as_millis() as Timestamp,
         };
-        let writer = SnapshotWriter::new(&state_dir, config, (self.inner.seams)());
+        let writer = SnapshotWriter::new(&state_dir, config, self.inner.port.clone());
         let offset_cell = writer.alerts_offset_cell();
         let seq_cell = writer.alerts_seq_cell();
         let router = self.inner.router.borrow().as_ref().map(|wiring| {
@@ -515,14 +484,5 @@ impl SupervisionParticipant {
             router_timer: None,
             drained: false,
         })
-    }
-}
-
-/// A spawner that only says why it cannot start a host.
-struct FailingSpawner(String);
-
-impl crate::watch::snapshot_writer::HostSpawner for FailingSpawner {
-    fn spawn(&self, _project_id: &str) -> Result<(), String> {
-        Err(self.0.clone())
     }
 }
