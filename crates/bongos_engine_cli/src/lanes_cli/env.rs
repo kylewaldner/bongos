@@ -159,6 +159,11 @@ pub trait Writer {
         let _ = limit;
         self.writer(project).is_none()
     }
+    /// Kills the process that holds the writer of the project, when a host asked to stop will not
+    /// go. Nothing when no process holds it.
+    fn kill_writer(&self, project: &ProjectRef) {
+        let _ = project;
+    }
     /// [`Writer::read_mode`] with `input` written to the mode's standard input.
     fn read_mode_input(
         &self,

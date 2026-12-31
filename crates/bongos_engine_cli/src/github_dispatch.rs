@@ -11,7 +11,10 @@ use super::{
 };
 
 /// How long a command waits for the host it started to exit.
-const HOST_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+const HOST_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// How long a host asked to stop at once may take before it is killed.
+const HOST_FORCE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// `github finish [--kind <kind>] [--class <end class>] [--until <unix seconds>]`: the give-back
 /// of the job this workflow ran, the lane workflow's last step, as `request` (its arguments read
@@ -275,32 +278,38 @@ pub(super) fn attach_host(
 
 /// Ends the use of the host [`attach_host`] answered `started` for: a host this command started is
 /// gone before it returns, so a next command never reaches a host that is stopping. `outcome` is
-/// the command's own, kept unless the host could not be stopped.
+/// the command's own, always kept: a host that outlasts the drain is stopped at once and, failing
+/// that, killed, and a command that succeeded only gains a warning on its standard error.
 pub(super) fn release_host(
     project: &ProjectRef,
     env: &dyn Env,
     label: &str,
     started: bool,
-    outcome: Outcome,
+    mut outcome: Outcome,
 ) -> Outcome {
-    if started {
-        let stopped = run_command(project, Command::HostStop { now: false }, env);
-        let gone = stopped.code == EXIT_DONE && env.wait_writer_gone(project, HOST_EXIT_WAIT);
-        if !gone && outcome.code == EXIT_DONE {
-            return Outcome {
-                code: if stopped.code == EXIT_DONE {
-                    ExitClass::Refused.code()
-                } else {
-                    stopped.code
-                },
-                stdout: outcome.stdout,
-                stderr: format!(
-                    "{}: the engine host could not be stopped: {}",
-                    label.trim_start_matches("bongos "),
-                    stopped.stderr
-                ),
-            };
+    if !started {
+        return outcome;
+    }
+    let stopped = run_command(project, Command::HostStop { now: false }, env);
+    if stopped.code == EXIT_DONE && env.wait_writer_gone(project, HOST_EXIT_WAIT) {
+        return outcome;
+    }
+    let forced = run_command(project, Command::HostStop { now: true }, env);
+    let mut how = "stopped at once";
+    if !(forced.code == EXIT_DONE && env.wait_writer_gone(project, HOST_FORCE_WAIT)) {
+        env.kill_writer(project);
+        how = "killed";
+    }
+    if outcome.code == EXIT_DONE {
+        let warning = format!(
+            "{}: warning: the engine host did not stop after its runs drained, so it was {how}",
+            label.trim_start_matches("bongos "),
+        );
+        if !outcome.stderr.is_empty() && !outcome.stderr.ends_with('\n') {
+            outcome.stderr.push('\n');
         }
+        outcome.stderr.push_str(&warning);
+        outcome.stderr.push('\n');
     }
     outcome
 }
