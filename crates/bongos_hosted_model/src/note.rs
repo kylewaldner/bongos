@@ -370,6 +370,21 @@ mod tests {
     }
 
     #[test]
+    fn given_back_ends_are_not_tries_and_reach_max_give_backs() {
+        let first = after(None, end(EndClass::RunnerLost), "tree-a");
+        assert_eq!(first.give_backs, 0);
+        let mut note = first;
+        for step in 1..=3u32 {
+            note = after(Some(&note), end(EndClass::GivenBack), "tree-a");
+            assert_eq!((note.attempts, note.give_backs), (1, step));
+            assert_eq!(reached(&note, 9, 9, 3), step == 3, "after give-back {step}");
+        }
+        let other = after(Some(&note), end(EndClass::RunnerLost), "tree-a");
+        assert_eq!((other.attempts, other.give_backs), (2, 0));
+        assert!(!reached(&other, 9, 9, 3));
+    }
+
+    #[test]
     fn a_usage_limit_with_a_reset_time_does_not_reach_and_resets_usage_ends() {
         let mut note = after(None, no_reset_limit(), "tree-a");
         note = after(Some(&note), no_reset_limit(), "tree-a");

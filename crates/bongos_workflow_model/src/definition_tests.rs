@@ -242,6 +242,19 @@ fn ends_parse() {
 }
 
 #[test]
+fn a_give_back_end_parses() {
+    let text = FULL.replacen(
+        "kind = \"failure\"\nreason = \"merge conflict needs a hand\"",
+        "kind = \"give_back\"\nreason = \"no hosted job is free\"",
+        1,
+    );
+    let definition = parse(&text).unwrap();
+    let stuck = definition.end("stuck").unwrap();
+    assert_eq!(stuck.kind, EndKind::GiveBack);
+    assert_eq!(stuck.reason.as_deref(), Some("no hosted job is free"));
+}
+
+#[test]
 fn minimal_definition_parses() {
     let definition = parse(MINIMAL).unwrap();
     assert_eq!(definition.name, "tiny");
