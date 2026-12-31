@@ -587,7 +587,9 @@ pub fn wait_for_verify(
 pub fn wait_lines(wait: &VerifyWait) -> Vec<String> {
     match wait {
         VerifyWait::TimedOut => vec![
-            "verify: PENDING, no record of this verify yet; run github: status later".to_string(),
+            "verify: PENDING, no record of this verify yet; the verify job may still be running; \
+             github: status and github: switch accept the record when it lands"
+                .to_string(),
         ],
         VerifyWait::Done(record) => {
             let mut lines = vec![format!(

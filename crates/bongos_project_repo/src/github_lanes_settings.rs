@@ -33,7 +33,8 @@ pub struct GithubLanesSetup {
     pub api_attempts: u32,
     pub api_timeout_seconds: u32,
     pub files_wait_seconds: u32,
-    pub verify_wait_seconds: u32,
+    /// Overrides the wait for the verify record; unset, it follows the verify job's timeout.
+    pub verify_wait_seconds: Option<u32>,
     pub poll_seconds: u32,
     pub handoff_statement_seconds: u32,
 }
@@ -45,7 +46,7 @@ impl Default for GithubLanesSetup {
             api_attempts: DEFAULT_SETUP_API_ATTEMPTS,
             api_timeout_seconds: DEFAULT_SETUP_API_TIMEOUT_SECONDS,
             files_wait_seconds: DEFAULT_SETUP_FILES_WAIT_SECONDS,
-            verify_wait_seconds: DEFAULT_SETUP_VERIFY_WAIT_SECONDS,
+            verify_wait_seconds: None,
             poll_seconds: DEFAULT_SETUP_POLL_SECONDS,
             handoff_statement_seconds: DEFAULT_SETUP_HANDOFF_STATEMENT_SECONDS,
         }
@@ -62,8 +63,6 @@ pub const DEFAULT_SETUP_API_ATTEMPTS: u32 = 3;
 pub const DEFAULT_SETUP_API_TIMEOUT_SECONDS: u32 = 30;
 /// The default of `setup.files_wait_seconds`.
 pub const DEFAULT_SETUP_FILES_WAIT_SECONDS: u32 = 600;
-/// The default of `setup.verify_wait_seconds`.
-pub const DEFAULT_SETUP_VERIFY_WAIT_SECONDS: u32 = 600;
 /// The default of `setup.poll_seconds`.
 pub const DEFAULT_SETUP_POLL_SECONDS: u32 = 10;
 /// The default of `setup.handoff_statement_seconds`.
@@ -104,9 +103,7 @@ impl Settings for GithubLanesSettings {
                     files_wait_seconds: setup
                         .files_wait_seconds
                         .unwrap_or(DEFAULT_SETUP_FILES_WAIT_SECONDS),
-                    verify_wait_seconds: setup
-                        .verify_wait_seconds
-                        .unwrap_or(DEFAULT_SETUP_VERIFY_WAIT_SECONDS),
+                    verify_wait_seconds: setup.verify_wait_seconds,
                     poll_seconds: setup.poll_seconds.unwrap_or(DEFAULT_SETUP_POLL_SECONDS),
                     handoff_statement_seconds: setup
                         .handoff_statement_seconds
@@ -154,7 +151,7 @@ mod tests {
         assert_eq!(from_empty.api_attempts, 3);
         assert_eq!(from_empty.api_timeout_seconds, 30);
         assert_eq!(from_empty.files_wait_seconds, 600);
-        assert_eq!(from_empty.verify_wait_seconds, 600);
+        assert_eq!(from_empty.verify_wait_seconds, None);
         assert_eq!(from_empty.poll_seconds, 10);
         assert_eq!(from_empty.handoff_statement_seconds, 900);
     }
@@ -175,7 +172,7 @@ mod tests {
                 api_attempts: 5,
                 api_timeout_seconds: 7,
                 files_wait_seconds: 1,
-                verify_wait_seconds: 2,
+                verify_wait_seconds: Some(2),
                 poll_seconds: 3,
                 handoff_statement_seconds: 4,
             }

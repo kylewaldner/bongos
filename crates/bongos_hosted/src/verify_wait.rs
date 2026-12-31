@@ -4,7 +4,8 @@
 //! of the window and of the setup command calls [`after_set_up_outcome`].
 //!
 //! Both waits are bounded by [`VerifyTimes`], and a clock the caller gives, so a test never
-//! sleeps. A wait that runs out ends with `verify: PENDING, dispatched with nonce <nonce>`; so does
+//! sleeps. A wait that runs out ends with `verify: PENDING, dispatched with nonce <nonce>; the verify job is
+//! still running ...`; so does
 //! a run with `no_wait`, which dispatches and does not wait. A dispatch that keeps failing, or a
 //! read of the host that keeps failing, ends `verify: FAILED, ...`. Every `verify: <label>, ...`
 //! line takes its label from [`VerifyKind::label`].
@@ -17,11 +18,29 @@ use bongos_hosted_model::generate::GeneratedFile;
 use crate::job::JobClock;
 use crate::retry::{BACKOFF, is_transient};
 use crate::verify_job::{
-    FilesWait, VerifyWait, files_on_host, start_verify, wait_for_files, wait_for_verify, wait_lines,
+    FilesWait, VERIFY_WORKFLOW, VerifyWait, files_on_host, start_verify, wait_for_files,
+    wait_for_verify, wait_lines,
 };
 
 /// How many times the dispatch of the verify workflow is tried in all.
 pub const DISPATCH_ATTEMPTS: u32 = 3;
+
+/// How long past the verify job's own timeout the wait goes: the job may queue first, and the
+/// record is written when the job ends.
+pub const VERIFY_WAIT_MARGIN_SECONDS: u32 = 600;
+
+/// The `timing.verify_minutes` of the generated verify job when nothing says otherwise.
+const DEFAULT_VERIFY_MINUTES: u32 = 60;
+
+/// How long to wait for the verify record: `override_seconds` when given, else the verify job's
+/// own timeout (`verify_minutes`) and [`VERIFY_WAIT_MARGIN_SECONDS`].
+pub fn verify_wait_seconds(verify_minutes: u32, override_seconds: Option<u32>) -> u32 {
+    override_seconds.unwrap_or_else(|| {
+        verify_minutes
+            .saturating_mul(60)
+            .saturating_add(VERIFY_WAIT_MARGIN_SECONDS)
+    })
+}
 
 /// How long each wait lasts and how often it reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,26 +49,51 @@ pub struct VerifyTimes {
     pub files_limit: Duration,
     pub verify_poll: Duration,
     pub verify_limit: Duration,
+    /// The setting `verify_wait_seconds`, when one is given: it wins over the verify job's timeout.
+    pub verify_override: Option<Duration>,
 }
 
 impl VerifyTimes {
-    /// The times of the setup settings: how long to wait for the files, how long to wait for the
-    /// verify record, and how often to read. A poll of zero is read as one second.
+    /// The times with an explicit wait for the verify record. A poll of zero is read as one second.
     pub fn from_seconds(files_wait: u32, verify_wait: u32, poll: u32) -> Self {
+        Self::from_settings(files_wait, Some(verify_wait), poll)
+    }
+
+    /// The times of the setup settings: how long to wait for the files, an optional override of
+    /// how long to wait for the verify record, and how often to read. Without an override the
+    /// wait for the record comes from the verify job's timeout ([`Self::with_verify_minutes`]).
+    pub fn from_settings(files_wait: u32, verify_wait: Option<u32>, poll: u32) -> Self {
         let poll = Duration::from_secs(u64::from(poll.max(1)));
         Self {
             files_poll: poll,
             files_limit: Duration::from_secs(u64::from(files_wait)),
             verify_poll: poll,
-            verify_limit: Duration::from_secs(u64::from(verify_wait)),
+            verify_limit: Duration::from_secs(u64::from(verify_wait_seconds(
+                DEFAULT_VERIFY_MINUTES,
+                verify_wait,
+            ))),
+            verify_override: verify_wait.map(|seconds| Duration::from_secs(u64::from(seconds))),
         }
+    }
+
+    /// The same times with the wait for the record set from the verify job's timeout, unless an
+    /// override was given.
+    pub fn with_verify_minutes(mut self, verify_minutes: u32) -> Self {
+        self.verify_limit = self
+            .verify_override
+            .unwrap_or(Duration::from_secs(u64::from(verify_wait_seconds(
+                verify_minutes,
+                None,
+            ))));
+        self
     }
 }
 
 impl Default for VerifyTimes {
-    /// The defaults of the setup settings: 600 seconds, 600 seconds, a poll every 10.
+    /// 600 seconds for the files, the verify job's 60 minutes and the margin for the record, a
+    /// poll every 10.
     fn default() -> Self {
-        Self::from_seconds(600, 600, 10)
+        Self::from_settings(600, None, 10)
     }
 }
 
@@ -97,12 +141,32 @@ pub fn files_not_landed_line(host: &RepoRef) -> String {
     )
 }
 
-/// The line that ends a verify whose record has not come: it was dispatched with `nonce`.
-pub fn pending_line(nonce: &str) -> String {
+/// The line that ends a verify whose record has not come: it was dispatched with `nonce`, and
+/// its job is still running (at `run_url` when known).
+pub fn pending_line(nonce: &str, run_url: Option<&str>) -> String {
+    let run = run_url.map_or_else(String::new, |url| format!(" ({url})"));
     format!(
-        "verify: {}, dispatched with nonce {nonce}",
+        "verify: {}, dispatched with nonce {nonce}; the verify job is still running{run}; \
+         github: status and github: switch accept the record when it lands",
         VerifyKind::Pending.label()
     )
+}
+
+/// The run of the verify dispatched with `nonce`: the run named `bongos verify <nonce>`, if the
+/// host lists it. Never an error: the link is only a help.
+fn verify_run_url(
+    forge: &dyn Forge,
+    call: &CallOptions,
+    host: &RepoRef,
+    nonce: &str,
+) -> Option<String> {
+    let name = format!("bongos verify {nonce}");
+    forge
+        .runs_list(call, host, VERIFY_WORKFLOW, 20)
+        .ok()?
+        .into_iter()
+        .find(|run| run.name == name)
+        .map(|run| run.url)
 }
 
 /// What one wait does.
@@ -245,7 +309,7 @@ pub fn after_set_up_outcome(
         "bongos-verify.yml dispatched on {host} ({git_ref}) with nonce {nonce}"
     )];
     if *no_wait {
-        lines.push(pending_line(nonce));
+        lines.push(pending_line(nonce, None));
         return ended(VerifyKind::Pending, lines);
     }
     let wait = wait_for_verify(
@@ -257,7 +321,8 @@ pub fn after_set_up_outcome(
     );
     match &wait {
         VerifyWait::TimedOut => {
-            lines.push(pending_line(nonce));
+            let url = verify_run_url(forge, call, host, nonce);
+            lines.push(pending_line(nonce, url.as_deref()));
             ended(VerifyKind::Pending, lines)
         }
         VerifyWait::Done(record) => {
