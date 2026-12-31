@@ -60,8 +60,8 @@ use crate::heal_seams::{
 };
 use crate::heal_starter::{HealEngine, HealWorkingCopies};
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
-use crate::router_seams::{EnvironmentSink, INBOX_KIND, InboxAlert, InboxSink};
-use crate::router_store::SUPERVISION_NAMESPACE;
+use crate::router::router_seams::{EnvironmentSink, INBOX_KIND, InboxAlert, InboxSink};
+use crate::router::router_store::SUPERVISION_NAMESPACE;
 use crate::watch::supervision_participant::Clock;
 
 const ALERT_PREFIX: &str = "supervision/alert/";
@@ -387,7 +387,7 @@ impl Coordinator {
         state.healing_on(run_id, &facts, self.workflow_enabled(&facts.workflow))
     }
 
-    /// A healer alert the router delivered (the entry point of [`crate::router_seams::HealAlertSink`]).
+    /// A healer alert the router delivered (the entry point of [`crate::router::router_seams::HealAlertSink`]).
     pub fn on_alert(&self, row: &AlertRow) -> Result<Outcome, HealError> {
         if !self.enabled() {
             return Ok(Outcome::Ignored);
@@ -1062,14 +1062,14 @@ impl Coordinator {
     }
 
     /// The stop a heal of `input` files: the stop the router files for the same alert
-    /// ([`crate::notices::watcher_stop`]), so a failure the router and a heal both file is one
+    /// ([`crate::router::notices::watcher_stop`]), so a failure the router and a heal both file is one
     /// fix-queue item. A trigger with no alert row (none was found for a queued one) is the stop
     /// of its key, with the watcher its trigger names or its queue item recorded; `None` when
     /// neither names one (an item queued before the watcher was recorded whose alert row is
     /// gone): a stop under a guessed watcher would be another item than the router's.
     fn stop_of(&self, input: &Input<'_>) -> Option<StopFacts> {
         if let Some(row) = input.row {
-            return Some(crate::notices::watcher_stop(row));
+            return Some(crate::router::notices::watcher_stop(row));
         }
         let watcher = if input.trigger == Trigger::Failure {
             bongos_supervision_model::router::HALT_WATCHER
@@ -1081,7 +1081,7 @@ impl Coordinator {
                 .as_deref()
                 .filter(|watcher| !watcher.is_empty())?
         };
-        Some(crate::notices::alert_stop(
+        Some(crate::router::notices::alert_stop(
             Some(&input.run),
             &input.key,
             watcher,

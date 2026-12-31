@@ -22,9 +22,11 @@ use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
 use crate::SupervisionSettings;
+use crate::router::writer_wiring::{
+    EngineSnapshotSource, SupervisionWriter, init_writer, lifecycle_of,
+};
 use crate::watch::supervision_participant::SnapshotSource as _;
 use crate::watch::watcher_host::HostPaths;
-use crate::writer_wiring::{EngineSnapshotSource, SupervisionWriter, init_writer, lifecycle_of};
 
 const PROJECT: &str = "project-1";
 
@@ -277,7 +279,7 @@ fn environment_alerts_name_what_the_handler_checks() {
     use bongos_workflow_model::FailureReason;
     use std::path::PathBuf;
 
-    use crate::writer_wiring::{environment_alert, environment_reason};
+    use crate::router::writer_wiring::{environment_alert, environment_reason};
 
     assert_eq!(
         environment_reason("drive:media"),
@@ -309,8 +311,8 @@ fn environment_alerts_name_what_the_handler_checks() {
 
 #[test]
 fn supervision_notices_reach_the_inbox_only_while_it_is_on() {
-    use crate::router_seams::{INBOX_KIND, InboxAlert, InboxSink as _};
-    use crate::writer_wiring::{MaildirInbox, inbox_item};
+    use crate::router::router_seams::{INBOX_KIND, InboxAlert, InboxSink as _};
+    use crate::router::writer_wiring::{MaildirInbox, inbox_item};
 
     let notice = InboxAlert {
         kind: INBOX_KIND,
@@ -361,8 +363,8 @@ fn supervision_notices_reach_the_inbox_only_while_it_is_on() {
 
 #[test]
 fn a_notice_is_published_for_its_project_and_not_for_another() {
-    use crate::router_seams::{INBOX_KIND, InboxAlert, InboxSink as _};
-    use crate::writer_wiring::MaildirInbox;
+    use crate::router::router_seams::{INBOX_KIND, InboxAlert, InboxSink as _};
+    use crate::router::writer_wiring::MaildirInbox;
 
     let notice = InboxAlert {
         kind: INBOX_KIND,
@@ -407,8 +409,8 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 fn toasts_come_only_from_supervision_changes() {
     use bongos_supervision_model::router::{AlertRow, AlertState, RoutedTo};
 
-    use crate::toast_tracker::ToastTracker;
-    use crate::toast_wiring::toasts_of;
+    use crate::router::toast_tracker::ToastTracker;
+    use crate::router::toast_wiring::toasts_of;
 
     let row = |text: &str| AlertRow {
         line: AlertLine {
@@ -445,7 +447,7 @@ fn a_running_try_is_a_node_with_its_process_and_times() {
     use bongos_workflow_model::RunState;
     use bongos_workflow_model::record::RunningNode;
 
-    use crate::writer_wiring::{WaitBounds, nodes_of};
+    use crate::router::writer_wiring::{WaitBounds, nodes_of};
 
     let attempt = TempDir::new().unwrap();
     let work: bongos_workflow_model::NodeKey = "work#1".parse().unwrap();

@@ -71,10 +71,12 @@ use crate::heal_starter::{
     HealRunSeams, HealRunStarter, HealWorkingCopies,
 };
 use crate::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
-use crate::notices::NoticeFanout;
-use crate::router_store::StateWriterStore;
+use crate::router::notices::NoticeFanout;
+use crate::router::router_store::StateWriterStore;
+use crate::router::writer_wiring::{
+    HandlerEnvironmentSink, ProcessPresence, SystemDesktop, context_inbox,
+};
 use crate::supervision_source::SupervisionSource as _;
-use crate::writer_wiring::{HandlerEnvironmentSink, ProcessPresence, SystemDesktop, context_inbox};
 
 /// Where the files of a heal run made for a working copy go, under the project's `files/`.
 pub const HEAL_RUN_FILES: &str = "heal";
@@ -737,7 +739,7 @@ impl HealContext {
         self.sweep_due_claims(cx);
         // A project opened since the last look gets its alert toasts in a window.
         if self.shared().window {
-            crate::toast_wiring::attach_open_projects(cx);
+            crate::router::toast_wiring::attach_open_projects(cx);
         }
         let mut tries: Vec<(String, String, Vec<TryEnd>)> = Vec::new();
         if let Some(engine) = self.engine() {
@@ -831,7 +833,7 @@ impl HealContext {
         cx.background_spawn(async move {
             let key = bongos_supervision_model::estimate::estimate_key(&run);
             let written = store
-                .scan(crate::router_store::SUPERVISION_NAMESPACE, &key)
+                .scan(crate::router::router_store::SUPERVISION_NAMESPACE, &key)
                 .is_ok_and(|rows| rows.iter().any(|(found, _)| *found == key));
             if written {
                 return;
@@ -2082,7 +2084,7 @@ const BENCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Installs the heal wiring: the hub's coordinator factory over the held projects, the run and
 /// landing events, and the wall-time timer. Once per process; the participant's router asks the
-/// hub (see [`crate::writer_wiring::init_writer`]).
+/// hub (see [`crate::router::writer_wiring::init_writer`]).
 pub fn install(cx: &mut App) -> Arc<HealContext> {
     install_with(None, None, cx)
 }

@@ -36,7 +36,7 @@ use crate::heal_rows::{
 };
 use crate::heal_store::{HEAL_NAMESPACE, HealOp};
 use crate::heal_triage::class_label;
-use crate::router_seams::{INBOX_KIND, InboxAlert};
+use crate::router::router_seams::{INBOX_KIND, InboxAlert};
 
 /// A heal run as the engine recorded it.
 #[derive(Debug, Clone)]

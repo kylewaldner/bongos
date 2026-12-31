@@ -42,8 +42,8 @@ use crate::heal_landing::HealEnd;
 use crate::heal_rerun::RerunCommit;
 use crate::heal_seams::RunFacts;
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, json_of, json_value};
-use crate::router_seams::InboxAlert;
-use crate::router_store::SUPERVISION_NAMESPACE;
+use crate::router::router_seams::InboxAlert;
+use crate::router::router_store::SUPERVISION_NAMESPACE;
 
 const ALERT_PREFIX: &str = "supervision/alert/";
 

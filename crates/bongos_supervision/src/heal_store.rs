@@ -10,7 +10,7 @@ use bongos_project_repo::StateWriter;
 use bongos_supervision_model::roll::ROLL_NAMESPACE;
 
 use crate::heal_error::HealError;
-use crate::router_store::SUPERVISION_NAMESPACE;
+use crate::router::router_store::SUPERVISION_NAMESPACE;
 
 pub use crate::heal_rows::HEAL_NAMESPACE;
 

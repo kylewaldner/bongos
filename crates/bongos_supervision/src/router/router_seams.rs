@@ -86,7 +86,7 @@ pub trait FixQueueFiler: Send + Sync {
     fn fix_queue(&self, project: &str) -> Option<String>;
     /// Files `stop` of `project`; a stop filed before with the same signature answers the same
     /// item. Blocks until filed (it may reach a remote authority), so the router calls it off
-    /// the UI thread and with its lock released ([`crate::alert_router::run_pass`]): the UI
+    /// the UI thread and with its lock released ([`crate::router::alert_router::run_pass`]): the UI
     /// thread takes the router's lock and must never wait on a filing.
     fn file(&self, project: &str, stop: &StopFacts) -> Result<Filed, HealError>;
     /// Fires the project's halt and alert triggers for the alert `stop` of `project`, whether or

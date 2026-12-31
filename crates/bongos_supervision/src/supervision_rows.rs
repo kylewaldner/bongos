@@ -21,7 +21,7 @@ use bongos_supervision_model::roll::{
 use bongos_supervision_model::router::{AlertRow, WakeMode};
 
 use crate::heal_store::{HEAL_NAMESPACE, json_of};
-use crate::router_store::{RouterRows, SUPERVISION_NAMESPACE, decode_rows};
+use crate::router::router_store::{RouterRows, SUPERVISION_NAMESPACE, decode_rows};
 
 /// A queued heal trigger.
 #[derive(Debug, Clone, PartialEq, Eq)]

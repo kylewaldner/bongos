@@ -6,7 +6,7 @@ use bongos_supervision_model::snapshot::Snapshot;
 use bongos_supervision_model::watchers::Builtin;
 use bongos_wait_graph_model::{Edge, EdgeKind, Facts, ItemRef, Mode, Target, classify};
 
-use crate::writer_wiring::wait_graph_entries;
+use crate::router::writer_wiring::wait_graph_entries;
 
 const T0: i64 = 1_900_000_000_000;
 const MIN: i64 = 60_000;

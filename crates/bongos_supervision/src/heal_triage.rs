@@ -19,7 +19,7 @@ use bongos_workflow_model::FailureClass;
 use crate::heal_coordinator::Coordinator;
 use crate::heal_seams::RunFacts;
 use crate::heal_store::HealOp;
-use crate::router_seams::{INBOX_KIND, InboxAlert};
+use crate::router::router_seams::{INBOX_KIND, InboxAlert};
 
 /// What the coordinator did after a heal's triage.
 #[derive(Debug, Clone, PartialEq, Eq)]

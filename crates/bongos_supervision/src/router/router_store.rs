@@ -3,7 +3,7 @@
 //! Every row is a table; a row that holds a structure is `{ json = "<the row as JSON>" }`, so the
 //! rows read and write with the JSON the model crate already defines. The offset row is
 //! `{ offset = <bytes routed>, seq = <seq of the last routed line> }`: the `seq` lets the router
-//! tell that `alerts.jsonl` was cut below the offset since (see [`crate::alert_router`]).
+//! tell that `alerts.jsonl` was cut below the offset since (see [`crate::router::alert_router`]).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

@@ -31,8 +31,8 @@ use crate::heal_seams::RunFacts;
 use crate::heal_starter::pass_limits;
 use crate::heal_store::{HEAL_NAMESPACE, HealStore, json_of};
 use crate::heal_triage::TriageOutcome;
-use crate::router_seams::HealAlertSink;
-use crate::router_store::SUPERVISION_NAMESPACE;
+use crate::router::router_seams::HealAlertSink;
+use crate::router::router_store::SUPERVISION_NAMESPACE;
 
 const MIN: i64 = 60_000;
 const NODE: &str = "work#1";

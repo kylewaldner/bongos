@@ -8,8 +8,8 @@ use bongos_notify_model::{BURST_WINDOW, FakeClock, FakeSink, Policy};
 use gpui::TestAppContext;
 use settings::{Settings as _, SettingsStore};
 
-use crate::router_seams::{DesktopNotifier, INBOX_KIND};
-use crate::writer_wiring::{SystemDesktop, alert_event};
+use crate::router::router_seams::{DesktopNotifier, INBOX_KIND};
+use crate::router::writer_wiring::{SystemDesktop, alert_event};
 
 struct Notifications {
     clock: FakeClock,

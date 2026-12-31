@@ -30,7 +30,7 @@ use crate::roll_coordinator::{
     WriterLanes, install_roll,
 };
 use crate::roll_rollout::{InboxNotices, LanesRollout, install_rollout};
-use crate::writer_wiring::SupervisionWriter;
+use crate::router::writer_wiring::SupervisionWriter;
 
 /// The rollouts this process runs, by project; dropping one stops it.
 #[derive(Default)]

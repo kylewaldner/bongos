@@ -90,7 +90,7 @@ impl Coordinator {
     /// Deletes the mute row of `run`.
     pub fn unmute_run(&self, run: &str) -> Result<(), String> {
         Ok(self.store.commit(&[HealOp::Delete {
-            namespace: crate::router_store::SUPERVISION_NAMESPACE,
+            namespace: crate::router::router_store::SUPERVISION_NAMESPACE,
             key: router::mute_key(run),
         }])?)
     }
