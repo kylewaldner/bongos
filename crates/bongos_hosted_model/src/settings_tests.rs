@@ -418,8 +418,17 @@ fn hosted_unit_minutes_by_kind_parses_and_is_checked_like_unit_minutes() {
     let ok = format!("{head}[timing.unit_minutes_by_kind]\nstep = 45\nfinish = 79\n");
     let settings = HostedSettings::parse(&ok).expect("a kind below job_minutes minus 20 is fine");
     assert_eq!(settings.timing.unit_minutes_by_kind.get("step"), Some(&45));
-    assert_eq!(settings.timing.unit_minutes_by_kind.get("finish"), Some(&79));
-    assert!(HostedSettings::parse(head).unwrap().timing.unit_minutes_by_kind.is_empty());
+    assert_eq!(
+        settings.timing.unit_minutes_by_kind.get("finish"),
+        Some(&79)
+    );
+    assert!(
+        HostedSettings::parse(head)
+            .unwrap()
+            .timing
+            .unit_minutes_by_kind
+            .is_empty()
+    );
     let too_long = format!("{head}[timing.unit_minutes_by_kind]\nfinish = 80\n");
     assert_error_at(&too_long, 6, "must be below job_minutes");
     let negative = format!("{head}[timing.unit_minutes_by_kind]\nfinish = -1\n");
