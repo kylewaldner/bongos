@@ -55,6 +55,10 @@ struct Fake {
     vars: Option<std::collections::BTreeMap<String, String>>,
     /// The provider the command calls itself, when set.
     forge: Option<std::sync::Arc<bongos_forge::FakeForge>>,
+    /// The answers of `wait_writer_gone`, in order; the writer's absence once they run out.
+    gone_answers: RefCell<std::collections::VecDeque<bool>>,
+    /// The writers `kill_writer` was asked to kill.
+    kills: RefCell<Vec<u32>>,
 }
 
 fn project(id: &str, folder: &str) -> ProjectRef {
@@ -112,7 +116,14 @@ impl Fake {
             timeouts: Rc::default(),
             vars: None,
             forge: None,
+            gone_answers: RefCell::default(),
+            kills: RefCell::default(),
         }
+    }
+
+    fn with_gone_answers(self, answers: &[bool]) -> Self {
+        *self.gone_answers.borrow_mut() = answers.iter().copied().collect();
+        self
     }
 
     fn with_writer(mut self, writer: WriterInfo) -> Self {
@@ -238,6 +249,19 @@ impl Machine for Fake {
 impl Writer for Fake {
     fn writer(&self, _project: &ProjectRef) -> Option<WriterInfo> {
         self.writer.clone()
+    }
+
+    fn wait_writer_gone(&self, project: &ProjectRef, _limit: Duration) -> bool {
+        match self.gone_answers.borrow_mut().pop_front() {
+            Some(answer) => answer,
+            None => self.writer(project).is_none(),
+        }
+    }
+
+    fn kill_writer(&self, _project: &ProjectRef) {
+        self.kills
+            .borrow_mut()
+            .push(self.writer.as_ref().map_or(0, |writer| writer.pid));
     }
 
     fn connect(&self, socket: &Path) -> Result<Box<dyn Session>, RequestError> {
@@ -3116,6 +3140,56 @@ fn github_help_lists_release_and_clear_pause() {
         .to_string();
     assert!(help.contains("release"), "{help}");
     assert!(help.contains("clear-pause"), "{help}");
+}
+
+#[test]
+fn a_host_that_outlasts_the_drain_is_stopped_at_once_and_a_good_command_stays_good() {
+    // A window holds the writer, so the command starts a host and stops it afterwards. The first
+    // wait (the drain) runs out; the wait after the immediate stop finds the host gone.
+    let fake = Fake::new()
+        .with_writer(window_writer())
+        .with_gone_answers(&[false, true]);
+    let outcome = fake.run("github dispatch");
+    assert_eq!(outcome.code, EXIT_DONE, "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("warning"), "{}", outcome.stderr);
+    assert!(fake.kills.borrow().is_empty());
+    let sent = fake.sent().iter().map(Value::to_string).collect::<Vec<_>>();
+    let stops = sent.iter().filter(|text| text.contains("\"stop\"")).count();
+    assert_eq!(stops, 2, "{sent:?}");
+    assert!(sent[2].contains("\"at_job_boundary\":false"), "{sent:?}");
+}
+
+#[test]
+fn a_host_that_will_not_stop_is_killed_and_a_good_command_stays_good() {
+    let fake = Fake::new()
+        .with_writer(window_writer())
+        .with_gone_answers(&[false, false]);
+    let outcome = fake.run("github dispatch");
+    assert_eq!(outcome.code, EXIT_DONE, "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("killed"), "{}", outcome.stderr);
+    assert_eq!(*fake.kills.borrow(), vec![22]);
+}
+
+#[test]
+fn a_failed_command_keeps_its_own_failure_when_the_host_outlasts_the_drain() {
+    let fake = Fake::new()
+        .with_writer(window_writer())
+        .with_gone_answers(&[false, true])
+        .replying(|command| {
+            if command.to_string().contains("github") {
+                Err(RequestError::Refused("no pass today".to_string()))
+            } else {
+                Ok(json!({ "message": "ok" }))
+            }
+        });
+    let outcome = fake.run("github dispatch");
+    assert_ne!(outcome.code, EXIT_DONE);
+    assert!(
+        outcome.stderr.contains("no pass today"),
+        "{}",
+        outcome.stderr
+    );
+    assert!(!outcome.stderr.contains("warning"), "{}", outcome.stderr);
 }
 
 #[test]

@@ -286,6 +286,15 @@ impl Writer for RealEnv {
         }
     }
 
+    #[allow(clippy::disallowed_methods)]
+    fn kill_writer(&self, project: &ProjectRef) {
+        if let Some(writer) = self.writer(project) {
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", &writer.pid.to_string()])
+                .status();
+        }
+    }
+
     fn writer(&self, project: &ProjectRef) -> Option<WriterInfo> {
         live_writer(project)
     }
