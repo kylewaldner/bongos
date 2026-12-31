@@ -498,7 +498,6 @@ async fn a_cache_refresh_publishes_on_its_first_success_only(cx: &mut TestAppCon
         cx.executor(),
     );
     let inbox = Arc::new(machine.inbox("pc-a", 1, &state, cx));
-    let hooks: &'static AfterRefreshHooks = Box::leak(Box::new(AfterRefreshHooks::new()));
     let settings = AuthoritySettings {
         enabled: true,
         retry_default: RetryPolicy::default(),
@@ -515,7 +514,6 @@ async fn a_cache_refresh_publishes_on_its_first_success_only(cx: &mut TestAppCon
         cx.executor(),
     )
     .with_exporters(Vec::new())
-    .with_hooks(hooks)
     .with_added_hook(inbox.clone());
     let cache = Cache::open(config).unwrap();
 
@@ -657,9 +655,11 @@ async fn the_inbox_exporter_keeps_the_fetched_records_and_replaces_them(_cx: &mu
 async fn dropping_the_authority_of_a_project_closes_its_remote_inbox(cx: &mut TestAppContext) {
     let state = Arc::new(FakeState::default());
     let machine = Machine::new();
-    init(machine.root());
+    let hooks = Arc::new(ProjectHooks::new());
+    init(machine.root(), &hooks);
     let git = Git::locate().expect("git is installed").isolated();
     let repo = ProjectRepo::new(machine.location.clone(), git);
+    repo.use_hooks(hooks);
     let id = machine.location.id.clone();
     let inboxes = RemoteInboxes::global();
 
