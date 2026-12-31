@@ -355,8 +355,7 @@ fn the_engine_host_sets_the_document_and_queue_push_sinks(cx: &mut TestAppContex
 #[cfg(unix)]
 #[test]
 fn the_host_mcp_options_name_a_socket_after_the_host_process() {
-    use crate::engine_parts::mcp_options;
-    use bongos_mcp::{LogChoice, McpDirs};
+    use bongos_mcp::{LogChoice, McpDirs, ServerOptions};
     use bongos_mcp_model::host_socket_file_name;
 
     let temp = tempfile::tempdir().expect("a temporary directory");
@@ -364,7 +363,7 @@ fn the_host_mcp_options_name_a_socket_after_the_host_process() {
         data_dir: temp.path().to_path_buf(),
         custom_data_dir: true,
     };
-    let options = mcp_options(dirs.clone(), false);
+    let options = ServerOptions::from_env(dirs.clone(), true);
     assert!(options.socket.host);
     assert_eq!(options.socket.pid, std::process::id());
     assert!(!options.chat_seam);
@@ -376,7 +375,7 @@ fn the_host_mcp_options_name_a_socket_after_the_host_process() {
         host_socket_file_name(std::process::id())
     );
     // A window's options are not the host's.
-    let window = mcp_options(dirs, true);
+    let window = ServerOptions::from_env(dirs, false);
     assert!(!window.socket.host);
     assert!(window.chat_seam);
 }

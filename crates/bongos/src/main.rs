@@ -755,7 +755,6 @@ fn main() {
             }
         };
         let work_setup = {
-            let fs = fs.clone();
             move |cx: &mut App| {
                 bongos_inbox::set_work_tree(
                     |cx| {
@@ -811,20 +810,6 @@ fn main() {
                     bongos_work::folders_of_project(bongos_work::locations_path(cx)),
                     &hooks,
                 );
-                bongos_prompts::init(cx);
-                bongos_builder::init(
-                    fs.clone(),
-                    bongos_builder::BuilderDirs::new(util::paths::home_dir()),
-                    cx,
-                );
-                bongos_extensions::init(cx);
-                bongos_linear::init(cx);
-                bongos_linear::init_client(cx);
-                bongos_slack::init(cx);
-                bongos_slack::bridge_handler::install(&slack_bridge_program(), cx);
-                bongos_notion::init(cx);
-                bongos_terminal::init(cx);
-                bongos_notion::init_client(cx);
             }
         };
         let window_inputs = engine_parts::WindowInputs {
@@ -875,6 +860,23 @@ fn main() {
             role: engine_parts::RoleInputs::Window(window_inputs),
         };
         engine_parts::init(engine_inputs, cx);
+        // The work views that no engine part reads: they need the work part and the HTTP client
+        // the signer setup made, and start before the views below.
+        engine_parts::require(Part::Work, cx);
+        bongos_prompts::init(cx);
+        bongos_builder::init(
+            fs.clone(),
+            bongos_builder::BuilderDirs::new(util::paths::home_dir()),
+            cx,
+        );
+        bongos_extensions::init(cx);
+        bongos_linear::init(cx);
+        bongos_linear::init_client(cx);
+        bongos_slack::init(cx);
+        bongos_slack::bridge_handler::install(&slack_bridge_program(), cx);
+        bongos_notion::init(cx);
+        bongos_terminal::init(cx);
+        bongos_notion::init_client(cx);
         // What the window starts after the engine's parts, in the order the parts follow each
         // other. Each view's init that documents "Call after" a part requires it first.
         engine_parts::require(Part::Checks, cx);

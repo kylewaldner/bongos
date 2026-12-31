@@ -2,6 +2,7 @@
 //! by both is in both orders, and no binary starts a part's crate outside `engine_parts.rs`.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use gpui::{App, TestAppContext};
 
@@ -220,6 +221,43 @@ fn a_run_of_the_windows_order_starts_the_parts_in_the_windows_order(cx: &mut Tes
         run(order(EngineRole::Window), &mut |_, _: &mut App| {}, cx);
         assert_eq!(started(cx), WINDOW);
     });
+}
+
+// The window's signer setup runs right after the signer part started, and its work setup right
+// after the work part and before the workflow part, whatever else the parts do.
+#[gpui::test]
+fn the_window_setups_run_right_after_their_parts(cx: &mut TestAppContext) {
+    use crate::engine_parts::{WindowInputs, WindowParts};
+    let log: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let note = |what: &'static str| {
+        let log = log.clone();
+        move |_: &mut App| log.borrow_mut().push(what.to_string())
+    };
+    let mut window = WindowParts::new(WindowInputs {
+        attached: false,
+        after_signer: Box::new(note("after signer")),
+        after_work: Box::new(note("after work")),
+        inbox_view: Box::new(|_, _, _| {}),
+        work_view: Box::new(|_, _, _| {}),
+        production_seams: Box::new(|_| {}),
+        records_sink: Box::new(|_| {}),
+        echo: Box::new(|_, _| {}),
+    });
+    cx.update(|cx| {
+        run(
+            order(EngineRole::Window),
+            &mut |part, cx: &mut App| {
+                log.borrow_mut().push(format!("{part:?}"));
+                window.run_after(part, cx);
+            },
+            cx,
+        );
+    });
+    let log = log.borrow();
+    let at = |what: &str| log.iter().position(|line| line == what).expect(what);
+    assert_eq!(at("after signer"), at("ApprovalSigner") + 1);
+    assert_eq!(at("after work"), at("Work") + 1);
+    assert_eq!(at("Workflow"), at("after work") + 1);
 }
 
 /// The window's view inits that document "Call after" an engine part, with the part each needs.

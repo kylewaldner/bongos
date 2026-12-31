@@ -299,8 +299,10 @@ pub struct WindowInputs {
     /// What the window sets up right after [`Part::ApprovalSigner`] starts: its globals,
     /// clients, languages and node runtime, which the work setup and the views read.
     pub after_signer: Box<dyn FnOnce(&mut App)>,
-    /// What the window sets up right after [`Part::Work`] starts: its chats and the inbox seams,
-    /// which [`Part::Mcp`] reads when its server starts.
+    /// What the window sets up right after [`Part::Work`] starts and before [`Part::Workflow`]:
+    /// its chats (which [`Part::Mcp`] reads when its server starts), the inbox seams and the
+    /// project removal records, which register in the project hooks. The other views of work
+    /// (prompts, builder, extensions, Linear, Slack, Notion, terminal) start after `init` returns.
     pub after_work: Box<dyn FnOnce(&mut App)>,
     /// The inbox with its views (`bongos_inbox::init`), for [`Part::InboxEngine`].
     pub inbox_view: Box<dyn FnOnce(bongos_inbox_engine::InboxDirs, Arc<dyn Fs>, &mut App)>,
@@ -362,7 +364,7 @@ struct Bodies {
 }
 
 /// The window's inputs, each taken by the part that uses it.
-struct WindowParts {
+pub(crate) struct WindowParts {
     attached: bool,
     after_signer: Option<Box<dyn FnOnce(&mut App)>>,
     after_work: Option<Box<dyn FnOnce(&mut App)>>,
@@ -371,6 +373,32 @@ struct WindowParts {
     production_seams: Option<Box<dyn FnOnce(&mut App)>>,
     records_sink: Option<Box<dyn FnOnce(&mut App)>>,
     echo: Option<Box<dyn Fn(&str, &mut App)>>,
+}
+
+impl WindowParts {
+    pub(crate) fn new(window: WindowInputs) -> Self {
+        Self {
+            attached: window.attached,
+            after_signer: Some(window.after_signer),
+            after_work: Some(window.after_work),
+            inbox_view: Some(window.inbox_view),
+            work_view: Some(window.work_view),
+            production_seams: Some(window.production_seams),
+            records_sink: Some(window.records_sink),
+            echo: Some(window.echo),
+        }
+    }
+
+    /// Runs what the window sets up right after `part` started: its signer setup after
+    /// [`Part::ApprovalSigner`], its work setup after [`Part::Work`], once each.
+    pub(crate) fn run_after(&mut self, part: Part, cx: &mut App) {
+        let after = match part {
+            Part::ApprovalSigner => self.after_signer.take().expect("one signer start"),
+            Part::Work => self.after_work.take().expect("one work start"),
+            _ => return,
+        };
+        after(cx);
+    }
 }
 
 impl Bodies {
@@ -383,16 +411,7 @@ impl Bodies {
             role,
         } = inputs;
         let window = match role {
-            RoleInputs::Window(window) => Some(WindowParts {
-                attached: window.attached,
-                after_signer: Some(window.after_signer),
-                after_work: Some(window.after_work),
-                inbox_view: Some(window.inbox_view),
-                work_view: Some(window.work_view),
-                production_seams: Some(window.production_seams),
-                records_sink: Some(window.records_sink),
-                echo: Some(window.echo),
-            }),
+            RoleInputs::Window(window) => Some(WindowParts::new(window)),
             RoleInputs::Host(HostInputs) => None,
         };
         Self {
@@ -428,12 +447,7 @@ impl Bodies {
                 } else {
                     bongos_approvals::window::init_window(cx);
                 }
-                let after = self
-                    .window(part)
-                    .after_signer
-                    .take()
-                    .expect("one signer start");
-                after(cx);
+                self.window(part).run_after(part, cx);
             }
             Part::WindowHosting => bongos_engine_host::install_window(window_hosting(cx), cx),
             Part::InboxEngine => {
@@ -463,8 +477,7 @@ impl Bodies {
                 if self.is_window() {
                     let view = self.window(part).work_view.take().expect("one work start");
                     view(fs, dirs, cx);
-                    let after = self.window(part).after_work.take().expect("one work start");
-                    after(cx);
+                    self.window(part).run_after(part, cx);
                 } else {
                     bongos_work::init(fs, dirs, cx);
                 }
@@ -546,27 +559,11 @@ impl Bodies {
     }
 }
 
-/// What the MCP server of a process is built from: a window serves its agents (a chat seam and a
-/// call log); a host's nodes reach its own `mcp-host-<pid>.sock`, so their outcome reports go to
-/// the engine that runs them, with no chat seam and a memory-only log.
-#[cfg(unix)]
-pub(crate) fn mcp_options(dirs: bongos_mcp::McpDirs, window: bool) -> bongos_mcp::ServerOptions {
-    bongos_mcp::ServerOptions::from_env(dirs, !window)
-}
-
-/// Registers the MCP settings and installs the server built from [`mcp_options`].
+/// Registers the MCP settings and installs the server: a window serves its agents (a chat seam
+/// and a call log); a host's nodes reach its own `mcp-host-<pid>.sock`, so their outcome reports
+/// go to the engine that runs them, with no chat seam and a memory-only log.
 fn start_mcp(dirs: bongos_mcp::McpDirs, window: bool, cx: &mut App) {
-    #[cfg(unix)]
-    {
-        bongos_mcp::McpSettings::register(cx);
-        bongos_mcp::McpService::install(mcp_options(dirs, window), cx);
-    }
-    #[cfg(not(unix))]
-    if window {
-        bongos_mcp::init(dirs, cx);
-    } else {
-        bongos_mcp::init_headless(dirs, cx);
-    }
+    bongos_mcp::start(dirs, !window, cx);
 }
 
 /// How a window attaches to or serves a project's host: the first process to open a project holds
