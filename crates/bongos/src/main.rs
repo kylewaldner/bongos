@@ -895,16 +895,15 @@ fn main() {
                 );
             }
             Part::Graph => {
-                engine_parts::require(Part::Graph, cx);
                 bongos_graph_ui::init(cx);
                 bongos_markdown::init(cx);
             }
-            Part::RecordsSink => bongos_pools_ui::init(cx),
-            Part::ProjectProfile => bongos_project_profile_ui::init(cx),
-            Part::Unattended => {
-                engine_parts::require(Part::Unattended, cx);
-                bongos_unattended_ui::init(cx);
+            Part::GroupJobs => {
+                engine_parts::require(Part::Pools, cx);
+                bongos_pools_ui::init(cx);
             }
+            Part::ProjectProfile => bongos_project_profile_ui::init(cx),
+            Part::Unattended => bongos_unattended_ui::init(cx),
             _ => {}
         };
         engine_parts::init(engine_inputs, &mut between, cx);

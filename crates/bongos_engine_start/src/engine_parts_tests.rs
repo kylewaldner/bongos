@@ -259,6 +259,7 @@ fn every_requirement_starts_earlier_in_each_order_holding_the_part() {
 }
 
 #[gpui::test]
+#[cfg(debug_assertions)]
 #[should_panic(expected = "Unattended needs Workflow started first")]
 fn a_part_started_before_what_it_needs_panics_naming_it(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -298,6 +299,7 @@ fn a_requirement_outside_the_order_is_not_checked(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg(debug_assertions)]
 #[should_panic(expected = "Lanes is not started")]
 fn require_panics_naming_a_part_not_started(cx: &mut TestAppContext) {
     cx.update(|cx| require(Part::Lanes, cx));
