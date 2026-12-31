@@ -31,7 +31,7 @@ use bongos_lanes::{
     JobHooks,
 };
 use bongos_lanes_model::{JobRecord, LaneId};
-use bongos_project_repo::{ProjectRepo, RepoEvent, StateWriter};
+use bongos_project_repo::{ProjectRepo, RepoEvent};
 use bongos_project_repo_model::parse_trailers;
 use bongos_supervision_model::FileSet;
 use bongos_supervision_model::compat::{
@@ -54,7 +54,7 @@ use futures::channel::mpsc;
 use gpui::{App, AppContext as _, Global, Task};
 
 use crate::core::heal_store::{HealOp, HealStore, json_of};
-use crate::core::project_reads;
+use crate::core::ports::{EnginePort, ProjectPort};
 use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit};
 use crate::core::roll_error::{RecordedAuthor, RollError};
 use crate::core::run_facts::RunFactsSource;
@@ -71,30 +71,6 @@ pub(crate) const PASSED_VERIFIED: &str = "passed (verification passed)";
 const COMPATIBILITY_TRAILER: &str = "Bongos-Compatibility";
 
 pub(crate) use crate::core::ports::{Landing, LandingDetails};
-
-/// The project's master as the roll reads it.
-pub(crate) trait RollRepo: Send + Sync {
-    /// The verified commit; `None` before there is one.
-    fn master(&self) -> Option<String>;
-    /// Every commit landed on master, oldest first.
-    fn landings(&self) -> Result<Vec<Landing>, RollError>;
-    fn details(&self, landing: &Landing) -> Result<LandingDetails, RollError>;
-}
-
-/// What the roll reads of the lanes.
-pub(crate) trait RollLanes: Send + Sync {
-    /// How many lanes the project has; an error when the lanes' records cannot be read.
-    fn lane_count(&self) -> Result<usize, RollError>;
-    /// The commit the dispatcher reads the lane table at; `None` with no dispatcher record.
-    fn table_commit(&self) -> Option<String>;
-    /// Whether the lane holds a job (it asks for a commit it will not use now).
-    fn has_job(&self, lane: &str) -> bool;
-}
-
-/// Whether the success-end checks ran for a run (its log has a `Verifying` event).
-pub trait VerificationLog: Send + Sync {
-    fn ran(&self, project: &str, run: &str) -> bool;
-}
 
 /// Raises an alert for the healer about a run.
 pub trait RollAlerts: Send + Sync {
@@ -133,10 +109,11 @@ pub(crate) struct RollSeams {
     pub enabled: Arc<dyn Fn() -> bool + Send + Sync>,
     /// `supervision.roll`.
     pub settings: Arc<dyn Fn() -> RollSettings + Send + Sync>,
-    pub repo: Arc<dyn RollRepo>,
-    pub lanes: Arc<dyn RollLanes>,
+    /// What the roll reads of the project's repository.
+    pub project: Arc<dyn ProjectPort>,
+    /// What the roll reads of the lanes and of the engine's run logs.
+    pub engine: Arc<dyn EnginePort>,
     pub runs: Arc<dyn RunFactsSource>,
-    pub verification: Arc<dyn VerificationLog>,
     pub alerts: Arc<dyn RollAlerts>,
     pub notices: Arc<dyn RollNotices>,
     pub hand_started: Arc<dyn HandStartedRuns>,
@@ -305,6 +282,11 @@ impl RollCoordinator {
         self.enabled()
     }
 
+    /// What the roll reads of the lanes and the engine.
+    pub(crate) fn engine(&self) -> &Arc<dyn EnginePort> {
+        &self.seams.engine
+    }
+
     fn guard(&self) -> MutexGuard<'_, ()> {
         self.lock.lock().unwrap_or_else(|error| error.into_inner())
     }
@@ -327,7 +309,7 @@ impl RollCoordinator {
         }
         let _guard = self.guard();
         let rows = Rows::load(self.store.as_ref())?;
-        let landings = self.seams.repo.landings()?;
+        let landings = self.seams.project.landings(&self.project)?;
         let now = (self.clock)();
         let Some(last) = rows.last_classified() else {
             // First start: the verified commit is where every lane is.
@@ -337,7 +319,7 @@ impl RollCoordinator {
                     seq: landing.seq,
                     at: now,
                 },
-                None => match self.seams.repo.master() {
+                None => match self.seams.project.master(&self.project) {
                     Some(master) => CommitAt {
                         commit: master,
                         seq: 0,
@@ -352,7 +334,7 @@ impl RollCoordinator {
         let mut canary = rows.canary.clone();
         let mut classified = Vec::new();
         for landing in landings.iter().filter(|landing| landing.seq > last) {
-            let details = self.seams.repo.details(landing)?;
+            let details = self.seams.project.details(&self.project, landing)?;
             let row = classify_landing(landing, &details, rows.marks.get(&landing.seq));
             let mut ops = vec![put(change_key(row.seq), &row)];
             // A held change is released by a newer change that is not live: the canary probes
@@ -480,7 +462,7 @@ impl RollCoordinator {
             return Err(RollError::SupervisionOff);
         }
         let person = via.person();
-        let master = self.seams.repo.master();
+        let master = self.seams.project.master(&self.project);
         if let Some(master) = &master {
             self.ensure_classified(master);
         }
@@ -585,7 +567,7 @@ impl RollCoordinator {
     /// Every lane is at rest (or none ran): the ask of `seq` and every older one still open are
     /// `Applied` with `note`, and the fleet commit moves to master, in one transaction.
     pub(crate) fn applied(&self, seq: u64, note: &str) -> Result<(), RollError> {
-        let master = self.seams.repo.master();
+        let master = self.seams.project.master(&self.project);
         if let Some(master) = &master {
             self.ensure_classified(master);
         }
@@ -674,7 +656,7 @@ impl RollCoordinator {
         if !self.enabled() {
             return Ok(Vec::new());
         }
-        let master = self.seams.repo.master();
+        let master = self.seams.project.master(&self.project);
         if let Some(master) = &master {
             self.ensure_classified(master);
         }
@@ -792,8 +774,8 @@ impl RollCoordinator {
         let settings = (self.seams.settings)();
         let lanes = self
             .seams
-            .lanes
-            .lane_count()
+            .engine
+            .lane_count(&self.project)
             .map_err(|error| RollError::LanesUnreadable(Box::new(error)))?;
         Ok(PickupInput {
             lane,
@@ -828,8 +810,8 @@ impl RollCoordinator {
         let Some(lane) = lane else {
             let table = self
                 .seams
-                .lanes
-                .table_commit()
+                .engine
+                .table_commit(&self.project)
                 .and_then(|commit| rows.point_of(&commit));
             let decision = match self.input(&rows, None, table, master, &stop_first, false) {
                 Ok(input) => pickup::decide(&input),
@@ -844,7 +826,7 @@ impl RollCoordinator {
             .lanes
             .get(lane)
             .and_then(|row| rows.point_of(&row.commit));
-        let free = !self.seams.lanes.has_job(lane);
+        let free = !self.seams.engine.has_job(&self.project, lane);
         let decision = match self.input(&rows, Some(lane), lane_commit, master, &stop_first, free) {
             Ok(input) => pickup::decide(&input),
             Err(reason) => return JobCommit::Wait(reason.to_string()),
@@ -916,7 +898,7 @@ impl RollCoordinator {
         };
         match outcome {
             JobOutcome::Succeeded => {
-                if self.seams.verification.ran(&self.project, run) {
+                if self.seams.engine.verification_ran(&self.project, run) {
                     // Only verification's `Passed` counts.
                     return Ok(());
                 }
@@ -1038,7 +1020,7 @@ impl RollCoordinator {
     /// The commit the routing table at `path` (relative to the definitions folder) is read at:
     /// from the fleet commit, past the changes to it that are live or whose canary passed.
     pub fn routing_commit(&self, path: &str) -> Option<String> {
-        let master = self.seams.repo.master();
+        let master = self.seams.project.master(&self.project);
         if !self.enabled() {
             return master;
         }
@@ -1131,7 +1113,7 @@ impl HealRoll for RollCoordinator {
     /// The same walk as a job's, with the lane allowed to be the canary; the heal records the
     /// lane's new commit itself. A hand-started run takes master.
     fn commit_for_rerun(&self, _project: &str, lane: Option<&str>) -> RerunCommit {
-        let Some(master) = self.seams.repo.master() else {
+        let Some(master) = self.seams.project.master(&self.project) else {
             return RerunCommit::Wait("the project's master commit cannot be read".into());
         };
         let Some(lane) = lane else {
@@ -1618,39 +1600,5 @@ pub(crate) fn install_roll(
             }
         })
         .detach();
-    }
-}
-
-/// The lanes of a project as its state writer records them.
-pub(crate) struct WriterLanes(pub Arc<StateWriter>);
-
-impl RollLanes for WriterLanes {
-    fn lane_count(&self) -> Result<usize, RollError> {
-        project_reads::lane_count(&self.0)
-    }
-
-    fn table_commit(&self) -> Option<String> {
-        project_reads::table_commit(&self.0)
-    }
-
-    fn has_job(&self, lane: &str) -> bool {
-        project_reads::has_job(&self.0, lane)
-    }
-}
-
-/// Master of a project repository, read with git.
-pub(crate) struct ProjectRepoRoll(pub ProjectRepo);
-
-impl RollRepo for ProjectRepoRoll {
-    fn master(&self) -> Option<String> {
-        project_reads::master(&self.0)
-    }
-
-    fn landings(&self) -> Result<Vec<Landing>, RollError> {
-        project_reads::landings(&self.0)
-    }
-
-    fn details(&self, landing: &Landing) -> Result<LandingDetails, RollError> {
-        project_reads::details(&self.0, landing)
     }
 }

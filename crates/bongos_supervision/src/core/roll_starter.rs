@@ -11,6 +11,7 @@ use bongos_workflow::WorkflowEngine;
 use gpui::{App, Global};
 
 use crate::core::main_queue::MainQueue;
+use crate::core::ports::{EnginePort, ProjectPort};
 use crate::core::rerun::HealRerunEngine;
 use crate::core::run_facts::RunFactsSource;
 use crate::supervision_settings::RollSettings;
@@ -24,6 +25,10 @@ pub(crate) struct RollInputs {
     pub enabled: Arc<dyn Fn() -> bool + Send + Sync>,
     /// `supervision.roll`, or its defaults.
     pub settings: Arc<dyn Fn() -> RollSettings + Send + Sync>,
+    /// What the roll reads of the project's repository.
+    pub project: Arc<dyn ProjectPort>,
+    /// What the roll reads of the lanes and of the engine's run logs.
+    pub engine_port: Arc<dyn EnginePort>,
     /// The app's workflow engine, when one runs.
     pub engine: Arc<dyn Fn() -> Option<WorkflowEngine> + Send + Sync>,
     /// The inbox's root while it is on.
