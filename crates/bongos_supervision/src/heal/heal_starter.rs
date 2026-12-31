@@ -82,18 +82,7 @@ pub(crate) trait HealProject: Send + Sync {
     fn max_fix_rounds(&self, project: &str) -> Option<u32>;
 }
 
-/// The failure a heal is about.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HealFailure {
-    /// The failure as the triage node reads it.
-    pub text: String,
-    /// The failed node is a program node.
-    pub program_node: bool,
-    /// The folder of the healed definition when it comes from the shipped or the user-level
-    /// layer: the heal copies it into the working copy's `workflows/` first, so the fix edits a
-    /// project override (the shipped and user-level files are never edited).
-    pub override_from: Option<PathBuf>,
-}
+pub(crate) use crate::core::ports::HealFailure;
 
 /// Copies the definition folder `from` into `workflows/<folder name>/` of the working copy
 /// `copy`, as a project override, unless the project already has that folder. The folder

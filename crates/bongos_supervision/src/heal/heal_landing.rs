@@ -27,7 +27,7 @@ use bongos_supervision_model::heal_run::{
 use bongos_supervision_model::router_delivery::format_time;
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_work_model::Author;
-use bongos_workflow_model::{PassLimit, RunState};
+use bongos_workflow_model::PassLimit;
 
 use crate::core::heal_error::HealError;
 use crate::core::heal_store::{HEAL_NAMESPACE, HealOp};
@@ -38,32 +38,7 @@ use crate::heal::heal_rows::{
 use crate::heal::heal_triage::class_label;
 use crate::router::router_seams::{INBOX_KIND, InboxAlert};
 
-/// A heal run as the engine recorded it.
-#[derive(Debug, Clone)]
-pub(crate) struct HealRunRecord {
-    pub state: RunState,
-    /// The pass limits the run was started with (recorded in its `run.toml`).
-    pub pass_limits: Vec<PassLimit>,
-}
-
-/// A heal's change in its working copy, committed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HealChange {
-    pub change_id: String,
-    /// The changed paths, relative to `definitions/`.
-    pub files: Vec<String>,
-    /// [`crate::heal::heal_rows::change_digest`] of the change's files now.
-    pub digest: String,
-}
-
-/// Where a change stands in landing, for a restart.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ChangeNow {
-    Open,
-    Requested,
-    Landed { commit: String },
-    Abandoned,
-}
+pub(crate) use crate::core::ports::{ChangeNow, HealChange, HealRunRecord};
 
 /// What the coordinator asks of the engine and landing at the end of a heal run.
 pub(crate) trait HealLandingSeam: Send + Sync {

@@ -56,10 +56,10 @@ use gpui::{App, AppContext as _, Global, Task};
 
 use crate::core::heal_store::{HealOp, HealStore, json_of};
 use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit};
+use crate::core::roll_error::{RecordedAuthor, RollError};
 use crate::core::run_facts::RunFactsSource;
-use crate::roll::roll_error::RollError;
 use crate::roll::roll_hub::RollHub;
-use crate::roll::roll_mark::{RecordedAuthor, decide_landed_mark};
+use crate::roll::roll_mark::decide_landed_mark;
 use crate::roll::roll_rollout::Agreement;
 use crate::supervision_settings::RollSettings;
 
@@ -70,29 +70,7 @@ pub(crate) const PASSED_VERIFIED: &str = "passed (verification passed)";
 /// The trailer of a landing's compatibility mark.
 const COMPATIBILITY_TRAILER: &str = "Bongos-Compatibility";
 
-/// One commit of master, in landing order (`seq` from 1).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Landing {
-    pub seq: u64,
-    pub commit: String,
-    /// Empty for a commit that is not a landing.
-    pub change_id: String,
-    pub subject: String,
-}
-
-/// What the classification reads of one landing.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LandingDetails {
-    /// The commit message, whose trailers carry the author and the mark.
-    pub message: String,
-    /// The changed files, relative to the definitions folder.
-    pub files: Vec<String>,
-    /// The changed files, the compatibility declaration and every workflow definition, before
-    /// and after the change.
-    pub before: FileSet,
-    pub after: FileSet,
-    pub landed_at: Timestamp,
-}
+pub(crate) use crate::core::ports::{Landing, LandingDetails};
 
 /// The project's master as the roll reads it.
 pub(crate) trait RollRepo: Send + Sync {

@@ -22,13 +22,12 @@ use gpui::{App, Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::core::heal_store::HealOp;
+use crate::core::roll_error::AGREE_NEEDS_A_WINDOW;
 use crate::core::run_facts::RunFacts;
 use crate::roll::roll_coordinator_tests::{
     Bench, DEFINITION, LANES, LIVE_PROMPTS, NOW, PROMPT, Roll, bare_roll, use_of,
 };
-use crate::roll::roll_rollout::{
-    AGREE_NEEDS_A_WINDOW, Agreement, LanesRollout, RolloutLanes, install_rollout,
-};
+use crate::roll::roll_rollout::{Agreement, LanesRollout, RolloutLanes, install_rollout};
 
 const LANE_TABLE: &str = "lanes/lanes.toml";
 
