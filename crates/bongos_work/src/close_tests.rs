@@ -97,12 +97,13 @@ async fn a_closed_project_leaves_the_store_and_the_pickers(cx: &mut gpui::TestAp
 async fn the_host_lock_is_free_after_a_close(cx: &mut gpui::TestAppContext) {
     let (_harness, cx, location) = two_projects(cx).await;
     assert!(matches!(
-        StateStore::open_writer(&location),
+        StateStore::open_writer_with_hooks(&location, &bongos_project_repo::StateApplyHooks::new()),
         Err(OpenError::HeldBy { .. })
     ));
 
     close(&location.id, cx).await.expect("billing was open");
-    let next = StateStore::open_writer(&location);
+    let next =
+        StateStore::open_writer_with_hooks(&location, &bongos_project_repo::StateApplyHooks::new());
     assert!(
         next.is_ok(),
         "another writer takes the lock after the close"
@@ -117,15 +118,21 @@ async fn the_closed_hook_runs_while_the_writer_is_still_held(cx: &mut gpui::Test
     let hook_location = location.clone();
     cx.update(|_, cx| {
         let opener = |location: &Location| -> anyhow::Result<OpenedProject> {
-            Ok(OpenedProject::Writer(Arc::new(StateStore::open_writer(
-                location,
-            )?)))
+            Ok(OpenedProject::Writer(Arc::new(
+                StateStore::open_writer_with_hooks(
+                    location,
+                    &bongos_project_repo::StateApplyHooks::new(),
+                )?,
+            )))
         };
         ProjectOpening::install(Arc::new(opener), None, cx);
         ProjectOpening::install_closed(
             Rc::new(move |id: &str, _cx: &mut gpui::App| {
                 let held = matches!(
-                    StateStore::open_writer(&hook_location),
+                    StateStore::open_writer_with_hooks(
+                        &hook_location,
+                        &bongos_project_repo::StateApplyHooks::new()
+                    ),
                     Err(OpenError::HeldBy { .. })
                 );
                 record.borrow_mut().push((id.to_string(), held));
@@ -136,7 +143,10 @@ async fn the_closed_hook_runs_while_the_writer_is_still_held(cx: &mut gpui::Test
 
     close(&location.id, cx).await.expect("billing was open");
     assert_eq!(*seen.borrow(), [(location.id.clone(), true)]);
-    assert!(StateStore::open_writer(&location).is_ok());
+    assert!(
+        StateStore::open_writer_with_hooks(&location, &bongos_project_repo::StateApplyHooks::new())
+            .is_ok()
+    );
 }
 
 #[gpui::test]

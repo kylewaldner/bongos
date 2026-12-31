@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use bongos_project_repo::{
-    StateApplyHooks, StateEvent, StateHandle, StateOp, StateStore, StateWriter,
+    StateApplyHooks, StateApplyHooksExt as _, StateEvent, StateHandle, StateOp, StateStore,
+    StateWriter,
 };
 use bongos_project_repo_model::{DefinitionTree, RelPath, TaskStateRecord, TodoStateRecord};
 use bongos_work_model::{ResultKind, ResultState, Status, TaskResult, TodoState};
@@ -1468,7 +1469,11 @@ mod registered_in_init {
 
         // A project opened after init runs the hook.
         let root = TempDir::new().unwrap();
-        let writer = StateStore::open_writer(&location(&root)).unwrap();
+        let hooks = cx
+            .update(|cx| bongos_project_repo::project_hooks(cx))
+            .expect("init installs the project hooks");
+        let writer =
+            StateStore::open_writer_with_hooks(&location(&root), &hooks.state_apply_hooks).unwrap();
         writer.set_definitions(Arc::new(leaves()));
         writer
             .transact(|tx| tx.set_task("plain", last_open()))

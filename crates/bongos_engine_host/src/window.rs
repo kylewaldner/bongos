@@ -160,11 +160,12 @@ pub fn install_window(hosting: WindowHosting, cx: &mut App) {
         options.clone(),
         cx,
     );
+    let project_hooks = bongos_project_repo::project_hooks(cx).unwrap_or_default();
     let opener_clients = clients.clone();
     let notify = received_sender(cx);
     let opener = Arc::new(
         move |location: &bongos_project_repo::Location| -> Result<_> {
-            match open_state(location, options.clone(), executor.clone())? {
+            match open_state(location, &project_hooks, options.clone(), executor.clone())? {
                 OpenedState::Writer(writer) => Ok(OpenedProject::Writer(writer)),
                 OpenedState::Client { client, reader, .. } => {
                     let events =

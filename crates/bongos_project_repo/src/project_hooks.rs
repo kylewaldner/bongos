@@ -20,7 +20,9 @@ use bongos_approvals_model::{ApprovalSigner, TrustedApprovers};
 /// statics stay until their points move.
 #[derive(Default)]
 pub struct ProjectHooks {
-    /// Run by every project's state writer, in registration order.
+    /// Run by every project's state writer, in registration order. The first writer opened over
+    /// this context seals it (see [`StateApplyHooks`](crate::StateApplyHooks)); other contexts are
+    /// not sealed by it.
     pub state_apply_hooks: Registry<dyn StateApplyHook>,
     /// The features whose state goes into a snapshot, in registration order.
     pub state_exporters: Registry<dyn StateExporter>,
@@ -74,6 +76,18 @@ pub fn set_project_hooks(hooks: Arc<ProjectHooks>, cx: &mut App) {
 pub fn project_hooks(cx: &App) -> Option<Arc<ProjectHooks>> {
     cx.try_global::<GlobalProjectHooks>()
         .map(|global| global.0.clone())
+}
+
+/// The project hooks of this process; when the engine installed none yet (a feature's `init`
+/// run outside the engine's own start), a new empty context is installed first and returned, so
+/// what the caller registers is what projects opened afterwards run.
+pub fn project_hooks_or_install(cx: &mut App) -> Arc<ProjectHooks> {
+    if let Some(hooks) = project_hooks(cx) {
+        return hooks;
+    }
+    let hooks = Arc::new(ProjectHooks::new());
+    set_project_hooks(hooks.clone(), cx);
+    hooks
 }
 
 impl crate::ProjectRepo {

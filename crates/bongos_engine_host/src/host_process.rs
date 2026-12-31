@@ -4,11 +4,12 @@
 //! (no client connected, no run active, no dispatcher running) for `lanes.host.idle_exit_seconds`.
 
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bongos_project_repo::{
-    Location, OpenError, ProjectRepo, StateApplyHooks, StateStore, StateWriter,
+    Location, OpenError, ProjectHooks, ProjectRepo, StateApplyHooks, StateStore, StateWriter,
 };
 use bongos_workflow::WorkflowEngine;
 use futures::channel::mpsc;
@@ -79,12 +80,12 @@ pub fn open_host_writer(
 /// the host does not start. Blocks while the window drains.
 pub fn take_host_writer(
     location: &Location,
-    hooks: &'static StateApplyHooks,
+    hooks: &Arc<ProjectHooks>,
     options: ClientOptions,
     start_timeout: std::time::Duration,
     executor: gpui::BackgroundExecutor,
 ) -> Result<StateWriter, String> {
-    match take_writer_checked(location, hooks, options.own_pid) {
+    match take_writer_checked(location, &hooks.state_apply_hooks, options.own_pid) {
         Ok(Some(writer)) => Ok(writer),
         Ok(None) => Err(format!(
             "the writer of {} is moving to another process; this engine host does not start",
@@ -97,7 +98,14 @@ pub fn take_host_writer(
                     location.id,
                     window.pid
                 );
-                take_writer_from_window(location, hooks, &window, options, start_timeout, executor)
+                take_writer_from_window(
+                    location,
+                    hooks.clone(),
+                    &window,
+                    options,
+                    start_timeout,
+                    executor,
+                )
             }
             _ => Err(held_by_message(location, pid)),
         },

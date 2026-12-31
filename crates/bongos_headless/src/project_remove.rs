@@ -615,7 +615,11 @@ mod tests {
     #[test]
     fn yes_deletes_the_inbox_items_of_the_projects_tasks_only() {
         let world = World::new(false);
-        let writer = StateStore::open_writer(&world.location).unwrap();
+        let writer = StateStore::open_writer_with_hooks(
+            &world.location,
+            &bongos_project_repo::StateApplyHooks::new(),
+        )
+        .unwrap();
         writer
             .transact(|tx| tx.set_task("mine", Default::default()))
             .unwrap();

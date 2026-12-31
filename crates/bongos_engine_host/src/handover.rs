@@ -51,8 +51,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow, bail};
 use bongos_checks::ChecksEngine;
 use bongos_project_repo::{
-    LocalSink, Location, OpenError, PeerIdentity, ProjectRepo, RepoCommand, RepoReply,
-    StateApplyHooks, StateEvent, StateOp, StateSink, StateStore, StateWriter,
+    LocalSink, Location, OpenError, PeerIdentity, ProjectHooks, ProjectRepo, RepoCommand,
+    RepoReply, StateApplyHooks, StateEvent, StateOp, StateSink, StateStore, StateWriter,
 };
 use bongos_project_repo_model::Author;
 use bongos_workflow::WorkflowEngine;
@@ -1162,7 +1162,7 @@ pub fn take_writer_checked_by(
 /// it before it opens the project.
 pub fn take_writer_from_window(
     location: &Location,
-    hooks: &'static StateApplyHooks,
+    hooks: Arc<ProjectHooks>,
     window: &HostInfo,
     options: ClientOptions,
     start_timeout: Duration,
@@ -1200,7 +1200,8 @@ pub fn take_writer_from_window(
     std::thread::Builder::new()
         .name("engine-host-lock".to_string())
         .spawn(move || {
-            let locked = StateStore::open_writer_waiting(&waiting_location, hooks);
+            let locked =
+                StateStore::open_writer_waiting(&waiting_location, &hooks.state_apply_hooks);
             if let Err(std::sync::mpsc::SendError(Heard::Locked(Ok(writer)))) =
                 sender.send(Heard::Locked(locked))
             {
