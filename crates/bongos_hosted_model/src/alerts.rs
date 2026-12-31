@@ -67,8 +67,7 @@ impl NeedKind {
             NeedKind::DispatchHeld => "dispatch-held",
             NeedKind::WatcherAlert => "watcher",
             NeedKind::TimeLimit => "time-limit",
-            // Stub: the word is "stale-claim".
-            NeedKind::StaleClaim => "stale",
+            NeedKind::StaleClaim => "stale-claim",
         }
     }
 
@@ -147,8 +146,7 @@ impl Need {
                 None => format!("Watcher {subject}"),
             },
             NeedKind::TimeLimit => format!("Job time limit: {subject}"),
-            // Stub: the title is "Claimed too long: {subject}".
-            NeedKind::StaleClaim => format!("Stale: {subject}"),
+            NeedKind::StaleClaim => format!("Claimed too long: {subject}"),
         }
     }
 }

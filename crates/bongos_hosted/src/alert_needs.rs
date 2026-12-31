@@ -1,7 +1,7 @@
 //! The needs of one pass: what only a person can answer, gathered from what the pass read.
 //!
 //! [`collect`] is pure: every input, the clock included, is passed in through [`NeedInputs`].
-//! It finds six kinds of need ([`NeedKind`]):
+//! It finds seven kinds of need ([`NeedKind`]):
 //!
 //! - needs you: a task record kept halted whose note no fix item holds, or held by a fix item
 //!   only a person can answer;
@@ -14,7 +14,10 @@
 //!   refused to start its run), one need per kind;
 //! - watcher: a hard watcher line the pass may not cancel (`cancel` off), or a deadline overrun;
 //! - job time limit: an open or claimed fix item whose stop is a run that hit the job time limit
-//!   (with `github_lanes.run_reporting` on); several stops folded into one item are one need.
+//!   (with `github_lanes.run_reporting` on); several stops folded into one item are one need;
+//! - stale claim: a fix item claimed longer than a hosted job can run
+//!   (`timing.provider_job_limit_minutes` plus `timing.unknown_run_grace_minutes`), which no
+//!   pass gave back (a desktop holder, or a run the pass cannot judge).
 //!
 //! Automatic stops (a run the pass cancels), problems self-healing answers, a single killed job
 //! and stall retries are never needs; jobs that keep failing before a claim are, once their kind
@@ -663,6 +666,46 @@ fn time_limits(items: &[FixItem], needs: &mut Vec<Need>) {
     }
 }
 
+/// The age past which a claimed fix item is stale, in seconds: the provider's job limit plus the
+/// grace for a run the provider does not list. No hosted run holds an item that long.
+fn stale_claim_bound(settings: &HostedSettings) -> u64 {
+    (u64::from(settings.timing.provider_job_limit_minutes)
+        + u64::from(settings.timing.unknown_run_grace_minutes))
+        * 60
+}
+
+/// A need for each claimed fix item whose claim is older than [`stale_claim_bound`]; an item
+/// with no known claim time is never stale.
+fn stale_claims(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>) {
+    let bound = stale_claim_bound(input.settings);
+    for item in items.iter().filter(|item| item.state == FixState::Claimed) {
+        let Some(at) = item.claimed_at else {
+            continue;
+        };
+        let age = input.now.saturating_sub(at);
+        if age <= bound {
+            continue;
+        }
+        needs.push(
+            Need::new(
+                NeedKind::StaleClaim,
+                item.name.clone(),
+                format!(
+                    "Fix {} has been claimed for {} minutes, longer than a hosted job can run",
+                    item.name,
+                    age / 60
+                ),
+                vec![
+                    format!("claimed: {}", format_utc(at)),
+                    format!("bound: {} minutes", bound / 60),
+                ],
+                queue_close(&item.name),
+            )
+            .with_window(QUEUE_CLOSE_ROUTE),
+        );
+    }
+}
+
 /// The need a failed verify record makes.
 fn verify_failed_need(record: &VerifyRecord) -> Need {
     let evidence = record
@@ -859,6 +902,7 @@ pub fn collect(input: &NeedInputs) -> Collected {
         if input.time_limits {
             time_limits(items, &mut needs);
         }
+        stale_claims(input, items, &mut needs);
     }
     verify(input, &mut needs);
     pause(input, &mut needs);
