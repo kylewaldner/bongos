@@ -40,7 +40,10 @@
 //!
 //! The step also deletes the `hosted/cancel-<run id>` records of runs that completed and no
 //! claim still names, and breaks the locks the store reports expired whose holder is a `hosted-`
-//! engine with no live run (a lease on the record seen).
+//! engine with no live run (a lease on the record seen). The dispatcher's local store starts every
+//! pass empty, so a lock's age is counted from the pass record's `locks_seen` (the dispatcher's own
+//! clock when a pass first listed that lock, [`HealthSeams::listed_locks`]); a lock seen for its
+//! whole expiry is expired too, and is broken under the same guards.
 //!
 //! With self-healing on (`[self_healing] enabled`, and a sink to file through,
 //! [`HealthSeams::files_stops`]), what the step leaves for a person goes to the fix queue instead:
@@ -75,8 +78,8 @@ use bongos_inbox_model::format::{Item, SUPPORTED_VERSION, render};
 use bongos_project_repo_model::authority::{EngineId, LockRecord, RecordKey};
 
 use crate::dispatch::{
-    ClaimSeen, DISPATCHER_ENGINE, FIRING_PREFIX, PASS_RECORD, PassRecord, Records, SeamInput,
-    SeamReport, run_name,
+    ClaimSeen, DISPATCHER_ENGINE, FIRING_PREFIX, LockSeen, PASS_RECORD, PassRecord, Records,
+    SeamInput, SeamReport, run_name,
 };
 use crate::finish::class_word;
 use crate::triggers::FiringRecord;
@@ -128,6 +131,11 @@ pub trait HealthSeams {
     fn rewrite(&mut self, key: &RecordKey, version: &str, body: &str) -> Result<(), WriteError>;
     /// The locks the store judges expired, each with the record it holds.
     fn expired_locks(&mut self) -> Result<Vec<(String, LockRecord)>, String>;
+    /// Every lock the store lists, expired or not, each with the record it holds; the health
+    /// step ages them from the pass record's first sightings. By default none.
+    fn listed_locks(&mut self) -> Result<Vec<(String, LockRecord)>, WriteError> {
+        Ok(Vec::new())
+    }
     /// Breaks the lock `name` only while it holds `seen`.
     fn break_lock(&mut self, name: &str, seen: &LockRecord) -> Result<(), WriteError>;
     /// The tree of `task`'s pushed work: of its pushed work-in-progress snapshot when that
@@ -1080,10 +1088,15 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
     let healing = acting && input.settings.self_healing.enabled && seams.files_stops();
     let mut filings = Filings::default();
     let mut report = SeamReport::default();
-    let previous_seen = input
+    let previous_record = input
         .records
         .get(&RecordKey::Hosted(PASS_RECORD.into()))
-        .and_then(|stored| PassRecord::parse(&stored.body))
+        .and_then(|stored| PassRecord::parse(&stored.body));
+    let previous_locks = previous_record
+        .as_ref()
+        .map(|record| record.locks_seen.clone())
+        .unwrap_or_default();
+    let previous_seen = previous_record
         .map(|record| record.claims_seen)
         .unwrap_or_default();
     let mut seen = Vec::new();
@@ -1585,10 +1598,45 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
 
     // Expired locks of hosted engines with no live run. A slot's liveness needs the runs
     // listing; without it no lock is broken.
+    // Every listed lock is aged from the first pass that saw it (this pass's clock when none did),
+    // even when the runs listing is missing, so a rate-limited pass still records the sightings.
+    let mut aged_out: Vec<(String, LockRecord)> = Vec::new();
+    match seams.listed_locks() {
+        Ok(listed) => {
+            let mut sightings = Vec::new();
+            for (name, record) in listed {
+                let holder = record.holder.as_str().to_string();
+                let first = previous_locks
+                    .iter()
+                    .find(|entry| {
+                        entry.name == name
+                            && entry.holder == holder
+                            && entry.taken_at == record.taken_at
+                    })
+                    .map_or(input.now, |entry| entry.at);
+                sightings.push(LockSeen {
+                    name: name.clone(),
+                    holder,
+                    taken_at: record.taken_at,
+                    at: first,
+                });
+                if record.expired(first, input.now) {
+                    aged_out.push((name, record));
+                }
+            }
+            // Nothing listed and nothing recorded: leave the record's list alone.
+            if !(sightings.is_empty() && previous_locks.is_empty()) {
+                report.locks_seen = Some(sightings);
+            }
+        }
+        Err(error) => report
+            .notes
+            .push(format!("health: the locks could not be listed ({error})")),
+    }
     let Some(runs) = input.runs else {
         return report;
     };
-    let expired = match seams.expired_locks() {
+    let mut expired = match seams.expired_locks() {
         Ok(expired) => expired,
         Err(error) => {
             report
@@ -1597,6 +1645,11 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
             return report;
         }
     };
+    for (name, record) in aged_out {
+        if !expired.iter().any(|(known, _)| *known == name) {
+            expired.push((name, record));
+        }
+    }
     for (name, seen_lock) in expired {
         let holder = seen_lock.holder.as_str();
         if !seen_lock.holder.is_hosted() || live_engines.contains(holder) {

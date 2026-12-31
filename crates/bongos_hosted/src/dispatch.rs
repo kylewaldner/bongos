@@ -165,6 +165,9 @@ pub struct SeamReport {
     /// The first sightings of the lane refs the watchers judged ([`crate::watch`]); `None` keeps
     /// the previous record's.
     pub lanes_seen: Option<Vec<LaneSeen>>,
+    /// The first sightings of the locks the health step judged; `None` keeps the previous
+    /// record's.
+    pub locks_seen: Option<Vec<LockSeen>>,
     /// The ids of the fan requests the fans step removed ([`crate::fan_pass::clean_up`]).
     pub fans_deleted: Vec<String>,
     /// The pool holds of dead hosted jobs the health step released, one line each.
@@ -360,6 +363,20 @@ pub struct LaneSeen {
     pub progress_seen: Option<i64>,
 }
 
+/// When a pass first saw a lock (at one holder and `taken_at`); the health step judges a lock's
+/// age from this, because the dispatcher's local store starts every pass empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockSeen {
+    /// The lock's name.
+    pub name: String,
+    /// The holder the lock named.
+    pub holder: String,
+    /// The lock record's `taken_at`.
+    pub taken_at: u64,
+    /// When this reader first saw that lock, in unix seconds.
+    pub at: u64,
+}
+
 /// The body of `hosted/pass`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassRecord {
@@ -391,6 +408,9 @@ pub struct PassRecord {
     /// First sightings of the hosted lane refs the watchers judged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lanes_seen: Vec<LaneSeen>,
+    /// First sightings of the locks the health step judged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locks_seen: Vec<LockSeen>,
     /// Why the pass ended early ([`HOSTING_RATE_LIMIT`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
@@ -1334,6 +1354,9 @@ pub fn run_pass(
         if report.lanes_seen.is_some() {
             seam.lanes_seen = report.lanes_seen;
         }
+        if report.locks_seen.is_some() {
+            seam.locks_seen = report.locks_seen;
+        }
         seam.fans_deleted.extend(report.fans_deleted);
         seam.holds_released.extend(report.holds_released);
         seam.watch_alerts.extend(report.watch_alerts);
@@ -1758,6 +1781,11 @@ pub fn run_pass(
             .lanes_seen
             .clone()
             .unwrap_or_else(|| previous.lanes_seen.clone()),
+        locks_seen: report
+            .seams
+            .locks_seen
+            .clone()
+            .unwrap_or_else(|| previous.locks_seen.clone()),
         failure: report.failure.clone(),
         firings_written: report.seams.firings.clone(),
         firings_lost: report.seams.firings_lost.clone(),
