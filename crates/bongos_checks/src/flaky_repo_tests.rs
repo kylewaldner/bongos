@@ -12,7 +12,7 @@ fn a_change_waiting_for_its_pull_request_is_not_a_leftover() {
     let found = leftovers(
         ids(&["open", "landing", "sent", "abandoned-request"]),
         |id| id == "landing",
-        |id| Ok(id == "sent"),
+        |id| Ok::<_, String>(id == "sent"),
     );
     assert_eq!(found, ["open", "abandoned-request"]);
 }

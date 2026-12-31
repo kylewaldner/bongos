@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::rc::Rc;
 
+use bongos_checks::ChecksError;
 use bongos_checks::flaky_seams::{FlakyItemState, FlakyQueue, ItemRef, Sighting};
 use bongos_pools_model::{Item, ItemState};
 use gpui::{App, AsyncApp, Global, Task};
@@ -94,7 +95,7 @@ impl PoolsFlakyQueue {
         queue: &str,
         writes: bool,
         work: impl FnOnce(Queues, String) -> F + 'static,
-    ) -> Task<Result<R, String>>
+    ) -> Task<Result<R, ChecksError>>
     where
         R: 'static,
         F: Future<Output = Result<R, String>> + 'static,
@@ -104,8 +105,8 @@ impl PoolsFlakyQueue {
         let callbacks = self.callbacks.clone();
         let queue = queue.to_string();
         self.cx.foreground_executor().spawn(async move {
-            let queues = cx.update(|app| resolve(&queue, app))?;
-            let answer = work(queues, queue).await?;
+            let queues = cx.update(|app| resolve(&queue, app)).map_err(failed)?;
+            let answer = work(queues, queue).await.map_err(failed)?;
             if writes {
                 let callbacks = callbacks.borrow().clone();
                 cx.update(|app| {
@@ -119,15 +120,20 @@ impl PoolsFlakyQueue {
     }
 }
 
+/// A queue's failure text as the error of the seam.
+fn failed(message: String) -> ChecksError {
+    ChecksError::Failed(anyhow::anyhow!(message))
+}
+
 impl FlakyQueue for PoolsFlakyQueue {
-    fn file(&self, queue: &str, sighting: &Sighting) -> Task<Result<ItemRef, String>> {
+    fn file(&self, queue: &str, sighting: &Sighting) -> Task<Result<ItemRef, ChecksError>> {
         let sighting = sighting.clone();
         self.spawn(queue, true, move |queues, queue| async move {
             file_sighting(&queues, &queue, &sighting).await
         })
     }
 
-    fn item(&self, queue: &str, id: &str) -> Task<Result<ItemRef, String>> {
+    fn item(&self, queue: &str, id: &str) -> Task<Result<ItemRef, ChecksError>> {
         let id = id.to_string();
         self.spawn(queue, false, move |queues, queue| async move {
             let seq = seq_of(&queue, &id)?;
@@ -146,7 +152,12 @@ impl FlakyQueue for PoolsFlakyQueue {
         })
     }
 
-    fn reopen_counted(&self, queue: &str, id: &str, why: &str) -> Task<Result<ItemRef, String>> {
+    fn reopen_counted(
+        &self,
+        queue: &str,
+        id: &str,
+        why: &str,
+    ) -> Task<Result<ItemRef, ChecksError>> {
         let id = id.to_string();
         let why = why.to_string();
         self.spawn(queue, true, move |queues, queue| async move {
@@ -159,7 +170,7 @@ impl FlakyQueue for PoolsFlakyQueue {
         })
     }
 
-    fn close(&self, queue: &str, id: &str, why: &str) -> Task<Result<ItemRef, String>> {
+    fn close(&self, queue: &str, id: &str, why: &str) -> Task<Result<ItemRef, ChecksError>> {
         let id = id.to_string();
         let why = why.to_string();
         self.spawn(queue, true, move |queues, queue| async move {
@@ -172,7 +183,7 @@ impl FlakyQueue for PoolsFlakyQueue {
         })
     }
 
-    fn note(&self, queue: &str, id: &str, note: &str) -> Task<Result<ItemRef, String>> {
+    fn note(&self, queue: &str, id: &str, note: &str) -> Task<Result<ItemRef, ChecksError>> {
         let id = id.to_string();
         let note = note.to_string();
         self.spawn(queue, true, move |queues, queue| async move {
@@ -185,7 +196,7 @@ impl FlakyQueue for PoolsFlakyQueue {
         })
     }
 
-    fn done_items(&self, queue: &str) -> Task<Result<Vec<(ItemRef, String)>, String>> {
+    fn done_items(&self, queue: &str) -> Task<Result<Vec<(ItemRef, String)>, ChecksError>> {
         self.spawn(queue, false, move |queues, queue| async move {
             Ok(read_queue(&queues, &queue)
                 .await?

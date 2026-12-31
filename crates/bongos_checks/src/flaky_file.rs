@@ -47,6 +47,7 @@ use bongos_project_repo::{StateHandle, StateWriter};
 use gpui::{App, AsyncApp, Context};
 
 use crate::engine::ChecksEngine;
+use crate::error::ChecksError;
 use crate::flaky_guard::{proof_row, prune_proofs};
 use crate::flaky_repo::ProjectRegistryRepo;
 use crate::flaky_seams::{FlakyItemState, FlakyQueue, FlakyQueueRegistry, Sighting};
@@ -265,17 +266,22 @@ impl StateProof {
 }
 
 impl RegistryProof for StateProof {
-    fn put_proof(&self, change: &RegistryChange, _cx: &mut App) -> Result<(), String> {
+    fn put_proof(&self, change: &RegistryChange, _cx: &mut App) -> Result<(), ChecksError> {
         let (state, record_ids) = self
             .owed
             .borrow()
             .get(&Self::key(change))
             .map(|(state, ids, _)| (state.clone(), ids.clone()))
-            .ok_or_else(|| format!("no evidence is known to {}", change.subject()))?;
+            .ok_or_else(|| ChecksError::NoEvidence {
+                subject: change.subject(),
+            })?;
         let (signature, kind, row) = proof_row(change, record_ids, (self.now)());
         state
             .transact(|tx| put_proof(tx, &signature, kind, &row))
-            .map_err(|error| format!("writing the proof to {}: {error:#}", change.subject()))
+            .map_err(|error| ChecksError::WritingProof {
+                subject: change.subject(),
+                why: format!("{error:#}"),
+            })
     }
 }
 
@@ -582,7 +588,7 @@ impl Filer {
                     })
                 }
                 Err(error) => {
-                    row.error = Some(error.clone());
+                    row.error = Some(error.to_string());
                     state.transact(|tx| {
                         absorb(tx, signature, &mut row, &filed)?;
                         put_pending(tx, signature, &row)
@@ -593,7 +599,7 @@ impl Filer {
                 log::error!("checks: writing the pending flaky filing {signature}: {error:#}");
             }
             if !more {
-                return result.map(|_| ());
+                return result.map(|_| ()).map_err(|error| error.to_string());
             }
         }
     }
@@ -607,12 +613,12 @@ impl Filer {
         filed: &mut Vec<String>,
         queue: &dyn FlakyQueue,
         cx: &mut AsyncApp,
-    ) -> Result<Step, String> {
+    ) -> Result<Step, ChecksError> {
         let queue_name = row
             .queue
             .clone()
             .filter(|name| !name.is_empty())
-            .ok_or_else(|| "the filing names no fix queue".to_string())?;
+            .ok_or(ChecksError::NoFilingQueue)?;
         // The evidence folded in from earlier sightings goes first, one sighting each, and
         // leaves the row as it is filed, so a retry after a failure files none of it twice.
         // Each write reads the row back first, so evidence folded in meanwhile is filed too.
@@ -712,7 +718,7 @@ impl Filer {
         project: &str,
         change_id: &str,
         cx: &mut AsyncApp,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, ChecksError> {
         cx.update(|cx| self.repo.waits_for_request(project, change_id, cx))
     }
 
@@ -721,7 +727,7 @@ impl Filer {
         &self,
         project: &str,
         cx: &mut AsyncApp,
-    ) -> Result<Option<Registry>, String> {
+    ) -> Result<Option<Registry>, ChecksError> {
         let text = cx
             .update(|cx| self.repo.master_registry(project, cx))
             .await?;
@@ -733,11 +739,10 @@ impl Filer {
             .iter()
             .find(|finding| finding.severity == Severity::Error)
         {
-            return Err(format!(
-                "flaky.toml at master is invalid: line {}: {}",
-                finding.line.unwrap_or(1),
-                finding.message
-            ));
+            return Err(ChecksError::MasterInvalid {
+                line: finding.line.unwrap_or(1),
+                message: finding.message.clone(),
+            });
         }
         Ok(Some(registry))
     }
@@ -751,7 +756,7 @@ impl Filer {
         change: RegistryChange,
         record_ids: Vec<String>,
         cx: &mut AsyncApp,
-    ) -> Result<Applied, String> {
+    ) -> Result<Applied, ChecksError> {
         let (writer, proof) = self.writer_of(project);
         proof.owe(&change, state.clone(), record_ids);
         let applied = cx
