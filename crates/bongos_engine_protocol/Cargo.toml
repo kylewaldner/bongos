@@ -21,3 +21,4 @@ bongos_version.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
