@@ -373,7 +373,7 @@ async fn rig<'a>(notes: &str, cx: &'a mut TestAppContext) -> (Rig, &'a mut Visua
         workspace.add_item_to_active_pane(Box::new(view.clone()), None, true, window, cx)
     });
     cx.run_until_parked();
-    let notes = view.read_with(cx, |view, _| view.notes().cloned().expect("the notes"));
+    let notes = view.read_with(cx, |view, cx| view.notes(cx).expect("the notes"));
     let summary = summary_path(&dir.path().join("task"), &key());
     let todos = Arc::new(Todos::new(dir.path()));
     (

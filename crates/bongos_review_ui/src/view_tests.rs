@@ -192,14 +192,14 @@ async fn the_layout_toggles_and_persists(cx: &mut TestAppContext) {
         .update(|cx| ReviewView::from_row(&row(), None, state_store.clone(), Arc::new(clock()), cx))
         .unwrap();
     assert_eq!(
-        view.read_with(cx, |view, _| view.layout()),
+        view.read_with(cx, |view, cx| view.layout(cx)),
         ReviewLayout::Right
     );
     assert!(!state_store.path(TASK).unwrap().exists());
 
     view.update(cx, |view, cx| view.toggle_layout(cx));
     assert_eq!(
-        view.read_with(cx, |view, _| view.layout()),
+        view.read_with(cx, |view, cx| view.layout(cx)),
         ReviewLayout::Bottom
     );
     let saved = state_store.load(TASK, &settings_of(cx));
@@ -243,7 +243,7 @@ async fn a_partial_state_file_fills_the_rest_from_the_defaults(cx: &mut TestAppC
         .unwrap();
 
     assert_eq!(
-        view.read_with(cx, |view, _| view.layout()),
+        view.read_with(cx, |view, cx| view.layout(cx)),
         ReviewLayout::Bottom
     );
 }
@@ -268,7 +268,7 @@ async fn the_item_restores_from_its_saved_row(cx: &mut TestAppContext) {
     restored.read_with(cx, |view, cx| {
         assert_eq!(view.task_id(), TASK);
         assert_eq!(view.key(cx), parse_pr_ref("acme/widgets#2").unwrap());
-        assert_eq!(view.layout(), ReviewLayout::Bottom);
+        assert_eq!(view.layout(cx), ReviewLayout::Bottom);
     });
     assert!(
         ViewRow {
@@ -461,7 +461,7 @@ async fn a_cached_session_takes_the_base_of_the_task_when_switched_to(cx: &mut T
     view.update(cx, |view, cx| view.switch_pr(own_key, cx))
         .unwrap();
 
-    assert!(!view.read_with(cx, |view, _| view.trunk_diff()));
+    assert!(!view.read_with(cx, |view, cx| view.trunk_diff(cx)));
     assert_eq!(
         base(&view, cx),
         DiffBase::Own,

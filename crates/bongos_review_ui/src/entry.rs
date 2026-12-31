@@ -468,7 +468,7 @@ pub fn picker_model(task_id: &str, keys: &[PrKey], now: SystemTime, cx: &App) ->
 /// `against <default> (cumulative)` while `view` diffs against the trunk.
 pub fn trunk_label(view: &Entity<ReviewView>, cx: &App) -> Option<String> {
     let view = view.read(cx);
-    if !view.trunk_diff() {
+    if !view.trunk_diff(cx) {
         return None;
     }
     let data = view.session.read(cx).data()?;

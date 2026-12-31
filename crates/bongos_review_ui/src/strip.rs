@@ -342,8 +342,8 @@ impl ReviewView {
     }
 
     /// Whether the strip is shown.
-    pub fn artifacts_strip_shown(&self) -> bool {
-        self.state.show_artifacts_strip
+    pub fn artifacts_strip_shown(&self, cx: &App) -> bool {
+        self.review.read(cx).state.show_artifacts_strip
     }
 
     /// The artifacts recorded for the open pull request that are stale, by key.
@@ -358,18 +358,9 @@ impl ReviewView {
 
     /// Applies `change` to the state of the tab and to the saved state, which the files column
     /// writes too.
-    fn update_state(&mut self, cx: &App, change: impl Fn(&mut ViewState)) {
-        change(&mut self.state);
-        let mut saved = self
-            .state_store
-            .load(&self.task_id, ReviewSettings::get_global(cx));
-        change(&mut saved);
-        if let Err(error) = self.state_store.save(&self.task_id, &saved) {
-            log::warn!(
-                "could not save the review view state of {}: {error}",
-                self.task_id
-            );
-        }
+    fn update_state(&mut self, cx: &mut App, change: impl Fn(&mut ViewState)) {
+        self.review
+            .update(cx, |review, cx| review.update_state(cx, change));
     }
 
     /// Builds the chips again from the view state and the task's manifest.
@@ -386,9 +377,9 @@ impl ReviewView {
             })
             .unwrap_or_default();
         let key = self.session.read(cx).key().clone();
-        let has_notes = self.task_dir.is_some() || self.notes.is_some();
+        let has_notes = self.task_dir.is_some() || self.review.read(cx).notes.is_some();
         let chips = build_chips(
-            &self.state,
+            &self.review.read(cx).state,
             &key,
             has_notes,
             &|file| visibility.get(file).copied(),
@@ -433,18 +424,20 @@ impl ReviewView {
         } = event;
         if *state != RunStatus::Succeeded
             || *task_id != self.task_id
-            || self.state.handled_runs.contains(run)
+            || self.review.read(cx).state.handled_runs.contains(run)
         {
             return;
         }
         let Some(task_dir) = self.task_dir.clone() else {
             return;
         };
-        let known: BTreeSet<&str> = self
+        let known: BTreeSet<String> = self
+            .review
+            .read(cx)
             .state
             .artifacts
             .iter()
-            .map(|provenance| provenance.file.as_str())
+            .map(|provenance| provenance.file.clone())
             .collect();
         let key = self.session.read(cx).key().clone();
         let head = self
@@ -558,7 +551,7 @@ impl ReviewView {
 
     /// Adds the agent notes of the findings file at `path` to the notes, as drafts.
     fn import_findings(&mut self, run: String, path: std::path::PathBuf, cx: &mut Context<Self>) {
-        let Some(notes) = self.notes.clone() else {
+        let Some(notes) = self.notes(cx) else {
             log::warn!("the findings of run {run} wait for the notes file to open");
             self.update_state(cx, |state| {
                 state.handled_runs.retain(|handled| *handled != run)
@@ -607,16 +600,19 @@ impl ReviewView {
     /// and in the descriptions of the manifest.
     pub(crate) fn mark_artifacts_stale(&mut self, new: &str, cx: &mut Context<Self>) {
         let key = self.session.read(cx).key().clone();
-        let mut marked = Vec::new();
-        for provenance in &mut self.state.artifacts {
-            if provenance.pr == key
-                && provenance.head != new
-                && provenance.stale_head.as_deref() != Some(new)
-            {
-                provenance.stale_head = Some(new.to_string());
-                marked.push((provenance.file.clone(), describe(provenance)));
+        let marked = self.review.update(cx, |review, _| {
+            let mut marked = Vec::new();
+            for provenance in &mut review.state.artifacts {
+                if provenance.pr == key
+                    && provenance.head != new
+                    && provenance.stale_head.as_deref() != Some(new)
+                {
+                    provenance.stale_head = Some(new.to_string());
+                    marked.push((provenance.file.clone(), describe(provenance)));
+                }
             }
-        }
+            marked
+        });
         if marked.is_empty() {
             return;
         }
@@ -636,16 +632,15 @@ impl ReviewView {
     /// Marks the artifact in `file` as replaced by a newer run.
     pub(crate) fn supersede_artifact(&mut self, file: &str, cx: &mut Context<Self>) {
         let file = file.to_string();
-        let mut described = None;
-        if let Some(provenance) = self
-            .state
-            .artifacts
-            .iter_mut()
-            .find(|provenance| provenance.file == file)
-        {
+        let described = self.review.update(cx, |review, _| {
+            let provenance = review
+                .state
+                .artifacts
+                .iter_mut()
+                .find(|provenance| provenance.file == file)?;
             provenance.superseded = true;
-            described = Some((file.clone(), describe(provenance)));
-        }
+            Some((file.clone(), describe(provenance)))
+        });
         self.update_state(cx, move |state| {
             for provenance in &mut state.artifacts {
                 if provenance.file == file {
@@ -683,14 +678,14 @@ impl ReviewView {
 
     /// `review: toggle artifacts strip`: shows or hides the strip and saves the choice.
     pub fn toggle_artifacts_strip(&mut self, cx: &mut Context<Self>) {
-        let shown = !self.state.show_artifacts_strip;
+        let shown = !self.review.read(cx).state.show_artifacts_strip;
         self.update_state(cx, move |state| state.show_artifacts_strip = shown);
         cx.notify();
     }
 
     /// `review: show artifacts`: shows the strip when hidden and selects its newest artifact.
     pub fn show_artifacts(&mut self, cx: &mut Context<Self>) {
-        if !self.state.show_artifacts_strip {
+        if !self.review.read(cx).state.show_artifacts_strip {
             self.update_state(cx, |state| state.show_artifacts_strip = true);
         }
         self.refresh_strip(cx);
@@ -706,10 +701,12 @@ impl ReviewView {
 
     /// What `review: regenerate artifact` regenerates: the selected chip's artifact when it was
     /// made by a workflow, otherwise the newest one.
-    pub fn regenerate_target(&self) -> Option<ArtifactProvenance> {
-        let key = self.key_for_strip();
+    pub fn regenerate_target(&self, cx: &App) -> Option<ArtifactProvenance> {
+        let review = self.review.read(cx);
+        let key = Self::key_for_strip(review);
         let by_file = |file: &str| {
-            self.state
+            review
+                .state
                 .artifacts
                 .iter()
                 .find(|provenance| provenance.file == file && provenance.pr == key)
@@ -719,7 +716,8 @@ impl ReviewView {
             .and_then(|index| self.strip.chips.get(index))
             .and_then(|chip| by_file(&chip.file))
             .or_else(|| {
-                self.state
+                review
+                    .state
                     .artifacts
                     .iter()
                     .rev()
@@ -728,8 +726,9 @@ impl ReviewView {
             .cloned()
     }
 
-    fn key_for_strip(&self) -> PrKey {
-        self.state
+    fn key_for_strip(review: &crate::session::ReviewSession) -> PrKey {
+        review
+            .state
             .open_pr
             .clone()
             .expect("a tab always has its pull request")
@@ -737,7 +736,7 @@ impl ReviewView {
 
     /// The strip under the top bar, `None` while it is hidden.
     pub(crate) fn render_strip(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        if !self.state.show_artifacts_strip {
+        if !self.review.read(cx).state.show_artifacts_strip {
             return None;
         }
         let colors = cx.theme().colors().clone();
@@ -844,7 +843,7 @@ pub fn regenerate(
     window: &mut Window,
     cx: &mut App,
 ) -> Task<Result<Started, String>> {
-    let Some(target) = view.read(cx).regenerate_target() else {
+    let Some(target) = view.read(cx).regenerate_target(cx) else {
         return Task::ready(Err("There is no artifact to regenerate yet".to_string()));
     };
     let (task_id, data) = {

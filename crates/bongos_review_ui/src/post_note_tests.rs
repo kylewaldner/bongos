@@ -293,7 +293,7 @@ async fn rig<'a>(notes: &str, cx: &'a mut TestAppContext) -> (Rig, &'a mut Visua
     });
     cx.run_until_parked();
     let diff = view.read_with(cx, |view, _| view.diff().cloned().expect("the diff"));
-    let notes = view.read_with(cx, |view, _| view.notes().cloned().expect("the notes"));
+    let notes = view.read_with(cx, |view, cx| view.notes(cx).expect("the notes"));
     diff.update(cx, |diff, _| diff.set_author("kyle"));
     let shown = diff.update_in(cx, |diff, window, cx| {
         let pair = BlobPair {
