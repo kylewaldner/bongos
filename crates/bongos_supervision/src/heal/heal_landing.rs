@@ -11,7 +11,7 @@
 //!   stays failed. A fix denied a permission ends "escalated: permission denied" with the denial
 //!   quoted as the runner recorded it, and is never retried with a wider permission.
 //! - Landing events are decided once each and recorded on the heal's row: `Landed` reruns the
-//!   failed node (see [`crate::heal_rerun`]); `Refused` by `compatibility-mark` is requested once more without the
+//!   failed node (see [`crate::heal::heal_rerun`]); `Refused` by `compatibility-mark` is requested once more without the
 //!   mark, any other `Refused` escalates and leaves a proposal; `Waiting` gets a new review while
 //!   review rounds remain, else stays a proposal; `Conflict` escalates and keeps the working copy
 //!   as a proposal; `Ended` escalates, marks the change a proposal and abandons the working copy.
@@ -29,13 +29,13 @@ use bongos_supervision_model::snapshot::Timestamp;
 use bongos_work_model::Author;
 use bongos_workflow_model::{PassLimit, RunState};
 
-use crate::heal_coordinator::{Coordinator, State};
+use crate::heal::heal_coordinator::{Coordinator, State};
+use crate::heal::heal_triage::class_label;
 use crate::heal_error::HealError;
 use crate::heal_rows::{
     HealChangeKind, HealChangeRow, HealReviewRow, SHIP, change_key, review_key,
 };
 use crate::heal_store::{HEAL_NAMESPACE, HealOp};
-use crate::heal_triage::class_label;
 use crate::router::router_seams::{INBOX_KIND, InboxAlert};
 
 /// A heal run as the engine recorded it.

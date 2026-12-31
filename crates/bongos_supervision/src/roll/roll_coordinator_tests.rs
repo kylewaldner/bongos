@@ -32,8 +32,8 @@ use bongos_workflow_model::FailureClass;
 use gpui::{App, TestAppContext};
 use tempfile::TempDir;
 
+use crate::heal::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal_hub::HealHubGlobal;
-use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal_seams::{RunFacts, RunFactsSource};
 use crate::heal_store::{HealOp, HealStore, StateWriterHealStore};
 use crate::roll::roll_coordinator::{

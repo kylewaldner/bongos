@@ -21,15 +21,15 @@ use bongos_workflow_model::fake::Scripted;
 use serde_json::json;
 use tempfile::TempDir;
 
-use crate::heal_coordinator::{Coordinator, CoordinatorSeams};
-use crate::heal_coordinator_tests::{Fixture, NOW, PROJECT, alert, facts};
-use crate::heal_error::HealError;
-use crate::heal_handoff::{HANDOFF_FILE, TryEnd};
-use crate::heal_landing::{ChangeNow, HealChange, HealEnd, HealLandingSeam, HealRunRecord};
-use crate::heal_landing_tests::{
+use crate::heal::heal_coordinator::{Coordinator, CoordinatorSeams};
+use crate::heal::heal_coordinator_tests::{Fixture, NOW, PROJECT, alert, facts};
+use crate::heal::heal_landing::{ChangeNow, HealChange, HealEnd, HealLandingSeam, HealRunRecord};
+use crate::heal::heal_landing_tests::{
     CAUSE, CHANGE, HEAL_RUN, KEY, check, drive, ended, event, fix, healing, log_rows,
     passing_tests, review, triage,
 };
+use crate::heal_error::HealError;
+use crate::heal_handoff::{HANDOFF_FILE, TryEnd};
 use crate::heal_notes::HealLearning;
 use crate::heal_rows::{HealChangeKind, HealChangeRow, change_key};
 use crate::heal_seams::{NoDefinitionEdit, RunFacts};
@@ -91,7 +91,7 @@ impl crate::heal_starter::HealWorkingCopies for Copies {
 /// The landing seam of the fix tests, plus a notes change per notes working copy: landing it
 /// puts the file on master (what the landed change does), unless a test makes it fail.
 pub(crate) struct Landing {
-    pub(crate) inner: Arc<crate::heal_landing_tests::FakeLanding>,
+    pub(crate) inner: Arc<crate::heal::heal_landing_tests::FakeLanding>,
     pub(crate) root: PathBuf,
     pub(crate) learning: Arc<Learning>,
     pub(crate) notes_lands: Mutex<Vec<(String, ChangeMeta)>>,

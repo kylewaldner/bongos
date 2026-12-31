@@ -4,7 +4,7 @@ use bongos_project_repo_model::FileChange;
 use gpui::{BorrowAppContext as _, TestAppContext};
 use settings::SettingsStore;
 
-use crate::heal_tiers::{HealTiers, HealTree, heal_tier_problems};
+use crate::heal::heal_tiers::{HealTiers, HealTree, heal_tier_problems};
 
 const TABLE: &str = "routing/routing.toml";
 

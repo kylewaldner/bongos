@@ -28,7 +28,7 @@ use bongos_work_model::Author;
 use bongos_workflow_model::RunState;
 use serde_json::Value;
 
-use crate::heal_coordinator::Coordinator;
+use crate::heal::heal_coordinator::Coordinator;
 use crate::heal_rows::{HealChangeKind, HealChangeRow, change_key};
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, json_of};
 

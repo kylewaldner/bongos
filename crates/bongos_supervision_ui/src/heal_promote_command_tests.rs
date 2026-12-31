@@ -12,7 +12,7 @@ use crate::heal_promote_command::{
     COPY_QUESTION, copy_diff, copy_diff_path, heal_in_front, parse_choice, parse_yes,
     promote_heal_of, read_tree, run_promote,
 };
-use bongos_supervision::heal_promote::{PromoteChoice, PromoteOutcome};
+use bongos_supervision::heal::heal_promote::{PromoteChoice, PromoteOutcome};
 
 fn landed(workflow: &str, commit: &str) -> HealLogRow {
     HealLogRow {

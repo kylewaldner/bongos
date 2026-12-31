@@ -1,14 +1,14 @@
 //! The landing events of a heal's change, decided once each and recorded on the heal's row
-//! (see [`crate::heal_landing`]), and the restart that resumes from that row and the change's
+//! (see [`crate::heal::heal_landing`]), and the restart that resumes from that row and the change's
 //! state.
 
 use bongos_project_repo::{LandingEvent, LandingRefusal};
 use bongos_supervision_model::heal::{ActiveHeal, HealLanding, active_key};
 
 use crate::compatibility_mark::COMPATIBILITY_MARK_CHECK;
-use crate::heal_coordinator::{Coordinator, State};
+use crate::heal::heal_coordinator::{Coordinator, State};
+use crate::heal::heal_landing::{ChangeNow, HealEnd};
 use crate::heal_error::HealError;
-use crate::heal_landing::{ChangeNow, HealEnd};
 use crate::heal_rows::{
     HealChangeKind, HealChangeRow, HealReviewRow, SHIP, change_key, review_key,
 };
