@@ -73,12 +73,18 @@ pub(crate) use bongos_hosted::job::RUNNER_STARTS_TASK;
 /// for now (the Work tree still loading, a failed fetch).
 const RUNNER_START_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How many times a lane on a runner starts its task when each start is refused for now; the last
+/// such refusal is kept as one for good.
+pub(crate) const RUNNER_START_TRIES: u32 = 3;
+
 /// The tasks a lane on a runner is starting, and those it started (or whose start failed for
-/// good), in this process.
+/// good), in this process, with why a start failed for good and how often one was refused for now.
 #[derive(Default)]
 pub(crate) struct RunnerTaskStarts {
     starting: std::collections::BTreeSet<String>,
     done: std::collections::BTreeSet<String>,
+    refused: std::collections::BTreeMap<String, String>,
+    tries: std::collections::BTreeMap<String, u32>,
 }
 
 impl gpui::Global for RunnerTaskStarts {}
@@ -107,27 +113,36 @@ impl RunnerTaskStarts {
     }
 
     /// Records the end of the start of `task`: a success or a refusal for good is remembered (it
-    /// is not tried again in this process), a refusal for now lets the next [`Self::begin`] try
-    /// again. Whether it is tried again.
+    /// is not tried again in this process), with the refusal's message ([`Self::refusal`]). A
+    /// refusal for now lets the next [`Self::begin`] try again, up to [`RUNNER_START_TRIES`]
+    /// starts in all; the last is kept as a refusal for good. Whether it is tried again.
     pub(crate) fn finish(
         &mut self,
         task: &str,
         refused: Option<&bongos_work_engine::worktrees_engine::StartRefused>,
     ) -> bool {
         self.starting.remove(task);
-        let again = refused.is_some_and(transient_start_refusal);
+        let again = refused.is_some_and(transient_start_refusal) && {
+            let tries = self.tries.entry(task.to_string()).or_default();
+            *tries += 1;
+            *tries < RUNNER_START_TRIES
+        };
         if !again {
+            self.tries.remove(task);
             self.done.insert(task.to_string());
+            if let Some(refused) = refused {
+                self.refused.insert(task.to_string(), refused.to_string());
+            }
         }
         again
     }
 
-    pub(crate) fn refusal(&self, _task: &str) -> Option<&str> {
-        None
+    /// Why the start of `task` was refused for good in this process; `None` while it may still
+    /// start, or once it started.
+    pub(crate) fn refusal(&self, task: &str) -> Option<&str> {
+        self.refused.get(task).map(String::as_str)
     }
 }
-
-pub(crate) const RUNNER_START_TRIES: u32 = 3;
 
 /// Whether a refused start of a task may go through later with nothing changed by a person: the
 /// Work tree was still loading, or the branch sync failed for an environment reason (a fetch).
@@ -821,11 +836,32 @@ impl Dispatcher {
                 };
                 Some(Cleared::Wait(WaitReason::Environment(reason.to_string())))
             }
+            // A runner's own start of the task was refused for good: no person starts it there,
+            // so the lane halts with why rather than waiting for a worktree nobody makes.
+            Err(refusal)
+                if refusal.kind == RefusalKind::NoTaskWorktree
+                    && self.runner_start_refusal(pending, cx).is_some() =>
+            {
+                let message = self.runner_start_refusal(pending, cx).unwrap_or_default();
+                Some(Cleared::Halt(format!(
+                    "the task could not be started on this runner: {message}"
+                )))
+            }
             Err(refusal) if environment_refusal(refusal.kind) => {
                 Some(Cleared::Wait(WaitReason::Environment(refusal.to_string())))
             }
             Err(refusal) => Some(Cleared::Halt(refusal.to_string())),
         }
+    }
+
+    /// Why this engine's own start of the task of `pending` was refused for good, on an engine
+    /// with a runner label; `None` elsewhere, or when no start of it was refused for good.
+    fn runner_start_refusal(&self, pending: &PendingJob, cx: &App) -> Option<String> {
+        let runner = crate::engine_scope::EngineScope::current(cx).runner;
+        let task = runner_task_to_start(runner.as_deref(), &pending.job.subject)?;
+        cx.try_global::<RunnerTaskStarts>()?
+            .refusal(&task.0)
+            .map(str::to_string)
     }
 
     /// On an engine with a runner label nobody starts a task by hand, and nobody can start a leaf
@@ -856,7 +892,8 @@ impl Dispatcher {
         }
         // Once per task in this process: a start that did not give the task a worktree here for
         // good (it waits for a person's approval, or failed for a reason a retry does not fix) is
-        // not tried again, and the lane waits. A refusal for now is tried again after a wait.
+        // not tried again: the lane waits for a person, or on a runner halts with the refusal. A
+        // refusal for now is tried again after a wait, up to `RUNNER_START_TRIES` starts.
         match cx.default_global::<RunnerTaskStarts>().begin(&task.0) {
             RunnerStart::Begin => {}
             RunnerStart::Starting => return true,

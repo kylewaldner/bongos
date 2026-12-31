@@ -102,7 +102,11 @@ fn a_start_refused_for_good_keeps_its_refusal_and_a_success_keeps_none() {
 
     assert_eq!(starts.begin("t2"), RunnerStart::Begin);
     assert!(!starts.finish("t2", None));
-    assert_eq!(starts.refusal("t2"), None, "a task that started has no refusal");
+    assert_eq!(
+        starts.refusal("t2"),
+        None,
+        "a task that started has no refusal"
+    );
 }
 
 #[test]
@@ -119,7 +123,10 @@ fn a_start_refused_for_now_too_often_is_refused_for_good() {
         assert_eq!(starts.refusal("t1"), None);
     }
     assert_eq!(starts.begin("t1"), RunnerStart::Begin);
-    assert!(!starts.finish("t1", Some(&fetch)), "the last try is not tried again");
+    assert!(
+        !starts.finish("t1", Some(&fetch)),
+        "the last try is not tried again"
+    );
     assert_eq!(starts.begin("t1"), RunnerStart::Done);
     assert_eq!(starts.refusal("t1"), Some(fetch.to_string().as_str()));
 

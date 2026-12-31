@@ -368,6 +368,49 @@ pub async fn prepare_start(
     }
 }
 
+/// Makes sure `origin` of `target` has the group branch `group`, made from `default_branch` when
+/// it has none ([`crate::group_branch::ensure`], through an absent lease, so a racing creator's
+/// branch is adopted). Git ignores the user's and the system's configuration when the target's
+/// variables do (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_SYSTEM`). A remote that
+/// cannot be reached refuses with [`FailureReason::RemoteUnreachable`]; any other failure with
+/// [`FailureReason::GroupBranchMissing`], saying what went wrong.
+pub(crate) async fn ensure_group_branch(
+    target: &SyncTarget,
+    group: &str,
+    default_branch: &str,
+) -> Result<(), SyncError> {
+    let missing = |message: String| {
+        SyncError::new(
+            FailureReason::GroupBranchMissing,
+            format!(
+                "the group branch {group} of {} could not be made on {ORIGIN}, so nothing was \
+                 started: {message}",
+                target.repository
+            ),
+        )
+    };
+    let git = bongos_project_repo::Git::locate().map_err(|error| missing(error.to_string()))?;
+    let isolated = target.envs.iter().any(|(key, _)| {
+        key == "GIT_CONFIG_GLOBAL" || key == "GIT_CONFIG_NOSYSTEM" || key == "GIT_CONFIG_SYSTEM"
+    });
+    let git = if isolated { git.isolated() } else { git };
+    let repo = crate::group_branch::GroupRepo::new(git, target.checkout(), ORIGIN);
+    match crate::group_branch::ensure(&repo, group, default_branch).await {
+        Ok(_) => Ok(()),
+        Err(crate::group_branch::GroupBranchError::RemoteUnreachable(message)) => {
+            Err(SyncError::new(
+                FailureReason::RemoteUnreachable,
+                format!(
+                    "the group branch {group} of {} could not be made on {ORIGIN}, which could \
+                     not be reached, so nothing was started: {message}",
+                    target.repository
+                ),
+            ))
+        }
+        Err(error) => Err(missing(error.to_string())),
+    }
+}
+
 /// What [`push`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pushed {
