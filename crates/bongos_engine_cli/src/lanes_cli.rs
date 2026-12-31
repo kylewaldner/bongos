@@ -2255,20 +2255,23 @@ const SLOW_ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 #[cfg_attr(not(unix), allow(dead_code))]
 fn answer_timeout(command: &Value) -> std::time::Duration {
     let extension = &command["extension"];
-    let slow = (extension["namespace"] == "github"
-        && matches!(
-            extension["payload"]["verb"].as_str(),
-            Some("give-back" | "prepare")
-        ))
-        // A hand over plans and runs against the remote's state.
-        || extension["namespace"] == "authority-handoff";
-    let branch = extension["namespace"] == "github" && extension["payload"]["verb"] == "branch";
-    if branch {
-        github_branch::ANSWER_TIMEOUT
-    } else if slow {
-        SLOW_ANSWER_TIMEOUT
-    } else {
-        ANSWER_TIMEOUT
+    // A hand over plans and runs against the remote's state.
+    if extension["namespace"] == "authority-handoff" {
+        return SLOW_ANSWER_TIMEOUT;
+    }
+    if extension["namespace"] != "github" {
+        return ANSWER_TIMEOUT;
+    }
+    match extension["payload"]["verb"].as_str() {
+        // A branch job runs for as long as the provider lets a job run; a verify job runs the
+        // profile's install steps and a preflight checks the same work, inside the one request.
+        Some("branch" | "verify-job" | "preflight") => github_branch::ANSWER_TIMEOUT,
+        Some(
+            "give-back" | "prepare" | "dispatch" | "warm" | "cache-key" | "cache-budget"
+            | "cache-prune" | "cache-place" | "cache-fit" | "evidence-write" | "firing" | "release"
+            | "clear-pause",
+        ) => SLOW_ANSWER_TIMEOUT,
+        _ => ANSWER_TIMEOUT,
     }
 }
 
@@ -3165,6 +3168,8 @@ pub(crate) mod real {
         socket: PathBuf,
         version: String,
         moving_timeout: Duration,
+        /// The wait for every answer in place of [`answer_timeout`]'s; tests set it.
+        answer_override: Option<Duration>,
         stream: std::sync::Mutex<(BufReader<UnixStream>, UnixStream)>,
     }
 
@@ -3209,6 +3214,14 @@ pub(crate) mod real {
         }
     }
 
+    /// Why one ask of the writer failed.
+    enum Asked {
+        /// The request did not reach the host or its connection closed: asking again is safe.
+        Retry(RequestError),
+        /// The request may have reached the host, or the answer cannot be read: it is not sent again.
+        Final(RequestError),
+    }
+
     impl SocketSession {
         pub fn connect(
             socket: &Path,
@@ -3219,35 +3232,71 @@ pub(crate) mod real {
                 socket: socket.to_path_buf(),
                 version: version.to_string(),
                 moving_timeout,
+                answer_override: None,
                 stream: std::sync::Mutex::new(open(socket, version)?),
             })
         }
 
-        fn ask(&self, id: u64, command: &Value) -> Result<Result<Value, String>, RequestError> {
+        /// Waits `timeout` for every answer, whatever the command.
+        #[cfg(test)]
+        pub(crate) fn with_answer_timeout(mut self, timeout: Duration) -> Self {
+            self.answer_override = Some(timeout);
+            self
+        }
+
+        fn ask(&self, id: u64, command: &Value) -> Result<Result<Value, String>, Asked> {
             let mut guard = self
                 .stream
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let (reader, writer) = &mut *guard;
-            reader
-                .get_ref()
-                .set_read_timeout(Some(answer_timeout(command)))
-                .ok();
+            let wait = self
+                .answer_override
+                .unwrap_or_else(|| answer_timeout(command));
+            reader.get_ref().set_read_timeout(Some(wait)).ok();
             let request = json!({ "message": "request", "id": id, "command": command });
             writeln!(writer, "{request}")
-                .map_err(|error| RequestError::Unreachable(error.to_string()))?;
+                .map_err(|error| Asked::Retry(RequestError::Unreachable(error.to_string())))?;
             loop {
                 let mut text = String::new();
                 let read = reader.read_line(&mut text).map_err(|error| {
-                    RequestError::Unreachable(format!("the engine host did not answer: {error}"))
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) {
+                        // The request is written: the host may still be running it, and sending
+                        // it again would run the work twice.
+                        let extension = &command["extension"];
+                        let name = match (
+                            extension["namespace"].as_str(),
+                            extension["payload"]["verb"].as_str(),
+                        ) {
+                            (Some(namespace), Some(verb)) => format!("{namespace} {verb}"),
+                            (Some(namespace), None) => namespace.to_string(),
+                            _ => command
+                                .as_object()
+                                .and_then(|object| object.keys().next().cloned())
+                                .unwrap_or_else(|| "request".to_string()),
+                        };
+                        Asked::Final(RequestError::Unreachable(format!(
+                            "the engine host did not answer {name} within {} s (the request may still be running)",
+                            wait.as_secs()
+                        )))
+                    } else {
+                        Asked::Retry(RequestError::Unreachable(format!(
+                            "the engine host did not answer: {error}"
+                        )))
+                    }
                 })?;
                 if read == 0 {
-                    return Err(RequestError::Unreachable(
+                    return Err(Asked::Retry(RequestError::Unreachable(
                         "the engine host closed the connection".to_string(),
-                    ));
+                    )));
                 }
                 let message: Value = serde_json::from_str(&text).map_err(|error| {
-                    RequestError::Protocol(format!("reading the engine host's answer: {error}"))
+                    Asked::Final(RequestError::Protocol(format!(
+                        "reading the engine host's answer: {error}"
+                    )))
                 })?;
                 if message["message"] != "reply" || message["id"] != id {
                     continue;
@@ -3258,9 +3307,9 @@ pub(crate) mod real {
                 } else if let Some(text) = result.get("refused").and_then(Value::as_str) {
                     Err(text.to_string())
                 } else {
-                    return Err(RequestError::Protocol(format!(
+                    return Err(Asked::Final(RequestError::Protocol(format!(
                         "unreadable reply {message}"
-                    )));
+                    ))));
                 });
             }
         }
@@ -3275,8 +3324,8 @@ pub(crate) mod real {
                     Ok(Ok(value)) => return Ok(value),
                     Ok(Err(text)) if text == MOVING_REFUSAL && Instant::now() < deadline => {}
                     Ok(Err(text)) => return Err(RequestError::Refused(text)),
-                    Err(error @ RequestError::Protocol(_)) => return Err(error),
-                    Err(error) => {
+                    Err(Asked::Final(error)) => return Err(error),
+                    Err(Asked::Retry(error)) => {
                         if Instant::now() >= deadline {
                             return Err(error);
                         }
