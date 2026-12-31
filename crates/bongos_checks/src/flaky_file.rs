@@ -42,7 +42,9 @@ use std::sync::Arc;
 
 use bongos_checks_model::decl::Severity;
 use bongos_checks_model::evidence::{EvidenceRecord, StartedBy};
-use bongos_checks_model::flaky::{self, Entry, FlakyOutcome, Registry, TestVerdict};
+use bongos_checks_model::flaky::{
+    self, Entry, FlakeId, FlakyOutcome, Platform, Registry, TestVerdict,
+};
 use bongos_project_repo::{StateHandle, StateWriter};
 use gpui::{App, AsyncApp, Context};
 
@@ -50,7 +52,7 @@ use crate::engine::ChecksEngine;
 use crate::error::ChecksError;
 use crate::flaky_guard::{proof_row, prune_proofs};
 use crate::flaky_repo::ProjectRegistryRepo;
-use crate::flaky_seams::{FlakyItemState, FlakyQueue, FlakyQueueRegistry, Sighting};
+use crate::flaky_seams::{FlakyQueue, FlakyQueueRegistry, Sighting};
 use crate::flaky_state::{
     EarlierLabel, PendingRow, delete_pending, get_pending_in, proof_key, put_pending, put_proof,
     scan_pending,
@@ -58,6 +60,7 @@ use crate::flaky_state::{
 use crate::flaky_writer::{Applied, RegistryChange, RegistryProof, RegistryRepo, RegistryWriter};
 use crate::run::Now;
 use crate::settings::TaskChecksSettings;
+use bongos_pools_model::ItemState;
 
 /// The note of a sighting of a registered test past the rate threshold.
 pub const TOO_OFTEN: &str = "flaking too often to hide";
@@ -115,7 +118,7 @@ pub(crate) fn owed(
         .tests
         .iter()
         .filter_map(|test| {
-            let entry = registry.lookup(&test.check, &test.key);
+            let entry = registry.lookup(&FlakeId::new(&test.check, &test.key), Platform::default());
             let (kind, note) = match (&test.verdict, entry) {
                 (TestVerdict::Known { .. } | TestVerdict::KnownNotRerun, Some(_)) => {
                     (SIGHTING, None)
@@ -143,7 +146,10 @@ pub(crate) fn owed(
                 item: None,
                 sent: None,
             };
-            Some((flaky::signature(&test.check, &test.key), row))
+            Some((
+                Registry::signature(&FlakeId::new(&test.check, &test.key), Platform::default()),
+                row,
+            ))
         })
         .collect()
 }
@@ -218,6 +224,7 @@ fn sighting(signature: &str, row: &PendingRow, evidence: &str) -> Sighting {
         evidence: evidence.to_string(),
         first_time: row.first_time,
         note: row.note.clone(),
+        platform: Platform::default(),
     }
 }
 
@@ -520,9 +527,11 @@ impl Filer {
             if self.is_in_flight(project, &signature) {
                 continue;
             }
-            let present = master
-                .as_ref()
-                .is_some_and(|master| master.lookup(&row.check, &row.key).is_some());
+            let present = master.as_ref().is_some_and(|master| {
+                master
+                    .lookup(&FlakeId::new(&row.check, &row.key), Platform::default())
+                    .is_some()
+            });
             // Evidence folded into it is still owed to the item: such a row is worked as usual.
             if row.kind == ADD && present && row.earlier.is_empty() {
                 if let Err(error) = state.transact(|tx| delete_pending(tx, &signature)) {
@@ -666,7 +675,7 @@ impl Filer {
             // A person took the registry away: there is no entry to make.
             return Ok(Step::Done);
         };
-        let entry = master.lookup(&row.check, &row.key);
+        let entry = master.lookup(&FlakeId::new(&row.check, &row.key), Platform::default());
         let change = if row.kind == ADD {
             if entry.is_some() {
                 return Ok(Step::Done);
@@ -678,6 +687,7 @@ impl Filer {
                 first_seen: Some((self.now)()),
                 evidence: vec![row.evidence.clone()],
                 item: Some(item),
+                platform: Platform::default(),
                 line: 0,
             })
         } else {
@@ -690,7 +700,7 @@ impl Filer {
             }
             if let Some(old) = &entry.item {
                 let old = queue.item(&queue_name, old).await?;
-                if !matches!(old.state, FlakyItemState::Closed | FlakyItemState::Missing) {
+                if !matches!(old.state, None | Some(ItemState::Closed)) {
                     return Ok(Step::Done);
                 }
             }
@@ -792,18 +802,12 @@ impl Filer {
     }
 }
 
-/// Whether `task_checks.flaky_registry` is on.
-fn flaky_on(cx: &App) -> bool {
-    use ::settings::Settings as _;
-    TaskChecksSettings::try_get(cx).is_some_and(|settings| settings.flaky_registry)
-}
-
 impl ChecksEngine {
     /// The engine's filer, made at its first use.
     pub(crate) fn flaky_filer(&mut self, cx: &App) -> Rc<Filer> {
         use ::settings::Settings as _;
-        if let Some(filer) = &self.flaky_filer {
-            return filer.clone();
+        if let Some(filer) = self.flaky.filer() {
+            return filer;
         }
         let retries = TaskChecksSettings::get_global(cx).flaky_land_retries;
         let repo = Rc::new(ProjectRegistryRepo::new(
@@ -811,7 +815,7 @@ impl ChecksEngine {
             self.now.clone(),
         ));
         let filer = Rc::new(Filer::new(repo, retries, self.now.clone()));
-        self.flaky_filer = Some(filer.clone());
+        self.flaky.set_filer(filer.clone());
         filer
     }
 
@@ -875,7 +879,7 @@ impl ChecksEngine {
         state: &Arc<StateWriter>,
         cx: &mut Context<Self>,
     ) {
-        if !flaky_on(cx) {
+        if !TaskChecksSettings::flaky(cx) {
             return;
         }
         let filer = self.flaky_filer(cx);
@@ -897,11 +901,10 @@ impl ChecksEngine {
         state: &Arc<StateWriter>,
         cx: &mut Context<Self>,
     ) {
-        if !flaky_on(cx) {
+        if !TaskChecksSettings::flaky(cx) {
             return;
         }
-        if !self.flaky_watching {
-            self.flaky_watching = true;
+        if self.flaky.start_watching() {
             let engine = cx.entity().downgrade();
             FlakyQueueRegistry::get(cx).changed(Box::new(move |cx| {
                 engine

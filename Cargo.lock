@@ -2185,6 +2185,7 @@ dependencies = [
  "bongos_confine",
  "bongos_core",
  "bongos_git",
+ "bongos_pools_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_test_support",
@@ -2464,7 +2465,6 @@ dependencies = [
  "bongos_approvals",
  "bongos_approvals_model",
  "bongos_core",
- "bongos_engine_protocol",
  "bongos_forge",
  "bongos_git",
  "bongos_hosted",
@@ -2478,6 +2478,7 @@ dependencies = [
  "clap",
  "futures 0.3.32",
  "paths",
+ "serde",
  "serde_json",
  "serde_json_lenient",
  "tempfile",
@@ -2493,7 +2494,7 @@ dependencies = [
  "bongos_authority",
  "bongos_checks",
  "bongos_core",
- "bongos_engine_protocol",
+ "bongos_engine_cli",
  "bongos_notify_model",
  "bongos_project_profile_model",
  "bongos_project_repo",
@@ -2519,21 +2520,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bongos_engine_protocol"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bongos_core",
- "bongos_notify_model",
- "bongos_project_repo_model",
- "bongos_version",
- "chrono",
- "serde",
- "serde_json",
- "toml 0.8.23",
-]
-
-[[package]]
 name = "bongos_engine_start"
 version = "0.1.0"
 dependencies = [
@@ -2547,7 +2533,6 @@ dependencies = [
  "bongos_definitions_check",
  "bongos_definitions_check_model",
  "bongos_engine_host",
- "bongos_engine_protocol",
  "bongos_forge",
  "bongos_graph",
  "bongos_hosted",
@@ -2775,7 +2760,6 @@ dependencies = [
  "bongos_definitions_check",
  "bongos_definitions_check_model",
  "bongos_engine_cli",
- "bongos_engine_protocol",
  "bongos_engine_start",
  "bongos_inbox_engine",
  "bongos_project_profile",
@@ -2802,7 +2786,6 @@ dependencies = [
  "anyhow",
  "bongos_confine",
  "bongos_core",
- "bongos_engine_protocol",
  "bongos_forge",
  "bongos_hosted_model",
  "bongos_inbox_model",
@@ -2830,7 +2813,6 @@ version = "0.1.0"
 dependencies = [
  "bongos_approvals_model",
  "bongos_definition_reader",
- "bongos_engine_protocol",
  "bongos_forge",
  "bongos_lanes_model",
  "bongos_project_profile_model",
@@ -2853,7 +2835,6 @@ dependencies = [
  "bongos_core",
  "bongos_engine_cli",
  "bongos_engine_host",
- "bongos_engine_protocol",
  "bongos_forge",
  "bongos_git",
  "bongos_hosted",
@@ -3907,7 +3888,6 @@ dependencies = [
  "anyhow",
  "bongos_confine",
  "bongos_engine_host",
- "bongos_engine_protocol",
  "bongos_hosted_model",
  "bongos_lanes",
  "bongos_lanes_model",
@@ -4003,7 +3983,6 @@ dependencies = [
  "bongos_approvals_model",
  "bongos_confine",
  "bongos_definitions_check_model",
- "bongos_engine_protocol",
  "bongos_git",
  "bongos_project_repo_model",
  "bongos_redact",

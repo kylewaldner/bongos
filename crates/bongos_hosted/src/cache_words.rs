@@ -29,7 +29,6 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use bongos_core::time::{Clock, SystemClock};
-use bongos_engine_protocol::exit::ExitClass;
 use bongos_forge::{CallOptions, Forge, RepoRef, Token};
 use bongos_hosted_model::cache_budget::{self as budget, BudgetCache};
 use bongos_hosted_model::cache_key::{self, KeyError};
@@ -848,7 +847,7 @@ pub fn run_cache_key_with(
         say(format!(
             "{LOG_PREFIX}: profile `{profile}` has no keyed cache; nothing written"
         ));
-        return ExitClass::Done.code();
+        return 0;
     }
     for outcome in &outcomes {
         match &outcome.keys {
@@ -875,7 +874,7 @@ pub fn run_cache_key_with(
             "{LOG_PREFIX}: {OUTPUT_ENV} is not set; no output written"
         )),
     }
-    ExitClass::Done.code()
+    0
 }
 
 /// The calling process's half: the engine host's `answer` ([`answer_of`]), then
@@ -951,7 +950,7 @@ pub(crate) fn run_answer_with(
         log(&format!(
             "{prefix}: the plan could not be loaded, so nothing is known and nothing was done: {error}"
         ));
-        return ExitClass::Done.code();
+        return 0;
     }
     match answer
         .get("request")
@@ -963,13 +962,13 @@ pub(crate) fn run_answer_with(
             log(&format!(
                 "{prefix}: the engine host's answer cannot be read ({error}); {nothing}; use the same bongos version as the host"
             ));
-            ExitClass::Done.code()
+            0
         }
         None => {
             log(&format!(
                 "{prefix}: the engine host sent no key request; {nothing}; use the same bongos version as the host"
             ));
-            ExitClass::Done.code()
+            0
         }
     }
 }
@@ -1039,7 +1038,7 @@ pub fn run_cache_budget(
             "profile `{}` has no keyed cache; nothing written",
             request.profile
         ));
-        return ExitClass::Done.code();
+        return 0;
     }
     let target = actions_call(env);
     let (usage, newest): (Option<_>, Vec<Option<u64>>) = match &target {
@@ -1097,7 +1096,7 @@ pub fn run_cache_budget(
         }
         None => say(format!("{OUTPUT_ENV} is not set; no output written")),
     }
-    ExitClass::Done.code()
+    0
 }
 
 /// `github cache-prune`: for each keyed cache of `request`, lists the entries under its
@@ -1140,13 +1139,13 @@ pub fn run_cache_prune_with(
             "profile `{}` has no keyed cache; nothing pruned",
             request.profile
         ));
-        return ExitClass::Done.code();
+        return 0;
     }
     let (slug, call) = match actions_call(env) {
         Ok(target) => target,
         Err(error) => {
             say(format!("{error}; nothing pruned"));
-            return ExitClass::Done.code();
+            return 0;
         }
     };
     for (cache, outcome) in request.caches.iter().zip(&outcomes) {
@@ -1215,7 +1214,7 @@ pub fn run_cache_prune_with(
             entries.len() - deleted.min(entries.len())
         ));
     }
-    ExitClass::Done.code()
+    0
 }
 
 /// What `cache-fit` reads of the file system, never following a symlink, so a test can use a fake.
@@ -1356,11 +1355,11 @@ pub fn run_cache_fit_with(
             request.profile,
             request.caches.len()
         ));
-        return ExitClass::Done.code();
+        return 0;
     };
     let Some(home) = env("HOME").filter(|home| home.starts_with('/')) else {
         say("HOME is not set to an absolute path; nothing measured, nothing written".into());
-        return ExitClass::Done.code();
+        return 0;
     };
     let base = env("GITHUB_WORKSPACE")
         .filter(|path| path.starts_with('/'))
@@ -1394,7 +1393,7 @@ pub fn run_cache_fit_with(
         }
         None => say(format!("{OUTPUT_ENV} is not set; no output written")),
     }
-    ExitClass::Done.code()
+    0
 }
 
 /// `YYYY-MM-DDTHH:MM:SS.<digits>Z` as the 20-character `YYYY-MM-DDTHH:MM:SSZ` that

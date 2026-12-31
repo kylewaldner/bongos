@@ -98,5 +98,3 @@ mod host_file_tests;
 mod notify_tests;
 #[cfg(test)]
 mod read_modes_tests;
-#[cfg(test)]
-mod wire_compat_tests;

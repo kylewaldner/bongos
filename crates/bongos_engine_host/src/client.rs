@@ -32,17 +32,17 @@ use crate::protocol::{
 use crate::server::read_line;
 
 /// How long a request waits for the writer's answer.
-pub use bongos_engine_protocol::wire::ANSWER_TIMEOUT;
+pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a request is tried again while the writer moves (`lanes.host.start_timeout_seconds`
 /// by default).
 pub const MOVING_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long a client waits between two tries while the writer moves.
-pub use bongos_engine_protocol::wire::MOVING_RETRY;
+pub const MOVING_RETRY: Duration = Duration::from_millis(50);
 
 /// What the writer answers every request with while it hands itself over to another process.
-pub use bongos_engine_protocol::wire::MOVING_REFUSAL;
+pub const MOVING_REFUSAL: &str = "the writer is moving; retry";
 
 /// What a client says when the writer does not answer in time.
 pub fn not_answering(log: &Path) -> String {

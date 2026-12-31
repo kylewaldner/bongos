@@ -93,6 +93,7 @@ pub fn record(task_id: &str, tree_key: &str, check: &str, id: &str) -> EvidenceR
         flaky: None,
         origin: None,
         project_run: None,
+        platform: bongos_checks_model::flaky::Platform::default(),
         output: Output::Path("checks/out.txt".to_string()),
         cut: 0,
     }

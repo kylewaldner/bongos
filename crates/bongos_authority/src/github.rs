@@ -633,7 +633,7 @@ impl SharedState for ConnectedState {
         let store = self.store.clone();
         let connection = self.connection.clone();
         self.executor
-            .spawn(async move { connection.write_progress(|| store.append(append)).await })
+            .spawn(async move { connection.write(|| store.append(append)).await })
     }
 
     fn ledger_writes(&self) -> Task<Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>> {

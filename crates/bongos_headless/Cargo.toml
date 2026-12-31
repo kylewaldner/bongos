@@ -22,7 +22,6 @@ bongos_confine.workspace = true
 bongos_definitions_check.workspace = true
 bongos_definitions_check_model.workspace = true
 bongos_engine_cli.workspace = true
-bongos_engine_protocol.workspace = true
 bongos_engine_start.workspace = true
 bongos_inbox_engine.workspace = true
 bongos_project_profile.workspace = true

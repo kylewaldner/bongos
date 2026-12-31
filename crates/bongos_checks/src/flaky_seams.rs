@@ -3,10 +3,56 @@
 
 use std::rc::Rc;
 
+use bongos_checks_model::flaky::Platform;
+use bongos_pools_model::ItemState;
 use gpui::{App, Global, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ChecksError;
+
+/// Writes an item's state under the names it has always had, with `None` as `Missing`.
+mod legacy_item_state {
+    use bongos_pools_model::ItemState;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    enum Written {
+        Open,
+        Claimed,
+        Done,
+        Exhausted,
+        Closed,
+        Missing,
+    }
+
+    pub fn serialize<S: Serializer>(
+        state: &Option<ItemState>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match state {
+            Some(ItemState::Open) => Written::Open,
+            Some(ItemState::Claimed) => Written::Claimed,
+            Some(ItemState::Done) => Written::Done,
+            Some(ItemState::Exhausted) => Written::Exhausted,
+            Some(ItemState::Closed) => Written::Closed,
+            None => Written::Missing,
+        }
+        .serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<ItemState>, D::Error> {
+        Ok(match Written::deserialize(deserializer)? {
+            Written::Open => Some(ItemState::Open),
+            Written::Claimed => Some(ItemState::Claimed),
+            Written::Done => Some(ItemState::Done),
+            Written::Exhausted => Some(ItemState::Exhausted),
+            Written::Closed => Some(ItemState::Closed),
+            Written::Missing => None,
+        })
+    }
+}
 
 /// The refusal of every call while no fix queue is set.
 pub const NO_QUEUE: &str = "no fix queue is available";
@@ -23,16 +69,10 @@ pub struct Sighting {
     pub evidence: String,
     pub first_time: bool,
     pub note: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FlakyItemState {
-    Open,
-    Claimed,
-    Done,
-    Exhausted,
-    Closed,
-    Missing,
+    /// The platform the test was seen on; the default is left out of what is written, so a
+    /// sighting that names none reads as the default.
+    #[serde(default, skip_serializing_if = "Platform::is_default")]
+    pub platform: Platform,
 }
 
 /// A fix queue item.
@@ -41,7 +81,9 @@ pub struct ItemRef {
     pub queue: String,
     /// `queue#seq`.
     pub id: String,
-    pub state: FlakyItemState,
+    /// `None` when the item has no record. Written as the names `Open` to `Missing`.
+    #[serde(with = "legacy_item_state")]
+    pub state: Option<ItemState>,
     pub attempts: u32,
     pub sightings: u32,
 }

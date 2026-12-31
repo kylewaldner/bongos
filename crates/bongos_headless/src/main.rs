@@ -30,7 +30,6 @@ use std::path::PathBuf;
 use std::process::{self, ExitCode};
 
 use bongos_engine_cli::lanes_cli::WORDS;
-use bongos_engine_protocol::exit::ExitClass;
 use bongos_engine_start::reentry::{self, EngineHostRequest, Reentry};
 use bongos_shell_env::StartEnv;
 
@@ -241,7 +240,7 @@ fn run_askpass_if_invoked() {
         .collect();
     if let Some(socket) = reentry::askpass_socket(&argv) {
         askpass::main(&socket);
-        process::exit(ExitClass::Done.code());
+        process::exit(0);
     }
 }
 
@@ -252,7 +251,7 @@ fn run_words(words: &[String]) -> ExitCode {
         Ok(program) => program,
         Err(error) => {
             eprintln!("{PROGRAM}: cannot find this executable: {error}");
-            process::exit(ExitClass::Refused.code());
+            process::exit(1);
         }
     };
     let env = bongos_engine_cli::lanes_cli::RealEnv {
@@ -268,7 +267,7 @@ fn run_words(words: &[String]) -> ExitCode {
 #[cfg(not(unix))]
 fn run_words(_words: &[String]) -> ExitCode {
     eprintln!("{PROGRAM}: the lanes' words need a Unix system");
-    process::exit(ExitClass::Refused.code())
+    process::exit(1)
 }
 
 /// `--person-proof <plan document>`: the proof of a person the `github` words of a person's own

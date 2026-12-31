@@ -240,7 +240,7 @@ impl ChecksEngine {
     /// forwarder sends its commands to another process that holds the writer.
     pub(crate) fn deciding(&self, cx: &App) -> bool {
         TaskChecksSettings::get_global(cx).enabled
-            && !self.drained
+            && !self.is_drained()
             && ChecksForwarderRegistry::get(cx).is_none()
     }
 
@@ -400,7 +400,7 @@ impl ChecksEngine {
         hold: Option<HoldRow>,
         cx: &mut Context<Self>,
     ) {
-        if self.drained {
+        if self.is_drained() {
             return;
         }
         if let Some(followed) = self.decider.projects.get_mut(project) {

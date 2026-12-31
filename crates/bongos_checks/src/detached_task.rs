@@ -19,7 +19,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use bongos_checks_model::bundle::HistoryEntry;
 use bongos_checks_model::effective::run_set;
-use bongos_checks_model::flaky::FlakeHistory;
+use bongos_checks_model::flaky::{FlakeHistory, Platform, Registry};
 use bongos_project_repo::{Location, ProjectRepo, StateApplyHooks, StateStore, StateWriter};
 use gpui::App;
 use serde::{Deserialize, Serialize};
@@ -77,18 +77,28 @@ struct FrozenHistory {
     tests: BTreeMap<String, Vec<bool>>,
 }
 
-/// The TOML text [`open`] reads as `history`.
+/// A frozen history as it is read back: each test signature's outcomes, oldest first.
+pub type FrozenOutcomes = BTreeMap<String, Vec<bool>>;
+
+/// The TOML text [`open`] reads as `history`: each test is written under its signature on the
+/// default platform, as the store keeps it.
 pub fn history_toml(history: &FlakeHistory) -> String {
-    toml::to_string(&FrozenHistory {
-        tests: history.clone(),
-    })
-    .unwrap_or_default()
+    let tests = history
+        .iter()
+        .map(|(id, outcomes)| {
+            (
+                Registry::signature(id, Platform::default()),
+                outcomes.clone(),
+            )
+        })
+        .collect();
+    toml::to_string(&FrozenHistory { tests }).unwrap_or_default()
 }
 
 /// Parses a frozen history; empty text is an empty history.
-pub fn parse_history(text: &str) -> anyhow::Result<FlakeHistory> {
+pub fn parse_history(text: &str) -> anyhow::Result<FrozenOutcomes> {
     if text.trim().is_empty() {
-        return Ok(FlakeHistory::new());
+        return Ok(FrozenOutcomes::new());
     }
     let frozen: FrozenHistory = toml::from_str(text).context("parsing the frozen flake history")?;
     Ok(frozen.tests)
@@ -184,7 +194,7 @@ fn open_store(project: &ProjectRepo, spec: &EphemeralTask) -> anyhow::Result<Arc
 
 /// Appends each test's frozen outcomes to the empty store, keeping all of them, then starts the
 /// journal of what the run appends beyond them ([`appended`]).
-fn seed(state: &StateWriter, history: &FlakeHistory) -> anyhow::Result<()> {
+fn seed(state: &StateWriter, history: &FrozenOutcomes) -> anyhow::Result<()> {
     let outcomes: Vec<(String, bool)> = history
         .iter()
         .flat_map(|(signature, outcomes)| {

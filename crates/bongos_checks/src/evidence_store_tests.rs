@@ -1,11 +1,13 @@
+use bongos_checks_model::EvidenceRecord;
 use bongos_checks_model::evidence::StartedBy;
+use bongos_checks_model::flaky::Platform;
 use bongos_checks_model::verdict::Verdict;
 use tempfile::TempDir;
 
 use crate::evidence_store::{
-    DoneRecord, delete_done, delete_record, done_record, done_record_in, evidence_key,
-    evidence_prefix, landing_key, landing_prefix, next_generation, put_done, record_key,
-    scan_records, scan_records_in, scan_task_records, store_record, task_prefix,
+    DoneRecord, EVIDENCE_NAMESPACE, delete_done, delete_record, done_record, done_record_in,
+    evidence_key, evidence_prefix, landing_key, landing_prefix, next_generation, put_done,
+    record_key, scan_records, scan_records_in, scan_task_records, store_record, task_prefix,
 };
 use crate::test_support::{record, writer};
 
@@ -214,4 +216,52 @@ fn a_tasks_records_come_oldest_first_whatever_their_trees_keys() {
     let records = writer.read(|read| scan_task_records(read, "t1")).unwrap();
     let ids: Vec<&str> = records.iter().map(|record| record.id.as_str()).collect();
     assert_eq!(ids, [older.id.as_str(), newer.id.as_str()]);
+}
+
+const FIXTURE_EVIDENCE: &str =
+    include_str!("../../bongos_checks_model/test-fixtures/evidence_record.json");
+
+/// Stores `record` and reads back its row as written and the record it decodes to.
+fn stored_row(record: &EvidenceRecord) -> (toml::Value, EvidenceRecord) {
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    writer
+        .transact(|tx| store_record(tx, record).map(drop))
+        .unwrap();
+    let prefix = evidence_prefix(&record.task_id, &record.tree_key, &record.check);
+    let rows = writer
+        .read(|read| read.kv(EVIDENCE_NAMESPACE).scan(&prefix))
+        .unwrap();
+    let records = writer.read(|read| scan_records(read, &prefix)).unwrap();
+    assert_eq!((rows.len(), records.len()), (1, 1));
+    (
+        rows.into_iter().next().unwrap().1,
+        records.into_iter().next().unwrap(),
+    )
+}
+
+#[test]
+fn the_fixture_record_round_trips_byte_identically_through_the_store() {
+    let record: EvidenceRecord = serde_json::from_str(FIXTURE_EVIDENCE).unwrap();
+    assert_eq!(
+        record.platform,
+        Platform::LinuxX86_64,
+        "no field reads as linux"
+    );
+    let (row, read) = stored_row(&record);
+    assert!(row.get("platform").is_none(), "{row}");
+    assert_eq!(read, record);
+    assert_eq!(serde_json::to_string(&read).unwrap(), FIXTURE_EVIDENCE);
+}
+
+#[test]
+fn a_stored_record_of_another_platform_keeps_its_platform() {
+    let mut record: EvidenceRecord = serde_json::from_str(FIXTURE_EVIDENCE).unwrap();
+    record.platform = Platform::TestOther;
+    let (row, read) = stored_row(&record);
+    assert_eq!(
+        row.get("platform").and_then(toml::Value::as_str),
+        Some("test-other")
+    );
+    assert_eq!(read, record);
 }

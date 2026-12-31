@@ -30,7 +30,6 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use bongos_engine_protocol::exit::ExitClass;
 use bongos_hosted_model::cache_paths::{self, CACHE_MARKER, Roots};
 use serde_json::Value;
 
@@ -392,11 +391,11 @@ pub fn run_cache_place(
             request.profile,
             request.caches.len()
         ));
-        return ExitClass::Done.code();
+        return 0;
     };
     let Some(roots) = roots_of(env, request.write_roots.as_deref()) else {
         log("github cache-place: HOME is not set to an absolute path; nothing placed");
-        return ExitClass::Done.code();
+        return 0;
     };
     let base = env("GITHUB_WORKSPACE")
         .filter(|path| path.starts_with('/'))
@@ -414,14 +413,14 @@ pub fn run_cache_place(
         ));
     }
     if !placement.all_placed() {
-        return ExitClass::Done.code();
+        return 0;
     }
     if placement.placed.is_empty() {
         log(&format!(
             "cache `{}`: the cache lists no paths; nothing placed",
             cache.name
         ));
-        return ExitClass::Done.code();
+        return 0;
     }
     match env(OUTPUT_ENV).filter(|path| !path.is_empty()) {
         Some(path) => {
@@ -435,7 +434,7 @@ pub fn run_cache_place(
             "github cache-place: {OUTPUT_ENV} is not set; no output written"
         )),
     }
-    ExitClass::Done.code()
+    0
 }
 
 /// The calling process's half: the engine host's `answer`, then [`run_cache_place`]. A plan that

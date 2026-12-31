@@ -8,7 +8,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_checks_model::evidence::{EvidenceRecord, Params, TreeKind};
-use bongos_checks_model::flaky::{self, FlakyOutcome, TestOutcome, TestVerdict};
+use bongos_checks_model::flaky::{
+    self, FlakeId, FlakyOutcome, Platform, Registry, TestOutcome, TestVerdict,
+};
 use bongos_checks_model::verdict::{NoVerdictReason, Verdict};
 use bongos_project_repo::StateWriter;
 use futures::channel::oneshot;
@@ -17,12 +19,12 @@ use tempfile::TempDir;
 
 use crate::evidence_store::store_record;
 use crate::flaky_close::{
-    CANNOT_VERIFY, Closer, Closing, NO_EVIDENCE, RepeatError, Repeats, Sighting as Sighted, Target,
+    CANNOT_VERIFY, Closer, Closing, LatestSighting, NO_EVIDENCE, RepeatError, Repeats, Target,
     latest_sighting, passed_in_project_runs,
 };
 use crate::flaky_file::Filer;
 use crate::flaky_guard::{diff, proven, read_facts};
-use crate::flaky_seams::{FlakyItemState, FlakyQueue as _, Sighting};
+use crate::flaky_seams::{FlakyQueue as _, Sighting};
 use crate::flaky_state::{
     ChangeKind, ClosingRow, ClosingSource, SliceOf, WatchRow, get_closing, get_proof, get_watch,
     put_closing,
@@ -30,6 +32,7 @@ use crate::flaky_state::{
 use crate::run::Now;
 use crate::test_support::fakes::{FakeQueue, FakeRegistryRepo, FileStyle};
 use crate::test_support::{record, writer};
+use bongos_pools_model::ItemState;
 
 const PROJECT: &str = "project-1";
 const CHECK: &str = "tests";
@@ -54,7 +57,7 @@ fn now() -> Now {
 }
 
 fn signature() -> String {
-    flaky::signature(CHECK, RETRY)
+    Registry::signature(&FlakeId::new(CHECK, RETRY), Platform::default())
 }
 
 // The fake fix queue.
@@ -66,25 +69,25 @@ fn empty_queue() -> FakeQueue {
 }
 
 /// A queue holding `fixes#1` of the test's signature in `state`.
-fn queue_with(state: FlakyItemState) -> FakeQueue {
+fn queue_with(state: ItemState) -> FakeQueue {
     empty_queue().with_item(&signature(), state)
 }
 
 /// What the tests ask of the queue's `fixes#1`.
 trait ItemOne {
     /// The state and attempts of `fixes#1`.
-    fn item_now(&self) -> (FlakyItemState, u32);
-    fn set_state(&self, to: FlakyItemState);
+    fn item_now(&self) -> (ItemState, u32);
+    fn set_state(&self, to: ItemState);
     /// A new sighting of the test, as filing makes it: a `Done` item reopens with an attempt.
     fn sight(&self);
 }
 
 impl ItemOne for FakeQueue {
-    fn item_now(&self) -> (FlakyItemState, u32) {
+    fn item_now(&self) -> (ItemState, u32) {
         self.item_state(ITEM)
     }
 
-    fn set_state(&self, to: FlakyItemState) {
+    fn set_state(&self, to: ItemState) {
         self.set_item_state(ITEM, to);
     }
 
@@ -99,6 +102,7 @@ impl ItemOne for FakeQueue {
             evidence: "fail-2".to_string(),
             first_time: false,
             note: None,
+            platform: bongos_checks_model::flaky::Platform::default(),
         };
         drop(self.file(QUEUE, &sighting));
     }
@@ -115,7 +119,9 @@ trait MasterEntry {
 
 impl MasterEntry for FakeRegistryRepo {
     fn has_entry(&self) -> bool {
-        self.master().lookup(CHECK, RETRY).is_some()
+        self.master()
+            .lookup(&FlakeId::new(CHECK, RETRY), Platform::default())
+            .is_some()
     }
 }
 
@@ -313,7 +319,7 @@ fn engine_without_sighting(repo: &FakeRegistryRepo, queue: &FakeQueue) -> Fixtur
 fn fixture() -> Fixture {
     engine(
         &FakeRegistryRepo::land_into_master(&registered()),
-        &queue_with(FlakyItemState::Done),
+        &queue_with(ItemState::Done),
     )
 }
 
@@ -388,7 +394,7 @@ async fn ten_passing_repeats_remove_the_entry_and_close_the_item(cx: &mut TestAp
             "flaky test passed 10 repeat runs".to_string()
         )]
     );
-    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Closed, 0));
+    assert_eq!(fixture.queue.item_now(), (ItemState::Closed, 0));
     assert_eq!(fixture.closing(), None);
     let proof = fixture
         .state
@@ -413,7 +419,7 @@ async fn a_failure_on_run_4_reopens_the_item_with_an_attempt_and_keeps_the_entry
     assert_eq!(ended, self::ended(Closing::Reopened(why.clone())));
     assert_eq!(fixture.repeats.runs(), 4);
     assert_eq!(fixture.queue.reopens(), [(ITEM.to_string(), why)]);
-    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Open, 1));
+    assert_eq!(fixture.queue.item_now(), (ItemState::Open, 1));
     assert!(fixture.repo.has_entry());
     assert_eq!(fixture.repo.landed(), 0);
     assert!(fixture.queue.closes().is_empty());
@@ -435,7 +441,7 @@ async fn a_sighting_that_reopens_the_item_during_the_repeats_leaves_entry_and_op
     assert!(fixture.repo.has_entry());
     assert_eq!(fixture.repo.landed(), 0);
     assert!(fixture.queue.closes().is_empty());
-    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Open, 1));
+    assert_eq!(fixture.queue.item_now(), (ItemState::Open, 1));
     assert_eq!(fixture.closing(), None, "the closing record is dropped");
 }
 
@@ -446,7 +452,7 @@ async fn a_reread_seeing_more_attempts_stops_without_removing_or_closing(cx: &mu
     let queue = fixture.queue.clone();
     fixture.repeats.at_run(5, move || {
         queue.sight();
-        queue.set_state(FlakyItemState::Done);
+        queue.set_state(ItemState::Done);
     });
 
     let ended = fixture.pass(&mut cx.to_async()).await;
@@ -455,7 +461,7 @@ async fn a_reread_seeing_more_attempts_stops_without_removing_or_closing(cx: &mu
     assert!(fixture.repo.has_entry());
     assert_eq!(fixture.repo.landed(), 0);
     assert!(fixture.queue.closes().is_empty());
-    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Done, 1));
+    assert_eq!(fixture.queue.item_now(), (ItemState::Done, 1));
     assert_eq!(fixture.closing(), None);
 }
 
@@ -472,7 +478,7 @@ async fn a_reopen_right_after_the_landing_leaves_the_item_open(cx: &mut TestAppC
     // entry again as a first-time flake.
     assert!(!fixture.repo.has_entry());
     assert!(fixture.queue.closes().is_empty());
-    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Open, 1));
+    assert_eq!(fixture.queue.item_now(), (ItemState::Open, 1));
     assert_eq!(fixture.closing(), None);
 }
 
@@ -482,7 +488,7 @@ async fn a_crash_after_the_landing_closes_the_item_on_the_next_pass(cx: &mut Tes
     // the item still done.
     let fixture = engine(
         &FakeRegistryRepo::land_into_master(EMPTY),
-        &queue_with(FlakyItemState::Done),
+        &queue_with(ItemState::Done),
     );
     fixture.write_closing(0);
 
@@ -548,7 +554,7 @@ async fn a_failed_landing_is_retried_on_the_next_pass_from_the_closing_record(
         "{first:?}"
     );
     assert!(fixture.repo.has_entry());
-    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Done, 0));
+    assert_eq!(fixture.queue.item_now(), (ItemState::Done, 0));
     let row = fixture.closing().expect("the closing record stays");
     assert_eq!(row.record_ids.len(), 10);
     assert_eq!(row.attempts, 0);
@@ -576,7 +582,7 @@ async fn a_failed_close_is_retried_on_the_next_pass_from_the_closing_record(
         "{first:?}"
     );
     assert!(!fixture.repo.has_entry());
-    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Done, 0));
+    assert_eq!(fixture.queue.item_now(), (ItemState::Done, 0));
     assert!(fixture.closing().is_some());
 
     let second = fixture.pass(&mut cx.to_async()).await;
@@ -622,7 +628,7 @@ async fn a_task_that_is_gone_leaves_the_item_done_with_its_note(cx: &mut TestApp
         fixture.queue.notes(),
         [(ITEM.to_string(), CANNOT_VERIFY.to_string())]
     );
-    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Done, 0));
+    assert_eq!(fixture.queue.item_now(), (ItemState::Done, 0));
     assert!(fixture.repo.has_entry());
     assert_eq!(fixture.repeats.runs(), 0);
     assert!(fixture.queue.reopens().is_empty());
@@ -659,7 +665,7 @@ async fn a_note_that_failed_to_write_is_written_by_the_next_pass(cx: &mut TestAp
 async fn no_evidence_of_a_sighting_leaves_the_item_done_with_its_note(cx: &mut TestAppContext) {
     let unknown = engine_without_sighting(
         &FakeRegistryRepo::land_into_master(&registered()),
-        &queue_with(FlakyItemState::Done),
+        &queue_with(ItemState::Done),
     );
     unknown.queue.note_failures(1);
 
@@ -680,7 +686,7 @@ async fn no_evidence_of_a_sighting_leaves_the_item_done_with_its_note(cx: &mut T
         unknown.queue.notes(),
         [(ITEM.to_string(), NO_EVIDENCE.to_string())]
     );
-    assert_eq!(unknown.queue.item_now(), (FlakyItemState::Done, 0));
+    assert_eq!(unknown.queue.item_now(), (ItemState::Done, 0));
     assert!(unknown.queue.reopens().is_empty());
     assert!(unknown.queue.closes().is_empty());
 }
@@ -694,7 +700,7 @@ async fn a_busy_task_is_retried_after_its_run(cx: &mut TestAppContext) {
 
     assert_eq!(ended, self::ended(Closing::Busy));
     assert_eq!(fixture.repeats.runs(), 0);
-    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Done, 0));
+    assert_eq!(fixture.queue.item_now(), (ItemState::Done, 0));
     assert!(fixture.closer.run_ended("other-task").is_empty());
 
     // The task's run ends: its project's closing is due, once.
@@ -719,7 +725,7 @@ async fn a_repeat_with_no_verdict_stops_without_reopening_or_closing(cx: &mut Te
         "{ended:?}"
     );
     assert_eq!(fixture.repeats.runs(), 2);
-    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Done, 0));
+    assert_eq!(fixture.queue.item_now(), (ItemState::Done, 0));
     assert!(fixture.queue.reopens().is_empty());
     assert!(fixture.repo.has_entry());
     assert_eq!(fixture.closing(), None);
@@ -727,7 +733,7 @@ async fn a_repeat_with_no_verdict_stops_without_reopening_or_closing(cx: &mut Te
 
 #[gpui::test]
 async fn no_done_item_or_no_registry_does_nothing(cx: &mut TestAppContext) {
-    for queue in [empty_queue(), queue_with(FlakyItemState::Open)] {
+    for queue in [empty_queue(), queue_with(ItemState::Open)] {
         let fixture = engine(&FakeRegistryRepo::land_into_master(&registered()), &queue);
         assert!(fixture.pass(&mut cx.to_async()).await.is_empty());
         assert_eq!(fixture.repeats.runs(), 0);
@@ -736,14 +742,14 @@ async fn no_done_item_or_no_registry_does_nothing(cx: &mut TestAppContext) {
     // A done item whose test has no entry is not the closer's.
     let unregistered = engine(
         &FakeRegistryRepo::land_into_master(EMPTY),
-        &queue_with(FlakyItemState::Done),
+        &queue_with(ItemState::Done),
     );
     assert!(unregistered.pass(&mut cx.to_async()).await.is_empty());
     assert_eq!(unregistered.repeats.runs(), 0);
     // No registry at master.
     let no_registry = FakeRegistryRepo::land_into_master(EMPTY);
     no_registry.set_master(None);
-    let none = engine(&no_registry, &queue_with(FlakyItemState::Done));
+    let none = engine(&no_registry, &queue_with(ItemState::Done));
     assert!(none.pass(&mut cx.to_async()).await.is_empty());
     assert_eq!(none.repeats.runs(), 0);
     assert!(none.queue.closes().is_empty());
@@ -833,7 +839,7 @@ async fn the_closer_skips_a_project_run_sighting_and_verifies_on_the_task_sighti
 async fn only_project_run_sightings_leave_the_item_done_with_no_evidence(cx: &mut TestAppContext) {
     let fixture = engine_without_sighting(
         &FakeRegistryRepo::land_into_master(&registered()),
-        &queue_with(FlakyItemState::Done),
+        &queue_with(ItemState::Done),
     );
     fixture
         .state
@@ -848,7 +854,7 @@ async fn only_project_run_sightings_leave_the_item_done_with_no_evidence(cx: &mu
         fixture.queue.notes(),
         [(ITEM.to_string(), NO_EVIDENCE.to_string())]
     );
-    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Done, 0));
+    assert_eq!(fixture.queue.item_now(), (ItemState::Done, 0));
     assert!(fixture.queue.reopens().is_empty());
     assert!(fixture.queue.closes().is_empty());
     assert!(fixture.repo.has_entry());
@@ -865,6 +871,7 @@ fn the_latest_sighting_is_a_project_run_only_when_the_setting_is_on() {
         first_seen: None,
         evidence: Vec::new(),
         item: Some(ITEM.to_string()),
+        platform: Platform::default(),
         line: 1,
     };
     let mut task = sighting_record();
@@ -884,11 +891,11 @@ fn the_latest_sighting_is_a_project_run_only_when_the_setting_is_on() {
         .unwrap();
     assert_eq!(
         latest_sighting(&state, &entry, false),
-        Some(Sighted::Task(TASK.to_string()))
+        Some(LatestSighting::Task(TASK.to_string()))
     );
     assert_eq!(
         latest_sighting(&state, &entry, true),
-        Some(Sighted::ProjectRun {
+        Some(LatestSighting::ProjectRun {
             check: CHECK.to_string(),
             slice: Some(SliceOf {
                 fan: "review#1".to_string(),
@@ -969,7 +976,7 @@ fn project_fixture(cx: &mut TestAppContext, on: bool) -> Fixture {
     project_close(cx, on);
     let fixture = engine_without_sighting(
         &FakeRegistryRepo::land_into_master(&registered()),
-        &queue_with(FlakyItemState::Done),
+        &queue_with(ItemState::Done),
     );
     fixture.store(&slice_sighting());
     fixture
@@ -1034,7 +1041,7 @@ async fn ten_passing_slice_runs_close_with_the_project_runs_text(cx: &mut TestAp
         fixture.queue.closes(),
         [(ITEM.to_string(), passed_in_project_runs(10))]
     );
-    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Closed, 0));
+    assert_eq!(fixture.queue.item_now(), (ItemState::Closed, 0));
     assert_eq!(fixture.watch(), None);
     assert_eq!(fixture.closing(), None);
 }
@@ -1060,7 +1067,7 @@ async fn nine_passing_slice_runs_do_not_close(cx: &mut TestAppContext) {
     assert!(fixture.queue.closes().is_empty());
     assert!(fixture.repo.has_entry());
     assert_eq!(fixture.repo.landed(), 0);
-    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Done, 0));
+    assert_eq!(fixture.queue.item_now(), (ItemState::Done, 0));
     assert_eq!(fixture.closing(), None);
     assert_eq!(
         fixture.queue.notes(),
@@ -1124,7 +1131,7 @@ async fn a_reopened_item_drops_the_watch(cx: &mut TestAppContext) {
     assert_eq!(fixture.watch(), None);
 
     // Done again with an attempt more: a new watch begins after the newest record.
-    fixture.queue.set_state(FlakyItemState::Done);
+    fixture.queue.set_state(ItemState::Done);
     assert_eq!(
         fixture.pass(&mut cx.to_async()).await,
         ended(Closing::Watching(0))
@@ -1224,7 +1231,7 @@ async fn with_the_setting_off_a_project_run_sighting_keeps_no_evidence(cx: &mut 
     assert_eq!(fixture.watch(), None);
     assert_eq!(fixture.closing(), None);
     assert!(fixture.repo.has_entry());
-    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Done, 0));
+    assert_eq!(fixture.queue.item_now(), (ItemState::Done, 0));
 }
 
 #[gpui::test]

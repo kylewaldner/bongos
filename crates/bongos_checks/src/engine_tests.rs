@@ -2,6 +2,7 @@
 //! trees and the pools, with a counter for time. No test starts an agent or calls a model, and
 //! none depends on the calendar.
 
+use bongos_checks_model::flaky::{FlakeId, Platform, Registry};
 use std::cell::RefCell;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -1587,7 +1588,7 @@ pub(crate) fn owed_in(cx: &mut TestAppContext, writer: &StateWriter) -> FakeQueu
         item: None,
         sent: None,
     };
-    let signature = bongos_checks_model::flaky::signature("suite", OTHER);
+    let signature = Registry::signature(&FlakeId::new("suite", OTHER), Platform::default());
     writer
         .transact(|tx| crate::flaky_state::put_pending(tx, &signature, &row))
         .unwrap();

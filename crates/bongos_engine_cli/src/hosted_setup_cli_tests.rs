@@ -6,7 +6,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
 
 use bongos_approvals::keys::{ApprovalKeyStore as _, FakeKeyStore, KeyPair};
 use bongos_approvals::person_command::{AcquireSettings, NoPairing, acquire, proof_policy};
@@ -14,7 +13,6 @@ use bongos_approvals_model::{
     FixedApprovers, FixedKey, ProofMethod, ProofVerb, ProtectedChangeStatement,
     SignedProtectedChange,
 };
-use bongos_engine_protocol::command::CliCommand;
 use bongos_hosted_model::setup::ExitClass;
 use bongos_project_repo_model::checks::ApprovalPolicy;
 use chrono::{DateTime, Utc};
@@ -23,9 +21,8 @@ use serde_json::{Value, json};
 
 use super::{DECLINED, HEADLESS_OFF, spell_hand_over, spell_set_up};
 use crate::lanes_cli::{
-    CheckoutInfo, EXIT_DONE, EXIT_HOST_START, EXIT_PENDING, EXIT_REFUSED, EXIT_USAGE, Machine,
-    Outcome, PersonProof, ProjectRef, ProofFailure, ReadOutput, RequestError, Session,
-    StartFailure, Writer, WriterInfo, execute,
+    EXIT_DONE, EXIT_HOST_START, EXIT_PENDING, EXIT_REFUSED, EXIT_USAGE, Env, Outcome, PersonProof,
+    ProjectRef, ProofFailure, ReadOutput, RequestError, Session, StartFailure, WriterInfo, execute,
 };
 
 const APPROVER: &str = "alice";
@@ -146,7 +143,7 @@ impl Fake {
     }
 }
 
-impl Machine for Fake {
+impl Env for Fake {
     fn lanes_enabled(&self) -> bool {
         true
     }
@@ -167,64 +164,6 @@ impl Machine for Fake {
         PathBuf::from("/elsewhere")
     }
 
-    fn work_enabled(&self) -> bool {
-        true
-    }
-
-    fn project_repository_enabled(&self) -> bool {
-        true
-    }
-
-    fn checkout_under_github(&self, _project: &ProjectRef) -> Option<bool> {
-        self.under_github
-    }
-
-    fn now(&self) -> String {
-        "2027-01-15T09:00:00+00:00".to_string()
-    }
-
-    fn record_miss(&self, _line: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn github_setup_headless(&self) -> bool {
-        self.headless
-    }
-
-    fn ask(&self, question: &str) -> Option<String> {
-        self.log.borrow_mut().push(format!("ask {question}"));
-        self.answer.clone()
-    }
-
-    fn var(&self, name: &str) -> Option<String> {
-        self.vars.get(name).cloned()
-    }
-
-    fn show(&self, text: &str) -> bool {
-        if self.shows {
-            self.log.borrow_mut().push(format!("show {text}"));
-        }
-        self.shows
-    }
-
-    fn checkout(&self, _dir: &Path) -> Option<CheckoutInfo> {
-        None
-    }
-
-    fn runner_settings(&self, _project: &ProjectRef) -> Option<Value> {
-        None
-    }
-
-    fn github_lanes_enabled(&self) -> bool {
-        true
-    }
-
-    fn github_job_budget(&self) -> bool {
-        true
-    }
-}
-
-impl Writer for Fake {
     fn writer(&self, _project: &ProjectRef) -> Option<WriterInfo> {
         None
     }
@@ -267,6 +206,35 @@ impl Writer for Fake {
         self.apply.clone()
     }
 
+    fn work_enabled(&self) -> bool {
+        true
+    }
+
+    fn project_repository_enabled(&self) -> bool {
+        true
+    }
+
+    fn checkout_under_github(&self, _project: &ProjectRef) -> Option<bool> {
+        self.under_github
+    }
+
+    fn now(&self) -> String {
+        "2027-01-15T09:00:00+00:00".to_string()
+    }
+
+    fn record_miss(&self, _line: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn github_setup_headless(&self) -> bool {
+        self.headless
+    }
+
+    fn ask(&self, question: &str) -> Option<String> {
+        self.log.borrow_mut().push(format!("ask {question}"));
+        self.answer.clone()
+    }
+
     fn person_proof(
         &self,
         _project: &ProjectRef,
@@ -281,6 +249,17 @@ impl Writer for Fake {
             return Err(ProofFailure::NotStarted(text.clone()));
         }
         sign(statement(), self.store_unavailable, &self.process_env)
+    }
+
+    fn var(&self, name: &str) -> Option<String> {
+        self.vars.get(name).cloned()
+    }
+
+    fn show(&self, text: &str) -> bool {
+        if self.shows {
+            self.log.borrow_mut().push(format!("show {text}"));
+        }
+        self.shows
     }
 }
 
@@ -729,8 +708,7 @@ impl HandHost {
 struct HandSession(Rc<HandHost>);
 
 impl Session for HandSession {
-    fn request(&self, command: &CliCommand, _timeout: Duration) -> Result<Value, RequestError> {
-        let command = serde_json::to_value(command).unwrap();
+    fn request(&self, command: Value) -> Result<Value, RequestError> {
         let host = &self.0;
         host.requests.borrow_mut().push(command.clone());
         let payload = &command["extension"]["payload"];
@@ -807,7 +785,7 @@ impl HandFake {
     }
 }
 
-impl Machine for HandFake {
+impl Env for HandFake {
     fn lanes_enabled(&self) -> bool {
         true
     }
@@ -834,61 +812,6 @@ impl Machine for HandFake {
         PathBuf::from("/elsewhere")
     }
 
-    fn work_enabled(&self) -> bool {
-        true
-    }
-
-    fn project_repository_enabled(&self) -> bool {
-        true
-    }
-
-    fn now(&self) -> String {
-        "2027-01-15T09:00:00+00:00".to_string()
-    }
-
-    fn record_miss(&self, _line: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn github_setup_headless(&self) -> bool {
-        self.headless
-    }
-
-    fn ask(&self, question: &str) -> Option<String> {
-        self.log.borrow_mut().push(format!("ask {question}"));
-        self.answer.clone()
-    }
-
-    fn var(&self, _name: &str) -> Option<String> {
-        None
-    }
-
-    fn checkout(&self, _dir: &Path) -> Option<CheckoutInfo> {
-        None
-    }
-
-    fn runner_settings(&self, _project: &ProjectRef) -> Option<Value> {
-        None
-    }
-
-    fn checkout_under_github(&self, _project: &ProjectRef) -> Option<bool> {
-        None
-    }
-
-    fn show(&self, _text: &str) -> bool {
-        false
-    }
-
-    fn github_lanes_enabled(&self) -> bool {
-        true
-    }
-
-    fn github_job_budget(&self) -> bool {
-        true
-    }
-}
-
-impl Writer for HandFake {
     // A host of another process serves the project, so none is started or stopped.
     fn writer(&self, _project: &ProjectRef) -> Option<WriterInfo> {
         Some(WriterInfo {
@@ -916,6 +839,31 @@ impl Writer for HandFake {
         panic!("the hand over uses no read mode");
     }
 
+    fn work_enabled(&self) -> bool {
+        true
+    }
+
+    fn project_repository_enabled(&self) -> bool {
+        true
+    }
+
+    fn now(&self) -> String {
+        "2027-01-15T09:00:00+00:00".to_string()
+    }
+
+    fn record_miss(&self, _line: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn github_setup_headless(&self) -> bool {
+        self.headless
+    }
+
+    fn ask(&self, question: &str) -> Option<String> {
+        self.log.borrow_mut().push(format!("ask {question}"));
+        self.answer.clone()
+    }
+
     fn person_proof(
         &self,
         _project: &ProjectRef,
@@ -930,13 +878,8 @@ impl Writer for HandFake {
         sign(hand_statement(), self.store_unavailable, &HashMap::new())
     }
 
-    fn read_mode_input(
-        &self,
-        _project: &ProjectRef,
-        _args: &[String],
-        _input: &str,
-    ) -> Result<ReadOutput, String> {
-        Err("this program cannot hand a proof line to the read mode".to_string())
+    fn var(&self, _name: &str) -> Option<String> {
+        None
     }
 }
 

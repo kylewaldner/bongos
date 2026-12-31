@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 
+use sha2::{Digest as _, Sha256};
+
 use crate::decl::FlakyPolicy;
 use crate::evidence::{EvidenceRecord, Params, Scope, StartedBy};
 use crate::evidence_tests::record;
 use crate::flaky::{
-    ClassifyInput, FlakeHistory, ItemStatus, PlanInput, Registry, Rerun, RerunPlan, RerunResult,
-    SliceOf, TestVerdict, WatchRow, classify, over_threshold, parse, plan_reruns, rows, signature,
-    watch_pass, watch_result,
+    ClassifyInput, FlakeHistory, FlakeId, ItemStatus, PlanInput, Platform, Registry, Rerun,
+    RerunPlan, RerunResult, SliceOf, TestVerdict, WatchRow, classify, over_threshold, parse,
+    plan_reruns, rows, watch_pass, watch_result,
 };
 use crate::verdict::Verdict;
 
@@ -101,26 +103,59 @@ fn text_that_is_not_toml_gives_an_empty_registry() {
 #[test]
 fn lookup_matches_only_byte_equal_strings() {
     let (registry, _) = parse(FULL);
-    assert!(registry.lookup("unit", "crate::b").is_some());
-    assert!(registry.lookup("unit", "crate::b ").is_none());
-    assert!(registry.lookup("unit", "Crate::b").is_none());
-    assert!(registry.lookup("unit", "crate::").is_none());
-    assert!(registry.lookup("Unit", "crate::b").is_none());
+    assert!(
+        registry
+            .lookup(&FlakeId::new("unit", "crate::b"), Platform::default())
+            .is_some()
+    );
+    assert!(
+        registry
+            .lookup(&FlakeId::new("unit", "crate::b "), Platform::default())
+            .is_none()
+    );
+    assert!(
+        registry
+            .lookup(&FlakeId::new("unit", "Crate::b"), Platform::default())
+            .is_none()
+    );
+    assert!(
+        registry
+            .lookup(&FlakeId::new("unit", "crate::"), Platform::default())
+            .is_none()
+    );
+    assert!(
+        registry
+            .lookup(&FlakeId::new("Unit", "crate::b"), Platform::default())
+            .is_none()
+    );
 }
 
 #[test]
 fn the_same_key_under_two_checks_is_two_entries() {
     let (registry, _) = parse(FULL);
-    let unit = registry.lookup("unit", "crate::a::slow").unwrap();
-    let smoke = registry.lookup("smoke", "crate::a::slow").unwrap();
+    let unit = registry
+        .lookup(&FlakeId::new("unit", "crate::a::slow"), Platform::default())
+        .unwrap();
+    let smoke = registry
+        .lookup(
+            &FlakeId::new("smoke", "crate::a::slow"),
+            Platform::default(),
+        )
+        .unwrap();
     assert_ne!(unit.line, smoke.line);
 }
 
 #[test]
 fn the_signature_is_stable_and_differs_by_check() {
-    let sig = signature("unit", "crate::a");
-    assert_eq!(sig, signature("unit", "crate::a"));
-    assert_ne!(sig, signature("smoke", "crate::a"));
+    let sig = Registry::signature(&FlakeId::new("unit", "crate::a"), Platform::default());
+    assert_eq!(
+        sig,
+        Registry::signature(&FlakeId::new("unit", "crate::a"), Platform::default())
+    );
+    assert_ne!(
+        sig,
+        Registry::signature(&FlakeId::new("smoke", "crate::a"), Platform::default())
+    );
     assert!(sig.starts_with("flaky-"));
     let hex = &sig["flaky-".len()..];
     assert_eq!(hex.len(), 16);
@@ -187,7 +222,10 @@ fn outcome_of(verdicts: Vec<TestVerdict>) -> crate::flaky::FlakyOutcome {
             .map(|(i, verdict)| crate::flaky::TestOutcome {
                 check: "unit".to_string(),
                 key: format!("k{i}"),
-                signature: signature("unit", &format!("k{i}")),
+                signature: Registry::signature(
+                    &FlakeId::new("unit", &format!("k{i}")),
+                    Platform::default(),
+                ),
                 verdict,
             })
             .collect(),
@@ -222,7 +260,7 @@ fn known_first_time_and_not_rerun_clear_and_are_noted() {
     let outcome = outcome_of(verdicts);
     assert_eq!(
         outcome.tests[0].signature,
-        signature("unit", "k0"),
+        Registry::signature(&FlakeId::new("unit", "k0"), Platform::default()),
         "helper signature"
     );
     let named = classify(ClassifyInput {
@@ -235,7 +273,10 @@ fn known_first_time_and_not_rerun_clear_and_are_noted() {
         tip: &tip,
         base: &base,
     });
-    assert_eq!(named.tests[0].signature, signature("unit", "a"));
+    assert_eq!(
+        named.tests[0].signature,
+        Registry::signature(&FlakeId::new("unit", "a"), Platform::default())
+    );
     assert!(named.clears(&failing));
     assert!(!named.blocks_accepting());
     assert_eq!(
@@ -435,7 +476,7 @@ fn a_registered_test_over_the_rate_threshold_is_not_accepted() {
 
     let registry = registry(&["a"]);
     let history: FlakeHistory =
-        BTreeMap::from([(signature("unit", "a"), vec![true, true, true, false])]);
+        BTreeMap::from([(FlakeId::new("unit", "a"), vec![true, true, true, false])]);
     let failing = keys(&["a"]);
     let verdicts = run(
         &failing,
@@ -466,11 +507,12 @@ fn a_registered_test_over_the_rate_threshold_is_not_accepted() {
 #[test]
 fn rows_list_each_entry_with_its_item_state_and_recent_flakes() {
     let (registry, _) = parse(FULL);
-    let slow = signature("unit", "crate::a::slow");
+    let slow = Registry::signature(&FlakeId::new("unit", "crate::a::slow"), Platform::default());
     let items = BTreeMap::from([(slow.clone(), ItemStatus::Claimed)]);
     let mut outcomes = vec![false; 16];
     outcomes.extend([true, true, true, true]);
-    let histories: FlakeHistory = BTreeMap::from([(slow.clone(), outcomes)]);
+    let histories: FlakeHistory =
+        BTreeMap::from([(FlakeId::new("unit", "crate::a::slow"), outcomes)]);
 
     let listed = rows(&registry, &items, &histories);
 
@@ -623,4 +665,165 @@ fn a_watched_record_failing_the_key_is_a_fail_of_the_watch() {
     assert!(!watch_pass(&slice, &fail, "x"));
     fail.check = "smoke".to_string();
     assert_eq!(watch_result(&slice, &fail, "x"), None, "another check");
+}
+
+const FIXTURE_REGISTRY: &str = include_str!("../test-fixtures/flaky_registry.toml");
+const FIXTURE_EVIDENCE: &str = include_str!("../test-fixtures/evidence_record.json");
+const FIXTURE_SIGNATURES: &str = include_str!("../test-fixtures/flaky_signatures.tsv");
+
+#[test]
+fn fixture_registry_parses_to_its_entries_without_findings() {
+    let (registry, findings) = parse(FIXTURE_REGISTRY);
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_eq!(registry.queue, "fixes");
+    assert_eq!(registry.tests.len(), 2);
+    let slow = registry
+        .lookup(&FlakeId::new("unit", "crate::a::slow"), Platform::default())
+        .unwrap();
+    assert_eq!(slow.group.as_deref(), Some("timing"));
+    assert_eq!(slow.first_seen.as_deref(), Some("first run"));
+    assert_eq!(slow.evidence, ["run 1", "run 2"]);
+    assert_eq!(slow.item.as_deref(), Some("FIX-1"));
+    let bare = registry
+        .lookup(&FlakeId::new("unit", "crate::b"), Platform::default())
+        .unwrap();
+    assert_eq!(bare.group, None);
+    assert!(bare.evidence.is_empty());
+}
+
+#[test]
+fn fixture_evidence_record_round_trips_byte_identically() {
+    let record: EvidenceRecord = serde_json::from_str(FIXTURE_EVIDENCE).unwrap();
+    assert_eq!(serde_json::to_string(&record).unwrap(), FIXTURE_EVIDENCE);
+}
+
+#[test]
+fn fixture_evidence_record_without_a_platform_reads_as_linux_and_writes_none() {
+    let record: EvidenceRecord = serde_json::from_str(FIXTURE_EVIDENCE).unwrap();
+    assert_eq!(record.platform, Platform::LinuxX86_64);
+    let written = serde_json::to_string(&record).unwrap();
+    assert!(!written.contains("platform"), "{written}");
+}
+
+#[test]
+fn evidence_record_of_another_platform_writes_its_platform() {
+    let mut record: EvidenceRecord = serde_json::from_str(FIXTURE_EVIDENCE).unwrap();
+    record.platform = Platform::TestOther;
+    let written = serde_json::to_string(&record).unwrap();
+    assert!(
+        written.contains(r#","platform":"test-other","output":"#),
+        "{written}"
+    );
+    assert_eq!(
+        serde_json::from_str::<EvidenceRecord>(&written).unwrap(),
+        record
+    );
+}
+
+#[test]
+fn signature_of_another_platform_hashes_its_stable_name() {
+    let id = FlakeId::new("unit", "crate::b");
+    let mut hasher = Sha256::new();
+    hasher.update(b"unit\0crate::b\0test-other");
+    let digest = hasher.finalize();
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        Registry::signature(&id, Platform::TestOther),
+        format!("flaky-{hex}")
+    );
+}
+
+#[test]
+fn fixture_signatures_match_the_current_signature() {
+    let mut lines = 0;
+    for line in FIXTURE_SIGNATURES.lines() {
+        let [check, key, sig] = line.split('\t').collect::<Vec<_>>()[..] else {
+            panic!("bad fixture line {line:?}");
+        };
+        assert_eq!(
+            Registry::signature(&FlakeId::new(check, key), Platform::default()),
+            sig
+        );
+        lines += 1;
+    }
+    assert_eq!(lines, 3);
+}
+
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct WithPlatform {
+    id: String,
+    #[serde(default, skip_serializing_if = "Platform::is_default")]
+    platform: Platform,
+}
+
+#[test]
+fn platform_defaults_to_linux_x86_64_and_is_omitted_when_default() {
+    assert_eq!(Platform::default(), Platform::LinuxX86_64);
+    assert!(Platform::default().is_default());
+    let read: WithPlatform = serde_json::from_str(r#"{"id":"a"}"#).unwrap();
+    assert_eq!(read.platform, Platform::LinuxX86_64);
+    assert_eq!(serde_json::to_string(&read).unwrap(), r#"{"id":"a"}"#);
+}
+
+#[test]
+fn platform_explicit_form_reads_and_its_name_is_stable() {
+    let read: WithPlatform =
+        serde_json::from_str(r#"{"id":"a","platform":"linux-x86_64"}"#).unwrap();
+    assert_eq!(read.platform, Platform::LinuxX86_64);
+    assert_eq!(
+        serde_json::to_string(&Platform::LinuxX86_64).unwrap(),
+        r#""linux-x86_64""#
+    );
+}
+
+#[test]
+fn flake_id_round_trips_and_orders_by_check_then_key() {
+    let id = FlakeId {
+        check: "unit".into(),
+        key: "crate::a".into(),
+    };
+    let json = serde_json::to_string(&id).unwrap();
+    assert_eq!(json, r#"{"check":"unit","key":"crate::a"}"#);
+    assert_eq!(serde_json::from_str::<FlakeId>(&json).unwrap(), id);
+    let later = FlakeId {
+        check: "unit".into(),
+        key: "crate::b".into(),
+    };
+    assert!(id < later);
+}
+
+#[test]
+fn registry_lookup_ignores_an_entry_of_another_platform() {
+    let (mut registry, _) = parse(FIXTURE_REGISTRY);
+    let id = FlakeId::new("unit", "crate::b");
+    assert!(registry.lookup(&id, Platform::default()).is_some());
+    assert!(registry.lookup(&id, Platform::TestOther).is_none());
+    for entry in &mut registry.tests {
+        entry.platform = Platform::TestOther;
+    }
+    assert!(registry.lookup(&id, Platform::default()).is_none());
+    assert!(registry.lookup(&id, Platform::TestOther).is_some());
+}
+
+#[test]
+fn registry_default_signature_is_the_recorded_string() {
+    let id = FlakeId::new("unit", "crate::b");
+    assert_eq!(
+        Registry::signature(&id, Platform::default()),
+        "flaky-1b4333244dbb7e97"
+    );
+    assert_ne!(
+        Registry::signature(&id, Platform::TestOther),
+        Registry::signature(&id, Platform::default())
+    );
+}
+
+#[test]
+fn empty_registry_finds_nothing() {
+    let registry = Registry::default();
+    assert!(
+        registry
+            .lookup(&FlakeId::new("unit", "crate::b"), Platform::default())
+            .is_none()
+    );
 }

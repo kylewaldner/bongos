@@ -199,7 +199,7 @@ async fn first_use_with_no_meta_refuses_writes(cx: &mut TestAppContext) {
     let error = store
         .append(LedgerAppend {
             engine: EngineId::new("engine-a").unwrap(),
-            entries: vec!["first".to_string()],
+            entry: "first".to_string(),
         })
         .await
         .unwrap_err();
@@ -228,7 +228,7 @@ async fn an_unreachable_remote_leaves_local_state_untouched(cx: &mut TestAppCont
     let error = store
         .append(LedgerAppend {
             engine: EngineId::new("engine-a").unwrap(),
-            entries: vec!["first".to_string()],
+            entry: "first".to_string(),
         })
         .await
         .unwrap_err();
@@ -407,7 +407,7 @@ async fn a_write_after_the_meta_moved_is_handed_over(cx: &mut TestAppContext) {
     let error = store
         .append(LedgerAppend {
             engine: EngineId::new("engine-a").unwrap(),
-            entries: vec!["late".to_string()],
+            entry: "late".to_string(),
         })
         .await
         .unwrap_err();
@@ -438,7 +438,7 @@ async fn a_meta_record_closed_at_a_higher_handoff_refuses_writes_at_its_own_numb
     let error = store
         .append(LedgerAppend {
             engine: EngineId::new("engine-a").unwrap(),
-            entries: vec!["late".to_string()],
+            entry: "late".to_string(),
         })
         .await
         .unwrap_err();
@@ -497,50 +497,6 @@ async fn a_record_of_a_newer_schema_is_never_written_over(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn an_append_of_three_entries_is_one_push_of_three_commits_in_order(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let fixture = Fixture::new();
-    fixture.put_meta(1);
-    let store = fixture.store(cx, "engine-a", 1);
-    let engine = EngineId::new("engine-a").unwrap();
-    assert_eq!(
-        fixture.remote_value(&RecordKey::Ledger(engine.clone())),
-        None
-    );
-    store
-        .append(LedgerAppend {
-            engine: engine.clone(),
-            entries: vec![
-                "first".to_string(),
-                "second".to_string(),
-                "third".to_string(),
-            ],
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        store.read_ledger(engine.clone()).await.unwrap(),
-        ["first", "second", "third"]
-    );
-
-    // The one push moved the ref from nothing to a chain of three first-parent commits.
-    let local = fixture.root.path().join("engine-a");
-    let mut commit = fixture
-        .remote_value(&RecordKey::Ledger(engine.clone()))
-        .unwrap();
-    let mut length = 1;
-    while let Some(parent) = block_on(fixture.git.parents_of(&local, &commit))
-        .unwrap()
-        .into_iter()
-        .next()
-    {
-        commit = parent;
-        length += 1;
-    }
-    assert_eq!(length, 3);
-}
-
-#[gpui::test]
 async fn ledger_appends_form_a_first_parent_chain(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let fixture = Fixture::new();
@@ -551,7 +507,7 @@ async fn ledger_appends_form_a_first_parent_chain(cx: &mut TestAppContext) {
         store
             .append(LedgerAppend {
                 engine: engine.clone(),
-                entries: vec![entry.to_string()],
+                entry: entry.to_string(),
             })
             .await
             .unwrap();
@@ -585,7 +541,7 @@ async fn ledger_appends_form_a_first_parent_chain(cx: &mut TestAppContext) {
     let error = store
         .append(LedgerAppend {
             engine: other.clone(),
-            entries: vec!["not mine".to_string()],
+            entry: "not mine".to_string(),
         })
         .await
         .unwrap_err();

@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use bongos_checks_model::flaky::{self, Entry};
+use bongos_checks_model::flaky::{self, Entry, Platform};
 use bongos_project_repo::{CheckFailure, LandingRefusal, LandingResult, LandingWait};
 use bongos_project_repo_model::{Author, AuthorKind};
 use futures::channel::oneshot;
@@ -40,6 +40,7 @@ fn entry(key: &str) -> Entry {
         first_seen: Some("2026-12-01".to_string()),
         evidence: vec!["r1".to_string()],
         item: Some("flaky#2".to_string()),
+        platform: Platform::default(),
         line: 0,
     }
 }
@@ -478,4 +479,35 @@ fn a_moved_master_is_told_apart_from_other_refusals() {
             reason: "the landing engine is busy".to_string(),
         }
     );
+}
+
+const FIXTURE_REGISTRY: &str =
+    include_str!("../../bongos_checks_model/test-fixtures/flaky_registry.toml");
+
+#[test]
+fn the_fixture_registry_round_trips_byte_identically_through_the_writer() {
+    let (registry, findings) = flaky::parse(FIXTURE_REGISTRY);
+    assert!(findings.is_empty(), "{findings:?}");
+    let bare = registry.tests[1].clone();
+    assert_eq!(bare.platform, Platform::default(), "no key reads as linux");
+    let removed = edit_registry(
+        FIXTURE_REGISTRY,
+        &RegistryChange::Remove {
+            check: bare.check.clone(),
+            key: bare.key.clone(),
+        },
+    )
+    .unwrap()
+    .expect("the entry is removed");
+    let added = edit_registry(&removed, &RegistryChange::Add(bare))
+        .unwrap()
+        .expect("the entry is added back");
+    assert_eq!(added, FIXTURE_REGISTRY);
+    assert!(!added.contains("platform"));
+    for entry in registry.tests {
+        assert_eq!(
+            edit_registry(FIXTURE_REGISTRY, &RegistryChange::Add(entry)),
+            Ok(None)
+        );
+    }
 }

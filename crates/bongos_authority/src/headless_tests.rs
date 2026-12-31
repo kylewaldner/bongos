@@ -2,7 +2,6 @@
 //! on a fixed clock.
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -19,8 +18,8 @@ use bongos_approvals_model::{
     plan_handoff_digest, public_key, sign_protected_change_with, verify_person_proof,
 };
 use bongos_engine_cli::lanes_cli::{
-    CheckoutInfo, CliCommand, Machine as EnvMachine, PersonProof, ProjectRef, ProofFailure,
-    ReadOutput, RequestError, Session, StartFailure, Writer, WriterInfo, execute,
+    Env, PersonProof, ProjectRef, ProofFailure, ReadOutput, RequestError, Session, StartFailure,
+    WriterInfo, execute,
 };
 use bongos_project_repo::{
     ApprovalBasis, ChangeFilter, ChangeRow, ChangeState, Identity, PushFailure,
@@ -1200,8 +1199,7 @@ impl PairingTerminal for OtherMachine {
 struct Bridge(futures::channel::mpsc::UnboundedSender<(Value, Reply)>);
 
 impl Session for Bridge {
-    fn request(&self, command: &CliCommand, _timeout: Duration) -> Result<Value, RequestError> {
-        let command = serde_json::to_value(command).unwrap();
+    fn request(&self, command: Value) -> Result<Value, RequestError> {
         let (reply, answer) = std::sync::mpsc::channel();
         self.0
             .unbounded_send((command, reply))
@@ -1224,7 +1222,7 @@ struct Machine {
     vars: std::collections::HashMap<String, String>,
 }
 
-impl EnvMachine for Machine {
+impl Env for Machine {
     fn lanes_enabled(&self) -> bool {
         true
     }
@@ -1251,60 +1249,6 @@ impl EnvMachine for Machine {
         "/elsewhere".into()
     }
 
-    fn work_enabled(&self) -> bool {
-        true
-    }
-
-    fn project_repository_enabled(&self) -> bool {
-        true
-    }
-
-    fn now(&self) -> String {
-        "2027-01-15T09:00:00+00:00".to_string()
-    }
-
-    fn record_miss(&self, _line: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn ask(&self, _question: &str) -> Option<String> {
-        None
-    }
-
-    fn var(&self, name: &str) -> Option<String> {
-        self.vars.get(name).cloned()
-    }
-
-    fn checkout(&self, _dir: &Path) -> Option<CheckoutInfo> {
-        None
-    }
-
-    fn runner_settings(&self, _project: &ProjectRef) -> Option<Value> {
-        None
-    }
-
-    fn checkout_under_github(&self, _project: &ProjectRef) -> Option<bool> {
-        None
-    }
-
-    fn show(&self, _text: &str) -> bool {
-        false
-    }
-
-    fn github_lanes_enabled(&self) -> bool {
-        true
-    }
-
-    fn github_setup_headless(&self) -> bool {
-        true
-    }
-
-    fn github_job_budget(&self) -> bool {
-        true
-    }
-}
-
-impl Writer for Machine {
     fn writer(&self, _project: &ProjectRef) -> Option<WriterInfo> {
         Some(WriterInfo {
             pid: 7,
@@ -1328,6 +1272,26 @@ impl Writer for Machine {
 
     fn read_mode(&self, _project: &ProjectRef, _args: &[String]) -> Result<ReadOutput, String> {
         panic!("the hand over uses no read mode");
+    }
+
+    fn work_enabled(&self) -> bool {
+        true
+    }
+
+    fn project_repository_enabled(&self) -> bool {
+        true
+    }
+
+    fn now(&self) -> String {
+        "2027-01-15T09:00:00+00:00".to_string()
+    }
+
+    fn record_miss(&self, _line: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn ask(&self, _question: &str) -> Option<String> {
+        None
     }
 
     fn person_proof(
@@ -1371,13 +1335,8 @@ impl Writer for Machine {
         })
     }
 
-    fn read_mode_input(
-        &self,
-        _project: &ProjectRef,
-        _args: &[String],
-        _input: &str,
-    ) -> Result<ReadOutput, String> {
-        Err("this program cannot hand a proof line to the read mode".to_string())
+    fn var(&self, name: &str) -> Option<String> {
+        self.vars.get(name).cloned()
     }
 }
 

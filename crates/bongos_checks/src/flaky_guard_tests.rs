@@ -2,7 +2,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use bongos_checks_model::flaky::{self, Entry, FlakyOutcome, TestOutcome, TestVerdict};
+use bongos_checks_model::flaky::{
+    self, Entry, FlakeId, FlakyOutcome, Platform, Registry, TestOutcome, TestVerdict,
+};
 use bongos_project_repo::{CheckOutcome, LandingCheck as _, StateWriter};
 use bongos_project_repo_model::{AuthorKind, ChangeSummary, FileChange};
 use futures::FutureExt as _;
@@ -118,7 +120,7 @@ fn store_outcome(store: &StateWriter, id: &str, key: &str, verdict: TestVerdict)
         tests: vec![TestOutcome {
             check: "tests".to_string(),
             key: key.to_string(),
-            signature: flaky::signature("tests", key),
+            signature: Registry::signature(&FlakeId::new("tests", key), Platform::default()),
             verdict,
         }],
         skipped: None,
@@ -267,7 +269,7 @@ fn a_job_removes_an_entry_with_no_closing_proof_and_is_refused() {
         &Fixed::of(&store),
     );
     assert_eq!(message(&refused), removal);
-    let signature = flaky::signature("tests", "suite::old");
+    let signature = Registry::signature(&FlakeId::new("tests", "suite::old"), Platform::default());
     let closing = ClosingRow {
         record_ids: vec!["c1".to_string()],
         attempts: 0,
@@ -300,7 +302,13 @@ fn an_engine_remove_with_its_closing_proof_passes() {
         ..ClosingRow::default()
     };
     store
-        .transact(|tx| put_closing(tx, &flaky::signature("tests", "suite::old"), &closing))
+        .transact(|tx| {
+            put_closing(
+                tx,
+                &Registry::signature(&FlakeId::new("tests", "suite::old"), Platform::default()),
+                &closing,
+            )
+        })
         .unwrap();
     let outcome = judge(
         Some(MASTER),
@@ -622,7 +630,7 @@ fn proof_rows_are_deleted_once_master_holds_the_change() {
     // The add landed: its proof goes, the remove's stays.
     let (master, _) = flaky::parse(&with_new());
     assert_eq!(store.transact(|tx| prune_proofs(tx, &master)).unwrap(), 1);
-    let signature = flaky::signature("tests", "suite::old");
+    let signature = Registry::signature(&FlakeId::new("tests", "suite::old"), Platform::default());
     assert_eq!(rows(&store), [format!("{signature}/remove")]);
 
     // The remove landed too.

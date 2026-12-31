@@ -6,8 +6,7 @@ use futures::channel::oneshot;
 use gpui::{App, BorrowAppContext as _, Global, Task, TestAppContext};
 
 use crate::engine_host_tests::fixture;
-use crate::{ReadExit, ReadModes, ReadProject};
-use bongos_engine_protocol::exit::CommandOutput;
+use crate::{ReadModes, ReadProject};
 
 fn reader() -> (crate::engine_host_tests::Fixture, StateReader) {
     let fixture = fixture();
@@ -18,16 +17,6 @@ fn reader() -> (crate::engine_host_tests::Fixture, StateReader) {
 fn echo(args: &[String], reader: &StateReader, _cx: &mut App) -> Result<String> {
     let generation = reader.read(|read| read.generation())?;
     Ok(format!("echo {} at {generation}", args.join(" ")))
-}
-
-#[test]
-fn read_exit_is_found_as_command_output_through_anyhow() {
-    let error = anyhow::Error::new(ReadExit::message(2, "usage: nothing\n"));
-    let found = error.downcast_ref::<CommandOutput>().unwrap();
-    assert_eq!(found.code, 2);
-    assert_eq!(found.stdout, "");
-    assert_eq!(found.stderr, "usage: nothing\n");
-    assert!(error.downcast_ref::<ReadExit>().is_some());
 }
 
 fn failing(_args: &[String], _reader: &StateReader, _cx: &mut App) -> Result<String> {

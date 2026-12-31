@@ -46,7 +46,7 @@ use bongos_checks_model::decl::{CheckDecl, FlakyPolicy};
 use bongos_checks_model::evidence::{
     EvidenceRecord, Origin, Output, Params, Scope, StartedBy, TreeKind, cleared_node_fail,
 };
-use bongos_checks_model::flaky::{self, FlakeHistory, Registry};
+use bongos_checks_model::flaky::{FlakeHistory, FlakeId, Platform, Registry};
 use bongos_checks_model::section::Live;
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::{MAIN_BRANCH, StateWriter};
@@ -433,7 +433,7 @@ impl ChecksNode {
         // in the workflow run all the same.
         let tries = Arc::downgrade(&shared);
         engine.update(cx, |engine, _| {
-            engine.node_tries.push(Rc::new(move || {
+            engine.table.push_node_tries(Rc::new(move || {
                 tries.upgrade().map_or_else(Vec::new, |shared| {
                     let shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
                     shared.current.keys().cloned().collect()
@@ -560,8 +560,7 @@ impl BuiltinNode for ChecksNode {
 
 /// The complete environment a detached branch's check processes start from: `base` (the job
 /// process's own) cut to the passed variables, with the job's edits applied
-/// ([`DetachedBuiltinJob::process_env`]), and `SCCACHE_BASEDIRS` set to the branch's tree when
-/// that environment uses sccache. A variable that is not unicode is left out.
+/// ([`DetachedBuiltinJob::process_env`]). A variable that is not unicode is left out.
 pub(crate) fn branch_check_env(
     job: &DetachedBuiltinJob,
     base: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
@@ -569,10 +568,7 @@ pub(crate) fn branch_check_env(
     let base = base
         .into_iter()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
-    let mut env: std::collections::BTreeMap<String, String> =
-        job.process_env(base).into_iter().collect();
-    bongos_workflow_model::sccache::set_base_dirs(&mut env, &job.tree);
-    env.into_iter().collect()
+    job.process_env(base)
 }
 
 /// A branch of a spread fan-out runs its checks detached, in a branch job: on the branch's own
@@ -808,18 +804,18 @@ impl DetachedBuiltin for ChecksNode {
         let mut frozen = FlakeHistory::new();
         for row in &rows {
             let window = FlakyPolicy::resolve(row.decl.flaky.as_ref()).rate_window as usize;
-            let signatures: Vec<String> = registry
+            let ids: Vec<FlakeId> = registry
                 .tests
                 .iter()
                 .filter(|entry| entry.check == row.decl.name)
-                .map(|entry| flaky::signature(&entry.check, &entry.key))
+                .map(|entry| FlakeId::new(&entry.check, &entry.key))
                 .collect();
-            let history = history_for(&writer, signatures.iter().map(String::as_str));
-            for (signature, mut outcomes) in history {
+            let history = history_for(&writer, &ids);
+            for (id, mut outcomes) in history {
                 let excess = outcomes.len().saturating_sub(window);
                 outcomes.drain(..excess);
                 if !outcomes.is_empty() {
-                    frozen.insert(signature, outcomes);
+                    frozen.insert(id, outcomes);
                 }
             }
         }
@@ -1148,7 +1144,10 @@ fn rate_windows(task: &TaskChecks, registry: Option<&Registry>) -> BTreeMap<Stri
         .filter_map(|entry| {
             let row = rows.iter().find(|row| row.decl.name == entry.check)?;
             let window = FlakyPolicy::resolve(row.decl.flaky.as_ref()).rate_window;
-            Some((flaky::signature(&entry.check, &entry.key), window))
+            Some((
+                Registry::signature(&FlakeId::new(&entry.check, &entry.key), Platform::default()),
+                window,
+            ))
         })
         .collect()
 }

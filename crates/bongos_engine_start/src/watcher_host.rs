@@ -1,5 +1,5 @@
 //! `bongos --watcher-host <project id>`: the process with no window that runs the watchers of one
-//! project over the snapshot its writer leaves (see [`bongos_supervision::watcher_host`]). It
+//! project over the snapshot its writer leaves (see [`bongos_supervision::watch::watcher_host`]). It
 //! starts only what it needs (paths, settings, the file system, the program runner), never opens
 //! the project's store for writing and never writes run state. A second watcher host of the same
 //! project exits at once. It logs to `<logs>/watcher-host-<12 hex>.log` and exits when the snapshot
@@ -15,7 +15,6 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bongos_engine_host::project_hex;
-use bongos_engine_protocol::exit::ExitClass;
 use bongos_lanes::LanesSettings;
 use bongos_notify::{Event, Presence, Source};
 use bongos_project_profile::ProfileDrive;
@@ -23,13 +22,13 @@ use bongos_project_repo::{Git, Location};
 use bongos_supervision::bongos_supervision_model::host_exit::Decision;
 use bongos_supervision::bongos_supervision_model::pass::Inputs;
 use bongos_supervision::bongos_supervision_model::snapshot::{Snapshot, Writer};
-use bongos_supervision::watcher_folder::{shipped_layer_dir, write_shipped_layer};
-use bongos_supervision::watcher_host::{
+use bongos_supervision::watch::watcher_folder::{shipped_layer_dir, write_shipped_layer};
+use bongos_supervision::watch::watcher_host::{
     HostConfig, HostPaths, Probe, Seams, StartError, WatcherHost,
 };
-use bongos_supervision::watcher_reader::VerifiedDefinitions;
-use bongos_supervision::watcher_scripts::ProgramScripts;
-use bongos_supervision::{SupervisionSettings, watch_thresholds};
+use bongos_supervision::watch::watcher_reader::VerifiedDefinitions;
+use bongos_supervision::watch::watcher_scripts::ProgramScripts;
+use bongos_supervision::{SupervisionSettings, WatchContext};
 use bongos_unattended::UnattendedRunsSettings;
 use bongos_unattended::mounts::{MountCheck, SystemMounts, expected_present};
 use bongos_workflow::process::{ProcessRecord, record_alive};
@@ -42,9 +41,9 @@ use util::rotating_log::RotatingLogFile;
 
 use crate::engine_host::{find_location, load_user_settings};
 
-fn fail(class: ExitClass, message: impl std::fmt::Display) -> ! {
+fn fail(code: i32, message: impl std::fmt::Display) -> ! {
     eprintln!("bongos watcher host: {message}");
-    process::exit(class.code())
+    process::exit(code)
 }
 
 /// `<logs dir>/watcher-host-<project 12 hex>.log`.
@@ -121,7 +120,7 @@ fn init_log(project_id: &str, max_bytes: u64) {
     let path = watcher_log_path(paths::logs_dir(), project_id);
     let file = match RotatingLogFile::open(&path, max_bytes) {
         Ok(file) => file,
-        Err(error) => fail(ExitClass::Refused, format!("{error:#}")),
+        Err(error) => fail(1, format!("{error:#}")),
     };
     env_logger::Builder::new()
         .filter_level(log::LevelFilter::Info)
@@ -195,10 +194,7 @@ fn notice_sender(notices: mpsc::UnboundedSender<Event>) -> Box<dyn FnMut(&str, &
 pub fn run(project_id: String) -> ! {
     let file_errors = crate::init_paths();
     if !file_errors.is_empty() {
-        fail(
-            ExitClass::Refused,
-            format!("cannot create directories: {file_errors:?}"),
-        );
+        fail(1, format!("cannot create directories: {file_errors:?}"));
     }
     let app_version = crate::engine_host::process_version();
     let version = format!(
@@ -219,19 +215,11 @@ pub fn run(project_id: String) -> ! {
 
         let supervision = SupervisionSettings::get_global(cx).clone();
         if !supervision.enabled {
-            fail(
-                ExitClass::Refused,
-                "supervision is off (supervision.enabled)",
-            );
+            fail(1, "supervision is off (supervision.enabled)");
         }
         let lanes = LanesSettings::get_global(cx).host.clone();
         init_log(&project_id, lanes.log_max_bytes);
         UnattendedRunsSettings::register(cx);
-        let long_hours = UnattendedRunsSettings::get_global(cx)
-            .waits
-            .long
-            .num_hours()
-            .max(0) as u64;
         let dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
         let location = match find_location(&project_id, dirs.locations.as_deref()) {
             Ok(location) => location,
@@ -246,11 +234,7 @@ pub fn run(project_id: String) -> ! {
         let started = Started {
             location,
             config: HostConfig {
-                thresholds: watch_thresholds(
-                    &supervision.watch,
-                    lanes.handover_timeout.as_secs(),
-                    long_hours,
-                ),
+                thresholds: supervision.watch.thresholds(WatchContext::from_app(cx)),
                 script_timeout: supervision.watch.script,
                 pid,
                 start_time: bongos_workflow::process::start_time(pid).unwrap_or(0),
@@ -267,11 +251,11 @@ pub fn run(project_id: String) -> ! {
                 .is_err()
             {
                 log::error!("watchers: the pass thread panicked; the watcher host exits");
-                process::exit(ExitClass::Refused.code())
+                process::exit(1)
             }
         });
     });
-    process::exit(ExitClass::Done.code())
+    process::exit(0)
 }
 
 /// The shortest wait between two passes.
@@ -285,7 +269,7 @@ fn pass_loop(started: Started) {
     } = started;
     let git = match Git::locate() {
         Ok(git) => git,
-        Err(error) => fail(ExitClass::Refused, error),
+        Err(error) => fail(1, error),
     };
     let seams = Seams {
         reader: Box::new(VerifiedDefinitions::new(location.clone(), git)),
@@ -299,16 +283,16 @@ fn pass_loop(started: Started) {
         Ok(host) => host,
         Err(StartError::Held) => {
             log::info!("watchers: another watcher host holds the lock; exiting");
-            process::exit(ExitClass::Done.code())
+            process::exit(0)
         }
-        Err(error) => fail(ExitClass::Refused, error),
+        Err(error) => fail(1, error),
     };
     loop {
         let now = now_ms();
         match host.pass(now) {
             Ok(report) if report.decision == Decision::Exit => {
                 log::info!("watchers: the work is over; the watcher host exits");
-                process::exit(ExitClass::Done.code())
+                process::exit(0)
             }
             Ok(_) => {}
             Err(error) => log::error!("watchers: the pass stopped: {error}"),

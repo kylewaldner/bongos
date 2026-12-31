@@ -34,6 +34,7 @@ use bongos_hosted_model::alerts::{Need, NeedKind, PAUSE_OVER_LIMIT, VERIFY_SUBJE
 use bongos_hosted_model::dispatch::{Hold, KindHold, KindHoldReason, PauseInput, workflow_file};
 use bongos_hosted_model::healing::is_time_limit;
 use bongos_hosted_model::note::{HostedNote, HostedRun};
+use bongos_pools_model::ItemState;
 use bongos_project_repo_model::authority::RecordKey;
 use bongos_supervision_model::overrun;
 
@@ -83,25 +84,12 @@ fn queue_close(item: &str) -> String {
     format!("bongos queue close {item} --reason \"<what you did>\"")
 }
 
-/// The state of a fix-queue item, as the fix queue's record has it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FixState {
-    Open,
-    Claimed,
-    /// A successful job.
-    Done,
-    /// The attempts ran out.
-    Exhausted,
-    /// A person closed it.
-    Closed,
-}
-
 /// One item of the fix queue, as the pass read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FixItem {
     /// `<queue>#<seq>`, as a held record's `held_by` names it.
     pub name: String,
-    pub state: FixState,
+    pub state: ItemState,
     /// How many repairs deep the item is (1 for a first repair).
     pub depth: u32,
     /// Whether only a person can answer the item's stop.
@@ -617,7 +605,7 @@ fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>
     let depth = input.settings.self_healing.repair_depth;
     for item in items
         .iter()
-        .filter(|item| item.state == FixState::Exhausted && item.depth == depth)
+        .filter(|item| item.state == ItemState::Exhausted && item.depth == depth)
     {
         let mut evidence = vec![
             format!("reason: {}", item.reason),
@@ -645,7 +633,8 @@ fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>
 /// A need for each open or claimed fix item whose stop is a run at the job time limit.
 fn time_limits(items: &[FixItem], needs: &mut Vec<Need>) {
     for item in items.iter().filter(|item| {
-        matches!(item.state, FixState::Open | FixState::Claimed) && is_time_limit(&item.stop_reason)
+        matches!(item.state, ItemState::Open | ItemState::Claimed)
+            && is_time_limit(&item.stop_reason)
     }) {
         let run = item.run.as_deref().unwrap_or("unknown");
         let run_name = item.run_name.as_deref().filter(|name| !name.is_empty());
@@ -678,7 +667,7 @@ fn stale_claim_bound(settings: &HostedSettings) -> u64 {
 /// with no known claim time is never stale.
 fn stale_claims(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>) {
     let bound = stale_claim_bound(input.settings);
-    for item in items.iter().filter(|item| item.state == FixState::Claimed) {
+    for item in items.iter().filter(|item| item.state == ItemState::Claimed) {
         let Some(at) = item.claimed_at else {
             continue;
         };

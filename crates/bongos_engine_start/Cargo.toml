@@ -23,7 +23,6 @@ bongos_confine.workspace = true
 bongos_definitions_check.workspace = true
 bongos_definitions_check_model.workspace = true
 bongos_engine_host.workspace = true
-bongos_engine_protocol.workspace = true
 bongos_forge.workspace = true
 bongos_graph.workspace = true
 bongos_hosted.workspace = true
