@@ -112,18 +112,21 @@ impl BlockingClient {
                     "the engine host closed the connection".to_string(),
                 ));
             }
-            let message: ServerMessage = serde_json::from_str(&text).map_err(|error| {
+            let message: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
                 RequestError::Protocol(format!("reading the engine host's answer: {error}"))
             })?;
-            match message {
-                ServerMessage::Reply { id: reply, result } if reply == id => {
-                    return Ok(match result {
-                        HostResult::Ok(value) => Ok(value),
-                        HostResult::Refused(text) => Err(text),
-                    });
-                }
-                _ => continue,
+            if message["message"] != "reply" || message["id"] != id {
+                continue;
             }
+            return match serde_json::from_value::<ServerMessage>(message.clone()) {
+                Ok(ServerMessage::Reply { result, .. }) => Ok(match result {
+                    HostResult::Ok(value) => Ok(value),
+                    HostResult::Refused(text) => Err(text),
+                }),
+                _ => Err(RequestError::Protocol(format!(
+                    "unreadable reply {message}"
+                ))),
+            };
         }
     }
 
