@@ -174,6 +174,8 @@ pub struct PublishNode {
     vars: EnvLookup,
     /// The declared repositories with a token, the process's own unless a test says otherwise.
     declared: Option<Vec<RepoAccess>>,
+    /// Where the declared repositories are read from when no test says otherwise.
+    wiring: Arc<crate::extensions::EngineWiring>,
     /// Whether the user's `task_groups.landing` setting is `pull-request`: the landing of a group
     /// that, with its project, names none.
     user_pull_request: Arc<AtomicBool>,
@@ -187,6 +189,7 @@ impl PublishNode {
             git: Git::new("git"),
             vars: Arc::new(|name| std::env::var(name).ok()),
             declared: None,
+            wiring: Arc::default(),
             user_pull_request: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -216,6 +219,12 @@ impl PublishNode {
             })
             .detach();
         }
+    }
+
+    /// Reads the declared repositories from the engine's `wiring`.
+    pub fn with_wiring(mut self, wiring: Arc<crate::extensions::EngineWiring>) -> Self {
+        self.wiring = wiring;
+        self
     }
 
     pub fn with_git(mut self, git: Git) -> Self {
@@ -314,7 +323,7 @@ impl PublishNode {
         let declared = self
             .declared
             .clone()
-            .unwrap_or_else(crate::repo_access::declared);
+            .unwrap_or_else(|| self.wiring.declared());
         let access =
             crate::repo_access::task_access(&declared, &binding.setup.repositories, &|| {
                 remote.clone()

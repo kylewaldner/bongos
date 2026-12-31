@@ -114,14 +114,20 @@ const SLEEP_SLICE: Duration = Duration::from_secs(1);
 /// `group-finish-guard` and `document-write` built-ins in the global registry.
 pub fn register(cx: &mut gpui::App) {
     let merge = MergeNode::new(Git::new("git"));
-    follow_checkouts(merge.checkouts.clone(), cx);
+    let wiring = crate::extensions::EngineExtensions::update(cx, |extensions| {
+        extensions.wiring.clone()
+    });
+    follow_checkouts(merge.checkouts.clone(), &wiring, cx);
     BuiltinNodes::register(merge_repos::MERGE_USE, Arc::new(merge), cx);
     BuiltinNodes::register(
         "wait",
-        Arc::new(WaitNode::new(Arc::new(SystemClock::new()), "gh")),
+        Arc::new(
+            WaitNode::new(Arc::new(SystemClock::new()), "gh").with_wiring(wiring.clone()),
+        ),
         cx,
     );
-    let publish = crate::builtin_publish::PublishNode::new(Arc::new(bongos_forge::GhForge::new()));
+    let publish = crate::builtin_publish::PublishNode::new(Arc::new(bongos_forge::GhForge::new()))
+        .with_wiring(wiring);
     publish.follow_landing(cx);
     BuiltinNodes::register(crate::builtin_publish::PUBLISH_USE, Arc::new(publish), cx);
     crate::builtin_group_update::register(cx);
@@ -135,20 +141,25 @@ pub fn register(cx: &mut gpui::App) {
 
 /// The primary checkout of each repository of `work.repositories` by name, kept current with the
 /// settings: where the merge reads a further repository's trusted git directory.
-fn follow_checkouts(checkouts: Checkouts, cx: &mut gpui::App) {
+fn follow_checkouts(
+    checkouts: Checkouts,
+    wiring: &Arc<crate::extensions::EngineWiring>,
+    cx: &mut gpui::App,
+) {
     let read = work_checkouts;
     if cx.has_global::<::settings::SettingsStore>() {
         *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
         let open = bongos_work::OpenProjectRepos::global(cx);
         let open_ships = open.clone();
-        crate::repo_access::set_open_declared(move || open_declared_access(&open));
-        crate::repo_access::set_open_ships(move || open_declared_ships(&open_ships));
-        crate::repo_access::set_declared(declared_access(cx));
-        crate::repo_access::set_ships(repository_ships(cx));
+        wiring.set_open_declared(move || open_declared_access(&open));
+        wiring.set_open_ships(move || open_declared_ships(&open_ships));
+        wiring.set_declared(declared_access(cx));
+        wiring.set_ships(repository_ships(cx));
+        let wiring = wiring.clone();
         cx.observe_global::<::settings::SettingsStore>(move |cx| {
             *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
-            crate::repo_access::set_declared(declared_access(cx));
-            crate::repo_access::set_ships(repository_ships(cx));
+            wiring.set_declared(declared_access(cx));
+            wiring.set_ships(repository_ships(cx));
         })
         .detach();
     }
@@ -699,6 +710,8 @@ pub struct WaitNode {
     /// The declared engine-only secrets `with.env` refuses besides the fixed ones; `None` reads
     /// the process's set ([`set_engine_only_secrets`]).
     engine_only: Option<BTreeSet<String>>,
+    /// Where the declared repositories and each repository's `merge_is_ship` are read from.
+    wiring: Arc<crate::extensions::EngineWiring>,
 }
 
 impl WaitNode {
@@ -712,7 +725,14 @@ impl WaitNode {
             vars: Arc::new(|name| std::env::var(name).ok()),
             sandbox_wrap: builtin_wait::wrap_in_sandbox,
             engine_only: None,
+            wiring: Arc::default(),
         }
+    }
+
+    /// Reads the declared repositories from the engine's `wiring`.
+    pub fn with_wiring(mut self, wiring: Arc<crate::extensions::EngineWiring>) -> Self {
+        self.wiring = wiring;
+        self
     }
 
     /// Refuses `names` in `with.env` (besides the fixed names) instead of the process's set.
@@ -842,7 +862,7 @@ impl WaitNode {
             }
         }
         if condition.uses_gh() {
-            let declared = crate::repo_access::declared();
+            let declared = self.wiring.declared();
             let access =
                 crate::repo_access::task_access(&declared, &binding.setup.repositories, &|| {
                     task_remote_url(&self.git, binding)
@@ -876,7 +896,7 @@ impl WaitNode {
                 // `ship PR`, which names none, needs it).
                 merge_is_ship: match with.get("merge_is_ship") {
                     Some(value) => value.as_bool().unwrap_or(false),
-                    None => crate::repo_access::merge_is_ship(
+                    None => self.wiring.merge_is_ship(
                         &binding.setup.repositories,
                         crate::builtin_publish::task_file(binding)
                             .and_then(|task| task.merge_is_ship),

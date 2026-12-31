@@ -168,6 +168,8 @@ pub struct WorkflowEngine {
     snapshots: Arc<Mutex<SnapshotBuilder>>,
     /// The state of the engine's tick loop.
     ticker: Arc<Ticker>,
+    /// The values the runners read off the main thread, shared with [`EngineExtensions`].
+    wiring: Arc<crate::extensions::EngineWiring>,
     /// The attempts of runs being settled now: an attempt is settled by one task at a time, so its
     /// run-end graph edits are never landed by two, and a new attempt is never held up by the
     /// settlement of an earlier one.
@@ -521,14 +523,20 @@ impl WorkflowEngine {
     /// An engine over `dirs` with no runs, running nodes through the app's [`AppRunner`]; nothing
     /// is read or written.
     pub fn new(dirs: LayerDirs) -> Self {
+        Self::with_wiring(dirs, Arc::default())
+    }
+
+    /// [`Self::new`] whose runners read `wiring`.
+    pub fn with_wiring(dirs: LayerDirs, wiring: Arc<crate::extensions::EngineWiring>) -> Self {
         let inputs = RunnerInputs::default();
         let lifecycle = Lifecycle::new(
-            Box::new(AppRunner::new(inputs.clone())) as EngineRunner,
+            Box::new(AppRunner::with_wiring(inputs.clone(), wiring.clone())) as EngineRunner,
             Box::new(GitWorktrees::system()),
             WorkflowsSettings::default(),
         );
         let mut engine = Self::with_lifecycle(dirs, lifecycle);
         engine.inputs = inputs;
+        engine.wiring = wiring;
         engine
     }
 
@@ -563,6 +571,7 @@ impl WorkflowEngine {
             inputs: RunnerInputs::default(),
             snapshots: Arc::default(),
             ticker: Arc::default(),
+            wiring: Arc::default(),
             settling: Arc::default(),
             resettle: Arc::default(),
             cancelling: Arc::default(),
@@ -634,7 +643,7 @@ impl WorkflowEngine {
         &self,
         request: crate::detached::DetachedNode,
     ) -> crate::detached::DetachedOutcome {
-        let mut runner = AppRunner::new(self.inputs.clone());
+        let mut runner = AppRunner::with_wiring(self.inputs.clone(), self.wiring.clone());
         crate::detached::run_detached(&mut runner, request)
     }
 
@@ -663,7 +672,7 @@ impl WorkflowEngine {
         );
         let inputs = RunnerInputs::new(self.inputs.snapshot());
         let runner = crate::workflow_tests::BenchRunner {
-            inner: Box::new(AppRunner::new(inputs.clone())),
+            inner: Box::new(AppRunner::with_wiring(inputs.clone(), self.wiring.clone())),
             inputs,
             extra,
         };
@@ -1272,7 +1281,7 @@ impl WorkflowEngine {
     /// [`EngineRoots`] when it is set, else from the real data and home directories. The project
     /// layer of a new-format task is read per command ([`WorkflowEngine::dirs_for`]); the one set
     /// with [`WorkflowEngine::with_project`] is that of an old-format project.
-    fn open(cx: &App) -> Self {
+    fn open(cx: &mut App) -> Self {
         let version = release_channel::AppVersion::global(cx);
         let version = format!("{}.{}.{}", version.major, version.minor, version.patch);
         let (data_dir, home) = match cx.try_global::<EngineRoots>() {
@@ -1283,14 +1292,18 @@ impl WorkflowEngine {
         if let Err(error) = materialize(&shipped, SHIPPED_FILES) {
             log::warn!("workflows: could not write the shipped definitions: {error}");
         }
-        Self::new(LayerDirs {
-            shipped: Some(shipped),
-            profile: Some(profile_layer_dir(
-                &home,
-                WorkflowsSettings::get_global(cx).definitions_dir.as_deref(),
-            )),
-            project: None,
-        })
+        let wiring = EngineExtensions::update(cx, |extensions| extensions.wiring.clone());
+        Self::with_wiring(
+            LayerDirs {
+                shipped: Some(shipped),
+                profile: Some(profile_layer_dir(
+                    &home,
+                    WorkflowsSettings::get_global(cx).definitions_dir.as_deref(),
+                )),
+                project: None,
+            },
+            wiring,
+        )
     }
 
     /// The same engine with the project layer set to `dir`.

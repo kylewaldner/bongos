@@ -351,3 +351,24 @@ fn merge_is_ship_is_the_tasks_own_then_its_repositorys_then_on() {
     assert!(!ships_on_merge(&known[..1], &[], None));
     assert!(ships_on_merge(&known, &[], None));
 }
+
+#[test]
+fn a_runner_thread_reads_the_access_set_before_it_started() {
+    let wiring = std::sync::Arc::new(crate::extensions::EngineWiring::new());
+    assert!(wiring.declared().is_empty(), "no declared access is empty");
+    wiring.set_declared(vec![access("app", "APP_TOKEN")]);
+    wiring.set_open_declared(|| vec![access("site", "SITE_TOKEN")]);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let runner = wiring.clone();
+    let thread = std::thread::spawn(move || {
+        sender.send(runner.declared()).unwrap();
+    });
+    let seen = receiver
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the runner thread reports what it read");
+    thread.join().unwrap();
+    assert_eq!(seen, vec![access("site", "SITE_TOKEN"), access("app", "APP_TOKEN")]);
+    // A set during the run is seen by the next read.
+    wiring.set_declared(Vec::new());
+    assert_eq!(wiring.declared(), vec![access("site", "SITE_TOKEN")]);
+}

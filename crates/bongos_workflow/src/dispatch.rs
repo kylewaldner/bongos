@@ -229,12 +229,19 @@ impl AppRunner {
     /// A runner with the agent and program kinds plugged in (the built-ins run through the
     /// runtime's [`crate::BuiltinNodes`]).
     pub fn new(inputs: RunnerInputs) -> Self {
+        Self::with_wiring(inputs, Arc::default())
+    }
+
+    /// [`Self::new`] whose program nodes read `wiring`.
+    pub fn with_wiring(inputs: RunnerInputs, wiring: Arc<crate::extensions::EngineWiring>) -> Self {
         let mut runner = Self {
             inputs,
             ..Self::default()
         };
         runner.kinds.set_agent(Box::new(AgentNodes::default()));
-        runner.kinds.set_program(Box::new(ProgramNodes::default()));
+        runner
+            .kinds
+            .set_program(Box::new(ProgramNodes::with_wiring(wiring)));
         runner
     }
 
