@@ -126,6 +126,11 @@ impl JobTiming {
     /// The timing of the `timing` table of a `github status --json` document; the defaults of the
     /// hosted settings for a key it lacks.
     pub fn from_status(doc: &Value) -> Self {
+        Self::from_status_of_kind(doc, "")
+    }
+
+    /// As `from_status`, for a job of lane kind `kind`.
+    pub fn from_status_of_kind(doc: &Value, kind: &str) -> Self {
         let defaults = bongos_hosted_model::Timing::default();
         let number = |key: &str, default: u32| {
             doc["timing"][key]
@@ -137,7 +142,10 @@ impl JobTiming {
             .max(1);
         let mut stop_new_work_minutes =
             number("stop_new_work_minutes", defaults.stop_new_work_minutes);
-        let unit_minutes = number("unit_minutes", defaults.unit_minutes);
+        // The kind's own expected unit length, else the global one.
+        let unit_minutes = doc["timing"]["unit_minutes_by_kind"][kind]
+            .as_u64()
+            .unwrap_or_else(|| number("unit_minutes", defaults.unit_minutes));
         if unit_minutes > 0 {
             // A unit started later than this could not finish before the job is cut.
             stop_new_work_minutes =
@@ -416,7 +424,7 @@ fn run_started(
     log: &mut dyn FnMut(&str),
 ) -> i32 {
     let timing = match host.hosted_status() {
-        Ok(doc) => JobTiming::from_status(&doc),
+        Ok(doc) => JobTiming::from_status_of_kind(&doc, &options.kind),
         Err(text) => {
             host.record("github status", &text);
             log("github job: the hosted settings could not be read");
