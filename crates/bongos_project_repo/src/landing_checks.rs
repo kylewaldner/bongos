@@ -259,6 +259,9 @@ impl ProjectRepo {
     /// to the project itself).
     pub fn use_registered_checks(&self, cx: &App) {
         *self.engine.registered.lock() = registered_checks(cx);
+        if let Some(hooks) = crate::project_hooks(cx) {
+            self.use_hooks(hooks);
+        }
     }
 
     /// The checks a landing of this project runs now.

@@ -86,6 +86,7 @@ impl World {
             protected: vec![self.root.join("home")],
             oneoffs: false,
             unsaved: Vec::new(),
+            hooks: Arc::new(crate::ProjectHooks::new()),
         }
     }
 

@@ -23,7 +23,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use bongos_project_repo::{
-    AfterRefresh, AfterRefreshHooks, AuthoritySettings, RefreshReport, StateExporter,
+    AfterRefresh, AfterRefreshHooks, AuthoritySettings, ProjectHooks, RefreshReport, StateExporter,
     StateExporters, StateWriter, Versioned,
 };
 use bongos_project_repo_model::authority::{Provenance, RecordKey, UnixSeconds};
@@ -203,15 +203,17 @@ pub struct CacheConfig {
 
 impl CacheConfig {
     /// A cache of `store` in `writer`'s store with the timings of `settings`, the wall clock,
-    /// the [`KindRoute`], and the exporters and hooks registered globally (read at each
-    /// refresh, so ones registered later are used).
+    /// the [`KindRoute`], and the exporters and hooks registered globally then those of `hooks`
+    /// (read at each refresh, so ones registered later are used).
     pub fn new(
         project_id: impl Into<String>,
         store: RemoteStore,
         writer: Arc<StateWriter>,
         settings: &AuthoritySettings,
+        hooks: Arc<ProjectHooks>,
         executor: BackgroundExecutor,
     ) -> Self {
+        let exporter_hooks = hooks.clone();
         CacheConfig {
             project_id: project_id.into(),
             store,
@@ -221,8 +223,16 @@ impl CacheConfig {
             route: Arc::new(KindRoute),
             fresh_seconds: settings.fresh_seconds,
             refresh_interval: Duration::from_secs(settings.refresh_interval_seconds.max(1)),
-            exporters: Arc::new(|| StateExporters::global().all()),
-            hooks: Arc::new(|| AfterRefreshHooks::global().all()),
+            exporters: Arc::new(move || {
+                let mut all = StateExporters::global().all();
+                all.extend(exporter_hooks.state_exporters.snapshot().iter().cloned());
+                all
+            }),
+            hooks: Arc::new(move || {
+                let mut all = AfterRefreshHooks::global().all();
+                all.extend(hooks.after_refresh.snapshot().iter().cloned());
+                all
+            }),
         }
     }
 

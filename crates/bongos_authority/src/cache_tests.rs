@@ -6,8 +6,8 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use bongos_project_repo::{
     AUTHORITY_NAMESPACE, AfterRefresh, AfterRefreshHooks, AuthoritySettings, Git, Identity,
-    Location, RefSwap, RefreshReport, RetryWaiter, StateApplyHooks, StateError, StateExporter,
-    StateRead, StateStore, StateTx, StateWriter,
+    Location, ProjectHooks, RefSwap, RefreshReport, RetryWaiter, StateApplyHooks, StateError,
+    StateExporter, StateRead, StateStore, StateTx, StateWriter,
 };
 use bongos_project_repo_model::authority::{
     EngineId, Provenance, RecordKey, RetryPolicy, UnixSeconds,
@@ -250,6 +250,7 @@ impl Fixture {
             self.store(cx, handoff),
             self.writer.clone(),
             &settings(),
+            Arc::new(ProjectHooks::new()),
             cx.executor(),
         )
         .with_clock(self.clock.clone())
