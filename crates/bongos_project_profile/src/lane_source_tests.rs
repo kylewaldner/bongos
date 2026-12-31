@@ -924,3 +924,75 @@ fn profile_scope_equals_the_scope_of_a_profile_at() {
         );
     }
 }
+
+/// A stand-in the lane profiles hold in place of the profile's source, to see whether a
+/// registration replaced it.
+struct StandIn;
+
+impl bongos_lanes::LaneProfileSource for StandIn {
+    fn name(&self, _project: &str) -> Option<String> {
+        Some("stand-in".to_string())
+    }
+}
+
+fn registered_name(cx: &mut TestAppContext) -> Option<String> {
+    cx.update(|cx| LaneProfiles::source(cx).and_then(|source| source.name(PROJECT)))
+}
+
+#[gpui::test]
+async fn register_registers_the_lane_source_once(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx);
+    cx.update(|cx| {
+        crate::lane_source::ProfileExtensions::update(cx, |extensions| {
+            extensions.lane_source.set(Rc::new(harness.source.clone()));
+        });
+        LaneProfiles::register(std::sync::Arc::new(StandIn), cx);
+    });
+    assert_eq!(registered_name(cx).as_deref(), Some("stand-in"));
+
+    // The first call registers the source in place of the stand-in.
+    cx.update(|cx| crate::lane_source::register(cx));
+    assert_eq!(registered_name(cx), None);
+
+    // A second call does nothing: the stand-in registered since stays.
+    cx.update(|cx| {
+        LaneProfiles::register(std::sync::Arc::new(StandIn), cx);
+        crate::lane_source::register(cx);
+    });
+    assert_eq!(registered_name(cx).as_deref(), Some("stand-in"));
+}
+
+#[gpui::test]
+async fn a_replaced_lane_source_is_the_one_read(cx: &mut TestAppContext) {
+    let first = Harness::new(cx);
+    let second = Harness::new(cx);
+    let other = crate::lane_values::MachineTokens {
+        home: "/home/v".to_string(),
+        host: "desk-2".to_string(),
+    };
+    let replacement = crate::lane_source::ProfileLaneSource::new(
+        second.profiles.clone(),
+        crate::commits::ProfileCommits::new(second.repos.clone()),
+        other,
+    );
+    let host = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            crate::lane_source::global_source(cx).map(|source| source.machine_tokens().host.clone())
+        })
+    };
+    assert_eq!(host(cx), None);
+
+    cx.update(|cx| {
+        crate::lane_source::ProfileExtensions::update(cx, |extensions| {
+            extensions.lane_source.set(Rc::new(first.source.clone()));
+        });
+    });
+    assert_eq!(host(cx).as_deref(), Some("desk-1"));
+
+    cx.update(|cx| {
+        crate::lane_source::ProfileExtensions::update(cx, |extensions| {
+            extensions.lane_source.set(Rc::new(replacement));
+        });
+    });
+    assert_eq!(host(cx).as_deref(), Some("desk-2"));
+}
