@@ -132,9 +132,9 @@ const WINDOW_ORDER: &[Part] = &[
     Part::LandingGroup,
     Part::RecordsSink,
     Part::ProjectProfile,
+    Part::ProjectCheck,
     Part::Unattended,
     Part::Supervision,
-    Part::ProjectCheck,
     Part::SupervisionWriter,
     Part::EngineHost,
 ];
@@ -368,7 +368,7 @@ impl Bodies {
                 if self.is_window() {
                     bongos_mcp::init(dirs, cx);
                 } else {
-                    // The nodes this host launches reach its own MCP server (`mcp-<host pid>.sock`),
+                    // The nodes this host launches reach its own MCP server (`mcp-host-<pid>.sock`),
                     // so their outcome reports go to the engine that runs them.
                     bongos_mcp::init_headless(dirs, cx);
                 }

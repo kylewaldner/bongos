@@ -27,9 +27,9 @@ const WINDOW: &[Part] = &[
     Part::LandingGroup,
     Part::RecordsSink,
     Part::ProjectProfile,
+    Part::ProjectCheck,
     Part::Unattended,
     Part::Supervision,
-    Part::ProjectCheck,
     Part::SupervisionWriter,
     Part::EngineHost,
 ];
@@ -123,6 +123,38 @@ fn mcp_starts_right_after_authority_in_both_orders() {
             .expect("authority");
         assert_eq!(parts.get(authority + 1), Some(&Part::Mcp), "{role:?}");
     }
+}
+
+// The project check registers its validation hooks before unattended registers its preflights, in
+// both kinds of process. The order is the only faithful check: running the real parts registers
+// process-wide state a test must not touch, and `run` with stand-in bodies sees no hooks.
+#[test]
+fn project_check_starts_right_before_unattended_in_both_orders() {
+    for role in [EngineRole::Window, EngineRole::Host] {
+        let parts = order(role);
+        let unattended = parts
+            .iter()
+            .position(|p| *p == Part::Unattended)
+            .expect("unattended");
+        assert_eq!(
+            parts.get(unattended.wrapping_sub(1)),
+            Some(&Part::ProjectCheck),
+            "{role:?}"
+        );
+    }
+}
+
+// A part both kinds of process start comes in one relative order in each.
+#[test]
+fn both_orders_share_one_relative_order_of_both_parts() {
+    let shared = |role| -> Vec<Part> {
+        order(role)
+            .iter()
+            .copied()
+            .filter(|part| part.role() == PartRole::Both)
+            .collect()
+    };
+    assert_eq!(shared(EngineRole::Window), shared(EngineRole::Host));
 }
 
 #[test]
