@@ -16,7 +16,7 @@ use crate::changes::{CHANGES_INTERVAL, ChangedCount, count_porcelain};
 use crate::command_tests::{Harness, Input, group_toml, harness, leaf_toml, wait_until};
 use crate::registry::{
     ActiveRun, ChatStartHooks, ChatStarted, LiveModes, LiveModesRegistry, LiveModesSource,
-    NeedsYou, NeedsYouRegistry, NeedsYouSource,
+    NeedsYou, NeedsYouRegistry, NeedsYouSource, RowChipsRegistry, RowChipsSource,
 };
 use crate::store_tests::write;
 use crate::worktree_tests::git;
@@ -420,4 +420,42 @@ async fn chat_start_hooks_run_in_order_and_a_same_named_hook_replaces_the_old_on
         ChatStartHooks::notify(&started, workspace, window, cx)
     });
     assert_eq!(*seen.borrow(), ["replaced l1 true"]);
+}
+
+/// A chip source that reports one chip named after it and one `checks` badge with its number.
+struct NamedChips(&'static str, u64);
+
+impl RowChipsSource for NamedChips {
+    fn chips(&self, _: &str, _: &App) -> Vec<gpui::SharedString> {
+        vec![self.0.into()]
+    }
+
+    fn badges(&self, _: &str, _: &App) -> Vec<ui::Badge> {
+        vec![ui::Badge::checks(self.1)]
+    }
+}
+
+#[gpui::test]
+fn row_chips_and_badges_follow_the_order_sources_were_added(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        for (number, name) in [(1, "pending"), (2, "missing"), (3, "master")] {
+            RowChipsRegistry::add_source(name, Rc::new(NamedChips(name, number)), cx);
+        }
+        // A same-named source moves to the end.
+        RowChipsRegistry::add_source("missing", Rc::new(NamedChips("again", 4)), cx);
+    });
+    let chips = cx.update(|cx| RowChipsRegistry::chips("t", cx));
+    assert_eq!(chips, ["pending", "master", "again"]);
+    let badges = cx.update(|cx| RowChipsRegistry::badges("t", cx));
+    assert_eq!(
+        badges,
+        [
+            ui::Badge::checks(1),
+            ui::Badge::checks(3),
+            ui::Badge::checks(4)
+        ]
+    );
+    cx.update(|cx| RowChipsRegistry::remove_source("master", cx));
+    let chips = cx.update(|cx| RowChipsRegistry::chips("t", cx));
+    assert_eq!(chips, ["pending", "again"]);
 }

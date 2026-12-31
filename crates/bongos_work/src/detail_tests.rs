@@ -311,3 +311,18 @@ async fn a_view_tells_the_sources_it_shows_the_task_and_drops_the_hold_when_rele
     assert!(weak.upgrade().is_none(), "the view is released");
     assert_eq!(source.dropped.get(), 1);
 }
+
+#[gpui::test]
+async fn sections_with_equal_orders_sort_by_name_whatever_the_adding_order(
+    cx: &mut TestAppContext,
+) {
+    let (_harness, cx) = harness(cx, true, true).await;
+    cx.update(|_, cx| {
+        TaskSectionsRegistry::add_source("c", 5, Fake::new("Third", None), cx);
+        TaskSectionsRegistry::add_source("b", 5, Fake::new("Second", None), cx);
+        TaskSectionsRegistry::add_source("z", 1, Fake::new("Zeroth", None), cx);
+    });
+    let sections = cx.update(|_, cx| TaskSectionsRegistry::sections("l1", false, cx));
+    let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["z", "b", "c"]);
+}
