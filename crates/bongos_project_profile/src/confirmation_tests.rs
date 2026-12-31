@@ -774,3 +774,29 @@ fn a_runner_copy_is_main_and_leaves_the_confirmed_copy_alone() {
     let outside = folder(&[("profile.toml", PROFILE), ("../x", "y")]);
     assert!(store.runner_copy(PROJECT, "desk", "c1", &outside).is_err());
 }
+
+#[test]
+fn a_withheld_variable_does_not_reach_a_check_process() {
+    use crate::confirmation::{Ran, RunOptions, run_confirmed_with};
+    let name = "BONGOS_TEST_WITHHELD_ALERT_TOKEN";
+    bongos_workflow::builtin_run::withhold_from_checks([name.to_string()]);
+    let options = RunOptions {
+        env: vec![
+            (name.to_string(), "secret".to_string()),
+            ("BONGOS_TEST_KEPT".to_string(), "kept".to_string()),
+        ],
+        output_tail: 256,
+    };
+    let script = format!("printf '[%s][%s]' \"${{{name}-unset}}\" \"$BONGOS_TEST_KEPT\"");
+    let ran = futures::executor::block_on(run_confirmed_with(
+        "/bin/sh",
+        vec!["-c".to_string(), script],
+        std::env::temp_dir(),
+        std::time::Duration::from_secs(30),
+        options,
+    ));
+    let Ran::Exited { tail, .. } = ran else {
+        panic!("the check process did not exit");
+    };
+    assert_eq!(String::from_utf8_lossy(&tail), "[unset][kept]");
+}

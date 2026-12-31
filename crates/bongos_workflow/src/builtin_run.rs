@@ -88,6 +88,29 @@ pub fn set_engine_only_secrets(names: impl IntoIterator<Item = String>) {
         names.into_iter().filter(|name| !name.is_empty()).collect();
 }
 
+/// Variables no process a profile check starts may inherit, such as the alert token of a verify
+/// job (the engine reads it in-process; project scripts never need it).
+static WITHHELD_FROM_CHECKS: RwLock<BTreeSet<String>> = RwLock::new(BTreeSet::new());
+
+/// Adds `names` to the variables withheld from the processes of profile checks; an empty name is
+/// ignored.
+pub fn withhold_from_checks(names: impl IntoIterator<Item = String>) {
+    WITHHELD_FROM_CHECKS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend(names.into_iter().filter(|name| !name.is_empty()));
+}
+
+/// The variables withheld from the processes of profile checks ([`withhold_from_checks`]).
+pub fn withheld_from_checks() -> Vec<String> {
+    WITHHELD_FROM_CHECKS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .cloned()
+        .collect()
+}
+
 /// Whether `name` is a variable only the engine may hold: a declared engine-only secret or one
 /// of the fixed names.
 pub fn is_engine_only_secret(name: &str) -> bool {

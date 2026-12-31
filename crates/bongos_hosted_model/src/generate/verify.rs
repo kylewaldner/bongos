@@ -30,6 +30,14 @@ pub(super) fn verify_body(plan: &HostedPlan) -> String {
     if plan.tokens.actions_uses_job_token() {
         verify = verify.env(GITHUB_TOKEN_ENV, "${{ github.token }}".into());
     }
+    // With alerts on, the alert token, on this step only: a failed verify opens its alert issue.
+    for secret in plan
+        .secrets
+        .iter()
+        .filter(|secret| secret.role == SecretRole::AlertToken)
+    {
+        verify = verify.env(&secret.name, format!("${{{{ secrets.{} }}}}", secret.name));
+    }
     steps.push(verify);
     Job {
         name: "verify",
