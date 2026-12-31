@@ -46,20 +46,20 @@ use bongos_workflow_model::definition::HealDecl;
 use bongos_workflow_model::record::{EndState, RunSubject, RunToml, RunTreeRecord, StartedBy};
 use bongos_workflow_model::{FailureReason, NodeKey, RunState, UnattendedChoice};
 use futures::StreamExt as _;
-use futures::channel::mpsc;
 use gpui::{App, AppContext as _, Global};
 use settings::{Settings as _, SettingsStore};
 
 use crate::SupervisionSettings;
 use crate::core::heal_error::HealError;
+use crate::core::heal_hub::{HealHub, HealHubGlobal, HubCoordinator};
 use crate::core::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
-use crate::core::rerun::{HealRoll, QueuedRerun, RerunCommit};
+use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
+use crate::core::roll_starter::{RollInputs, RollStarter};
 use crate::core::run_facts::RunFactsSource;
 use crate::heal::estimate_writer::EstimateWriter;
 use crate::heal::heal_check::{CheckContext, CheckTrees, HealCheckWork};
 use crate::heal::heal_coordinator::{Coordinator, CoordinatorSeams};
 use crate::heal::heal_handoff::TryEnd;
-use crate::heal::heal_hub::{HealHub, HealHubGlobal};
 use crate::heal::heal_landing::{ChangeNow, HealChange, HealLandingSeam, HealRunRecord};
 use crate::heal::heal_notes::HealLearning;
 use crate::heal::heal_recovery::{HealRecovery, HealerCopy};
@@ -84,32 +84,7 @@ pub const HEAL_RUN_FILES: &str = "heal";
 /// The longest the wall-time timer sleeps between two looks.
 const TIMER_MAX: Duration = Duration::from_secs(60);
 
-/// Something the main thread does with the app.
-pub type MainJob = Box<dyn FnOnce(&mut App) + Send>;
-
-/// Acts the main thread takes, queued from any thread and run in order. Nobody waits for them.
-#[derive(Clone)]
-pub struct MainQueue(mpsc::UnboundedSender<MainJob>);
-
-impl MainQueue {
-    /// A queue drained by a task of `cx`'s main thread.
-    pub fn new(cx: &mut App) -> Self {
-        let (sender, mut receiver) = mpsc::unbounded::<MainJob>();
-        cx.spawn(async move |cx| {
-            while let Some(job) = receiver.next().await {
-                cx.update(|cx| job(cx));
-            }
-        })
-        .detach();
-        Self(sender)
-    }
-
-    pub fn run(&self, job: impl FnOnce(&mut App) + Send + 'static) {
-        if self.0.unbounded_send(Box::new(job)).is_err() {
-            log::warn!("supervision: the main thread stopped taking heal acts");
-        }
-    }
-}
+pub use crate::core::main_queue::{MainJob, MainQueue};
 
 /// Starts a workflow run on the main thread; the run's id.
 pub trait RunStarts: Send + Sync {
@@ -293,8 +268,25 @@ impl HealContext {
         &self.desktop
     }
 
-    pub(crate) fn hub(&self) -> &Arc<HealHub> {
-        &self.hub
+    /// What a roll coordinator is built over, read of this wiring.
+    pub(crate) fn roll_inputs(self: &Arc<Self>) -> RollInputs {
+        let (repo, enabled, settings, engine, root) = (
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+        );
+        RollInputs {
+            repo: Arc::new(move |project| repo.repo(project)),
+            enabled: Arc::new(move || enabled.supervision_on()),
+            settings: Arc::new(move || settings.roll_settings()),
+            engine: Arc::new(move || engine.engine()),
+            inbox_root: Arc::new(move || root.inbox_root()),
+            runs: self.runs(),
+            rerun: Arc::new(QueuedRerun(self.clone())),
+            queue: self.queue.clone(),
+        }
     }
 
     /// `supervision.roll` as the main thread last read it, or its defaults.
@@ -563,13 +555,15 @@ impl HealContext {
             if !self.supervision_on() {
                 continue;
             }
-            crate::roll::roll_wiring::start_roll(self, &project, cx);
+            if let Some(starter) = RollStarter::global(cx) {
+                (starter.start)(&self.roll_inputs(), &project, cx);
+            }
             if !self.shared().recovered.insert(project.clone()) {
                 continue;
             }
             let hub = self.hub.clone();
             cx.background_spawn(async move {
-                let Some(coordinator) = hub.coordinator(&project) else {
+                let Some(coordinator) = hub.coordinator_of::<Coordinator>(&project) else {
                     return;
                 };
                 if let Err(error) = coordinator.started() {
@@ -597,7 +591,7 @@ impl HealContext {
         let hub = self.hub.clone();
         // Only when a sweep is due at all: an idle timer neither spawns nor backs off.
         let due = projects.iter().any(|project| {
-            hub.coordinator(project)
+            hub.coordinator_of::<Coordinator>(project)
                 .is_some_and(|coordinator| !coordinator.claims_swept())
         });
         if !due || !self.shared().sweep.begin() {
@@ -607,7 +601,7 @@ impl HealContext {
         cx.background_spawn(async move {
             let mut done = true;
             for project in projects {
-                let Some(coordinator) = hub.coordinator(&project) else {
+                let Some(coordinator) = hub.coordinator_of::<Coordinator>(&project) else {
                     continue;
                 };
                 if let Some(Err(error)) = coordinator.sweep_claims_due() {
@@ -639,7 +633,7 @@ impl HealContext {
                 let hub = hub.clone();
                 let project = project.clone();
                 cx.background_spawn(async move {
-                    let Some(coordinator) = hub.coordinator(&project) else {
+                    let Some(coordinator) = hub.coordinator_of::<Coordinator>(&project) else {
                         return;
                     };
                     if let Err(error) = coordinator.on_landing_event(&change_id, &event) {
@@ -696,7 +690,7 @@ impl HealContext {
         let hub = self.hub.clone();
         let run = run.to_string();
         cx.background_spawn(async move {
-            let Some(coordinator) = hub.coordinator(&project) else {
+            let Some(coordinator) = hub.coordinator_of::<Coordinator>(&project) else {
                 return;
             };
             let result = match heal_id {
@@ -772,12 +766,12 @@ impl HealContext {
         cx.background_spawn(async move {
             let now = crate::watch::supervision_participant::system_clock()();
             for (project, heal_id, ended) in &tries {
-                if let Some(coordinator) = hub.coordinator(project) {
+                if let Some(coordinator) = hub.coordinator_of::<Coordinator>(project) {
                     tell_try_ends(&coordinator, project, heal_id, ended);
                 }
             }
             for project in projects {
-                let Some(coordinator) = hub.coordinator(&project) else {
+                let Some(coordinator) = hub.coordinator_of::<Coordinator>(&project) else {
                     continue;
                 };
                 match coordinator.next_deadline() {
@@ -1372,7 +1366,7 @@ impl HealStart for QueuedHealStart {
                 Err(error) => {
                     let hub = context.hub.clone();
                     cx.background_spawn(async move {
-                        let Some(coordinator) = hub.coordinator(&project) else {
+                        let Some(coordinator) = hub.coordinator_of::<Coordinator>(&project) else {
                             return;
                         };
                         if let Err(error) = coordinator.start_refused(&heal_id, &error) {
@@ -1392,7 +1386,7 @@ struct HubRoll(Arc<HealContext>);
 
 impl HealRoll for HubRoll {
     fn commit_for_rerun(&self, project: &str, lane: Option<&str>) -> RerunCommit {
-        if let Some(roll) = self.0.hub.roll(project) {
+        if let Some(roll) = self.0.hub.heal_roll(project) {
             return roll.commit_for_rerun(project, lane);
         }
         if lane.is_some() {
@@ -1414,7 +1408,7 @@ impl HealRoll for HubRoll {
     }
 
     fn includes(&self, project: &str, commit: &str, landed: &str) -> bool {
-        if let Some(roll) = self.0.hub.roll(project) {
+        if let Some(roll) = self.0.hub.heal_roll(project) {
             return roll.includes(project, commit, landed);
         }
         let Some(repo) = self.0.repo(project) else {
@@ -1919,7 +1913,7 @@ impl HealCheckWork for RepoHealCheck {
             .and_then(|heal_id| {
                 self.0
                     .hub
-                    .coordinator(&project)?
+                    .coordinator_of::<Coordinator>(&project)?
                     .heal_by_id(&heal_id)
                     .ok()
                     .flatten()
@@ -2056,9 +2050,13 @@ pub fn install_with(
     cx.set_global(Installed);
     let factory_context = context.clone();
     context.hub.set_factory(Arc::new(move |project| {
-        factory_context.build_coordinator(project)
+        factory_context
+            .build_coordinator(project)
+            .map(|coordinator| coordinator as Arc<dyn HubCoordinator>)
     }));
-    crate::roll::roll_coordinator::install_roll_seams(&context.hub, cx);
+    if let Some(starter) = RollStarter::global(cx) {
+        (starter.install_seams)(cx);
+    }
     bongos_engine_host::WriterParticipants::register(
         std::rc::Rc::new(HealWriter(context.clone())),
         cx,
@@ -2116,12 +2114,75 @@ impl bongos_engine_host::WriterParticipant for HealWriter {
     fn drain(&self, project: &str, cx: &mut App) -> gpui::Task<()> {
         self.0.hub.release(project);
         self.0.shared().recovered.remove(project);
-        crate::roll::roll_wiring::stop_roll(project, cx);
+        if let Some(starter) = RollStarter::global(cx) {
+            (starter.stop)(project, cx);
+        }
         gpui::Task::ready(())
     }
 
     fn undrain(&self, project: &str, cx: &mut App) -> anyhow::Result<()> {
         self.started(project, cx);
+        Ok(())
+    }
+}
+
+/// Reruns a healed run's failed node on the main thread; a refusal the engine gives there ends
+/// the heal.
+pub(crate) struct QueuedRerun(pub(crate) Arc<HealContext>);
+
+impl HealRerunEngine for QueuedRerun {
+    fn retry_fresh_at(
+        &self,
+        project: &str,
+        run: &str,
+        failure_key: &str,
+        commit: &str,
+    ) -> Result<(), RetryRefusal> {
+        let refused = |reason: String| RetryRefusal {
+            reason,
+            restart: false,
+        };
+        let engine = self
+            .0
+            .engine()
+            .ok_or_else(|| refused("no workflow engine runs in this process".into()))?;
+        let state = engine
+            .lifecycle()
+            .state(run)
+            .ok_or_else(|| refused(format!("there is no run {run}")))?;
+        let Some((EndState::Failed, Some(failure))) = &state.ended else {
+            return Err(refused(format!("run {run} is not failed")));
+        };
+        if !failure_key.is_empty() && failure.key != failure_key {
+            log::info!(
+                "supervision: run {run} failed with {} now, not {failure_key}; its failed node reruns",
+                failure.key
+            );
+        }
+        let key = failure
+            .node
+            .clone()
+            .ok_or_else(|| refused(format!("the failure of run {run} names no node")))?;
+        let hub = self.0.hub.clone();
+        let (project, run, commit) = (project.to_string(), run.to_string(), commit.to_string());
+        self.0.queue.run(move |cx| {
+            let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
+                return;
+            };
+            if let Err(refusal) = engine.retry_fresh_at(&run, &key, &commit, cx) {
+                let restart = !refusal.offers.is_empty();
+                let reason = refusal.to_string();
+                cx.background_spawn(async move {
+                    let Some(coordinator) = hub.coordinator_of::<Coordinator>(&project) else {
+                        return;
+                    };
+                    if let Err(error) = coordinator.rerun_refused(&run, &reason, restart) {
+                        log::error!("supervision: the refused rerun of {run}: {error}");
+                    }
+                })
+                .detach();
+            }
+        });
         Ok(())
     }
 }

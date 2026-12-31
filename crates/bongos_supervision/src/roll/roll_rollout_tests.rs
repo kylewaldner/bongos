@@ -22,7 +22,7 @@ use gpui::{App, Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::core::heal_store::HealOp;
-use crate::heal::heal_seams::RunFacts;
+use crate::core::run_facts::RunFacts;
 use crate::roll::roll_coordinator_tests::{
     Bench, DEFINITION, LANES, LIVE_PROMPTS, NOW, PROMPT, Roll, bare_roll, use_of,
 };

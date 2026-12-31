@@ -24,12 +24,12 @@ use bongos_workflow::runtime::EVENTS_FILE;
 use bongos_workflow_model::record::StartedBy;
 use gpui::{App, Global, Task};
 
-use crate::core::rerun::QueuedRerun;
-use crate::heal::heal_wiring::HealContext;
+use crate::core::roll_starter::RollInputs;
 use crate::roll::roll_coordinator::{
     HandStartedRuns, ProjectRepoRoll, RollAlerts, RollCoordinator, RollSeams, VerificationLog,
     WriterLanes, install_roll,
 };
+use crate::roll::roll_hub::RollHub;
 use crate::roll::roll_rollout::{InboxNotices, LanesRollout, install_rollout};
 use crate::router::writer_wiring::SupervisionWriter;
 
@@ -41,29 +41,26 @@ impl Global for Rollouts {}
 
 /// Builds the roll coordinator of `project` over its repository; `None` when this process does
 /// not hold its writer.
-pub fn build_roll(context: &Arc<HealContext>, project: &str) -> Option<Arc<RollCoordinator>> {
-    let repo = context.repo(project)?;
+pub fn build_roll(inputs: &RollInputs, project: &str) -> Option<Arc<RollCoordinator>> {
+    let repo = (inputs.repo)(project)?;
     let writer = repo.state()?.writer()?.clone();
-    let enabled = context.clone();
-    let settings = context.clone();
-    let root = context.clone();
     let seams = RollSeams {
-        enabled: Arc::new(move || enabled.supervision_on()),
-        settings: Arc::new(move || settings.roll_settings()),
+        enabled: inputs.enabled.clone(),
+        settings: inputs.settings.clone(),
         repo: Arc::new(ProjectRepoRoll(repo)),
         lanes: Arc::new(WriterLanes(writer.clone())),
-        runs: context.runs(),
-        verification: Arc::new(EngineVerificationLog(context.clone())),
-        alerts: Arc::new(RouterRollAlerts(context.clone())),
+        runs: inputs.runs.clone(),
+        verification: Arc::new(EngineVerificationLog(inputs.clone())),
+        alerts: Arc::new(RouterRollAlerts(inputs.clone())),
         notices: Arc::new(InboxNotices {
             writer: writer.clone(),
-            root: Arc::new(move || root.inbox_root()),
+            root: inputs.inbox_root.clone(),
         }),
         hand_started: Arc::new(EngineHandStarted {
-            context: context.clone(),
+            inputs: inputs.clone(),
             writer: writer.clone(),
         }),
-        rerun: Arc::new(QueuedRerun(context.clone())),
+        rerun: inputs.rerun.clone(),
     };
     Some(Arc::new(RollCoordinator::new(
         project,
@@ -75,14 +72,14 @@ pub fn build_roll(context: &Arc<HealContext>, project: &str) -> Option<Arc<RollC
 
 /// Makes and installs the roll coordinator of `project` when it has none yet, and starts its
 /// rollout over this process's lanes when they are the project's. Main thread; supervision on.
-pub fn start_roll(context: &Arc<HealContext>, project: &str, cx: &mut App) {
-    let roll = match context.hub().roll(project) {
+pub fn start_roll(inputs: &RollInputs, project: &str, cx: &mut App) {
+    let roll = match RollHub::global(cx).roll(project) {
         Some(roll) => roll,
         None => {
-            let Some(repo) = context.repo(project) else {
+            let Some(repo) = (inputs.repo)(project) else {
                 return;
             };
-            let Some(roll) = build_roll(context, project) else {
+            let Some(roll) = build_roll(inputs, project) else {
                 return;
             };
             install_roll(roll.clone(), Some(repo.repo_events()), cx);
@@ -116,14 +113,12 @@ pub fn stop_roll(project: &str, cx: &mut App) {
 
 /// Whether the success-end checks ran for a run: its current attempt's log has a `Verifying`
 /// event.
-pub struct EngineVerificationLog(pub Arc<HealContext>);
+pub struct EngineVerificationLog(pub RollInputs);
 
 impl VerificationLog for EngineVerificationLog {
     fn ran(&self, _project: &str, run: &str) -> bool {
-        let Some(dir) = self
-            .0
-            .engine()
-            .and_then(|engine| engine.lifecycle().current_attempt_dir(run))
+        let Some(dir) =
+            (self.0.engine)().and_then(|engine| engine.lifecycle().current_attempt_dir(run))
         else {
             return false;
         };
@@ -151,7 +146,7 @@ pub fn log_has_verifying(text: &str) -> bool {
 
 /// Raises the canary's alert for the healer as a halt alert of the run through the alert router,
 /// on the main thread.
-pub struct RouterRollAlerts(pub Arc<HealContext>);
+pub struct RouterRollAlerts(pub RollInputs);
 
 impl RollAlerts for RouterRollAlerts {
     fn healer(&self, project: &str, run: &str, key: &str, text: &str) {
@@ -163,7 +158,7 @@ impl RollAlerts for RouterRollAlerts {
         );
         let at = crate::watch::supervision_participant::system_clock()();
         self.0
-            .queue()
+            .queue
             .run(move |cx| match SupervisionWriter::get(cx) {
                 Some(participant) => participant.on_run_failed(&project, &run, &key, &text, at, cx),
                 None => log::warn!("supervision: no alert router for the canary alert {key}"),
@@ -174,13 +169,13 @@ impl RollAlerts for RouterRollAlerts {
 /// The live runs of a project no lane, landing check or healer started, and not the lanes'
 /// dispatcher run.
 pub struct EngineHandStarted {
-    pub context: Arc<HealContext>,
+    pub inputs: RollInputs,
     pub writer: Arc<StateWriter>,
 }
 
 impl HandStartedRuns for EngineHandStarted {
     fn live(&self, project: &str) -> Vec<String> {
-        let Some(engine) = self.context.engine() else {
+        let Some(engine) = (self.inputs.engine)() else {
             return Vec::new();
         };
         let dispatcher = self

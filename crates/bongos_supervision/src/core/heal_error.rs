@@ -1,5 +1,9 @@
 //! The typed error of the heal commands.
 
+/// The start of the error of an abandon (`HealWorkingCopies::abandon`,
+/// `HealRecovery::abandon_change`) of a working copy or change that is gone already.
+pub const NO_WORKING_COPY: &str = "no such working copy";
+
 /// Why a heal command could not run.
 #[derive(Debug, thiserror::Error)]
 pub enum HealError {
@@ -7,7 +11,7 @@ pub enum HealError {
     #[error("project {project} is not open here")]
     NotOpenHere { project: String },
     /// No change of the healer's working copy is known.
-    #[error("{}: {}", crate::heal::heal_recovery::NO_WORKING_COPY, .0)]
+    #[error("{}: {}", crate::core::heal_error::NO_WORKING_COPY, .0)]
     NoWorkingCopy(String),
     /// The change could not be abandoned.
     #[error("{0}")]
@@ -138,7 +142,7 @@ mod tests {
         let text = |error: HealError| error.to_string();
         assert_eq!(
             text(HealError::NoWorkingCopy("c1".into())),
-            format!("{}: c1", crate::heal::heal_recovery::NO_WORKING_COPY)
+            format!("{}: c1", crate::core::heal_error::NO_WORKING_COPY)
         );
         assert_eq!(
             text(HealError::Abandon(AbandonRefused::Landing)),
