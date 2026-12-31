@@ -39,7 +39,7 @@ macro_rules! github_verbs {
             /// only a hosted job's process sends.
             pub const NAMES: [GithubVerb; 26] = [$(GithubVerb::$variant,)*];
 
-            pub fn as_str(self) -> &'static str {
+            pub const fn as_str(self) -> &'static str {
                 match self {
                     $(GithubVerb::$variant => $name,)*
                 }
@@ -266,10 +266,12 @@ impl GithubRequest {
 
     /// The payload as the host command carries it, with `verb` as its last key.
     pub fn payload(&self) -> Value {
-        // Every variant serializes to an object: its fields are strings, numbers and the actor.
-        let mut map = match serde_json::to_value(self) {
-            Ok(Value::Object(map)) => map,
-            _ => serde_json::Map::new(),
+        let value = serde_json::to_value(self)
+            .expect("a github request serializes: its fields are strings, numbers and the actor");
+        let Value::Object(mut map) = value else {
+            unreachable!(
+                "a github request serializes to an object: each variant is tagged by `verb`"
+            )
         };
         if let GithubRequest::GiveBack { order, .. } = self {
             let keys: &[&str] = match order {
