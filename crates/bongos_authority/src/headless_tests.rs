@@ -18,8 +18,8 @@ use bongos_approvals_model::{
     plan_handoff_digest, public_key, sign_protected_change_with, verify_person_proof,
 };
 use bongos_engine_cli::lanes_cli::{
-    Env, PersonProof, ProjectRef, ProofFailure, ReadOutput, RequestError, Session, StartFailure,
-    WriterInfo, execute,
+    CliCommand, Env, PersonProof, ProjectRef, ProofFailure, ReadOutput, RequestError, Session,
+    StartFailure, WriterInfo, execute,
 };
 use bongos_project_repo::{
     ApprovalBasis, ChangeFilter, ChangeRow, ChangeState, Identity, PushFailure,
@@ -1199,7 +1199,8 @@ impl PairingTerminal for OtherMachine {
 struct Bridge(futures::channel::mpsc::UnboundedSender<(Value, Reply)>);
 
 impl Session for Bridge {
-    fn request(&self, command: Value) -> Result<Value, RequestError> {
+    fn request(&self, command: &CliCommand, _timeout: Duration) -> Result<Value, RequestError> {
+        let command = serde_json::to_value(command).unwrap();
         let (reply, answer) = std::sync::mpsc::channel();
         self.0
             .unbounded_send((command, reply))

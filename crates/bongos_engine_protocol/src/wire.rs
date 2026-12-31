@@ -123,6 +123,17 @@ pub enum LanesVerb {
     ResolveParentChange,
 }
 
+/// What a request to the writer ended in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RequestError {
+    /// The writer refused, with its text.
+    Refused(String),
+    /// The protocol or the version differs, or the writer's answer cannot be read.
+    Protocol(String),
+    /// The writer cannot be reached.
+    Unreachable(String),
+}
+
 /// Control of the host itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
