@@ -991,3 +991,50 @@ fn needs_a_kind_held_by_failures_before_a_claim_is_one_dispatch_held_need_with_a
     input.kind_holds = &[];
     assert!(collect(&input).needs.is_empty());
 }
+
+#[test]
+fn alert_needs_rendered_needs_of_each_fix_state_are_unchanged() {
+    let records = Records::new();
+    let settings = settings(true);
+    let depth = settings.self_healing.repair_depth;
+    let bound = stale_claim_bound(&settings);
+    let mut rendered: Vec<String> = Vec::new();
+    for state in [
+        FixState::Open,
+        FixState::Claimed,
+        FixState::Done,
+        FixState::Exhausted,
+        FixState::Closed,
+    ] {
+        let mut input = inputs(&records, &settings);
+        input.time_limits = true;
+        input.fix_items = Some(Ok(vec![
+            item("fixes#1", state, depth, false),
+            time_limit_item("fixes#2", state, 1),
+            FixItem {
+                claimed_at: Some(NOW - bound - 1),
+                ..item("fixes#3", state, 1, false)
+            },
+        ]));
+        let collected = collect(&input);
+        for need in &collected.needs {
+            rendered.push(format!(
+                "{state:?}|{}|{}|{}|{:?}|{}",
+                need.kind.word(),
+                need.subject,
+                need.reason,
+                need.evidence,
+                need.clear
+            ));
+        }
+    }
+    assert_eq!(
+        rendered,
+        [
+            "Open|time-limit|fixes#2|job time limit reached: run nightly (4242)|[\"run: 4242\", \"stops: 1\"]|bongos queue close fixes#2 --reason \"<what you did>\"",
+            "Claimed|time-limit|fixes#2|job time limit reached: run nightly (4242)|[\"run: 4242\", \"stops: 1\"]|bongos queue close fixes#2 --reason \"<what you did>\"",
+            "Claimed|stale-claim|fixes#3|Fix fixes#3 has been claimed for 420 minutes, longer than a hosted job can run|[\"claimed: 2033-05-17 20:33 UTC\", \"bound: 420 minutes\"]|bongos queue close fixes#3 --reason \"<what you did>\"",
+            "Exhausted|repair-exhausted|fixes#1|Fix fixes#1 ran out of repair attempts at depth 2|[\"reason: attempts reached\", \"stops: 2\", \"holds tasks: t1\"]|bongos queue close fixes#1 --reason \"<what you did>\"",
+        ]
+    );
+}
