@@ -22,7 +22,6 @@ use bongos_inbox_model::format::{Item, SUPPORTED_VERSION};
 use bongos_inbox_model::maildir;
 use bongos_lanes::status_from_read;
 use bongos_lanes_model::{LaneState as LanesLaneState, OwnerState as LanesOwnerState};
-use bongos_notify::{Event, Source, Target as NotifyTarget};
 use bongos_project_repo::ProjectRepo;
 use bongos_supervision_model::alert::AlertLine;
 use bongos_supervision_model::estimate::{DISMISSED_PREFIX, dismissed_runs};
@@ -41,8 +40,6 @@ use bongos_workflow::runtime::EVENTS_FILE;
 use bongos_workflow::{RunStatus, WorkflowEngine, WorkflowEvent};
 use bongos_workflow_model::record::{Attention as RunAttention, EndState};
 use bongos_workflow_model::{FailureReason, RunState};
-use futures::StreamExt as _;
-use futures::channel::mpsc;
 use gpui::{App, Global};
 use settings::Settings as _;
 
@@ -53,9 +50,8 @@ use crate::core::roll_notices::INBOX_SOURCE;
 use crate::heal::estimate_writer::read_entries;
 use crate::heal::heal_wiring::{HealContext, HealPorts, MainQueue};
 use crate::router::alert_router::RouterSeams;
-use crate::router::router_seams::{
-    ClientPresence, DesktopNotifier, FixQueueFiler, InboxAlert, InboxSink,
-};
+use crate::router::notices::PersonRoute;
+use crate::router::router_seams::{FixQueueFiler, InboxAlert, InboxSink};
 use crate::router::router_store::{RouterStore, SUPERVISION_NAMESPACE, StateWriterStore};
 use crate::watch::host_port::RealHostPort;
 use crate::watch::snapshot_writer::{Observed, ObservedRun};
@@ -581,63 +577,6 @@ fn forward_environment_alert(project: &str, line: &AlertLine, cx: &mut App) {
     .detach();
 }
 
-/// Whether a client window shows toasts: a window process is its own client; an engine host
-/// shows a desktop notification instead.
-pub(crate) struct ProcessPresence {
-    pub window: bool,
-}
-
-impl ClientPresence for ProcessPresence {
-    fn client_attached(&self, _project: &str) -> bool {
-        self.window
-    }
-}
-
-/// The notification event of an alert for the person: an inbox event of the alert's `kind`, keyed
-/// by the key of its inbox item.
-pub(crate) fn alert_event(kind: &str, key: &str, title: &str, body: &str) -> Event {
-    Event {
-        source: Source::Inbox,
-        kind: Some(kind.to_string()),
-        title: title.to_string(),
-        body: body.to_string(),
-        target: Some(NotifyTarget::Inbox),
-        key: format!("inbox:{key}"),
-    }
-}
-
-/// The desktop's notifications, through `bongos_notify`. The router calls from a background
-/// thread with no `App`, so the events go through a channel to one task on the main thread.
-pub(crate) struct SystemDesktop {
-    events: mpsc::UnboundedSender<Event>,
-}
-
-impl SystemDesktop {
-    /// A notifier whose events one foreground task of `cx` hands to `bongos_notify`.
-    pub fn new(cx: &mut App) -> Self {
-        let (events, mut receiver) = mpsc::unbounded::<Event>();
-        cx.spawn(async move |cx| {
-            while let Some(event) = receiver.next().await {
-                cx.update(|cx| bongos_notify::notify(event, cx));
-            }
-        })
-        .detach();
-        Self { events }
-    }
-}
-
-impl DesktopNotifier for SystemDesktop {
-    fn notify(&self, kind: &str, key: &str, title: &str, body: &str) {
-        if self
-            .events
-            .unbounded_send(alert_event(kind, key, title, body))
-            .is_err()
-        {
-            log::warn!("supervision: the main thread stopped taking desktop notifications");
-        }
-    }
-}
-
 /// The sink of one project's fix queue.
 struct ProjectSink {
     queue: String,
@@ -806,9 +745,7 @@ pub(crate) fn router_seams(
                 .with_hub(hub)
                 .with_fix_queue(fix_queue),
         ),
-        presence: Arc::new(ProcessPresence { window }),
-        desktop: context.desktop().clone(),
-        inbox: Some(context_inbox(context)),
+        person: PersonRoute::new(window, Some(context_inbox(context)), context.notifier()),
     }
 }
 
@@ -840,8 +777,11 @@ pub fn init_writer(window: bool, clock: Arc<dyn Clock>, cx: &mut App) {
     // The heal coordinators of the held projects answer the router's healer and healing policy;
     // their roll coordinators answer the lanes, `roll:` commands and heal reruns
     // (`crate::roll::roll_wiring`), installed before any lanes are made.
-    // The window flag is set before `install`, whose background coordinator build reads it once.
-    crate::heal::heal_wiring::HealContext::global(cx).set_window(window);
+    // The window flag and the notifier's handle (taken now, after the notifier is set up) are
+    // set before `install`, whose background coordinator build reads them once.
+    let heal_context = crate::heal::heal_wiring::HealContext::global(cx);
+    heal_context.set_window(window);
+    heal_context.set_notifier(bongos_notify::Notifier::from_app(cx));
     crate::install_roll_wiring(cx);
     let context = crate::heal::heal_wiring::install(cx);
     // The fix queue follows the hosted settings: remade each time they are read (and differ).

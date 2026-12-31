@@ -60,11 +60,9 @@ use bongos_supervision_model::watchers::Target;
 
 use crate::core::ports::ProjectPort;
 use crate::router::notices::{
-    FixQueueOutcome, deliver_to_inbox, file_alert, fire_alert_triggers, row_after_filing,
+    FixQueueOutcome, PersonRoute, file_alert, fire_alert_triggers, row_after_filing,
 };
-use crate::router::router_seams::{
-    ClientPresence, DesktopNotifier, INBOX_KIND, InboxAlert, InboxSink,
-};
+use crate::router::router_seams::{INBOX_KIND, InboxAlert};
 use crate::router::router_store::{RouterCommit, RouterRows, RouterStore, StoredOffset};
 use crate::watch::watcher_host::{HostPaths, HostRecord, write_atomic};
 
@@ -91,10 +89,8 @@ pub(crate) struct RouterSeams {
     /// Whether healing is on for a run, where the alerts for the healer and about the environment
     /// go, and the fix queue watcher stops are filed in while self-healing is on.
     pub project: Arc<dyn ProjectPort>,
-    pub presence: Arc<dyn ClientPresence>,
-    pub desktop: Arc<dyn DesktopNotifier>,
-    /// Where inbox items go; `None` while the inbox is off.
-    pub inbox: Option<Arc<dyn InboxSink>>,
+    /// How the person is told: the desktop when no client window is attached, and the inbox.
+    pub person: PersonRoute,
 }
 
 struct PendingHalt {
@@ -537,15 +533,11 @@ impl Router {
         }
     }
 
-    /// Today's person delivery: a desktop notification when no client is attached, and an inbox
-    /// item.
+    /// Today's person delivery, through the person route: a desktop notification keyed by the
+    /// alert's key when no client is attached, and an inbox item. A failed inbox delivery is
+    /// logged; the row is already written and the notification already sent.
     fn deliver_person(&self, line: &AlertLine, now: Timestamp) {
         let project = &self.config.project;
-        if !self.seams.presence.client_attached(project) {
-            self.seams
-                .desktop
-                .notify(INBOX_KIND, &line.key, "bongos", &line.text);
-        }
         let target = match &line.target {
             Target::Run(id) => format!("run:{id}"),
             _ => format!("project:{project}"),
@@ -557,7 +549,7 @@ impl Router {
             body: format!("{} ({})", line.text, line.key),
             at: now,
         };
-        if let Err(error) = deliver_to_inbox(self.seams.inbox.as_deref(), project, &inbox) {
+        if let Err(error) = self.seams.person.tell(project, &line.key, &inbox) {
             log::error!("supervision: inbox item for {project}: {error}");
         }
     }

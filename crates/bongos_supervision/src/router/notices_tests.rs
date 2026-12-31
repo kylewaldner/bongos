@@ -5,21 +5,22 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
 use bongos_hosted_model::healing::{Filed, StopFacts, StopFired, StopSource};
+use bongos_notify::Notifier;
 use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
 use bongos_supervision_model::router::{
     AlertRow, AlertState, RoutedTo, WakeMode, alert_key, fix_queue_owed, synthetic_alert_key,
 };
 use bongos_supervision_model::watchers::{Severity, Target, To};
+use gpui::TestAppContext;
 use tempfile::TempDir;
 
 use crate::core::heal_error::HealError;
+use crate::desktop_notify_tests::{Recorded, recording};
 use crate::router::alert_router::{
     PassStep, Router, RouterConfig, RouterSeams, notices_path, run_pass,
 };
-use crate::router::notices::{NoticeFanout, deliver_to_inbox, promotion_notice};
-use crate::router::router_seams::{
-    ClientPresence, DesktopNotifier, FixQueueFiler, INBOX_KIND, InboxAlert, InboxSink,
-};
+use crate::router::notices::{NoticeRoute, PersonRoute, deliver_to_inbox, promotion_notice};
+use crate::router::router_seams::{FixQueueFiler, INBOX_KIND, InboxAlert, InboxSink};
 use crate::router::router_store::{RouterCommit, RouterRows, RouterStore};
 use crate::sections::{SectionsInput, SupervisionSections};
 use crate::sections_tests::T0;
@@ -51,22 +52,6 @@ impl RouterStore for MemoryStore {
     }
 }
 
-#[derive(Default)]
-struct Seams {
-    desktop: Mutex<Vec<String>>,
-}
-
-impl ClientPresence for Seams {
-    fn client_attached(&self, _: &str) -> bool {
-        false
-    }
-}
-impl DesktopNotifier for Seams {
-    fn notify(&self, _: &str, _: &str, _: &str, body: &str) {
-        self.desktop.lock().unwrap().push(body.to_string());
-    }
-}
-
 fn heal_notice() -> InboxAlert {
     InboxAlert {
         kind: INBOX_KIND,
@@ -77,20 +62,17 @@ fn heal_notice() -> InboxAlert {
     }
 }
 
-#[test]
-fn without_the_inbox_a_heal_notice_a_promotion_and_an_alert_still_reach_the_person() {
+#[gpui::test]
+fn without_the_inbox_a_heal_notice_a_promotion_and_an_alert_still_reach_the_person(
+    cx: &mut TestAppContext,
+) {
     let root = TempDir::new().unwrap();
     let state_dir: PathBuf = root.path().join("state");
     std::fs::create_dir_all(HostPaths::new(&state_dir).dir).unwrap();
     let store = Arc::new(MemoryStore::default());
-    let seams = Arc::new(Seams::default());
-    let fanout = NoticeFanout::new(
-        &state_dir,
-        store.clone(),
-        seams.clone(),
-        seams.clone(),
-        None,
-    );
+    let (notifier, desktop) = recording(cx);
+    let person = PersonRoute::new(false, None, notifier);
+    let fanout = NoticeRoute::new(&state_dir, store.clone(), person.clone());
 
     // The inbox is off: the fan-out has none, and the router has none to deliver to.
     assert!(deliver_to_inbox(None, "p1", &heal_notice()).is_err());
@@ -120,9 +102,7 @@ fn without_the_inbox_a_heal_notice_a_promotion_and_an_alert_still_reach_the_pers
         },
         RouterSeams {
             project: Arc::new(FakeProject::default()),
-            presence: seams.clone(),
-            desktop: seams.clone(),
-            inbox: None,
+            person,
         },
     );
     router.set_store(Some(store.clone()));
@@ -155,7 +135,7 @@ fn without_the_inbox_a_heal_notice_a_promotion_and_an_alert_still_reach_the_pers
         "the dispatcher is stalled",
     ];
     // A desktop notification each.
-    assert_eq!(*seams.desktop.lock().unwrap(), texts);
+    assert_eq!(desktop.bodies(cx), texts);
     // `notices.md` lists each.
     let notices = std::fs::read_to_string(notices_path(&state_dir)).unwrap();
     for text in texts {
@@ -177,6 +157,63 @@ fn without_the_inbox_a_heal_notice_a_promotion_and_an_alert_still_reach_the_pers
             "{text}"
         );
     }
+}
+
+/// An inbox whose every delivery fails.
+struct BrokenInbox;
+
+impl InboxSink for BrokenInbox {
+    fn deliver(&self, _: &str, _: &InboxAlert) -> Result<(), HealError> {
+        Err(HealError::InboxDelivery(std::io::Error::other(
+            "the inbox cannot be written",
+        )))
+    }
+}
+
+#[gpui::test]
+fn a_heal_notice_whose_inbox_fails_keeps_its_row_and_desktop_notice(cx: &mut TestAppContext) {
+    let root = TempDir::new().unwrap();
+    let state_dir: PathBuf = root.path().join("state");
+    std::fs::create_dir_all(HostPaths::new(&state_dir).dir).unwrap();
+    let store = Arc::new(MemoryStore::default());
+    let (notifier, desktop) = recording(cx);
+    let route = NoticeRoute::new(
+        &state_dir,
+        store.clone(),
+        PersonRoute::new(false, Some(Arc::new(BrokenInbox)), notifier),
+    );
+
+    let error = route.deliver("p1", &heal_notice()).unwrap_err();
+    assert!(matches!(error, HealError::InboxDelivery(_)), "{error}");
+    let rows = store.load().unwrap().alerts;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1.line.text, heal_notice().summary);
+    assert_eq!(desktop.bodies(cx), vec![heal_notice().summary]);
+    let events = desktop.events(cx);
+    assert_eq!(events[0].key, format!("inbox:{INBOX_KIND}:1"));
+}
+
+#[gpui::test]
+fn a_heal_notice_in_a_window_process_sends_no_desktop_notice(cx: &mut TestAppContext) {
+    let root = TempDir::new().unwrap();
+    let state_dir: PathBuf = root.path().join("state");
+    std::fs::create_dir_all(HostPaths::new(&state_dir).dir).unwrap();
+    let store = Arc::new(MemoryStore::default());
+    let (notifier, desktop) = recording(cx);
+    let route = NoticeRoute::new(
+        &state_dir,
+        store.clone(),
+        PersonRoute::new(true, None, notifier),
+    );
+
+    route.deliver("p1", &heal_notice()).unwrap();
+    assert_eq!(store.load().unwrap().alerts.len(), 1);
+    assert!(
+        std::fs::read_to_string(notices_path(&state_dir))
+            .unwrap()
+            .contains(&heal_notice().summary)
+    );
+    assert!(desktop.bodies(cx).is_empty());
 }
 
 // D13: with self-healing on, the person alerts of six watchers (and an untaken halt) are filed in
@@ -291,23 +328,33 @@ impl RouterStore for FlakyStore {
     }
 }
 
-/// The person's side: desktop notices and inbox items; and the healer's.
-#[derive(Default)]
+/// The person's side: the inbox items, and the desktop notices the app's notifier took in.
 struct People {
-    desktop: Mutex<Vec<String>>,
+    notifier: Notifier,
+    desktop: Recorded,
     inbox: Mutex<Vec<String>>,
 }
 
-impl ClientPresence for People {
-    fn client_attached(&self, _: &str) -> bool {
-        false
+impl People {
+    fn new(cx: &mut TestAppContext) -> Self {
+        let (notifier, desktop) = recording(cx);
+        Self {
+            notifier,
+            desktop,
+            inbox: Mutex::default(),
+        }
+    }
+
+    /// The person route of a process with no window, with these people as its inbox.
+    fn route(self: &Arc<Self>) -> PersonRoute {
+        PersonRoute::new(false, Some(self.clone()), self.notifier.clone())
+    }
+
+    fn desktop(&self, cx: &mut TestAppContext) -> Vec<String> {
+        self.desktop.bodies(cx)
     }
 }
-impl DesktopNotifier for People {
-    fn notify(&self, _: &str, _: &str, _: &str, body: &str) {
-        self.desktop.lock().unwrap().push(body.to_string());
-    }
-}
+
 impl InboxSink for People {
     fn deliver(&self, _: &str, item: &InboxAlert) -> Result<(), HealError> {
         self.inbox.lock().unwrap().push(item.summary.clone());
@@ -325,7 +372,7 @@ struct Engine {
 }
 
 impl Engine {
-    fn new(queue: Arc<FakeQueue>) -> Self {
+    fn new(queue: Arc<FakeQueue>, cx: &mut TestAppContext) -> Self {
         let root = TempDir::new().unwrap();
         let state_dir = root.path().join("state");
         std::fs::create_dir_all(HostPaths::new(&state_dir).dir).unwrap();
@@ -335,7 +382,7 @@ impl Engine {
             _root: root,
             state_dir,
             store: Arc::new(FlakyStore::default()),
-            people: Arc::new(People::default()),
+            people: Arc::new(People::new(cx)),
             project,
             queue,
         }
@@ -355,9 +402,7 @@ impl Engine {
             },
             RouterSeams {
                 project: self.project.clone(),
-                presence: people.clone(),
-                desktop: people.clone(),
-                inbox: Some(people),
+                person: people.route(),
             },
         );
         router.set_store(Some(self.store.clone()));
@@ -392,9 +437,9 @@ impl Engine {
         std::fs::read_to_string(notices_path(&self.state_dir)).unwrap_or_default()
     }
 
-    fn told(&self) -> (usize, usize) {
+    fn told(&self, cx: &mut TestAppContext) -> (usize, usize) {
         (
-            self.people.desktop.lock().unwrap().len(),
+            self.people.desktop(cx).len(),
             self.people.inbox.lock().unwrap().len(),
         )
     }
@@ -441,10 +486,10 @@ fn assert_filed(row: &AlertRow) {
     );
 }
 
-#[test]
-fn each_of_the_six_watchers_files_one_item_and_writes_no_person_row() {
+#[gpui::test]
+fn each_of_the_six_watchers_files_one_item_and_writes_no_person_row(cx: &mut TestAppContext) {
     for wake in [WakeMode::Alerts, WakeMode::Never] {
-        let engine = Engine::new(FakeQueue::on());
+        let engine = Engine::new(FakeQueue::on(), cx);
         engine.append(&six_lines());
         let (mut router, epoch) = engine.router(wake);
         router.pass(epoch, T0 + 1000, false).unwrap();
@@ -465,7 +510,7 @@ fn each_of_the_six_watchers_files_one_item_and_writes_no_person_row() {
         assert_eq!(tasks[3].as_deref(), Some("t1"));
         assert_eq!(tasks.iter().filter(|task| task.is_some()).count(), 1);
         // No person row, desktop notice or inbox item; `notices.md` lists none.
-        assert_eq!(engine.told(), (0, 0));
+        assert_eq!(engine.told(cx), (0, 0));
         let rows = engine.store.load().unwrap().alerts;
         assert!(
             rows.iter()
@@ -485,9 +530,9 @@ fn run_of(target: &Target) -> Option<String> {
     }
 }
 
-#[test]
-fn a_person_only_filing_writes_the_item_and_todays_person_row() {
-    let engine = Engine::new(FakeQueue::on());
+#[gpui::test]
+fn a_person_only_filing_writes_the_item_and_todays_person_row(cx: &mut TestAppContext) {
+    let engine = Engine::new(FakeQueue::on(), cx);
     *engine.queue.person.lock().unwrap() = true;
     let line = watcher_line(1, "starved", "starved:task:t9", Target::Project);
     engine.append(std::slice::from_ref(&line));
@@ -500,10 +545,7 @@ fn a_person_only_filing_writes_the_item_and_todays_person_row() {
         (row.state, row.routed_to),
         (AlertState::Woke, RoutedTo::Person)
     );
-    assert_eq!(
-        *engine.people.desktop.lock().unwrap(),
-        vec![line.text.clone()]
-    );
+    assert_eq!(engine.people.desktop(cx), vec![line.text.clone()]);
     assert_eq!(
         *engine.people.inbox.lock().unwrap(),
         vec![line.text.clone()]
@@ -513,12 +555,12 @@ fn a_person_only_filing_writes_the_item_and_todays_person_row() {
     // Delivered once: a later pass neither files it again nor tells the person again.
     router.pass(epoch, T0 + 2000, false).unwrap();
     assert_eq!(engine.queue.calls(), 1);
-    assert_eq!(engine.told(), (1, 1));
+    assert_eq!(engine.told(cx), (1, 1));
 }
 
-#[test]
-fn a_repeat_of_the_same_alert_folds_into_one_item() {
-    let engine = Engine::new(FakeQueue::on());
+#[gpui::test]
+fn a_repeat_of_the_same_alert_folds_into_one_item(cx: &mut TestAppContext) {
+    let engine = Engine::new(FakeQueue::on(), cx);
     let first = watcher_line(1, "stuck-holder", "stuck:t1:pool-a", run("r2"));
     let repeat = AlertLine {
         seq: 2,
@@ -539,25 +581,28 @@ fn a_repeat_of_the_same_alert_folds_into_one_item() {
     assert_filed(&engine.row(&alert_key(2)));
 }
 
-#[test]
-fn two_engines_alerting_fold_into_one_item() {
+#[gpui::test]
+fn two_engines_alerting_fold_into_one_item(cx: &mut TestAppContext) {
     let queue = FakeQueue::on();
     let line = watcher_line(1, "dead-process", "dead:run:build:compile", run("r3"));
-    for engine in [Engine::new(queue.clone()), Engine::new(queue.clone())] {
+    for engine in [
+        Engine::new(queue.clone(), cx),
+        Engine::new(queue.clone(), cx),
+    ] {
         engine.append(std::slice::from_ref(&line));
         let (mut router, epoch) = engine.router(WakeMode::Alerts);
         router.pass(epoch, T0 + 1000, false).unwrap();
         assert_filed(&engine.row(&alert_key(1)));
-        assert_eq!(engine.told(), (0, 0));
+        assert_eq!(engine.told(cx), (0, 0));
     }
     let items = queue.items();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].2.len(), 2);
 }
 
-#[test]
-fn the_fix_queues_own_exhaustion_is_not_filed() {
-    let engine = Engine::new(FakeQueue::on());
+#[gpui::test]
+fn the_fix_queues_own_exhaustion_is_not_filed(cx: &mut TestAppContext) {
+    let engine = Engine::new(FakeQueue::on(), cx);
     let own = watcher_line(1, "queue-exhausted", "queue:fixes:fixes#4", Target::Project);
     engine.append(std::slice::from_ref(&own));
     let (mut router, epoch) = engine.router(WakeMode::Alerts);
@@ -569,13 +614,13 @@ fn the_fix_queues_own_exhaustion_is_not_filed() {
         (row.state, row.routed_to),
         (AlertState::Woke, RoutedTo::Person)
     );
-    assert_eq!(engine.told(), (1, 1));
+    assert_eq!(engine.told(cx), (1, 1));
     assert!(engine.notices().contains(&own.text));
 }
 
-#[test]
-fn healer_environment_stall_and_overrun_routes_are_unchanged() {
-    let engine = Engine::new(FakeQueue::on());
+#[gpui::test]
+fn healer_environment_stall_and_overrun_routes_are_unchanged(cx: &mut TestAppContext) {
+    let engine = Engine::new(FakeQueue::on(), cx);
     engine.project.set(|answers| answers.healing_on = true);
     let lines = vec![
         AlertLine {
@@ -611,11 +656,11 @@ fn healer_environment_stall_and_overrun_routes_are_unchanged() {
         engine.project.environment_alerts(),
         vec!["waiting:network:r1"]
     );
-    assert_eq!(engine.told(), (2, 2));
+    assert_eq!(engine.told(cx), (2, 2));
 }
 
-#[test]
-fn with_self_healing_off_every_alert_goes_where_it_went_before() {
+#[gpui::test]
+fn with_self_healing_off_every_alert_goes_where_it_went_before(cx: &mut TestAppContext) {
     let mut lines = six_lines();
     lines.push(watcher_line(
         7,
@@ -623,7 +668,7 @@ fn with_self_healing_off_every_alert_goes_where_it_went_before() {
         "queue:fixes:fixes#4",
         Target::Project,
     ));
-    let off = Engine::new(Arc::new(FakeQueue::default()));
+    let off = Engine::new(Arc::new(FakeQueue::default()), cx);
     off.append(&lines);
     let (mut router, epoch) = off.router(WakeMode::Alerts);
     let mut routed = router.pass(epoch, T0 + 1000, false).unwrap();
@@ -644,24 +689,26 @@ fn with_self_healing_off_every_alert_goes_where_it_went_before() {
             "{item:?}"
         );
     }
-    assert_eq!(off.told(), (7, 7));
+    assert_eq!(off.told(cx), (7, 7));
     for line in &lines {
         assert!(off.notices().contains(&line.text));
     }
 }
 
-#[test]
-fn self_healing_off_matches_the_router_without_a_fix_queue_seam() {
-    let with_off_queue = Engine::new(Arc::new(FakeQueue::default()));
+#[gpui::test]
+fn self_healing_off_matches_the_router_without_a_fix_queue_seam(cx: &mut TestAppContext) {
+    let with_off_queue = Engine::new(Arc::new(FakeQueue::default()), cx);
     with_off_queue.append(&six_lines());
     let (mut router, epoch) = with_off_queue.router(WakeMode::Alerts);
     router.pass(epoch, T0 + 1000, false).unwrap();
+    // Both routers' notices reach the one notifier of the app: the first router's are these.
+    let with_off_queue_desktop = with_off_queue.people.desktop(cx);
 
     let state = TempDir::new().unwrap();
     let state_dir = state.path().join("state");
     std::fs::create_dir_all(HostPaths::new(&state_dir).dir).unwrap();
     let store = Arc::new(MemoryStore::default());
-    let people = Arc::new(People::default());
+    let people = Arc::new(People::new(cx));
     let project = Arc::new(FakeProject::default());
     let mut plain = Router::new(
         &state_dir,
@@ -675,9 +722,7 @@ fn self_healing_off_matches_the_router_without_a_fix_queue_seam() {
         },
         RouterSeams {
             project,
-            presence: people.clone(),
-            desktop: people.clone(),
-            inbox: Some(people.clone()),
+            person: people.route(),
         },
     );
     plain.set_store(Some(store.clone()));
@@ -690,9 +735,10 @@ fn self_healing_off_matches_the_router_without_a_fix_queue_seam() {
     plain.pass(plain_epoch, T0 + 1000, false).unwrap();
 
     assert_eq!(store.load().unwrap(), with_off_queue.store.load().unwrap());
+    let all = people.desktop(cx);
     assert_eq!(
-        *people.desktop.lock().unwrap(),
-        *with_off_queue.people.desktop.lock().unwrap()
+        all[with_off_queue_desktop.len()..],
+        with_off_queue_desktop[..]
     );
     assert_eq!(
         std::fs::read_to_string(notices_path(&state_dir)).unwrap(),
@@ -700,9 +746,9 @@ fn self_healing_off_matches_the_router_without_a_fix_queue_seam() {
     );
 }
 
-#[test]
-fn an_untaken_halt_is_filed_and_a_taken_halt_stays_with_the_healer() {
-    let engine = Engine::new(FakeQueue::on());
+#[gpui::test]
+fn an_untaken_halt_is_filed_and_a_taken_halt_stays_with_the_healer(cx: &mut TestAppContext) {
+    let engine = Engine::new(FakeQueue::on(), cx);
     let (mut router, epoch) = engine.router(WakeMode::Alerts);
     router.run_failed("r9", "tests failed", "the run failed", T0);
     router.pass(epoch, T0 + 1000, false).unwrap();
@@ -721,23 +767,23 @@ fn an_untaken_halt_is_filed_and_a_taken_halt_stays_with_the_healer() {
     assert_eq!(taken.routed_to, RoutedTo::Healer);
     assert_eq!(engine.project.healer_alerts().len(), 1);
     assert_eq!(engine.queue.items().len(), 1);
-    assert_eq!(engine.told(), (0, 0));
+    assert_eq!(engine.told(cx), (0, 0));
 }
 
-#[test]
-fn with_no_alert_nothing_is_filed() {
-    let engine = Engine::new(FakeQueue::on());
+#[gpui::test]
+fn with_no_alert_nothing_is_filed(cx: &mut TestAppContext) {
+    let engine = Engine::new(FakeQueue::on(), cx);
     let (mut router, epoch) = engine.router(WakeMode::Alerts);
     assert!(router.pass(epoch, T0 + 1000, false).unwrap().is_empty());
     assert!(router.pass(epoch, T0 + 2000, false).unwrap().is_empty());
     assert_eq!(engine.queue.calls(), 0);
     assert!(engine.store.load().unwrap().alerts.is_empty());
-    assert_eq!(engine.told(), (0, 0));
+    assert_eq!(engine.told(cx), (0, 0));
 }
 
-#[test]
-fn a_failed_filing_leaves_the_row_owed_until_a_pass_files_it() {
-    let engine = Engine::new(FakeQueue::on());
+#[gpui::test]
+fn a_failed_filing_leaves_the_row_owed_until_a_pass_files_it(cx: &mut TestAppContext) {
+    let engine = Engine::new(FakeQueue::on(), cx);
     *engine.queue.fail.lock().unwrap() = 2;
     let line = watcher_line(1, "starved", "starved:task:t9", Target::Project);
     engine.append(std::slice::from_ref(&line));
@@ -750,7 +796,7 @@ fn a_failed_filing_leaves_the_row_owed_until_a_pass_files_it() {
         assert_eq!(engine.queue.calls(), pass);
         assert!(engine.queue.items().is_empty());
         // No person row meanwhile.
-        assert_eq!(engine.told(), (0, 0));
+        assert_eq!(engine.told(cx), (0, 0));
         assert!(!engine.notices().contains(&line.text));
     }
 
@@ -760,12 +806,12 @@ fn a_failed_filing_leaves_the_row_owed_until_a_pass_files_it() {
     // Once filed it is delivered: no later pass files it again.
     router.pass(epoch, T0 + 4000, false).unwrap();
     assert_eq!(engine.queue.calls(), 3);
-    assert_eq!(engine.told(), (0, 0));
+    assert_eq!(engine.told(cx), (0, 0));
 }
 
-#[test]
-fn an_owed_row_is_filed_by_the_router_that_takes_over() {
-    let engine = Engine::new(FakeQueue::on());
+#[gpui::test]
+fn an_owed_row_is_filed_by_the_router_that_takes_over(cx: &mut TestAppContext) {
+    let engine = Engine::new(FakeQueue::on(), cx);
     *engine.queue.fail.lock().unwrap() = 1;
     engine.append(&[watcher_line(1, "heartbeat", "heartbeat", Target::Project)]);
     let (mut router, epoch) = engine.router(WakeMode::Alerts);
@@ -779,9 +825,9 @@ fn an_owed_row_is_filed_by_the_router_that_takes_over() {
     assert_eq!(engine.queue.items().len(), 1);
 }
 
-#[test]
-fn the_filing_precedes_the_mark_and_a_lost_mark_folds_on_the_next_pass() {
-    let engine = Engine::new(FakeQueue::on());
+#[gpui::test]
+fn the_filing_precedes_the_mark_and_a_lost_mark_folds_on_the_next_pass(cx: &mut TestAppContext) {
+    let engine = Engine::new(FakeQueue::on(), cx);
     // The first commit routes the line; the second, the mark after the filing, fails, as a
     // crash between the two would leave it.
     *engine.store.fail_at.lock().unwrap() = Some(2);
@@ -805,14 +851,14 @@ fn the_filing_precedes_the_mark_and_a_lost_mark_folds_on_the_next_pass() {
         "the second filing folds into the first item"
     );
     assert_eq!(items[0].2.len(), 2);
-    assert_eq!(engine.told(), (0, 0));
+    assert_eq!(engine.told(cx), (0, 0));
 }
 
-#[test]
-fn an_owed_row_waits_while_self_healing_is_off() {
+#[gpui::test]
+fn an_owed_row_waits_while_self_healing_is_off(cx: &mut TestAppContext) {
     let queue = FakeQueue::on();
     *queue.fail.lock().unwrap() = 1;
-    let engine = Engine::new(queue);
+    let engine = Engine::new(queue, cx);
     engine.append(&[watcher_line(
         1,
         "starved",
@@ -833,12 +879,12 @@ fn an_owed_row_waits_while_self_healing_is_off() {
     router.pass(epoch, T0 + 2000, false).unwrap();
     assert_eq!(off.queue.calls(), 0);
     assert!(fix_queue_owed(&off.row(&alert_key(1))));
-    assert_eq!(off.told(), (0, 0));
+    assert_eq!(off.told(cx), (0, 0));
 }
 
-#[test]
-fn the_fix_queue_is_filed_with_the_router_lock_released() {
-    let engine = Engine::new(FakeQueue::on());
+#[gpui::test]
+fn the_fix_queue_is_filed_with_the_router_lock_released(cx: &mut TestAppContext) {
+    let engine = Engine::new(FakeQueue::on(), cx);
     *engine.queue.fail.lock().unwrap() = 1;
     engine.append(&[watcher_line(
         1,
@@ -858,9 +904,11 @@ fn the_fix_queue_is_filed_with_the_router_lock_released() {
     assert_eq!(*engine.queue.lock_free.lock().unwrap(), vec![true, true]);
 }
 
-#[test]
-fn a_concurrent_pass_that_marks_a_row_first_wins_and_nothing_is_delivered_twice() {
-    let engine = Engine::new(FakeQueue::on());
+#[gpui::test]
+fn a_concurrent_pass_that_marks_a_row_first_wins_and_nothing_is_delivered_twice(
+    cx: &mut TestAppContext,
+) {
+    let engine = Engine::new(FakeQueue::on(), cx);
     *engine.queue.person.lock().unwrap() = true;
     engine.append(&[watcher_line(
         1,
@@ -875,21 +923,21 @@ fn a_concurrent_pass_that_marks_a_row_first_wins_and_nothing_is_delivered_twice(
     let filed = pending.file();
     // Another pass runs while the first files: it files the owed row again and marks it.
     router.pass(epoch, T0 + 1500, false).unwrap();
-    assert_eq!(engine.told(), (1, 1));
+    assert_eq!(engine.told(cx), (1, 1));
     let marked = engine.row(&alert_key(1));
     assert_eq!(marked.routed_to, RoutedTo::Person);
 
     router.finish_pass(filed);
     assert_eq!(engine.row(&alert_key(1)), marked);
-    assert_eq!(engine.told(), (1, 1), "the person is told once");
+    assert_eq!(engine.told(cx), (1, 1), "the person is told once");
     let items = engine.queue.items();
     assert_eq!(items.len(), 1, "the double filing folds into one item");
     assert_eq!(items[0].2.len(), 2);
 }
 
-#[test]
-fn a_pass_gone_stale_while_filing_leaves_its_rows_owed() {
-    let engine = Engine::new(FakeQueue::on());
+#[gpui::test]
+fn a_pass_gone_stale_while_filing_leaves_its_rows_owed(cx: &mut TestAppContext) {
+    let engine = Engine::new(FakeQueue::on(), cx);
     engine.append(&[watcher_line(
         1,
         "starved",
@@ -910,9 +958,11 @@ fn a_pass_gone_stale_while_filing_leaves_its_rows_owed() {
     assert_eq!(engine.queue.items().len(), 1);
 }
 
-#[test]
-fn a_failed_filing_keeps_the_person_row_a_concurrent_pass_marked_in_the_notices() {
-    let engine = Engine::new(FakeQueue::on());
+#[gpui::test]
+fn a_failed_filing_keeps_the_person_row_a_concurrent_pass_marked_in_the_notices(
+    cx: &mut TestAppContext,
+) {
+    let engine = Engine::new(FakeQueue::on(), cx);
     *engine.queue.person.lock().unwrap() = true;
     let line = watcher_line(1, "starved", "starved:task:t9", Target::Project);
     engine.append(std::slice::from_ref(&line));
@@ -933,13 +983,13 @@ fn a_failed_filing_keeps_the_person_row_a_concurrent_pass_marked_in_the_notices(
         "{}",
         engine.notices()
     );
-    assert_eq!(engine.told(), (1, 1));
+    assert_eq!(engine.told(cx), (1, 1));
 }
 
-#[test]
-fn a_sealed_or_stale_pass_does_not_write_the_notices() {
+#[gpui::test]
+fn a_sealed_or_stale_pass_does_not_write_the_notices(cx: &mut TestAppContext) {
     for sealed in [true, false] {
-        let engine = Engine::new(FakeQueue::on());
+        let engine = Engine::new(FakeQueue::on(), cx);
         engine.append(&[watcher_line(
             1,
             "starved",
@@ -967,10 +1017,10 @@ fn a_sealed_or_stale_pass_does_not_write_the_notices() {
 
 // The alert triggers fire for every watcher alert a pass routes, once, and whether or not
 // self-healing is on.
-#[test]
-fn an_alert_fires_the_triggers_with_self_healing_on_or_off() {
+#[gpui::test]
+fn an_alert_fires_the_triggers_with_self_healing_on_or_off(cx: &mut TestAppContext) {
     for queue in [FakeQueue::on(), Arc::new(FakeQueue::default())] {
-        let engine = Engine::new(queue);
+        let engine = Engine::new(queue, cx);
         engine.append(&[watcher_line(1, "starved", "starved:task:t9", run("r1"))]);
         let (mut router, epoch) = engine.router(WakeMode::Alerts);
         router.pass(epoch, T0 + 1000, false).unwrap();
@@ -983,9 +1033,9 @@ fn an_alert_fires_the_triggers_with_self_healing_on_or_off() {
     }
 }
 
-#[test]
-fn an_automatic_end_fires_no_alert_trigger() {
-    let engine = Engine::new(Arc::new(FakeQueue::default()));
+#[gpui::test]
+fn an_automatic_end_fires_no_alert_trigger(cx: &mut TestAppContext) {
+    let engine = Engine::new(Arc::new(FakeQueue::default()), cx);
     engine.append(&[watcher_line(1, "halt", "runner lost", run("r1"))]);
     let (mut router, epoch) = engine.router(WakeMode::Alerts);
     router.pass(epoch, T0 + 1000, false).unwrap();
