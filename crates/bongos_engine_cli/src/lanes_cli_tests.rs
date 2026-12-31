@@ -3085,6 +3085,152 @@ fn the_give_back_and_prepare_wait_past_the_write_budget_for_their_answer() {
     );
 }
 
+fn github_verb(verb: &str) -> Value {
+    json!({ "extension": { "namespace": "github", "payload": { "verb": verb } } })
+}
+
+#[test]
+fn the_verify_job_and_preflight_wait_as_long_as_a_job_may_run() {
+    // `verify-job` runs the profile's install steps inside the one request.
+    let limit = std::time::Duration::from_secs(
+        u64::from(
+            bongos_hosted_model::HostedSettings::default()
+                .timing
+                .provider_job_limit_minutes,
+        ) * 60,
+    );
+    for verb in ["verify-job", "preflight"] {
+        assert!(answer_timeout(&github_verb(verb)) >= limit, "{verb}");
+    }
+}
+
+#[test]
+fn the_quick_github_verbs_keep_the_short_answer_timeout() {
+    for verb in [
+        "status",
+        "progress",
+        "cancel-check",
+        "healing",
+        "run-live",
+        "planned-pick",
+    ] {
+        assert_eq!(answer_timeout(&github_verb(verb)), ANSWER_TIMEOUT, "{verb}");
+    }
+}
+
+#[test]
+fn the_github_verbs_that_do_real_work_wait_past_the_short_timeout() {
+    for verb in [
+        "dispatch",
+        "warm",
+        "cache-key",
+        "cache-budget",
+        "cache-prune",
+        "cache-place",
+        "cache-fit",
+        "evidence-write",
+        "firing",
+        "release",
+        "clear-pause",
+    ] {
+        assert!(
+            answer_timeout(&github_verb(verb)) > ANSWER_TIMEOUT,
+            "{verb}"
+        );
+    }
+}
+
+/// A host on a unix socket that welcomes every connection, counts the requests it reads, and
+/// answers the first one only when released.
+#[cfg(unix)]
+struct SilentHost {
+    requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    seen: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+#[cfg(unix)]
+fn silent_host(socket: &Path) -> SilentHost {
+    use std::io::{BufRead as _, Write as _};
+    use std::sync::atomic::Ordering;
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (seen_tx, seen) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = std::sync::Arc::new(std::sync::Mutex::new(release_rx));
+    let counted = requests.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let counted = counted.clone();
+            let seen_tx = seen_tx.clone();
+            let release_rx = release_rx.clone();
+            std::thread::spawn(move || {
+                let mut writer = stream.try_clone().unwrap();
+                let mut reader = std::io::BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                writeln!(writer, "{}", json!({ "message": "welcome" })).unwrap();
+                line.clear();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    seen_tx.send(()).ok();
+                    let released = release_rx
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(std::time::Duration::from_secs(30));
+                    if released.is_err() {
+                        return;
+                    }
+                    let reply = json!({
+                        "message": "reply", "id": request["id"], "result": { "ok": {} }
+                    });
+                    if writeln!(writer, "{reply}").is_err() {
+                        return;
+                    }
+                    line.clear();
+                }
+            });
+        }
+    });
+    SilentHost {
+        requests,
+        seen,
+        release,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_the_host_has_not_answered_is_not_sent_again_and_the_error_names_it() {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("host.sock");
+    let host = silent_host(&socket);
+    let session = real::SocketSession::connect(&socket, "test", std::time::Duration::from_secs(3))
+        .unwrap()
+        .with_answer_timeout(std::time::Duration::from_secs(1));
+    let error = session
+        .request(json!({
+            "extension": { "namespace": "github", "payload": { "verb": "verify-job" } }
+        }))
+        .unwrap_err();
+    host.seen
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .unwrap();
+    // The host answers only now, after the client's wait has ended.
+    host.release.send(()).ok();
+    assert_eq!(host.requests.load(Ordering::SeqCst), 1);
+    let RequestError::Unreachable(text) = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        text,
+        "the engine host did not answer github verify-job within 1 s (the request may still be running)"
+    );
+}
+
 #[test]
 fn github_finish_with_no_writer_starts_a_host_for_the_give_back() {
     // The job's own host has stopped when the workflow's finish step runs.
