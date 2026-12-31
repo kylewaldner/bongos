@@ -1,0 +1,357 @@
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use bongos_engine_protocol::wire::{ANSWER_TIMEOUT, SLOW_ANSWER_TIMEOUT};
+
+use crate::acted::Actor;
+use crate::github_request::{
+    BRANCH_ANSWER_TIMEOUT, GiveBackOrder, GithubRequest, GithubVerb,
+};
+
+fn text(value: &str) -> String {
+    value.to_string()
+}
+
+fn give_back(
+    kind: Option<&str>,
+    caller: &str,
+    outcome: &str,
+    until: Option<Option<u64>>,
+    order: GiveBackOrder,
+) -> GithubRequest {
+    GithubRequest::GiveBack {
+        kind: kind.map(text),
+        caller: text(caller),
+        outcome: text(outcome),
+        until,
+        order,
+    }
+}
+
+/// One request of each wire verb and the payload its sender writes today.
+fn wire_rows() -> Vec<(GithubRequest, &'static str)> {
+    vec![
+        (
+            GithubRequest::Requirements { json: true },
+            r#"{"json":true,"verb":"requirements"}"#,
+        ),
+        (
+            GithubRequest::Status { json: false },
+            r#"{"json":false,"verb":"status"}"#,
+        ),
+        (GithubRequest::Prepare, r#"{"verb":"prepare"}"#),
+        (GithubRequest::Preflight, r#"{"verb":"preflight"}"#),
+        (
+            GithubRequest::Dispatch { report: true },
+            r#"{"report":true,"verb":"dispatch"}"#,
+        ),
+        (
+            GithubRequest::VerifyJob {
+                nonce: text("nonce-1"),
+            },
+            r#"{"nonce":"nonce-1","verb":"verify-job"}"#,
+        ),
+        (
+            GithubRequest::CacheKey {
+                profile: text("rust"),
+            },
+            r#"{"profile":"rust","verb":"cache-key"}"#,
+        ),
+        (
+            GithubRequest::CacheBudget {
+                profile: text("rust"),
+            },
+            r#"{"profile":"rust","verb":"cache-budget"}"#,
+        ),
+        (
+            GithubRequest::CachePrune {
+                profile: text("rust"),
+            },
+            r#"{"profile":"rust","verb":"cache-prune"}"#,
+        ),
+        (
+            GithubRequest::CachePlace {
+                profile: text("rust"),
+            },
+            r#"{"profile":"rust","verb":"cache-place"}"#,
+        ),
+        (
+            GithubRequest::CacheFit {
+                profile: text("rust"),
+            },
+            r#"{"profile":"rust","verb":"cache-fit"}"#,
+        ),
+        (
+            GithubRequest::Warm {
+                profile: text("rust"),
+            },
+            r#"{"profile":"rust","verb":"warm"}"#,
+        ),
+        (
+            give_back(
+                Some("build"),
+                "start",
+                "at-rest",
+                Some(None),
+                GiveBackOrder::Job,
+            ),
+            r#"{"kind":"build","caller":"start","outcome":"at-rest","until":null,"verb":"give-back"}"#,
+        ),
+        (
+            GithubRequest::Progress {
+                kind: text("build"),
+            },
+            r#"{"kind":"build","verb":"progress"}"#,
+        ),
+        (
+            GithubRequest::EvidenceWrite {
+                kind: text("build"),
+            },
+            r#"{"kind":"build","verb":"evidence-write"}"#,
+        ),
+        (
+            GithubRequest::Healing {
+                kind: text("build"),
+            },
+            r#"{"kind":"build","verb":"healing"}"#,
+        ),
+        (
+            GithubRequest::PlannedPick {
+                kind: text("build"),
+            },
+            r#"{"kind":"build","verb":"planned-pick"}"#,
+        ),
+        (
+            GithubRequest::Evidence {
+                run: text("9001"),
+            },
+            r#"{"run":"9001","verb":"evidence"}"#,
+        ),
+        (
+            GithubRequest::RunLive {
+                run: text("9001"),
+            },
+            r#"{"run":"9001","verb":"run-live"}"#,
+        ),
+        (GithubRequest::CancelCheck, r#"{"verb":"cancel-check"}"#),
+        (
+            GithubRequest::Release {
+                actor: Actor::Agent { name: text("ana") },
+                reason: Some(text("fixed by hand")),
+                task: text("t1"),
+            },
+            r#"{"actor":{"by":"agent","name":"ana"},"reason":"fixed by hand","task":"t1","verb":"release"}"#,
+        ),
+        (
+            GithubRequest::ClearPause {
+                actor: Actor::CommandLine,
+                reason: None,
+            },
+            r#"{"actor":{"by":"command_line"},"verb":"clear-pause"}"#,
+        ),
+        (
+            GithubRequest::Firing {
+                firing: text("f-1"),
+            },
+            r#"{"firing":"f-1","verb":"firing"}"#,
+        ),
+        (
+            GithubRequest::Branch {
+                request: text("req-1"),
+                round: 2,
+                index: 3,
+            },
+            r#"{"request":"req-1","round":2,"index":3,"verb":"branch"}"#,
+        ),
+    ]
+}
+
+#[test]
+fn github_request_payload_bytes_equal_todays_senders() {
+    let rows = wire_rows();
+    for (request, wire) in &rows {
+        assert_eq!(request.payload().to_string(), *wire, "{request:?}");
+        let parsed: GithubRequest = serde_json::from_str(wire).unwrap();
+        assert_eq!(&parsed, request, "{wire}");
+    }
+    // The table holds one row of each of the 24 wire verbs: every name but `job` and `finish`,
+    // which are process modes and never reach the host under their own name.
+    let covered: BTreeSet<&str> = rows
+        .iter()
+        .map(|(request, _)| request.verb().as_str())
+        .collect();
+    let wire_verbs: BTreeSet<&str> = GithubVerb::NAMES
+        .iter()
+        .filter(|verb| !matches!(verb, GithubVerb::Job | GithubVerb::Finish))
+        .map(|verb| verb.as_str())
+        .collect();
+    assert_eq!(rows.len(), 24);
+    assert_eq!(covered, wire_verbs);
+}
+
+#[test]
+fn github_request_give_back_keeps_each_senders_key_order() {
+    let rows = [
+        // `github finish --kind build --until 1700000000`
+        (
+            give_back(
+                Some("build"),
+                "finish",
+                "runner-lost",
+                Some(Some(1_700_000_000)),
+                GiveBackOrder::Argv { until_first: false },
+            ),
+            r#"{"caller":"finish","outcome":"runner-lost","kind":"build","until":1700000000,"verb":"give-back"}"#,
+        ),
+        // `github finish --until 1700000000 --class cancelled --kind build`
+        (
+            give_back(
+                Some("build"),
+                "finish",
+                "cancelled",
+                Some(Some(1_700_000_000)),
+                GiveBackOrder::Argv { until_first: true },
+            ),
+            r#"{"caller":"finish","outcome":"cancelled","until":1700000000,"kind":"build","verb":"give-back"}"#,
+        ),
+        // `github finish`
+        (
+            give_back(
+                None,
+                "finish",
+                "runner-lost",
+                None,
+                GiveBackOrder::Argv { until_first: false },
+            ),
+            r#"{"caller":"finish","outcome":"runner-lost","verb":"give-back"}"#,
+        ),
+        // A job's give-back with a pause.
+        (
+            give_back(
+                Some("build"),
+                "end",
+                "halted",
+                Some(Some(1_700_000_000)),
+                GiveBackOrder::Job,
+            ),
+            r#"{"kind":"build","caller":"end","outcome":"halted","until":1700000000,"verb":"give-back"}"#,
+        ),
+        // A job's give-back with no pause.
+        (
+            give_back(
+                Some("build"),
+                "start",
+                "deferred",
+                Some(None),
+                GiveBackOrder::Job,
+            ),
+            r#"{"kind":"build","caller":"start","outcome":"deferred","until":null,"verb":"give-back"}"#,
+        ),
+        // A job's `mark_end`.
+        (
+            give_back(
+                Some("build"),
+                "mark-end",
+                "job-time-limit",
+                None,
+                GiveBackOrder::Job,
+            ),
+            r#"{"kind":"build","caller":"mark-end","outcome":"job-time-limit","verb":"give-back"}"#,
+        ),
+    ];
+    for (request, wire) in &rows {
+        assert_eq!(request.payload().to_string(), *wire);
+        let parsed: GithubRequest = serde_json::from_str(wire).unwrap();
+        assert_eq!(&parsed, request, "{wire}");
+        let GithubRequest::GiveBack { order, until, .. } = parsed else {
+            panic!("{wire} is not a give-back");
+        };
+        assert_eq!(order, GiveBackOrder::Job);
+        let GithubRequest::GiveBack { until: sent, .. } = request else {
+            unreachable!();
+        };
+        assert_eq!(until, *sent, "{wire}");
+    }
+}
+
+#[test]
+fn github_request_without_actor_is_the_command_line() {
+    let release: GithubRequest =
+        serde_json::from_str(r#"{"task":"t1","verb":"release"}"#).unwrap();
+    assert_eq!(
+        release,
+        GithubRequest::Release {
+            actor: Actor::CommandLine,
+            reason: None,
+            task: text("t1"),
+        }
+    );
+    let clear: GithubRequest =
+        serde_json::from_str(r#"{"reason":"done","verb":"clear-pause"}"#).unwrap();
+    assert_eq!(
+        clear,
+        GithubRequest::ClearPause {
+            actor: Actor::CommandLine,
+            reason: Some(text("done")),
+        }
+    );
+}
+
+#[test]
+fn github_request_verb_is_its_tag_and_names_round_trip() {
+    for (request, _) in wire_rows() {
+        assert_eq!(
+            request.payload()["verb"].as_str(),
+            Some(request.verb().as_str())
+        );
+    }
+    let names: BTreeSet<&str> = GithubVerb::NAMES.iter().map(|verb| verb.as_str()).collect();
+    assert_eq!(names.len(), 26);
+    for verb in GithubVerb::NAMES {
+        assert_eq!(GithubVerb::parse(verb.as_str()), Some(verb));
+    }
+    for absent in ["set-up", "regenerate", "switch", "generate-files", ""] {
+        assert_eq!(GithubVerb::parse(absent), None, "{absent}");
+    }
+}
+
+#[test]
+fn github_request_listed_verbs_are_the_words_verbs() {
+    // Today's `VERBS` of the `github` word, copied: the crate that holds it depends on this one.
+    let verbs = [
+        "requirements",
+        "status",
+        "dispatch",
+        "job",
+        "finish",
+        "prepare",
+        "verify-job",
+        "branch",
+        "cache-key",
+        "warm",
+        "cache-budget",
+        "cache-prune",
+        "cache-place",
+        "cache-fit",
+        "release",
+        "clear-pause",
+    ];
+    let listed: Vec<&str> = GithubVerb::LISTED.iter().map(|verb| verb.as_str()).collect();
+    assert_eq!(listed, verbs);
+    assert!(!GithubVerb::LISTED.contains(&GithubVerb::Evidence));
+}
+
+#[test]
+fn github_request_answer_timeout_by_verb() {
+    assert_eq!(BRANCH_ANSWER_TIMEOUT, Duration::from_secs(390 * 60));
+    for (request, _) in wire_rows() {
+        let expected = match request.verb() {
+            GithubVerb::GiveBack | GithubVerb::Prepare => SLOW_ANSWER_TIMEOUT,
+            GithubVerb::Branch => BRANCH_ANSWER_TIMEOUT,
+            _ => ANSWER_TIMEOUT,
+        };
+        assert_eq!(request.answer_timeout(), expected, "{request:?}");
+    }
+    assert_eq!(GithubRequest::Prepare.answer_timeout(), SLOW_ANSWER_TIMEOUT);
+    assert_eq!(GithubRequest::Preflight.answer_timeout(), ANSWER_TIMEOUT);
+}
