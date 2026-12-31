@@ -4,6 +4,7 @@
 //! rendered by `bongos_engine_protocol::records_list`; a usage error exits 2.
 
 use anyhow::{Context as _, Result, anyhow};
+use bongos_engine_protocol::exit::ExitClass;
 use bongos_engine_protocol::records_list::{ListArgs, MODE, parse_list, render};
 use bongos_project_repo::{Git, ProjectRepo, StateReader};
 use bongos_workflow::documents_source::RepoDocumentsSource;
@@ -14,7 +15,7 @@ use gpui::{App, Task};
 use crate::{ReadExit, ReadModes, ReadProject};
 
 /// The exit code of a usage error.
-const USAGE: i32 = 2;
+const USAGE: i32 = ExitClass::Usage as i32;
 
 /// Serves the read mode `records`.
 pub fn register(cx: &mut App) {
@@ -58,7 +59,7 @@ fn records_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Re
 fn answer(rendered: String) -> Result<String> {
     if rendered.is_empty() {
         return Err(anyhow::Error::new(ReadExit {
-            code: 0,
+            code: ExitClass::Done.code(),
             stdout: String::new(),
             stderr: String::new(),
         }));
