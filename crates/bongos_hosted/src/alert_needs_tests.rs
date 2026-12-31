@@ -991,3 +991,41 @@ fn needs_a_kind_held_by_failures_before_a_claim_is_one_dispatch_held_need_with_a
     input.kind_holds = &[];
     assert!(collect(&input).needs.is_empty());
 }
+
+#[test]
+fn alert_needs_rendered_needs_of_each_fix_state_are_unchanged() {
+    let records = Records::new();
+    let settings = settings(true);
+    let depth = settings.self_healing.repair_depth;
+    let bound = stale_claim_bound(&settings);
+    let mut rendered: Vec<String> = Vec::new();
+    for state in [
+        FixState::Open,
+        FixState::Claimed,
+        FixState::Done,
+        FixState::Exhausted,
+        FixState::Closed,
+    ] {
+        let mut input = inputs(&records, &settings);
+        input.fix_items = Some(Ok(vec![
+            item("fixes#1", state, depth, false),
+            time_limit_item("fixes#2", state, 1),
+            FixItem {
+                claimed_at: Some(NOW - bound - 1),
+                ..item("fixes#3", state, 1, false)
+            },
+        ]));
+        let collected = collect(&input);
+        for need in &collected.needs {
+            rendered.push(format!(
+                "{state:?}|{}|{}|{}|{:?}|{}",
+                need.kind.word(),
+                need.subject,
+                need.reason,
+                need.evidence,
+                need.clear
+            ));
+        }
+    }
+    assert_eq!(rendered, Vec::<String>::new());
+}
