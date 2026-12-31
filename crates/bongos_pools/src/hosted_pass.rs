@@ -959,7 +959,7 @@ impl bongos_lanes::github_host::ItemGiveBack for PassItemGiveBack {
         holder: &str,
         run_id: &str,
         why: &str,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, bongos_hosted::health::WriteError> {
         let max_attempts = self
             .max_attempts
             .get(queue)
@@ -976,7 +976,7 @@ impl bongos_lanes::github_host::ItemGiveBack for PassItemGiveBack {
             max_attempts,
             &now,
         ))
-        .map_err(|error| format!("{error:#}"))
+        .map_err(|error| bongos_hosted::health::WriteError::Remote(format!("{error:#}")))
     }
 }
 

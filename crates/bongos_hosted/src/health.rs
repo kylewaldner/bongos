@@ -105,6 +105,14 @@ pub enum WriteError {
     Remote(String),
 }
 
+impl std::fmt::Display for WriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WriteError::Lost(reason) | WriteError::Remote(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// What the health step asks of the shared state and the task's code remote. Every method
 /// blocks.
 pub trait HealthSeams {
@@ -169,8 +177,8 @@ pub trait HealthSeams {
         _holder: &str,
         _run_id: &str,
         _why: &str,
-    ) -> Result<bool, String> {
-        Err("no queue writer".to_string())
+    ) -> Result<bool, WriteError> {
+        Err(WriteError::Remote("no queue writer".to_string()))
     }
     /// Fires the project's halt and alert triggers for the stop `facts`, whether or not
     /// self-healing is on; what they pushed. Never called for an automatic end. By default no
