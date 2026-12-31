@@ -121,7 +121,13 @@ impl RunnerTaskStarts {
         }
         again
     }
+
+    pub(crate) fn refusal(&self, _task: &str) -> Option<&str> {
+        None
+    }
 }
+
+pub(crate) const RUNNER_START_TRIES: u32 = 3;
 
 /// Whether a refused start of a task may go through later with nothing changed by a person: the
 /// Work tree was still loading, or the branch sync failed for an environment reason (a fetch).

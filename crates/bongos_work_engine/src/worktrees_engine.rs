@@ -202,6 +202,11 @@ impl Request {
         self
     }
 
+    #[doc(hidden)]
+    pub fn ensuring_group_branch(self, _on: bool) -> Self {
+        self
+    }
+
     /// The base a new branch of this request records: the group's branch for a group leaf, else
     /// `base` (its stacked parent's, or `None` for the default branch).
     fn new_base(&self, base: &Option<String>) -> Option<String> {
