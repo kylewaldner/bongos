@@ -21,6 +21,9 @@ fake_authority_system = 4
 fake_task_source = 0
 fake_flaky_queue = 0
 fake_registry_repo = 0
+fake_project_port = 0
+fake_engine_port = 0
+fake_host_port = 0
 """
 
 IMPL = "impl AuthoritySystem for Fake {}\n"
@@ -103,6 +106,18 @@ class TestSupportCheckTest(unittest.TestCase):
         self.write("crates/bongos_a/src/test_support/fakes.rs", "#[cfg(test)]\n" + IMPL)
         out = self.passes()
         self.assertIn("lower the ceiling to 0 for fake_authority_system", out)
+
+    def test_second_fake_of_a_port_fails(self):
+        for rule, trait in (
+            ("fake_project_port", "ProjectPort"),
+            ("fake_engine_port", "EnginePort"),
+            ("fake_host_port", "HostPort"),
+        ):
+            with self.subTest(rule=rule):
+                self.write("crates/bongos_a/src/x_tests.rs", "impl %s for Fake {}\nimpl %s for Other {}\n" % (trait, trait))
+                self.fails(rule, "above its ceiling")
+                os.remove(os.path.join(self.root, "crates/bongos_a/src/x_tests.rs"))
+                self.passes()
 
     def test_excluded_crate_is_skipped_for_counts(self):
         self.write("crates/bongos_lanes/src/x_tests.rs", "AppState::test(cx);\n" * 1000 + IMPL)

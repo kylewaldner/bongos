@@ -178,6 +178,10 @@ run_check "core-helpers-check self-test" python3 "$here/fixtures/core_helpers_ch
 run_check "supervision seams" python3 "$here/supervision-seams-check" "$BONGOS_ROOT"
 run_check "supervision seams self-test" python3 "$here/supervision-seams-check" --self-test
 
+# Functions in crates/bongos_checks/src stay under their recorded maximum length (long-functions.toml).
+run_check "long functions" python3 "$here/long-functions-check" "$BONGOS_ROOT"
+run_check "long functions self-test" python3 "$here/long-functions-check" --self-test
+
 # Raw git and gh spawns stay under their recorded ceilings (git-layer-ceilings): one git and gh layer.
 run_check "git layer check self-test" python3 "$here/fixtures/git_layer_check_test.py"
 run_check "one git and gh layer" python3 "$here/git-layer-check" "$BONGOS_ROOT"
