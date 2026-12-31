@@ -19,9 +19,9 @@ use anyhow::{Result, anyhow};
 use bongos_project_repo::{
     AUTHORITY_NAMESPACE, ActivitySource, AuthorityFactory, AuthorityOpen, AuthoritySettings,
     AuthoritySystem, AuthoritySystems, BackupMode, EngineEnvironment, Fresh, HandoffBundle,
-    HandoffSide, LandingRoute, LedgerAppend, LedgerRead, Missing, REMOTE_REFS_BACKUP_OFF,
-    RecordWrite, RefreshReport, RemoteRestore, RetryWaiter, SharedLocks, SharedState, SharedWrites,
-    StateError, StateExporter, StateWriter, Swapped,
+    HandoffSide, LandingRoute, LedgerAppend, LedgerRead, Missing, ProjectHooks,
+    REMOTE_REFS_BACKUP_OFF, RecordWrite, RefreshReport, RemoteRestore, RetryWaiter, SharedLocks,
+    SharedState, SharedWrites, StateError, StateExporter, StateWriter, Swapped,
 };
 use bongos_project_repo_model::authority::{
     AuthorityRecord, EngineId, LandingPath, LockRecord, Provenance, RecordKey, RecordKind,
@@ -127,6 +127,7 @@ pub struct GithubAuthority {
     project_id: String,
     writer: Arc<StateWriter>,
     sources: Vec<Arc<dyn ActivitySource>>,
+    hooks: Arc<ProjectHooks>,
     store: RemoteStore,
     cache: Cache,
     connection: ConnectionControl,
@@ -147,6 +148,11 @@ impl GithubAuthority {
     /// project's own repository), its cache in the project's state store, and the connection,
     /// which holds new work in the project's activity sources until a refresh succeeds and is
     /// told the handoff number of the definitions. Nothing is fetched yet.
+    ///
+    /// The project hooks handle of `open.repo` is captured once here: the connection and the
+    /// cache read that same handle from then on, so a later [`ProjectRepo::use_hooks`] on the
+    /// repository is not seen by this system, while entries registered into the captured handle
+    /// are.
     pub fn open(open: AuthorityOpen, options: GithubOptions) -> Result<GithubAuthority> {
         let AuthorityOpen {
             repo,
@@ -163,6 +169,7 @@ impl GithubAuthority {
                 anyhow!("this project is open in another bongos process; work there or close it")
             })?;
         let project_id = repo.location().id.clone();
+        let hooks = repo.hooks();
         let store = RemoteStore::new(
             RemoteConfig {
                 git: repo.git().clone(),
@@ -181,6 +188,7 @@ impl GithubAuthority {
             store.clone(),
             writer.clone(),
             &settings,
+            hooks.clone(),
             options.executor.clone(),
         )
         .with_clock(options.clock.clone());
@@ -194,6 +202,7 @@ impl GithubAuthority {
             handoff: record.handoff,
             writer: writer.clone(),
             sources: sources.clone(),
+            hooks: hooks.clone(),
             clock: options.clock.clone(),
             waiter: options.budget_waiter.clone(),
             max_writes_per_minute: settings.max_writes_per_minute,
@@ -247,6 +256,7 @@ impl GithubAuthority {
             project_id,
             writer,
             sources,
+            hooks,
             store,
             cache,
             connection,
@@ -577,7 +587,7 @@ impl AuthoritySystem for GithubAuthority {
         let adoption = self.adoption.clone();
         let cache = self.cache.clone();
         let writer = self.writer.clone();
-        let sources = self.sources.clone();
+        let sources = crate::connection::sources_with_hooks(&self.sources, &self.hooks);
         let project = self.project_id.clone();
         Some(self.executor.spawn(async move {
             let _hold = connection.hold_for_restore();

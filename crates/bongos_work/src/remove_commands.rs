@@ -12,12 +12,13 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::anyhow;
 use bongos_project_repo::{
-    Git, Location, ProjectRepositorySettings, Refusal, RemoveFacts, RemovePlan, RemoveReport,
-    RemoveRequest, RepositoryLocations, execute_removal, fingerprint, plan_removal, render_listing,
-    render_report,
+    Git, Location, ProjectHooks, ProjectRepositorySettings, Refusal, RemoveFacts, RemovePlan,
+    RemoveReport, RemoveRequest, RepositoryLocations, execute_removal, fingerprint, plan_removal,
+    project_hooks, render_listing, render_report,
 };
 use bongos_project_repo_model::removal::tombstone_of;
 use bongos_work_model::rules::Place;
@@ -134,10 +135,10 @@ fn project_paths(location: &Location) -> Vec<PathBuf> {
 }
 
 /// The facts of this machine for a remove, read from the record at `locations_path`.
-fn facts_of(locations_path: &PathBuf) -> anyhow::Result<RemoveFacts> {
+fn facts_of(locations_path: &PathBuf, hooks: Arc<ProjectHooks>) -> anyhow::Result<RemoveFacts> {
     let locations = RepositoryLocations::load(locations_path)?;
     let git = Git::locate()?;
-    Ok(RemoveFacts::machine(locations, git))
+    Ok(RemoveFacts::machine(locations, git, hooks))
 }
 
 /// The plan of `request` as shown, made on a background task and fitted to this window: the
@@ -152,6 +153,7 @@ fn plan_of(
     oneoffs_title: String,
     cx: &App,
 ) -> Task<anyhow::Result<RemovePlan>> {
+    let hooks = project_hooks(cx).unwrap_or_default();
     cx.spawn(async move |cx| {
         let id = request.project_id.clone();
         let path = locations_path.clone();
@@ -166,7 +168,13 @@ fn plan_of(
             None => Vec::new(),
         };
         cx.background_executor()
-            .spawn(plan_with(request, locations_path, oneoffs_title, unsaved))
+            .spawn(plan_with(
+                request,
+                locations_path,
+                oneoffs_title,
+                unsaved,
+                hooks,
+            ))
             .await
     })
 }
@@ -177,8 +185,9 @@ async fn plan_with(
     locations_path: PathBuf,
     oneoffs_title: String,
     unsaved: Vec<PathBuf>,
+    hooks: Arc<ProjectHooks>,
 ) -> anyhow::Result<RemovePlan> {
-    let mut facts = facts_of(&locations_path)?;
+    let mut facts = facts_of(&locations_path, hooks)?;
     facts.unsaved = unsaved;
     let request = RemoveRequest {
         discard: true,
@@ -630,10 +639,11 @@ fn run(removal: Removal, window: &mut Window, cx: &mut Context<Workspace>) {
         };
         let plan = acted_on(&plan, &request);
         let location = plan.location.clone();
+        let hooks = gpui::AsyncApp::update(cx, |cx| project_hooks(cx)).unwrap_or_default();
         let outcome = cx
             .background_executor()
             .spawn(async move {
-                let mut facts = match facts_of(&path) {
+                let mut facts = match facts_of(&path, hooks) {
                     Ok(facts) => facts,
                     Err(error) => {
                         return Outcome {

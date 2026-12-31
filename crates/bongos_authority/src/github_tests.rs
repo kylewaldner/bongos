@@ -8,7 +8,7 @@ use anyhow::Result;
 use bongos_project_repo::{
     AUTHORITY_NAMESPACE, ActivitySource, AuthorityOpen, AuthoritySettings, AuthoritySystem,
     AuthoritySystems, BackupMode, BackupOptions, EngineEnvironment, Git, Identity, LandOptions,
-    LandingRoute, Location, ProjectRepo, ProjectValueOverrides, RecordWrite, RefSwap,
+    LandingRoute, Location, ProjectHooks, ProjectRepo, ProjectValueOverrides, RecordWrite, RefSwap,
     RemoteRestore, RetryWaiter, SharedWrites, StateApplyHooks, StateError, StateExporter,
     StateHandle, StateRead, StateStore, StateTx, StateWriter,
 };
@@ -386,6 +386,18 @@ fn authority(remote: Option<String>, landing: Option<&str>) -> toml::Table {
 
 fn whats(missing: &[bongos_project_repo::Missing]) -> Vec<String> {
     missing.iter().map(|missing| missing.what.clone()).collect()
+}
+
+#[gpui::test]
+async fn open_hands_the_repository_hooks_to_the_connection_and_the_cache(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.github();
+    let hooks = Arc::new(ProjectHooks::new());
+    fixture.repo.use_hooks(hooks.clone());
+    let github = fixture.open(cx);
+    assert!(Arc::ptr_eq(&github.connection().config().hooks, &hooks));
+    assert!(Arc::ptr_eq(github.cache().config().project_hooks(), &hooks));
 }
 
 #[gpui::test]

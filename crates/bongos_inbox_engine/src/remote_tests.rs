@@ -4,8 +4,8 @@ use bongos_authority::store::{RecordFile, RemoteConfig, RemoteStore, write_recor
 use bongos_inbox_model::format::{self, Item};
 use bongos_inbox_model::remote::{ITEM_FILE, PROJECT, REMOTE_ID, note_file};
 use bongos_project_repo::{
-    AuthoritySettings, Fresh, Git, Identity, LedgerAppend, LocalAuthority, Location, ProjectRepo,
-    RefSwap, StateApplyHooks, StateError, StateStore, Swapped, Versioned,
+    AuthoritySettings, Fresh, Git, Identity, LedgerAppend, LocalAuthority, Location, ProjectHooks,
+    ProjectRepo, RefSwap, StateApplyHooks, StateError, StateStore, Swapped, Versioned,
 };
 use chrono::{TimeZone as _, Utc};
 use futures::executor::block_on;
@@ -511,6 +511,7 @@ async fn a_cache_refresh_publishes_on_its_first_success_only(cx: &mut TestAppCon
         store,
         machine.writer.clone(),
         &settings,
+        Arc::new(ProjectHooks::new()),
         cx.executor(),
     )
     .with_exporters(Vec::new())

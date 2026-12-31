@@ -6,8 +6,8 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use bongos_project_repo::{
     AUTHORITY_NAMESPACE, AfterRefresh, AfterRefreshHooks, AuthoritySettings, Git, Identity,
-    Location, RefSwap, RefreshReport, RetryWaiter, StateApplyHooks, StateError, StateExporter,
-    StateRead, StateStore, StateTx, StateWriter,
+    Location, ProjectHooks, RefSwap, RefreshReport, RetryWaiter, StateApplyHooks, StateError,
+    StateExporter, StateRead, StateStore, StateTx, StateWriter,
 };
 use bongos_project_repo_model::authority::{
     EngineId, Provenance, RecordKey, RetryPolicy, UnixSeconds,
@@ -250,6 +250,7 @@ impl Fixture {
             self.store(cx, handoff),
             self.writer.clone(),
             &settings(),
+            Arc::new(ProjectHooks::new()),
             cx.executor(),
         )
         .with_clock(self.clock.clone())
@@ -353,6 +354,35 @@ async fn first_use_an_empty_cache_is_never_fetched_and_never_remote(cx: &mut Tes
     }
     assert_eq!(cache.fetched("queues"), None);
     assert!(fixture.stored_marks().is_empty());
+}
+
+#[gpui::test]
+async fn a_refresh_uses_what_the_hooks_handle_gained_after_the_config_was_made(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let mut fixture = Fixture::new();
+    fixture.put(&RecordKey::Meta, "meta");
+    fixture.put(&queue("q1"), "first");
+    let handle = Arc::new(ProjectHooks::new());
+    let config = CacheConfig::new(
+        PROJECT,
+        fixture.store(cx, 1),
+        fixture.writer.clone(),
+        &settings(),
+        handle.clone(),
+        cx.executor(),
+    )
+    .with_clock(fixture.clock.clone());
+    let cache = Cache::open(config).unwrap();
+    handle.state_exporters.push(fixture.queues.clone());
+    handle.after_refresh.push(fixture.hook.clone());
+
+    let refreshed = cache.refresh().await.unwrap();
+    assert_eq!(refreshed.namespaces, ["queues"]);
+    assert_eq!(fixture.kv("queues", "queues/q1.toml"), text("first"));
+    assert_eq!(fixture.hook_runs(), 1);
+    assert_eq!(fixture.reports.next().await.unwrap(), refreshed.report());
 }
 
 #[gpui::test]
