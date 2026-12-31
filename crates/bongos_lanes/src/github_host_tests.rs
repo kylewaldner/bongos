@@ -2842,6 +2842,7 @@ mod host_release {
             },
             executor: cx.executor(),
             triggers: Box::new(bongos_hosted_model::healing::NoStopTriggers),
+            item_give_back: None,
         }
     }
 
