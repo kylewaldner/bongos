@@ -1,10 +1,10 @@
 //! The read mode `records`: `bongos records list <name> [--last N] [--since T] [--json]`, read
 //! from the project's `main` through the project's repository with no writer and no window
 //! (`bongos --engine-host <id> --read records list ...`). The arguments are parsed and the answer
-//! rendered by `bongos_engine_cli::lanes_cli::records_cli`; a usage error exits 2.
+//! rendered by `bongos_engine_protocol::records_list`; a usage error exits 2.
 
 use anyhow::{Context as _, Result, anyhow};
-use bongos_engine_cli::lanes_cli::records_cli::{ListArgs, MODE, parse_list, render};
+use bongos_engine_protocol::records_list::{ListArgs, MODE, parse_list, render};
 use bongos_project_repo::{Git, ProjectRepo, StateReader};
 use bongos_workflow::documents_source::RepoDocumentsSource;
 use bongos_workflow::records_read::read;
