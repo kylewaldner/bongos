@@ -222,6 +222,105 @@ fn heal_and_roll_meet_only_in_core() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// The names the crate root re-exports from module `module`: the items of its `pub use
+/// <module>::..;` lines.
+fn root_names_of(module: &str) -> BTreeSet<String> {
+    let root = strip_comments(&fs::read_to_string(src().join("bongos_supervision.rs")).unwrap());
+    let prefix = format!("pub use {module}::");
+    let mut names = BTreeSet::new();
+    for statement in root.split(';') {
+        let statement = statement.trim();
+        let Some(path) = statement.strip_prefix(&prefix) else {
+            continue;
+        };
+        let items = match path.split_once('{') {
+            Some((_, group)) => group.trim_end_matches('}').to_string(),
+            None => path.rsplit("::").next().unwrap_or_default().to_string(),
+        };
+        for item in items.split(',') {
+            let item = item.trim();
+            let item = item.rsplit(" as ").next().unwrap_or(item).trim();
+            if !item.is_empty() && item != "self" {
+                names.insert(item.to_string());
+            }
+        }
+    }
+    names
+}
+
+/// The first segment of every `crate::` path of `text`, and of each member of a `crate::{..}`
+/// group.
+fn crate_root_items(text: &str) -> Vec<String> {
+    let text = strip_comments(text);
+    let first = |part: &str| -> String {
+        part.trim()
+            .chars()
+            .take_while(|c| is_ident(*c))
+            .collect::<String>()
+    };
+    let mut found = Vec::new();
+    for (at, _) in text.match_indices("crate::") {
+        let before = text[..at].chars().next_back();
+        if before.is_some_and(|c| is_ident(c) || c == ':') {
+            continue;
+        }
+        let rest = &text[at + "crate::".len()..];
+        if let Some(group) = rest.strip_prefix('{') {
+            let mut depth = 0usize;
+            let mut member = String::new();
+            for c in group.chars() {
+                match c {
+                    '{' => depth += 1,
+                    '}' if depth == 0 => break,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+                if c == ',' && depth == 0 {
+                    found.push(first(&member));
+                    member.clear();
+                } else if depth == 0 {
+                    member.push(c);
+                }
+            }
+            found.push(first(&member));
+        } else {
+            found.push(first(rest));
+        }
+    }
+    found.retain(|item| !item.is_empty());
+    found
+}
+
+#[test]
+fn heal_and_roll_do_not_use_each_others_root_names() {
+    let rules = [
+        ("heal", "roll"),
+        ("core", "roll"),
+        ("roll", "heal"),
+        ("core", "heal"),
+    ];
+    let mut problems = Vec::new();
+    for (from, to) in rules {
+        let names = root_names_of(to);
+        assert!(!names.is_empty(), "the root names of {to} were not found");
+        for file in files_of(from) {
+            if file.file_name().is_some_and(|name| name == THIS_FILE) {
+                continue;
+            }
+            let text = fs::read_to_string(&file).unwrap();
+            for item in crate_root_items(&text) {
+                if names.contains(&item) {
+                    problems.push(format!(
+                        "{} names {to}'s root re-export: crate::{item}",
+                        file.strip_prefix(src()).unwrap_or(&file).display()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
 #[test]
 fn every_form_of_a_crossing_is_found() {
     let names: BTreeSet<String> = ["heal", "heal_wiring"].map(String::from).into();

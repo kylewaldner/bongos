@@ -23,8 +23,9 @@ use workspace::{Toast, Workspace};
 
 pub use bongos_supervision::heal::heal_command_engine::{
     HealCommand, MUTE_AUTHOR, NO_RUN_MESSAGE, OFF_MESSAGE, SUPERVISION_COMMAND_NAMESPACE, apply,
-    apply_with, now_message, roll_message,
+    apply_with, now_message,
 };
+pub use bongos_supervision::roll::roll_coordinator::roll_message;
 
 actions!(
     heal,

@@ -10,7 +10,7 @@ use crate::core::heal_hub::{HealHub, HealHubGlobal};
 use crate::roll::roll_coordinator::RollCoordinator;
 
 /// The roll coordinators by project.
-pub struct RollHub {
+pub(crate) struct RollHub {
     hub: Arc<HealHub>,
     rolls: Mutex<BTreeMap<String, Arc<RollCoordinator>>>,
 }

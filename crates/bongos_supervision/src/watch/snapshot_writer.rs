@@ -85,13 +85,13 @@ use crate::watch::watcher_host::{
 pub const WATCHER_HOST_FLAG: &str = "--watcher-host";
 
 /// The `watcher` of the lines the writer raises about the watcher host.
-pub const HOST_WATCHER: &str = "watcher-host";
+pub(crate) const HOST_WATCHER: &str = "watcher-host";
 
 /// The key of the line that says the watcher host was restarted.
-pub const RESTARTED_KEY: &str = "watcher-host:restarted";
+pub(crate) const RESTARTED_KEY: &str = "watcher-host:restarted";
 
 /// The key of the line that says the watcher host died past its restart bound.
-pub const RESTART_LIMIT_KEY: &str = "watcher-host:restart-limit";
+pub(crate) const RESTART_LIMIT_KEY: &str = "watcher-host:restart-limit";
 
 const HOUR: Timestamp = 3_600_000;
 
@@ -212,7 +212,7 @@ pub trait Liveness: Send {
 }
 
 /// The processes of this machine.
-pub struct SystemLiveness;
+pub(crate) struct SystemLiveness;
 
 impl Liveness for SystemLiveness {
     fn alive(&self, pid: u32, start_time: Option<u64>) -> bool {

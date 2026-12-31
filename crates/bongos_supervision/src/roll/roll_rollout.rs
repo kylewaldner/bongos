@@ -340,7 +340,7 @@ impl RollNotices for LogNotices {
 
 /// The inbox's source and kind of an ask.
 pub const INBOX_SOURCE: &str = "supervision";
-pub const INBOX_KIND_STOP: &str = "roll-stop-first";
+pub(crate) const INBOX_KIND_STOP: &str = "roll-stop-first";
 
 fn ask_summary(project: &str, row: &StopRow) -> String {
     format!(
@@ -350,7 +350,7 @@ fn ask_summary(project: &str, row: &StopRow) -> String {
 }
 
 /// The inbox item of the ask `row` of `project`.
-pub fn ask_item(project: &str, row: &StopRow) -> Item {
+pub(crate) fn ask_item(project: &str, row: &StopRow) -> Item {
     let mut body = format!(
         "Change {} ({}) needs every lane stopped before it applies: {}\n\
          Until a person agrees every lane keeps taking jobs on the commit before it.\n\

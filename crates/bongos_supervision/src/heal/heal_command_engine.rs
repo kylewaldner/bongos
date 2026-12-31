@@ -167,21 +167,6 @@ pub fn apply_with(
     }
 }
 
-/// What a stop-first agreement says of what `apply` did.
-pub fn roll_message(applied: &crate::Applied) -> String {
-    if let Some(refused) = &applied.refused {
-        return refused.clone();
-    }
-    match applied.agreed.len() {
-        0 => "No ask waits for an answer".to_string(),
-        1 => format!(
-            "Agreed to stop and restart for change {}",
-            applied.agreed[0]
-        ),
-        n => format!("Agreed to stop and restart for {n} changes"),
-    }
-}
-
 /// What `heal: now` says of `outcome`.
 pub fn now_message(now: &HealNow, outcome: &Outcome) -> String {
     match outcome {
