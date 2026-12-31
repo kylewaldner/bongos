@@ -58,6 +58,7 @@ use crate::core::heal_hub::{HealHub, HealHubGlobal, HubCoordinator};
 use crate::core::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
 use crate::core::ports::{EnginePort, Landing, LandingDetails, ProjectPort};
 use crate::core::project_reads;
+use crate::core::published::Published;
 use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::core::roll_error::RollError;
 use crate::core::roll_starter::{RollInputs, RollStarter};
@@ -115,23 +116,62 @@ impl RunStarts for EngineStarts {
     }
 }
 
-/// What the main thread last read of the app for the seams, which run on other threads.
+/// What the main thread last read of the app's projects for the seams, which run on other
+/// threads; published whole by [`HealContext::refresh`].
 #[derive(Default)]
-struct Shared {
+pub(crate) struct ProjectsSnapshot {
     /// The open projects whose writer this process holds.
-    repos: BTreeMap<String, ProjectRepo>,
-    engine: Option<WorkflowEngine>,
+    pub(crate) repos: BTreeMap<String, ProjectRepo>,
+    pub(crate) engine: Option<WorkflowEngine>,
     /// The installed rules' rule for a node's `needs`, as the main thread last read it.
-    needs: Option<bongos_workflow_model::NodeKeyRule>,
-    supervision_on: bool,
-    app_heal: AppHeal,
-    watch_interval: Option<Duration>,
+    pub(crate) needs: Option<bongos_workflow_model::NodeKeyRule>,
+    pub(crate) routing: BTreeMap<String, Option<RoutingTable>>,
+    pub(crate) routing_path: Option<String>,
+    pub(crate) unattended: BTreeMap<String, UnattendedChoice>,
+    /// The inbox's root while it is on.
+    pub(crate) inbox_root: Option<PathBuf>,
+}
+
+/// What the main thread last read of the settings for the seams; published whole by
+/// [`HealContext::refresh`].
+#[derive(Default)]
+pub(crate) struct SettingsSnapshot {
+    pub(crate) supervision_on: bool,
+    pub(crate) app_heal: AppHeal,
+    pub(crate) watch_interval: Option<Duration>,
     /// The watchers' thresholds of `supervision.watch`, which the overrun tests read.
-    thresholds: Option<bongos_supervision_model::pass::Thresholds>,
-    routing: BTreeMap<String, Option<RoutingTable>>,
-    routing_path: Option<String>,
-    unattended: BTreeMap<String, UnattendedChoice>,
+    pub(crate) thresholds: Option<bongos_supervision_model::pass::Thresholds>,
+    /// `supervision.watch.estimate_*`.
+    pub(crate) estimate_params: Option<bongos_supervision_model::estimate::EstimateParams>,
+    /// `supervision.roll`.
+    pub(crate) roll: Option<crate::supervision_settings::RollSettings>,
+    pub(crate) max_fix_rounds: Option<u32>,
+}
+
+/// The settings snapshot of what the main thread read: the supervision settings (when
+/// registered) and the workflows' `max_fix_rounds`.
+pub(crate) fn settings_snapshot(
+    settings: Option<&SupervisionSettings>,
     max_fix_rounds: Option<u32>,
+) -> SettingsSnapshot {
+    SettingsSnapshot {
+        supervision_on: settings.is_some_and(|settings| settings.enabled),
+        app_heal: settings
+            .map(|settings| app_heal(&settings.heal))
+            .unwrap_or_default(),
+        watch_interval: settings.map(|settings| settings.watch.interval),
+        thresholds: settings
+            .map(|settings| settings.watch.thresholds(crate::WatchContext::default())),
+        estimate_params: settings.map(|settings| settings.watch.estimate_params()),
+        roll: settings.map(|settings| settings.roll.clone()),
+        max_fix_rounds,
+    }
+}
+
+/// What this process keeps of its heals, and the setters' parts of the wiring; read and written
+/// under one lock, never held while a snapshot is read.
+#[derive(Default)]
+struct HealBook {
     /// The heal run of each heal, as this process started it.
     heal_runs: BTreeMap<String, String>,
     /// The heal runs whose triage was told to the coordinator.
@@ -140,22 +180,16 @@ struct Shared {
     tries_seen: BTreeSet<String>,
     /// The runs whose estimate this process wrote (or found written).
     estimated: BTreeSet<String>,
-    /// `supervision.watch.estimate_*`.
-    estimate_params: Option<bongos_supervision_model::estimate::EstimateParams>,
     /// The projects whose coordinator was made and recovered.
     recovered: BTreeSet<String>,
     /// The projects whose landing events are heard.
     hearing: BTreeSet<String>,
     stalls: BTreeMap<String, Arc<QueuedStallStops>>,
     /// The `[heal]` tables of each project's workflow definitions and of its `project.toml`, by
-    /// the commit they were read at.
+    /// the commit they were read at (a cache the bounds fill off the main thread).
     decls: BTreeMap<String, (String, ProjectDecls)>,
     runs: Option<Arc<dyn RunFactsSource>>,
     starts: Option<Arc<dyn RunStarts>>,
-    /// `supervision.roll`.
-    roll: Option<crate::supervision_settings::RollSettings>,
-    /// The inbox's root while it is on.
-    inbox_root: Option<PathBuf>,
     /// This process is a window (its own client), not an engine host.
     window: bool,
     /// The app's background executor, which a ledger's remote rows are sent on.
@@ -215,7 +249,9 @@ impl SweepPacing {
 
 /// The heal wiring of this process.
 pub(crate) struct HealContext {
-    shared: Mutex<Shared>,
+    projects: Published<ProjectsSnapshot>,
+    settings: Published<SettingsSnapshot>,
+    book: Mutex<HealBook>,
     pub(crate) queue: MainQueue,
     pub(crate) hub: Arc<HealHub>,
     /// The desktop notifications of alerts; its one task takes them to the main thread.
@@ -244,7 +280,9 @@ impl HealContext {
             return global.0.clone();
         }
         let context = Arc::new(HealContext {
-            shared: Mutex::new(Shared::default()),
+            projects: Published::default(),
+            settings: Published::default(),
+            book: Mutex::new(HealBook::default()),
             queue: MainQueue::new(cx),
             hub: HealHubGlobal::get(cx),
             desktop: Arc::new(SystemDesktop::new(cx)),
@@ -253,20 +291,30 @@ impl HealContext {
         context
     }
 
-    fn shared(&self) -> MutexGuard<'_, Shared> {
-        lock(&self.shared)
+    fn book(&self) -> MutexGuard<'_, HealBook> {
+        lock(&self.book)
+    }
+
+    /// The projects as the main thread last published them.
+    pub(crate) fn projects(&self) -> Arc<ProjectsSnapshot> {
+        self.projects.load()
+    }
+
+    /// The settings as the main thread last published them.
+    pub(crate) fn settings(&self) -> Arc<SettingsSnapshot> {
+        self.settings.load()
     }
 
     pub fn repo(&self, project: &str) -> Option<ProjectRepo> {
-        self.shared().repos.get(project).cloned()
+        self.projects().repos.get(project).cloned()
     }
 
     pub(crate) fn engine(&self) -> Option<WorkflowEngine> {
-        self.shared().engine.clone()
+        self.projects().engine.clone()
     }
 
     pub(crate) fn supervision_on(&self) -> bool {
-        self.shared().supervision_on
+        self.settings().supervision_on
     }
 
     pub(crate) fn queue(&self) -> &MainQueue {
@@ -300,7 +348,7 @@ impl HealContext {
 
     /// `supervision.roll` as the main thread last read it, or its defaults.
     pub(crate) fn roll_settings(&self) -> crate::supervision_settings::RollSettings {
-        self.shared()
+        self.settings()
             .roll
             .clone()
             .unwrap_or(crate::supervision_settings::RollSettings {
@@ -311,23 +359,24 @@ impl HealContext {
 
     /// The inbox's root as the main thread last read it, while the inbox is on.
     pub(crate) fn inbox_root(&self) -> Option<PathBuf> {
-        self.shared().inbox_root.clone()
+        self.projects().inbox_root.clone()
     }
 
     /// Says whether this process is a window (its own client) or an engine host.
     pub fn set_window(&self, window: bool) {
-        self.shared().window = window;
+        self.book().window = window;
     }
 
     pub(crate) fn runs(self: &Arc<Self>) -> Arc<dyn RunFactsSource> {
-        match self.shared().runs.clone() {
+        let runs = self.book().runs.clone();
+        match runs {
             Some(runs) => runs,
             None => Arc::new(EngineRunFacts(self.clone())),
         }
     }
 
     fn starts(&self) -> Arc<dyn RunStarts> {
-        self.shared()
+        self.book()
             .starts
             .clone()
             .unwrap_or_else(|| Arc::new(EngineStarts))
@@ -335,12 +384,12 @@ impl HealContext {
 
     /// The heal run started for heal `heal_id` here, if any.
     pub fn heal_run(&self, heal_id: &str) -> Option<String> {
-        self.shared().heal_runs.get(heal_id).cloned()
+        self.book().heal_runs.get(heal_id).cloned()
     }
 
-    /// Reads again what the seams need of the app. Main thread only.
+    /// Reads again what the seams need of the app, and publishes it whole. Main thread only.
     pub fn refresh(&self, cx: &mut App) {
-        self.shared().executor = Some(cx.background_executor().clone());
+        self.book().executor = Some(cx.background_executor().clone());
         let repos: BTreeMap<String, ProjectRepo> = OpenProjectRepos::listed(cx)
             .into_iter()
             .map(|loaded| loaded.repo().clone())
@@ -376,29 +425,17 @@ impl HealContext {
         let engine = cx.try_global::<WorkflowEngine>().cloned();
         let needs = bongos_project_repo::installed_rules(cx).node_key_rule("needs");
         let inbox_root = bongos_unattended::inbox_bridge::inbox_root(cx);
-        let mut shared = self.shared();
-        shared.roll = settings.as_ref().map(|settings| settings.roll.clone());
-        shared.inbox_root = inbox_root;
-        shared.supervision_on = settings.as_ref().is_some_and(|settings| settings.enabled);
-        shared.watch_interval = settings.as_ref().map(|settings| settings.watch.interval);
-        shared.estimate_params = settings
-            .as_ref()
-            .map(|settings| settings.watch.estimate_params());
-        shared.thresholds = settings
-            .as_ref()
-            .map(|settings| settings.watch.thresholds(crate::WatchContext::default()));
-        shared.app_heal = settings
-            .as_ref()
-            .map(|settings| app_heal(&settings.heal))
-            .unwrap_or_default();
-        shared.repos = repos;
-        shared.routing = routing;
-        shared.routing_path = routing_path;
-        shared.unattended = unattended;
-        shared.max_fix_rounds = max_fix_rounds;
-        shared.engine = engine;
-        shared.needs = needs;
-        drop(shared);
+        self.settings
+            .publish(settings_snapshot(settings.as_ref(), max_fix_rounds));
+        self.projects.publish(ProjectsSnapshot {
+            repos,
+            engine,
+            needs,
+            routing,
+            routing_path,
+            unattended,
+            inbox_root,
+        });
         self.refresh_budgets(cx);
     }
 
@@ -408,7 +445,7 @@ impl HealContext {
     /// settings it was made with are the current ones. A project whose queues cannot be reached
     /// has none.
     fn refresh_budgets(&self, cx: &mut App) {
-        let projects: Vec<String> = self.shared().repos.keys().cloned().collect();
+        let projects: Vec<String> = self.projects().repos.keys().cloned().collect();
         let mut budgets = BTreeMap::new();
         for project in projects {
             let hosted = bongos_lanes::github_host::last_hosted_settings(&project, cx);
@@ -426,13 +463,13 @@ impl HealContext {
                 budgets.insert(project, (settings, shared));
             }
         }
-        self.shared().budgets = budgets;
+        self.book().budgets = budgets;
     }
 
     /// The heal budget heals of `project` begin through, while self-healing is on and names a
     /// queue.
     fn budget(&self, project: &str) -> Option<SharedHealBudget> {
-        self.shared()
+        self.book()
             .budgets
             .get(project)
             .filter(|(settings, _)| settings.enabled && settings.queue.is_some())
@@ -441,7 +478,7 @@ impl HealContext {
 
     /// The heal budget the claims of `project`'s heals end through, self-healing on or off.
     fn claims(&self, project: &str) -> Option<SharedHealBudget> {
-        self.shared()
+        self.book()
             .budgets
             .get(project)
             .map(|(_, budget)| budget.clone())
@@ -455,7 +492,7 @@ impl HealContext {
         repo: &ProjectRepo,
         writer: Arc<bongos_project_repo::StateWriter>,
     ) -> bongos_unattended::Ledger {
-        let executor = self.shared().executor.clone();
+        let executor = self.book().executor.clone();
         match executor {
             Some(executor) => bongos_unattended::ledger_for_repo(repo, writer, &executor),
             None => bongos_unattended::Ledger::new(writer),
@@ -463,7 +500,7 @@ impl HealContext {
     }
 
     fn stalls_of(&self, project: &str) -> Arc<QueuedStallStops> {
-        self.shared()
+        self.book()
             .stalls
             .entry(project.to_string())
             .or_default()
@@ -502,7 +539,7 @@ impl HealContext {
             &repo.location().state,
             Arc::new(StateWriterStore(writer.clone())),
             Arc::new(ProcessPresence {
-                window: self.shared().window,
+                window: self.book().window,
             }),
             self.desktop().clone(),
             Some(context_inbox(self)),
@@ -549,7 +586,7 @@ impl HealContext {
             firing: Arc::new(SnapshotOverrunFiring(self.clone())),
             interval_ms: Arc::new(move || {
                 interval
-                    .shared()
+                    .settings()
                     .watch_interval
                     .map_or(60_000, |interval| interval.as_millis() as i64)
             }),
@@ -559,7 +596,7 @@ impl HealContext {
     /// Makes the coordinators of the held projects not made yet, recovers what a restart left
     /// (working copies, landings), and hears the projects' landing events. Main thread only.
     fn start_projects(self: &Arc<Self>, cx: &mut App) {
-        let projects: Vec<String> = self.shared().repos.keys().cloned().collect();
+        let projects: Vec<String> = self.projects().repos.keys().cloned().collect();
         for project in projects {
             self.hear_landings(&project, cx);
             if !self.supervision_on() {
@@ -568,7 +605,7 @@ impl HealContext {
             if let Some(starter) = RollStarter::global(cx) {
                 (starter.start)(&self.roll_inputs(), &project, cx);
             }
-            if !self.shared().recovered.insert(project.clone()) {
+            if !self.book().recovered.insert(project.clone()) {
                 continue;
             }
             let hub = self.hub.clone();
@@ -594,7 +631,7 @@ impl HealContext {
         if !self.supervision_on() {
             return;
         }
-        let projects: Vec<String> = self.shared().recovered.iter().cloned().collect();
+        let projects: Vec<String> = self.book().recovered.iter().cloned().collect();
         if projects.is_empty() {
             return;
         }
@@ -604,7 +641,7 @@ impl HealContext {
             hub.coordinator_of::<Coordinator>(project)
                 .is_some_and(|coordinator| !coordinator.claims_swept())
         });
-        if !due || !self.shared().sweep.begin() {
+        if !due || !self.book().sweep.begin() {
             return;
         }
         let context = self.clone();
@@ -619,7 +656,7 @@ impl HealContext {
                 }
                 done &= coordinator.claims_swept();
             }
-            context.shared().sweep.finish(done);
+            context.book().sweep.finish(done);
         })
         .detach();
     }
@@ -628,7 +665,7 @@ impl HealContext {
         let Some(repo) = self.repo(project) else {
             return;
         };
-        if !self.shared().hearing.insert(project.to_string()) {
+        if !self.book().hearing.insert(project.to_string()) {
             return;
         }
         let mut events = repo.landing_events();
@@ -671,7 +708,7 @@ impl HealContext {
         let Some(project) = engine.run_project_id(run) else {
             return;
         };
-        if status == RunStatus::Running && self.shared().estimated.insert(run.to_string()) {
+        if status == RunStatus::Running && self.book().estimated.insert(run.to_string()) {
             self.write_estimate(&engine, &project, run, cx);
         }
         let (heal_id, triage) = {
@@ -687,12 +724,12 @@ impl HealContext {
             (heal_id, triage)
         };
         if let Some(heal_id) = &heal_id {
-            self.shared()
+            self.book()
                 .heal_runs
                 .entry(heal_id.clone())
                 .or_insert_with(|| run.to_string());
         }
-        let triage = triage.filter(|_| self.shared().triaged.insert(run.to_string()));
+        let triage = triage.filter(|_| self.book().triaged.insert(run.to_string()));
         let tries = match &heal_id {
             Some(_) => self.new_try_ends(&engine, &project, run),
             None => Vec::new(),
@@ -743,20 +780,19 @@ impl HealContext {
         }
         self.sweep_due_claims(cx);
         // A project opened since the last look gets its alert toasts in a window.
-        if self.shared().window {
+        if self.book().window {
             crate::router::toast_wiring::attach_open_projects(cx);
         }
         let mut tries: Vec<(String, String, Vec<TryEnd>)> = Vec::new();
         if let Some(engine) = self.engine() {
-            let stalls: Vec<Arc<QueuedStallStops>> =
-                self.shared().stalls.values().cloned().collect();
+            let stalls: Vec<Arc<QueuedStallStops>> = self.book().stalls.values().cloned().collect();
             for stops in stalls {
                 stops.apply(&engine, cx);
             }
             // A run event comes when a run's status changes; the tries of a heal run that ends
             // between two of them are read here.
             let heal_runs: Vec<(String, String)> = self
-                .shared()
+                .book()
                 .heal_runs
                 .iter()
                 .map(|(heal_id, run)| (heal_id.clone(), run.clone()))
@@ -771,7 +807,7 @@ impl HealContext {
                 }
             }
         }
-        let projects: Vec<String> = self.shared().repos.keys().cloned().collect();
+        let projects: Vec<String> = self.projects().repos.keys().cloned().collect();
         let hub = self.hub.clone();
         cx.background_spawn(async move {
             let now = crate::watch::supervision_participant::system_clock()();
@@ -830,7 +866,7 @@ impl HealContext {
                 writer,
                 cx.background_executor(),
             )),
-            Arc::new(move || params.shared().estimate_params.unwrap_or_default()),
+            Arc::new(move || params.settings().estimate_params.unwrap_or_default()),
             crate::watch::supervision_participant::system_clock(),
             Arc::new(move || enabled.supervision_on()),
         );
@@ -858,9 +894,9 @@ impl HealContext {
             return Vec::new();
         };
         let attempt = lifecycle.current_attempt_dir(run);
-        let routing = self.shared().routing.get(project).cloned().flatten();
+        let routing = self.projects().routing.get(project).cloned().flatten();
         let continues = RunStatus::of(&state).is_active();
-        let mut shared = self.shared();
+        let mut book = self.book();
         try_ends(
             run,
             &state,
@@ -868,13 +904,13 @@ impl HealContext {
             attempt.as_deref(),
             routing.as_ref(),
             continues,
-            &mut shared.tries_seen,
+            &mut book.tries_seen,
         )
     }
 
     /// How long the timer sleeps: the watch interval, at most [`TIMER_MAX`].
     fn timer_interval(&self) -> Duration {
-        self.shared()
+        self.settings()
             .watch_interval
             .unwrap_or(TIMER_MAX)
             .min(TIMER_MAX)
@@ -1155,7 +1191,7 @@ impl DefinitionBounds {
         let commit = shown_commit(&repo).ok()?;
         let cached = self
             .0
-            .shared()
+            .book()
             .decls
             .get(project)
             .filter(|(at, _)| *at == commit)
@@ -1169,7 +1205,7 @@ impl DefinitionBounds {
             project: source.project_heal(),
         };
         self.0
-            .shared()
+            .book()
             .decls
             .insert(project.to_string(), (commit, decls.clone()));
         Some(decls)
@@ -1188,7 +1224,7 @@ impl DefinitionBounds {
 
 impl HealBoundsSource for DefinitionBounds {
     fn effective(&self, project: &str, workflow: &str) -> EffectiveHeal {
-        let app = self.0.shared().app_heal.clone();
+        let app = self.0.settings().app_heal.clone();
         let decls = self.project_decls(project);
         let decl = self.decl(decls.as_ref(), workflow);
         let project_layer = decls.map(|decls| decls.project).unwrap_or_default();
@@ -1323,7 +1359,7 @@ impl OverrunFiring for SnapshotOverrunFiring {
         let Some(repo) = self.0.repo(project) else {
             return false;
         };
-        let Some(thresholds) = self.0.shared().thresholds.clone() else {
+        let Some(thresholds) = self.0.settings().thresholds.clone() else {
             return false;
         };
         let paths = crate::watch::watcher_host::HostPaths::new(&repo.location().state);
@@ -1371,7 +1407,7 @@ impl HealStart for QueuedHealStart {
             .queue
             .run(move |cx| match context.starts().start(request, cx) {
                 Ok(run) => {
-                    context.shared().heal_runs.insert(heal_id, run);
+                    context.book().heal_runs.insert(heal_id, run);
                 }
                 Err(error) => {
                     let hub = context.hub.clone();
@@ -1520,7 +1556,7 @@ struct ContextProject(Arc<HealContext>);
 
 impl HealRouting for ContextProject {
     fn table(&self, project: &str) -> Option<RoutingTable> {
-        self.0.shared().routing.get(project).cloned().flatten()
+        self.0.projects().routing.get(project).cloned().flatten()
     }
 
     fn runner_enforces_policy(&self, _project: &str, runner: &str) -> bool {
@@ -1532,7 +1568,7 @@ impl HealRouting for ContextProject {
 impl HealProject for ContextProject {
     fn unattended(&self, project: &str) -> UnattendedChoice {
         self.0
-            .shared()
+            .projects()
             .unattended
             .get(project)
             .cloned()
@@ -1540,7 +1576,7 @@ impl HealProject for ContextProject {
     }
 
     fn max_fix_rounds(&self, _project: &str) -> Option<u32> {
-        self.0.shared().max_fix_rounds
+        self.0.settings().max_fix_rounds
     }
 }
 
@@ -2315,7 +2351,7 @@ impl RepoHealCheck {
 
 impl HealCheckWork for RepoHealCheck {
     fn needs(&self) -> Option<bongos_workflow_model::NodeKeyRule> {
-        self.0.shared().needs.clone()
+        self.0.projects().needs.clone()
     }
 
     fn working_copy(&self, run: &str) -> Option<PathBuf> {
@@ -2367,7 +2403,7 @@ impl HealCheckWork for RepoHealCheck {
             });
         let routing_table = self
             .0
-            .shared()
+            .projects()
             .routing_path
             .clone()
             .or_else(|| Some(String::from("routing/routing.toml")));
@@ -2473,12 +2509,12 @@ pub(crate) fn install_with(
 ) -> Arc<HealContext> {
     let context = HealContext::global(cx);
     {
-        let mut shared = context.shared();
+        let mut book = context.book();
         if runs.is_some() {
-            shared.runs = runs;
+            book.runs = runs;
         }
         if starts.is_some() {
-            shared.starts = starts;
+            book.starts = starts;
         }
     }
     struct Installed;
@@ -2514,7 +2550,7 @@ pub(crate) fn install_with(
         std::rc::Rc::new(move |_, cx| {
             budgets.refresh_budgets(cx);
             // A fix queue ready only now gets the sweep the start could not make.
-            budgets.shared().sweep.reset();
+            budgets.book().sweep.reset();
             budgets.sweep_due_claims(cx);
         }),
         cx,
@@ -2552,7 +2588,7 @@ impl bongos_engine_host::WriterParticipant for HealWriter {
 
     fn drain(&self, project: &str, cx: &mut App) -> gpui::Task<()> {
         self.0.hub.release(project);
-        self.0.shared().recovered.remove(project);
+        self.0.book().recovered.remove(project);
         if let Some(starter) = RollStarter::global(cx) {
             (starter.stop)(project, cx);
         }
@@ -2625,3 +2661,7 @@ impl HealRerunEngine for QueuedRerun {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "heal_wiring_snapshot_tests.rs"]
+mod snapshot_tests;
