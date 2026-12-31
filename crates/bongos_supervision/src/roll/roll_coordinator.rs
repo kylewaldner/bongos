@@ -31,8 +31,7 @@ use bongos_lanes::{
     JobHooks,
 };
 use bongos_lanes_model::{JobRecord, LaneId};
-use bongos_project_repo::{HistoryKind, ProjectRepo, RepoEvent, StateWriter};
-use bongos_project_repo_model::layout::{DEFINITIONS_DIR, WORKFLOW_FILE, WORKFLOWS_DIR};
+use bongos_project_repo::{ProjectRepo, RepoEvent, StateWriter};
 use bongos_project_repo_model::parse_trailers;
 use bongos_supervision_model::FileSet;
 use bongos_supervision_model::compat::{
@@ -55,6 +54,7 @@ use futures::channel::mpsc;
 use gpui::{App, AppContext as _, Global, Task};
 
 use crate::core::heal_store::{HealOp, HealStore, json_of};
+use crate::core::project_reads;
 use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit};
 use crate::core::roll_error::{RecordedAuthor, RollError};
 use crate::core::run_facts::RunFactsSource;
@@ -1626,122 +1626,31 @@ pub(crate) struct WriterLanes(pub Arc<StateWriter>);
 
 impl RollLanes for WriterLanes {
     fn lane_count(&self) -> Result<usize, RollError> {
-        self.0
-            .read(bongos_lanes::read_state)
-            .map(|state| state.lanes.len())
-            .map_err(RollError::LaneCount)
+        project_reads::lane_count(&self.0)
     }
 
     fn table_commit(&self) -> Option<String> {
-        self.0
-            .transact(bongos_lanes::dispatcher_record)
-            .ok()
-            .flatten()
-            .and_then(|record| record.table_commit)
+        project_reads::table_commit(&self.0)
     }
 
     fn has_job(&self, lane: &str) -> bool {
-        let Some(id) = LaneId::parse(lane) else {
-            return false;
-        };
-        self.0
-            .read(bongos_lanes::read_state)
-            .ok()
-            .and_then(|state| state.lanes.get(&id).map(|record| record.job.is_some()))
-            .unwrap_or(false)
+        project_reads::has_job(&self.0, lane)
     }
 }
 
 /// Master of a project repository, read with git.
 pub(crate) struct ProjectRepoRoll(pub ProjectRepo);
 
-impl ProjectRepoRoll {
-    fn git(&self, args: &[&str]) -> Result<String, RollError> {
-        let repository = &self.0.location().repository;
-        bongos_git::run_blocking(self.0.git().run(repository, args)).map_err(RollError::Git)
-    }
-
-    /// The definitions-relative contents of `paths` and every workflow definition at `rev`.
-    fn tree(&self, rev: &str, paths: &[String]) -> FileSet {
-        let mut tree = FileSet::default();
-        let folder = format!("{DEFINITIONS_DIR}/{WORKFLOWS_DIR}");
-        let definitions: Vec<String> = self
-            .git(&["ls-tree", "-r", "--name-only", rev, &folder])
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| line.strip_prefix(&format!("{DEFINITIONS_DIR}/")))
-            .filter(|path| path.split('/').count() == 3 && path.ends_with(WORKFLOW_FILE))
-            .map(str::to_string)
-            .collect();
-        for path in paths
-            .iter()
-            .chain(&definitions)
-            .map(String::as_str)
-            .chain([DECLARATION_FILE])
-        {
-            let object = format!("{rev}:{DEFINITIONS_DIR}/{path}");
-            if let Ok(text) = self.git(&["show", &object]) {
-                tree.insert(path, text);
-            }
-        }
-        tree
-    }
-}
-
 impl RollRepo for ProjectRepoRoll {
     fn master(&self) -> Option<String> {
-        self.0
-            .verified_commit()
-            .ok()
-            .flatten()
-            .map(|commit| commit.0)
+        project_reads::master(&self.0)
     }
 
     fn landings(&self) -> Result<Vec<Landing>, RollError> {
-        let history = self.0.history().map_err(RollError::History)?;
-        Ok(history
-            .into_iter()
-            .rev()
-            .enumerate()
-            .map(|(index, row)| {
-                let (change_id, subject) = match row.kind {
-                    HistoryKind::Landing { change_id, subject } => (change_id, subject),
-                    HistoryKind::SplitResolution { outside } => (
-                        String::new(),
-                        format!("resolution of a split master (outside commit {outside})"),
-                    ),
-                };
-                Landing {
-                    seq: index as u64 + 1,
-                    commit: row.commit,
-                    change_id,
-                    subject,
-                }
-            })
-            .collect())
+        project_reads::landings(&self.0)
     }
 
     fn details(&self, landing: &Landing) -> Result<LandingDetails, RollError> {
-        let commit = landing.commit.as_str();
-        let log = self.git(&["log", "-1", "--format=%ct%n%B", commit])?;
-        let (time, message) = log.split_once('\n').unwrap_or((log.as_str(), ""));
-        let landed_at = time.trim().parse::<Timestamp>().unwrap_or(0) * 1000;
-        let parent = format!("{commit}^");
-        let names = self
-            .git(&["diff", "--name-only", "--no-renames", &parent, commit])
-            .or_else(|_| self.git(&["show", "--pretty=format:", "--name-only", commit]))?;
-        let prefix = format!("{DEFINITIONS_DIR}/");
-        let files: Vec<String> = names
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix(&prefix))
-            .map(str::to_string)
-            .collect();
-        Ok(LandingDetails {
-            message: message.to_string(),
-            before: self.tree(&parent, &files),
-            after: self.tree(commit, &files),
-            files,
-            landed_at,
-        })
+        project_reads::details(&self.0, landing)
     }
 }

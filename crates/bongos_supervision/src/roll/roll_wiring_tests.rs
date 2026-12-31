@@ -1,4 +1,4 @@
-use crate::roll::roll_wiring::log_has_verifying;
+use crate::core::project_reads::log_has_verifying;
 
 #[test]
 fn a_verifying_event_is_found_among_other_lines() {
