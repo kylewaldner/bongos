@@ -2802,6 +2802,7 @@ version = "0.1.0"
 dependencies = [
  "bongos_approvals_model",
  "bongos_definition_reader",
+ "bongos_engine_protocol",
  "bongos_forge",
  "bongos_lanes_model",
  "bongos_project_profile_model",
