@@ -33,7 +33,7 @@ use crate::heal_seams::RunFacts;
 use crate::heal_starter::HEAL_WORKFLOW;
 use crate::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
 use crate::heal_wiring::{RunStarts, install_with};
-use crate::router_seams::{HealAlertSink as _, HealingPolicy as _};
+use crate::router::router_seams::{HealAlertSink as _, HealingPolicy as _};
 
 const RUN: &str = "run-1";
 const KEY: &str = "definition:program-exited-nonzero:work#1";

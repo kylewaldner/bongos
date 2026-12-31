@@ -12,14 +12,16 @@ use bongos_supervision_model::router::{
 use bongos_supervision_model::watchers::{Severity, Target, To};
 use tempfile::TempDir;
 
-use crate::alert_router::{PassStep, Router, RouterConfig, RouterSeams, notices_path, run_pass};
 use crate::heal_error::HealError;
-use crate::notices::{InboxOff, NoticeFanout, promotion_notice};
-use crate::router_seams::{
+use crate::router::alert_router::{
+    PassStep, Router, RouterConfig, RouterSeams, notices_path, run_pass,
+};
+use crate::router::notices::{InboxOff, NoticeFanout, promotion_notice};
+use crate::router::router_seams::{
     ClientPresence, DesktopNotifier, EnvironmentSink, FixQueueFiler, FixQueueOff, HealAlertSink,
     HealingPolicy, INBOX_KIND, InboxAlert, InboxSink,
 };
-use crate::router_store::{RouterCommit, RouterRows, RouterStore};
+use crate::router::router_store::{RouterCommit, RouterRows, RouterStore};
 use crate::sections::{SectionsInput, SupervisionSections};
 use crate::sections_tests::T0;
 use crate::supervision_rows::SupervisionRows;
@@ -1038,7 +1040,7 @@ fn a_halt_alert_files_the_stop_the_give_back_files_for_the_same_run() {
         evidence: Some(format!("hosted/evidence-{run_id}")),
         extra: bongos_hosted_model::healing::StopExtra::default(),
     };
-    crate::notices::record_run_stop(run_id, give_back.clone());
+    crate::router::notices::record_run_stop(run_id, give_back.clone());
     let row = AlertRow {
         line: AlertLine {
             to: To::Healer,
@@ -1053,10 +1055,10 @@ fn a_halt_alert_files_the_stop_the_give_back_files_for_the_same_run() {
         routed_to: RoutedTo::FixQueue,
         at: T0,
     };
-    assert_eq!(crate::notices::watcher_stop(&row), give_back);
+    assert_eq!(crate::router::notices::watcher_stop(&row), give_back);
 
     let queue = FakeQueue::on();
-    crate::notices::file_alert(&*queue, "p", &row);
+    crate::router::notices::file_alert(&*queue, "p", &row);
     queue.file("p", &give_back).unwrap();
     let items = queue.items();
     assert_eq!(items.len(), 1, "{items:?}");
@@ -1067,7 +1069,7 @@ fn a_halt_alert_files_the_stop_the_give_back_files_for_the_same_run() {
         ..row
     };
     assert_eq!(
-        crate::notices::watcher_stop(&other).source,
+        crate::router::notices::watcher_stop(&other).source,
         StopSource::Watcher("stuck-holder".to_string())
     );
 }
@@ -1090,11 +1092,13 @@ fn a_failed_filing_is_owed_with_the_filers_text() {
     let queue = FakeQueue::on();
     *queue.fail.lock().unwrap() = 1;
     assert_eq!(
-        crate::notices::file_alert(&*queue, "p", &row),
-        crate::notices::FixQueueOutcome::Owed("the fix queue cannot be reached".to_string())
+        crate::router::notices::file_alert(&*queue, "p", &row),
+        crate::router::notices::FixQueueOutcome::Owed(
+            "the fix queue cannot be reached".to_string()
+        )
     );
     assert_eq!(
-        crate::notices::file_alert(&FixQueueOff, "p", &row),
-        crate::notices::FixQueueOutcome::Owed("self-healing is off".to_string())
+        crate::router::notices::file_alert(&FixQueueOff, "p", &row),
+        crate::router::notices::FixQueueOutcome::Owed("self-healing is off".to_string())
     );
 }

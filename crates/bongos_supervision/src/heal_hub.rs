@@ -7,11 +7,11 @@ use std::sync::{Arc, Mutex};
 
 use gpui::{App, Global};
 
-use crate::alert_router::RouterSeams;
 use crate::hand_off::HandOffRun;
 use crate::heal_coordinator::Coordinator;
 use crate::roll_coordinator::RollCoordinator;
-use crate::router_seams::{HealAlertSink, HealingPolicy};
+use crate::router::alert_router::RouterSeams;
+use crate::router::router_seams::{HealAlertSink, HealingPolicy};
 use crate::watch::supervision_participant::RouterWiring;
 
 /// Makes the coordinator of a project; `None` when this process does not hold its writer.

@@ -49,7 +49,7 @@ fn the_wake_mode_and_mute_payloads_are_tagged_and_the_writer_applies_them() {
     use bongos_supervision_model::router::{MuteRow, WakeMode, mute_key, wake_key};
 
     use crate::heal_command_engine::{MUTE_AUTHOR, apply_with};
-    use crate::router_store::SUPERVISION_NAMESPACE;
+    use crate::router::router_store::SUPERVISION_NAMESPACE;
 
     let wake = HealCommand::WakeMode {
         mode: WakeMode::Never,

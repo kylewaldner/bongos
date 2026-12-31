@@ -17,7 +17,7 @@ use bongos_supervision_model::snapshot::{EstimateEntry, Timestamp};
 use bongos_unattended_model::ledger::{JobOutcome, JobRow};
 
 use crate::heal_store::{HealOp, HealStore, json_of, json_value};
-use crate::router_store::SUPERVISION_NAMESPACE;
+use crate::router::router_store::SUPERVISION_NAMESPACE;
 
 /// The ledger's job rows (53's `Ledger::jobs`).
 pub trait JobHistory: Send + Sync {

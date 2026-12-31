@@ -38,10 +38,12 @@ use bongos_supervision_model::router_delivery::render_notices;
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Severity, Target, To};
 
-use crate::alert_router::notices_path;
 use crate::heal_error::HealError;
-use crate::router_seams::{ClientPresence, DesktopNotifier, FixQueueFiler, InboxAlert, InboxSink};
-use crate::router_store::{RouterCommit, RouterStore};
+use crate::router::alert_router::notices_path;
+use crate::router::router_seams::{
+    ClientPresence, DesktopNotifier, FixQueueFiler, InboxAlert, InboxSink,
+};
+use crate::router::router_store::{RouterCommit, RouterStore};
 use crate::watch::watcher_host::write_atomic;
 
 /// The inbox item kind of a promotion notice.

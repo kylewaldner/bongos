@@ -28,8 +28,8 @@ use settings::{Settings as _, SettingsStore};
 
 use bongos_supervision_model::router::WakeMode;
 
-use crate::alert_router::{Router, RouterConfig, RouterSeams, lock_router, run_pass};
-use crate::router_store::RouterStore;
+use crate::router::alert_router::{Router, RouterConfig, RouterSeams, lock_router, run_pass};
+use crate::router::router_store::RouterStore;
 use crate::watch::snapshot_writer::{
     Observed, ProgramHostSpawner, SnapshotWriter, SystemLiveness, WriterConfig, WriterIdentity,
     WriterSeams,

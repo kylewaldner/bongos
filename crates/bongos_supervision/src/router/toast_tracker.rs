@@ -8,7 +8,7 @@
 
 use bongos_supervision_model::router::{AlertKey, AlertRow, AlertState, RoutedTo, parse_alert_key};
 
-use crate::router_store::SUPERVISION_NAMESPACE;
+use crate::router::router_store::SUPERVISION_NAMESPACE;
 
 /// One toast to show.
 #[derive(Debug, Clone, PartialEq, Eq)]

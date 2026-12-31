@@ -14,14 +14,16 @@ use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Severity, Target, To};
 use tempfile::TempDir;
 
-use crate::alert_router::{Router, RouterConfig, RouterSeams, notices_path};
 use crate::heal_error::HealError;
-use crate::router_seams::{
+use crate::router::alert_router::{Router, RouterConfig, RouterSeams, notices_path};
+use crate::router::router_seams::{
     ClientPresence, DesktopNotifier, EnvironmentSink, HealAlertSink, HealingPolicy, InboxAlert,
     InboxSink,
 };
-use crate::router_store::{RouterCommit, RouterRows, RouterStore, StateWriterStore, StoredOffset};
-use crate::toast_tracker::ToastTracker;
+use crate::router::router_store::{
+    RouterCommit, RouterRows, RouterStore, StateWriterStore, StoredOffset,
+};
+use crate::router::toast_tracker::ToastTracker;
 use crate::watch::watcher_host::HostPaths;
 
 const T0: Timestamp = 1_800_000_000_000;
@@ -158,7 +160,7 @@ impl Fixture {
                 presence: recorder.clone(),
                 desktop: recorder.clone(),
                 inbox: recorder,
-                fix_queue: Arc::new(crate::router_seams::FixQueueOff),
+                fix_queue: Arc::new(crate::router::router_seams::FixQueueOff),
             },
         );
         router.set_store(Some(self.store.clone()));
@@ -706,7 +708,7 @@ fn the_state_writer_store_commits_every_row_in_one_transaction() {
         .transact(|tx| {
             tx.kv("supervision").put(
                 &mute_key("r1"),
-                crate::router_store::mute_value(&MuteRow {
+                crate::router::router_store::mute_value(&MuteRow {
                     by: "me".into(),
                     at: T0,
                 }),

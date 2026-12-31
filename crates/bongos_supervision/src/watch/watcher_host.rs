@@ -667,7 +667,7 @@ impl WatcherHost {
 
     /// Once a day cuts the part of the alert log the router has routed (the snapshot's
     /// `alerts_offset`), keeping the last routed line so the log's last `seq` survives. The
-    /// router sees the cut by itself (see [`crate::alert_router`]). Only this host appends to
+    /// router sees the cut by itself (see [`crate::router::alert_router`]). Only this host appends to
     /// the log while it runs, so no line of its own is lost to the rewrite. The offset counts
     /// only if the line ending at it in the file now has `seq` (the offset may have been measured
     /// in an earlier generation of the file); the caller cuts only while the writer is alive.

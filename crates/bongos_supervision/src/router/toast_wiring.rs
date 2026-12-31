@@ -14,8 +14,8 @@ use bongos_work::OpenProjectRepos;
 use futures::StreamExt as _;
 use gpui::{App, Global};
 
-use crate::router_store::{RouterStore as _, StateWriterStore};
-use crate::toast_tracker::{AlertToast, ToastTracker};
+use crate::router::router_store::{RouterStore as _, StateWriterStore};
+use crate::router::toast_tracker::{AlertToast, ToastTracker};
 
 /// The title of a supervision toast.
 pub const TOAST_TITLE: &str = "Supervision";

@@ -15,7 +15,7 @@ use chrono::{DateTime, SecondsFormat, TimeZone as _, Utc};
 use crate::estimate_writer::{EstimateWriter, JobHistory, history_of, lane_kind_of, read_entries};
 use crate::heal_error::HealError;
 use crate::heal_store::{HealOp, HealStore, json_of, json_value};
-use crate::router_store::SUPERVISION_NAMESPACE;
+use crate::router::router_store::SUPERVISION_NAMESPACE;
 
 /// The clock of the tests: 2030 in Unix milliseconds, never compared with the system clock.
 const NOW: Timestamp = 1_900_000_000_000;

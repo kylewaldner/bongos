@@ -23,7 +23,7 @@
 //! and takes it again to mark, marking only rows still owed as filed (a concurrent pass that
 //! marked a row first wins; its double filing folds). Every pass also files the owed rows of
 //! earlier passes. A person-only
-//! item also gets today's person row and delivery (see [`crate::notices`]). While self-healing is
+//! item also gets today's person row and delivery (see [`crate::router::notices`]). While self-healing is
 //! off, owed rows wait and nothing is filed.
 //!
 //! # Truncation
@@ -58,12 +58,12 @@ use bongos_supervision_model::router_delivery::{
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::Target;
 
-use crate::notices::{FixQueueOutcome, file_alert, fire_alert_triggers, row_after_filing};
-use crate::router_seams::{
+use crate::router::notices::{FixQueueOutcome, file_alert, fire_alert_triggers, row_after_filing};
+use crate::router::router_seams::{
     ClientPresence, DesktopNotifier, EnvironmentSink, FixQueueFiler, HealAlertSink, HealingPolicy,
     INBOX_KIND, InboxAlert, InboxSink,
 };
-use crate::router_store::{RouterCommit, RouterRows, RouterStore, StoredOffset};
+use crate::router::router_store::{RouterCommit, RouterRows, RouterStore, StoredOffset};
 use crate::watch::watcher_host::{HostPaths, HostRecord, write_atomic};
 
 const DAY_MS: Timestamp = 86_400_000;
@@ -92,7 +92,7 @@ pub struct RouterSeams {
     pub presence: Arc<dyn ClientPresence>,
     pub desktop: Arc<dyn DesktopNotifier>,
     pub inbox: Arc<dyn InboxSink>,
-    /// The fix queue watcher stops are filed in; [`crate::router_seams::FixQueueOff`] while
+    /// The fix queue watcher stops are filed in; [`crate::router::router_seams::FixQueueOff`] while
     /// self-healing is off.
     pub fix_queue: Arc<dyn FixQueueFiler>,
 }

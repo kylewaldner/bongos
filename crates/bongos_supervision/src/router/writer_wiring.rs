@@ -45,18 +45,18 @@ use futures::channel::mpsc;
 use gpui::{App, Global};
 use settings::Settings as _;
 
-use crate::alert_router::RouterSeams;
 use crate::estimate_writer::read_entries;
 use crate::heal_error::HealError;
 use crate::heal_hub::HealHubGlobal;
 use crate::heal_store::StateWriterHealStore;
 use crate::heal_wiring::{HealContext, MainQueue};
 use crate::roll_rollout::INBOX_SOURCE;
-use crate::router_seams::{
+use crate::router::alert_router::RouterSeams;
+use crate::router::router_seams::{
     ClientPresence, DesktopNotifier, EnvironmentSink, FixQueueFiler, HealingOff, InboxAlert,
     InboxSink, LoggingHealSink,
 };
-use crate::router_store::{RouterStore, SUPERVISION_NAMESPACE, StateWriterStore};
+use crate::router::router_store::{RouterStore, SUPERVISION_NAMESPACE, StateWriterStore};
 use crate::watch::snapshot_writer::{Observed, ObservedRun};
 use crate::watch::supervision_participant::{
     RouterWiring, SnapshotSource, SupervisionParticipant, system_clock,
@@ -874,7 +874,7 @@ pub fn init_writer(window: bool, cx: &mut App) {
         participant.started(&project, cx);
     }
     if window {
-        crate::toast_wiring::attach_open_projects(cx);
+        crate::router::toast_wiring::attach_open_projects(cx);
     }
     WorkflowEngine::observe(cx, |event, cx| {
         let WorkflowEvent::Changed { run, state, .. } = event;
@@ -910,7 +910,7 @@ pub fn run_ended(run: &str, state: RunStatus, cx: &mut App) {
     if let Some((key, text, at)) = &ended.failure {
         // The halt alert files the stop the lane's give-back files for this run: one item.
         if let Some(stop) = bongos_lanes::github_host::run_stop_facts(run, cx) {
-            crate::notices::record_run_stop(run, stop);
+            crate::router::notices::record_run_stop(run, stop);
         }
         participant.on_run_failed(&ended.project, run, key, text, *at, cx);
     }

@@ -31,8 +31,8 @@ use crate::heal_seams::{
 };
 use crate::heal_starter::{HealEngine, HealWorkingCopies};
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
-use crate::router_seams::{EnvironmentSink, InboxAlert, InboxSink};
-use crate::router_store::SUPERVISION_NAMESPACE;
+use crate::router::router_seams::{EnvironmentSink, InboxAlert, InboxSink};
+use crate::router::router_store::SUPERVISION_NAMESPACE;
 use bongos_lanes::{LANE_PREFIX, LANES_NAMESPACE};
 use bongos_lanes_model::LaneRecord;
 
@@ -1632,7 +1632,7 @@ fn a_claim_left_by_a_crash_before_the_commit_is_released_at_the_next_start() {
         engine: "desk".into(),
         max_heals: 2,
     };
-    let stop = crate::notices::alert_stop(Some("r1"), SAME_KEY, "halt");
+    let stop = crate::router::notices::alert_stop(Some("r1"), SAME_KEY, "halt");
     assert!(matches!(
         crashed.begin_heal(&stop).unwrap(),
         HealBegin::Allowed { .. }
@@ -1778,7 +1778,7 @@ fn a_heal_files_the_stop_the_router_files_for_the_same_alert() {
     let queue = Arc::new(FakeQueue::default());
     let fixture = budgeted_fixture(&queue, "desk");
     let row = alert(1, "halt", SAME_KEY, "r1", To::Healer);
-    let routed = crate::notices::watcher_stop(&row);
+    let routed = crate::router::notices::watcher_stop(&row);
 
     fixture.started(fixture.offer(&row));
 
@@ -1797,7 +1797,7 @@ fn crashed_claim(queue: &Arc<FakeQueue>, engine: &str) {
         engine: engine.into(),
         max_heals: 2,
     };
-    let stop = crate::notices::alert_stop(Some("r1"), SAME_KEY, "halt");
+    let stop = crate::router::notices::alert_stop(Some("r1"), SAME_KEY, "halt");
     assert!(matches!(
         crashed.begin_heal(&stop).unwrap(),
         HealBegin::Allowed { .. }
@@ -1989,7 +1989,7 @@ fn a_queued_alert_whose_row_is_gone_files_the_routers_stop() {
     let released = fixture.coordinator.heal_ended(&heal_id).unwrap().unwrap();
 
     assert!(matches!(released, Outcome::Started { .. }), "{released:?}");
-    let routed = crate::notices::watcher_stop(&row).signature();
+    let routed = crate::router::notices::watcher_stop(&row).signature();
     let items = queue.items.lock().unwrap();
     assert!(items.contains_key(&routed), "{items:?}");
     assert_eq!(items[&routed].claim.as_deref(), Some("desk"));
