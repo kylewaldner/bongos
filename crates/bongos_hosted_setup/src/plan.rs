@@ -37,6 +37,7 @@ use bongos_approvals_model::{
     plan_files_digest,
 };
 use bongos_engine_host::{ReadExit, ReadModes};
+use bongos_engine_protocol::exit::ExitClass;
 use bongos_forge::{CallOptions, Forge, ForgeError, GhForge, RepoRef};
 use bongos_hosted::dispatch::VERIFY_RECORD;
 use bongos_hosted::github_words::AUTHORITY_REFUSAL;
@@ -700,7 +701,7 @@ pub fn parse_args(args: &[String]) -> Result<(PlanVerb, Call), ReadExit> {
 /// [`parse_args`] with whether `--no-wait` was given, which only `set-up apply` takes (a
 /// regeneration starts no verify, and a plan waits for nothing).
 pub fn parse_call(args: &[String]) -> Result<(PlanVerb, Call, bool), ReadExit> {
-    let usage = || ReadExit::message(2, format!("usage: {USAGE}"));
+    let usage = || ReadExit::message(ExitClass::Usage.code(), format!("usage: {USAGE}"));
     let (no_wait, args) = match args {
         [rest @ .., flag] if flag == NO_WAIT => (true, rest),
         _ => (false, args),
@@ -759,7 +760,10 @@ fn hosted_setup_mode(
     cx.background_spawn(async move {
         let env = |name: &str| std::env::var(name).ok();
         let input = read_input(&repo, settings).await.map_err(|error| {
-            anyhow::Error::new(ReadExit::message(1, fallback_scrub(&env).text(&error)))
+            anyhow::Error::new(ReadExit::message(
+                ExitClass::Refused.code(),
+                fallback_scrub(&env).text(&error),
+            ))
         })?;
         let nonce = new_nonce();
         let forge = GhForge::new();
@@ -775,7 +779,12 @@ fn hosted_setup_mode(
             list_workflows: &|repo| gh_list_workflows(&input.call, &forge, repo),
             env: &env,
         })
-        .map_err(|refusal| anyhow::Error::new(ReadExit::message(1, refusal.to_string())))?;
+        .map_err(|refusal| {
+            anyhow::Error::new(ReadExit::message(
+                ExitClass::Refused.code(),
+                refusal.to_string(),
+            ))
+        })?;
         // The last verify of the host's current files; printed beside the statement, never in it.
         let current = host_files_now(
             &forge,
