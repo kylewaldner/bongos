@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
 use bongos_lanes::DispatcherRecord;
+use bongos_notify::Notifier;
 use bongos_project_repo::{
     AbandonRefused, ChangeFilter, ChangeState, LandMode, LandRequest, ProjectRepo,
 };
@@ -74,12 +75,10 @@ use crate::heal::heal_recovery::HealerCopy;
 use crate::heal::heal_rows::change_digest;
 use crate::heal::heal_seams::{QueuedStallStops, RunFacts, SharedHealBudget};
 use crate::heal::heal_starter::{HEAL_WORKFLOW, HealFailure, HealRunSeams, HealRunStarter};
-use crate::router::notices::NoticeFanout;
+use crate::router::notices::{NoticeRoute, PersonRoute};
 use crate::router::router_seams::FixQueueFiler;
 use crate::router::router_store::StateWriterStore;
-use crate::router::writer_wiring::{
-    ProcessPresence, SystemDesktop, context_inbox, hand_environment_alert,
-};
+use crate::router::writer_wiring::{context_inbox, hand_environment_alert};
 use crate::supervision_source::SupervisionSource as _;
 
 /// Where the files of a heal run made for a working copy go, under the project's `files/`.
@@ -229,8 +228,8 @@ pub(crate) struct HealContext {
     book: Mutex<HealBook>,
     pub(crate) queue: MainQueue,
     pub(crate) hub: Arc<HealHub>,
-    /// The desktop notifications of alerts; its one task takes them to the main thread.
-    desktop: Arc<SystemDesktop>,
+    /// The app's notifier handle the person's desktop notices are sent through, from any thread.
+    notifier: Mutex<Notifier>,
 }
 
 #[derive(Clone)]
@@ -260,7 +259,7 @@ impl HealContext {
             book: Mutex::new(HealBook::default()),
             queue: MainQueue::new(cx),
             hub: HealHubGlobal::get(cx),
-            desktop: Arc::new(SystemDesktop::new(cx)),
+            notifier: Mutex::new(Notifier::from_app(cx)),
         });
         cx.set_global(HealContextGlobal(context.clone()));
         context
@@ -296,8 +295,15 @@ impl HealContext {
         &self.queue
     }
 
-    pub(crate) fn desktop(&self) -> &Arc<SystemDesktop> {
-        &self.desktop
+    /// The notifier's handle the routes of this process send desktop notices through.
+    pub(crate) fn notifier(&self) -> Notifier {
+        lock(&self.notifier).clone()
+    }
+
+    /// Takes the notifier's handle of this process, once the notifier is set up: a handle taken
+    /// before then drops what it is sent.
+    pub(crate) fn set_notifier(&self, notifier: Notifier) {
+        *lock(&self.notifier) = notifier;
     }
 
     /// What a roll coordinator is built over, read of this wiring.
@@ -493,14 +499,11 @@ impl HealContext {
         let context = self.clone();
         // A heal notice reaches the alert rows, `notices.md`, the desktop when no window is
         // attached, and the inbox while it is on.
-        let notices = NoticeFanout::new(
+        let window = self.book().window;
+        let notices = NoticeRoute::new(
             &repo.location().state,
             Arc::new(StateWriterStore(writer)),
-            Arc::new(ProcessPresence {
-                window: self.book().window,
-            }),
-            self.desktop().clone(),
-            Some(context_inbox(self)),
+            PersonRoute::new(window, Some(context_inbox(self)), self.notifier()),
         );
         let ports = Arc::new(HealPorts::new(self.clone()));
         let seams = CoordinatorSeams {

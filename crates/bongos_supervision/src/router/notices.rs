@@ -3,12 +3,14 @@
 //! promotion. Each must reach the view's data, a desktop notification and `notices.md` even when
 //! the inbox is off.
 //!
-//! The alert router already records each alert as a row, shows a desktop notification and
-//! rewrites `notices.md`. [`NoticeFanout`] gives the other two the same path: it is the
-//! [`InboxSink`] of the heal coordinator and of promotions, and for each notice it records a
-//! `Woke`/`Person` alert row (what the view lists and `notices.md` is rendered from), shows a
-//! desktop notification when no client window is attached, rewrites `notices.md`, and passes the
-//! notice on to the inbox when there is one. An inbox that is `None` is off.
+//! Every notice reaches the person by one path, [`PersonRoute`]: a desktop notification through
+//! the app's `bongos_notify` handle when no client window is attached, then an inbox item. The
+//! alert router records each alert as a row, rewrites `notices.md` and tells the person through
+//! it. [`NoticeRoute`] gives the other two the same path: it is the [`InboxSink`] of the heal
+//! coordinator and of promotions, and for each notice it records a `Woke`/`Person` alert row
+//! (what the view lists and `notices.md` is rendered from), rewrites `notices.md`, and then tells
+//! the person. An inbox that is `None` is off. Supervision keeps no dedupe of desktop notices:
+//! `bongos_notify` drops a repeat of an `inbox:<key>` event.
 //!
 //! # The fix queue (self-healing on)
 //!
@@ -29,6 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use bongos_hosted_model::healing::{Filed, StopFacts, StopFired, StopSource};
+use bongos_notify::{Event, Notifier, Source, Target as NotifyTarget};
 use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
 use bongos_supervision_model::router::{
     AlertKey, AlertRow, AlertState, RoutedTo, WakeMode, fix_queue_filed, fix_queue_person,
@@ -42,7 +45,7 @@ use bongos_supervision_model::watchers::{Severity, Target, To};
 use crate::core::heal_error::HealError;
 use crate::core::ports::ProjectPort;
 use crate::router::alert_router::notices_path;
-use crate::router::router_seams::{ClientPresence, DesktopNotifier, InboxAlert, InboxSink};
+use crate::router::router_seams::{InboxAlert, InboxSink};
 use crate::router::router_store::{RouterCommit, RouterStore};
 use crate::watch::watcher_host::write_atomic;
 
@@ -83,35 +86,130 @@ pub(crate) fn deliver_to_inbox(
     }
 }
 
-/// Delivers heal and promotion notices to the view data, the desktop and `notices.md`, and to the
-/// inbox when there is one.
-pub struct NoticeFanout {
+/// The notification event of a notice for the person: an inbox event of the notice's `kind`,
+/// keyed by the key of its inbox item. `bongos_notify` drops a repeat of the same key, the one
+/// place a desktop notice is deduped.
+pub(crate) fn alert_event(kind: &str, key: &str, title: &str, body: &str) -> Event {
+    Event {
+        source: Source::Inbox,
+        kind: Some(kind.to_string()),
+        title: title.to_string(),
+        body: body.to_string(),
+        target: Some(NotifyTarget::Inbox),
+        key: format!("inbox:{key}"),
+    }
+}
+
+/// The one path a notice reaches the person by: a desktop notice through the app's [`Notifier`]
+/// while no client window is attached, then an inbox item. Where this process sits is fixed when
+/// the route is built: a window process is its own client (it shows toasts instead), and a
+/// process built without a window (an engine host) is detached. It may be used from any thread.
+#[derive(Clone)]
+pub(crate) struct PersonRoute {
+    window: bool,
+    inbox: Option<Arc<dyn InboxSink>>,
+    notifier: Notifier,
+}
+
+impl PersonRoute {
+    /// The route of a process that is a window (`window`) or not; `inbox` is `None` while the
+    /// inbox is off.
+    pub(crate) fn new(window: bool, inbox: Option<Arc<dyn InboxSink>>, notifier: Notifier) -> Self {
+        Self {
+            window,
+            inbox,
+            notifier,
+        }
+    }
+
+    /// Tells the person `item` of `project`: a desktop notice keyed `key` when no client window
+    /// is attached, then the inbox item. The notice is sent first, so a failed inbox delivery
+    /// never loses it; the inbox's answer is returned (`InboxOff` while it is off).
+    pub(crate) fn tell(
+        &self,
+        project: &str,
+        key: &str,
+        item: &InboxAlert,
+    ) -> Result<(), HealError> {
+        if !self.window {
+            self.notifier
+                .send(alert_event(item.kind, key, "bongos", &item.summary));
+        }
+        deliver_to_inbox(self.inbox.as_deref(), project, item)
+    }
+}
+
+/// Delivers heal and promotion notices to the view data and `notices.md`, then to the person
+/// through its [`PersonRoute`]: the desktop when no window is attached, and the inbox when there
+/// is one.
+pub struct NoticeRoute {
     state_dir: PathBuf,
     store: Arc<dyn RouterStore>,
-    presence: Arc<dyn ClientPresence>,
-    desktop: Arc<dyn DesktopNotifier>,
-    inbox: Option<Arc<dyn InboxSink>>,
+    person: PersonRoute,
+    /// Held while a notice's row is numbered and written, released before the person is told.
     lock: Mutex<()>,
 }
 
-impl NoticeFanout {
-    /// A fan-out for the project whose state folder is `state_dir`; `inbox` is `None` while the
-    /// inbox is off.
-    pub(crate) fn new(
-        state_dir: &Path,
-        store: Arc<dyn RouterStore>,
-        presence: Arc<dyn ClientPresence>,
-        desktop: Arc<dyn DesktopNotifier>,
-        inbox: Option<Arc<dyn InboxSink>>,
-    ) -> Self {
+impl NoticeRoute {
+    /// The route of the project whose state folder is `state_dir`.
+    pub(crate) fn new(state_dir: &Path, store: Arc<dyn RouterStore>, person: PersonRoute) -> Self {
         Self {
             state_dir: state_dir.to_path_buf(),
             store,
-            presence,
-            desktop,
-            inbox,
+            person,
             lock: Mutex::new(()),
         }
+    }
+
+    /// Records `item` as a `Woke`/`Person` row and rewrites `notices.md`, under the lock; the key
+    /// of its inbox item.
+    fn record(&self, project: &str, item: &InboxAlert) -> Result<String, HealError> {
+        let _guard = self.lock.lock().unwrap_or_else(|error| error.into_inner());
+        let rows = self.store.load()?;
+        let n = rows
+            .alerts
+            .iter()
+            .filter_map(|(key, _)| match parse_alert_key(key) {
+                Some(AlertKey::Synthetic(n)) => Some(n),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let item_key = format!("{}:{n}", item.kind);
+        let row = AlertRow {
+            line: AlertLine {
+                schema: ALERT_SCHEMA.into(),
+                seq: n,
+                at: item.at,
+                watcher: watcher_of(item.kind).into(),
+                kind: Severity::Alert,
+                key: item_key.clone(),
+                target: target_of(&item.target),
+                severity: Severity::Alert,
+                to: To::Person,
+                text: item.summary.clone(),
+                late: false,
+                again: false,
+                notified: false,
+            },
+            state: AlertState::Woke,
+            routed_to: RoutedTo::Person,
+            at: item.at,
+        };
+        self.store.commit(&RouterCommit {
+            puts: vec![(synthetic_alert_key(n), row.clone())],
+            ..RouterCommit::default()
+        })?;
+        let mut all: Vec<AlertRow> = rows.alerts.into_iter().map(|(_, row)| row).collect();
+        all.push(row);
+        if let Err(error) = write_atomic(
+            &notices_path(&self.state_dir),
+            render_notices(&all).as_bytes(),
+        ) {
+            log::error!("supervision: writing the notices of {project}: {error}");
+        }
+        Ok(item_key)
     }
 }
 
@@ -130,64 +228,14 @@ fn target_of(target: &str) -> Target {
     }
 }
 
-impl InboxSink for NoticeFanout {
+impl InboxSink for NoticeRoute {
+    /// The row first, then the person, with the lock released. An inbox that is off is not a
+    /// failure here: the row and `notices.md` keep the notice.
     fn deliver(&self, project: &str, item: &InboxAlert) -> Result<(), HealError> {
-        let _guard = self.lock.lock().unwrap_or_else(|error| error.into_inner());
-        let rows = self.store.load()?;
-        let n = rows
-            .alerts
-            .iter()
-            .filter_map(|(key, _)| match parse_alert_key(key) {
-                Some(AlertKey::Synthetic(n)) => Some(n),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0)
-            + 1;
-        let row = AlertRow {
-            line: AlertLine {
-                schema: ALERT_SCHEMA.into(),
-                seq: n,
-                at: item.at,
-                watcher: watcher_of(item.kind).into(),
-                kind: Severity::Alert,
-                key: format!("{}:{n}", item.kind),
-                target: target_of(&item.target),
-                severity: Severity::Alert,
-                to: To::Person,
-                text: item.summary.clone(),
-                late: false,
-                again: false,
-                notified: false,
-            },
-            state: AlertState::Woke,
-            routed_to: RoutedTo::Person,
-            at: item.at,
-        };
-        let key = synthetic_alert_key(n);
-        self.store.commit(&RouterCommit {
-            puts: vec![(key, row.clone())],
-            ..RouterCommit::default()
-        })?;
-        if !self.presence.client_attached(project) {
-            self.desktop.notify(
-                item.kind,
-                &format!("{}:{n}", item.kind),
-                "bongos",
-                &item.summary,
-            );
-        }
-        let mut all: Vec<AlertRow> = rows.alerts.into_iter().map(|(_, row)| row).collect();
-        all.push(row);
-        if let Err(error) = write_atomic(
-            &notices_path(&self.state_dir),
-            render_notices(&all).as_bytes(),
-        ) {
-            log::error!("supervision: writing the notices of {project}: {error}");
-        }
-        match &self.inbox {
-            Some(inbox) => inbox.deliver(project, item),
-            None => Ok(()),
+        let key = self.record(project, item)?;
+        match self.person.tell(project, &key, item) {
+            Err(HealError::InboxOff) => Ok(()),
+            told => told,
         }
     }
 }
