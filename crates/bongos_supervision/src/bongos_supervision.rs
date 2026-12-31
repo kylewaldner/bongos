@@ -37,11 +37,7 @@ mod heal_tiers;
 pub mod heal_triage;
 pub mod heal_wiring;
 pub mod progress_input;
-pub mod roll_coordinator;
-pub mod roll_error;
-pub mod roll_mark;
-pub mod roll_rollout;
-pub mod roll_wiring;
+pub mod roll;
 pub mod router;
 pub mod run_tests;
 pub mod sections;
@@ -107,14 +103,6 @@ mod perf_tests;
 #[cfg(test)]
 mod progress_input_tests;
 #[cfg(test)]
-mod roll_coordinator_tests;
-#[cfg(test)]
-mod roll_mark_tests;
-#[cfg(test)]
-mod roll_rollout_tests;
-#[cfg(test)]
-mod roll_wiring_tests;
-#[cfg(test)]
 mod run_tests_tests;
 #[cfg(test)]
 mod sections_tests;
@@ -159,11 +147,11 @@ pub use heal_starter::{
 };
 pub use heal_tiers::{HEAL_TIERS_CHECK, HealTiers, HealTree, heal_tier_problems};
 pub use heal_triage::TriageOutcome;
-pub use roll_coordinator::{
+pub use roll::roll_coordinator::{
     Applied, HandStartedRuns, NoHandStartedRuns, RollCoordinator, RollJobHook, RollNotices,
     RollPolicy, RollRouting, RollSeams, install_roll,
 };
-pub use roll_rollout::{
+pub use roll::roll_rollout::{
     AGREE_NEEDS_A_WINDOW, Agreement, InboxNotices, LanesRollout, LogNotices, RolloutLanes,
     install_rollout,
 };

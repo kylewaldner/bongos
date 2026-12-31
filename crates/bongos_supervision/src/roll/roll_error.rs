@@ -36,10 +36,10 @@ pub enum RollError {
     #[error("{0:#}")]
     History(#[source] anyhow::Error),
     /// Agreeing to a stop needs a person at a bongos window.
-    #[error("{}", crate::roll_rollout::AGREE_NEEDS_A_WINDOW)]
+    #[error("{}", crate::roll::roll_rollout::AGREE_NEEDS_A_WINDOW)]
     AgreeNeedsAWindow,
     /// A mark was asked for without a reason.
-    #[error("{}", crate::roll_mark::REASON_NEEDED)]
+    #[error("{}", crate::roll::roll_mark::REASON_NEEDED)]
     ReasonNeeded,
     /// The change is marked already.
     #[error("change {seq} is marked already ({mark:?})")]
@@ -61,8 +61,8 @@ pub enum RollError {
         lanes: Vec<String>,
     },
     /// Someone other than the change's author asked for the mark.
-    #[error("{}", crate::roll_mark::not_the_author(.0.as_ref()))]
-    NotTheAuthor(Option<crate::roll_mark::RecordedAuthor>),
+    #[error("{}", crate::roll::roll_mark::not_the_author(.0.as_ref()))]
+    NotTheAuthor(Option<crate::roll::roll_mark::RecordedAuthor>),
     /// The change touches a path that is never safe to run beside the old version.
     #[error("{}", crate::compatibility_mark::never_safe_message(.0))]
     NeverSafe(String),

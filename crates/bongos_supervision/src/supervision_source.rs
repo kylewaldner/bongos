@@ -38,7 +38,7 @@ use crate::declaration_edit::{FileEdit, write_into_copy};
 use crate::hand_off::{self, HandOffInput, OpenDecision};
 use crate::heal_command_engine::{HealCommand, SUPERVISION_COMMAND_NAMESPACE, roll_message};
 use crate::heal_hub::HealHubGlobal;
-use crate::roll_rollout::Agreement;
+use crate::roll::roll_rollout::Agreement;
 use crate::sections::{DeclaredWatcher, LaneCounts, SectionsInput, SupervisionSections};
 use crate::supervision_rows::SupervisionRows;
 use crate::watch::watcher_folder::{
@@ -519,7 +519,7 @@ pub fn recorded_author_of(
     roll: &crate::RollCoordinator,
     seq: u64,
     cx: &App,
-) -> Result<Option<crate::roll_mark::RecordedAuthor>> {
+) -> Result<Option<crate::roll::roll_mark::RecordedAuthor>> {
     let changes = roll.changes().map_err(|error| anyhow!(error))?;
     let Some(change) = changes.into_iter().find(|change| change.seq == seq) else {
         return Err(anyhow!("change {seq} is not classified"));
@@ -536,7 +536,7 @@ pub fn recorded_author_of(
         })?;
     Ok(repo
         .change(&change.change_id)?
-        .map(|row| crate::roll_mark::RecordedAuthor {
+        .map(|row| crate::roll::roll_mark::RecordedAuthor {
             kind: row.author.kind(),
             name: row.author.name,
         }))

@@ -23,10 +23,10 @@ use tempfile::TempDir;
 
 use crate::heal_seams::RunFacts;
 use crate::heal_store::HealOp;
-use crate::roll_coordinator_tests::{
+use crate::roll::roll_coordinator_tests::{
     Bench, DEFINITION, LANES, LIVE_PROMPTS, NOW, PROMPT, Roll, bare_roll, use_of,
 };
-use crate::roll_rollout::{
+use crate::roll::roll_rollout::{
     AGREE_NEEDS_A_WINDOW, Agreement, LanesRollout, RolloutLanes, install_rollout,
 };
 

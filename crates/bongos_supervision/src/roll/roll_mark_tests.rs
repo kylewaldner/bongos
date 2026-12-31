@@ -9,8 +9,8 @@ use tempfile::TempDir;
 
 use crate::compatibility_mark::never_safe_message;
 use crate::heal_store::HealOp;
-use crate::roll_coordinator_tests::{NOW, PROMPT, bare_roll};
-use crate::roll_mark::{REASON_NEEDED, RecordedAuthor, decide_open_mark};
+use crate::roll::roll_coordinator_tests::{NOW, PROMPT, bare_roll};
+use crate::roll::roll_mark::{REASON_NEEDED, RecordedAuthor, decide_open_mark};
 
 fn author(kind: AuthorKind, name: &str) -> RecordedAuthor {
     RecordedAuthor {
