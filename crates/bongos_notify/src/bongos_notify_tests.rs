@@ -344,7 +344,7 @@ fn sends_from_threads_go_through_dedupe_and_bursts_like_notify(cx: &mut TestAppC
 fn a_send_before_init_is_dropped_and_logged_once(cx: &mut TestAppContext) {
     let early = cx.update(|cx| Notifier::from_app(cx));
     early.send(event(Source::LaneGates, "a"));
-    early.clone().send(event(Source::LaneGates, "b"));
+    early.send(event(Source::LaneGates, "b"));
     assert_eq!(early.drop_log_lines(), 1);
     assert!(early.is_closed());
 
