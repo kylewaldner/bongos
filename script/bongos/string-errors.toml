@@ -86,7 +86,7 @@ string_results = 3
 text_matches = 0
 
 [crates.bongos_hosted]
-string_results = 151
+string_results = 155
 text_matches = 0
 
 [crates.bongos_hosted_model]
@@ -94,11 +94,11 @@ string_results = 15
 text_matches = 0
 
 [crates.bongos_hosted_setup]
-string_results = 30
+string_results = 28
 text_matches = 0
 
 [crates.bongos_hosted_ui]
-string_results = 35
+string_results = 37
 text_matches = 0
 
 [crates.bongos_inbox]
@@ -109,7 +109,11 @@ text_matches = 0
 string_results = 2
 text_matches = 0
 
-[crates.bongos_java]
+[crates.bongos_integration_gpui]
+string_results = 1
+text_matches = 0
+
+[crates.bongos_integration_ui]
 string_results = 1
 text_matches = 0
 
@@ -118,7 +122,7 @@ string_results = 1
 text_matches = 0
 
 [crates.bongos_lanes]
-string_results = 175
+string_results = 177
 text_matches = 0
 
 [crates.bongos_lanes_model]
@@ -178,7 +182,7 @@ string_results = 24
 text_matches = 0
 
 [crates.bongos_project_repo_model]
-string_results = 18
+string_results = 19
 text_matches = 0
 
 [crates.bongos_prompts]
@@ -203,6 +207,10 @@ text_matches = 0
 
 [crates.bongos_server]
 string_results = 2
+text_matches = 0
+
+[crates.bongos_server_install]
+string_results = 1
 text_matches = 0
 
 [crates.bongos_server_model]
@@ -238,7 +246,7 @@ string_results = 3
 text_matches = 0
 
 [crates.bongos_supervision]
-string_results = 136
+string_results = 128
 text_matches = 0
 
 [crates.bongos_supervision_model]
@@ -251,10 +259,6 @@ text_matches = 0
 
 [crates.bongos_terminal]
 string_results = 3
-text_matches = 0
-
-[crates.bongos_terraform]
-string_results = 1
 text_matches = 0
 
 [crates.bongos_unattended]
@@ -286,7 +290,7 @@ string_results = 1
 text_matches = 0
 
 [crates.bongos_workflow]
-string_results = 154
+string_results = 155
 text_matches = 0
 
 [crates.bongos_workflow_model]

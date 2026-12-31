@@ -7,6 +7,7 @@ use bongos_supervision_model::heal::{ActiveHeal, HealLanding, active_key};
 
 use crate::compatibility_mark::COMPATIBILITY_MARK_CHECK;
 use crate::heal_coordinator::{Coordinator, State};
+use crate::heal_error::HealError;
 use crate::heal_landing::{ChangeNow, HealEnd};
 use crate::heal_rows::{
     HealChangeKind, HealChangeRow, HealReviewRow, SHIP, change_key, review_key,
@@ -20,16 +21,16 @@ impl Coordinator {
         &self,
         change_id: &str,
         event: &LandingEvent,
-    ) -> Result<Option<HealEnd>, String> {
+    ) -> Result<Option<HealEnd>, HealError> {
         let (heal_id, end) = {
             let _guard = self.lock();
             let Some(heal) = self.heal_by_change(change_id)? else {
-                return self.cancelled_landing_event(change_id, event);
+                return Ok(self.cancelled_landing_event(change_id, event)?);
             };
             let end = self.decide_landing(&heal, change_id, event)?;
             (heal.heal_id, end)
         };
-        Ok(self.after(&heal_id, end)?)
+        self.after(&heal_id, end)
     }
 
     fn decide_landing(
@@ -37,7 +38,7 @@ impl Coordinator {
         heal: &ActiveHeal,
         change_id: &str,
         event: &LandingEvent,
-    ) -> Result<HealEnd, String> {
+    ) -> Result<HealEnd, HealError> {
         let mut landing = heal.landing.clone().unwrap_or_default();
         let seen = format!("{event:?}");
         let acts = matches!(
@@ -72,7 +73,7 @@ impl Coordinator {
                 record(&mut active, &mut landing, format!("landed {commit}"))?;
                 // Counted before anything reruns, so the rerun's failure meets the streak.
                 self.fix_landed_locked(&active.heal_id)?;
-                self.rerun_landed(&active, change_id, commit)
+                Ok(self.rerun_landed(&active, change_id, commit)?)
             }
             LandingEvent::Refused { reasons }
                 if landing.mark_safe == Some(true)
@@ -94,17 +95,12 @@ impl Coordinator {
                     "refused by compatibility-mark: landing requested again without the mark"
                         .to_string(),
                 )?;
-                Ok(self.land_recorded(
-                    &active,
-                    change_id,
-                    "landing was not requested again",
-                    true,
-                )?)
+                self.land_recorded(&active, change_id, "landing was not requested again", true)
             }
             LandingEvent::Refused { reasons } => {
                 record(&mut active, &mut landing, "refused: escalated".to_string())?;
                 let why = format!("escalated: landing refused: {}", reasons.join("; "));
-                Ok(self.leave_proposal(&active, why, Some(change_id), true)?)
+                self.leave_proposal(&active, why, Some(change_id), true)
             }
             LandingEvent::Waiting { reason, .. }
                 if landing.review_rounds < landing.review_limit =>
@@ -124,12 +120,12 @@ impl Coordinator {
                 )?;
                 let why =
                     format!("proposal: waiting for a person ({reason}); review rounds used up");
-                Ok(self.leave_proposal(&active, why, Some(change_id), true)?)
+                self.leave_proposal(&active, why, Some(change_id), true)
             }
             LandingEvent::Conflict { files } => {
                 record(&mut active, &mut landing, "conflict: escalated".to_string())?;
                 let why = format!("escalated: the change conflicts in {}", files.join(", "));
-                Ok(self.leave_proposal(&active, why, Some(change_id), true)?)
+                self.leave_proposal(&active, why, Some(change_id), true)
             }
             LandingEvent::Ended { reason } => {
                 // Landing ended the change: its row says proposal (no hook of the healer approves
@@ -164,14 +160,14 @@ impl Coordinator {
 
     /// Starts the review of the rebased change `change_id`, decided and recorded on `active`'s
     /// row before (`reviewing`).
-    fn review_recorded(&self, active: &ActiveHeal, change_id: &str) -> Result<HealEnd, String> {
+    fn review_recorded(&self, active: &ActiveHeal, change_id: &str) -> Result<HealEnd, HealError> {
         if let Err(error) = self
             .seams
             .landing
             .review_again(self.project(), active, change_id)
         {
             let why = format!("escalated: the change could not be reviewed again: {error}");
-            return Ok(self.leave_proposal(active, why, Some(change_id), false)?);
+            return self.leave_proposal(active, why, Some(change_id), false);
         }
         Ok(HealEnd::Reviewing {
             change_id: change_id.to_string(),
@@ -185,9 +181,9 @@ impl Coordinator {
         heal: &ActiveHeal,
         landing: &HealLanding,
         now: &ChangeNow,
-    ) -> Result<Option<HealEnd>, String> {
+    ) -> Result<Option<HealEnd>, HealError> {
         let change_id = landing.change_id.as_str();
-        let record = |decision: &str| -> Result<ActiveHeal, String> {
+        let record = |decision: &str| -> Result<ActiveHeal, HealError> {
             let mut landing = landing.clone();
             landing.decisions.push(format!("restart: {decision}"));
             let mut active = heal.clone();
@@ -218,8 +214,7 @@ impl Coordinator {
             let active = record("landing requested again without the mark")?;
             return self
                 .land_recorded(&active, change_id, "landing was not requested again", true)
-                .map(Some)
-                .map_err(String::from);
+                .map(Some);
         }
         if *now != ChangeNow::Open || !self.shipped_fix(change_id)? {
             return Ok(None);
@@ -228,12 +223,11 @@ impl Coordinator {
         let active = record("landing requested")?;
         self.land_recorded(&active, change_id, "landing was not requested", false)
             .map(Some)
-            .map_err(String::from)
     }
 
     /// The change `change_id` has a review row that said ship and a row that says fix.
-    fn shipped_fix(&self, change_id: &str) -> Result<bool, String> {
-        let row = |key: String| -> Result<Option<toml::Value>, String> {
+    fn shipped_fix(&self, change_id: &str) -> Result<bool, HealError> {
+        let row = |key: String| -> Result<Option<toml::Value>, HealError> {
             Ok(self
                 .store
                 .scan(HEAL_NAMESPACE, &key)?
@@ -253,7 +247,7 @@ impl Coordinator {
     /// change that landed or was abandoned meanwhile is decided as its event would have been; for
     /// one still open or requested, a step recorded but not taken before the restart is taken
     /// (landing requested, again without the mark, or the review of the rebased change started).
-    pub fn resume_landings(&self) -> Result<Vec<(String, HealEnd)>, String> {
+    pub fn resume_landings(&self) -> Result<Vec<(String, HealEnd)>, HealError> {
         let heals: Vec<ActiveHeal> = {
             let _guard = self.lock();
             State::load(self.store.as_ref())?
