@@ -2654,7 +2654,29 @@ pub(crate) mod real {
         answer_timeout,
     };
 
-    const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
+    pub(crate) const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
+    /// How long a host started from a checkout may probe the checkout's remote before naming
+    /// itself: `REMOTE_PROBE_TIMEOUT` in `bongos_engine_host::checkout` (kept equal by hand, as
+    /// this crate does not depend on the host).
+    pub(crate) const CHECKOUT_PROBE_LIMIT: Duration = Duration::from_secs(30);
+    /// How long a host started from a checkout may wait for the checkout to be ready before
+    /// naming itself: `READINESS_TIMEOUT` in `bongos_engine_host::checkout` (kept equal by hand).
+    pub(crate) const CHECKOUT_READINESS_LIMIT: Duration = Duration::from_secs(120);
+    /// What a checkout start waits beyond the host's own limits, for its process start and the
+    /// rest of its start.
+    const CHECKOUT_START_MARGIN: Duration = Duration::from_secs(30);
+
+    /// How long a start waits for the host to become the live writer: the setting (or
+    /// [`DEFAULT_START_TIMEOUT`]); for a host started from a checkout, at least what that host
+    /// may take before naming itself, its probe and readiness limits and a margin.
+    pub(crate) fn host_start_wait(setting: Option<Duration>, checkout: bool) -> Duration {
+        let wait = setting.unwrap_or(DEFAULT_START_TIMEOUT);
+        if checkout {
+            wait.max(CHECKOUT_PROBE_LIMIT + CHECKOUT_READINESS_LIMIT + CHECKOUT_START_MARGIN)
+        } else {
+            wait
+        }
+    }
     const POLL: Duration = Duration::from_millis(25);
     const MOVING_RETRY: Duration = Duration::from_millis(50);
     /// How long a caller waits for the writer that refused a started host to announce itself.
@@ -2750,11 +2772,16 @@ pub(crate) mod real {
             .unwrap_or(Value::Null)
     }
 
-    fn start_timeout() -> Duration {
+    /// The user's `lanes.host.start_timeout_seconds`, when set and positive.
+    fn start_timeout_setting() -> Option<Duration> {
         user_settings()["lanes"]["host"]["start_timeout_seconds"]
             .as_f64()
             .filter(|seconds| *seconds > 0.0)
-            .map_or(DEFAULT_START_TIMEOUT, Duration::from_secs_f64)
+            .map(Duration::from_secs_f64)
+    }
+
+    fn start_timeout() -> Duration {
+        start_timeout_setting().unwrap_or(DEFAULT_START_TIMEOUT)
     }
 
     fn host_file(project: &ProjectRef) -> Option<(HostInfo, bool)> {
@@ -2888,7 +2915,7 @@ pub(crate) mod real {
                 reason,
                 hand_over,
                 &log,
-                start_timeout(),
+                host_start_wait(start_timeout_setting(), project.checkout.is_some()),
                 EXITED_GRACE,
             )
         }
@@ -3154,11 +3181,33 @@ pub(crate) mod real {
                 }
             }
             if Instant::now() >= deadline {
+                // A host left running would contend with the next start for the writer.
+                stop_host(&mut child);
                 return Err(failure(format!(
-                    "the engine host did not start within {}s",
-                    timeout.as_secs_f64()
+                    "the engine host did not start within {}s{}",
+                    timeout.as_secs_f64(),
+                    if project.checkout.is_some() {
+                        " (a start from a checkout)"
+                    } else {
+                        ""
+                    }
                 )));
             }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// How long a start that gave up on its host waits for that host to exit once killed.
+    const KILL_REAP_BOUND: Duration = Duration::from_secs(5);
+
+    /// Kills the host `child` (its whole process group) and reaps it, waiting up to
+    /// [`KILL_REAP_BOUND`] for it to exit.
+    fn stop_host(child: &mut util::process::Child) {
+        if child.kill().is_err() {
+            return;
+        }
+        let bound = Instant::now() + KILL_REAP_BOUND;
+        while !matches!(child.try_status(), Ok(Some(_)) | Err(_)) && Instant::now() < bound {
             std::thread::sleep(POLL);
         }
     }

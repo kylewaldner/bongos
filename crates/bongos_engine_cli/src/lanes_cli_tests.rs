@@ -822,6 +822,87 @@ fn a_real_host_that_exits_at_start_has_its_reason_in_the_error() {
 }
 
 #[test]
+fn a_checkout_start_waits_for_the_hosts_probe_and_readiness_limits() {
+    use crate::lanes_cli::real::{
+        CHECKOUT_PROBE_LIMIT, CHECKOUT_READINESS_LIMIT, DEFAULT_START_TIMEOUT, host_start_wait,
+    };
+    use std::time::Duration;
+
+    let limits = CHECKOUT_PROBE_LIMIT + CHECKOUT_READINESS_LIMIT;
+    assert_eq!(host_start_wait(None, false), DEFAULT_START_TIMEOUT);
+    assert_eq!(
+        host_start_wait(Some(Duration::from_secs(5)), false),
+        Duration::from_secs(5)
+    );
+    assert!(host_start_wait(None, true) > limits);
+    assert!(host_start_wait(Some(Duration::from_secs(5)), true) > limits);
+    assert_eq!(
+        host_start_wait(Some(Duration::from_secs(1000)), true),
+        Duration::from_secs(1000)
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_host_that_does_not_start_in_time_is_killed() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::create_dir_all(root.join("state")).unwrap();
+    let script = root.join("host.sh");
+    // Never announces itself; stops on its own after a minute so a failing run leaves nothing.
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho $$ > {}\ni=0\nwhile [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n",
+            root.join("pid").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut project = project("p1", "/work");
+    project.state = root.join("state");
+    let failure = crate::lanes_cli::real::start_host_process(
+        &script,
+        &project,
+        "bongos lanes start",
+        false,
+        &root.join("logs").join("engine-host.log"),
+        // The timeout is the behavior under test.
+        std::time::Duration::from_millis(200),
+        std::time::Duration::from_millis(100),
+    )
+    .unwrap_err();
+    assert!(
+        failure.message.contains("did not start within"),
+        "{}",
+        failure.message
+    );
+    let script_name = script.to_string_lossy().into_owned();
+    let pid = std::fs::read_to_string(root.join("pid")).ok();
+    let running = || {
+        // A process that still runs the script, or the script's pid not yet reaped.
+        let pid_present = pid
+            .as_ref()
+            .is_some_and(|pid| Path::new(&format!("/proc/{}", pid.trim())).exists());
+        pid_present
+            || std::fs::read_dir("/proc").unwrap().any(|entry| {
+                let Ok(entry) = entry else { return false };
+                std::fs::read(entry.path().join("cmdline")).is_ok_and(|cmdline| {
+                    String::from_utf8_lossy(&cmdline).contains(script_name.as_str())
+                })
+            })
+    };
+    // A hang guard: the host should already be gone when the error returns.
+    let bound = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while running() && std::time::Instant::now() < bound {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(!running(), "the host that did not start still runs");
+}
+
+#[test]
 fn a_host_refused_by_a_newer_state_is_one_line_and_exit_one() {
     let directory = tempfile::tempdir().unwrap();
     let log = directory.path().join("engine-host-abc.log");
