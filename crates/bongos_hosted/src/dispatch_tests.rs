@@ -577,6 +577,78 @@ fn dispatch_timer_starts_only_when_a_switch_is_on_and_none_waits() {
     assert!(dispatch_calls(&forge_c).is_empty());
 }
 
+/// A pass at `NOW` arms a timer; a second pass `seconds` later sees the timer run listed as
+/// `listed` (none when `None`). Returns the second pass's timer outcome and the record's stamp.
+fn timer_second_pass(seconds: u64, listed: Option<&str>) -> (TimerOutcome, Option<u64>) {
+    let explain = ready(&[]);
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let mut on = settings(&[("build", 1)], false);
+    on.switches.health_actions = true;
+    let mut opts = options(on, &["build"]);
+    let first = pass(&store, &forge, &explain, &opts).unwrap();
+    assert_eq!(first.timer, TimerOutcome::Started);
+    assert_eq!(store.pass_record().unwrap().timer_started_at, Some(NOW));
+    forge.push_runs_list(Ok(Vec::new()));
+    forge.push_runs_list(Ok(listed
+        .map(|status| vec![run("bongos timer", status)])
+        .unwrap_or_default()));
+    opts.now = NOW + seconds;
+    let second = pass(&store, &forge, &explain, &opts).unwrap();
+    (second.timer, store.pass_record().unwrap().timer_started_at)
+}
+
+#[test]
+fn dispatch_a_pass_started_by_the_timer_arms_the_next_timer() {
+    let after = 10 * 60 + 30;
+    for listed in [None, Some("completed"), Some("in_progress")] {
+        let (timer, stamp) = timer_second_pass(after, listed);
+        assert_eq!(timer, TimerOutcome::Started, "{listed:?}");
+        assert_eq!(stamp, Some(NOW + after), "{listed:?}");
+    }
+}
+
+#[test]
+fn dispatch_a_timer_really_waiting_is_not_duplicated() {
+    for listed in ["queued", "waiting"] {
+        let (timer, _) = timer_second_pass(10 * 60 + 30, Some(listed));
+        assert_eq!(timer, TimerOutcome::AlreadyWaiting, "{listed}");
+    }
+    // A record a few minutes old, no timer listed yet: still waiting.
+    let (timer, stamp) = timer_second_pass(3 * 60, None);
+    assert_eq!(timer, TimerOutcome::AlreadyWaiting);
+    assert_eq!(stamp, Some(NOW));
+}
+
+#[test]
+fn dispatch_a_stale_stamp_survives_while_the_timer_waits_so_its_own_pass_arms_the_next() {
+    let explain = ready(&[]);
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let mut on = settings(&[("build", 1)], false);
+    on.switches.health_actions = true;
+    let mut opts = options(on, &["build"]);
+    let first = pass(&store, &forge, &explain, &opts).unwrap();
+    assert_eq!(first.timer, TimerOutcome::Started);
+    // The timer is still waiting after the stamp went stale.
+    forge.push_runs_list(Ok(Vec::new()));
+    forge.push_runs_list(Ok(vec![run("bongos timer", "waiting")]));
+    opts.now = NOW + 10 * 60 + 30;
+    let second = pass(&store, &forge, &explain, &opts).unwrap();
+    assert_eq!(second.timer, TimerOutcome::AlreadyWaiting);
+    assert_eq!(store.pass_record().unwrap().timer_started_at, Some(NOW));
+    // That timer fires: its own in_progress run must not count as waiting.
+    forge.push_runs_list(Ok(Vec::new()));
+    forge.push_runs_list(Ok(vec![run("bongos timer", "in_progress")]));
+    opts.now = NOW + 10 * 60 + 50;
+    let third = pass(&store, &forge, &explain, &opts).unwrap();
+    assert_eq!(third.timer, TimerOutcome::Started);
+    assert_eq!(
+        store.pass_record().unwrap().timer_started_at,
+        Some(NOW + 10 * 60 + 50)
+    );
+}
+
 #[test]
 fn dispatch_empty_state_starts_nothing_and_writes_its_record() {
     // No hosted kind at all.
