@@ -1,6 +1,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -82,13 +83,31 @@ pub(crate) fn machine_projects(state_dir: &Path) -> Result<Vec<ProjectRef>, Stri
     Ok(projects)
 }
 
-/// The user's settings file; a key it does not set is on, as in the default settings, where
-/// `lanes`, `work` and `project_repository` are enabled.
+/// The user's settings file, read once per process; a key it does not set is on, as in the
+/// default settings, where `lanes`, `work` and `project_repository` are enabled. The command
+/// line writes no settings file, so what one read found holds for the life of the process. A
+/// file that is missing, unreadable or malformed gives `Value::Null` (every switch on) for that
+/// call only: a failure is never cached, so the next call reads the file again.
 fn user_settings() -> Value {
-    std::fs::read_to_string(paths::settings_file())
-        .ok()
-        .and_then(|text| serde_json_lenient::from_str::<Value>(&text).ok())
-        .unwrap_or(Value::Null)
+    static SETTINGS: OnceLock<Value> = OnceLock::new();
+    cached_settings(&SETTINGS, || {
+        let text = std::fs::read_to_string(paths::settings_file()).ok()?;
+        serde_json_lenient::from_str::<Value>(&text).ok()
+    })
+}
+
+/// The value in `cell` when a read set it; otherwise the result of `read`, kept in `cell` only
+/// when it is `Some` (a read and parse that both succeeded). `None` gives `Value::Null` and
+/// leaves `cell` empty. Two first reads that race both parse, and the first to set the cell
+/// wins, so every caller sees one value.
+pub(crate) fn cached_settings(cell: &OnceLock<Value>, read: impl Fn() -> Option<Value>) -> Value {
+    if let Some(settings) = cell.get() {
+        return settings.clone();
+    }
+    match read() {
+        Some(parsed) => cell.get_or_init(|| parsed).clone(),
+        None => Value::Null,
+    }
 }
 
 fn start_timeout() -> Duration {
