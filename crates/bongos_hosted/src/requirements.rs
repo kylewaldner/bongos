@@ -11,6 +11,7 @@ use bongos_forge::{
     CallOptions, FileContent, Forge, ForgeError, RepoInfo, RepoRef, SecretScope, WorkflowInfo,
     WorkflowState,
 };
+use bongos_hosted_model::generate::{DISPATCH_FILE, TIMER_FILE};
 use bongos_hosted_model::plan::{HostedPlan, SecretHome, WorkflowHost};
 use bongos_hosted_model::requirements::{
     Kind, Presence, Requirement, WAKE_WORKFLOW_FILE, requirements,
@@ -274,6 +275,7 @@ impl<'a> Checker<'a> {
             }
             Ok(_) => {}
         }
+        let switched_by_dispatch = requirement.name == DISPATCH_FILE || requirement.name == TIMER_FILE;
         let workflow: Result<WorkflowInfo, ForgeError> = self.forge.workflow_view(
             call,
             &slug,
@@ -282,6 +284,12 @@ impl<'a> Checker<'a> {
         requirement.presence = match workflow {
             Err(error) => unknown(&error),
             Ok(info) if info.state == WorkflowState::Enabled => Presence::Present,
+            Ok(_) if switched_by_dispatch && !self.plan.switches.dispatch => {
+                requirement
+                    .notes
+                    .push("present, disabled until dispatch is on".into());
+                Presence::Present
+            }
             Ok(_) => {
                 requirement.notes.push(format!("enable it in {slug}"));
                 Presence::Missing

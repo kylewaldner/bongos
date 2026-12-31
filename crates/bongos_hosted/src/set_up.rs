@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 
 use bongos_forge::{
     CallOptions, FileContent, Forge, ForgeError, PrInfo, PrRequest, PrState, RepoRef, SecretScope,
+    WorkflowState,
 };
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, FileTarget, GenerateError, GenerateOptions, GeneratedFile, TIMER_FILE,
@@ -451,7 +452,24 @@ pub fn apply(
 
     for file in [DISPATCH_FILE, TIMER_FILE] {
         let name = file.rsplit('/').next().unwrap_or(file);
-        match forge.workflow_disable(call, &proposal.host, name) {
+        let disable = forge.workflow_disable(call, &proposal.host, name);
+        // A disable that is refused or fails is no failed step when the workflow is disabled.
+        let already_disabled = match &disable {
+            Err(ForgeError::NotFound) if proposal.via == Via::PullRequest => false,
+            Err(_) => matches!(
+                forge.workflow_view(call, &proposal.host, name),
+                Ok(info) if info.state != WorkflowState::Enabled
+            ),
+            Ok(()) => false,
+        };
+        if already_disabled {
+            report.push(
+                format!("disable {name}"),
+                Outcome::Done("already disabled".into()),
+            );
+            continue;
+        }
+        match disable {
             Ok(()) => report.push(format!("disable {name}"), Outcome::Done("disabled".into())),
             Err(ForgeError::NotFound) if proposal.via == Via::PullRequest => report.push(
                 format!("disable {name}"),

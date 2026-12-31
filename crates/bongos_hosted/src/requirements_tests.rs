@@ -189,6 +189,64 @@ fn each_failing_call_gives_unknown_with_its_text() {
     }
 }
 
+fn disabled_forge() -> Arc<FakeForge> {
+    let forge = healthy("public", ALL_SECRETS);
+    forge.default_workflow_view(Ok(WorkflowInfo {
+        id: 1,
+        path: "p".into(),
+        state: WorkflowState::Disabled,
+    }));
+    forge
+}
+
+const SWITCHED_FILES: [&str; 2] = [
+    ".github/workflows/bongos-dispatch.yml",
+    ".github/workflows/bongos-timer.yml",
+];
+
+#[test]
+fn the_dispatcher_and_timer_disabled_while_dispatch_is_off_are_present() {
+    let mut plan = private_plan();
+    plan.switches.dispatch = false;
+    let forge = disabled_forge();
+    let list = with_presence_options(&plan, forge.as_ref(), &options());
+    for name in SWITCHED_FILES {
+        let file = find(&list, Kind::WorkflowFile, name);
+        assert_eq!(file.presence, Presence::Present, "{name}");
+        assert_eq!(file.notes, ["present, disabled until dispatch is on"]);
+    }
+    let other = find(
+        &list,
+        Kind::WorkflowFile,
+        ".github/workflows/bongos-lane-implement.yml",
+    );
+    assert_eq!(other.presence, Presence::Missing);
+}
+
+#[test]
+fn the_dispatcher_and_timer_disabled_while_dispatch_is_on_are_missing() {
+    let mut plan = private_plan();
+    plan.switches.dispatch = true;
+    let forge = disabled_forge();
+    let list = with_presence_options(&plan, forge.as_ref(), &options());
+    for name in SWITCHED_FILES {
+        let file = find(&list, Kind::WorkflowFile, name);
+        assert_eq!(file.presence, Presence::Missing, "{name}");
+        assert_eq!(file.notes, ["enable it in owner/actions-host"]);
+    }
+}
+
+#[test]
+fn the_dispatcher_absent_while_dispatch_is_off_is_missing() {
+    let mut plan = private_plan();
+    plan.switches.dispatch = false;
+    let forge = disabled_forge();
+    forge.default_file_view(Err(ForgeError::NotFound));
+    let list = with_presence_options(&plan, forge.as_ref(), &options());
+    let file = find(&list, Kind::WorkflowFile, SWITCHED_FILES[0]);
+    assert_eq!(file.presence, Presence::Missing);
+}
+
 #[test]
 fn a_file_missing_from_the_default_branch_and_a_disabled_workflow_are_missing() {
     let plan = private_plan();
