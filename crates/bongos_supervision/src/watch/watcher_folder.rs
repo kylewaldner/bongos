@@ -75,7 +75,7 @@ pub fn write_shipped_layer(dir: &Path) -> Result<usize, String> {
 
 /// The name of the declaration at `path` (relative to the definitions folder, `/` separators):
 /// `stall` for `watchers/stall.toml`. `None` for anything else, scripts included.
-pub fn declaration_name(path: &str) -> Option<&str> {
+pub(crate) fn declaration_name(path: &str) -> Option<&str> {
     let rest = path.strip_prefix(WATCHERS_FOLDER)?.strip_prefix('/')?;
     let name = rest.strip_suffix(".toml")?;
     (!name.is_empty() && !name.contains('/')).then_some(name)
@@ -108,7 +108,10 @@ fn diagnostic(error: &DeclarationError) -> Diagnostic {
 
 /// Parses and checks one declaration; every error carries its file and line. A declaration that
 /// only turns a watcher off (`enabled = false` with neither `use` nor `program`) is sound.
-pub fn check_declaration(path: &str, text: &str) -> Result<Declaration, Vec<DeclarationError>> {
+pub(crate) fn check_declaration(
+    path: &str,
+    text: &str,
+) -> Result<Declaration, Vec<DeclarationError>> {
     let declaration = watchers::parse(path, text)?;
     let only_disables =
         !declaration.enabled && declaration.use_builtin.is_none() && declaration.program.is_none();

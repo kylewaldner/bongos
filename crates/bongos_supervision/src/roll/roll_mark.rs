@@ -30,10 +30,10 @@ impl RecordedAuthor {
 }
 
 /// What the commands say when the reason is missing.
-pub const REASON_NEEDED: &str = "say why the change is safe to run beside the old version";
+pub(crate) const REASON_NEEDED: &str = "say why the change is safe to run beside the old version";
 
 /// What a mark of a change someone else wrote says.
-pub fn not_the_author(author: Option<&RecordedAuthor>) -> String {
+pub(crate) fn not_the_author(author: Option<&RecordedAuthor>) -> String {
     let who = match author {
         Some(author) => format!("{} {}", author_kind_word(author.kind), author.name),
         None => "nobody".to_string(),
@@ -71,7 +71,7 @@ pub fn decide_open_mark(
 /// The mark row `roll: mark safe` records on the landed change `change`, or why not. `taken_by`
 /// are the lanes whose job commit is at or after the change, `existing` the person mark row it
 /// has.
-pub fn decide_landed_mark(
+pub(crate) fn decide_landed_mark(
     change: &ChangeRow,
     existing: Option<&MarkRow>,
     taken_by: &[String],

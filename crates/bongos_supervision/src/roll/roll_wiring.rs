@@ -41,7 +41,7 @@ impl Global for Rollouts {}
 
 /// Builds the roll coordinator of `project` over its repository; `None` when this process does
 /// not hold its writer.
-pub fn build_roll(inputs: &RollInputs, project: &str) -> Option<Arc<RollCoordinator>> {
+pub(crate) fn build_roll(inputs: &RollInputs, project: &str) -> Option<Arc<RollCoordinator>> {
     let repo = (inputs.repo)(project)?;
     let writer = repo.state()?.writer()?.clone();
     let seams = RollSeams {
@@ -72,7 +72,7 @@ pub fn build_roll(inputs: &RollInputs, project: &str) -> Option<Arc<RollCoordina
 
 /// Makes and installs the roll coordinator of `project` when it has none yet, and starts its
 /// rollout over this process's lanes when they are the project's. Main thread; supervision on.
-pub fn start_roll(inputs: &RollInputs, project: &str, cx: &mut App) {
+pub(crate) fn start_roll(inputs: &RollInputs, project: &str, cx: &mut App) {
     let roll = match RollHub::global(cx).roll(project) {
         Some(roll) => roll,
         None => {
@@ -105,7 +105,7 @@ pub fn start_roll(inputs: &RollInputs, project: &str, cx: &mut App) {
 }
 
 /// Stops the rollout of `project` (the writer moves away).
-pub fn stop_roll(project: &str, cx: &mut App) {
+pub(crate) fn stop_roll(project: &str, cx: &mut App) {
     if cx.has_global::<Rollouts>() {
         cx.global_mut::<Rollouts>().0.remove(project);
     }
@@ -113,7 +113,7 @@ pub fn stop_roll(project: &str, cx: &mut App) {
 
 /// Whether the success-end checks ran for a run: its current attempt's log has a `Verifying`
 /// event.
-pub struct EngineVerificationLog(pub RollInputs);
+pub(crate) struct EngineVerificationLog(pub RollInputs);
 
 impl VerificationLog for EngineVerificationLog {
     fn ran(&self, _project: &str, run: &str) -> bool {
@@ -132,7 +132,7 @@ impl VerificationLog for EngineVerificationLog {
 /// Whether the run log `text` (one JSON event per line) has a `Verifying` event.
 /// A line that is not JSON is skipped; a last line without its newline still counts when it
 /// parses.
-pub fn log_has_verifying(text: &str) -> bool {
+pub(crate) fn log_has_verifying(text: &str) -> bool {
     let options = jsonl::ReadOptions {
         invalid: jsonl::Invalid::Skip,
         torn_last: jsonl::TornLast::Skip,
@@ -146,7 +146,7 @@ pub fn log_has_verifying(text: &str) -> bool {
 
 /// Raises the canary's alert for the healer as a halt alert of the run through the alert router,
 /// on the main thread.
-pub struct RouterRollAlerts(pub RollInputs);
+pub(crate) struct RouterRollAlerts(pub RollInputs);
 
 impl RollAlerts for RouterRollAlerts {
     fn healer(&self, project: &str, run: &str, key: &str, text: &str) {
@@ -168,7 +168,7 @@ impl RollAlerts for RouterRollAlerts {
 
 /// The live runs of a project no lane, landing check or healer started, and not the lanes'
 /// dispatcher run.
-pub struct EngineHandStarted {
+pub(crate) struct EngineHandStarted {
     pub inputs: RollInputs,
     pub writer: Arc<StateWriter>,
 }

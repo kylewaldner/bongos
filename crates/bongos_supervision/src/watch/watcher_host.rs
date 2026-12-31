@@ -94,7 +94,7 @@ impl std::fmt::Display for StartError {
 
 /// The exclusive lock of the one watcher host of a project: `flock(LOCK_EX | LOCK_NB)` on
 /// `host.lock`, released when the file is closed or the process dies.
-pub struct HostLock {
+pub(crate) struct HostLock {
     _file: File,
 }
 
@@ -157,7 +157,7 @@ pub struct HostRecord {
 /// What the host saves for one watcher: the built-in state, and a script's own state.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct WatcherRecord {
+pub(crate) struct WatcherRecord {
     pub state: WatcherState,
     pub script: Value,
 }
@@ -181,13 +181,13 @@ pub trait Probe {
 pub type Notify = Box<dyn FnMut(&str, &str)>;
 
 /// Runs one built-in watcher; [`pass::pass`] unless a test replaces it.
-pub type BuiltinPass = Box<
+pub(crate) type BuiltinPass = Box<
     dyn Fn(Builtin, &Snapshot, &mut WatcherState, &Thresholds, &Inputs, Timestamp) -> Vec<Line>,
 >;
 
 /// Called once a watcher's lines are durable and before its state is saved; `true` stops the
 /// pass there, as a crash would.
-pub type FaultPoint = Box<dyn FnMut(&str) -> bool>;
+pub(crate) type FaultPoint = Box<dyn FnMut(&str) -> bool>;
 
 /// What the host is told at start.
 #[derive(Debug, Clone, PartialEq)]

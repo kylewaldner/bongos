@@ -18,7 +18,7 @@ use crate::router::router_store::{RouterStore as _, StateWriterStore};
 use crate::router::toast_tracker::{AlertToast, ToastTracker};
 
 /// The title of a supervision toast.
-pub const TOAST_TITLE: &str = "Supervision";
+pub(crate) const TOAST_TITLE: &str = "Supervision";
 
 /// The projects whose toasts this window shows.
 #[derive(Default)]
@@ -27,7 +27,7 @@ struct ToastProjects(BTreeSet<String>);
 impl Global for ToastProjects {}
 
 /// Attaches the toasts of every open project not attached yet. Main thread; window only.
-pub fn attach_open_projects(cx: &mut App) {
+pub(crate) fn attach_open_projects(cx: &mut App) {
     let repos: Vec<ProjectRepo> = OpenProjectRepos::listed(cx)
         .into_iter()
         .map(|loaded| loaded.repo().clone())
@@ -52,7 +52,7 @@ fn alert_rows(writer: &Arc<StateWriter>) -> Option<Rows> {
 
 /// The toasts of a state change with `namespaces`; nothing (and no read) when it cannot carry new
 /// alert rows.
-pub fn toasts_of(
+pub(crate) fn toasts_of(
     tracker: &mut ToastTracker,
     namespaces: &[String],
     rows: impl FnOnce() -> Option<Rows>,

@@ -47,11 +47,11 @@ use crate::router::router_store::{RouterCommit, RouterStore};
 use crate::watch::watcher_host::write_atomic;
 
 /// The inbox item kind of a promotion notice.
-pub const PROMOTION_KIND: &str = "supervision-promotion";
+pub(crate) const PROMOTION_KIND: &str = "supervision-promotion";
 /// The watcher name on the row of a heal notice.
-pub const HEAL_NOTICE_WATCHER: &str = "heal";
+pub(crate) const HEAL_NOTICE_WATCHER: &str = "heal";
 /// The watcher name on the row of a promotion notice.
-pub const PROMOTION_NOTICE_WATCHER: &str = "promote";
+pub(crate) const PROMOTION_NOTICE_WATCHER: &str = "promote";
 
 /// The notice a promotion (`heal: promote` copied or patched a definition) tells the person.
 pub fn promotion_notice(target: &str, summary: &str, body: &str, at: Timestamp) -> InboxAlert {
@@ -210,7 +210,7 @@ static RUN_STOPS: Mutex<std::collections::BTreeMap<String, StopFacts>> =
 
 /// Records `stop`, the stop run `run` failed on as the hosted give-back reads it, so the halt
 /// alert of that run files the same stop ([`watcher_stop`]) and the two fold into one item.
-pub fn record_run_stop(run: &str, stop: StopFacts) {
+pub(crate) fn record_run_stop(run: &str, stop: StopFacts) {
     let mut stops = RUN_STOPS.lock().unwrap_or_else(|error| error.into_inner());
     stops.insert(run.to_string(), stop);
     while stops.len() > RUN_STOPS_KEPT {
@@ -231,7 +231,7 @@ fn run_stop(run: &str) -> Option<StopFacts> {
 /// alert files the stop of its watcher, about its run (if it targets one) and the task its key
 /// names, its reason the alert's key and its class the watcher, so the same alert always has the
 /// same signature.
-pub fn watcher_stop(row: &AlertRow) -> StopFacts {
+pub(crate) fn watcher_stop(row: &AlertRow) -> StopFacts {
     let line = &row.line;
     let run = match &line.target {
         Target::Run(id) => Some(id.as_str()),
@@ -242,7 +242,7 @@ pub fn watcher_stop(row: &AlertRow) -> StopFacts {
 
 /// The stop of an alert of `watcher` with key `key`, about run `run`, as [`watcher_stop`] files
 /// it: what a heal of the same failure files too, so the two fold into one fix-queue item.
-pub fn alert_stop(run: Option<&str>, key: &str, watcher: &str) -> StopFacts {
+pub(crate) fn alert_stop(run: Option<&str>, key: &str, watcher: &str) -> StopFacts {
     if watcher == bongos_supervision_model::router::HALT_WATCHER
         && let Some(stop) = run.and_then(run_stop)
     {
@@ -263,7 +263,7 @@ pub fn alert_stop(run: Option<&str>, key: &str, watcher: &str) -> StopFacts {
 /// Fires the project's halt and alert triggers for the alert `row`, whether or not self-healing is
 /// on and before the row's route is applied; what they pushed. An end that heals by itself is never
 /// a stop, so it fires nothing. A failure is logged and never fails the pass.
-pub fn fire_alert_triggers(
+pub(crate) fn fire_alert_triggers(
     filer: &dyn FixQueueFiler,
     project: &str,
     row: &AlertRow,
@@ -286,7 +286,7 @@ pub fn fire_alert_triggers(
 
 /// What filing a fix-queue row gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FixQueueOutcome {
+pub(crate) enum FixQueueOutcome {
     /// Filed (or folded into the item already filed for the same signature).
     Filed(Filed),
     /// The filing failed; the row stays owed and is filed again next pass.
@@ -296,7 +296,11 @@ pub enum FixQueueOutcome {
 }
 
 /// Files the fix-queue row `row` of `project` through `filer`.
-pub fn file_alert(filer: &dyn FixQueueFiler, project: &str, row: &AlertRow) -> FixQueueOutcome {
+pub(crate) fn file_alert(
+    filer: &dyn FixQueueFiler,
+    project: &str,
+    row: &AlertRow,
+) -> FixQueueOutcome {
     let stop = watcher_stop(row);
     if StopFacts::is_automatic(&stop.reason) {
         return FixQueueOutcome::NotAStop;
@@ -312,7 +316,7 @@ pub fn file_alert(filer: &dyn FixQueueFiler, project: &str, row: &AlertRow) -> F
 /// still owed: nothing is written, so it stays owed. A filed row is `Woke`, `FixQueue`; a
 /// person-only one is today's person row (`Woke`, `Person`), or only shown in the wake modes that
 /// do not wake for alerts, as today's person route; a row that is not a stop is only shown.
-pub fn row_after_filing(
+pub(crate) fn row_after_filing(
     row: &AlertRow,
     outcome: &FixQueueOutcome,
     wake: WakeMode,

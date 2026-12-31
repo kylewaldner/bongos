@@ -122,7 +122,7 @@ pub struct Router {
 }
 
 /// `<state dir>/supervision/notices.md`.
-pub fn notices_path(state_dir: &Path) -> PathBuf {
+pub(crate) fn notices_path(state_dir: &Path) -> PathBuf {
     state_dir.join("supervision").join("notices.md")
 }
 
@@ -687,7 +687,7 @@ pub fn run_pass(
 }
 
 /// Locks `router`, also after a pass panicked under the lock.
-pub fn lock_router(router: &Mutex<Router>) -> MutexGuard<'_, Router> {
+pub(crate) fn lock_router(router: &Mutex<Router>) -> MutexGuard<'_, Router> {
     router.lock().unwrap_or_else(|error| error.into_inner())
 }
 

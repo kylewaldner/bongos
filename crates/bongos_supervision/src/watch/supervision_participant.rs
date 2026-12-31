@@ -49,7 +49,7 @@ pub trait SnapshotSource {
 pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 
 /// Makes the seams of each project's writer.
-pub type SeamsFactory = Box<dyn Fn() -> WriterSeams>;
+pub(crate) type SeamsFactory = Box<dyn Fn() -> WriterSeams>;
 
 /// The system clock.
 pub fn system_clock() -> Clock {

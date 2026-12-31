@@ -64,9 +64,9 @@ use crate::roll::roll_rollout::Agreement;
 use crate::supervision_settings::RollSettings;
 
 /// The note of a canary pass counted from a job's `Succeeded` end.
-pub const PASSED_VERIFICATION_OFF: &str = "passed (job succeeded; verification off)";
+pub(crate) const PASSED_VERIFICATION_OFF: &str = "passed (job succeeded; verification off)";
 /// The note of a canary pass counted from a verification event.
-pub const PASSED_VERIFIED: &str = "passed (verification passed)";
+pub(crate) const PASSED_VERIFIED: &str = "passed (verification passed)";
 /// The trailer of a landing's compatibility mark.
 const COMPATIBILITY_TRAILER: &str = "Bongos-Compatibility";
 
@@ -281,6 +281,21 @@ pub struct Applied {
     pub refused: Option<String>,
     /// A held canary was released.
     pub released: bool,
+}
+
+/// What a stop-first agreement says of what `apply` did.
+pub fn roll_message(applied: &Applied) -> String {
+    if let Some(refused) = &applied.refused {
+        return refused.clone();
+    }
+    match applied.agreed.len() {
+        0 => "No ask waits for an answer".to_string(),
+        1 => format!(
+            "Agreed to stop and restart for change {}",
+            applied.agreed[0]
+        ),
+        n => format!("Agreed to stop and restart for {n} changes"),
+    }
 }
 
 impl RollCoordinator {
@@ -1276,7 +1291,7 @@ fn reason_of(kind: &ChangeKind, mark: Mark, mark_reason: &str) -> String {
 /// The row of `landing`: classified with the declarations before and after it (the stronger
 /// kind wins, so a change cannot unshare a path and pass as live), with the person's mark when
 /// one is set, else its commit's.
-pub fn classify_landing(
+pub(crate) fn classify_landing(
     landing: &Landing,
     details: &LandingDetails,
     person: Option<&MarkRow>,
@@ -1416,7 +1431,7 @@ impl RoutingSource for RollRouting {
 }
 
 /// The routing table's path from `unattended_runs.routing.table`.
-pub fn routing_table_path(cx: &App) -> String {
+pub(crate) fn routing_table_path(cx: &App) -> String {
     use settings::Settings as _;
     bongos_unattended::UnattendedRunsSettings::try_get(cx)
         .map(|settings| settings.routing.table.clone())
@@ -1425,7 +1440,7 @@ pub fn routing_table_path(cx: &App) -> String {
 
 /// The lanes' definition policy of one project: its roll coordinator in `hub` at each answer, or
 /// master while it has none (supervision off, or the writer not started here yet).
-pub struct HubRollPolicy {
+pub(crate) struct HubRollPolicy {
     pub hub: Arc<RollHub>,
     pub project: String,
 }
@@ -1441,7 +1456,7 @@ impl JobDefinitionPolicy for HubRollPolicy {
 
 /// The routing table's commit through the roll coordinator in `hub` of the repository's project;
 /// a project with none reads its verified commit.
-pub struct HubRollRouting {
+pub(crate) struct HubRollRouting {
     pub hub: Arc<RollHub>,
     pub table: Rc<dyn Fn(&App) -> String>,
 }
@@ -1461,7 +1476,7 @@ impl RoutingSource for HubRollRouting {
 
 /// The job hook of every project's roll coordinator in `hub`: a job's end goes to the coordinator
 /// its start went to.
-pub struct HubRollJobHook {
+pub(crate) struct HubRollJobHook {
     pub hub: Arc<RollHub>,
     /// The roll coordinator each started job's run was told to, by run id.
     started: Mutex<BTreeMap<String, Arc<RollCoordinator>>>,
@@ -1510,7 +1525,7 @@ impl JobHook for HubRollJobHook {
 /// Installs once per process what every project's roll coordinator in `hub` answers through: the
 /// lanes' definition policy of each project's lanes, the routing table's source, the canary's
 /// verification events, job hook and failed runs. Call before any lanes are made.
-pub fn install_roll_seams(hub: &Arc<RollHub>, cx: &mut App) {
+pub(crate) fn install_roll_seams(hub: &Arc<RollHub>, cx: &mut App) {
     struct Installed;
     impl Global for Installed {}
     if cx.has_global::<Installed>() {
@@ -1625,7 +1640,7 @@ pub fn install_roll(
 }
 
 /// The lanes of a project as its state writer records them.
-pub struct WriterLanes(pub Arc<StateWriter>);
+pub(crate) struct WriterLanes(pub Arc<StateWriter>);
 
 impl RollLanes for WriterLanes {
     fn lane_count(&self) -> Result<usize, RollError> {
@@ -1656,7 +1671,7 @@ impl RollLanes for WriterLanes {
 }
 
 /// Master of a project repository, read with git.
-pub struct ProjectRepoRoll(pub ProjectRepo);
+pub(crate) struct ProjectRepoRoll(pub ProjectRepo);
 
 impl ProjectRepoRoll {
     fn git(&self, args: &[&str]) -> Result<String, RollError> {
