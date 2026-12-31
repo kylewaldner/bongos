@@ -13,7 +13,9 @@ use bongos_workflow_model::{Failure, FailureReason, NodeKey, RunState};
 
 use crate::agent_confinement::AgentJob;
 use crate::dispatch::{NodeKind, RunnerSnapshot};
-use crate::dispatch_program::{host_git, scratch_dir, tree_access};
+use crate::dispatch_program::{
+    host_git, scratch_dir, task_origin_url_configured, task_remote_url, tree_access,
+};
 use crate::documents_view::ViewPaths;
 use crate::lifecycle::{definition_copy_dir, prompt_with_revision, schema_text};
 use crate::process::ProcessRecord;
@@ -188,6 +190,13 @@ impl NodeKind for AgentNodes {
             Some(&cli.command),
         )?;
         let claude_node = ClaudeNode {
+            git_credential: crate::repo_access::credential_for(
+                &binding.setup.repositories,
+                &tokens.edits,
+                &tokens.chosen,
+                &|| task_remote_url(&Git::new("git"), binding),
+                &|| task_origin_url_configured(&Git::new("git"), binding),
+            ),
             caps,
             output: definition_node.output.clone(),
             schema: std::sync::Arc::new(schema),

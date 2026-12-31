@@ -213,6 +213,9 @@ impl NodeCaps {
 /// prompt and system text, and where it runs and records.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClaudeNode {
+    /// The git credential for the repository token bound to the node, if any: the hosted clone's
+    /// stored helper names the bound variable, which the cleared environment must carry.
+    pub git_credential: Option<crate::repo_access::GitCredential>,
     pub caps: NodeCaps,
     pub output: Vec<OutputField>,
     /// The node's compiled schema; every result is checked against it.
@@ -507,7 +510,7 @@ pub fn launch_env(
     key: &NodeKey,
     node: &ClaudeNode,
 ) -> BTreeMap<String, String> {
-    node_env(
+    let mut env = node_env(
         base,
         run,
         key,
@@ -519,7 +522,11 @@ pub fn launch_env(
             edits: &node.env,
             trees: &[],
         },
-    )
+    );
+    if let Some(credential) = &node.git_credential {
+        crate::repo_access::add_credential_config(&mut env, credential);
+    }
+    env
 }
 
 /// The environment of a confined try: `env` plus `CLAUDE_CONFIG_DIR` set to `<HOME>/.claude`, so
