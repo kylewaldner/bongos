@@ -123,7 +123,7 @@ impl Removal<'_> {
     async fn run(&mut self, plan: &RemovePlan, facts: &mut RemoveFacts) -> Result<(), String> {
         let id = plan.location.id.clone();
         self.seams.enter(Phase::HoldNewWork)?;
-        let _hold = NewWorkHold::take(&facts.activity, &id);
+        let _hold = NewWorkHold::take(&facts.activity_sources(), &id);
 
         self.seams.enter(Phase::Lock)?;
         let state = plan.location.state.clone();
@@ -173,7 +173,7 @@ impl Removal<'_> {
         }
 
         self.seams.enter(Phase::Records)?;
-        for source in facts.records.clone() {
+        for source in facts.record_sources() {
             let kind = PartKind::Record(source.name().to_string());
             for path in source.paths(&id) {
                 self.delete(&path, &kind)?;

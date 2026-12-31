@@ -281,7 +281,11 @@ pub(crate) fn run_if_invoked(args: &[String]) -> Option<ExitCode> {
             task_of_project(locations.path().to_path_buf()),
         );
     }
-    let facts = RemoveFacts::machine(locations, git);
+    let facts = RemoveFacts::machine(
+        locations,
+        git,
+        Arc::new(bongos_project_repo::ProjectHooks::new()),
+    );
     let cwd = std::env::current_dir().unwrap_or_default();
     let stdin = std::io::stdin();
     let is_terminal = stdin.is_terminal() && std::io::stderr().is_terminal();
@@ -424,8 +428,11 @@ mod tests {
         }
 
         fn facts(&self) -> RemoveFacts {
-            let mut facts =
-                RemoveFacts::machine(RepositoryLocations::load(&self.record).unwrap(), git());
+            let mut facts = RemoveFacts::machine(
+                RepositoryLocations::load(&self.record).unwrap(),
+                git(),
+                Arc::new(bongos_project_repo::ProjectHooks::new()),
+            );
             facts.activity = Vec::new();
             facts.records = Vec::new();
             facts.protected = Vec::new();
@@ -510,7 +517,11 @@ mod tests {
     fn no_record_prints_none_and_exits_one() {
         let dir = tempfile::tempdir().unwrap();
         let record = dir.path().join("config").join(LOCATIONS_FILE);
-        let facts = RemoveFacts::machine(RepositoryLocations::load(&record).unwrap(), git());
+        let facts = RemoveFacts::machine(
+            RepositoryLocations::load(&record).unwrap(),
+            git(),
+            Arc::new(bongos_project_repo::ProjectHooks::new()),
+        );
         let mut input = std::io::Cursor::new(Vec::new());
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = run(

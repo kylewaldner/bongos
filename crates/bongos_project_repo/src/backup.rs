@@ -365,6 +365,9 @@ pub(crate) struct BackupEngine {
     push_timeout: Mutex<Option<PushTimeout>>,
     /// `None` reads the activity sources registered in the app.
     activity: Mutex<Option<Vec<Arc<dyn ActivitySource>>>>,
+    /// The project hooks whose activity sources are asked besides the registered ones; empty
+    /// until [`ProjectRepo::use_hooks`] gives the engine's.
+    pub(crate) hooks: Mutex<Arc<crate::ProjectHooks>>,
 }
 
 impl Default for BackupEngine {
@@ -380,6 +383,7 @@ impl Default for BackupEngine {
             released: AtomicBool::new(false),
             push_timeout: Mutex::new(None),
             activity: Mutex::new(None),
+            hooks: Mutex::new(Arc::new(crate::ProjectHooks::new())),
         }
     }
 }
@@ -499,14 +503,26 @@ impl ProjectRepo {
         *self.engine.backup.activity.lock() = Some(sources);
     }
 
-    /// The activity sources of this project: those a test set, or those registered in the app.
+    /// Makes this project read the activity sources of `hooks` (at each use, so ones registered
+    /// later are seen) besides those registered in the app. Seen by every clone.
+    pub fn use_hooks(&self, hooks: Arc<crate::ProjectHooks>) {
+        *self.engine.backup.hooks.lock() = hooks;
+    }
+
+    /// The project hooks this project reads, empty unless [`Self::use_hooks`] gave some.
+    pub fn hooks(&self) -> Arc<crate::ProjectHooks> {
+        self.engine.backup.hooks.lock().clone()
+    }
+
+    /// The activity sources of this project: those a test set, or those registered in the app
+    /// followed by those of the project hooks.
     pub fn activity_sources(&self) -> Vec<Arc<dyn ActivitySource>> {
-        self.engine
-            .backup
-            .activity
-            .lock()
-            .clone()
-            .unwrap_or_else(|| ActivitySources::global().all())
+        if let Some(sources) = self.engine.backup.activity.lock().clone() {
+            return sources;
+        }
+        let mut sources = ActivitySources::global().all();
+        sources.extend(self.hooks().activity_sources.snapshot().iter().cloned());
+        sources
     }
 
     /// The push timeout of this project: the one a test set, or [`PUSH_TIMEOUT`].
