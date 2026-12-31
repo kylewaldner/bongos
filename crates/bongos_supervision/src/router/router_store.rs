@@ -16,7 +16,7 @@ use bongos_supervision_model::router::{
 use crate::core::heal_error::HealError;
 
 /// The `kv` namespace of the router's rows.
-pub const SUPERVISION_NAMESPACE: &str = "supervision";
+pub(crate) const SUPERVISION_NAMESPACE: &str = "supervision";
 
 const ROW_PREFIX: &str = "supervision/";
 
@@ -87,7 +87,7 @@ fn json_value(json: String) -> toml::Value {
     toml::Value::Table(table)
 }
 
-pub fn alert_value(row: &AlertRow) -> toml::Value {
+pub(crate) fn alert_value(row: &AlertRow) -> toml::Value {
     json_value(row.to_json())
 }
 
@@ -101,7 +101,7 @@ fn json_of(value: &toml::Value) -> Option<&str> {
 
 /// Reads the rows of `entries` (the `supervision/` rows of the namespace). A row that does not
 /// parse is logged and left out.
-pub fn decode_rows(entries: Vec<(String, toml::Value)>) -> RouterRows {
+pub(crate) fn decode_rows(entries: Vec<(String, toml::Value)>) -> RouterRows {
     let mut rows = RouterRows::default();
     for (key, value) in entries {
         if key == router_offset_key() {
@@ -121,7 +121,7 @@ pub fn decode_rows(entries: Vec<(String, toml::Value)>) -> RouterRows {
 }
 
 /// The router's store over a project's state writer.
-pub struct StateWriterStore(pub Arc<StateWriter>);
+pub(crate) struct StateWriterStore(pub Arc<StateWriter>);
 
 impl RouterStore for StateWriterStore {
     fn load(&self) -> Result<RouterRows, HealError> {

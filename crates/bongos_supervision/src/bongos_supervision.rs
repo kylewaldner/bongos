@@ -247,7 +247,7 @@ fn roll_host_command(
             let applied = roll
                 .apply(Agreement::Client { person, peer })
                 .map_err(|error| anyhow!(error))?;
-            Ok(serde_json::json!({ "message": heal::heal_command_engine::roll_message(&applied) }))
+            Ok(serde_json::json!({ "message": roll::roll_coordinator::roll_message(&applied) }))
         })(),
         HealCommand::RollMark {
             seq,

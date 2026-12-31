@@ -44,7 +44,7 @@ pub trait ScriptRunner {
 }
 
 /// The fixed schema of a script's result.
-pub fn result_schema() -> &'static OutputSchema {
+pub(crate) fn result_schema() -> &'static OutputSchema {
     static SCHEMA: LazyLock<OutputSchema> = LazyLock::new(|| {
         let id = |name: &str| {
             json!({
@@ -155,7 +155,7 @@ impl ProgramScripts {
 /// The program node a watcher script runs as: its script in a read-only tree of its own, a
 /// scratch directory that is the only writable place, no permissions, and a permit that refuses
 /// any start without the OS sandbox.
-pub fn script_node(job: &ScriptJob) -> Result<ProgramNode, String> {
+pub(crate) fn script_node(job: &ScriptJob) -> Result<ProgramNode, String> {
     let io = |path: &PathBuf, error: std::io::Error| format!("{}: {error}", path.display());
     let tree = job.dir.join("tree");
     let scratch = job.dir.join("scratch");

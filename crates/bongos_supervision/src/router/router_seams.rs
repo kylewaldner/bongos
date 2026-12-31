@@ -8,7 +8,7 @@ use bongos_supervision_model::snapshot::Timestamp;
 use crate::core::heal_error::HealError;
 
 /// The inbox item kind of an alert for the person.
-pub const INBOX_KIND: &str = "supervision-alert";
+pub(crate) const INBOX_KIND: &str = "supervision-alert";
 
 /// Takes an alert the router handed to the healer (healing is on for the run).
 pub trait HealAlertSink: Send + Sync {
@@ -16,7 +16,7 @@ pub trait HealAlertSink: Send + Sync {
 }
 
 /// A sink that only logs, until a healer takes the alerts.
-pub struct LoggingHealSink;
+pub(crate) struct LoggingHealSink;
 
 impl HealAlertSink for LoggingHealSink {
     fn alert(&self, project: &str, row: &AlertRow) {
@@ -41,7 +41,7 @@ pub trait HealingPolicy: Send + Sync {
 }
 
 /// Healing is off for every run.
-pub struct HealingOff;
+pub(crate) struct HealingOff;
 
 impl HealingPolicy for HealingOff {
     fn healing_on(&self, _project: &str, _run_id: &str) -> bool {

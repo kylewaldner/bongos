@@ -77,7 +77,7 @@ pub fn state_dir_of(project: &str, cx: &App) -> Option<PathBuf> {
 
 /// What the participant reads of a project: its runs from the workflow engine, its lanes and
 /// waits from its state store, and its folders from its location record.
-pub struct EngineSnapshotSource;
+pub(crate) struct EngineSnapshotSource;
 
 impl SnapshotSource for EngineSnapshotSource {
     fn state_dir(&self, project: &str, cx: &App) -> Option<PathBuf> {
@@ -180,7 +180,7 @@ impl SnapshotSource for EngineSnapshotSource {
 }
 
 /// The snapshot's arrivals (the items that wait on something recorded) and cycles of `graph`.
-pub fn wait_graph_entries(graph: &GraphSnapshot) -> (Vec<ArrivalEntry>, Vec<CycleEntry>) {
+pub(crate) fn wait_graph_entries(graph: &GraphSnapshot) -> (Vec<ArrivalEntry>, Vec<CycleEntry>) {
     let arrivals = graph
         .items
         .iter()
@@ -280,7 +280,7 @@ pub fn lifecycle_of(status: RunStatus, attention: Option<&RunAttention>) -> (Lif
 
 /// The owner records of the lanes' tasks the `stuck-holder` watcher reads: the active, halted and
 /// stopped ones (the others hold no lane).
-pub fn owners_of(lanes: &bongos_lanes_model::LanesState) -> Vec<Owner> {
+pub(crate) fn owners_of(lanes: &bongos_lanes_model::LanesState) -> Vec<Owner> {
     lanes
         .owners
         .iter()
@@ -495,7 +495,7 @@ fn events_modified(attempt_dir: PathBuf) -> Option<Timestamp> {
 /// main thread: a run's or a lane's wait is rechecked now, a location's mounts and floor are read
 /// now. They wake nobody; the router keeps their rows and `notices.md` either way. Without a
 /// handler (unattended runs are off here) the alert is only logged.
-pub struct HandlerEnvironmentSink(pub MainQueue);
+pub(crate) struct HandlerEnvironmentSink(pub MainQueue);
 
 impl EnvironmentSink for HandlerEnvironmentSink {
     fn alert(&self, project: &str, row: &AlertRow) {
@@ -513,7 +513,7 @@ impl EnvironmentSink for HandlerEnvironmentSink {
 
 /// The reason an environment alert gives the handler, from the alert's key: `drive:<name>` is a
 /// missing mount, `disk:<name>` and any other a disk below its floor.
-pub fn environment_reason(key: &str) -> FailureReason {
+pub(crate) fn environment_reason(key: &str) -> FailureReason {
     if key.starts_with("drive:") {
         FailureReason::MountMissing
     } else {
@@ -524,7 +524,7 @@ pub fn environment_reason(key: &str) -> FailureReason {
 /// The handler's alert of `line`. A location is named in the line; `path_of` gives its path (a
 /// snapshot location's path or a drive's mount). `None` for a line about the whole project or a
 /// location with no known path.
-pub fn environment_alert(
+pub(crate) fn environment_alert(
     line: &AlertLine,
     path_of: impl Fn(&str) -> Option<PathBuf>,
 ) -> Option<EnvAlert> {
@@ -587,7 +587,7 @@ fn forward_environment_alert(project: &str, line: &AlertLine, cx: &mut App) {
 
 /// Whether a client window shows toasts: a window process is its own client; an engine host
 /// shows a desktop notification instead.
-pub struct ProcessPresence {
+pub(crate) struct ProcessPresence {
     pub window: bool,
 }
 
@@ -599,7 +599,7 @@ impl ClientPresence for ProcessPresence {
 
 /// The notification event of an alert for the person: an inbox event of the alert's `kind`, keyed
 /// by the key of its inbox item.
-pub fn alert_event(kind: &str, key: &str, title: &str, body: &str) -> Event {
+pub(crate) fn alert_event(kind: &str, key: &str, title: &str, body: &str) -> Event {
     Event {
         source: Source::Inbox,
         kind: Some(kind.to_string()),
@@ -612,7 +612,7 @@ pub fn alert_event(kind: &str, key: &str, title: &str, body: &str) -> Event {
 
 /// The desktop's notifications, through `bongos_notify`. The router calls from a background
 /// thread with no `App`, so the events go through a channel to one task on the main thread.
-pub struct SystemDesktop {
+pub(crate) struct SystemDesktop {
     events: mpsc::UnboundedSender<Event>,
 }
 
@@ -654,7 +654,7 @@ struct ProjectSink {
 /// project with none has self-healing off, so its router routes as before. Filing blocks (the
 /// sink may reach a remote authority); the router calls it from its pass, off the UI thread.
 #[derive(Default)]
-pub struct HostedFixQueue {
+pub(crate) struct HostedFixQueue {
     sinks: Mutex<BTreeMap<String, ProjectSink>>,
     /// The halt and alert triggers of each project, made on every refresh whether or not
     /// self-healing is on.
@@ -747,7 +747,7 @@ impl FixQueueFiler for HostedFixQueue {
 }
 
 /// The inbox item of a supervision notice of `project`: grouped by its run when it is about one.
-pub fn inbox_item(project: &str, alert: &InboxAlert) -> Item {
+pub(crate) fn inbox_item(project: &str, alert: &InboxAlert) -> Item {
     let run = alert.target.strip_prefix("run:").map(str::to_string);
     Item {
         version: SUPPORTED_VERSION,
@@ -766,7 +766,7 @@ pub fn inbox_item(project: &str, alert: &InboxAlert) -> Item {
 
 /// Delivers supervision notices into the inbox while it is on; while it is off the notice stays
 /// in the alert rows and `notices.md`, which are written anyway.
-pub struct MaildirInbox {
+pub(crate) struct MaildirInbox {
     /// The inbox's root while it is on.
     pub root: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>,
 }
@@ -788,7 +788,7 @@ impl InboxSink for MaildirInbox {
 }
 
 /// The inbox of the heal wiring `context`: its root as the main thread last read it.
-pub fn context_inbox(context: &Arc<HealContext>) -> Arc<MaildirInbox> {
+pub(crate) fn context_inbox(context: &Arc<HealContext>) -> Arc<MaildirInbox> {
     let context = context.clone();
     Arc::new(MaildirInbox {
         root: Arc::new(move || context.inbox_root()),
@@ -798,7 +798,7 @@ pub fn context_inbox(context: &Arc<HealContext>) -> Arc<MaildirInbox> {
 /// The router's base seams of this process, before the heal hub takes the healer and the healing
 /// policy. `window`: this process is a window (its own client); `fix_queue`: where watcher stops
 /// are filed while self-healing is on.
-pub fn router_seams(
+pub(crate) fn router_seams(
     window: bool,
     context: &Arc<HealContext>,
     fix_queue: Arc<dyn FixQueueFiler>,

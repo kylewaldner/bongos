@@ -12,13 +12,13 @@ use crate::router::router_store::SUPERVISION_NAMESPACE;
 
 /// One toast to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AlertToast {
+pub(crate) struct AlertToast {
     pub key: String,
     pub text: String,
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct ToastTracker {
+pub(crate) struct ToastTracker {
     file: u64,
     synthetic: u64,
 }
