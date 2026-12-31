@@ -111,9 +111,9 @@ impl Coordinator {
         };
         let text = entry_text(&entry);
         let mut next = next_generation(&line, now);
-        if let Some(learning) = self.learning.clone() {
+        if self.learning {
             let name = format!("{}-notes-g{}", heal.heal_id, next.generation);
-            match self.land_notes(&learning, &heal, &name, entry) {
+            match self.land_notes(&heal, &name, entry) {
                 Ok(lines) => next.notes_lines = lines,
                 Err(error) => log::error!(
                     "supervision: filing the interim notes of {}: {error}; its working copy {name} is kept",
@@ -125,7 +125,7 @@ impl Coordinator {
             .commit(&[HealOp::put_heal(line_key(&heal.workflow), next.to_json())])?;
         if let Err(error) =
             self.seams
-                .copies
+                .project
                 .put_run_file(self.project(), &heal.heal_id, HANDOFF_FILE, &text)
         {
             log::error!(

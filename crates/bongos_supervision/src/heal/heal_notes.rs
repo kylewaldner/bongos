@@ -6,11 +6,10 @@
 //! heal's log row, and put through [`bongos_supervision_model::notes`]. A landing that fails never
 //! fails the heal: it is logged and the working copy is kept and listed.
 //!
-//! The notes are read from master ([`HealLearning::master_notes`]), so a person's landed edit is
+//! The notes are read from master ([`ProjectPort::master_notes`]), so a person's landed edit is
 //! what the next brief holds.
 
 use std::path::Path;
-use std::sync::Arc;
 
 use bongos_project_repo_model::ChangeMeta;
 use bongos_supervision_model::bookkeeping::recurring;
@@ -28,18 +27,16 @@ use bongos_work_model::Author;
 use bongos_workflow_model::RunState;
 use serde_json::Value;
 
+use crate::core::heal_error::HealError;
 use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, json_of};
+#[cfg(doc)]
+use crate::core::ports::ProjectPort;
 use crate::heal::heal_coordinator::Coordinator;
 use crate::heal::heal_rows::{HealChangeKind, HealChangeRow, change_key};
 
-/// What filing learnings reads from and writes to the project besides the working-copy and
-/// landing seams the fix already uses.
-pub(crate) trait HealLearning: Send + Sync {
-    /// The text of the file `path` (relative to `definitions/`) on master; `None` when master
-    /// has none.
-    fn master_notes(&self, project: &str, path: &str) -> Result<Option<String>, String>;
-    /// Appends `text` to the failure detail of `run` that the run view and the waiting list show.
-    fn attach_to_failure(&self, project: &str, run: &str, text: &str) -> Result<(), String>;
+/// `text` as the error of a step of landing the notes.
+fn failed(text: String) -> HealError {
+    HealError::Failed(anyhow::anyhow!(text))
 }
 
 /// The notes file of `workflow`, relative to `definitions/`: `heal.notes_path` with its
@@ -251,11 +248,17 @@ impl Coordinator {
     /// proposal's notes are also attached to its failed run. Nothing here fails the heal: an
     /// error is logged. The number of lines of the file as landed, for the healer's line.
     pub(crate) fn file_notes(&self, heal: &ActiveHeal, row: &HealLogRow) -> Option<u32> {
-        let learning = self.learning.clone()?;
+        if !self.learning {
+            return None;
+        }
         let entry = self.entry_of(heal, row);
         if left_for_a_person(row) {
             let text = bongos_supervision_model::notes::entry_text(&entry);
-            if let Err(error) = learning.attach_to_failure(self.project(), &heal.run, &text) {
+            if let Err(error) =
+                self.seams
+                    .project
+                    .attach_to_failure(self.project(), &heal.run, &text)
+            {
                 log::error!(
                     "supervision: attaching the notes of {} to run {}: {error}",
                     heal.heal_id,
@@ -264,7 +267,7 @@ impl Coordinator {
             }
         }
         let name = format!("{}-notes", heal.heal_id);
-        match self.land_notes(&learning, heal, &name, entry) {
+        match self.land_notes(heal, &name, entry) {
             Ok(lines) => Some(lines),
             Err(error) => {
                 log::error!(
@@ -281,39 +284,35 @@ impl Coordinator {
     /// made keeps the copy and lists it.
     pub(crate) fn land_notes(
         &self,
-        learning: &Arc<dyn HealLearning>,
         heal: &ActiveHeal,
         name: &str,
         entry: NotesEntry,
-    ) -> Result<u32, String> {
+    ) -> Result<u32, HealError> {
         let run = heal.run.clone();
-        self.land_notes_with(learning, heal, name, move |notes| {
-            append(&notes, entry, &run, None)
-        })
+        self.land_notes_with(heal, name, move |notes| append(&notes, entry, &run, None))
     }
 
     /// [`Self::land_notes`] with `edit` making the new notes from master's.
     pub(crate) fn land_notes_with(
         &self,
-        learning: &Arc<dyn HealLearning>,
         heal: &ActiveHeal,
         name: &str,
         edit: impl FnOnce(Notes) -> Notes,
-    ) -> Result<u32, String> {
+    ) -> Result<u32, HealError> {
         let project = self.project();
         let effective = self.seams.project.effective_heal(project, &heal.workflow);
         let path = notes_file(&effective, &heal.workflow);
-        let master = learning.master_notes(project, &path)?;
+        let master = self.seams.project.master_notes(project, &path)?;
         let notes = parse(master.as_deref().unwrap_or_default(), &heal.workflow);
         let max_lines = effective.notes_max_lines.value as usize;
         let notes = compact(&edit(notes), max_lines);
         let text = render(&notes);
         let mut author = Author::healer("healer");
         author.run = Some(heal.run.clone());
-        let copy = self.seams.copies.create(project, name, &author)?;
+        let copy = self.seams.project.create_copy(project, name, &author)?;
         let landed = self.write_and_land(heal, name, &copy, &path, &text, &author);
         if let Err(error) = &landed {
-            self.keep_copy(heal, name, error);
+            self.keep_copy(heal, name, &error.to_string());
         }
         landed.map(|()| text.lines().count() as u32)
     }
@@ -326,16 +325,16 @@ impl Coordinator {
         path: &str,
         text: &str,
         author: &Author,
-    ) -> Result<(), String> {
+    ) -> Result<(), HealError> {
         let file = copy
             .join(bongos_project_repo_model::layout::DEFINITIONS_DIR)
             .join(path);
         if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent)
-                .map_err(|error| format!("making {}: {error}", parent.display()))?;
+                .map_err(|error| failed(format!("making {}: {error}", parent.display())))?;
         }
         std::fs::write(&file, text)
-            .map_err(|error| format!("writing {}: {error}", file.display()))?;
+            .map_err(|error| failed(format!("writing {}: {error}", file.display())))?;
         let project = self.project();
         let change = self.seams.landing.change(project, name)?;
         self.store
@@ -350,7 +349,7 @@ impl Coordinator {
                 }
                 .to_value(),
             }])
-            .map_err(|error| format!("recording the notes change: {error}"))?;
+            .map_err(|error| failed(format!("recording the notes change: {error}")))?;
         let mut meta = ChangeMeta::new(
             format!("Heal notes: {} {}", heal.workflow, heal.heal_id),
             author.clone(),
@@ -359,7 +358,7 @@ impl Coordinator {
             "Failure key: {}\nFailed run: {}\nHeal: {}",
             heal.key, heal.run, heal.heal_id
         );
-        Ok(self.seams.landing.land(project, &change.change_id, meta)?)
+        self.seams.landing.land(project, &change.change_id, meta)
     }
 
     /// Lists the working copy `name` of a notes change that was not landed.

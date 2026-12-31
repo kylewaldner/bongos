@@ -136,7 +136,11 @@ impl Coordinator {
                     self.change_row(&active, change_id, HealChangeKind::Proposal),
                     HealOp::put_heal(active_key(&active.workflow), active.to_json()),
                 ])?;
-                if let Err(error) = self.seams.copies.abandon(self.project(), &active.heal_id) {
+                if let Err(error) = self
+                    .seams
+                    .project
+                    .abandon_copy(self.project(), &active.heal_id)
+                {
                     log::error!(
                         "supervision: abandoning the working copy of {}: {error}",
                         active.heal_id

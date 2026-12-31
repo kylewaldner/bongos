@@ -8,7 +8,6 @@
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use bongos_supervision_model::router::AlertRow;
@@ -28,13 +27,6 @@ pub(crate) trait HubCoordinator: Any + Send + Sync {
     fn healing_on(&self, run_id: &str) -> bool;
 }
 
-/// Writes the hand-off of a project on behalf of the `hand_off` host command, in the process that
-/// holds the project's writer.
-pub(crate) trait HandOffRun: Send + Sync {
-    /// Gathers the project's state, writes the hand-off and returns its path.
-    fn write(&self, project: &str) -> Result<PathBuf, String>;
-}
-
 /// Makes the coordinator of a project; `None` when this process does not hold its writer.
 pub(crate) type CoordinatorFactory =
     Arc<dyn Fn(&str) -> Option<Arc<dyn HubCoordinator>> + Send + Sync>;
@@ -46,7 +38,6 @@ pub(crate) type RollLookup = Arc<dyn Fn(&str) -> Option<Arc<dyn HealRoll>> + Sen
 struct Inner {
     factory: Option<CoordinatorFactory>,
     coordinators: BTreeMap<String, Arc<dyn HubCoordinator>>,
-    hand_off: Option<Arc<dyn HandOffRun>>,
     rolls: Option<RollLookup>,
     /// The projects whose writer is moving away: no coordinator is made or answered for them.
     released: BTreeSet<String>,
@@ -70,11 +61,6 @@ impl HealHub {
     /// Makes coordinators with `factory` from now on.
     pub fn set_factory(&self, factory: CoordinatorFactory) {
         self.inner().factory = Some(factory);
-    }
-
-    /// What writes hand-offs in this process, when something does.
-    pub fn hand_off(&self) -> Option<Arc<dyn HandOffRun>> {
-        self.inner().hand_off.clone()
     }
 
     /// Answers each project's roll through `rolls` from now on.

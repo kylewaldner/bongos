@@ -512,17 +512,21 @@ fn no_project_context(cx: &mut TestAppContext) -> Arc<crate::heal::heal_wiring::
 }
 
 #[gpui::test]
-fn the_working_copies_say_this_process_does_not_hold_the_writer(cx: &mut TestAppContext) {
-    use crate::heal::heal_starter::HealWorkingCopies as _;
-    let copies = crate::heal::heal_wiring::RepoCopies(no_project_context(cx));
-    let text = "this process does not hold the writer of project ghost";
-    let author = bongos_work_model::Author::healer("healer");
-    assert_eq!(copies.create(GHOST, "heal-1", &author).unwrap_err(), text);
-    assert_eq!(copies.abandon(GHOST, "heal-1").unwrap_err(), text);
+fn the_ports_working_copies_say_the_project_is_not_open_here(cx: &mut TestAppContext) {
+    use crate::core::ports::ProjectPort as _;
+    let ports = crate::heal::heal_wiring::HealPorts::new(no_project_context(cx));
+    let text = "project ghost is not open here";
+    let abandon = ports.abandon_copy(GHOST, "heal-1").unwrap_err();
+    assert!(
+        matches!(&abandon, crate::core::heal_error::HealError::NotOpenHere { project } if project == GHOST),
+        "{abandon:?}"
+    );
+    assert_eq!(abandon.to_string(), text);
     assert_eq!(
-        copies
+        ports
             .put_run_file(GHOST, "heal-1", "brief.md", "text")
-            .unwrap_err(),
+            .unwrap_err()
+            .to_string(),
         text
     );
 }

@@ -157,12 +157,15 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
         cx,
     );
     register_unattended_protected(cx);
-    register_heal_guard(cx);
+    // The guard reads the runs' claims, and the check works in the heal run's working copy of a
+    // project this process holds the writer of, through the engine port over the app's heal
+    // wiring.
+    let ports = Arc::new(heal::heal_wiring::HealPorts::new(
+        heal::heal_wiring::HealContext::global(cx),
+    ));
+    register_heal_guard(ports.clone(), cx);
     HealExporter::register(&switch);
-    // The check works in the heal run's working copy of a project this process holds the writer
-    // of, read through the app's heal wiring.
-    let heal = heal::heal_wiring::HealContext::global(cx);
-    heal::heal_check::register_heal_check(Arc::new(heal::heal_wiring::RepoHealCheck(heal)), cx);
+    heal::heal_check::register_heal_check(ports, cx);
     install_roll_wiring(cx);
     heal::heal_host_command::install(Rc::new(roll_host_command), cx);
     heal::progress_input::register(cx);

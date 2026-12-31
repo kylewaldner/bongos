@@ -2,7 +2,7 @@
 //! shared fakes of the two ports, [`FakeProject`] and [`FakeEngine`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
@@ -13,10 +13,12 @@ use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
 use bongos_supervision_model::bounds::{AppHeal, EffectiveHeal, ProjectHeal, effective};
 use bongos_supervision_model::brief::BriefInput;
 use bongos_supervision_model::heal::{ActiveHeal, Trigger};
+use bongos_supervision_model::heal_run::TestsReport;
 use bongos_supervision_model::roll::{RerunRow, StopRow};
 use bongos_supervision_model::router::{AlertRow, AlertState, RoutedTo};
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Severity, Target, To};
+use bongos_unattended_model::ledger::JobRow;
 use bongos_unattended_model::routing::RoutingTable;
 use bongos_work_model::Author;
 use bongos_workflow::StartRequest;
@@ -26,8 +28,8 @@ use gpui::App;
 
 use crate::core::heal_error::HealError;
 use crate::core::ports::{
-    ChangeNow, EnginePort, HealChange, HealFailure, HealRunRecord, HealerCopy, Landing,
-    LandingDetails, ProjectPort, SharedHealBudget,
+    ChangeNow, CheckContext, CheckTrees, EnginePort, HealChange, HealFailure, HealRunRecord,
+    HealerCopy, Landing, LandingDetails, ProjectPort, RepairClaim, SharedHealBudget,
 };
 use crate::core::project_reads;
 use crate::core::rerun::{RerunCommit, RetryRefusal};
@@ -216,6 +218,25 @@ pub(crate) struct ProjectAnswers {
 /// [`ProjectAnswers::effective`].
 type BoundsHook = Arc<dyn Fn(&str, &str) -> EffectiveHeal + Send + Sync>;
 
+/// What a test makes a [`FakeProject`]'s working copies do in place of its table answers: each
+/// hook, when set, is called with the port method's arguments but the project.
+#[derive(Default, Clone)]
+#[cfg_attr(not(test), allow(dead_code, reason = "used by the crate's tests"))]
+pub(crate) struct ProjectHooks {
+    /// `create_copy(name, author)`.
+    pub create_copy: Option<Arc<dyn Fn(&str, &Author) -> Result<PathBuf, HealError> + Send + Sync>>,
+    /// `abandon_copy(name)`.
+    pub abandon_copy: Option<Arc<dyn Fn(&str) -> Result<(), HealError> + Send + Sync>>,
+    /// `put_run_file(name, file, text)`.
+    pub put_run_file: Option<Arc<dyn Fn(&str, &str, &str) -> Result<(), HealError> + Send + Sync>>,
+    /// `master_notes(path)`.
+    pub master_notes: Option<Arc<dyn Fn(&str) -> Result<Option<String>, HealError> + Send + Sync>>,
+    /// `attach_to_failure(run, text)`.
+    pub attach_to_failure: Option<Arc<dyn Fn(&str, &str) -> Result<(), HealError> + Send + Sync>>,
+    /// `write_hand_off(project)`; without it nothing writes hand-offs.
+    pub write_hand_off: Option<Arc<dyn Fn(&str) -> Result<PathBuf, HealError> + Send + Sync>>,
+}
+
 /// The shared fake of [`ProjectPort`]: records every call in order and answers from its
 /// [`ProjectAnswers`]. A method a test refuses ([`Self::refuse`], [`Self::refuse_roll`]) fails
 /// with the error it gives.
@@ -246,6 +267,7 @@ pub(crate) struct FakeProject {
     filer: Mutex<Option<Arc<dyn FixQueueFiler>>>,
     /// Answers `effective_heal` in place of the table, when set.
     bounds: Mutex<Option<BoundsHook>>,
+    hooks: Mutex<ProjectHooks>,
 }
 
 #[cfg_attr(not(test), allow(dead_code, reason = "used by the crate's tests"))]
@@ -317,6 +339,15 @@ impl FakeProject {
         *lock(&self.bounds) = Some(Arc::new(bounds));
     }
 
+    /// Sets the hooks that replace the working copies' table answers.
+    pub fn hook(&self, edit: impl FnOnce(&mut ProjectHooks)) {
+        edit(&mut lock(&self.hooks));
+    }
+
+    fn hooks(&self) -> ProjectHooks {
+        lock(&self.hooks).clone()
+    }
+
     /// Refuses the method `method` (as the trait names it) with `error`.
     pub fn refuse(
         &self,
@@ -379,6 +410,9 @@ impl ProjectPort for FakeProject {
             .push("create_copy", &[project, name, &author.name]);
         self.refusals.check("create_copy")?;
         lock(&self.authors).push(author.clone());
+        if let Some(create) = self.hooks().create_copy {
+            return create(name, author);
+        }
         self.answers()
             .copies
             .get(name)
@@ -388,6 +422,9 @@ impl ProjectPort for FakeProject {
 
     fn abandon_copy(&self, project: &str, name: &str) -> Result<(), HealError> {
         self.calls.push("abandon_copy", &[project, name]);
+        if let Some(abandon) = self.hooks().abandon_copy {
+            return abandon(name);
+        }
         self.refusals.check("abandon_copy")
     }
 
@@ -401,6 +438,9 @@ impl ProjectPort for FakeProject {
         self.calls
             .push("put_run_file", &[project, name, file, text]);
         self.refusals.check("put_run_file")?;
+        if let Some(put) = self.hooks().put_run_file {
+            return put(name, file, text);
+        }
         lock(&self.run_files).push((name.into(), file.into(), text.into()));
         Ok(())
     }
@@ -545,12 +585,27 @@ impl ProjectPort for FakeProject {
     fn master_notes(&self, project: &str, path: &str) -> Result<Option<String>, HealError> {
         self.calls.push("master_notes", &[project, path]);
         self.refusals.check("master_notes")?;
+        if let Some(notes) = self.hooks().master_notes {
+            return notes(path);
+        }
         Ok(self.answers().notes.get(path).cloned())
     }
 
     fn attach_to_failure(&self, project: &str, run: &str, text: &str) -> Result<(), HealError> {
         self.calls.push("attach_to_failure", &[project, run, text]);
-        self.refusals.check("attach_to_failure")
+        self.refusals.check("attach_to_failure")?;
+        match self.hooks().attach_to_failure {
+            Some(attach) => attach(run, text),
+            None => Ok(()),
+        }
+    }
+
+    fn write_hand_off(&self, project: &str) -> Result<PathBuf, HealError> {
+        self.calls.push("write_hand_off", &[project]);
+        match self.hooks().write_hand_off {
+            Some(write) => write(project),
+            None => Err(HealError::NoHandOffWriter),
+        }
     }
 
     fn brief_input(&self, project: &str, heal: &ActiveHeal) -> BriefInput {
@@ -704,6 +759,8 @@ pub(crate) struct EngineAnswers {
     pub dispatcher: Option<DispatcherRecord>,
     /// Some lane is still running; while false every lane is at rest.
     pub lanes_moving: bool,
+    /// The ledger's job rows.
+    pub jobs: Vec<JobRow>,
 }
 
 /// What a test makes a [`FakeEngine`] do in place of its table answers: each hook, when set, is
@@ -722,6 +779,31 @@ pub(crate) struct EngineHooks {
     pub start_heal: Option<Arc<dyn Fn(&str, &ActiveHeal) -> Result<(), HealError> + Send + Sync>>,
     /// `run_facts(run)`.
     pub run_facts: Option<Arc<dyn Fn(&str) -> Option<RunFacts> + Send + Sync>>,
+    /// `cancel(run, reason)`.
+    pub cancel: Option<Arc<dyn Fn(&str, &str) -> Result<(), HealError> + Send + Sync>>,
+    /// `retry(run, key, fresh_session)`.
+    pub retry: Option<Arc<dyn Fn(&str, &str, bool) -> Result<(), HealError> + Send + Sync>>,
+    /// `revise(run, key, comment)`.
+    pub revise: Option<Arc<dyn Fn(&str, &str, &str) -> Result<(), HealError> + Send + Sync>>,
+    /// `cost_usd(run)`.
+    pub cost_usd: Option<Arc<dyn Fn(&str) -> f64 + Send + Sync>>,
+    /// `set_heals(job, heals)`.
+    pub set_heals: Option<Arc<dyn Fn(&str, u32) -> Result<(), HealError> + Send + Sync>>,
+    /// `check_copy(run)`; without it no run has one.
+    pub check_copy: Option<Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>>,
+    /// `check_context(run, copy)`; without it the context cannot be read.
+    pub check_context:
+        Option<Arc<dyn Fn(&str, &Path) -> Result<CheckContext, HealError> + Send + Sync>>,
+    /// `commit_check(run, copy)`; without it the copy cannot be committed.
+    pub commit_check:
+        Option<Arc<dyn Fn(&str, &Path) -> Result<CheckTrees, HealError> + Send + Sync>>,
+    /// `validate_copy(copy, dir)`; without it the definition on disk is checked, with no rule
+    /// for `needs`.
+    pub validate_copy: Option<Arc<dyn Fn(&Path, &str) -> Vec<String> + Send + Sync>>,
+    /// `repair_claim(run)`; without it no run claims an item.
+    pub repair_claim: Option<Arc<dyn Fn(&str) -> RepairClaim + Send + Sync>>,
+    /// `check_tests(run, copy, commit, dir)`; without it every workflow is untested.
+    pub check_tests: Option<Arc<dyn Fn(&str, &Path, &str, &str) -> TestsReport + Send + Sync>>,
 }
 
 /// The shared fake of [`EnginePort`]: records every call in order and answers from its
@@ -848,6 +930,9 @@ impl EnginePort for FakeEngine {
 
     fn cancel(&self, project: &str, run: &str, reason: &str) -> Result<(), HealError> {
         self.calls.push("cancel", &[project, run, reason]);
+        if let Some(cancel) = self.hooks().cancel {
+            return cancel(run, reason);
+        }
         self.refusals.check("cancel")
     }
 
@@ -860,23 +945,89 @@ impl EnginePort for FakeEngine {
     ) -> Result<(), HealError> {
         self.calls
             .push("retry", &[project, run, key, &fresh_session.to_string()]);
+        if let Some(retry) = self.hooks().retry {
+            return retry(run, key, fresh_session);
+        }
         self.refusals.check("retry")
     }
 
     fn revise(&self, project: &str, run: &str, key: &str, comment: &str) -> Result<(), HealError> {
         self.calls.push("revise", &[project, run, key, comment]);
+        if let Some(revise) = self.hooks().revise {
+            return revise(run, key, comment);
+        }
         self.refusals.check("revise")
     }
 
     fn cost_usd(&self, project: &str, run: &str) -> f64 {
         self.calls.push("cost_usd", &[project, run]);
+        if let Some(cost) = self.hooks().cost_usd {
+            return cost(run);
+        }
         self.answers().costs.get(run).copied().unwrap_or_default()
     }
 
     fn set_heals(&self, project: &str, job: &str, heals: u32) -> Result<(), HealError> {
         self.calls
             .push("set_heals", &[project, job, &heals.to_string()]);
+        if let Some(set) = self.hooks().set_heals {
+            return set(job, heals);
+        }
         self.refusals.check("set_heals")
+    }
+
+    fn check_copy(&self, run: &str) -> Option<PathBuf> {
+        self.calls.push("check_copy", &[run]);
+        self.hooks().check_copy.and_then(|copy| copy(run))
+    }
+
+    fn check_context(&self, run: &str, copy: &Path) -> Result<CheckContext, HealError> {
+        self.calls
+            .push("check_context", &[run, &copy.to_string_lossy()]);
+        match self.hooks().check_context {
+            Some(context) => context(run, copy),
+            None => Err(HealError::NoEngine),
+        }
+    }
+
+    fn commit_check(&self, run: &str, copy: &Path) -> Result<CheckTrees, HealError> {
+        self.calls
+            .push("commit_check", &[run, &copy.to_string_lossy()]);
+        match self.hooks().commit_check {
+            Some(commit) => commit(run, copy),
+            None => Err(HealError::NoEngine),
+        }
+    }
+
+    fn validate_copy(&self, copy: &Path, dir: &str) -> Vec<String> {
+        self.calls
+            .push("validate_copy", &[&copy.to_string_lossy(), dir]);
+        match self.hooks().validate_copy {
+            Some(validate) => validate(copy, dir),
+            None => crate::heal::heal_check::validate_in_copy(copy, dir, None),
+        }
+    }
+
+    fn check_tests(&self, run: &str, copy: &Path, commit: &str, dir: &str) -> TestsReport {
+        self.calls
+            .push("check_tests", &[run, &copy.to_string_lossy(), commit, dir]);
+        match self.hooks().check_tests {
+            Some(tests) => tests(run, copy, commit, dir),
+            None => TestsReport::Untested,
+        }
+    }
+
+    fn repair_claim(&self, run_id: &str, _cx: &App) -> RepairClaim {
+        self.calls.push("repair_claim", &[run_id]);
+        self.hooks()
+            .repair_claim
+            .map_or(RepairClaim::NoClaim, |claim| claim(run_id))
+    }
+
+    fn job_history(&self, project: &str) -> Result<Vec<JobRow>, HealError> {
+        self.calls.push("job_history", &[project]);
+        self.refusals.check("job_history")?;
+        Ok(self.answers().jobs.clone())
     }
 
     fn stop_stalled(&self, project: &str, run_id: &str, node_key: &str) -> Result<(), HealError> {

@@ -16,6 +16,7 @@ use bongos_work_model::Author;
 use bongos_workflow::{RunStatus, WorkflowEvent};
 use tempfile::TempDir;
 
+use crate::core::heal_error::HealError;
 use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of};
 use crate::heal::heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
 use crate::heal::heal_coordinator_tests::{Fixture, alert, facts};
@@ -26,13 +27,14 @@ use crate::heal::heal_landing_tests::{
 use crate::heal::heal_notes_tests::{Landing, Learning, NOTES_CHANGE};
 use crate::heal::heal_recovery::{
     CANCELLED_COPY, CRASHED_COPY, CancelEnd, HealRecovery, HealerCopy, LANDED_AFTER_CANCEL,
-    NO_WORKING_COPY, RUN_CANCELLED, Recovered, cancelled_key,
+    RUN_CANCELLED, Recovered, cancelled_key,
 };
 use crate::heal::heal_rerun_tests::{
     LANDED, LANE, OTHER_KEY, job_commit, landed, landing_with_rerun, lane_record, reruns,
 };
 use crate::heal::heal_rows::change_key;
-use crate::heal::heal_starter::{HealWorkingCopies, pass_limits};
+use crate::heal::heal_starter::pass_limits;
+use crate::test_support::FakeProject;
 
 /// One working copy of the fake project.
 #[derive(Debug, Clone)]
@@ -88,10 +90,11 @@ impl Repo {
     }
 }
 
-impl HealWorkingCopies for Repo {
-    fn create(&self, _: &str, name: &str, author: &Author) -> Result<PathBuf, String> {
+/// The working copies of the project port, answered by the repo.
+impl Repo {
+    fn create(&self, name: &str, author: &Author) -> Result<PathBuf, HealError> {
         let path = self.root.join(name);
-        std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(&path)?;
         let change_id = if name.contains("-notes") {
             format!("{NOTES_CHANGE}{name}")
         } else {
@@ -110,20 +113,26 @@ impl HealWorkingCopies for Repo {
         Ok(path)
     }
 
-    fn abandon(&self, _: &str, name: &str) -> Result<(), String> {
+    fn abandon(&self, name: &str) -> Result<(), HealError> {
         if let Some(error) = self.fail_abandon.lock().unwrap().clone() {
-            return Err(error);
+            return Err(HealError::Failed(anyhow::anyhow!(error)));
         }
         match self.copies.lock().unwrap().get_mut(name) {
             Some(copy) if copy.open => copy.open = false,
-            _ => return Err(format!("{NO_WORKING_COPY}: {name}")),
+            _ => return Err(HealError::NoWorkingCopy(name.to_string())),
         }
         self.told.lock().unwrap().push(format!("abandon {name}"));
         Ok(())
     }
 
-    fn put_run_file(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
-        Ok(())
+    /// Answers the working copies of `project` in place of the fixture's recorder.
+    fn hook_into(self: &Arc<Self>, project: &FakeProject) {
+        let (creates, abandons) = (self.clone(), self.clone());
+        project.hook(|hooks| {
+            hooks.create_copy = Some(Arc::new(move |name, author| creates.create(name, author)));
+            hooks.abandon_copy = Some(Arc::new(move |name| abandons.abandon(name)));
+            hooks.put_run_file = Some(Arc::new(|_, _, _| Ok(())));
+        });
     }
 }
 
@@ -214,13 +223,14 @@ fn coordinator(
     learning: &Arc<Learning>,
     repo: &Arc<Repo>,
 ) -> Coordinator {
+    repo.hook_into(&fixture.project);
+    learning.hook_into(&fixture.project);
     fixture
         .coordinator_over(CoordinatorSeams {
-            copies: repo.clone(),
             landing: landing.clone(),
             ..fixture.seams()
         })
-        .with_learning(learning.clone())
+        .with_learning()
         .with_recovery(repo.clone())
 }
 

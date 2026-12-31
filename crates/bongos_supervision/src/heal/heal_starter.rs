@@ -19,7 +19,7 @@ use bongos_workflow::{RunTree, StartRequest};
 use bongos_workflow_model::{InputValue, NodeTier, PassLimit, record::StartedBy};
 
 use crate::core::ports::{EnginePort, ProjectPort};
-use crate::heal::heal_notes::{HealLearning, notes_file};
+use crate::heal::heal_notes::notes_file;
 
 /// The shipped workflow a heal runs.
 pub(crate) const HEAL_WORKFLOW: &str = "heal";
@@ -29,42 +29,6 @@ pub(crate) const FAILURE_INPUT: &str = "failure";
 pub(crate) const BRIEF_INPUT: &str = "brief";
 /// The folder of the project's workflow definitions, under `definitions/`.
 pub(crate) const WORKFLOWS_DIR: &str = "workflows";
-
-/// What the coordinator's seams still take of the engine (it moves onto [`EnginePort`] in a
-/// later change).
-pub(crate) trait HealEngine: Send + Sync {
-    /// Starts `request` in `project`; the id of the run.
-    fn start(&self, project: &str, request: StartRequest) -> Result<String, String>;
-    /// Cancels the heal run `run` with `reason`. Cancelling a run that has ended is not an error.
-    fn cancel(&self, project: &str, run: &str, reason: &str) -> Result<(), String>;
-    /// Retries the failed node of `run` at `key` (`fresh_session` starts it without the session
-    /// of the failed try).
-    fn retry(&self, project: &str, run: &str, key: &str, fresh_session: bool)
-    -> Result<(), String>;
-    /// Revises the person's last answer of `run` at `key` with `comment`.
-    fn revise(&self, project: &str, run: &str, key: &str, comment: &str) -> Result<(), String>;
-    /// What the ledger records the run `run` cost, in US dollars.
-    fn cost_usd(&self, project: &str, run: &str) -> f64;
-}
-
-/// What the coordinator's seams still take of the working copies (they move onto
-/// [`ProjectPort`] in a later change).
-pub(crate) trait HealWorkingCopies: Send + Sync {
-    /// A working copy called `name` of `project`, authored by `author`; its path.
-    fn create(&self, project: &str, name: &str, author: &Author) -> Result<PathBuf, String>;
-    /// Abandons the working copy `name` of `project`: its changes are dropped. A copy that is
-    /// gone already (abandoned before) fails with an error that starts with
-    /// [`crate::heal::heal_recovery::NO_WORKING_COPY`]. The production adapter maps the repository's
-    /// answers to that: `ProjectRepo`'s abandon returns `Ok` for a change already `Abandoned`
-    /// (done, `Ok` here too) and `AbandonRefused::Unknown` for a change or working copy it does
-    /// not know, which must become an error starting with `NO_WORKING_COPY`, never another
-    /// error, or a restart retries the abandon of a missing copy forever.
-    fn abandon(&self, project: &str, name: &str) -> Result<(), String>;
-    /// Writes `file` (`heal-brief.md`, say) into the files of the heal run made for the copy
-    /// `name`; the file is the run's, never part of the working copy's changes.
-    fn put_run_file(&self, project: &str, name: &str, file: &str, text: &str)
-    -> Result<(), String>;
-}
 
 pub(crate) use crate::core::ports::HealFailure;
 
@@ -142,20 +106,21 @@ pub(crate) struct HealRunSeams {
 /// Starts the `heal` workflow.
 pub(crate) struct HealRunStarter {
     seams: HealRunSeams,
-    learning: Option<Arc<dyn HealLearning>>,
+    /// The brief holds the notes on master, read through the project port.
+    learning: bool,
 }
 
 impl HealRunStarter {
     pub fn new(seams: HealRunSeams) -> Self {
         Self {
             seams,
-            learning: None,
+            learning: false,
         }
     }
 
     /// The brief holds the notes as master has them now (a person's landed edit included).
-    pub fn with_learning(mut self, learning: Arc<dyn HealLearning>) -> Self {
-        self.learning = Some(learning);
+    pub fn with_learning(mut self) -> Self {
+        self.learning = true;
         self
     }
 
@@ -248,10 +213,10 @@ impl HealRunStarter {
         input.class_by_person = heal.edit_by.clone();
         input.recurring = heal.recurring;
         input.overrun = crate::heal::heal_overrun::overrun_brief(heal);
-        if let Some(learning) = &self.learning {
+        if self.learning {
             let effective = self.seams.project.effective_heal(project, &heal.workflow);
             let path = notes_file(&effective, &heal.workflow);
-            match learning.master_notes(project, &path) {
+            match self.seams.project.master_notes(project, &path) {
                 Ok(text) => input.notes = text.unwrap_or_default(),
                 Err(error) => log::error!(
                     "supervision: reading the notes {path} from master for {}: {error}",

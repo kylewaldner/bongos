@@ -219,5 +219,3 @@ pub(crate) fn write(state_dir: &Path, input: &HandOffInput<'_>) -> Result<PathBu
     write_atomic(&path, render(input).as_bytes()).map_err(|error| error.to_string())?;
     Ok(path)
 }
-
-pub(crate) use crate::core::heal_hub::HandOffRun;

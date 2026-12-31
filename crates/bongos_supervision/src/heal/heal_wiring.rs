@@ -42,6 +42,7 @@ use bongos_supervision_model::protected::{PROJECT_ADDITIONS_FILE, ProtectedSecti
 use bongos_supervision_model::roll::{RerunRow, StopRow};
 use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::snapshot::Snapshot;
+use bongos_unattended_model::ledger::JobRow;
 use bongos_unattended_model::routing::RoutingTable;
 use bongos_work::OpenProjectRepos;
 use bongos_work_model::Author;
@@ -57,7 +58,7 @@ use crate::SupervisionSettings;
 use crate::core::heal_error::HealError;
 use crate::core::heal_hub::{HealHub, HealHubGlobal, HubCoordinator};
 use crate::core::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
-use crate::core::ports::{EnginePort, Landing, LandingDetails, ProjectPort};
+use crate::core::ports::{EnginePort, Landing, LandingDetails, ProjectPort, RepairClaim};
 use crate::core::project_reads;
 use crate::core::published::Published;
 use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
@@ -65,19 +66,14 @@ use crate::core::roll_error::RollError;
 use crate::core::roll_starter::{RollInputs, RollStarter};
 use crate::core::run_facts::RunFactsSource;
 use crate::heal::estimate_writer::EstimateWriter;
-use crate::heal::heal_check::{CheckContext, CheckTrees, HealCheckWork};
+use crate::heal::heal_check::{CheckContext, CheckTrees, validate_in_copy};
 use crate::heal::heal_coordinator::{Coordinator, CoordinatorSeams, DEFAULT_OVERRUN_INTERVAL_MS};
 use crate::heal::heal_handoff::TryEnd;
 use crate::heal::heal_landing::{ChangeNow, HealChange, HealLandingSeam, HealRunRecord};
-use crate::heal::heal_notes::HealLearning;
 use crate::heal::heal_recovery::{HealRecovery, HealerCopy};
 use crate::heal::heal_rows::change_digest;
-#[cfg(test)]
-use crate::heal::heal_seams::NoDefinitionEdit;
-use crate::heal::heal_seams::{JobHeals, QueuedStallStops, RunFacts, SharedHealBudget};
-use crate::heal::heal_starter::{
-    HEAL_WORKFLOW, HealEngine, HealFailure, HealRunSeams, HealRunStarter, HealWorkingCopies,
-};
+use crate::heal::heal_seams::{QueuedStallStops, RunFacts, SharedHealBudget};
+use crate::heal::heal_starter::{HEAL_WORKFLOW, HealFailure, HealRunSeams, HealRunStarter};
 use crate::router::notices::NoticeFanout;
 use crate::router::router_seams::FixQueueFiler;
 use crate::router::router_store::StateWriterStore;
@@ -495,15 +491,12 @@ impl HealContext {
         let repo = self.repo(project)?;
         let writer = repo.state()?.writer()?.clone();
         let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer.clone()));
-        let engine = Arc::new(QueuedEngine(self.clone()));
-        let copies = Arc::new(RepoCopies(self.clone()));
-        let learning = Arc::new(RepoLearning(self.clone()));
         let context = self.clone();
         // A heal notice reaches the alert rows, `notices.md`, the desktop when no window is
         // attached, and the inbox while it is on.
         let notices = NoticeFanout::new(
             &repo.location().state,
-            Arc::new(StateWriterStore(writer.clone())),
+            Arc::new(StateWriterStore(writer)),
             Arc::new(ProcessPresence {
                 window: self.book().window,
             }),
@@ -513,13 +506,8 @@ impl HealContext {
         let ports = Arc::new(HealPorts::new(self.clone()));
         let seams = CoordinatorSeams {
             project: ports.clone(),
-            engine_port: ports,
+            engine: ports,
             inbox: Arc::new(notices),
-            jobs: Arc::new(self.ledger(&repo, writer)),
-            #[cfg(test)]
-            definitions: Arc::new(NoDefinitionEdit),
-            engine,
-            copies,
             landing: Arc::new(RepoLanding(self.clone())),
             roll: Arc::new(HubRoll(self.clone())),
             rerun: Arc::new(QueuedRerun(self.clone())),
@@ -531,7 +519,7 @@ impl HealContext {
             seams,
             crate::watch::supervision_participant::system_clock(),
         )
-        .with_learning(learning)
+        .with_learning()
         .with_recovery(Arc::new(RepoRecovery(self.clone())))
         .with_overrun_interval(self.overrun_interval_ms());
         Some(Arc::new(coordinator))
@@ -807,22 +795,19 @@ impl HealContext {
         let Some(record) = engine.lifecycle().record(run).cloned() else {
             return;
         };
-        let Some((repo, writer)) = self.repo(project).and_then(|repo| {
-            let writer = repo.state()?.writer().cloned()?;
-            Some((repo, writer))
-        }) else {
+        let Some(writer) = self
+            .repo(project)
+            .and_then(|repo| repo.state()?.writer().cloned())
+        else {
             return;
         };
-        let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer.clone()));
+        let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer));
         let params = self.clone();
         let enabled = self.clone();
         let estimates = EstimateWriter::new(
+            project,
             store.clone(),
-            Arc::new(bongos_unattended::ledger_for_repo(
-                &repo,
-                writer,
-                cx.background_executor(),
-            )),
+            Arc::new(HealPorts::new(self.clone())),
             Arc::new(move || params.settings().estimate_params.unwrap_or_default()),
             crate::watch::supervision_participant::system_clock(),
             Arc::new(move || enabled.supervision_on()),
@@ -1176,81 +1161,10 @@ impl DefinitionBounds {
     }
 }
 
-/// The engine's acts, queued to the main thread; reads are taken here.
-struct QueuedEngine(Arc<HealContext>);
-
 fn node_key(key: &str) -> Result<NodeKey, HealError> {
     key.parse::<NodeKey>().map_err(|_| HealError::NotANodeKey {
         key: key.to_string(),
     })
-}
-
-impl HealEngine for QueuedEngine {
-    fn start(&self, _project: &str, request: StartRequest) -> Result<String, String> {
-        let context = self.0.clone();
-        self.0.queue.run(move |cx| {
-            if let Err(error) = context.start_on_main(request, cx) {
-                log::error!("supervision: starting a heal run: {error}");
-            }
-        });
-        Ok(String::new())
-    }
-
-    fn cancel(&self, _project: &str, run: &str, reason: &str) -> Result<(), String> {
-        let run = run.to_string();
-        let reason = reason.to_string();
-        self.0.queue.run(move |cx| {
-            let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
-                return;
-            };
-            if let Err(refusal) = engine.cancel(&run, cx) {
-                log::info!("supervision: heal run {run} not cancelled ({reason}): {refusal}");
-            }
-        });
-        Ok(())
-    }
-
-    fn retry(
-        &self,
-        _project: &str,
-        run: &str,
-        key: &str,
-        _fresh_session: bool,
-    ) -> Result<(), String> {
-        let key = node_key(key)?;
-        let run = run.to_string();
-        self.0.queue.run(move |cx| {
-            let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
-                return;
-            };
-            if let Err(refusal) = engine.retry(&run, Some(key), false, cx) {
-                log::error!("supervision: retrying {run} after triage: {refusal}");
-            }
-        });
-        Ok(())
-    }
-
-    fn revise(&self, _project: &str, run: &str, key: &str, comment: &str) -> Result<(), String> {
-        let key = node_key(key)?;
-        let run = run.to_string();
-        let comment = comment.to_string();
-        self.0.queue.run(move |cx| {
-            let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
-                return;
-            };
-            if let Err(refusal) = engine.revise(&run, &key, comment, cx) {
-                log::error!("supervision: revising {run} after triage: {refusal}");
-            }
-        });
-        Ok(())
-    }
-
-    fn cost_usd(&self, _project: &str, run: &str) -> f64 {
-        self.0
-            .engine()
-            .and_then(|engine| engine.lifecycle().state(run))
-            .map_or(0.0, |state| state.cost_usd)
-    }
 }
 
 /// Stops an overrun try through the engine, on the main thread. A run that is gone or ended, or a
@@ -1415,20 +1329,6 @@ impl HealRoll for HubRoll {
     }
 }
 
-/// The healer's working copies in the project's repository.
-pub(crate) struct RepoCopies(pub(crate) Arc<HealContext>);
-
-impl RepoCopies {
-    /// [`HealPorts::repo`], said as the writer this process does not hold.
-    fn repo(&self, project: &str) -> Result<ProjectRepo, HealError> {
-        HealPorts::new(self.0.clone())
-            .repo(project)
-            .map_err(|_| HealError::NotTheWriter {
-                project: project.to_string(),
-            })
-    }
-}
-
 /// A working copy called `name` of `repo`, authored by `author`; its path.
 fn create_copy(repo: &ProjectRepo, name: &str, author: &Author) -> Result<PathBuf, HealError> {
     let prefix = repo.land_options().branch_prefix;
@@ -1476,52 +1376,8 @@ fn abandon(repo: &ProjectRepo, change_id: &str) -> Result<(), HealError> {
     }
 }
 
-impl HealWorkingCopies for RepoCopies {
-    fn create(&self, project: &str, name: &str, author: &Author) -> Result<PathBuf, String> {
-        Ok(create_copy(&self.repo(project)?, name, author)?)
-    }
-
-    fn abandon(&self, project: &str, name: &str) -> Result<(), String> {
-        Ok(abandon_copy(&self.repo(project)?, name)?)
-    }
-
-    fn put_run_file(
-        &self,
-        project: &str,
-        name: &str,
-        file: &str,
-        text: &str,
-    ) -> Result<(), String> {
-        Ok(put_run_file(&self.repo(project)?, name, file, text)?)
-    }
-}
-
-/// Notes on master, and the notes attached to a failed run.
-struct RepoLearning(Arc<HealContext>);
-
 /// The file in a run's attempt folder the notes filed for its failure are appended to.
 pub(crate) const FAILURE_NOTES_FILE: &str = "heal-notes.md";
-
-impl HealLearning for RepoLearning {
-    fn master_notes(&self, project: &str, path: &str) -> Result<Option<String>, String> {
-        Ok(HealPorts::new(self.0.clone()).master_notes(project, path)?)
-    }
-
-    fn attach_to_failure(&self, _project: &str, run: &str, text: &str) -> Result<(), String> {
-        let dir = self
-            .0
-            .engine()
-            .and_then(|engine| engine.lifecycle().current_attempt_dir(run))
-            .ok_or_else(|| format!("run {run} has no attempt folder here"))?;
-        use std::io::Write as _;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join(FAILURE_NOTES_FILE))
-            .and_then(|mut file| writeln!(file, "{text}"))
-            .map_err(|error| format!("attaching the notes to {run}: {error}"))
-    }
-}
 
 /// The healer's working copies at a restart.
 pub(crate) struct RepoRecovery(pub(crate) Arc<HealContext>);
@@ -1732,8 +1588,8 @@ impl HealLandingSeam for RepoLanding {
 
 /// The project and engine ports over this process's wiring: each method answers through the
 /// adapter or the shared read the coordinators' seams use today, with the one repository lookup
-/// [`HealPorts::repo`]. The heal starter takes these ports; the coordinators are pointed at them
-/// in later changes, and until then their adapters reach them for the lookup.
+/// [`HealPorts::repo`]. The heal starter and the heal coordinator take these ports; the
+/// coordinator's remaining adapters reach them for the lookup.
 pub(crate) struct HealPorts {
     context: Arc<HealContext>,
     /// The fix queue the router files stops in; without one self-healing is off.
@@ -1794,10 +1650,6 @@ impl HealPorts {
 
     fn landing(&self) -> RepoLanding {
         RepoLanding(self.context.clone())
-    }
-
-    fn engine_seams(&self) -> QueuedEngine {
-        QueuedEngine(self.context.clone())
     }
 }
 
@@ -1898,7 +1750,7 @@ impl ProjectPort for HealPorts {
         DefinitionBounds(self.context.clone()).effective(project, workflow)
     }
 
-    /// The app has no edit of a definition's `[heal] enabled` yet, like the coordinator's seam.
+    /// The app has no edit of a definition's `[heal] enabled` yet.
     fn toggle_heal(&self, _project: &str, _workflow: &str) -> Result<bool, HealError> {
         Err(HealError::DefinitionEditUnavailable)
     }
@@ -1970,10 +1822,25 @@ impl ProjectPort for HealPorts {
         Ok(definition_at(&repo, &commit, path))
     }
 
-    fn attach_to_failure(&self, project: &str, run: &str, text: &str) -> Result<(), HealError> {
-        RepoLearning(self.context.clone())
-            .attach_to_failure(project, run, text)
-            .map_err(relayed)
+    /// The host command writes the hand-off itself (it needs the app), so nothing here does.
+    fn write_hand_off(&self, _project: &str) -> Result<PathBuf, HealError> {
+        Err(HealError::NoHandOffWriter)
+    }
+
+    /// Appends to [`FAILURE_NOTES_FILE`] of the run's current attempt folder.
+    fn attach_to_failure(&self, _project: &str, run: &str, text: &str) -> Result<(), HealError> {
+        let dir = self
+            .context
+            .engine()
+            .and_then(|engine| engine.lifecycle().current_attempt_dir(run))
+            .ok_or_else(|| relayed(format!("run {run} has no attempt folder here")))?;
+        use std::io::Write as _;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(FAILURE_NOTES_FILE))
+            .and_then(|mut file| writeln!(file, "{text}"))
+            .map_err(|error| relayed(format!("attaching the notes to {run}: {error}")))
     }
 
     /// The brief's facts: the failure record and the paths of the run's evidence, and the heal
@@ -2164,7 +2031,7 @@ impl EnginePort for HealPorts {
             project: ports.clone(),
             engine: ports,
         })
-        .with_learning(Arc::new(RepoLearning(self.context.clone())));
+        .with_learning();
         QueuedHealStart {
             starter,
             context: self.context.clone(),
@@ -2172,46 +2039,94 @@ impl EnginePort for HealPorts {
         .start(project, heal)
     }
 
-    fn start(&self, project: &str, request: StartRequest) -> Result<String, HealError> {
-        self.engine_seams().start(project, request).map_err(relayed)
+    /// Queued to the main thread: the run's id is not known here, so the answer is empty and a
+    /// refusal is logged.
+    fn start(&self, _project: &str, request: StartRequest) -> Result<String, HealError> {
+        let context = self.context.clone();
+        self.context.queue.run(move |cx| {
+            if let Err(error) = context.start_on_main(request, cx) {
+                log::error!("supervision: starting a heal run: {error}");
+            }
+        });
+        Ok(String::new())
     }
 
     fn start_on_main(&self, request: StartRequest, cx: &mut App) -> Result<String, HealError> {
         self.context.start_on_main(request, cx)
     }
 
-    fn cancel(&self, project: &str, run: &str, reason: &str) -> Result<(), HealError> {
-        self.engine_seams()
-            .cancel(project, run, reason)
-            .map_err(relayed)
+    /// Queued to the main thread; a refusal of the engine is logged.
+    fn cancel(&self, _project: &str, run: &str, reason: &str) -> Result<(), HealError> {
+        let run = run.to_string();
+        let reason = reason.to_string();
+        self.context.queue.run(move |cx| {
+            let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
+                return;
+            };
+            if let Err(refusal) = engine.cancel(&run, cx) {
+                log::info!("supervision: heal run {run} not cancelled ({reason}): {refusal}");
+            }
+        });
+        Ok(())
     }
 
+    /// Queued to the main thread; a key that names no node is refused here, a refusal of the
+    /// engine is logged.
     fn retry(
         &self,
-        project: &str,
+        _project: &str,
         run: &str,
         key: &str,
-        fresh_session: bool,
+        _fresh_session: bool,
     ) -> Result<(), HealError> {
-        self.engine_seams()
-            .retry(project, run, key, fresh_session)
-            .map_err(relayed)
+        let key = node_key(key)?;
+        let run = run.to_string();
+        self.context.queue.run(move |cx| {
+            let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
+                return;
+            };
+            if let Err(refusal) = engine.retry(&run, Some(key), false, cx) {
+                log::error!("supervision: retrying {run} after triage: {refusal}");
+            }
+        });
+        Ok(())
     }
 
-    fn revise(&self, project: &str, run: &str, key: &str, comment: &str) -> Result<(), HealError> {
-        self.engine_seams()
-            .revise(project, run, key, comment)
-            .map_err(relayed)
+    /// Queued to the main thread; a key that names no node is refused here, a refusal of the
+    /// engine is logged.
+    fn revise(&self, _project: &str, run: &str, key: &str, comment: &str) -> Result<(), HealError> {
+        let key = node_key(key)?;
+        let run = run.to_string();
+        let comment = comment.to_string();
+        self.context.queue.run(move |cx| {
+            let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
+                return;
+            };
+            if let Err(refusal) = engine.revise(&run, &key, comment, cx) {
+                log::error!("supervision: revising {run} after triage: {refusal}");
+            }
+        });
+        Ok(())
     }
 
-    fn cost_usd(&self, project: &str, run: &str) -> f64 {
-        self.engine_seams().cost_usd(project, run)
+    fn cost_usd(&self, _project: &str, run: &str) -> f64 {
+        self.context
+            .engine()
+            .and_then(|engine| engine.lifecycle().state(run))
+            .map_or(0.0, |state| state.cost_usd)
     }
 
     fn set_heals(&self, project: &str, job: &str, heals: u32) -> Result<(), HealError> {
         let repo = self.repo(project)?;
         let writer = self.writer(project)?;
-        JobHeals::set_heals(&self.context.ledger(&repo, writer), project, job, heals)
+        self.context.ledger(&repo, writer).set_heals(job, heals)?;
+        Ok(())
+    }
+
+    fn job_history(&self, project: &str) -> Result<Vec<JobRow>, HealError> {
+        let repo = self.repo(project)?;
+        let writer = self.writer(project)?;
+        Ok(self.context.ledger(&repo, writer).jobs(None)?)
     }
 
     fn stop_stalled(&self, project: &str, run_id: &str, node_key: &str) -> Result<(), HealError> {
@@ -2265,6 +2180,32 @@ impl EnginePort for HealPorts {
         }
     }
 
+    fn check_copy(&self, run: &str) -> Option<PathBuf> {
+        self.check_copy_of(run)
+    }
+
+    fn check_context(&self, run: &str, copy: &Path) -> Result<CheckContext, HealError> {
+        self.check_context_of(run, copy)
+    }
+
+    fn commit_check(&self, run: &str, copy: &Path) -> Result<CheckTrees, HealError> {
+        self.commit_check_of(run, copy)
+    }
+
+    /// With the installed rules' rule for a node's `needs`; `None` while no contributor declares
+    /// it (pools off), when `needs` is refused.
+    fn validate_copy(&self, copy: &Path, dir: &str) -> Vec<String> {
+        validate_in_copy(copy, dir, self.context.projects().needs.clone())
+    }
+
+    fn check_tests(&self, run: &str, copy: &Path, commit: &str, dir: &str) -> TestsReport {
+        self.check_tests_of(run, copy, commit, dir)
+    }
+
+    fn repair_claim(&self, run_id: &str, cx: &App) -> RepairClaim {
+        crate::heal::heal_guard::queue_repair_claim(run_id, cx)
+    }
+
     fn verification_ran(&self, _project: &str, run: &str) -> bool {
         project_reads::verification_ran(self.context.engine().as_ref(), run)
     }
@@ -2295,34 +2236,29 @@ impl EnginePort for HealPorts {
 /// and compatibility declaration of master, the commit of the copy, and the healed workflow's
 /// tests, run in test mode on the copy's commit through the runner `workflow: run tests` uses
 /// ([`crate::heal::run_tests`]), live cases skipped. A workflow with no `tests/` folder, or whose cases
-/// all lack a verdict, is reported untested (and its review raised a tier).
-pub(crate) struct RepoHealCheck(pub Arc<HealContext>);
-
-impl RepoHealCheck {
+/// all lack a verdict, is reported untested (and its review raised a tier). The engine port's
+/// check methods answer through these.
+impl HealPorts {
+    /// The project of `run` and its repository, for the check.
     fn project_of(&self, run: &str) -> Result<(String, ProjectRepo), HealError> {
-        let engine = self.0.engine().ok_or(HealError::NoEngine)?;
+        let engine = self.context.engine().ok_or(HealError::NoEngine)?;
         let project = engine
             .run_project_id(run)
             .ok_or_else(|| HealError::RunHasNoProject {
                 run: run.to_string(),
             })?;
         let repo = self
-            .0
+            .context
             .repo(&project)
             .ok_or_else(|| HealError::NotTheWriter {
                 project: project.clone(),
             })?;
         Ok((project, repo))
     }
-}
 
-impl HealCheckWork for RepoHealCheck {
-    fn needs(&self) -> Option<bongos_workflow_model::NodeKeyRule> {
-        self.0.projects().needs.clone()
-    }
-
-    fn working_copy(&self, run: &str) -> Option<PathBuf> {
-        let engine = self.0.engine()?;
+    /// The check's [`EnginePort::check_copy`].
+    fn check_copy_of(&self, run: &str) -> Option<PathBuf> {
+        let engine = self.context.engine()?;
         let lifecycle = engine.lifecycle();
         match &lifecycle.record(run)?.tree {
             Some(RunTreeRecord::Existing { path }) => Some(path.clone()),
@@ -2330,12 +2266,13 @@ impl HealCheckWork for RepoHealCheck {
         }
     }
 
-    fn context(&self, run: &str, copy: &Path) -> Result<CheckContext, String> {
+    /// The check's [`EnginePort::check_context`].
+    fn check_context_of(&self, run: &str, copy: &Path) -> Result<CheckContext, HealError> {
         let (project, repo) = self.project_of(run)?;
         let commit = shown_commit(&repo)?;
         let section =
             ProtectedSection::new(definition_at(&repo, &commit, PROJECT_ADDITIONS_FILE).as_deref())
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| relayed(error.to_string()))?;
         let shared = definition_at(
             &repo,
             &commit,
@@ -2344,7 +2281,7 @@ impl HealCheckWork for RepoHealCheck {
         .map(|text| {
             bongos_supervision_model::compat::Declaration::parse(&text)
                 .map(|declaration| declaration.shared)
-                .map_err(|error| error.to_string())
+                .map_err(|error| relayed(error.to_string()))
         })
         .transpose()?
         .unwrap_or_default();
@@ -2353,7 +2290,7 @@ impl HealCheckWork for RepoHealCheck {
             .map(|name| name.to_string_lossy().into_owned());
         let healed = heal_id
             .and_then(|heal_id| {
-                self.0
+                self.context
                     .hub
                     .coordinator_of::<Coordinator>(&project)?
                     .heal_by_id(&heal_id)
@@ -2369,7 +2306,7 @@ impl HealCheckWork for RepoHealCheck {
                     .unwrap_or(heal.workflow)
             });
         let routing_table = self
-            .0
+            .context
             .projects()
             .routing_path
             .clone()
@@ -2382,7 +2319,8 @@ impl HealCheckWork for RepoHealCheck {
         })
     }
 
-    fn commit(&self, run: &str, copy: &Path) -> Result<CheckTrees, String> {
+    /// The check's [`EnginePort::commit_check`].
+    fn commit_check_of(&self, run: &str, copy: &Path) -> Result<CheckTrees, HealError> {
         let (_, repo) = self.project_of(run)?;
         git(&repo, copy, &["add", "-A"])?;
         git(
@@ -2407,7 +2345,8 @@ impl HealCheckWork for RepoHealCheck {
         })
     }
 
-    fn tests(&self, run: &str, copy: &Path, commit: &str, dir: &str) -> TestsReport {
+    /// The check's [`EnginePort::check_tests`].
+    fn check_tests_of(&self, run: &str, copy: &Path, commit: &str, dir: &str) -> TestsReport {
         let definition_dir = copy
             .join(DEFINITIONS_DIR)
             .join(crate::heal::heal_starter::WORKFLOWS_DIR)
@@ -2433,7 +2372,7 @@ impl HealCheckWork for RepoHealCheck {
         // The bench is made on the main thread; the cases run here, on the check's own thread.
         let (sender, receiver) = std::sync::mpsc::channel();
         let commit = commit.to_string();
-        self.0.queue().run(move |cx| {
+        self.context.queue().run(move |cx| {
             let made = crate::heal::run_tests::TestsTarget::read(
                 &definition_dir,
                 project,

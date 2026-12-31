@@ -86,7 +86,7 @@ impl Coordinator {
             let project = self.project();
             let facts = self
                 .seams
-                .engine_port
+                .engine
                 .run_facts(project, &heal.run)
                 .unwrap_or_default();
             let decision = self.decide_triage(&heal, &facts, final_text);
@@ -260,7 +260,7 @@ impl Coordinator {
         if let Err(error) = self.seams.engine.cancel(project, heal_run, reason) {
             log::error!("supervision: cancelling heal run {heal_run}: {error}");
         }
-        if let Err(error) = self.seams.copies.abandon(project, &heal.heal_id) {
+        if let Err(error) = self.seams.project.abandon_copy(project, &heal.heal_id) {
             log::error!(
                 "supervision: abandoning the working copy of {}: {error}",
                 heal.heal_id

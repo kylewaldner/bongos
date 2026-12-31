@@ -535,7 +535,7 @@ impl Coordinator {
             return self.leave_proposal(&active, why, Some(id), true);
         }
         active.landing = Some(landing);
-        if let Err(error) = self.seams.copies.abandon(project, &heal.heal_id) {
+        if let Err(error) = self.seams.project.abandon_copy(project, &heal.heal_id) {
             log::error!(
                 "supervision: abandoning the working copy of {}: {error}",
                 heal.heal_id

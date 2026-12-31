@@ -17,18 +17,8 @@ use bongos_supervision_model::snapshot::{EstimateEntry, Timestamp};
 use bongos_unattended_model::ledger::{JobOutcome, JobRow};
 
 use crate::core::heal_store::{HealOp, HealStore, json_of, json_value};
+use crate::core::ports::EnginePort;
 use crate::router::router_store::SUPERVISION_NAMESPACE;
-
-/// The ledger's job rows (53's `Ledger::jobs`).
-pub(crate) trait JobHistory: Send + Sync {
-    fn jobs(&self) -> Result<Vec<JobRow>, String>;
-}
-
-impl JobHistory for bongos_unattended::Ledger {
-    fn jobs(&self) -> Result<Vec<JobRow>, String> {
-        bongos_unattended::Ledger::jobs(self, None).map_err(|error| format!("{error:#}"))
-    }
-}
 
 /// The kind of lane `lane` (`build-2`) is.
 pub(crate) fn lane_kind_of(lane: &str) -> Option<String> {
@@ -60,8 +50,10 @@ pub(crate) fn history_of(rows: &[JobRow]) -> Vec<HistoryJob> {
 
 /// Writes the estimate of a job or run when it starts.
 pub(crate) struct EstimateWriter {
+    project: String,
     store: Arc<dyn HealStore>,
-    history: Arc<dyn JobHistory>,
+    /// Reads the ledger's job rows ([`EnginePort::job_history`]).
+    engine: Arc<dyn EnginePort>,
     params: Arc<dyn Fn() -> EstimateParams + Send + Sync>,
     clock: crate::watch::supervision_participant::Clock,
     enabled: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -69,15 +61,17 @@ pub(crate) struct EstimateWriter {
 
 impl EstimateWriter {
     pub fn new(
+        project: impl Into<String>,
         store: Arc<dyn HealStore>,
-        history: Arc<dyn JobHistory>,
+        engine: Arc<dyn EnginePort>,
         params: Arc<dyn Fn() -> EstimateParams + Send + Sync>,
         clock: crate::watch::supervision_participant::Clock,
         enabled: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
         Self {
+            project: project.into(),
             store,
-            history,
+            engine,
             params,
             clock,
             enabled,
@@ -97,7 +91,7 @@ impl EstimateWriter {
             return Ok(None);
         }
         let dismissed = self.dismissed()?;
-        let jobs = history_of(&self.history.jobs()?);
+        let jobs = history_of(&self.engine.job_history(&self.project)?);
         let kind = lane.and_then(lane_kind_of);
         let row = estimate(
             &jobs,
