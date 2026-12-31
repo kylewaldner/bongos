@@ -107,7 +107,7 @@ fn status_action(
             return;
         }
     };
-    let cancel_on = bongos_supervision::heal_overrun::effective_overrun_cancel(
+    let cancel_on = bongos_supervision::heal::heal_overrun::effective_overrun_cancel(
         &source.project_heal(),
         SupervisionSettings::get_global(cx).heal.overrun_cancel,
     );

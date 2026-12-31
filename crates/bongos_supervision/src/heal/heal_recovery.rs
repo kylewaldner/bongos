@@ -28,9 +28,9 @@ use bongos_supervision_model::notes::{Notes, Stored};
 use bongos_workflow::{RunStatus, WorkflowEvent};
 use serde::{Deserialize, Serialize};
 
-use crate::heal_coordinator::{Coordinator, State};
+use crate::heal::heal_coordinator::{Coordinator, State};
+use crate::heal::heal_landing::{ChangeNow, HealEnd};
 use crate::heal_error::HealError;
-use crate::heal_landing::{ChangeNow, HealEnd};
 use crate::heal_rows::{HealChangeRow, change_key};
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, json_of};
 

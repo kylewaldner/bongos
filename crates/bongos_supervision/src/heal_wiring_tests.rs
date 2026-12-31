@@ -27,7 +27,7 @@ use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
 use crate::SupervisionSettings;
-use crate::heal_coordinator_tests::{Runs, alert};
+use crate::heal::heal_coordinator_tests::{Runs, alert};
 use crate::heal_hub::HealHubGlobal;
 use crate::heal_seams::RunFacts;
 use crate::heal_starter::HEAL_WORKFLOW;

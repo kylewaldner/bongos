@@ -5,11 +5,11 @@ use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::watchers::To;
 use bongos_workflow_model::FailureClass;
 
-use crate::heal_coordinator::Outcome;
-use crate::heal_coordinator_tests::{Fixture, PROJECT, alert, facts};
+use crate::heal::heal_coordinator::Outcome;
+use crate::heal::heal_coordinator_tests::{Fixture, PROJECT, alert, facts};
+use crate::heal::heal_triage::TriageOutcome;
 use crate::heal_seams::RunFacts;
 use crate::heal_store::{HEAL_NAMESPACE, HealStore};
-use crate::heal_triage::TriageOutcome;
 
 const KEY: &str = "definition:node output invalid:work";
 const HEAL_RUN: &str = "heal-run-1";
@@ -339,7 +339,7 @@ fn heal_now_on_a_non_definition_failure_edits_only_with_a_persons_yes() {
     assert_eq!(outcome, TriageOutcome::Fixing);
     let active = fixture.coordinator.active_heal("build").unwrap().unwrap();
     assert_eq!(
-        crate::heal_triage::class_label(&active),
+        crate::heal::heal_triage::class_label(&active),
         "definition (by ada)"
     );
 
@@ -370,7 +370,7 @@ fn heal_now_on_a_definition_failure_needs_no_yes_and_records_no_person() {
         .unwrap();
     assert_eq!(outcome, Some(TriageOutcome::Fixing));
     let active = fixture.coordinator.active_heal("build").unwrap().unwrap();
-    assert_eq!(crate::heal_triage::class_label(&active), "definition");
+    assert_eq!(crate::heal::heal_triage::class_label(&active), "definition");
 }
 
 #[test]

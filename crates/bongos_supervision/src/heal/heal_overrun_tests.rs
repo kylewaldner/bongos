@@ -20,17 +20,17 @@ use bongos_supervision_model::watchers::To;
 use bongos_workflow::RunStatus;
 use bongos_workflow_model::{FailureClass, FailureReason, NodeKey, StopOptions, same_failure_key};
 
-use crate::heal_coordinator::Outcome;
-use crate::heal_coordinator_tests::{Fixture, INTERVAL_MS, NOW, PROJECT, alert, facts};
+use crate::heal::heal_coordinator::Outcome;
+use crate::heal::heal_coordinator_tests::{Fixture, INTERVAL_MS, NOW, PROJECT, alert, facts};
+use crate::heal::heal_landing::HealEnd;
+use crate::heal::heal_landing_tests::{HEAL_RUN, ended, event, shipping, told};
+use crate::heal::heal_rerun::RerunCommit;
+use crate::heal::heal_rerun_tests::{LANDED, LANE, job_commit, lane_record, reruns};
+use crate::heal::heal_triage::TriageOutcome;
 use crate::heal_hub::HealHub;
-use crate::heal_landing::HealEnd;
-use crate::heal_landing_tests::{HEAL_RUN, ended, event, shipping, told};
-use crate::heal_rerun::RerunCommit;
-use crate::heal_rerun_tests::{LANDED, LANE, job_commit, lane_record, reruns};
 use crate::heal_seams::RunFacts;
 use crate::heal_starter::pass_limits;
 use crate::heal_store::{HEAL_NAMESPACE, HealStore, json_of};
-use crate::heal_triage::TriageOutcome;
 use crate::router::router_seams::HealAlertSink;
 use crate::router::router_store::SUPERVISION_NAMESPACE;
 
@@ -689,13 +689,17 @@ fn the_project_layer_turns_overrun_cancel_on_for_status() {
         ..ProjectHeal::default()
     };
 
-    assert!(crate::heal_overrun::effective_overrun_cancel(&on, false));
-    assert!(!crate::heal_overrun::effective_overrun_cancel(&off, true));
-    assert!(crate::heal_overrun::effective_overrun_cancel(
+    assert!(crate::heal::heal_overrun::effective_overrun_cancel(
+        &on, false
+    ));
+    assert!(!crate::heal::heal_overrun::effective_overrun_cancel(
+        &off, true
+    ));
+    assert!(crate::heal::heal_overrun::effective_overrun_cancel(
         &ProjectHeal::default(),
         true
     ));
-    assert!(!crate::heal_overrun::effective_overrun_cancel(
+    assert!(!crate::heal::heal_overrun::effective_overrun_cancel(
         &ProjectHeal::default(),
         false
     ));
@@ -708,7 +712,7 @@ fn the_brief_of_an_overrun_heal_carries_the_lines_snapshot_values() {
     fixture.started(fixture.offer(&silence_line(1, "r1", NODE)));
     let heal = fixture.coordinator.active_heal("build").unwrap().unwrap();
 
-    let brief = crate::heal_overrun::overrun_brief(&heal).unwrap();
+    let brief = crate::heal::heal_overrun::overrun_brief(&heal).unwrap();
 
     assert_eq!(brief.text, silence_text("r1", NODE));
     assert_eq!(

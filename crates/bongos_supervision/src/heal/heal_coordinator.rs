@@ -29,11 +29,11 @@
 //!    names (a crash between the begin and the commit). `heal: now` is not bounded by the item.
 //!
 //! An `overrun` line is a healer trigger like any alert on a live run; before it is decided, it
-//! is recorded and may stop the overrunning try (see [`crate::heal_overrun`]).
+//! is recorded and may stop the overrunning try (see [`crate::heal::heal_overrun`]).
 //!
 //! When a heal ends, the alerts it muted are shown again and the next queued item is released.
 //! A landed fix reruns the failed node and the heal verifies the rerun (see
-//! [`crate::heal_rerun`]); a heal past its wall time is cancelled.
+//! [`crate::heal::heal_rerun`]); a heal past its wall time is cancelled.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,11 +128,11 @@ pub struct CoordinatorSeams {
     pub engine: Arc<dyn HealEngine>,
     pub copies: Arc<dyn HealWorkingCopies>,
     /// What a heal run did, its change and the change's landing, once triage sent it to fix.
-    pub landing: Arc<dyn crate::heal_landing::HealLandingSeam>,
+    pub landing: Arc<dyn crate::heal::heal_landing::HealLandingSeam>,
     /// Which commit a healed run's lane may take now.
-    pub roll: Arc<dyn crate::heal_rerun::HealRoll>,
+    pub roll: Arc<dyn crate::heal::heal_rerun::HealRoll>,
     /// Reruns a healed run's failed node on a fresh definition.
-    pub rerun: Arc<dyn crate::heal_rerun::HealRerunEngine>,
+    pub rerun: Arc<dyn crate::heal::heal_rerun::HealRerunEngine>,
     /// The bound on the heals of a stop kept with its fix-queue item, while self-healing is on.
     pub budgets: Arc<dyn HealBudgets>,
     /// Whether `supervision.enabled` is on.
@@ -308,7 +308,7 @@ pub struct Coordinator {
     /// Reads the notes from master and attaches them to a failure; none: nothing is filed.
     pub(crate) learning: Option<Arc<dyn crate::heal_notes::HealLearning>>,
     /// Lists and abandons the healer's working copies at a restart; none: none is touched.
-    pub(crate) recovery: Option<Arc<dyn crate::heal_recovery::HealRecovery>>,
+    pub(crate) recovery: Option<Arc<dyn crate::heal::heal_recovery::HealRecovery>>,
     /// What the overrun stop and restart rules call out to.
     pub(crate) overrun: OverrunSeams,
     /// Serializes the passes: the rows are read, decided on and written under it.
@@ -858,7 +858,7 @@ impl Coordinator {
             }
         }
         if let Err(error) = self.seams.copies.abandon(&self.project, heal_id)
-            && !crate::heal_recovery::copy_gone(&error)
+            && !crate::heal::heal_recovery::copy_gone(&error)
         {
             log::error!("supervision: abandoning the working copy of {heal_id}: {error}");
         }
