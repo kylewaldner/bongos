@@ -160,6 +160,25 @@ impl SyncTarget {
         Ok(git)
     }
 
+    /// [`SyncTarget::git`] as a [`bongos_project_repo::Git`], for the checkout itself: the
+    /// target's variables, no prompt, and the token's helper alone.
+    fn project_git(&self) -> Result<bongos_project_repo::Git, bongos_project_repo::GitError> {
+        let mut git = bongos_project_repo::Git::locate()?;
+        for (key, value) in &self.envs {
+            git = git.env(key, value);
+        }
+        git = git.env("GIT_ASKPASS", "").config("core.askPass", "");
+        if let Some(helper) = &self.helper {
+            git = git
+                .config("credential.helper", "")
+                .config("credential.helper", helper);
+        }
+        if let Some((name, value)) = &self.token {
+            git = git.secret_env(name, value);
+        }
+        Ok(git)
+    }
+
     /// `text` with the token's value hidden.
     fn redact(&self, text: &str) -> String {
         match self.token.as_ref().and_then(|(_, value)| value.to_str()) {
@@ -370,8 +389,8 @@ pub async fn prepare_start(
 
 /// Makes sure `origin` of `target` has the group branch `group`, made from `default_branch` when
 /// it has none ([`crate::group_branch::ensure`], through an absent lease, so a racing creator's
-/// branch is adopted). Git ignores the user's and the system's configuration when the target's
-/// variables do (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_SYSTEM`). A remote that
+/// branch is adopted). Git runs with the target's variables, token and credential helper, as every
+/// other sync command does ([`SyncTarget::project_git`]). A remote that
 /// cannot be reached refuses with [`FailureReason::RemoteUnreachable`]; any other failure with
 /// [`FailureReason::GroupBranchMissing`], saying what went wrong.
 pub(crate) async fn ensure_group_branch(
@@ -389,11 +408,9 @@ pub(crate) async fn ensure_group_branch(
             ),
         )
     };
-    let git = bongos_project_repo::Git::locate().map_err(|error| missing(error.to_string()))?;
-    let isolated = target.envs.iter().any(|(key, _)| {
-        key == "GIT_CONFIG_GLOBAL" || key == "GIT_CONFIG_NOSYSTEM" || key == "GIT_CONFIG_SYSTEM"
-    });
-    let git = if isolated { git.isolated() } else { git };
+    let git = target
+        .project_git()
+        .map_err(|error| missing(target.redact(&error.to_string())))?;
     let repo = crate::group_branch::GroupRepo::new(git, target.checkout(), ORIGIN);
     match crate::group_branch::ensure(&repo, group, default_branch).await {
         Ok(_) => Ok(()),
@@ -402,12 +419,13 @@ pub(crate) async fn ensure_group_branch(
                 FailureReason::RemoteUnreachable,
                 format!(
                     "the group branch {group} of {} could not be made on {ORIGIN}, which could \
-                     not be reached, so nothing was started: {message}",
-                    target.repository
+                     not be reached, so nothing was started: {}",
+                    target.repository,
+                    target.redact(&message)
                 ),
             ))
         }
-        Err(error) => Err(missing(error.to_string())),
+        Err(error) => Err(missing(target.redact(&error.to_string()))),
     }
 }
 

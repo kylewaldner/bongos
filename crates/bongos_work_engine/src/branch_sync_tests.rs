@@ -546,6 +546,50 @@ fn a_push_that_fails_twice_is_reported_with_the_reason_git_gives() {
     assert_eq!(fixture.local_tip("t1"), Some(work));
 }
 
+/// The fixture's target with the variable `BONGOS_SYNC_PROBE` and the token `BONGOS_TEST_TOKEN`.
+fn probed_target(fixture: &Fixture) -> SyncTarget {
+    let mut target = fixture.target().env("BONGOS_SYNC_PROBE", "probe");
+    target.token = Some((
+        "BONGOS_TEST_TOKEN".to_string(),
+        OsString::from("tok-secret-1"),
+    ));
+    target
+}
+
+#[cfg(unix)]
+#[test]
+fn ensuring_a_group_branch_runs_git_with_the_targets_variables_and_token() {
+    let fixture = Fixture::new();
+    let seen = fixture.base.join("seen");
+    fixture.hook(&format!(
+        "echo \"$BONGOS_SYNC_PROBE $BONGOS_TEST_TOKEN\" >> '{}'",
+        seen.display()
+    ));
+
+    smol::block_on(ensure_group_branch(&probed_target(&fixture), "g1", "main")).unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        "probe tok-secret-1\n",
+        "the push that made the branch had the target's variable and token"
+    );
+    assert_eq!(fixture.remote_tip("g1"), Some(fixture.first.clone()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_group_branch_push_never_shows_the_token() {
+    let fixture = Fixture::new();
+    fixture.hook("echo \"denied for $BONGOS_TEST_TOKEN\" >&2\nexit 1");
+
+    let error =
+        smol::block_on(ensure_group_branch(&probed_target(&fixture), "g1", "main")).unwrap_err();
+
+    assert!(!error.message.contains("tok-secret-1"), "{}", error.message);
+    assert!(error.message.contains("<redacted>"), "{}", error.message);
+    assert_eq!(fixture.remote_tip("g1"), None);
+}
+
 #[test]
 fn a_job_that_dies_after_the_push_leaves_the_work_pushed() {
     let fixture = Fixture::new();

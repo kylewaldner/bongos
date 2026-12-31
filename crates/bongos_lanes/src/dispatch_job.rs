@@ -840,9 +840,8 @@ impl Dispatcher {
             // so the lane halts with why rather than waiting for a worktree nobody makes.
             Err(refusal)
                 if refusal.kind == RefusalKind::NoTaskWorktree
-                    && self.runner_start_refusal(pending, cx).is_some() =>
+                    && let Some(message) = self.runner_start_refusal(pending, cx) =>
             {
-                let message = self.runner_start_refusal(pending, cx).unwrap_or_default();
                 Some(Cleared::Halt(format!(
                     "the task could not be started on this runner: {message}"
                 )))

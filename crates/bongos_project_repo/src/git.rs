@@ -88,6 +88,12 @@ pub struct Git {
     binary: PathBuf,
     isolated: bool,
     job_roots: JobRootsSource,
+    /// Configuration every command gets, as `-c key=value` before its arguments.
+    config: Vec<(String, String)>,
+    /// Environment variables every command gets, after the isolation ones.
+    envs: Vec<(OsString, OsString)>,
+    /// A secret variable every command gets; `Debug` never shows its value.
+    secret: Option<(OsString, bongos_redact::SecretValue)>,
 }
 
 /// The job roots registry a [`Git`] consults: the process's, or one given by a test.
@@ -132,6 +138,9 @@ impl Git {
             binary,
             isolated: false,
             job_roots: JobRootsSource::default(),
+            config: Vec::new(),
+            envs: Vec::new(),
+            secret: None,
         }
     }
 
@@ -148,6 +157,29 @@ impl Git {
     /// Ignores the user's and the system's git configuration, for tests.
     pub fn isolated(mut self) -> Self {
         self.isolated = true;
+        self
+    }
+
+    /// Sets the configuration `key` to `value` for every command, given as `-c key=value` before
+    /// its arguments (`credential.helper`, for one). Error texts show it, so it holds no secret.
+    pub fn config(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.config.push((key.into(), value.into()));
+        self
+    }
+
+    /// Sets the environment variable `key` to `value` for every command, after the isolation
+    /// variables, so it wins over them.
+    pub fn env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
+        self.envs
+            .push((key.as_ref().to_owned(), value.as_ref().to_owned()));
+        self
+    }
+
+    /// Sets the secret variable `name` to `value` for every command, so a credential helper git
+    /// starts can read it. The value goes into no argument, error text or `Debug` output.
+    pub fn secret_env(mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
+        let value = bongos_redact::SecretValue::new(value.as_ref().to_string_lossy());
+        self.secret = Some((name.as_ref().to_owned(), value));
         self
     }
 
