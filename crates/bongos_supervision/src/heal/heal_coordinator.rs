@@ -54,11 +54,12 @@ use bongos_supervision_model::watchers::{Target, To};
 use bongos_workflow_model::FailureClass;
 
 use crate::core::heal_error::HealError;
-use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
+use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of};
 use crate::core::run_facts::RunFactsSource;
+#[cfg(test)]
+use crate::heal::heal_seams::DefinitionHeal;
 use crate::heal::heal_seams::{
-    DefinitionHeal, HealBoundsSource, HealBudgets, HealStart, JobHeals, OverrunSeams, RunFacts,
-    StallStops,
+    HealBoundsSource, HealBudgets, HealStart, JobHeals, OverrunSeams, RunFacts, StallStops,
 };
 use crate::heal::heal_starter::{HealEngine, HealWorkingCopies};
 use crate::router::router_seams::{EnvironmentSink, INBOX_KIND, InboxAlert, InboxSink};
@@ -66,6 +67,7 @@ use crate::router::router_store::SUPERVISION_NAMESPACE;
 use crate::watch::supervision_participant::Clock;
 
 impl crate::core::heal_hub::HubCoordinator for Coordinator {
+    #[cfg(test)]
     fn project(&self) -> &str {
         Coordinator::project(self)
     }
@@ -81,13 +83,13 @@ impl crate::core::heal_hub::HubCoordinator for Coordinator {
 
 const ALERT_PREFIX: &str = "supervision/alert/";
 /// The watcher whose alerts stop a try instead of starting a heal.
-pub const STALL_WATCHER: &str = "stall";
+pub(crate) const STALL_WATCHER: &str = "stall";
 /// The prefix of the key of a failure of the environment class.
 const ENVIRONMENT_KEY_PREFIX: &str = "environment:";
 
 /// What the coordinator did with one trigger.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Outcome {
+pub(crate) enum Outcome {
     /// `supervision.enabled` is off, or healing is not on for the run: nothing happened.
     Ignored,
     /// Handed to the environment handler; never counted.
@@ -130,7 +132,7 @@ pub(crate) struct Input<'a> {
 
 /// What the coordinator calls out to, and its clock.
 #[derive(Clone)]
-pub struct CoordinatorSeams {
+pub(crate) struct CoordinatorSeams {
     pub runs: Arc<dyn RunFactsSource>,
     pub bounds: Arc<dyn HealBoundsSource>,
     pub environment: Arc<dyn EnvironmentSink>,
@@ -138,6 +140,7 @@ pub struct CoordinatorSeams {
     pub start: Arc<dyn HealStart>,
     pub stalls: Arc<dyn StallStops>,
     pub jobs: Arc<dyn JobHeals>,
+    #[cfg(test)]
     pub definitions: Arc<dyn DefinitionHeal>,
     /// What a heal run and its working copy are told after triage.
     pub engine: Arc<dyn HealEngine>,
@@ -251,7 +254,7 @@ fn int_value(n: i64) -> toml::Value {
 /// `budget/<heal id>`, with the item (`queue#seq`), the engine the claim was made for and the
 /// claim's run id, so the claim ends where it was made whatever the settings say by then, and
 /// never ends a later claim of the same engine on the same item.
-pub const BUDGET_PREFIX: &str = "budget/";
+pub(crate) const BUDGET_PREFIX: &str = "budget/";
 
 pub(crate) fn budget_key(heal_id: &str) -> String {
     format!("{BUDGET_PREFIX}{heal_id}")
@@ -297,7 +300,7 @@ enum Budgeted {
 
 /// What [`Coordinator::sweep_claims`] ended.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct SweptClaims {
+pub(crate) struct SweptClaims {
     /// Claims whose `budget/` row outlived its heal (an end that could not reach the queue), now
     /// ended, by heal id.
     pub ended: Vec<String>,
@@ -315,7 +318,7 @@ fn count_op(job: &str, n: u32) -> HealOp {
 }
 
 /// The heal coordinator of one project.
-pub struct Coordinator {
+pub(crate) struct Coordinator {
     project: String,
     pub(crate) store: Arc<dyn HealStore>,
     pub(crate) seams: CoordinatorSeams,
@@ -436,6 +439,7 @@ impl Coordinator {
 
     /// `heal: now` for `run_id`: a heal of the run's failure, whether or not healing is on for
     /// it. It is counted only when its fix lands ([`Self::fix_landed`]).
+    #[cfg(test)]
     pub fn heal_now(&self, run_id: &str) -> Result<Outcome, HealError> {
         self.heal_now_with(&HealNow {
             run: run_id.to_string(),
@@ -991,6 +995,7 @@ impl Coordinator {
     }
 
     /// The heal of `workflow` in progress, if any.
+    #[cfg(test)]
     pub fn active_heal(&self, workflow: &str) -> Result<Option<ActiveHeal>, HealError> {
         Ok(State::load(self.store.as_ref())?.active.remove(workflow))
     }
@@ -1011,6 +1016,7 @@ impl Coordinator {
 
     /// The fix of heal `heal_id` landed. The streak of the heal's job counts it, and a
     /// `heal: now` heal is counted now (its count and the ledger's with it).
+    #[cfg(test)]
     pub fn fix_landed(&self, heal_id: &str) -> Result<(), HealError> {
         let _guard = self.lock();
         self.fix_landed_locked(heal_id)
@@ -1479,12 +1485,13 @@ impl Coordinator {
     }
 
     /// The job ended: no heal starts for it after.
+    #[cfg(test)]
     pub fn job_ended(&self, job: &str) -> Result<(), HealError> {
         let _guard = self.lock();
         self.store.commit(&[HealOp::Put {
             namespace: HEAL_NAMESPACE,
             key: bongos_supervision_model::heal::ended_key(job),
-            value: json_value("{}".into()),
+            value: crate::core::heal_store::json_value("{}".into()),
         }])
     }
 
@@ -1515,6 +1522,7 @@ impl Coordinator {
 
     /// `heal: toggle` on a workflow definition: changes its `[heal] enabled` through the
     /// definition seam.
+    #[cfg(test)]
     pub fn toggle_definition(&self, workflow: &str) -> Result<bool, HealError> {
         self.seams.definitions.toggle(&self.project, workflow)
     }

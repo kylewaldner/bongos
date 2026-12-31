@@ -21,8 +21,9 @@ use crate::router::router_seams::{HealAlertSink, HealingPolicy};
 use crate::watch::supervision_participant::RouterWiring;
 
 /// A project's coordinator as the hub uses it.
-pub trait HubCoordinator: Any + Send + Sync {
+pub(crate) trait HubCoordinator: Any + Send + Sync {
     /// The project it heals.
+    #[cfg(test)]
     fn project(&self) -> &str;
     /// Handles an alert the router sends the healer.
     fn on_alert(&self, row: &AlertRow) -> Result<(), HealError>;
@@ -32,16 +33,17 @@ pub trait HubCoordinator: Any + Send + Sync {
 
 /// Writes the hand-off of a project on behalf of the `hand_off` host command, in the process that
 /// holds the project's writer.
-pub trait HandOffRun: Send + Sync {
+pub(crate) trait HandOffRun: Send + Sync {
     /// Gathers the project's state, writes the hand-off and returns its path.
     fn write(&self, project: &str) -> Result<PathBuf, String>;
 }
 
 /// Makes the coordinator of a project; `None` when this process does not hold its writer.
-pub type CoordinatorFactory = Arc<dyn Fn(&str) -> Option<Arc<dyn HubCoordinator>> + Send + Sync>;
+pub(crate) type CoordinatorFactory =
+    Arc<dyn Fn(&str) -> Option<Arc<dyn HubCoordinator>> + Send + Sync>;
 
 /// The roll answer of a project, when it has one.
-pub type RollLookup = Arc<dyn Fn(&str) -> Option<Arc<dyn HealRoll>> + Send + Sync>;
+pub(crate) type RollLookup = Arc<dyn Fn(&str) -> Option<Arc<dyn HealRoll>> + Send + Sync>;
 
 #[derive(Default)]
 struct Inner {
@@ -55,7 +57,7 @@ struct Inner {
 
 /// The coordinators by project.
 #[derive(Default)]
-pub struct HealHub {
+pub(crate) struct HealHub {
     inner: Mutex<Inner>,
 }
 
@@ -71,11 +73,6 @@ impl HealHub {
     /// Makes coordinators with `factory` from now on.
     pub fn set_factory(&self, factory: CoordinatorFactory) {
         self.inner().factory = Some(factory);
-    }
-
-    /// Writes hand-offs with `hand_off` from now on (the `hand_off` verb of the host command).
-    pub fn set_hand_off(&self, hand_off: Arc<dyn HandOffRun>) {
-        self.inner().hand_off = Some(hand_off);
     }
 
     /// What writes hand-offs in this process, when something does.
@@ -120,6 +117,7 @@ impl HealHub {
     }
 
     /// Uses `coordinator` for its project.
+    #[cfg(test)]
     pub fn attach(&self, coordinator: Arc<dyn HubCoordinator>) {
         self.inner()
             .coordinators
@@ -195,7 +193,7 @@ impl HealingPolicy for HealHub {
 
 /// The hub of this process.
 #[derive(Clone)]
-pub struct HealHubGlobal(pub Arc<HealHub>);
+pub(crate) struct HealHubGlobal(pub Arc<HealHub>);
 
 impl Global for HealHubGlobal {}
 

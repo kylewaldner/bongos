@@ -85,7 +85,7 @@ pub struct RouterConfig {
 
 /// What the router calls out to.
 #[derive(Clone)]
-pub struct RouterSeams {
+pub(crate) struct RouterSeams {
     pub healing: Arc<dyn HealingPolicy>,
     pub healer: Arc<dyn HealAlertSink>,
     pub environment: Arc<dyn EnvironmentSink>,
@@ -105,7 +105,7 @@ struct PendingHalt {
     at: Timestamp,
 }
 
-pub struct Router {
+pub(crate) struct Router {
     alerts_path: PathBuf,
     host_json: PathBuf,
     notices_path: PathBuf,
@@ -214,6 +214,7 @@ impl Router {
     /// is live. Returns what was routed (and delivered). It files in the fix queue while `self`
     /// is borrowed, so a router shared behind a mutex runs its passes through [`run_pass`]
     /// instead, which files with the lock released.
+    #[cfg(test)]
     pub fn pass(&mut self, epoch: u64, now: Timestamp, live: bool) -> Result<Vec<Routed>, String> {
         Ok(match self.route_pass(epoch, now, live)? {
             PassStep::Done(routed) => routed,
@@ -596,7 +597,7 @@ impl Router {
 }
 
 /// What [`Router::route_pass`] leaves to do.
-pub enum PassStep {
+pub(crate) enum PassStep {
     /// The pass is over; what was routed.
     Done(Vec<Routed>),
     /// Rows to file in the fix queue before the pass finishes.
@@ -670,7 +671,7 @@ impl PendingFilings {
 /// One pass of the router behind `router`, as [`Router::pass`], but filing in the fix queue with
 /// the lock released: routing and committing under the lock, filing without it, and marking
 /// under it again.
-pub fn run_pass(
+pub(crate) fn run_pass(
     router: &Mutex<Router>,
     epoch: u64,
     now: Timestamp,

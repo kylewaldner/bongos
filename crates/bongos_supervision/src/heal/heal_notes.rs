@@ -34,7 +34,7 @@ use crate::heal::heal_rows::{HealChangeKind, HealChangeRow, change_key};
 
 /// What filing learnings reads from and writes to the project besides the working-copy and
 /// landing seams the fix already uses.
-pub trait HealLearning: Send + Sync {
+pub(crate) trait HealLearning: Send + Sync {
     /// The text of the file `path` (relative to `definitions/`) on master; `None` when master
     /// has none.
     fn master_notes(&self, project: &str, path: &str) -> Result<Option<String>, String>;
@@ -44,7 +44,7 @@ pub trait HealLearning: Send + Sync {
 
 /// The notes file of `workflow`, relative to `definitions/`: `heal.notes_path` with its
 /// `{workflow}` token filled.
-pub fn notes_file(effective: &EffectiveHeal, workflow: &str) -> String {
+pub(crate) fn notes_file(effective: &EffectiveHeal, workflow: &str) -> String {
     effective.notes_path.value.replace("{workflow}", workflow)
 }
 

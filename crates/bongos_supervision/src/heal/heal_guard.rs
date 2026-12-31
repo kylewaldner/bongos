@@ -46,39 +46,40 @@ use bongos_workflow_model::record::StartedBy;
 use gpui::{App, Global};
 
 /// The node of a heal run that edits.
-pub const FIX_NODE: &str = "fix";
+pub(crate) const FIX_NODE: &str = "fix";
 /// The rule that refuses an edit of the protected section.
-pub const HEALER_PROTECTED: &str = "healer-protected";
+pub(crate) const HEALER_PROTECTED: &str = "healer-protected";
 /// The rule that refuses an edit outside the heal's working copy.
-pub const HEALER_OUTSIDE_COPY: &str = "healer-outside-copy";
+pub(crate) const HEALER_OUTSIDE_COPY: &str = "healer-outside-copy";
 /// The rule that refuses the shell on the fix node.
-pub const HEALER_NO_SHELL: &str = "healer-no-shell";
+pub(crate) const HEALER_NO_SHELL: &str = "healer-no-shell";
 /// The rule that refuses an edit of the copy's repository data or tool configuration.
-pub const HEALER_REPO_CONFIG: &str = "healer-repo-config";
+pub(crate) const HEALER_REPO_CONFIG: &str = "healer-repo-config";
 /// What `healer-repo-config` tells the agent.
-pub const REPO_CONFIG_MESSAGE: &str =
+pub(crate) const REPO_CONFIG_MESSAGE: &str =
     "repository and tool configuration are outside what a heal may edit; file a proposal instead";
 /// What `healer-protected` tells the agent.
-pub const PROTECTED_MESSAGE: &str = "caps are in the protected section; file a proposal instead";
+pub(crate) const PROTECTED_MESSAGE: &str =
+    "caps are in the protected section; file a proposal instead";
 /// The source the guard's rules are shown with.
-pub const GUARD_SOURCE: &str = "supervision";
+pub(crate) const GUARD_SOURCE: &str = "supervision";
 /// The rule that refuses a repair run's edit of the protected section.
-pub const REPAIR_PROTECTED: &str = "repair-protected";
+pub(crate) const REPAIR_PROTECTED: &str = "repair-protected";
 /// What `repair-protected` tells the agent.
-pub const REPAIR_PROTECTED_MESSAGE: &str =
+pub(crate) const REPAIR_PROTECTED_MESSAGE: &str =
     "the protected section is outside what a repair may edit; file a proposal instead";
 /// The rule that refuses a repair run's edit of the hosted lanes' declarations.
-pub const REPAIR_HOSTED_DECLARATIONS: &str = "repair-hosted-declarations";
+pub(crate) const REPAIR_HOSTED_DECLARATIONS: &str = "repair-hosted-declarations";
 /// What `repair-hosted-declarations` tells the agent.
-pub const HOSTED_DECLARATIONS_MESSAGE: &str = "hosted lane declarations (definitions/github, the generated .github/workflows/bongos-*.yml files, the lane table's runner keys) are outside what a repair may edit; file a proposal instead";
+pub(crate) const HOSTED_DECLARATIONS_MESSAGE: &str = "hosted lane declarations (definitions/github, the generated .github/workflows/bongos-*.yml files, the lane table's runner keys) are outside what a repair may edit; file a proposal instead";
 /// The key paths of the lane table that `repair-hosted-declarations` keeps: every lane kind's
 /// `runner`.
-pub const LANE_RUNNER_KEYS: [&str; 1] = ["kind.*.runner"];
+pub(crate) const LANE_RUNNER_KEYS: [&str; 1] = ["kind.*.runner"];
 
 /// The paths, from the working copy, `repair-hosted-declarations` refuses: the hosted lanes'
 /// settings folder under `definitions/` and the generated workflows directly in
 /// `.github/workflows/` (`*` stays inside one path segment).
-pub fn hosted_declaration_globs() -> [String; 3] {
+pub(crate) fn hosted_declaration_globs() -> [String; 3] {
     [
         format!("{DEFINITIONS_DIR}/{GITHUB_DIR}"),
         format!("{DEFINITIONS_DIR}/{GITHUB_DIR}/**"),
@@ -88,7 +89,7 @@ pub fn hosted_declaration_globs() -> [String; 3] {
 
 /// What a run's claimed queue item says about the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RepairClaim {
+pub(crate) enum RepairClaim {
     /// The run claims no queue item.
     NoClaim,
     /// The run claims an item that is not a repair.
@@ -107,12 +108,12 @@ impl RepairClaim {
 }
 
 /// Reads the claim of a run by its id; implemented by the host that owns the queues.
-pub trait RepairClaims {
+pub(crate) trait RepairClaims {
     fn claim_of(&self, run_id: &str, cx: &App) -> RepairClaim;
 }
 
 /// The registered [`RepairClaims`] the guard asks; none registered means no run is a repair.
-pub struct RepairClaimSource(Rc<dyn RepairClaims>);
+pub(crate) struct RepairClaimSource(Rc<dyn RepairClaims>);
 
 impl Global for RepairClaimSource {}
 
@@ -133,7 +134,7 @@ impl RepairClaimSource {
 /// claims the queue watch keeps for each project that follows self-healing
 /// (`[self_healing] enabled`). Nothing is claimed while the pools are not registered.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct QueueRepairClaims;
+pub(crate) struct QueueRepairClaims;
 
 impl RepairClaims for QueueRepairClaims {
     fn claim_of(&self, run_id: &str, cx: &App) -> RepairClaim {
@@ -144,7 +145,7 @@ impl RepairClaims for QueueRepairClaims {
 }
 
 /// What a run's item claim means for the repair rules.
-pub fn repair_claim_of(claim: bongos_pools::RunItemClaim) -> RepairClaim {
+pub(crate) fn repair_claim_of(claim: bongos_pools::RunItemClaim) -> RepairClaim {
     match claim {
         bongos_pools::RunItemClaim::None => RepairClaim::NoClaim,
         bongos_pools::RunItemClaim::Plain => RepairClaim::Plain,
@@ -155,7 +156,7 @@ pub fn repair_claim_of(claim: bongos_pools::RunItemClaim) -> RepairClaim {
 
 /// The [`ExtraRuleSource`] of heal and repair runs.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct HealGuard;
+pub(crate) struct HealGuard;
 
 impl ExtraRuleSource for HealGuard {
     fn rules(&self, run: &PolicyRun, node: &str, cx: &App) -> Vec<Rule> {
@@ -200,24 +201,24 @@ impl ExtraRuleSource for HealGuard {
 }
 
 /// Adds the heal guard to the rules every step's policy reads.
-pub fn register_heal_guard(cx: &mut App) {
+pub(crate) fn register_heal_guard(cx: &mut App) {
     ExtraPolicyRules::register(Rc::new(HealGuard), cx);
     RepairClaimSource::register(Rc::new(QueueRepairClaims), cx);
 }
 
 /// Whether the healer started `run`.
-pub fn is_heal(run: &PolicyRun) -> bool {
+pub(crate) fn is_heal(run: &PolicyRun) -> bool {
     run.started_by == Some(StartedBy::Healer)
 }
 
 /// The mode a heal run is forced into: `enforce`; no other run is forced.
-pub fn heal_mode(run: &PolicyRun) -> Option<Mode> {
+pub(crate) fn heal_mode(run: &PolicyRun) -> Option<Mode> {
     is_heal(run).then_some(Mode::Enforce)
 }
 
 /// The rules the guard adds to node `node` of `run`: the four heal rules on a heal run's `fix`
 /// node, none anywhere else.
-pub fn heal_rules(run: &PolicyRun, node: &str) -> Vec<Rule> {
+pub(crate) fn heal_rules(run: &PolicyRun, node: &str) -> Vec<Rule> {
     if !is_heal(run) || node != FIX_NODE {
         return Vec::new();
     }
@@ -243,14 +244,14 @@ pub fn heal_rules(run: &PolicyRun, node: &str) -> Vec<Rule> {
 
 /// The mode a repair run (a run the healer did not start, whose claim is a repair or cannot be
 /// read) is forced into: `enforce`; no other run is forced here.
-pub fn repair_mode(run: &PolicyRun, claim: RepairClaim) -> Option<Mode> {
+pub(crate) fn repair_mode(run: &PolicyRun, claim: RepairClaim) -> Option<Mode> {
     (!is_heal(run) && claim.is_guarded()).then_some(Mode::Enforce)
 }
 
 /// The rules the guard adds to node `node` of a run the healer did not start whose claim is
 /// `claim`: `repair-protected` and `repair-hosted-declarations` on every node of a repair run
 /// (or one whose claim cannot be read), none otherwise. A heal run keeps only [`heal_rules`].
-pub fn repair_rules(run: &PolicyRun, _node: &str, claim: RepairClaim) -> Vec<Rule> {
+pub(crate) fn repair_rules(run: &PolicyRun, _node: &str, claim: RepairClaim) -> Vec<Rule> {
     if is_heal(run) || !claim.is_guarded() {
         return Vec::new();
     }
@@ -398,7 +399,7 @@ fn protected_rule(copy: Option<&Path>, id: &str, message: &str) -> Rule {
 
 /// The paths under the working copy `healer-repo-config` refuses: the repository's own folder
 /// (or a gitdir pointer file) at any depth, and the tool configuration folder.
-pub const REPO_CONFIG_GLOBS: [&str; 6] = [
+pub(crate) const REPO_CONFIG_GLOBS: [&str; 6] = [
     ".git",
     ".git/**",
     "**/.git",

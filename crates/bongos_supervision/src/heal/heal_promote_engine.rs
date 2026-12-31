@@ -31,7 +31,7 @@ pub fn heal_in_front(log: &[(u64, HealLogRow)]) -> Option<&HealLogRow> {
 
 /// The definition folder `workflow` has in `dirs` of the layers that are not the project's, with
 /// the layer it came from; `None` when no such layer has it (a project's own workflow).
-pub fn origin_of(workflow: &str, dirs: &LayerDirs) -> Option<(Layer, PathBuf)> {
+pub(crate) fn origin_of(workflow: &str, dirs: &LayerDirs) -> Option<(Layer, PathBuf)> {
     let outside = LayerDirs {
         project: None,
         ..dirs.clone()

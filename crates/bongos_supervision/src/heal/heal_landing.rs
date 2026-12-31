@@ -40,7 +40,7 @@ use crate::router::router_seams::{INBOX_KIND, InboxAlert};
 
 /// A heal run as the engine recorded it.
 #[derive(Debug, Clone)]
-pub struct HealRunRecord {
+pub(crate) struct HealRunRecord {
     pub state: RunState,
     /// The pass limits the run was started with (recorded in its `run.toml`).
     pub pass_limits: Vec<PassLimit>,
@@ -48,7 +48,7 @@ pub struct HealRunRecord {
 
 /// A heal's change in its working copy, committed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HealChange {
+pub(crate) struct HealChange {
     pub change_id: String,
     /// The changed paths, relative to `definitions/`.
     pub files: Vec<String>,
@@ -58,7 +58,7 @@ pub struct HealChange {
 
 /// Where a change stands in landing, for a restart.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChangeNow {
+pub(crate) enum ChangeNow {
     Open,
     Requested,
     Landed { commit: String },
@@ -66,7 +66,7 @@ pub enum ChangeNow {
 }
 
 /// What the coordinator asks of the engine and landing at the end of a heal run.
-pub trait HealLandingSeam: Send + Sync {
+pub(crate) trait HealLandingSeam: Send + Sync {
     /// The replayed state of the heal run `heal_run`.
     fn run(&self, project: &str, heal_run: &str) -> Result<HealRunRecord, HealError>;
     /// The change of heal `heal_id`'s working copy.
@@ -96,8 +96,10 @@ pub trait HealLandingSeam: Send + Sync {
 }
 
 /// Landing is not wired: every call fails, so a heal that reaches it escalates.
-pub struct NoLanding;
+#[cfg(test)]
+pub(crate) struct NoLanding;
 
+#[cfg(test)]
 impl HealLandingSeam for NoLanding {
     fn run(&self, _: &str, heal_run: &str) -> Result<HealRunRecord, HealError> {
         Err(HealError::RunStateUnreadable {
@@ -142,7 +144,7 @@ impl HealLandingSeam for NoLanding {
 
 /// How a heal went past triage.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HealEnd {
+pub(crate) enum HealEnd {
     /// The heal run has not ended.
     Running,
     /// Landing of the fix was requested; the heal waits for its events.

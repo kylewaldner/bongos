@@ -95,7 +95,7 @@ pub struct LandingDetails {
 }
 
 /// The project's master as the roll reads it.
-pub trait RollRepo: Send + Sync {
+pub(crate) trait RollRepo: Send + Sync {
     /// The verified commit; `None` before there is one.
     fn master(&self) -> Option<String>;
     /// Every commit landed on master, oldest first.
@@ -104,7 +104,7 @@ pub trait RollRepo: Send + Sync {
 }
 
 /// What the roll reads of the lanes.
-pub trait RollLanes: Send + Sync {
+pub(crate) trait RollLanes: Send + Sync {
     /// How many lanes the project has; an error when the lanes' records cannot be read.
     fn lane_count(&self) -> Result<usize, RollError>;
     /// The commit the dispatcher reads the lane table at; `None` with no dispatcher record.
@@ -150,7 +150,7 @@ impl HandStartedRuns for NoHandStartedRuns {
 
 /// What the roll coordinator calls out to.
 #[derive(Clone)]
-pub struct RollSeams {
+pub(crate) struct RollSeams {
     /// `supervision.enabled`.
     pub enabled: Arc<dyn Fn() -> bool + Send + Sync>,
     /// `supervision.roll`.
@@ -260,7 +260,7 @@ fn put(key: impl Into<String>, row: &impl JsonRow) -> HealOp {
     HealOp::put_roll(key.into(), row.to_json())
 }
 
-pub struct RollCoordinator {
+pub(crate) struct RollCoordinator {
     project: String,
     store: Arc<dyn HealStore>,
     seams: RollSeams,
@@ -440,6 +440,7 @@ impl RollCoordinator {
     }
 
     /// The asks to stop every lane, in landing order.
+    #[cfg(test)]
     pub fn stops(&self) -> Result<Vec<StopRow>, RollError> {
         Ok(Rows::load(self.store.as_ref())?
             .stops
@@ -467,6 +468,7 @@ impl RollCoordinator {
     /// A person agrees to the ask of change `seq`: from then on every lane stops at its job
     /// boundary. Refused unless `via` is a person at a window; an ask agreed to or applied
     /// already is answered as it is.
+    #[cfg(test)]
     pub fn agree(&self, seq: u64, via: Agreement<'_>) -> Result<StopRow, RollError> {
         if !self.enabled() {
             return Err(RollError::SupervisionOff);
@@ -1136,10 +1138,12 @@ impl RollCoordinator {
         Ok(Rows::load(self.store.as_ref())?.changes)
     }
 
+    #[cfg(test)]
     pub fn canary(&self) -> Result<Option<CanaryRow>, RollError> {
         Ok(Rows::load(self.store.as_ref())?.canary)
     }
 
+    #[cfg(test)]
     pub fn fleet(&self) -> Result<Option<CommitAt>, RollError> {
         Ok(Rows::load(self.store.as_ref())?.fleet)
     }
@@ -1362,7 +1366,7 @@ fn remarked(row: &ChangeRow, mark: &MarkRow) -> ChangeRow {
 }
 
 /// The lanes' definition policy over the roll coordinator.
-pub struct RollPolicy(pub Arc<RollCoordinator>);
+pub struct RollPolicy(pub(crate) Arc<RollCoordinator>);
 
 impl JobDefinitionPolicy for RollPolicy {
     fn commit_for_job(&self, lane: Option<&LaneId>, master: &str) -> JobCommit {
@@ -1372,7 +1376,7 @@ impl JobDefinitionPolicy for RollPolicy {
 }
 
 /// The job hook that records each job's commit and tells the canary of its end.
-pub struct RollJobHook(pub Arc<RollCoordinator>);
+pub struct RollJobHook(pub(crate) Arc<RollCoordinator>);
 
 impl JobHook for RollJobHook {
     fn before_job(
@@ -1416,7 +1420,7 @@ impl JobHook for RollJobHook {
 /// The routing table's commit through the roll coordinator; another project's is its verified
 /// commit.
 pub struct RollRouting {
-    pub coordinator: Arc<RollCoordinator>,
+    pub(crate) coordinator: Arc<RollCoordinator>,
     /// The routing table's path, relative to the definitions folder.
     pub table: Rc<dyn Fn(&App) -> String>,
 }
@@ -1598,7 +1602,7 @@ fn roll_of_run(hub: &RollHub, run: &str, cx: &App) -> Option<Arc<RollCoordinator
 /// canary events and `roll:` commands through the process's hub ([`install_roll_seams`]), it
 /// classifies what landed while no writer did, and classifies again on every new verified commit
 /// of `events`, until another coordinator replaces it or the writer moves away.
-pub fn install_roll(
+pub(crate) fn install_roll(
     coordinator: Arc<RollCoordinator>,
     events: Option<mpsc::UnboundedReceiver<RepoEvent>>,
     cx: &mut App,

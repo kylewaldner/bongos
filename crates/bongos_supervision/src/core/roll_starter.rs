@@ -17,7 +17,7 @@ use crate::supervision_settings::RollSettings;
 
 /// What a roll coordinator is built over, as the heal wiring last read it of the app.
 #[derive(Clone)]
-pub struct RollInputs {
+pub(crate) struct RollInputs {
     /// The repository of an open project whose writer this process holds.
     pub repo: Arc<dyn Fn(&str) -> Option<ProjectRepo> + Send + Sync>,
     /// `supervision.enabled`.
@@ -36,7 +36,7 @@ pub struct RollInputs {
 }
 
 /// Starts, stops and installs the roll for the heal wiring.
-pub struct RollStarter {
+pub(crate) struct RollStarter {
     /// Makes and installs the roll coordinator of a project when it has none yet, and starts its
     /// rollout. Main thread; supervision on.
     pub start: Box<dyn Fn(&RollInputs, &str, &mut App)>,
