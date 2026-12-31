@@ -163,17 +163,13 @@ where
     };
     // The history of the failing registered tests feeds the rate threshold; an unreadable
     // history counts as empty, so it never hides a failure.
-    let signatures: Vec<String> = record
+    let ids: Vec<FlakeId> = record
         .failing
         .iter()
-        .filter(|key| {
-            registry
-                .lookup(&FlakeId::new(&record.check, key), Platform::default())
-                .is_some()
-        })
-        .map(|key| Registry::signature(&FlakeId::new(&record.check, key), Platform::default()))
+        .map(|key| FlakeId::new(&record.check, key))
+        .filter(|id| registry.lookup(id, Platform::default()).is_some())
         .collect();
-    let history = history_for(failed.writer, signatures.iter().map(String::as_str));
+    let history = history_for(failed.writer, &ids);
     let skipped = near_limit(&failed, &registry, &policy);
     let tips = match tip_phase(&failed, &registry, &policy, &history, &skipped, &mut rerun).await {
         Some(tips) => tips,

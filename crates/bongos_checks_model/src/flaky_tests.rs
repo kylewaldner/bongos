@@ -473,10 +473,8 @@ fn a_registered_test_over_the_rate_threshold_is_not_accepted() {
     );
 
     let registry = registry(&["a"]);
-    let history: FlakeHistory = BTreeMap::from([(
-        Registry::signature(&FlakeId::new("unit", "a"), Platform::default()),
-        vec![true, true, true, false],
-    )]);
+    let history: FlakeHistory =
+        BTreeMap::from([(FlakeId::new("unit", "a"), vec![true, true, true, false])]);
     let failing = keys(&["a"]);
     let verdicts = run(
         &failing,
@@ -511,7 +509,8 @@ fn rows_list_each_entry_with_its_item_state_and_recent_flakes() {
     let items = BTreeMap::from([(slow.clone(), ItemStatus::Claimed)]);
     let mut outcomes = vec![false; 16];
     outcomes.extend([true, true, true, true]);
-    let histories: FlakeHistory = BTreeMap::from([(slow.clone(), outcomes)]);
+    let histories: FlakeHistory =
+        BTreeMap::from([(FlakeId::new("unit", "crate::a::slow"), outcomes)]);
 
     let listed = rows(&registry, &items, &histories);
 

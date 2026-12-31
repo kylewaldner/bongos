@@ -27,7 +27,7 @@ use gpui::{BorrowAppContext as _, TestAppContext};
 use serde_json::{Value, json};
 use settings::SettingsStore;
 
-use crate::detached_task::{EphemeralTask, open, parse_history};
+use crate::detached_task::{EphemeralTask, FrozenOutcomes, open, parse_history};
 use crate::detached_task_tests::{linked_tree, stateless};
 use crate::engine::{Refusal, RunChecksRequest};
 use crate::engine_tests::{TASK, World, finish, settle_until};
@@ -338,7 +338,7 @@ async fn a_frozen_history_over_the_threshold_is_not_accepted_as_the_same_run_is_
         .expect("a frozen history");
     assert_eq!(
         parse_history(&frozen).unwrap(),
-        FlakeHistory::from([(signature("suite"), recent.clone())])
+        FrozenOutcomes::from([(signature("suite"), recent.clone())])
     );
     // No task, nothing frozen; an unknown task cannot be placed.
     assert_eq!(
@@ -659,8 +659,9 @@ fn evidence_of(queue: &FakeQueue, item: &str) -> Vec<String> {
 }
 
 fn suite_history(world: &World) -> Vec<bool> {
-    history_for(&world.writer(), [signature("suite").as_str()])
-        .remove(&signature("suite"))
+    let id = FlakeId::new("suite", "billing::retry");
+    history_for(&world.writer(), [&id])
+        .remove(&id)
         .unwrap_or_default()
 }
 
@@ -1321,7 +1322,7 @@ async fn a_project_runs_frozen_history_over_the_threshold_is_not_accepted_as_loc
         .expect("a frozen history");
     assert_eq!(
         parse_history(&frozen).unwrap(),
-        FlakeHistory::from([(signature("suite"), recent.clone())])
+        FrozenOutcomes::from([(signature("suite"), recent.clone())])
     );
     // An unknown set cannot be placed; with the setting off nothing is frozen.
     let mut unknown = with.clone();

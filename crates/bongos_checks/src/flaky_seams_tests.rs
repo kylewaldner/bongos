@@ -19,6 +19,7 @@ fn sighting() -> Sighting {
         evidence: "r1".to_string(),
         first_time: true,
         note: None,
+        platform: bongos_checks_model::flaky::Platform::default(),
     }
 }
 
