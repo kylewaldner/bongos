@@ -62,7 +62,7 @@ use crate::heal_starter::{HealEngine, HealWorkingCopies};
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
 use crate::router_seams::{EnvironmentSink, INBOX_KIND, InboxAlert, InboxSink};
 use crate::router_store::SUPERVISION_NAMESPACE;
-use crate::supervision_participant::Clock;
+use crate::watch::supervision_participant::Clock;
 
 const ALERT_PREFIX: &str = "supervision/alert/";
 /// The watcher whose alerts stop a try instead of starting a heal.

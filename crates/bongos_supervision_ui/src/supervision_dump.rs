@@ -22,11 +22,11 @@ use crate::supervision_view::{SupervisionView, lines_of};
 use bongos_supervision::SupervisionSettings;
 use bongos_supervision::sections::SupervisionSections;
 use bongos_supervision::settings_rows::settings_rows;
-use bongos_supervision::supervision_participant::system_clock;
 use bongos_supervision::supervision_source::{
     SupervisionSource, compatibility_missing, only_source,
 };
-use bongos_supervision::watcher_host::HostPaths;
+use bongos_supervision::watch::supervision_participant::system_clock;
+use bongos_supervision::watch::watcher_host::HostPaths;
 use bongos_supervision::writer_wiring::SupervisionWriter;
 
 actions!(

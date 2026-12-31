@@ -22,8 +22,8 @@ pub use bongos_supervision::heal_promote_engine::{
     COPY_QUESTION, NO_LANDED_HEAL_MESSAGE, copy_diff, copy_diff_path, heal_in_front, parse_choice,
     parse_yes, promote_heal_of, run_promote,
 };
-use bongos_supervision::supervision_participant::system_clock;
 use bongos_supervision::supervision_source::SupervisionSource;
+use bongos_supervision::watch::supervision_participant::system_clock;
 
 pub(crate) fn promote_action(
     workspace: &mut Workspace,

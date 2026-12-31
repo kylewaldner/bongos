@@ -10,7 +10,7 @@ use bongos_supervision_model::compat::{DECLARATION_FILE, Declaration as CompatDe
 use bongos_supervision_model::watchers::{self, BUILTINS};
 
 use crate::heal_rows::{has_symlink, safe_relative};
-use crate::watcher_folder::{SHIPPED_DECLARATIONS, WATCHERS_FOLDER, declaration_name};
+use crate::watch::watcher_folder::{SHIPPED_DECLARATIONS, WATCHERS_FOLDER, declaration_name};
 
 /// A file to write into a working copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,12 +53,12 @@ fn checked(edit: FileEdit) -> Result<FileEdit, String> {
     let declaration = watchers::parse(&file, &edit.text).map_err(|errors| {
         errors
             .iter()
-            .map(|e| crate::watcher_folder::describe(&e.kind))
+            .map(|e| crate::watch::watcher_folder::describe(&e.kind))
             .collect::<Vec<_>>()
             .join("; ")
     })?;
     match declaration.validate().first() {
-        Some(error) => Err(crate::watcher_folder::describe(&error.kind)),
+        Some(error) => Err(crate::watch::watcher_folder::describe(&error.kind)),
         None => Ok(edit),
     }
 }

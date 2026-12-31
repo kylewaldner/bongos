@@ -22,7 +22,7 @@ use crate::router_seams::{
 };
 use crate::router_store::{RouterCommit, RouterRows, RouterStore, StateWriterStore, StoredOffset};
 use crate::toast_tracker::ToastTracker;
-use crate::watcher_host::HostPaths;
+use crate::watch::watcher_host::HostPaths;
 
 const T0: Timestamp = 1_800_000_000_000;
 const MINUTE: Timestamp = 60_000;

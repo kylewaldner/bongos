@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use bongos_project_repo::{Git, Location, StateStore};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 
-use crate::watcher_folder::WATCHERS_FOLDER;
-use crate::watcher_host::DefinitionReader;
+use crate::watch::watcher_folder::WATCHERS_FOLDER;
+use crate::watch::watcher_host::DefinitionReader;
 
 /// Reads `watchers/` at the verified commit of the project at `location`.
 pub struct VerifiedDefinitions {

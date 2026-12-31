@@ -28,8 +28,8 @@ use bongos_supervision_model::watchers::{Builtin, Declaration, Severity, Target,
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::watcher_folder;
-use crate::watcher_scripts::{self, ScriptJob, ScriptRunner};
+use crate::watch::watcher_folder;
+use crate::watch::watcher_scripts::{self, ScriptJob, ScriptRunner};
 
 /// The files of the watcher host, under `<project folder>/state/watchers`.
 #[derive(Debug, Clone, PartialEq, Eq)]

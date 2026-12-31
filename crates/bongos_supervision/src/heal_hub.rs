@@ -12,7 +12,7 @@ use crate::hand_off::HandOffRun;
 use crate::heal_coordinator::Coordinator;
 use crate::roll_coordinator::RollCoordinator;
 use crate::router_seams::{HealAlertSink, HealingPolicy};
-use crate::supervision_participant::RouterWiring;
+use crate::watch::supervision_participant::RouterWiring;
 
 /// Makes the coordinator of a project; `None` when this process does not hold its writer.
 pub type CoordinatorFactory = Arc<dyn Fn(&str) -> Option<Arc<Coordinator>> + Send + Sync>;

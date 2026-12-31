@@ -41,7 +41,9 @@ use crate::heal_hub::HealHubGlobal;
 use crate::roll_rollout::Agreement;
 use crate::sections::{DeclaredWatcher, LaneCounts, SectionsInput, SupervisionSections};
 use crate::supervision_rows::SupervisionRows;
-use crate::watcher_folder::{WATCHERS_FOLDER, check_declaration, declaration_name, describe};
+use crate::watch::watcher_folder::{
+    WATCHERS_FOLDER, check_declaration, declaration_name, describe,
+};
 
 /// What the view reads and what its keys send.
 pub trait SupervisionSource {
@@ -226,7 +228,7 @@ pub const SILENT_INTERVALS: i64 = 3;
 /// old. A host that has not passed yet is starting, not silent; with no live work no host need run.
 pub fn host_silent_at(
     live: bool,
-    record: Option<&crate::watcher_host::HostRecord>,
+    record: Option<&crate::watch::watcher_host::HostRecord>,
     now: Timestamp,
     interval_ms: i64,
 ) -> bool {
@@ -269,7 +271,7 @@ impl StoreSupervision {
 
     /// Whether the project's watcher host is silent now ([`host_silent_at`]).
     fn host_silent(&self, now: Timestamp, cx: &App) -> bool {
-        let paths = crate::watcher_host::HostPaths::new(&self.repo.location().state);
+        let paths = crate::watch::watcher_host::HostPaths::new(&self.repo.location().state);
         let live = std::fs::read_to_string(paths.snapshot())
             .ok()
             .and_then(|text| Snapshot::from_json(&text).ok())
@@ -474,7 +476,7 @@ impl SupervisionSource for StoreSupervision {
     }
 
     fn watch_snapshot(&self) -> Option<Snapshot> {
-        let paths = crate::watcher_host::HostPaths::new(&self.repo.location().state);
+        let paths = crate::watch::watcher_host::HostPaths::new(&self.repo.location().state);
         Snapshot::from_json(&std::fs::read_to_string(paths.snapshot()).ok()?).ok()
     }
 
@@ -592,7 +594,7 @@ pub fn write_hand_off_of(project: &str, cx: &App) -> Result<PathBuf> {
         })?;
     write_hand_off(
         &StoreSupervision::new(repo),
-        crate::supervision_participant::system_clock()(),
+        crate::watch::supervision_participant::system_clock()(),
         cx,
     )
 }

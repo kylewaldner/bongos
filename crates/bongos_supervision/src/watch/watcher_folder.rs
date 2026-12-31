@@ -19,47 +19,47 @@ pub const WATCHERS_FOLDER: &str = "watchers";
 pub const SHIPPED_DECLARATIONS: [ShippedFile; 11] = [
     ShippedFile {
         path: "watchers/stall.toml",
-        contents: include_str!("../assets/watchers/stall.toml"),
+        contents: include_str!("../../assets/watchers/stall.toml"),
     },
     ShippedFile {
         path: "watchers/dead-process.toml",
-        contents: include_str!("../assets/watchers/dead-process.toml"),
+        contents: include_str!("../../assets/watchers/dead-process.toml"),
     },
     ShippedFile {
         path: "watchers/halt.toml",
-        contents: include_str!("../assets/watchers/halt.toml"),
+        contents: include_str!("../../assets/watchers/halt.toml"),
     },
     ShippedFile {
         path: "watchers/low-disk.toml",
-        contents: include_str!("../assets/watchers/low-disk.toml"),
+        contents: include_str!("../../assets/watchers/low-disk.toml"),
     },
     ShippedFile {
         path: "watchers/missing-drive.toml",
-        contents: include_str!("../assets/watchers/missing-drive.toml"),
+        contents: include_str!("../../assets/watchers/missing-drive.toml"),
     },
     ShippedFile {
         path: "watchers/heartbeat.toml",
-        contents: include_str!("../assets/watchers/heartbeat.toml"),
+        contents: include_str!("../../assets/watchers/heartbeat.toml"),
     },
     ShippedFile {
         path: "watchers/queue-exhausted.toml",
-        contents: include_str!("../assets/watchers/queue-exhausted.toml"),
+        contents: include_str!("../../assets/watchers/queue-exhausted.toml"),
     },
     ShippedFile {
         path: "watchers/waiting-too-long.toml",
-        contents: include_str!("../assets/watchers/waiting-too-long.toml"),
+        contents: include_str!("../../assets/watchers/waiting-too-long.toml"),
     },
     ShippedFile {
         path: "watchers/stuck-holder.toml",
-        contents: include_str!("../assets/watchers/stuck-holder.toml"),
+        contents: include_str!("../../assets/watchers/stuck-holder.toml"),
     },
     ShippedFile {
         path: "watchers/overrun.toml",
-        contents: include_str!("../assets/watchers/overrun.toml"),
+        contents: include_str!("../../assets/watchers/overrun.toml"),
     },
     ShippedFile {
         path: "watchers/starved.toml",
-        contents: include_str!("../assets/watchers/starved.toml"),
+        contents: include_str!("../../assets/watchers/starved.toml"),
     },
 ];
 

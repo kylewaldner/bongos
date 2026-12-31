@@ -18,8 +18,8 @@ use workspace::Workspace;
 use crate::heal_command::HealCommand;
 use crate::supervision_commands::{send_and_say, show_text, show_toast, source_or_toast};
 use bongos_supervision::SupervisionSettings;
-use bongos_supervision::supervision_participant::system_clock;
 use bongos_supervision::supervision_source::SupervisionSource as _;
+use bongos_supervision::watch::supervision_participant::system_clock;
 
 actions!(
     overrun,

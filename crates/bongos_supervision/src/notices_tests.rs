@@ -23,7 +23,7 @@ use crate::router_store::{RouterCommit, RouterRows, RouterStore};
 use crate::sections::{SectionsInput, SupervisionSections};
 use crate::sections_tests::T0;
 use crate::supervision_rows::SupervisionRows;
-use crate::watcher_host::HostPaths;
+use crate::watch::watcher_host::HostPaths;
 
 #[derive(Default)]
 struct MemoryStore(Mutex<RouterRows>);

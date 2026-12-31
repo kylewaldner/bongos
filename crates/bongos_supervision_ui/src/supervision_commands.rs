@@ -25,9 +25,9 @@ use crate::heal_command::{HealCommand, OFF_MESSAGE};
 use crate::supervision_view::{Section, show_supervision_view};
 use bongos_supervision::SupervisionSettings;
 use bongos_supervision::declaration_edit::{FileEdit, WatcherSource, watch_add, watch_stop};
-use bongos_supervision::supervision_participant::system_clock;
 use bongos_supervision::supervision_source::{StoreSupervision, SupervisionSource, only_source};
-use bongos_supervision::watcher_folder::{SHIPPED_DECLARATIONS, WATCHERS_FOLDER};
+use bongos_supervision::watch::supervision_participant::system_clock;
+use bongos_supervision::watch::watcher_folder::{SHIPPED_DECLARATIONS, WATCHERS_FOLDER};
 
 actions!(
     supervision,

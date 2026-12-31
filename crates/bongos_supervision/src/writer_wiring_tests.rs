@@ -22,8 +22,8 @@ use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
 use crate::SupervisionSettings;
-use crate::supervision_participant::SnapshotSource as _;
-use crate::watcher_host::HostPaths;
+use crate::watch::supervision_participant::SnapshotSource as _;
+use crate::watch::watcher_host::HostPaths;
 use crate::writer_wiring::{EngineSnapshotSource, SupervisionWriter, init_writer, lifecycle_of};
 
 const PROJECT: &str = "project-1";

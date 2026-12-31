@@ -42,7 +42,7 @@ use crate::alert_router::notices_path;
 use crate::heal_error::HealError;
 use crate::router_seams::{ClientPresence, DesktopNotifier, FixQueueFiler, InboxAlert, InboxSink};
 use crate::router_store::{RouterCommit, RouterStore};
-use crate::watcher_host::write_atomic;
+use crate::watch::watcher_host::write_atomic;
 
 /// The inbox item kind of a promotion notice.
 pub const PROMOTION_KIND: &str = "supervision-promotion";

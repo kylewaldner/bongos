@@ -296,7 +296,7 @@ fn each_agent_try_of_a_heal_run_is_told_once_with_its_tier_and_notes() {
         "{\"type\":\"a\"}\n{\"type\":\"b\"}\n",
     )
     .unwrap();
-    let mut record = crate::snapshot_writer_tests::definition(RUN, false);
+    let mut record = crate::watch::snapshot_writer_tests::definition(RUN, false);
     record.node_tiers = vec![NodeTier {
         node: "fix".into(),
         tier: "standard".into(),
@@ -362,7 +362,7 @@ fn the_project_heal_layer_is_read_from_the_heal_table() {
 #[test]
 fn the_watcher_host_is_silent_only_while_work_is_live_and_it_stopped_passing() {
     use crate::supervision_source::host_silent_at;
-    use crate::watcher_host::HostRecord;
+    use crate::watch::watcher_host::HostRecord;
 
     let record = |last_pass| HostRecord {
         pid: 1,

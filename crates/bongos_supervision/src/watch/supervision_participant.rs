@@ -1,7 +1,7 @@
 //! The writer participant of supervision: while this process holds a project's writer and
 //! `supervision.enabled` is on, it writes the project's watch snapshot every
 //! `supervision.watch.interval_seconds` and keeps the project's watcher host running (see
-//! [`crate::snapshot_writer`]).
+//! [`crate::watch::snapshot_writer`]).
 //!
 //! - `started`: the first snapshot, a live watcher host adopted or, while a run or lane is live,
 //!   one started; then the snapshot timer.
@@ -30,7 +30,7 @@ use bongos_supervision_model::router::WakeMode;
 
 use crate::alert_router::{Router, RouterConfig, RouterSeams, lock_router, run_pass};
 use crate::router_store::RouterStore;
-use crate::snapshot_writer::{
+use crate::watch::snapshot_writer::{
     Observed, ProgramHostSpawner, SnapshotWriter, SystemLiveness, WriterConfig, WriterIdentity,
     WriterSeams,
 };
@@ -520,7 +520,7 @@ impl SupervisionParticipant {
 /// A spawner that only says why it cannot start a host.
 struct FailingSpawner(String);
 
-impl crate::snapshot_writer::HostSpawner for FailingSpawner {
+impl crate::watch::snapshot_writer::HostSpawner for FailingSpawner {
     fn spawn(&self, _project_id: &str) -> Result<(), String> {
         Err(self.0.clone())
     }

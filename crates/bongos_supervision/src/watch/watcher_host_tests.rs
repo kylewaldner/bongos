@@ -17,11 +17,11 @@ use bongos_workflow::runner_program::{Interpreter, ProgramRunner};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::watcher_folder::{self, SHIPPED_DECLARATIONS};
-use crate::watcher_host::{
+use crate::watch::watcher_folder::{self, SHIPPED_DECLARATIONS};
+use crate::watch::watcher_host::{
     DefinitionReader, HostConfig, HostPaths, Probe, Seams, StartError, WatcherHost,
 };
-use crate::watcher_scripts::{ProgramScripts, ScriptJob, ScriptRunner};
+use crate::watch::watcher_scripts::{ProgramScripts, ScriptJob, ScriptRunner};
 
 /// A fixed point in time; the host never reads a clock of its own.
 const T0: Timestamp = 1_800_000_000_000;
@@ -193,7 +193,10 @@ fn a_crash_between_a_line_and_its_state_repeats_the_line_as_again() {
         .with_fault(Box::new(|watcher| watcher == "halt"));
     let mut crashing = crashing;
     let error = crashing.pass(T0).expect_err("the fault stops the pass");
-    assert_eq!(error, crate::watcher_host::PassError::Fault("halt".into()));
+    assert_eq!(
+        error,
+        crate::watch::watcher_host::PassError::Fault("halt".into())
+    );
     let before: Vec<AlertLine> = fixture
         .alerts()
         .into_iter()
@@ -380,7 +383,7 @@ fn first_use_runs_every_shipped_declaration() {
     shipped.sort();
     assert_eq!(shipped.len(), 11);
     assert_eq!(ran, shipped);
-    let record: crate::watcher_host::HostRecord = serde_json::from_str(
+    let record: crate::watch::watcher_host::HostRecord = serde_json::from_str(
         &std::fs::read_to_string(fixture.paths.host_json()).expect("host.json"),
     )
     .expect("host.json parses");
@@ -1013,7 +1016,7 @@ fn two_concurrent_atomic_writes_of_one_file_both_succeed_and_leave_one_whole_pay
             let path = &path;
             scope.spawn(move || {
                 for _ in 0..20 {
-                    crate::watcher_host::write_atomic(path, payload.as_bytes()).unwrap();
+                    crate::watch::watcher_host::write_atomic(path, payload.as_bytes()).unwrap();
                 }
             });
         }
@@ -1031,7 +1034,7 @@ fn two_concurrent_atomic_writes_of_one_file_both_succeed_and_leave_one_whole_pay
 fn an_atomic_write_into_a_missing_directory_creates_it() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("one").join("two").join("snapshot.json");
-    crate::watcher_host::write_atomic(&path, b"{}").unwrap();
+    crate::watch::watcher_host::write_atomic(&path, b"{}").unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
 }
 
@@ -1044,10 +1047,10 @@ fn an_atomic_write_gives_a_new_file_the_mode_file_create_gives_and_keeps_an_exis
     let reference = dir.path().join("reference");
     std::fs::File::create(&reference).unwrap();
     let path = dir.path().join("snapshot.json");
-    crate::watcher_host::write_atomic(&path, b"1").unwrap();
+    crate::watch::watcher_host::write_atomic(&path, b"1").unwrap();
     assert_eq!(mode_of(&path), mode_of(&reference));
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
-    crate::watcher_host::write_atomic(&path, b"2").unwrap();
+    crate::watch::watcher_host::write_atomic(&path, b"2").unwrap();
     assert_eq!(mode_of(&path), 0o100640);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "2");
 }

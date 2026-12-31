@@ -12,7 +12,7 @@ use bongos_supervision_model::snapshot::Timestamp;
 
 use crate::sections::{HealingState, SupervisionSections, is_unacted_alert, wake_label};
 use crate::supervision_rows::SupervisionRows;
-use crate::watcher_host::write_atomic;
+use crate::watch::watcher_host::write_atomic;
 
 /// The folder of the state folder a hand-off is written in.
 pub const HAND_OFF_FOLDER: &str = "supervision";

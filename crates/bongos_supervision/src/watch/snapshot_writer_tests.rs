@@ -23,15 +23,15 @@ use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
 use crate::SupervisionSettings;
-use crate::snapshot_writer::{
+use crate::watch::snapshot_writer::{
     HostAction, HostSpawner, Liveness, Observed, ObservedRun, RESTART_LIMIT_KEY, RESTARTED_KEY,
     SnapshotWriter, WriterConfig, WriterIdentity, WriterSeams,
 };
-use crate::supervision_participant::{SnapshotSource, SupervisionParticipant};
-use crate::watcher_host::{
+use crate::watch::supervision_participant::{SnapshotSource, SupervisionParticipant};
+use crate::watch::watcher_host::{
     DefinitionReader, HostConfig, HostPaths, HostRecord, Probe, Seams, WatcherHost,
 };
-use crate::watcher_scripts::{ScriptJob, ScriptRunner};
+use crate::watch::watcher_scripts::{ScriptJob, ScriptRunner};
 
 /// A fixed point in time; nothing here reads a clock of its own.
 const T0: Timestamp = 1_800_000_000_000;
