@@ -673,6 +673,26 @@ fn heal_never_safe_change_marked_safe_is_landed_again_without_the_mark() {
 }
 
 #[test]
+fn heal_refusal_of_another_check_naming_the_mark_keeps_the_mark() {
+    let (fixture, _) = requested(true);
+    let end = event(
+        &fixture,
+        LandingEvent::Refused {
+            reasons: vec![
+                "checks: the compatibility-mark check passed but the build failed".into(),
+            ],
+        },
+    );
+    assert!(matches!(&end, HealEnd::Escalated { .. }), "{end:?}");
+    let landing = fixture
+        .coordinator
+        .active_heal("build")
+        .unwrap()
+        .and_then(|active| active.landing);
+    assert!(!landing.is_some_and(|landing| landing.mark_dropped));
+}
+
+#[test]
 fn heal_other_refusal_escalates_and_leaves_a_proposal() {
     let (fixture, _) = requested(false);
     let end = event(

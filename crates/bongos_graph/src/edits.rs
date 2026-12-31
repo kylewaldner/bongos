@@ -748,7 +748,10 @@ fn landing_end(event: LandingEvent) -> Option<LandingResult> {
             reasons: reasons.into_iter().map(LandingRefusal::relayed).collect(),
         }),
         LandingEvent::Conflict { files } => Some(LandingResult::Conflict { files }),
-        LandingEvent::Ended { reason } if reason == bongos_project_repo::LANDING_ABANDONED => {
+        LandingEvent::Ended { .. }
+            if bongos_project_repo::LandingEnd::of_event(&event)
+                == Some(bongos_project_repo::LandingEnd::Abandoned) =>
+        {
             Some(LandingResult::Abandoned)
         }
         LandingEvent::Ended { reason } => Some(LandingResult::NoVerdict {
