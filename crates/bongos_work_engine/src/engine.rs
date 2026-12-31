@@ -2,7 +2,7 @@
 //! crate) and the views. The engine modules are `changes_engine`, `code_root`,
 //! `move_commands_engine`, `oneoffs_engine`, `opening`, `overview`, `project_repos`,
 //! `projects_engine`, `rebase_engine`, `ref_watch`, `registry_engine`, `repositories_engine`,
-//! `root_engine`, `root_resolvers`, `seams`, `settings`, `start_hooks`, `store`,
+//! `root_engine`, `seam_types`, `settings`, `store`,
 //! `worktrees_engine` and this one; `engine_seam_tests` checks that none of them names a UI crate
 //! or a view module. `gpui` is not a UI crate here: the engine keeps its state in entities and
 //! globals and runs on gpui's executors. The old modules (`changes`, `move_commands`, `oneoffs`,

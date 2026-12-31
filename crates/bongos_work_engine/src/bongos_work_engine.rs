@@ -3,7 +3,6 @@
 //! move, one-off and project engines), the project opening seam, the worktree root resolvers, the
 //! task start hooks and the wait arrival lookups. Nothing here depends on a UI crate.
 
-pub mod blockers_engine;
 pub mod branch_sync;
 pub mod changes_engine;
 pub mod code_root;
@@ -28,10 +27,8 @@ pub mod ref_watch;
 pub mod registry_engine;
 pub mod repositories_engine;
 pub mod root_engine;
-pub mod root_resolvers;
-pub mod seams;
+pub mod seam_types;
 pub mod settings;
-pub mod start_hooks;
 pub mod store;
 pub mod wait_arrival;
 pub mod worktrees_engine;
@@ -49,7 +46,6 @@ use ::settings::Settings as _;
 use fs::Fs;
 use gpui::{App, AppContext as _};
 
-pub use blockers_engine::{BlockerSource, BlockerSources, Standing};
 pub use code_root::code_root;
 pub use engine::KVP_NAMESPACE;
 pub use oneoffs_engine::{ensure_oneoffs_project_headless, oneoffs_project_top};
@@ -60,8 +56,15 @@ pub use opening::{
 pub use project_repos::{
     LandingVerdict, LandingWatch, OpenProjectRepos, project_repo_of, watch_landings,
 };
+pub use registry_engine::{
+    BlockerSources, DefinitionWriters, ProjectSources, TaskStartHooks, WorkEngineExtensions,
+    WorktreeRootResolvers,
+};
 pub use root_engine::{GlobalWorkStore, WorkDirs, central_worktrees_dir};
-pub use seams::{ProjectSource, WriteOutcome};
+pub use seam_types::{
+    BlockerSource, ChangeId, DefinitionWriter, ProjectSource, Standing, StartHookFailure,
+    TaskStartHook, TaskStarted, WorktreeRootResolver, WriteOutcome, failure_message,
+};
 pub use settings::WorkSettings;
 pub use store::{Stats, WorkStore, WorkStoreEvent, WriteError};
 pub use worktrees_engine::start_task_headless;
