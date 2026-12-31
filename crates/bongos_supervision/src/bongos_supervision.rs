@@ -162,7 +162,7 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     // The check works in the heal run's working copy of a project this process holds the writer
     // of, read through the app's heal wiring.
     let heal = heal::heal_wiring::HealContext::global(cx);
-    heal::heal_check::register_heal_check(Arc::new(heal::heal_wiring::RepoHealCheck(heal)), cx);
+    heal::heal_check::register_heal_check(Arc::new(heal::heal_wiring::HealPorts::new(heal)), cx);
     install_roll_wiring(cx);
     heal::heal_host_command::install(Rc::new(roll_host_command), cx);
     heal::progress_input::register(cx);

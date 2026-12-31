@@ -9,7 +9,7 @@
 //!
 //! The values the methods carry live here too, so heal and roll both reach them through `core`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
@@ -19,6 +19,8 @@ use bongos_supervision_model::FileSet;
 use bongos_supervision_model::bounds::EffectiveHeal;
 use bongos_supervision_model::brief::BriefInput;
 use bongos_supervision_model::heal::ActiveHeal;
+use bongos_supervision_model::heal_run::TestsReport;
+use bongos_supervision_model::protected::ProtectedSection;
 use bongos_supervision_model::roll::{RerunRow, StopRow};
 use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::snapshot::Timestamp;
@@ -101,6 +103,28 @@ pub(crate) struct HealerCopy {
     pub clean: bool,
     /// Commits on the copy's branch beyond the commit it was made from.
     pub commits_beyond_base: u32,
+}
+
+/// A heal run's working copy committed by its check: the commit, and the definitions on master
+/// and in the commit (paths relative to `definitions/`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CheckTrees {
+    pub commit: String,
+    pub master: FileSet,
+    pub change: FileSet,
+}
+
+/// What the check of a heal run reads of the project.
+#[derive(Debug, Clone)]
+pub(crate) struct CheckContext {
+    /// The protected section (built in, with the project's additions).
+    pub section: ProtectedSection,
+    /// The folder (under `workflows/`) of the healed workflow, when it is known.
+    pub healed: Option<String>,
+    /// The routing table's path relative to `definitions/`, when it is inside it.
+    pub routing_table: Option<String>,
+    /// The shared-state globs of the compatibility declaration.
+    pub shared: Vec<String>,
 }
 
 /// The failure a heal is about.
@@ -346,6 +370,21 @@ pub trait EnginePort: Send + Sync {
     fn commit_for_rerun(&self, project: &str, lane: Option<&str>) -> RerunCommit;
     /// Whether `commit` includes the commit `landed`.
     fn includes(&self, project: &str, commit: &str, landed: &str) -> bool;
+
+    // The `heal-check` built-in, in the heal run `run`'s working copy (the project is the run's).
+
+    /// The working copy of heal run `run` when the engine gave the check's try none.
+    fn check_copy(&self, run: &str) -> Option<PathBuf>;
+    /// What the check of `run` reads of the project.
+    fn check_context(&self, run: &str, copy: &Path) -> Result<CheckContext, HealError>;
+    /// Commits the working copy `copy` of `run`.
+    fn commit_check(&self, run: &str, copy: &Path) -> Result<CheckTrees, HealError>;
+    /// The problems `workflow: validate` finds in `workflows/<dir>` of the working copy, with
+    /// the working copy as the project layer.
+    fn validate_copy(&self, copy: &Path, dir: &str) -> Vec<String>;
+    /// Runs the cases of `workflows/<dir>` of `copy` in test mode on `commit`, skipping live
+    /// ones.
+    fn check_tests(&self, run: &str, copy: &Path, commit: &str, dir: &str) -> TestsReport;
 
     // Hand-started runs and verification.
 

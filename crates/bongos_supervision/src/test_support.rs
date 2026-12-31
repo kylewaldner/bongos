@@ -2,7 +2,7 @@
 //! shared fakes of the two ports, [`FakeProject`] and [`FakeEngine`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
@@ -13,6 +13,7 @@ use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
 use bongos_supervision_model::bounds::{AppHeal, EffectiveHeal, ProjectHeal, effective};
 use bongos_supervision_model::brief::BriefInput;
 use bongos_supervision_model::heal::{ActiveHeal, Trigger};
+use bongos_supervision_model::heal_run::TestsReport;
 use bongos_supervision_model::roll::{RerunRow, StopRow};
 use bongos_supervision_model::router::{AlertRow, AlertState, RoutedTo};
 use bongos_supervision_model::snapshot::Timestamp;
@@ -27,8 +28,8 @@ use gpui::App;
 
 use crate::core::heal_error::HealError;
 use crate::core::ports::{
-    ChangeNow, EnginePort, HealChange, HealFailure, HealRunRecord, HealerCopy, Landing,
-    LandingDetails, ProjectPort, SharedHealBudget,
+    ChangeNow, CheckContext, CheckTrees, EnginePort, HealChange, HealFailure, HealRunRecord,
+    HealerCopy, Landing, LandingDetails, ProjectPort, SharedHealBudget,
 };
 use crate::core::project_reads;
 use crate::core::rerun::{RerunCommit, RetryRefusal};
@@ -787,6 +788,19 @@ pub(crate) struct EngineHooks {
     pub cost_usd: Option<Arc<dyn Fn(&str) -> f64 + Send + Sync>>,
     /// `set_heals(job, heals)`.
     pub set_heals: Option<Arc<dyn Fn(&str, u32) -> Result<(), HealError> + Send + Sync>>,
+    /// `check_copy(run)`; without it no run has one.
+    pub check_copy: Option<Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>>,
+    /// `check_context(run, copy)`; without it the context cannot be read.
+    pub check_context:
+        Option<Arc<dyn Fn(&str, &Path) -> Result<CheckContext, HealError> + Send + Sync>>,
+    /// `commit_check(run, copy)`; without it the copy cannot be committed.
+    pub commit_check:
+        Option<Arc<dyn Fn(&str, &Path) -> Result<CheckTrees, HealError> + Send + Sync>>,
+    /// `validate_copy(copy, dir)`; without it the definition on disk is checked, with no rule
+    /// for `needs`.
+    pub validate_copy: Option<Arc<dyn Fn(&Path, &str) -> Vec<String> + Send + Sync>>,
+    /// `check_tests(run, copy, commit, dir)`; without it every workflow is untested.
+    pub check_tests: Option<Arc<dyn Fn(&str, &Path, &str, &str) -> TestsReport + Send + Sync>>,
 }
 
 /// The shared fake of [`EnginePort`]: records every call in order and answers from its
@@ -957,6 +971,47 @@ impl EnginePort for FakeEngine {
             return set(job, heals);
         }
         self.refusals.check("set_heals")
+    }
+
+    fn check_copy(&self, run: &str) -> Option<PathBuf> {
+        self.calls.push("check_copy", &[run]);
+        self.hooks().check_copy.and_then(|copy| copy(run))
+    }
+
+    fn check_context(&self, run: &str, copy: &Path) -> Result<CheckContext, HealError> {
+        self.calls
+            .push("check_context", &[run, &copy.to_string_lossy()]);
+        match self.hooks().check_context {
+            Some(context) => context(run, copy),
+            None => Err(HealError::NoEngine),
+        }
+    }
+
+    fn commit_check(&self, run: &str, copy: &Path) -> Result<CheckTrees, HealError> {
+        self.calls
+            .push("commit_check", &[run, &copy.to_string_lossy()]);
+        match self.hooks().commit_check {
+            Some(commit) => commit(run, copy),
+            None => Err(HealError::NoEngine),
+        }
+    }
+
+    fn validate_copy(&self, copy: &Path, dir: &str) -> Vec<String> {
+        self.calls
+            .push("validate_copy", &[&copy.to_string_lossy(), dir]);
+        match self.hooks().validate_copy {
+            Some(validate) => validate(copy, dir),
+            None => crate::heal::heal_check::validate_in_copy(copy, dir, None),
+        }
+    }
+
+    fn check_tests(&self, run: &str, copy: &Path, commit: &str, dir: &str) -> TestsReport {
+        self.calls
+            .push("check_tests", &[run, &copy.to_string_lossy(), commit, dir]);
+        match self.hooks().check_tests {
+            Some(tests) => tests(run, copy, commit, dir),
+            None => TestsReport::Untested,
+        }
     }
 
     fn job_history(&self, project: &str) -> Result<Vec<JobRow>, HealError> {

@@ -7,19 +7,18 @@
 //! `{ verdict: pass | fail | protected, untested, review, problems, refusals }`, where `review`
 //! says whether the change is reviewed one tier up.
 //!
-//! What needs the project and the engine (the commit, the trees, the test runs) is the
-//! [`HealCheckWork`] seam; the decision is the model's pure [`evaluate`].
+//! What needs the project and the engine (the commit, the trees, the test runs) is asked of the
+//! engine port's check methods ([`EnginePort::check_context`] and the ones after it); the
+//! decision is the model's pure [`evaluate`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
-use bongos_supervision_model::FileSet;
 use bongos_supervision_model::heal_run::{
     CheckInput, CheckOutput, ReviewRaising, TestsReport, changed_paths, evaluate,
 };
-use bongos_supervision_model::protected::ProtectedSection;
 use bongos_workflow::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 use bongos_workflow::definitions::check_definition_in;
 use bongos_workflow::runtime::Finish;
@@ -28,55 +27,13 @@ use bongos_workflow_model::{
 };
 use gpui::App;
 
+use crate::core::heal_error::HealError;
+pub(crate) use crate::core::ports::{CheckContext, CheckTrees};
+use crate::core::ports::EnginePort;
 use crate::heal::heal_starter::WORKFLOWS_DIR;
 
 /// The `use` name of the built-in.
 pub(crate) const HEAL_CHECK: &str = "heal-check";
-
-/// The working copy committed: its commit, and the definitions on master and in the commit
-/// (paths relative to `definitions/`).
-#[derive(Debug, Clone, Default)]
-pub(crate) struct CheckTrees {
-    pub commit: String,
-    pub master: FileSet,
-    pub change: FileSet,
-}
-
-/// What the check reads of the project for one heal run.
-#[derive(Debug, Clone)]
-pub(crate) struct CheckContext {
-    /// The protected section (built in, with the project's additions).
-    pub section: ProtectedSection,
-    /// The folder (under `workflows/`) of the healed workflow, when it is known.
-    pub healed: Option<String>,
-    /// The routing table's path relative to `definitions/`, when it is inside it.
-    pub routing_table: Option<String>,
-    /// The shared-state globs of the compatibility declaration.
-    pub shared: Vec<String>,
-}
-
-/// What the check does in the project and the engine.
-pub(crate) trait HealCheckWork: Send + Sync {
-    /// The working copy of heal run `run` when the engine gave the try none.
-    fn working_copy(&self, run: &str) -> Option<PathBuf>;
-    /// What the check of `run` reads of the project.
-    fn context(&self, run: &str, copy: &Path) -> Result<CheckContext, String>;
-    /// Commits the working copy `copy`.
-    fn commit(&self, run: &str, copy: &Path) -> Result<CheckTrees, String>;
-    /// The problems `workflow: validate` finds in `workflows/<dir>` of the working copy, with
-    /// the working copy as the project layer. The default checks the definition on disk, with
-    /// [`Self::needs`].
-    fn validate(&self, copy: &Path, dir: &str) -> Vec<String> {
-        validate_in_copy(copy, dir, self.needs())
-    }
-    /// The installed rules' rule for a node's `needs`; `None` while no contributor declares it
-    /// (pools off), when `needs` is refused.
-    fn needs(&self) -> Option<NodeKeyRule> {
-        None
-    }
-    /// Runs the cases of `workflows/<dir>` in test mode on `commit`, skipping live ones.
-    fn tests(&self, run: &str, copy: &Path, commit: &str, dir: &str) -> TestsReport;
-}
 
 /// The errors `workflow: validate` reports for `workflows/<dir>` of the working copy `copy`,
 /// with `needs` as the rule for a node's `needs`.
@@ -144,19 +101,19 @@ fn merge(reports: Vec<TestsReport>) -> Option<TestsReport> {
 /// The check of heal run `run` in the working copy `copy`. An error is a failure of the try
 /// (the copy could not be committed or the project read), not a verdict.
 pub(crate) fn run_check(
-    work: &dyn HealCheckWork,
+    work: &dyn EnginePort,
     run: &str,
     copy: &Path,
-) -> Result<CheckOutput, String> {
-    let context = work.context(run, copy)?;
-    let trees = work.commit(run, copy)?;
+) -> Result<CheckOutput, HealError> {
+    let context = work.check_context(run, copy)?;
+    let trees = work.commit_check(run, copy)?;
     let paths = changed_paths(&trees.master, &trees.change);
     let workflows = changed_workflows(&paths);
     let mut validation = Vec::new();
     for dir in &workflows {
         let file = format!("{WORKFLOWS_DIR}/{dir}/workflow.toml");
         if trees.change.get(&file).is_some() {
-            validation.extend(work.validate(copy, dir));
+            validation.extend(work.validate_copy(copy, dir));
         }
     }
     let raising = ReviewRaising {
@@ -182,7 +139,7 @@ pub(crate) fn run_check(
         }
         merge(
             dirs.iter()
-                .map(|dir| work.tests(run, copy, &trees.commit, dir))
+                .map(|dir| work.check_tests(run, copy, &trees.commit, dir))
                 .collect(),
         )
     };
@@ -204,13 +161,13 @@ struct Tries {
 
 /// The built-in node. Each try runs on its own thread (or wherever `spawn` puts it).
 pub(crate) struct HealCheckNode {
-    work: Arc<dyn HealCheckWork>,
+    work: Arc<dyn EnginePort>,
     spawn: Spawn,
     tries: Arc<Mutex<Tries>>,
 }
 
 impl HealCheckNode {
-    pub fn new(work: Arc<dyn HealCheckWork>) -> Self {
+    pub fn new(work: Arc<dyn EnginePort>) -> Self {
         Self::with_spawn(
             work,
             Arc::new(|job| {
@@ -225,7 +182,7 @@ impl HealCheckNode {
     }
 
     /// With the place each try runs (a test runs it at once).
-    pub fn with_spawn(work: Arc<dyn HealCheckWork>, spawn: Spawn) -> Self {
+    pub fn with_spawn(work: Arc<dyn EnginePort>, spawn: Spawn) -> Self {
         Self {
             work,
             spawn,
@@ -243,7 +200,7 @@ impl BuiltinNode for HealCheckNode {
         let copy = start
             .binding
             .map(|binding| binding.worktree.path.clone())
-            .or_else(|| self.work.working_copy(start.run))
+            .or_else(|| self.work.check_copy(start.run))
             .ok_or_else(|| {
                 Failure::new(
                     FailureReason::WorktreeUnavailable,
@@ -264,7 +221,7 @@ impl BuiltinNode for HealCheckNode {
                 Err(error) => Err(Failure::new(
                     FailureReason::ProgramExitedNonzero,
                     Some(key.clone()),
-                    error,
+                    error.to_string(),
                 )),
             };
             let finish = Finish {
@@ -300,7 +257,7 @@ impl BuiltinNode for HealCheckNode {
     }
 }
 
-/// Registers `heal-check` with `work`.
-pub(crate) fn register_heal_check(work: Arc<dyn HealCheckWork>, cx: &mut App) {
+/// Registers `heal-check`, working through the engine port `work`.
+pub(crate) fn register_heal_check(work: Arc<dyn EnginePort>, cx: &mut App) {
     BuiltinNodes::register(HEAL_CHECK, Arc::new(HealCheckNode::new(work)), cx);
 }
