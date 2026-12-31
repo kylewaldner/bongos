@@ -524,7 +524,7 @@ fn a_persons_landed_edit_is_in_the_next_brief_and_the_oldest_entries_are_compact
     let edited = format!("{text}- a person: never rename the summary field\n");
     *armed.learning.master.lock().unwrap() = Some(edited);
     let fakes = Fakes::new(Some(TABLE));
-    fakes.brief_input.lock().unwrap().notes = "a stale copy".into();
+    fakes.brief(|input| input.notes = "a stale copy".into());
     let starter = fakes.starter().with_learning(armed.learning);
     let brief = starter.brief(PROJECT, &heal());
     assert!(

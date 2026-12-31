@@ -128,8 +128,8 @@ fn before_the_first_publish_the_seams_answer_as_an_empty_read(cx: &mut TestAppCo
         }
     );
     assert_eq!(context.timer_interval(), TIMER_MAX);
-    let project = ContextProject(context.clone());
-    assert_eq!(project.table("ghost"), None);
+    let project = HealPorts::new(context.clone());
+    assert_eq!(project.routing_table("ghost"), None);
     assert_eq!(
         project.unattended("ghost"),
         bongos_workflow::ProjectUnattended::FALLBACK
