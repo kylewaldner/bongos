@@ -46,9 +46,9 @@ use gpui::{App, Global};
 use settings::Settings as _;
 
 use crate::core::heal_error::HealError;
+use crate::core::heal_hub::HealHubGlobal;
 use crate::core::heal_store::StateWriterHealStore;
 use crate::heal::estimate_writer::read_entries;
-use crate::heal::heal_hub::HealHubGlobal;
 use crate::heal::heal_wiring::{HealContext, MainQueue};
 use crate::roll::roll_rollout::INBOX_SOURCE;
 use crate::router::alert_router::RouterSeams;
@@ -844,6 +844,7 @@ pub fn init_writer(window: bool, cx: &mut App) {
     // (`crate::roll::roll_wiring`), installed before any lanes are made.
     // The window flag is set before `install`, whose background coordinator build reads it once.
     crate::heal::heal_wiring::HealContext::global(cx).set_window(window);
+    crate::install_roll_wiring(cx);
     let context = crate::heal::heal_wiring::install(cx);
     // The fix queue follows the hosted settings: remade each time they are read (and differ).
     let fix_queue = Arc::new(HostedFixQueue::default());

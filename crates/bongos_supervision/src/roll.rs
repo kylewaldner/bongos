@@ -1,5 +1,6 @@
 pub mod roll_coordinator;
 pub mod roll_error;
+pub mod roll_hub;
 pub mod roll_mark;
 pub mod roll_rollout;
 pub mod roll_wiring;

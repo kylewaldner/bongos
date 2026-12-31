@@ -14,8 +14,7 @@ use bongos_project_repo_model::layout::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-/// The `kv` namespace of the heal coordinator's rows.
-pub const HEAL_NAMESPACE: &str = "heal";
+pub use crate::core::heal_store::HEAL_NAMESPACE;
 
 /// The key of the row a heal's change was created with: `changes/<change id>`.
 pub fn change_key(change_id: &str) -> String {
