@@ -355,6 +355,7 @@ pub(crate) fn landing_message(name: &str, result: &LandingResult) -> String {
             format!("Checks of {name}: {}", lines.join("; "))
         }
         LandingResult::Refused { reasons } => {
+            let reasons: Vec<String> = reasons.iter().map(ToString::to_string).collect();
             format!("{name} was not landed: {}", reasons.join("; "))
         }
         LandingResult::Conflict { files } => format!(

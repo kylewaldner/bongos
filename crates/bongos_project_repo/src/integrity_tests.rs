@@ -282,7 +282,7 @@ fn a_planted_row_whose_amendments_differ_from_its_signed_statement_waits() {
         repo.abandon_now(&change_id, start()).await.unwrap();
         assert_eq!(landing.await.unwrap(), LandingResult::Abandoned);
         match event {
-            LandingEvent::Waiting { reason, .. } => reason,
+            LandingEvent::Waiting { reason, .. } => reason.to_string(),
             _ => unreachable!(),
         }
     });
@@ -360,7 +360,7 @@ fn a_key_retired_while_the_change_waits_no_longer_verifies_its_approval() {
         repo.abandon_now(&change_id, start()).await.unwrap();
         assert_eq!(landing.await.unwrap(), LandingResult::Abandoned);
         match event {
-            LandingEvent::Waiting { reason, .. } => reason,
+            LandingEvent::Waiting { reason, .. } => reason.to_string(),
             _ => unreachable!(),
         }
     });

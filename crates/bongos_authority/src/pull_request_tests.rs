@@ -103,6 +103,7 @@ async fn open(remote: &Remote, forge: &Arc<FakePullRequests>, cx: &TestAppContex
 fn sent_number(result: LandingResult) -> u64 {
     match result {
         LandingResult::NoVerdict { reason } => reason
+            .to_string()
             .strip_prefix(&format!("{SENT_AS_PULL_REQUEST} #"))
             .unwrap_or_else(|| panic!("not sent as a pull request: {reason}"))
             .parse()
@@ -124,7 +125,11 @@ async fn a_refused_change_pushes_no_branch_and_opens_no_request(cx: &mut TestApp
         .await;
     match engine.land(&copy).await {
         LandingResult::Refused { reasons } => {
-            assert!(reasons.iter().any(|reason| reason.contains("not today")))
+            assert!(
+                reasons
+                    .iter()
+                    .any(|reason| reason.to_string().contains("not today"))
+            )
         }
         other => panic!("expected a refusal, got {other:?}"),
     }
@@ -348,8 +353,10 @@ async fn a_branch_moved_by_someone_else_is_not_pushed_over(cx: &mut TestAppConte
 
     match engine.land(&copy).await {
         LandingResult::NoVerdict { reason } => assert!(
-            reason.contains("holds commits this change does not contain")
-                && reason.contains(&copy.branch),
+            reason
+                .to_string()
+                .contains("holds commits this change does not contain")
+                && reason.to_string().contains(&copy.branch),
             "unexpected reason: {reason}"
         ),
         other => panic!("expected no verdict, got {other:?}"),
@@ -727,11 +734,7 @@ async fn a_document_write_is_refused_on_an_authority_that_lands_by_pull_request(
     match engine.land(&copy).await {
         LandingResult::Refused { reasons } => assert_eq!(
             reasons,
-            vec![
-                "a document write lands only where the landing engine merges it itself, and \
-                 this project lands by pull request"
-                    .to_string()
-            ]
+            vec![bongos_project_repo::LandingRefusal::DocumentByPullRequest]
         ),
         other => panic!("expected a refusal, got {other:?}"),
     }

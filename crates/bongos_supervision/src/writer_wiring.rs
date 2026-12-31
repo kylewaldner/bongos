@@ -47,6 +47,7 @@ use settings::Settings as _;
 
 use crate::alert_router::RouterSeams;
 use crate::estimate_writer::read_entries;
+use crate::heal_error::HealError;
 use crate::heal_hub::HealHubGlobal;
 use crate::heal_store::StateWriterHealStore;
 use crate::heal_wiring::{HealContext, MainQueue};
@@ -715,19 +716,21 @@ impl FixQueueFiler for HostedFixQueue {
         sinks.get(project).map(|sink| sink.queue.clone())
     }
 
-    fn file(&self, project: &str, stop: &StopFacts) -> Result<Filed, String> {
+    fn file(&self, project: &str, stop: &StopFacts) -> Result<Filed, HealError> {
         let sink = {
             let sinks = self.sinks.lock().unwrap_or_else(|error| error.into_inner());
             sinks.get(project).map(|sink| sink.sink.clone())
         };
         let Some(sink) = sink else {
-            return Err(format!("self-healing is off for {project}"));
+            return Err(HealError::SelfHealingOffFor {
+                project: project.to_string(),
+            });
         };
         let mut sink = sink.lock().unwrap_or_else(|error| error.into_inner());
-        sink.file(stop)
+        sink.file(stop).map_err(HealError::StopRefused)
     }
 
-    fn fire_triggers(&self, project: &str, stop: &StopFacts) -> Result<Vec<StopFired>, String> {
+    fn fire_triggers(&self, project: &str, stop: &StopFacts) -> Result<Vec<StopFired>, HealError> {
         let triggers = {
             let triggers = self
                 .triggers
@@ -739,7 +742,7 @@ impl FixQueueFiler for HostedFixQueue {
             return Ok(Vec::new());
         };
         let mut triggers = triggers.lock().unwrap_or_else(|error| error.into_inner());
-        triggers.fire(stop)
+        triggers.fire(stop).map_err(HealError::StopRefused)
     }
 }
 
@@ -769,7 +772,7 @@ pub struct MaildirInbox {
 }
 
 impl InboxSink for MaildirInbox {
-    fn deliver(&self, project: &str, item: &InboxAlert) -> Result<(), String> {
+    fn deliver(&self, project: &str, item: &InboxAlert) -> Result<(), HealError> {
         let Some(root) = (self.root)() else {
             log::debug!(
                 "supervision: the inbox is off; {} of {project} kept in notices.md",
@@ -780,7 +783,7 @@ impl InboxSink for MaildirInbox {
         maildir::ensure_layout(&root)
             .and_then(|()| maildir::deliver(&root, &inbox_item(project, item)))
             .map(|_| ())
-            .map_err(|error| format!("delivering to the inbox: {error}"))
+            .map_err(HealError::InboxDelivery)
     }
 }
 

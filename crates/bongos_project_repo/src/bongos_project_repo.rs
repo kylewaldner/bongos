@@ -35,6 +35,7 @@ mod locations;
 mod master;
 mod move_coordinator;
 mod moves;
+mod outcome;
 mod peer;
 mod pins;
 mod project_values;
@@ -47,6 +48,7 @@ mod remove;
 mod remove_checks;
 mod remove_exec;
 mod remove_paths;
+mod repo_error;
 mod restore;
 pub mod router;
 mod rules;
@@ -67,9 +69,8 @@ pub use add_existing::{AddExistingRequest, AddExistingSource, AddedProject};
 pub use adoption::{ADOPTED_APPROVALS_NAMESPACE, AdoptionRow};
 pub use amending::KEEPS_AMENDING;
 pub use approval::{
-    APPROVALS_DEFERRED, ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalRow, ChatTaskLookup,
-    MOVE_NEEDS_A_SIGNATURE, MOVE_ROLLBACK_NAMESPACE, NEEDS_A_SIGNED_APPROVAL, NEEDS_A_WINDOW,
-    OwnSubtreeHook, PresignedRefused,
+    ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalRow, ChatTaskLookup,
+    MOVE_NEEDS_A_SIGNATURE, MOVE_ROLLBACK_NAMESPACE, OwnSubtreeHook, PresignedRefused,
 };
 pub use approval_audit::{
     ADOPTED_MERGE_DIFFERS, AUDIT_PROGRESS_EVERY, ApprovalAudit, AuditedLanding,
@@ -142,11 +143,10 @@ pub use history::{AuthorFilter, EndedState, HistoryEntry, HistoryFilter, MAX_HIS
 pub use host_boundary::HostBoundary;
 pub use integrity::{ApprovalSigners, ApprovalVerifiers, NeedsSignature};
 pub use landing::{
-    ALREADY_LANDING, COMPATIBILITY_SAFE_LINE, COMPATIBILITY_STOP_LINE, DEFAULT_SECRET_PATTERNS,
-    LANDED_ON_REMOTE, LANDING_ABANDONED, LANDING_LOCK_HELD_BY, LandMode, LandOptions, LandRequest,
-    LandingEvent, LandingResult, MAIN_DIVERGED, MAIN_REF, MASTER_IS_SPLIT, RepoEvent,
-    SENT_AS_PULL_REQUEST, UNSAVED_EDITS, WAITING_MASTER_SPLIT, parse_compatibility_line,
-    take_compatibility_line,
+    COMPATIBILITY_SAFE_LINE, COMPATIBILITY_STOP_LINE, DEFAULT_SECRET_PATTERNS, LANDED_ON_REMOTE,
+    LANDING_ABANDONED, LANDING_LOCK_HELD_BY, LandMode, LandOptions, LandRequest, LandingEvent,
+    LandingResult, MAIN_DIVERGED, MAIN_REF, MASTER_IS_SPLIT, RepoEvent, SENT_AS_PULL_REQUEST,
+    UNSAVED_EDITS, WAITING_MASTER_SPLIT, parse_compatibility_line, take_compatibility_line,
 };
 pub use landing_checks::{
     AmendingCheck, CheckInput, CheckKindParser, CheckRegistry, FolderValidator, FolderValidatorFn,
@@ -162,6 +162,7 @@ pub use master::{
 };
 pub use move_coordinator::{MoveCoordinator, MoveOutcome};
 pub use moves::{MOVE_CLAIMS_NAMESPACE, MOVES_NAMESPACE, MovePhase, MoveRecord, MoveRole};
+pub use outcome::{CheckFailure, LandingEnd, LandingRefusal, LandingWait, MASTER_MOVED_PREFIX};
 pub use peer::{ClientKind, PeerIdentity, peer_identity};
 pub use pins::PinGuard;
 pub use project_values::{
@@ -172,8 +173,8 @@ pub use project_values::{
 pub use protected::hosted_settings_refusal;
 pub use quick_edit::{
     LANDING_MARK, NOT_LANDED_MARK, QUICK_EDIT_APPROVAL_GONE, QUICK_EDIT_APPROVAL_WAIT,
-    QUICK_EDIT_NEEDS_A_SIGNATURE, QUICK_EDITS_NAMESPACE, QuickEdit, QuickEditStarted,
-    STALE_SNAPSHOT, check_fresh, written_tasks,
+    QUICK_EDIT_NEEDS_A_SIGNATURE, QUICK_EDITS_NAMESPACE, QuickEdit, QuickEditStarted, check_fresh,
+    written_tasks,
 };
 pub use record_checks::{
     RECORD_APPENDS_NAMESPACE, RECORD_CHANGED, RECORD_CONFINED_CHECK, RECORD_UNCHANGED_CHECK,
@@ -190,6 +191,7 @@ pub use remove::{
 pub use remove_checks::{LiveWriter, PlanError, RemoveFacts, plan_removal};
 pub use remove_exec::{CHANGED_SINCE_LISTING, execute_removal};
 pub use remove_paths::{is_within, resolve as resolve_path};
+pub use repo_error::RepoError;
 pub use restore::{
     FORMAT_KIND, FORMAT_VERSION, MissingRunRecord, MissingWorktree, NamespaceChange,
     REMOTE_STATE_REF, REPLACED_DIR, RUN_RECORD_MISSING, RestoreCandidate, RestoreCandidates,
@@ -286,6 +288,8 @@ mod locations_tests;
 mod master_tests;
 #[cfg(test)]
 mod moves_tests;
+#[cfg(test)]
+mod outcome_tests;
 #[cfg(test)]
 mod peer_tests;
 #[cfg(test)]

@@ -15,6 +15,7 @@ use futures::{FutureExt as _, StreamExt as _};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
+use crate::LandingWait;
 use crate::approval::PersonGrant;
 use crate::check_fakes::FakeAmender;
 use crate::landing::{LandingRecord, ProbePoint};
@@ -24,8 +25,8 @@ use crate::test_support::{
 };
 use crate::{
     ApprovalHook, ApprovalInput, ApprovalOpinion, AutomaticRule, ClientKind, HostBoundary,
-    LandMode, LandRequest, LandingEvent, LandingResult, NEEDS_A_WINDOW, OwnSubtreeHook,
-    PeerIdentity, PersonClaim, ProjectRepo, RepoCommand, StateApplyHooks,
+    LandMode, LandRequest, LandingEvent, LandingResult, OwnSubtreeHook, PeerIdentity, PersonClaim,
+    ProjectRepo, RepoCommand, RepoError, StateApplyHooks,
 };
 
 pub(crate) type Landing = futures::future::Fuse<BoxFuture<'static, Result<LandingResult>>>;
@@ -74,7 +75,7 @@ pub(crate) async fn until_event(
 }
 
 pub(crate) fn waits_for_approval(event: &LandingEvent) -> bool {
-    matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"))
+    matches!(event, LandingEvent::Waiting { reason, .. } if reason.to_string().starts_with("waiting for approval"))
 }
 
 /// Lands `change_id` with no person's grant until it waits for approval and returns the reason
@@ -104,7 +105,7 @@ fn waits_in(repo: &ProjectRepo, change_id: &str, mut landing: Landing) -> String
         "an unapproved change moved master"
     );
     match reason {
-        LandingEvent::Waiting { reason, .. } => reason,
+        LandingEvent::Waiting { reason, .. } => reason.to_string(),
         _ => unreachable!(),
     }
 }
@@ -397,7 +398,7 @@ fn an_amendment_that_trips_a_protected_section_hook_waits_for_a_person() {
         )
         .await;
         assert!(
-            matches!(&event, LandingEvent::Waiting { reason, .. } if reason.contains("protected-section: the change touches the protected section")),
+            matches!(&event, LandingEvent::Waiting { reason, .. } if reason.to_string().contains("protected-section: the change touches the protected section")),
             "{event:?}"
         );
         assert_eq!(
@@ -673,7 +674,7 @@ fn a_forged_person_author_in_the_changes_table_waits_for_project_approve() {
         assert_eq!(
             event,
             LandingEvent::Waiting {
-                reason: "waiting for approval: no person approved this version of the change; run project: approve".to_string(),
+                reason: crate::LandingWait::relayed("waiting for approval: no person approved this version of the change; run project: approve".to_string()),
                 approvals: 0,
             }
         );
@@ -773,7 +774,7 @@ fn project_land_on_a_change_waiting_for_approval_approves_it() {
         assert_eq!(
             again,
             LandingResult::NoVerdict {
-                reason: crate::ALREADY_LANDING.to_string()
+                reason: LandingWait::AlreadyLanding
             }
         );
         landing.await.unwrap()
@@ -832,7 +833,7 @@ fn a_cloned_context_carries_no_attestation_and_approves_nothing() {
         bongos_project_repo_model::AuthorKind::Person
     );
     let error = block_on(repo.approve(&copy.change_id, clone.clone(), start())).unwrap_err();
-    assert_eq!(error.to_string(), NEEDS_A_WINDOW);
+    assert_eq!(error.to_string(), RepoError::NeedsWindow.to_string());
     let error = block_on(repo.land_as_person(
         &copy.change_id,
         request("clone", &clone.author),
@@ -840,7 +841,7 @@ fn a_cloned_context_carries_no_attestation_and_approves_nothing() {
         start(),
     ))
     .unwrap_err();
-    assert_eq!(error.to_string(), NEEDS_A_WINDOW);
+    assert_eq!(error.to_string(), RepoError::NeedsWindow.to_string());
     // Taken once, the attestation is gone.
     let mut once = keyboard();
     assert!(once.take_attestation().is_some());
@@ -863,7 +864,7 @@ fn project_approve_without_a_window_is_refused() {
         WorkContext::new("x", at).with_author(Author::workflow("run 1")),
     ] {
         let error = block_on(repo.approve(&copy.change_id, ctx, start())).unwrap_err();
-        assert_eq!(error.to_string(), NEEDS_A_WINDOW);
+        assert_eq!(error.to_string(), RepoError::NeedsWindow.to_string());
     }
     // A command from the command-line client cannot approve either.
     let boundary = HostBoundary::new(repo.clone());
@@ -920,6 +921,55 @@ fn the_host_keeps_a_person_claim_only_from_a_verified_window() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].basis, ApprovalBasis::PersonApprove);
     assert_eq!(rows[0].signed, None);
+}
+
+#[test]
+fn a_window_land_of_a_change_the_host_already_lands_is_told_its_wait_not_that_it_ended() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let author = Author::agent("chat 1");
+    let copy = new_copy(&repo, "amber-otter-0001", &author);
+    add_task(&copy, "alpha", "a1");
+    let seen = Arc::new(Mutex::new(None));
+    {
+        let repo_in_probe = repo.clone();
+        let seen = seen.clone();
+        repo.set_probe(Arc::new(move |point, change| {
+            let repo = repo_in_probe.clone();
+            let seen = seen.clone();
+            async move {
+                if point == ProbePoint::InQueue {
+                    let author = Author::agent("chat 1");
+                    let window = PeerIdentity::for_test(4242, ClientKind::Window, true);
+                    let command = RepoCommand::Land {
+                        change_id: change,
+                        request: request("again", &author),
+                        person: None,
+                    };
+                    let reply = HostBoundary::new(repo)
+                        .accept_now(command, &window, start())
+                        .await;
+                    *seen.lock() = Some(reply.unwrap());
+                }
+                false
+            }
+            .boxed()
+        }));
+    }
+    let result = block_on(land_as(
+        &repo,
+        &copy.change_id,
+        request("first", &author),
+        start(),
+    ))
+    .unwrap();
+    landed(result);
+    let reply = seen.lock().clone();
+    let Some(crate::RepoReply::Waiting { change_id, reason }) = reply else {
+        panic!("the second land was not told to wait: {reply:?}");
+    };
+    assert_eq!(change_id, copy.change_id);
+    assert_eq!(reason, LandingWait::AlreadyLanding.to_string());
 }
 
 #[test]
@@ -1188,8 +1238,12 @@ fn a_declared_workflow_check_with_the_amending_phase_editing_the_policy_is_refus
         panic!("expected a refusal, got {result:?}");
     };
     assert!(
-        reasons.iter().any(|reason| reason.starts_with("schema:")
-            && reason.contains("landing check loosen-approval: phase \"amending\" is not allowed")),
+        reasons
+            .iter()
+            .map(ToString::to_string)
+            .any(|reason| reason.starts_with("schema:")
+                && reason
+                    .contains("landing check loosen-approval: phase \"amending\" is not allowed")),
         "{reasons:?}"
     );
     assert_eq!(main_commit(&repo), before);
@@ -1238,7 +1292,7 @@ fn an_amending_check_writing_outside_definitions_gives_no_verdict() {
     ))
     .unwrap();
     assert!(
-        matches!(&result, LandingResult::NoVerdict { reason } if reason.contains("outside") && reason.contains("notes.txt")),
+        matches!(&result, LandingResult::NoVerdict { reason } if reason.to_string().contains("outside") && reason.to_string().contains("notes.txt")),
         "{result:?}"
     );
     assert_eq!(main_commit(&repo), before);
@@ -1404,7 +1458,10 @@ fn approving_here_is_refused_while_approvals_are_deferred() {
     assert!(!repo.approvals_here());
 
     let error = block_on(repo.approve(&copy.change_id, keyboard(), start())).unwrap_err();
-    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert_eq!(
+        error.to_string(),
+        crate::RepoError::ApprovalsDeferred.to_string()
+    );
 
     let window = PeerIdentity::for_test(4242, ClientKind::Window, true);
     assert!(window.may_attest_person());
@@ -1422,7 +1479,7 @@ fn approving_here_is_refused_while_approvals_are_deferred() {
     ))
     .unwrap_err();
     assert!(
-        format!("{error:#}").contains(crate::APPROVALS_DEFERRED),
+        format!("{error:#}").contains(&crate::RepoError::ApprovalsDeferred.to_string()),
         "{error:#}"
     );
     assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
@@ -1452,7 +1509,10 @@ fn project_land_writes_no_approval_while_approvals_are_deferred() {
         start(),
     ))
     .unwrap_err();
-    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert_eq!(
+        error.to_string(),
+        crate::RepoError::ApprovalsDeferred.to_string()
+    );
     assert!(repo.approvals(&own.change_id).unwrap().is_empty());
     assert_eq!(main_commit(&repo), before);
     assert_eq!(repo.change(&own.change_id).unwrap().unwrap().state, state);
@@ -1466,7 +1526,10 @@ fn project_land_writes_no_approval_while_approvals_are_deferred() {
         start(),
     ))
     .unwrap_err();
-    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert_eq!(
+        error.to_string(),
+        crate::RepoError::ApprovalsDeferred.to_string()
+    );
     assert!(repo.approvals(&own.change_id).unwrap().is_empty());
 
     // The definitions change of a handoff back to this engine is the one land whose approval is
@@ -1780,7 +1843,7 @@ fn the_change_turning_unattended_approvals_on_is_judged_by_masters_value() {
     add_task(&copy, "alpha", "a1");
     let outcome = approval_check(&repo, &copy.change_id, &workflow);
     assert!(
-        matches!(&outcome, crate::CheckOutcome::NoVerdict { reason, .. } if reason.contains(crate::APPROVALS_DEFERRED)),
+        matches!(&outcome, crate::CheckOutcome::NoVerdict { reason, .. } if reason.contains(&crate::RepoError::ApprovalsDeferred.to_string())),
         "{outcome:?}"
     );
 
@@ -1828,7 +1891,10 @@ fn unattended_approvals_leave_held_refused_and_non_job_changes_waiting() {
         reason.contains("outside the run's declared scope"),
         "{reason}"
     );
-    assert!(reason.contains(crate::APPROVALS_DEFERRED), "{reason}");
+    assert!(
+        reason.contains(&crate::RepoError::ApprovalsDeferred.to_string()),
+        "{reason}"
+    );
 
     let unattributed = Author::unattributed("script");
     let copy = new_copy(&repo, "dry-finch-0003", &unattributed);
@@ -1838,7 +1904,10 @@ fn unattended_approvals_leave_held_refused_and_non_job_changes_waiting() {
         &copy.change_id,
         engine_request("script", &unattributed),
     );
-    assert!(reason.contains(crate::APPROVALS_DEFERRED), "{reason}");
+    assert!(
+        reason.contains(&crate::RepoError::ApprovalsDeferred.to_string()),
+        "{reason}"
+    );
 
     let claimed: Author = toml::from_str(&format!(
         "kind = \"person\"\nname = \"{}\"\n",
@@ -1852,7 +1921,10 @@ fn unattended_approvals_leave_held_refused_and_non_job_changes_waiting() {
     let copy = new_copy(&repo, "eager-gull-0004", &claimed);
     add_task(&copy, "delta", "d1");
     let reason = waits_for_a_person(&repo, &copy.change_id, engine_request("claimed", &claimed));
-    assert!(reason.contains(crate::APPROVALS_DEFERRED), "{reason}");
+    assert!(
+        reason.contains(&crate::RepoError::ApprovalsDeferred.to_string()),
+        "{reason}"
+    );
 
     // The protected-section hook holds a healer's change.
     repo.add_approval_hook(Arc::new(DeferredHold));
@@ -1895,7 +1967,7 @@ fn with_unattended_approvals_off_or_unreadable_a_jobs_change_waits_as_deferred()
             waits_for_a_person(&repo, &copy.change_id, engine_request("agent", &agent)),
             format!(
                 "waiting for approval: no own-subtree rule approved it; {}; run project: approve",
-                crate::APPROVALS_DEFERRED
+                crate::RepoError::ApprovalsDeferred
             ),
             "{index}"
         );

@@ -557,6 +557,6 @@ fn heal_lane_row_and_roll_lane_row_are_written_in_one_writer_transaction() {
     // The lane's job is another run: the lanes' record refuses, and the roll row of the same
     // transaction is not written either.
     let error = store.commit(&lane_ops("r-other", "c2")).unwrap_err();
-    assert!(error.contains("r-other"), "{error}");
+    assert!(error.to_string().contains("r-other"), "{error}");
     assert_eq!(read(&store), (Some("c1".into()), Some("c1".into())));
 }

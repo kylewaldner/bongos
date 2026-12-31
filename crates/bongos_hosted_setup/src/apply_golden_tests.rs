@@ -457,7 +457,7 @@ const GOLDEN: &[Golden] = &[
             "disable bongos-dispatch.yml: disabled",
             "disable bongos-timer.yml: disabled",
             "bongos-verify.yml dispatched on owner/project (main) with nonce n-once",
-            "verify: PENDING, dispatched with nonce n-once",
+            "verify: PENDING, dispatched with nonce n-once; the verify job is still running; github: status and github: switch accept the record when it lands",
             "requirement not known: last verify (bongos): no verify result is recorded",
         ],
         stderr: &[],
@@ -495,7 +495,7 @@ fn a_default_branch_that_requires_no_check_does_not_stop_the_verify() {
         output
             .stdout
             .iter()
-            .any(|l| l == "verify: PENDING, dispatched with nonce n-nocheck"),
+            .any(|l| l == "verify: PENDING, dispatched with nonce n-nocheck; the verify job is still running; github: status and github: switch accept the record when it lands"),
         "{output:?}"
     );
 }

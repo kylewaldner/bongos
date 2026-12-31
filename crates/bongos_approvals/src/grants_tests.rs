@@ -300,7 +300,10 @@ fn a_grant_is_refused_while_approvals_are_deferred() {
     .unwrap_err();
 
     assert_eq!(refused, GrantError::Deferred);
-    assert_eq!(refused.to_string(), bongos_project_repo::APPROVALS_DEFERRED);
+    assert_eq!(
+        refused.to_string(),
+        bongos_project_repo::RepoError::ApprovalsDeferred.to_string()
+    );
     assert!(host.sent.lock().unwrap().is_empty());
     assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
 }
@@ -341,4 +344,12 @@ fn a_refused_marker_grants_nothing() {
     ))
     .unwrap();
     assert_eq!(host.sent.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn deferred_grant_refusal_text_is_pinned() {
+    assert_eq!(
+        GrantError::Deferred.to_string(),
+        "approvals are deferred under github authority; release the task by hand at a window"
+    );
 }

@@ -39,6 +39,7 @@ use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Severity, Target, To};
 
 use crate::alert_router::notices_path;
+use crate::heal_error::HealError;
 use crate::router_seams::{ClientPresence, DesktopNotifier, FixQueueFiler, InboxAlert, InboxSink};
 use crate::router_store::{RouterCommit, RouterStore};
 use crate::watcher_host::write_atomic;
@@ -66,8 +67,8 @@ pub fn promotion_notice(target: &str, summary: &str, body: &str, at: Timestamp) 
 pub struct InboxOff;
 
 impl InboxSink for InboxOff {
-    fn deliver(&self, _project: &str, _item: &InboxAlert) -> Result<(), String> {
-        Err("the inbox is off".to_string())
+    fn deliver(&self, _project: &str, _item: &InboxAlert) -> Result<(), HealError> {
+        Err(HealError::InboxOff)
     }
 }
 
@@ -119,7 +120,7 @@ fn target_of(target: &str) -> Target {
 }
 
 impl InboxSink for NoticeFanout {
-    fn deliver(&self, project: &str, item: &InboxAlert) -> Result<(), String> {
+    fn deliver(&self, project: &str, item: &InboxAlert) -> Result<(), HealError> {
         let _guard = self.lock.lock().unwrap_or_else(|error| error.into_inner());
         let rows = self.store.load()?;
         let n = rows
@@ -300,7 +301,7 @@ pub fn file_alert(filer: &dyn FixQueueFiler, project: &str, row: &AlertRow) -> F
     }
     match filer.file(project, &stop) {
         Ok(filed) => FixQueueOutcome::Filed(filed),
-        Err(error) => FixQueueOutcome::Owed(error),
+        Err(error) => FixQueueOutcome::Owed(error.to_string()),
     }
 }
 

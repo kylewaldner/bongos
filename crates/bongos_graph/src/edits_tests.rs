@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bongos_project_repo::{ChangeFilter, ChangeState, LandingEvent, MAIN_BRANCH};
+use bongos_project_repo::{ChangeFilter, ChangeState, LandingEvent, MAIN_BRANCH, RepoError};
 use bongos_project_repo::{
     CheckInput, CheckOutcome, CheckPhase, LandMode, LandRequest, LandingCheck, LandingResult,
 };
@@ -250,7 +250,7 @@ async fn changes_of_several_runs_land_one_at_a_time_and_a_conflicting_one_is_aba
     let mut waiting = std::collections::BTreeSet::new();
     while waiting.len() < 2 {
         let (change_id, _) = wait_for_event(&mut events, |_, event| {
-            matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"))
+            matches!(event, LandingEvent::Waiting { reason, .. } if reason.to_string().starts_with("waiting for approval"))
         })
         .await;
         waiting.insert(change_id);
@@ -484,7 +484,7 @@ async fn without_the_hook_the_change_waits_for_a_person_and_the_step_stays_held(
     let [submission] = world.tick_to_submissions().try_into().unwrap();
     let receipt = world.submit(submission, cx);
     let (change_id, _) = wait_for_event(&mut events, |_, event| {
-        matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"))
+        matches!(event, LandingEvent::Waiting { reason, .. } if reason.to_string().starts_with("waiting for approval"))
     })
     .await;
     world.record_submitted();
@@ -521,6 +521,51 @@ async fn without_the_hook_the_change_waits_for_a_person_and_the_step_stays_held(
     assert!(pending.borrow().is_empty());
     assert_eq!(open_changes(&world, &run), 0);
     assert!(!working_copies_left(&world));
+}
+
+// A workflow's change landing while master is split waits for the split to resolve, and the run
+// view shows the split rather than a wait for approval.
+#[gpui::test]
+async fn a_change_landing_while_master_is_split_shows_the_split_wait(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, Approval::Hook);
+    let mut events = world.repo.landing_events();
+    world
+        .repo
+        .plant_split_master_for_test(&bongos_project_repo::SplitMaster {
+            change_id: "earlier".to_string(),
+            main: "main-commit".to_string(),
+            verified: "verified-commit".to_string(),
+            old: "old-commit".to_string(),
+        })
+        .unwrap();
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "create", "parent": RUN_TASK, "goal": "Wait for the split" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let receipt = world.submit(submission, cx);
+    let (change_id, _) = wait_for_event(&mut events, |_, event| {
+        matches!(
+            event,
+            LandingEvent::Waiting {
+                reason: bongos_project_repo::LandingWait::MasterSplit,
+                ..
+            }
+        )
+    })
+    .await;
+
+    let pending = world.sink.pending();
+    let line = cx.update(|cx| LandingStatus(pending.clone()).status(&run, &plan_key(), cx));
+    assert_eq!(
+        line.unwrap().line,
+        format!("landing: master is split in {PROJECT_TITLE}")
+    );
+
+    cx.update(|cx| world.repo.abandon(&change_id, cx))
+        .await
+        .unwrap();
+    receipt.await;
 }
 
 /// A landing check with no verdict on its first call, then a pass.
@@ -649,7 +694,9 @@ async fn a_change_naming_a_live_run_without_a_submitted_row_waits_for_a_person(
         unreachable!()
     };
     assert!(
-        reason.contains("change not submitted by the graph edit engine"),
+        reason
+            .to_string()
+            .contains("change not submitted by the graph edit engine"),
         "{reason}"
     );
     cx.update(|cx| world.repo.abandon(&copy.change_id, cx))
@@ -659,6 +706,65 @@ async fn a_change_naming_a_live_run_without_a_submitted_row_waits_for_a_person(
         landing.await.unwrap(),
         bongos_project_repo::LandingResult::Abandoned
     ));
+}
+
+// A landing that finds the change already landing is awaited, not counted as a no verdict: the
+// retry policy hears the first landing's end, here the abandon of the change.
+#[gpui::test]
+async fn a_retried_landing_of_a_change_already_landing_waits_for_the_end_of_that_landing(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new(cx, Approval::Person);
+    let mut events = world.repo.landing_events();
+    let mut author = Author::workflow("planner");
+    author.step = Some("plan".to_string());
+    let copy = world
+        .repo
+        .create_working_copy("held-by-hand", "work/", &author, now())
+        .await
+        .unwrap();
+    std::fs::write(
+        copy.path.join("definitions/tasks/run/tasks/c/task.toml"),
+        task_toml("c", "Goal c by hand", ""),
+    )
+    .unwrap();
+    let request = LandRequest {
+        meta: ChangeMeta::new("held", author.clone()),
+        mode: LandMode::Land,
+    };
+    let first = cx.update(|cx| world.repo.land(&copy.change_id, request, cx));
+    wait_for_event(&mut events, |id, event| {
+        id == copy.change_id && matches!(event, LandingEvent::Waiting { .. })
+    })
+    .await;
+
+    let repo = world.repo.clone();
+    let change_id = copy.change_id.clone();
+    let second = cx.spawn(async move |mut cx| {
+        crate::edits::land_change_with(
+            &repo,
+            &change_id,
+            ChangeMeta::new("held again", author),
+            crate::edits::NoVerdictPolicy::Retry(2),
+            &mut cx,
+        )
+        .await
+    });
+    // Park until the second land has called `repo.land` and been answered AlreadyLanding; it
+    // then waits on the first landing, so the abandon cannot reach it first.
+    cx.run_until_parked();
+    cx.update(|cx| world.repo.abandon(&copy.change_id, cx))
+        .await
+        .unwrap();
+    assert!(matches!(
+        first.await.unwrap(),
+        bongos_project_repo::LandingResult::Abandoned
+    ));
+    let second = second.await.unwrap();
+    assert!(
+        matches!(second, bongos_project_repo::LandingResult::Abandoned),
+        "{second:?}"
+    );
 }
 
 // A result that fails the node's schema is not a typed result: nothing of it is submitted, and
@@ -721,7 +827,7 @@ async fn a_field_submitted_again_abandons_its_earlier_change_and_lands_once(
     let [submission] = world.tick_to_submissions().try_into().unwrap();
     let first = world.submit(submission.clone(), cx);
     let (earlier, _) = wait_for_event(&mut events, |_, event| {
-        matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"))
+        matches!(event, LandingEvent::Waiting { reason, .. } if reason.to_string().starts_with("waiting for approval"))
     })
     .await;
     // The process ends: its wait is gone, and a new one serves the resumed key.
@@ -1220,7 +1326,7 @@ async fn two_fields_of_one_key_waiting_to_land_are_both_abandoned_when_the_run_s
         json!({ "ops": [{ "op": "set", "task": "a", "goal": "Goal a, unused" }] }),
     );
     let [submission] = world.tick_to_submissions().try_into().unwrap();
-    let waiting = |event: &LandingEvent| matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"));
+    let waiting = |event: &LandingEvent| matches!(event, LandingEvent::Waiting { reason, .. } if reason.to_string().starts_with("waiting for approval"));
 
     let sink = world.sink.clone();
     let one = field_request(
@@ -1267,4 +1373,109 @@ async fn two_fields_of_one_key_waiting_to_land_are_both_abandoned_when_the_run_s
     assert!(pending.borrow().is_empty());
     assert_eq!(git(&world.repo, &["rev-parse", MAIN_BRANCH]), before);
     assert_eq!(open_changes(&world, &run), 0);
+}
+
+fn copy_author() -> Author {
+    let mut author = Author::workflow("planner");
+    author.run = Some("run-1".to_string());
+    author.step = Some("plan".to_string());
+    author
+}
+
+async fn make_copy(world: &World, name: &str) -> bongos_project_repo::WorkingCopy {
+    let prefix = world.repo.land_options().branch_prefix;
+    world
+        .repo
+        .create_working_copy(name, &prefix, &copy_author(), now())
+        .await
+        .unwrap()
+}
+
+fn name_taken(error: &anyhow::Error, name: &str) -> bool {
+    matches!(
+        error.downcast_ref::<RepoError>(),
+        Some(RepoError::WorkingCopyExists { name: taken }) if taken == name
+    )
+}
+
+#[gpui::test]
+async fn a_free_working_copy_name_is_used_as_it_is(cx: &mut TestAppContext) {
+    let world = World::new(cx, Approval::Hook);
+    let copy = crate::edits::working_copy_named(&world.repo, "alpha", &copy_author(), now())
+        .await
+        .unwrap();
+    assert_eq!(copy.path, world.repo.working_copy_path("alpha"));
+}
+
+#[gpui::test]
+async fn a_name_an_earlier_copy_kept_gets_the_next_number(cx: &mut TestAppContext) {
+    let world = World::new(cx, Approval::Hook);
+    let first = make_copy(&world, "alpha").await;
+    let second = crate::edits::working_copy_named(&world.repo, "alpha", &copy_author(), now())
+        .await
+        .unwrap();
+    let third = crate::edits::working_copy_named(&world.repo, "alpha", &copy_author(), now())
+        .await
+        .unwrap();
+    assert_eq!(second.path, world.repo.working_copy_path("alpha-2"));
+    assert_eq!(third.path, world.repo.working_copy_path("alpha-3"));
+    assert!(first.path.exists());
+    assert_ne!(first.change_id, second.change_id);
+}
+
+// The loser of a race for one name sees the winner's copy at its check, which is what pre-creating
+// the name stands for: it gets WorkingCopyExists by downcast, takes the next name, and the
+// winner's copy is untouched.
+#[gpui::test]
+async fn a_creator_that_loses_a_race_for_a_name_takes_the_next_one(cx: &mut TestAppContext) {
+    let world = World::new(cx, Approval::Hook);
+    let winner = make_copy(&world, "alpha").await;
+    let prefix = world.repo.land_options().branch_prefix;
+    let refused = world
+        .repo
+        .create_working_copy("alpha", &prefix, &copy_author(), now())
+        .await
+        .unwrap_err();
+    assert!(name_taken(&refused, "alpha"), "{refused:#}");
+    assert_eq!(
+        refused.to_string(),
+        "there is already a working copy named alpha"
+    );
+
+    let loser = crate::edits::working_copy_named(&world.repo, "alpha", &copy_author(), now())
+        .await
+        .unwrap();
+    assert_eq!(loser.path, world.repo.working_copy_path("alpha-2"));
+    assert_ne!(loser.change_id, winner.change_id);
+    let row = world.repo.change(&winner.change_id).unwrap().unwrap();
+    assert_eq!(row.state, ChangeState::Open);
+    assert_eq!(row.branch, winner.branch);
+    assert!(winner.path.exists());
+}
+
+#[gpui::test]
+async fn another_create_failure_is_returned_at_once(cx: &mut TestAppContext) {
+    let world = World::new(cx, Approval::Hook);
+    let error = crate::edits::working_copy_named(&world.repo, "", &copy_author(), now())
+        .await
+        .unwrap_err();
+    assert!(error.downcast_ref::<RepoError>().is_none(), "{error:#}");
+    assert!(error.to_string().contains("needs a name"), "{error:#}");
+    assert!(!working_copies_left(&world));
+}
+
+#[gpui::test]
+async fn with_all_twenty_names_taken_the_last_error_is_working_copy_exists(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new(cx, Approval::Hook);
+    make_copy(&world, "alpha").await;
+    for attempt in 2..=20 {
+        make_copy(&world, &format!("alpha-{attempt}")).await;
+    }
+    let error = crate::edits::working_copy_named(&world.repo, "alpha", &copy_author(), now())
+        .await
+        .unwrap_err();
+    assert!(name_taken(&error, "alpha-20"), "{error:#}");
+    assert!(!world.repo.working_copy_path("alpha-21").exists());
 }

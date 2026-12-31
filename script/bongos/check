@@ -150,6 +150,14 @@ one_redaction_service() {
 }
 run_check "one redaction service" one_redaction_service
 
+run_check "string errors self-test" python3 "$here/fixtures/string_errors_check_test.py"
+
+# Result<_, String> types and message-text matches are counted per crate against a table that only goes down.
+string_errors() {
+  python3 "$here/string-errors-check" "$BONGOS_ROOT/crates"
+}
+run_check "string errors" string_errors
+
 run_check "shared files self-test" python3 "$here/fixtures/shared_files_check_test.py"
 
 # One owner for each shared file: no palette sync copies, the importer's literal tail, the workspace glob.

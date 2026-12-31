@@ -19,7 +19,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::adoption::{adoption_row, record_adoption};
-use crate::approval::{NEEDS_A_WINDOW, PersonGrant};
+use crate::approval::PersonGrant;
 use crate::authority::{AUTHORITY_NAMESPACE, FetchedMain, RemoteMain};
 use crate::changes::ChangeState;
 use crate::create::{MAIN_BRANCH, ProjectRepo};
@@ -30,6 +30,8 @@ use crate::landing::{
 };
 use crate::landing_queue::{Holder, LandingLock, LockRefused};
 use crate::loader::load_definition_tree;
+use crate::outcome::LandingRefusal;
+use crate::repo_error::RepoError;
 use crate::state::StateWriter;
 use crate::working_copies::WorkingCopy;
 
@@ -112,17 +114,15 @@ pub enum MasterStatus {
 
 impl MasterStatus {
     /// Why a landing is refused in this state.
-    pub fn refusal(&self) -> String {
+    pub fn refusal(&self) -> LandingRefusal {
         match self {
-            MasterStatus::Clean => "master is clean".to_string(),
-            MasterStatus::InFlight => {
-                "a landing is still in flight; land again in a moment".to_string()
-            }
-            MasterStatus::Split(_) => MASTER_IS_SPLIT.to_string(),
-            MasterStatus::Outside(_) => UNAPPROVED_OUTSIDE_CHANGE.to_string(),
-            MasterStatus::Rewritten { verified, .. } => format!(
-                "master was rewritten outside bongos; reset it to {verified} or run project: add existing"
-            ),
+            MasterStatus::Clean => LandingRefusal::MasterClean,
+            MasterStatus::InFlight => LandingRefusal::LandingInFlight,
+            MasterStatus::Split(_) => LandingRefusal::MasterSplit,
+            MasterStatus::Outside(_) => LandingRefusal::UnapprovedOutsideChange,
+            MasterStatus::Rewritten { verified, .. } => LandingRefusal::MasterRewritten {
+                verified: verified.clone(),
+            },
         }
     }
 
@@ -140,7 +140,7 @@ impl MasterStatus {
                 "master was changed outside landing; using the verified commit until {} is approved",
                 short(&outside.commit)
             )),
-            MasterStatus::Rewritten { .. } => Some(self.refusal()),
+            MasterStatus::Rewritten { .. } => Some(self.refusal().to_string()),
         }
     }
 }
@@ -277,6 +277,15 @@ impl ProjectRepo {
             self.read_state(|read| read.meta(MASTER_SPLIT_KEY))?,
             "the split master",
         )
+    }
+
+    /// Records `split` as the split master, as a landing that lost a race to an outside commit
+    /// would.
+    #[cfg(feature = "test-support")]
+    pub fn plant_split_master_for_test(&self, split: &SplitMaster) -> Result<()> {
+        let writer = self.writer_or_error()?;
+        let text = toml::to_string(split).context("serializing the split master")?;
+        writer.transact(|tx| tx.set_meta(MASTER_SPLIT_KEY, &text))
     }
 
     /// The outside change of master waiting for approval, if one was seen.
@@ -1002,7 +1011,7 @@ impl ProjectRepo {
     ) -> Result<String> {
         let mut ctx = WorkContext::at_keyboard(marker);
         let author = ctx.author.clone();
-        let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+        let grant = PersonGrant::from_context(&mut ctx).ok_or(RepoError::NeedsWindow)?;
         if self.writer_or_error().is_err() && self.sink().is_some() {
             let outside = self
                 .outside_change()?
@@ -1107,7 +1116,7 @@ impl ProjectRepo {
     ) -> Result<Resolved> {
         let mut ctx = WorkContext::at_keyboard(marker);
         let author = ctx.author.clone();
-        let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+        let grant = PersonGrant::from_context(&mut ctx).ok_or(RepoError::NeedsWindow)?;
         if self.writer_or_error().is_err() && self.sink().is_some() {
             if keep != SplitResolution::KeepBongos {
                 bail!(
