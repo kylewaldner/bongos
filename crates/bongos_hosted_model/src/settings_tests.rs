@@ -352,6 +352,35 @@ fn hosted_verify_minutes_above_the_provider_limit_is_refused() {
 }
 
 #[test]
+fn hosted_dispatch_job_minutes_defaults_to_15_and_parses() {
+    assert_eq!(HostedSettings::default().timing.dispatch_job_minutes, 15);
+    let parsed =
+        HostedSettings::parse("schema = 1\n[timing]\ndispatch_job_minutes = 20\n").unwrap();
+    assert_eq!(parsed.timing.dispatch_job_minutes, 20);
+}
+
+#[test]
+fn hosted_dispatch_job_minutes_below_one_is_refused() {
+    assert_error_at(
+        "schema = 1\n[timing]\ndispatch_job_minutes = 0\n",
+        3,
+        "dispatch_job_minutes is out of range: it must be at least 1",
+    );
+}
+
+#[test]
+fn hosted_dispatch_job_minutes_above_the_provider_limit_is_refused() {
+    let text = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 100\nstop_new_work_minutes = 60\ndispatch_job_minutes = 121\n";
+    assert_error_at(
+        text,
+        6,
+        "dispatch_job_minutes (121) is above provider_job_limit_minutes (120)",
+    );
+    let ok = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 100\nstop_new_work_minutes = 60\ndispatch_job_minutes = 120\n";
+    assert!(HostedSettings::parse(ok).is_ok());
+}
+
+#[test]
 fn hosted_a_job_longer_than_the_provider_limit_is_refused() {
     let text = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 121\nstop_new_work_minutes = 60\n";
     assert_error_at(text, 4, "above provider_job_limit_minutes");

@@ -59,8 +59,15 @@ pub(super) fn dispatch_body(plan: &HostedPlan) -> String {
     env.extend(run_env());
 
     let mut steps: Vec<Step> = mask_step(plan).into_iter().collect();
-    steps.push(install_step(plan, RunnerShell(control_platform(plan))));
-    steps.push(clone_step(plan));
+    // A hung install or clone must not hold the job to its limit: each gets a few minutes, never
+    // more than the job.
+    let setup_minutes = plan.timing.dispatch_job_minutes.min(5);
+    let mut install = install_step(plan, RunnerShell(control_platform(plan)));
+    install.timeout_minutes = Some(setup_minutes);
+    steps.push(install);
+    let mut clone = clone_step(plan);
+    clone.timeout_minutes = Some(setup_minutes);
+    steps.push(clone);
     let mut dispatch = Step::run(
         "Dispatch",
         format!(
@@ -83,7 +90,7 @@ pub(super) fn dispatch_body(plan: &HostedPlan) -> String {
         }),
         runs_on: control_label(plan),
         environment: None,
-        timeout_minutes: Some(plan.timing.provider_job_limit_minutes),
+        timeout_minutes: Some(plan.timing.dispatch_job_minutes),
         env,
         steps,
         ..Job::default()
