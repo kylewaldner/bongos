@@ -50,7 +50,7 @@ use crate::heal_error::HealError;
 use crate::heal_hub::HealHubGlobal;
 use crate::heal_store::StateWriterHealStore;
 use crate::heal_wiring::{HealContext, MainQueue};
-use crate::roll_rollout::INBOX_SOURCE;
+use crate::roll::roll_rollout::INBOX_SOURCE;
 use crate::router::alert_router::RouterSeams;
 use crate::router::router_seams::{
     ClientPresence, DesktopNotifier, EnvironmentSink, FixQueueFiler, HealingOff, InboxAlert,
@@ -841,7 +841,7 @@ pub fn init_writer(window: bool, cx: &mut App) {
     }
     // The heal coordinators of the held projects answer the router's healer and healing policy;
     // their roll coordinators answer the lanes, `roll:` commands and heal reruns
-    // (`crate::roll_wiring`), installed before any lanes are made.
+    // (`crate::roll::roll_wiring`), installed before any lanes are made.
     // The window flag is set before `install`, whose background coordinator build reads it once.
     crate::heal_wiring::HealContext::global(cx).set_window(window);
     let context = crate::heal_wiring::install(cx);

@@ -25,11 +25,11 @@ use bongos_workflow_model::record::StartedBy;
 use gpui::{App, Global, Task};
 
 use crate::heal_wiring::{HealContext, QueuedRerun};
-use crate::roll_coordinator::{
+use crate::roll::roll_coordinator::{
     HandStartedRuns, ProjectRepoRoll, RollAlerts, RollCoordinator, RollSeams, VerificationLog,
     WriterLanes, install_roll,
 };
-use crate::roll_rollout::{InboxNotices, LanesRollout, install_rollout};
+use crate::roll::roll_rollout::{InboxNotices, LanesRollout, install_rollout};
 use crate::router::writer_wiring::SupervisionWriter;
 
 /// The rollouts this process runs, by project; dropping one stops it.

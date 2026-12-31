@@ -10,7 +10,7 @@ use bongos_supervision_model::roll::{ChangeRow, MarkRow, SetBy};
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_work_model::AuthorKind;
 
-use crate::roll_error::RollError;
+use crate::roll::roll_error::RollError;
 
 /// The author of a change as the project repository recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
