@@ -9,7 +9,6 @@ use bongos_project_repo::ProjectRepo;
 use gpui::{App, Global};
 
 use crate::core::ports::{EnginePort, ProjectPort};
-use crate::core::rerun::HealRerunEngine;
 use crate::core::run_facts::RunFactsSource;
 use crate::supervision_settings::RollSettings;
 
@@ -27,8 +26,6 @@ pub(crate) struct RollInputs {
     /// What the roll reads of the lanes and of the engine's run logs.
     pub engine_port: Arc<dyn EnginePort>,
     pub runs: Arc<dyn RunFactsSource>,
-    /// Reruns of failed nodes, on the main thread.
-    pub rerun: Arc<dyn HealRerunEngine>,
 }
 
 /// Starts, stops and installs the roll for the heal wiring.

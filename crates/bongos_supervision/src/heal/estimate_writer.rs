@@ -16,6 +16,7 @@ use bongos_supervision_model::estimate::{
 use bongos_supervision_model::snapshot::{EstimateEntry, Timestamp};
 use bongos_unattended_model::ledger::{JobOutcome, JobRow};
 
+use crate::core::heal_error::HealError;
 use crate::core::heal_store::{HealOp, HealStore, json_of, json_value};
 use crate::core::ports::EnginePort;
 use crate::router::router_store::SUPERVISION_NAMESPACE;
@@ -86,7 +87,7 @@ impl EstimateWriter {
         run: &str,
         workflow: &str,
         lane: Option<&str>,
-    ) -> Result<Option<Estimate>, String> {
+    ) -> Result<Option<Estimate>, HealError> {
         if !(self.enabled)() {
             return Ok(None);
         }
@@ -110,20 +111,20 @@ impl EstimateWriter {
     }
 
     /// The runs dismissed as legitimately long.
-    fn dismissed(&self) -> Result<BTreeSet<String>, String> {
+    fn dismissed(&self) -> Result<BTreeSet<String>, HealError> {
         let rows = self.store.scan(SUPERVISION_NAMESPACE, DISMISSED_PREFIX)?;
         Ok(dismissed_runs(rows.iter().map(|(key, _)| key.as_str())))
     }
 
     /// The estimate rows of the project, for the snapshot.
     #[cfg(test)]
-    pub fn entries(&self) -> Result<Vec<EstimateEntry>, String> {
+    pub fn entries(&self) -> Result<Vec<EstimateEntry>, HealError> {
         read_entries(self.store.as_ref())
     }
 }
 
 /// The estimate rows of the store as snapshot entries, by run id.
-pub(crate) fn read_entries(store: &dyn HealStore) -> Result<Vec<EstimateEntry>, String> {
+pub(crate) fn read_entries(store: &dyn HealStore) -> Result<Vec<EstimateEntry>, HealError> {
     let mut entries: Vec<EstimateEntry> = store
         .scan(SUPERVISION_NAMESPACE, ESTIMATE_PREFIX)?
         .into_iter()

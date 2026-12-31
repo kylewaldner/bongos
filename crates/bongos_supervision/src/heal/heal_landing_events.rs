@@ -167,7 +167,7 @@ impl Coordinator {
     fn review_recorded(&self, active: &ActiveHeal, change_id: &str) -> Result<HealEnd, HealError> {
         if let Err(error) = self
             .seams
-            .landing
+            .project
             .review_again(self.project(), active, change_id)
         {
             let why = format!("escalated: the change could not be reviewed again: {error}");
@@ -202,7 +202,7 @@ impl Coordinator {
             // Reviewing was recorded; the review run may not have started before the restart.
             if self
                 .seams
-                .landing
+                .project
                 .heal_run_alive(self.project(), &heal.heal_id)
             {
                 return Ok(None);
@@ -266,7 +266,7 @@ impl Coordinator {
             };
             let event = match self
                 .seams
-                .landing
+                .project
                 .change_now(self.project(), &landing.change_id)
             {
                 Some(ChangeNow::Landed { commit }) => LandingEvent::Landed { commit },

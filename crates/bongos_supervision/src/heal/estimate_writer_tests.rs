@@ -190,7 +190,10 @@ fn a_dismissed_run_counts_only_when_it_succeeded() {
 fn nothing_is_written_while_supervision_is_off() {
     let store = Arc::new(Store::default());
     let off = writer(&store, twelve(), false);
-    assert_eq!(off.on_start("r-new", "ship", Some("build-1")), Ok(None));
+    assert!(matches!(
+        off.on_start("r-new", "ship", Some("build-1")),
+        Ok(None)
+    ));
     assert!(read_entries(store.as_ref()).unwrap().is_empty());
 }
 

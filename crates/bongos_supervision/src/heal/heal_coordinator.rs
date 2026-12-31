@@ -138,12 +138,6 @@ pub(crate) struct CoordinatorSeams {
     /// revising runs, their cost, the jobs' heal counts, stopping tries and the overrun lines.
     pub engine: Arc<dyn EnginePort>,
     pub inbox: Arc<dyn InboxSink>,
-    /// What a heal run did, its change and the change's landing, once triage sent it to fix.
-    pub landing: Arc<dyn crate::heal::heal_landing::HealLandingSeam>,
-    /// Which commit a healed run's lane may take now.
-    pub roll: Arc<dyn crate::core::rerun::HealRoll>,
-    /// Reruns a healed run's failed node on a fresh definition.
-    pub rerun: Arc<dyn crate::core::rerun::HealRerunEngine>,
     /// Whether `supervision.enabled` is on.
     pub enabled: Arc<dyn Fn() -> bool + Send + Sync>,
 }
@@ -317,8 +311,9 @@ pub(crate) struct Coordinator {
     /// Files what each heal learned, reading the notes from master and attaching them to a
     /// failure through the project port; off: nothing is filed.
     pub(crate) learning: bool,
-    /// Lists and abandons the healer's working copies at a restart; none: none is touched.
-    pub(crate) recovery: Option<Arc<dyn crate::heal::heal_recovery::HealRecovery>>,
+    /// Lists and abandons the healer's working copies at a restart through the project port; off:
+    /// none is touched.
+    pub(crate) recovery: bool,
     /// `watch.interval_seconds`, in milliseconds: at most one overrun stop per interval.
     pub(crate) overrun_interval_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
     /// Serializes the passes: the rows are read, decided on and written under it.
@@ -342,7 +337,7 @@ impl Coordinator {
             seams,
             clock,
             learning: false,
-            recovery: None,
+            recovery: false,
             overrun_interval_ms: Arc::new(|| DEFAULT_OVERRUN_INTERVAL_MS),
             pass: Mutex::new(()),
             claims_swept: AtomicBool::new(false),

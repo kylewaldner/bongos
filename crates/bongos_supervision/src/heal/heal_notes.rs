@@ -214,7 +214,7 @@ impl Coordinator {
             .filter(|run| !run.is_empty())
             .or_else(|| {
                 self.seams
-                    .landing
+                    .project
                     .heal_run_of(self.project(), &heal.heal_id)
             })
     }
@@ -224,7 +224,7 @@ impl Coordinator {
         let fallback = heal.cause.clone().unwrap_or_else(|| row.cause.clone());
         let state = self
             .heal_run_of(heal)
-            .and_then(|run| self.seams.landing.run(self.project(), &run).ok())
+            .and_then(|run| self.seams.project.heal_run(self.project(), &run).ok())
             .map(|record| record.state);
         let (triage, rounds) = match &state {
             Some(state) => (
@@ -336,7 +336,7 @@ impl Coordinator {
         std::fs::write(&file, text)
             .map_err(|error| failed(format!("writing {}: {error}", file.display())))?;
         let project = self.project();
-        let change = self.seams.landing.change(project, name)?;
+        let change = self.seams.project.heal_change(project, name)?;
         self.store
             .commit(&[HealOp::Put {
                 namespace: HEAL_NAMESPACE,
@@ -358,7 +358,7 @@ impl Coordinator {
             "Failure key: {}\nFailed run: {}\nHeal: {}",
             heal.key, heal.run, heal.heal_id
         );
-        self.seams.landing.land(project, &change.change_id, meta)
+        self.seams.project.land(project, &change.change_id, meta)
     }
 
     /// Lists the working copy `name` of a notes change that was not landed.
