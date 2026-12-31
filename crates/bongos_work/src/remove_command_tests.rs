@@ -420,7 +420,10 @@ async fn a_failed_removal_serves_the_project_again(cx: &mut TestAppContext) {
     .await;
     assert!(
         matches!(
-            StateStore::open_writer(&billing),
+            StateStore::open_writer_with_hooks(
+                &billing,
+                &bongos_project_repo::StateApplyHooks::new()
+            ),
             Err(OpenError::HeldBy { .. })
         ),
         "the reopened project holds its writer"

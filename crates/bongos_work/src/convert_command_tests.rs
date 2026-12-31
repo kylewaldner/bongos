@@ -394,6 +394,7 @@ fn setup(base: &Path) -> ConversionSetup {
         layout: LayoutTemplates::default(),
         oneoffs_title: "One-offs".to_string(),
         now: "2026-11-13T10:00:00Z".parse().unwrap(),
+        hooks: Default::default(),
     }
 }
 

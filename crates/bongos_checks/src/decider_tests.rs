@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bongos_checks_model::verdict::Verdict;
-use bongos_project_repo::{Git, LandingResult, ProjectRepo, StateApplyHooks, StateWriter};
+use bongos_project_repo::{
+    Git, LandingResult, ProjectRepo, StateApplyHooks, StateApplyHooksExt as _, StateWriter,
+};
 use bongos_project_repo_model::{DefinitionTree, TaskStateRecord};
 use bongos_work::registry_engine::DoneHoldSource as _;
 use bongos_work_model::Status;

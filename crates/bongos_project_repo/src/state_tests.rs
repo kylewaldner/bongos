@@ -445,6 +445,7 @@ fn a_panic_in_the_closure_or_a_hook_rolls_the_transaction_back() {
     assert_eq!(writer.generation().unwrap(), 1);
     drop(writer);
 
+    use crate::StateApplyHooksExt as _;
     let hooks = StateApplyHooks::new();
     hooks.register(std::sync::Arc::new(PanicHook));
     let writer = crate::test_support::writer(&location, &hooks);

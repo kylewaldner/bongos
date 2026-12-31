@@ -200,11 +200,6 @@ fn held_by(pid: &Option<u32>) -> String {
 pub struct StateStore;
 
 impl StateStore {
-    /// Takes the project's single writer, with the state apply hooks registered globally.
-    pub fn open_writer(location: &Location) -> Result<StateWriter, OpenError> {
-        Self::open_writer_with_hooks(location, StateApplyHooks::global())
-    }
-
     /// Takes the project's single writer, running `hooks`. Seals `hooks`.
     pub fn open_writer_with_hooks(
         location: &Location,
@@ -228,7 +223,7 @@ impl StateStore {
         hooks: &StateApplyHooks,
         wait: LockWait,
     ) -> Result<StateWriter, OpenError> {
-        let hooks = hooks.seal();
+        let hooks = hooks.seal(crate::state_hooks::SEALED_BY);
         let lock_path = location.state.join(layout::HOST_LOCK_FILE);
         let lock = take_host_lock(&lock_path, wait)?;
         let db_path = location.state.join(layout::STATE_DB_FILE);

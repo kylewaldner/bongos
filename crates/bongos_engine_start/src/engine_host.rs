@@ -32,8 +32,7 @@ use bongos_engine_host::{
 use bongos_lanes::LanesSettings;
 use bongos_net::ProxySettings;
 use bongos_project_repo::{
-    AuthoritySettings, ClientKind, Git, Location, RepositoryLocations, StateApplyHooks, StateStore,
-    StateWriter,
+    AuthoritySettings, ClientKind, Git, Location, RepositoryLocations, StateStore, StateWriter,
 };
 use bongos_shell_env::{
     CaptureDriver, EnvSink, LoginShellDriver, ProcessEnv, ServiceHooks, StartEnv,
@@ -701,9 +700,10 @@ fn host(location: Location, checkout: Option<String>, cx: &mut App) {
         host_log_path(paths::logs_dir(), project_id),
     );
     options.moving_timeout = start_timeout;
+    let project_hooks = bongos_project_repo::project_hooks(cx).unwrap_or_default();
     let writer = match take_host_writer(
         &location,
-        StateApplyHooks::global(),
+        &project_hooks,
         options,
         start_timeout,
         cx.background_executor().clone(),

@@ -151,11 +151,12 @@ pub async fn load_location(
     backup: bongos_project_repo::BackupOptions,
     opener: Option<ProjectOpener>,
     check: Option<OpenCheck>,
+    hooks: Arc<bongos_project_repo::ProjectHooks>,
 ) -> anyhow::Result<Opened> {
     let git = Git::locate()?;
     let opened = match opener {
         Some(opener) => opener(&location)?,
-        None => open_as_writer(&location)?,
+        None => open_as_writer(&location, &hooks)?,
     };
     let checked_with = check.map(|check| (check, git.clone(), location.repository.clone()));
     let (repo, changes) = match opened {
@@ -210,9 +211,12 @@ pub async fn open_location(location: Location, cx: &mut AsyncApp) -> anyhow::Res
     let backup = cx.update(|cx| ProjectRepositorySettings::get_global(cx).backup_options());
     let opener = cx.update(|cx| ProjectOpening::opener(cx));
     let check = cx.update(|cx| ProjectOpenCheck::get(cx));
+    let hooks = cx.update(|cx| bongos_project_repo::project_hooks(cx).unwrap_or_default());
     let id = location.id.clone();
     let loaded = cx
-        .background_spawn(async move { load_location(location, backup, opener, check).await })
+        .background_spawn(
+            async move { load_location(location, backup, opener, check, hooks).await },
+        )
         .await?;
     // Another open of this location may have been served while this one loaded.
     cx.update(|cx| {
