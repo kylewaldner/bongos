@@ -122,7 +122,7 @@ pub const REVIEW_GRAPH_EDIT: &str = "review graph edit";
 pub const REBALANCE: &str = "rebalance";
 
 /// The shipped definitions landing checks start on a change itself, as a project run in the
-/// change's tree ([`crate::landing::run_on_change`]). They are in the shipped layer like the
+/// change's tree ([`crate::EngineWiring::run_on_change`]). They are in the shipped layer like the
 /// others, but are not templates: `workflow: new` never copies one, and they take their inputs
 /// from the landing, so none starts on a task.
 pub const LANDING_WORKFLOWS: &[Template] = &[

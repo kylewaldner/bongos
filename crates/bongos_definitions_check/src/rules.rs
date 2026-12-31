@@ -4,11 +4,18 @@
 use std::sync::Arc;
 
 use bongos_project_repo::{CheckSettings, DefinitionRuleSet, contribute_builtins};
+use bongos_workflow::EngineWiring;
 
 /// The rules the definitions check applies with `settings`: the built-in checks of the project
 /// repository and everything the owning crates contribute. It reads only `settings`, never an
 /// `init` that ran in the process, so a process with no app holds the same rules as the app.
 pub fn rule_set(settings: &CheckSettings) -> DefinitionRuleSet {
+    rule_set_with(settings, &Arc::default())
+}
+
+/// [`rule_set`] over `wiring`: the workflow resolver and the `workflow` checks read it, as the
+/// app's do read the wiring of its engine.
+pub fn rule_set_with(settings: &CheckSettings, wiring: &Arc<EngineWiring>) -> DefinitionRuleSet {
     let mut set = DefinitionRuleSet::new();
     contribute_builtins(&mut set, settings);
     bongos_checks::contribute(&mut set, settings);
@@ -19,7 +26,7 @@ pub fn rule_set(settings: &CheckSettings) -> DefinitionRuleSet {
     bongos_project_profile::contribute(&mut set, settings);
     bongos_supervision::contribute(&mut set, settings);
     bongos_graph::contribute(&mut set, settings);
-    bongos_workflow::landing::contribute(&mut set, settings, &Arc::default());
+    bongos_workflow::landing::contribute(&mut set, settings, wiring);
     set
 }
 
@@ -95,7 +102,10 @@ mod tests {
     #[gpui::test]
     fn the_registered_rules_equal_the_rule_set(cx: &mut TestAppContext) {
         let from_init = registered(cx);
-        let built = rule_set(&CheckSettings::shipped());
+        let wiring = cx.update(|cx| {
+            bongos_workflow::EngineExtensions::update(cx, |extensions| extensions.wiring.clone())
+        });
+        let built = rule_set_with(&CheckSettings::shipped(), &wiring);
         assert_eq!(snapshot(&from_init), snapshot(&built));
     }
 

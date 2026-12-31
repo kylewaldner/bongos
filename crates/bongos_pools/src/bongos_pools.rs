@@ -711,8 +711,8 @@ pub fn reference_outcome(files: &TreeFiles, other: OtherWorkflows) -> CheckOutco
 /// that a `pulls` entry or a trigger runs with no task), as errors on their lines. It is added to
 /// a rule set only while `pools.enabled` is on ([`contribute`]), and reads the project's
 /// definitions through `source`; a source with no `project.toml` is not a project's, so a user's
-/// or shipped workflow reports nothing. The workflows outside the project are the folders the
-/// engine set ([`bongos_workflow::landing::resolver_dirs`]); see
+/// or shipped workflow reports nothing. It reads no other layers (the folders the engine set are
+/// [`bongos_workflow::EngineWiring::resolver_dirs`]); see
 /// [`workflow_reference_diagnostics_over`] to give them.
 pub fn workflow_reference_diagnostics(
     definition: &Definition,
