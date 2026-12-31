@@ -595,6 +595,106 @@ async fn a_write_waiting_for_the_budget_fails_when_the_remote_became_unreachable
 }
 
 #[gpui::test]
+async fn progress_writes_leave_headroom_so_a_priority_write_runs_at_once(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut fixture = Fixture::new(cx);
+    let cache = fixture.cache(cx);
+    let control = fixture.control(cx);
+    control.refresh(&cache, || Some(1)).await.unwrap();
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    for index in 0..5 {
+        assert_eq!(
+            control.write_progress(recorded(&calls, index)).await,
+            Ok(index)
+        );
+    }
+    // The sixth slot is kept for a priority write: another progress write waits for the budget.
+    assert!(
+        control
+            .write_progress(recorded(&calls, 100))
+            .now_or_never()
+            .is_none()
+    );
+    assert_eq!(
+        fixture.requested.try_recv().ok(),
+        Some(Duration::from_secs(60))
+    );
+    assert_eq!(*calls.lock(), [0, 1, 2, 3, 4]);
+
+    // A priority write takes the kept slot without waiting.
+    assert_eq!(control.write(recorded(&calls, 5)).await, Ok(5));
+    assert_eq!(*calls.lock(), [0, 1, 2, 3, 4, 5]);
+}
+
+#[gpui::test]
+async fn a_priority_write_arriving_while_a_progress_write_waits_gets_the_freed_slot_first(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let mut fixture = Fixture::new(cx);
+    let cache = fixture.cache(cx);
+    let control = fixture.control(cx);
+    control.refresh(&cache, || Some(1)).await.unwrap();
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    for index in 0..6 {
+        control.write(recorded(&calls, index)).await.unwrap();
+    }
+    let progress = cx.executor().spawn({
+        let control = control.clone();
+        let op = recorded(&calls, 100);
+        async move { control.write_progress(op).await }
+    });
+    fixture.requested.next().await.unwrap();
+    let priority = cx.executor().spawn({
+        let control = control.clone();
+        let op = recorded(&calls, 200);
+        async move { control.write(op).await }
+    });
+    fixture.requested.next().await.unwrap();
+
+    // Both waits end; the minute's slots are free, and the priority write takes the first.
+    fixture.tick.unbounded_send(()).unwrap();
+    fixture.tick.unbounded_send(()).unwrap();
+    assert_eq!(priority.await, Ok(200));
+    assert_eq!(progress.await, Ok(100));
+    assert_eq!(*calls.lock(), [0, 1, 2, 3, 4, 5, 200, 100]);
+}
+
+#[gpui::test]
+async fn a_progress_write_waiting_for_the_budget_fails_when_the_remote_became_unreachable(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let mut fixture = Fixture::new(cx);
+    let cache = fixture.cache(cx);
+    let control = fixture.control(cx);
+    control.refresh(&cache, || Some(1)).await.unwrap();
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    for index in 0..6 {
+        control.write(recorded(&calls, index)).await.unwrap();
+    }
+    let progress = cx.executor().spawn({
+        let control = control.clone();
+        let op = recorded(&calls, 6);
+        async move { control.write_progress(op).await }
+    });
+    fixture.requested.next().await.unwrap();
+
+    // The failed refresh alone ends the wait: the timer is never ticked.
+    fixture.set_reachable(false);
+    control.refresh(&cache, || Some(1)).await.unwrap_err();
+    assert!(is_unreachable(&progress.await));
+    assert_eq!(calls.lock().len(), 6);
+    assert!(is_unreachable(
+        &control.write_progress(recorded(&calls, 7)).await
+    ));
+    assert!(fixture.requested.try_recv().is_err());
+}
+
+#[gpui::test]
 async fn a_stop_wakes_the_write_waiting_for_the_budget_and_fails_later_writes_at_once(
     cx: &mut TestAppContext,
 ) {
