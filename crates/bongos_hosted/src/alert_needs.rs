@@ -880,6 +880,7 @@ pub fn collect(input: &NeedInputs) -> Collected {
             complete.remove(&NeedKind::NeedsYou);
             complete.remove(&NeedKind::RepairExhausted);
             complete.remove(&NeedKind::TimeLimit);
+            complete.remove(&NeedKind::StaleClaim);
             None
         }
         None => None,

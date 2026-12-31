@@ -445,7 +445,8 @@ fn alert_needs_unreadable_fix_record_marks_its_kinds_incomplete_and_keeps_visibl
         all_but(&[
             NeedKind::NeedsYou,
             NeedKind::RepairExhausted,
-            NeedKind::TimeLimit
+            NeedKind::TimeLimit,
+            NeedKind::StaleClaim
         ])
     );
 }
