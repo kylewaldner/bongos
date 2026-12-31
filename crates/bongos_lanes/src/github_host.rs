@@ -3748,6 +3748,15 @@ impl HealthSeams for HostHealth {
         }
     }
 
+    fn listed_locks(
+        &mut self,
+    ) -> Result<Vec<(String, bongos_project_repo_model::authority::LockRecord)>, WriteError> {
+        match &self.locks {
+            Some(locks) => smol::block_on(locks.list()).map_err(write_error),
+            None => Ok(Vec::new()),
+        }
+    }
+
     fn break_lock(
         &mut self,
         name: &str,
