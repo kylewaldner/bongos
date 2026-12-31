@@ -13,7 +13,9 @@ use bongos_workflow::builtin_nodes::{BuiltinNode, BuiltinStart};
 use bongos_workflow_model::unsandboxed::{Mode, Permit};
 use bongos_workflow_model::{FailureReason, NodeKey, RunState};
 
+use crate::core::heal_error::HealError;
 use crate::heal::heal_check::*;
+use crate::test_support::FakeEngine;
 
 const WORKFLOW: &str = "workflows/build/workflow.toml";
 const DEFINITION: &str =
@@ -41,12 +43,8 @@ impl Work {
     }
 }
 
-impl HealCheckWork for Work {
-    fn working_copy(&self, run: &str) -> Option<PathBuf> {
-        (run == "heal-run").then(|| PathBuf::from("/copy"))
-    }
-
-    fn context(&self, _: &str, _: &Path) -> Result<CheckContext, String> {
+impl Work {
+    fn context() -> Result<CheckContext, HealError> {
         Ok(CheckContext {
             section: ProtectedSection::new(None).unwrap(),
             healed: Some("build".into()),
@@ -55,7 +53,7 @@ impl HealCheckWork for Work {
         })
     }
 
-    fn commit(&self, _: &str, _: &Path) -> Result<CheckTrees, String> {
+    fn commit(&self) -> Result<CheckTrees, HealError> {
         Ok(CheckTrees {
             commit: "c1".into(),
             master: FileSet::new([
@@ -67,14 +65,30 @@ impl HealCheckWork for Work {
         })
     }
 
-    fn validate(&self, _: &Path, dir: &str) -> Vec<String> {
+    fn validate(&self, dir: &str) -> Vec<String> {
         self.validated.lock().unwrap().push(dir.into());
         Vec::new()
     }
 
-    fn tests(&self, _: &str, _: &Path, commit: &str, dir: &str) -> TestsReport {
+    fn tests(&self, commit: &str, dir: &str) -> TestsReport {
         self.tested.lock().unwrap().push(format!("{dir}@{commit}"));
         self.tests.clone()
+    }
+
+    /// The shared engine fake, whose check methods answer through this work.
+    fn engine(self: &Arc<Self>) -> Arc<FakeEngine> {
+        let engine = Arc::new(FakeEngine::default());
+        let (commits, validates, tests) = (self.clone(), self.clone(), self.clone());
+        engine.hook(|hooks| {
+            hooks.check_copy = Some(Arc::new(|run| {
+                (run == "heal-run").then(|| PathBuf::from("/copy"))
+            }));
+            hooks.check_context = Some(Arc::new(|_, _| Work::context()));
+            hooks.commit_check = Some(Arc::new(move |_, _| commits.commit()));
+            hooks.validate_copy = Some(Arc::new(move |_, dir| validates.validate(dir)));
+            hooks.check_tests = Some(Arc::new(move |_, _, commit, dir| tests.tests(commit, dir)));
+        });
+        engine
     }
 }
 
@@ -91,8 +105,10 @@ fn passed() -> TestsReport {
 fn node(work: Arc<Work>) -> (HealCheckNode, Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>>) {
     let jobs: Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>> = Arc::default();
     let queued = jobs.clone();
-    let node =
-        HealCheckNode::with_spawn(work, Arc::new(move |job| queued.lock().unwrap().push(job)));
+    let node = HealCheckNode::with_spawn(
+        work.engine(),
+        Arc::new(move |job| queued.lock().unwrap().push(job)),
+    );
     (node, jobs)
 }
 
@@ -142,7 +158,7 @@ fn heal_check_node_validates_the_changed_workflow_and_runs_its_tests_on_the_comm
 fn heal_check_node_reports_protected_without_running_tests() {
     let raised = DEFINITION.replace("max_turns = 10", "max_turns = 40");
     let work = Work::new(&raised, passed());
-    let output = run_check(work.as_ref(), "heal-run", Path::new("/copy")).unwrap();
+    let output = run_check(work.engine().as_ref(), "heal-run", Path::new("/copy")).unwrap();
     assert_eq!(output.verdict, CheckVerdict::Protected);
     assert!(work.tested.lock().unwrap().is_empty());
 }

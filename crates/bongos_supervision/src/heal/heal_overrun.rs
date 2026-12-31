@@ -207,7 +207,7 @@ impl Coordinator {
                 // The row first: a restart then never gives a second uncounted stop.
                 self.store
                     .commit(&[HealOp::put_heal(overrun_key(&id), stop.to_json())])?;
-                let result = self.seams.engine_port.stop_overrun(
+                let result = self.seams.engine.stop_overrun(
                     self.project(),
                     &input.run,
                     &node,
@@ -261,7 +261,7 @@ impl Coordinator {
             // Alert rows never clear: only a line whose test still fires is live.
             if !self
                 .seams
-                .engine_port
+                .engine
                 .overrun_fires(self.project(), run_id, &line.key)
             {
                 continue;
@@ -284,7 +284,7 @@ impl Coordinator {
         let now = (self.clock)();
         let workflow = self
             .seams
-            .engine_port
+            .engine
             .run_facts(self.project(), run_id)
             .map(|facts| facts.workflow)
             .unwrap_or_default();
@@ -359,7 +359,7 @@ impl Coordinator {
         }
         if !self
             .seams
-            .engine_port
+            .engine
             .overrun_fires(project, &heal.run, &heal.key)
         {
             return landed_only("the line's test no longer fires");
@@ -415,7 +415,7 @@ impl Coordinator {
         if let Err(error) = self.store.commit(&ops) {
             return landed_only(&format!("the lane's commit was not recorded: {error}"));
         }
-        let stopped = self.seams.engine_port.stop_overrun(
+        let stopped = self.seams.engine.stop_overrun(
             project,
             &heal.run,
             &node,

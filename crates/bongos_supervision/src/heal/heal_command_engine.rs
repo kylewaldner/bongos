@@ -9,7 +9,6 @@ use bongos_supervision_model::heal::HealNow;
 use bongos_supervision_model::router;
 
 use crate::core::heal_store::HealOp;
-use crate::heal::hand_off::HandOffRun;
 use crate::heal::heal_coordinator::{Coordinator, Outcome};
 use crate::sections::wake_label;
 
@@ -96,18 +95,9 @@ impl Coordinator {
     }
 }
 
-/// Does `command` in `coordinator` and says what it did. A hand-off needs [`apply_with`].
-#[cfg(test)]
+/// Does `command` in `coordinator` and says what it did. A hand-off is written through the
+/// coordinator's project port.
 pub(crate) fn apply(command: &HealCommand, coordinator: &Coordinator) -> Result<String> {
-    apply_with(command, coordinator, None)
-}
-
-/// [`apply`], with what writes hand-offs.
-pub(crate) fn apply_with(
-    command: &HealCommand,
-    coordinator: &Coordinator,
-    hand_off: Option<&dyn HandOffRun>,
-) -> Result<String> {
     match command {
         HealCommand::WakeMode { mode } => {
             coordinator
@@ -136,9 +126,10 @@ pub(crate) fn apply_with(
             ))
         }
         HealCommand::HandOff => {
-            let hand_off = hand_off.ok_or_else(|| anyhow!("nothing writes hand-offs here"))?;
-            let path = hand_off
-                .write(coordinator.project())
+            let path = coordinator
+                .seams
+                .project
+                .write_hand_off(coordinator.project())
                 .map_err(|error| anyhow!(error))?;
             Ok(format!("Hand-off written to {}", path.display()))
         }

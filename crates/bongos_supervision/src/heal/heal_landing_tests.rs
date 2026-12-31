@@ -25,7 +25,7 @@ use serde_json::json;
 
 use crate::core::heal_error::HealError;
 use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of};
-use crate::heal::heal_check::{CheckContext, CheckTrees, HealCheckWork, run_check};
+use crate::heal::heal_check::{CheckContext, CheckTrees, run_check};
 use crate::heal::heal_coordinator_tests::{FakeStore, Fixture, alert, facts};
 use crate::heal::heal_landing::{ChangeNow, HealChange, HealEnd, HealLandingSeam, HealRunRecord};
 use crate::heal::heal_rows::{
@@ -34,6 +34,7 @@ use crate::heal::heal_rows::{
 use crate::heal::heal_seams::RunFacts;
 use crate::heal::heal_starter::pass_limits;
 use crate::heal::heal_triage::TriageOutcome;
+use crate::test_support::FakeEngine;
 
 pub(crate) const KEY: &str = "definition:node output invalid:work";
 pub(crate) const CAUSE: &str = "the prompt never names the output field";
@@ -194,21 +195,8 @@ struct Work {
     tests: TestsReport,
 }
 
-impl HealCheckWork for Work {
-    fn working_copy(&self, _: &str) -> Option<std::path::PathBuf> {
-        None
-    }
-
-    fn context(&self, _: &str, _: &std::path::Path) -> Result<CheckContext, String> {
-        Ok(CheckContext {
-            section: ProtectedSection::new(None).unwrap(),
-            healed: Some("build".into()),
-            routing_table: None,
-            shared: Vec::new(),
-        })
-    }
-
-    fn commit(&self, _: &str, _: &std::path::Path) -> Result<CheckTrees, String> {
+impl Work {
+    fn commit(&self) -> Result<CheckTrees, HealError> {
         Ok(CheckTrees {
             commit: "c1".into(),
             master: FileSet::new([
@@ -219,12 +207,24 @@ impl HealCheckWork for Work {
         })
     }
 
-    fn validate(&self, _: &std::path::Path, _: &str) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn tests(&self, _: &str, _: &std::path::Path, _: &str, _: &str) -> TestsReport {
-        self.tests.clone()
+    /// The shared engine fake, whose check methods answer through this work.
+    fn engine(self: Arc<Self>) -> FakeEngine {
+        let engine = FakeEngine::default();
+        engine.hook(|hooks| {
+            hooks.check_context = Some(Arc::new(|_, _| {
+                Ok(CheckContext {
+                    section: ProtectedSection::new(None).unwrap(),
+                    healed: Some("build".into()),
+                    routing_table: None,
+                    shared: Vec::new(),
+                })
+            }));
+            let commits = self.clone();
+            hooks.commit_check = Some(Arc::new(move |_, _| commits.commit()));
+            hooks.validate_copy = Some(Arc::new(|_, _| Vec::new()));
+            hooks.check_tests = Some(Arc::new(move |_, _, _, _| self.tests.clone()));
+        });
+        engine
     }
 }
 
@@ -235,14 +235,14 @@ pub(crate) fn check(protected: bool, tests: TestsReport) -> Scripted {
     } else {
         DEFINITION.to_string()
     };
-    let work = Work {
+    let work = Arc::new(Work {
         change: FileSet::new([
             (WORKFLOW, workflow.as_str()),
             ("workflows/build/work.md", "Write it as `summary`."),
         ]),
         tests,
-    };
-    let output = run_check(&work, HEAL_RUN, std::path::Path::new("/copy")).unwrap();
+    });
+    let output = run_check(&work.engine(), HEAL_RUN, std::path::Path::new("/copy")).unwrap();
     Scripted::ok(output.to_result())
 }
 

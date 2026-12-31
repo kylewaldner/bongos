@@ -48,7 +48,7 @@ fn toggle_writes_the_run_override_and_pause_and_resume_write_the_pause_row() {
 fn the_wake_mode_and_mute_payloads_are_tagged_and_the_writer_applies_them() {
     use bongos_supervision_model::router::{MuteRow, WakeMode, mute_key, wake_key};
 
-    use crate::heal::heal_command_engine::{MUTE_AUTHOR, apply_with};
+    use crate::heal::heal_command_engine::MUTE_AUTHOR;
     use crate::router::router_store::SUPERVISION_NAMESPACE;
 
     let wake = HealCommand::WakeMode {
@@ -98,12 +98,11 @@ fn the_wake_mode_and_mute_payloads_are_tagged_and_the_writer_applies_them() {
 
     // A hand-off needs what writes it.
     assert!(apply(&HealCommand::HandOff, &fixture.coordinator).is_err());
-    struct Writes;
-    impl crate::heal::hand_off::HandOffRun for Writes {
-        fn write(&self, project: &str) -> Result<std::path::PathBuf, String> {
+    fixture.project.hook(|hooks| {
+        hooks.write_hand_off = Some(std::sync::Arc::new(|project| {
             Ok(std::path::PathBuf::from(format!("{project}/hand-off.md")))
-        }
-    }
-    let said = apply_with(&HealCommand::HandOff, &fixture.coordinator, Some(&Writes)).unwrap();
+        }));
+    });
+    let said = apply(&HealCommand::HandOff, &fixture.coordinator).unwrap();
     assert!(said.starts_with("Hand-off written to "), "{said}");
 }

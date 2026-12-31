@@ -48,12 +48,8 @@ pub(crate) const LANDED_AFTER_CANCEL: &str = "landed after the run was cancelled
 pub(crate) const CANCELLED_PREFIX: &str = "cancelled/";
 /// What the heal run is told when it is cancelled with the healed run.
 const CANCEL_REASON: &str = "the healed run was cancelled";
-pub(crate) use crate::core::heal_error::NO_WORKING_COPY;
-
-/// Whether `error` says the working copy or change was gone already.
-pub(crate) fn copy_gone(error: &str) -> bool {
-    error.starts_with(NO_WORKING_COPY)
-}
+#[cfg(doc)]
+use crate::core::heal_error::NO_WORKING_COPY;
 
 /// The key of the row of a cancelled heal: `cancelled/<heal id>`.
 pub(crate) fn cancelled_key(heal_id: &str) -> String {
@@ -336,21 +332,21 @@ impl Coordinator {
 
     /// Abandons the working copy of the cancelled heal `marker`, then deletes its change row and
     /// the marker. Called with the pass lock held.
-    fn finish_abandon(&self, marker: &CancelledHeal) -> Result<(), String> {
+    fn finish_abandon(&self, marker: &CancelledHeal) -> Result<(), HealError> {
         match self
             .seams
-            .copies
-            .abandon(self.project(), &marker.heal.heal_id)
+            .project
+            .abandon_copy(self.project(), &marker.heal.heal_id)
         {
             // Gone already: the writer abandoned it and died before the rows below.
-            Err(error) if !copy_gone(&error) => return Err(error),
-            _ => {}
+            Ok(()) | Err(HealError::NoWorkingCopy(_)) => {}
+            Err(error) => return Err(error),
         }
         let mut ops = vec![HealOp::delete_heal(cancelled_key(&marker.heal.heal_id))];
         if let Some(change_id) = &marker.change_id {
             ops.push(HealOp::delete_heal(change_key(change_id)));
         }
-        Ok(self.store.commit(&ops)?)
+        self.store.commit(&ops)
     }
 
     fn cancelled_rows(&self) -> Result<Vec<CancelledHeal>, HealError> {
@@ -501,13 +497,13 @@ impl Coordinator {
     /// Adds "landed after the run was cancelled: <commit>" to the heal's notes entry, filed as a
     /// notes change. Never fails the caller: an error is logged.
     fn file_landed_after_cancel(&self, heal: &ActiveHeal, commit: &str) {
-        let Some(learning) = self.learning.clone() else {
+        if !self.learning {
             return;
-        };
+        }
         let line = format!("- {LANDED_AFTER_CANCEL}: {commit}");
         let name = format!("{}-notes-landed", heal.heal_id);
         let heal_id = heal.heal_id.clone();
-        if let Err(error) = self.land_notes_with(&learning, heal, &name, move |notes| {
+        if let Err(error) = self.land_notes_with(heal, &name, move |notes| {
             add_to_entry(notes, &heal_id, line)
         }) {
             log::error!(
@@ -555,7 +551,7 @@ impl Coordinator {
             }
             let status = self
                 .seams
-                .engine_port
+                .engine
                 .run_facts(&project, &heal.run)
                 .and_then(|facts| facts.status);
             if status == Some(RunStatus::Cancelled) {

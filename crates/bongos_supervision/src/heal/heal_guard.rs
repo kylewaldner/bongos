@@ -26,12 +26,13 @@
 //!   the lane table's `runner` keys.
 //!
 //! Ordinary edits and the shell stay open to a repair run. Whether a run's claim is a repair is
-//! read from the [`RepairClaimSource`] global, which the host that owns the queues registers;
-//! with no source registered no run is a repair. A claim that cannot be read counts as a repair
+//! read from the [`RepairClaimSource`] global, the engine port the host that owns the queues
+//! registers; with no source registered no run is a repair. A claim that cannot be read counts as a repair
 //! (fail closed). A repair run whose working copy is not known gets rules that refuse every edit.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use bongos_project_repo_model::layout::{
     DEFINITIONS_DIR, GITHUB_DIR, HOSTED_WORKFLOW_PREFIX, HOSTED_WORKFLOW_SUFFIX, LANES_TABLE_FILE,
@@ -44,6 +45,8 @@ use bongos_unattended_model::policy::{Action, Match, Mode, Rule};
 use bongos_workflow::tool_policy::{ExtraPolicyRules, ExtraRuleSource, PolicyRun};
 use bongos_workflow_model::record::StartedBy;
 use gpui::{App, Global};
+
+use crate::core::ports::EnginePort;
 
 /// The node of a heal run that edits.
 pub(crate) const FIX_NODE: &str = "fix";
@@ -87,61 +90,36 @@ pub(crate) fn hosted_declaration_globs() -> [String; 3] {
     ]
 }
 
-/// What a run's claimed queue item says about the run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RepairClaim {
-    /// The run claims no queue item.
-    NoClaim,
-    /// The run claims an item that is not a repair.
-    Plain,
-    /// The run claims a repair item.
-    Repair,
-    /// The run's claim cannot be read; treated as a repair (fail closed).
-    Unreadable,
-}
+pub(crate) use crate::core::ports::RepairClaim;
 
-impl RepairClaim {
-    /// Whether the repair rules apply to a run with this claim.
-    pub fn is_guarded(self) -> bool {
-        matches!(self, Self::Repair | Self::Unreadable)
-    }
-}
-
-/// Reads the claim of a run by its id; implemented by the host that owns the queues.
-pub(crate) trait RepairClaims {
-    fn claim_of(&self, run_id: &str, cx: &App) -> RepairClaim;
-}
-
-/// The registered [`RepairClaims`] the guard asks; none registered means no run is a repair.
-pub(crate) struct RepairClaimSource(Rc<dyn RepairClaims>);
+/// The engine port the guard asks for a run's claim ([`EnginePort::repair_claim`]); none
+/// registered means no run is a repair.
+pub(crate) struct RepairClaimSource(Arc<dyn EnginePort>);
 
 impl Global for RepairClaimSource {}
 
 impl RepairClaimSource {
     /// Makes `source` the one the guard asks, replacing any registered before.
-    pub fn register(source: Rc<dyn RepairClaims>, cx: &mut App) {
+    pub fn register(source: Arc<dyn EnginePort>, cx: &mut App) {
         cx.set_global(Self(source));
     }
 
     /// The claim of run `run_id`: [`RepairClaim::NoClaim`] when no source is registered.
     pub fn claim_of(run_id: &str, cx: &App) -> RepairClaim {
         cx.try_global::<Self>()
-            .map_or(RepairClaim::NoClaim, |source| source.0.claim_of(run_id, cx))
+            .map_or(RepairClaim::NoClaim, |source| {
+                source.0.repair_claim(run_id, cx)
+            })
     }
 }
 
-/// The [`RepairClaims`] of the host that owns the queues: the run's claimed item, read from the
-/// claims the queue watch keeps for each project that follows self-healing
-/// (`[self_healing] enabled`). Nothing is claimed while the pools are not registered.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct QueueRepairClaims;
-
-impl RepairClaims for QueueRepairClaims {
-    fn claim_of(&self, run_id: &str, cx: &App) -> RepairClaim {
-        bongos_pools::queue_claims(cx).map_or(RepairClaim::NoClaim, |claims| {
-            repair_claim_of(claims.run_claim(run_id))
-        })
-    }
+/// The claim of the host that owns the queues: the run's claimed item, read from the claims the
+/// queue watch keeps for each project that follows self-healing (`[self_healing] enabled`).
+/// Nothing is claimed while the pools are not registered.
+pub(crate) fn queue_repair_claim(run_id: &str, cx: &App) -> RepairClaim {
+    bongos_pools::queue_claims(cx).map_or(RepairClaim::NoClaim, |claims| {
+        repair_claim_of(claims.run_claim(run_id))
+    })
 }
 
 /// What a run's item claim means for the repair rules.
@@ -200,10 +178,11 @@ impl ExtraRuleSource for HealGuard {
     }
 }
 
-/// Adds the heal guard to the rules every step's policy reads.
-pub(crate) fn register_heal_guard(cx: &mut App) {
+/// Adds the heal guard to the rules every step's policy reads, with the runs' claims read
+/// through `claims`.
+pub(crate) fn register_heal_guard(claims: Arc<dyn EnginePort>, cx: &mut App) {
     ExtraPolicyRules::register(Rc::new(HealGuard), cx);
-    RepairClaimSource::register(Rc::new(QueueRepairClaims), cx);
+    RepairClaimSource::register(claims, cx);
 }
 
 /// Whether the healer started `run`.

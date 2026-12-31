@@ -68,7 +68,7 @@ impl Coordinator {
                 commit: landed.to_string(),
             });
         }
-        let facts = self.seams.engine_port.run_facts(project, &heal.run);
+        let facts = self.seams.engine.run_facts(project, &heal.run);
         let failed = facts
             .as_ref()
             .is_some_and(|facts| facts.status == Some(bongos_workflow::RunStatus::Failed));

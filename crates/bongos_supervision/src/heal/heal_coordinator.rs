@@ -56,10 +56,7 @@ use bongos_workflow_model::FailureClass;
 use crate::core::heal_error::HealError;
 use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of};
 use crate::core::ports::{EnginePort, ProjectPort};
-#[cfg(test)]
-use crate::heal::heal_seams::DefinitionHeal;
-use crate::heal::heal_seams::{JobHeals, RunFacts};
-use crate::heal::heal_starter::{HealEngine, HealWorkingCopies};
+use crate::heal::heal_seams::RunFacts;
 use crate::router::router_seams::{INBOX_KIND, InboxAlert, InboxSink};
 use crate::router::router_store::SUPERVISION_NAMESPACE;
 use crate::watch::supervision_participant::Clock;
@@ -133,19 +130,14 @@ pub(crate) struct Input<'a> {
 /// What the coordinator calls out to, and its clock.
 #[derive(Clone)]
 pub(crate) struct CoordinatorSeams {
-    /// What the coordinator asks of the project: the effective bounds, the heal budgets and where
-    /// an alert about the environment goes.
+    /// What the coordinator asks of the project: the effective bounds, the heal budgets, where an
+    /// alert about the environment goes, the heals' working copies and the definitions' `[heal]
+    /// enabled`.
     pub project: Arc<dyn ProjectPort>,
-    /// What the coordinator asks of the engine: run facts, starting a heal, stopping tries and the
-    /// overrun lines. (Named `engine_port` while [`HealEngine`] still holds the name.)
-    pub engine_port: Arc<dyn EnginePort>,
+    /// What the coordinator asks of the engine: run facts, starting, cancelling, retrying and
+    /// revising runs, their cost, the jobs' heal counts, stopping tries and the overrun lines.
+    pub engine: Arc<dyn EnginePort>,
     pub inbox: Arc<dyn InboxSink>,
-    pub jobs: Arc<dyn JobHeals>,
-    #[cfg(test)]
-    pub definitions: Arc<dyn DefinitionHeal>,
-    /// What a heal run and its working copy are told after triage.
-    pub engine: Arc<dyn HealEngine>,
-    pub copies: Arc<dyn HealWorkingCopies>,
     /// What a heal run did, its change and the change's landing, once triage sent it to fix.
     pub landing: Arc<dyn crate::heal::heal_landing::HealLandingSeam>,
     /// Which commit a healed run's lane may take now.
@@ -322,8 +314,9 @@ pub(crate) struct Coordinator {
     pub(crate) store: Arc<dyn HealStore>,
     pub(crate) seams: CoordinatorSeams,
     pub(crate) clock: Clock,
-    /// Reads the notes from master and attaches them to a failure; none: nothing is filed.
-    pub(crate) learning: Option<Arc<dyn crate::heal::heal_notes::HealLearning>>,
+    /// Files what each heal learned, reading the notes from master and attaching them to a
+    /// failure through the project port; off: nothing is filed.
+    pub(crate) learning: bool,
     /// Lists and abandons the healer's working copies at a restart; none: none is touched.
     pub(crate) recovery: Option<Arc<dyn crate::heal::heal_recovery::HealRecovery>>,
     /// `watch.interval_seconds`, in milliseconds: at most one overrun stop per interval.
@@ -348,7 +341,7 @@ impl Coordinator {
             store,
             seams,
             clock,
-            learning: None,
+            learning: false,
             recovery: None,
             overrun_interval_ms: Arc::new(|| DEFAULT_OVERRUN_INTERVAL_MS),
             pass: Mutex::new(()),
@@ -356,12 +349,9 @@ impl Coordinator {
         }
     }
 
-    /// The coordinator files what each heal learned through `learning`.
-    pub fn with_learning(
-        mut self,
-        learning: Arc<dyn crate::heal::heal_notes::HealLearning>,
-    ) -> Self {
-        self.learning = Some(learning);
+    /// The coordinator files what each heal learned, through the project port.
+    pub fn with_learning(mut self) -> Self {
+        self.learning = true;
         self
     }
 
@@ -400,7 +390,7 @@ impl Coordinator {
         if !self.enabled() {
             return false;
         }
-        let Some(facts) = self.seams.engine_port.run_facts(&self.project, run_id) else {
+        let Some(facts) = self.seams.engine.run_facts(&self.project, run_id) else {
             return false;
         };
         let Ok(state) = State::load(self.store.as_ref()) else {
@@ -460,7 +450,7 @@ impl Coordinator {
         let run_id = &now.run;
         let facts = self
             .seams
-            .engine_port
+            .engine
             .run_facts(&self.project, run_id)
             .ok_or_else(|| HealError::NoRun {
                 run: run_id.to_string(),
@@ -521,7 +511,7 @@ impl Coordinator {
                 return Ok(Outcome::Environment);
             }
         }
-        let Some(facts) = self.seams.engine_port.run_facts(&self.project, &input.run) else {
+        let Some(facts) = self.seams.engine.run_facts(&self.project, &input.run) else {
             return Ok(Outcome::Ignored);
         };
         let enabled = self.workflow_enabled(&facts.workflow);
@@ -550,7 +540,7 @@ impl Coordinator {
             };
             if let Err(error) = self
                 .seams
-                .engine_port
+                .engine
                 .stop_stalled(&self.project, &input.run, node)
             {
                 log::error!(
@@ -810,13 +800,18 @@ impl Coordinator {
             }
             return Err(error);
         }
-        if counted && let Err(error) = self.seams.jobs.set_heals(&self.project, &facts.job, count) {
+        if counted
+            && let Err(error) = self
+                .seams
+                .engine
+                .set_heals(&self.project, &facts.job, count)
+        {
             log::error!(
                 "supervision: setting the heal count of job {}: {error}",
                 facts.job
             );
         }
-        if let Err(error) = self.seams.engine_port.start_heal(&self.project, &heal) {
+        if let Err(error) = self.seams.engine.start_heal(&self.project, &heal) {
             log::error!(
                 "supervision: starting {} of {} for {}: {error}",
                 heal.workflow,
@@ -837,10 +832,10 @@ impl Coordinator {
             }
             self.store.commit(&undo)?;
             if counted
-                && let Err(error) = self
-                    .seams
-                    .jobs
-                    .set_heals(&self.project, &facts.job, rows.count)
+                && let Err(error) =
+                    self.seams
+                        .engine
+                        .set_heals(&self.project, &facts.job, rows.count)
             {
                 log::error!(
                     "supervision: setting the heal count of job {}: {error}",
@@ -874,7 +869,7 @@ impl Coordinator {
             self.store.commit(&[count_op(&heal.job, count - 1)])?;
             if let Err(error) = self
                 .seams
-                .jobs
+                .engine
                 .set_heals(&self.project, &heal.job, count - 1)
             {
                 log::error!(
@@ -883,8 +878,8 @@ impl Coordinator {
                 );
             }
         }
-        if let Err(error) = self.seams.copies.abandon(&self.project, heal_id)
-            && !crate::heal::heal_recovery::copy_gone(&error)
+        if let Err(error) = self.seams.project.abandon_copy(&self.project, heal_id)
+            && !matches!(error, HealError::NoWorkingCopy(_))
         {
             log::error!("supervision: abandoning the working copy of {heal_id}: {error}");
         }
@@ -1047,7 +1042,7 @@ impl Coordinator {
         }
         self.store.commit(&ops)?;
         if let Some((job, count)) = counted
-            && let Err(error) = self.seams.jobs.set_heals(&self.project, &job, count)
+            && let Err(error) = self.seams.engine.set_heals(&self.project, &job, count)
         {
             log::error!("supervision: setting the heal count of job {job}: {error}");
         }
@@ -1469,7 +1464,7 @@ impl Coordinator {
             return Ok(Outcome::Ignored);
         };
         ops.push(HealOp::delete_heal(queue_key(workflow, n)));
-        let Some(facts) = self.seams.engine_port.run_facts(&self.project, &item.run) else {
+        let Some(facts) = self.seams.engine.run_facts(&self.project, &item.run) else {
             self.store.commit(&ops)?;
             return Ok(Outcome::Ignored);
         };
@@ -1505,7 +1500,7 @@ impl Coordinator {
         let _guard = self.lock();
         let facts = self
             .seams
-            .engine_port
+            .engine
             .run_facts(&self.project, run_id)
             .ok_or_else(|| HealError::NoRun {
                 run: run_id.to_string(),
@@ -1525,10 +1520,10 @@ impl Coordinator {
     }
 
     /// `heal: toggle` on a workflow definition: changes its `[heal] enabled` through the
-    /// definition seam.
+    /// project port.
     #[cfg(test)]
     pub fn toggle_definition(&self, workflow: &str) -> Result<bool, HealError> {
-        self.seams.definitions.toggle(&self.project, workflow)
+        self.seams.project.toggle_heal(&self.project, workflow)
     }
 
     /// `heal: pause`: no new heal starts; a run or a running heal goes on.
