@@ -24,7 +24,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context as _, Result};
 use bongos_project_repo::{
     AfterRefresh, AfterRefreshHooks, AuthoritySettings, ProjectHooks, RefreshReport, StateExporter,
-    StateExporters, StateWriter, Versioned,
+    StateExporters, StateWriter, Versioned, extend_unique,
 };
 use bongos_project_repo_model::authority::{Provenance, RecordKey, UnixSeconds};
 use gpui::{BackgroundExecutor, Task};
@@ -199,6 +199,9 @@ pub struct CacheConfig {
     pub refresh_interval: Duration,
     exporters: ExporterSource,
     hooks: HookSource,
+    /// The project hooks the exporters and hooks above read, kept to check which handle this is.
+    #[cfg_attr(not(test), allow(dead_code))]
+    project_hooks: Arc<ProjectHooks>,
 }
 
 impl CacheConfig {
@@ -214,6 +217,7 @@ impl CacheConfig {
         executor: BackgroundExecutor,
     ) -> Self {
         let exporter_hooks = hooks.clone();
+        let project_hooks = hooks.clone();
         CacheConfig {
             project_id: project_id.into(),
             store,
@@ -225,15 +229,22 @@ impl CacheConfig {
             refresh_interval: Duration::from_secs(settings.refresh_interval_seconds.max(1)),
             exporters: Arc::new(move || {
                 let mut all = StateExporters::global().all();
-                all.extend(exporter_hooks.state_exporters.snapshot().iter().cloned());
+                extend_unique(&mut all, &exporter_hooks.state_exporters.snapshot());
                 all
             }),
             hooks: Arc::new(move || {
                 let mut all = AfterRefreshHooks::global().all();
-                all.extend(hooks.after_refresh.snapshot().iter().cloned());
+                extend_unique(&mut all, &hooks.after_refresh.snapshot());
                 all
             }),
+            project_hooks,
         }
+    }
+
+    /// The project hooks this config reads at each refresh.
+    #[cfg(test)]
+    pub(crate) fn project_hooks(&self) -> &Arc<ProjectHooks> {
+        &self.project_hooks
     }
 
     pub fn with_clock(mut self, clock: Arc<dyn CacheClock>) -> Self {
@@ -309,6 +320,11 @@ struct Fetched {
 }
 
 impl Cache {
+    #[cfg(test)]
+    pub(crate) fn config(&self) -> &CacheConfig {
+        &self.inner.config
+    }
+
     /// Opens the cache: reads the `fetched` marks and discards every mark of another handoff
     /// number (or one that cannot be read), so a namespace last read under an earlier
     /// authority counts as never fetched and is imported whole by the next refresh.

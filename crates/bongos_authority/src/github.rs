@@ -148,6 +148,11 @@ impl GithubAuthority {
     /// project's own repository), its cache in the project's state store, and the connection,
     /// which holds new work in the project's activity sources until a refresh succeeds and is
     /// told the handoff number of the definitions. Nothing is fetched yet.
+    ///
+    /// The project hooks handle of `open.repo` is captured once here: the connection and the
+    /// cache read that same handle from then on, so a later [`ProjectRepo::use_hooks`] on the
+    /// repository is not seen by this system, while entries registered into the captured handle
+    /// are.
     pub fn open(open: AuthorityOpen, options: GithubOptions) -> Result<GithubAuthority> {
         let AuthorityOpen {
             repo,
