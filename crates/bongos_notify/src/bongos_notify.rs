@@ -132,6 +132,12 @@ struct NotifierChannel {
 
 impl Global for NotifierChannel {}
 
+impl Drop for NotifierChannel {
+    fn drop(&mut self) {
+        eprintln!("DEBUG channel dropped");
+    }
+}
+
 /// Starts the task that takes each sent event, in arrival order, through [`notify`] on the main
 /// thread. It ends when the app drops, even while background threads still hold handles.
 fn notifier_channel(cx: &mut App) -> NotifierChannel {
@@ -144,8 +150,10 @@ fn notifier_channel(cx: &mut App) -> NotifierChannel {
                 delivery = receiver.next() => delivery,
             };
             let Some(delivery) = delivery else {
+                eprintln!("DEBUG task ends");
                 break;
             };
+            eprintln!("DEBUG delivery");
             cx.update(|cx| notify(delivery.event, cx));
         }
     })
