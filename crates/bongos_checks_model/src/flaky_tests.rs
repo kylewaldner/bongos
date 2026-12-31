@@ -6,7 +6,7 @@ use crate::evidence_tests::record;
 use crate::flaky::{
     ClassifyInput, FlakeHistory, FlakeId, ItemStatus, PlanInput, Platform, Registry, Rerun,
     RerunPlan, RerunResult, SliceOf, TestVerdict, WatchRow, classify, over_threshold, parse,
-    plan_reruns, rows, signature, watch_pass, watch_result,
+    plan_reruns, rows, watch_pass, watch_result,
 };
 use crate::verdict::Verdict;
 
@@ -101,26 +101,59 @@ fn text_that_is_not_toml_gives_an_empty_registry() {
 #[test]
 fn lookup_matches_only_byte_equal_strings() {
     let (registry, _) = parse(FULL);
-    assert!(registry.lookup("unit", "crate::b").is_some());
-    assert!(registry.lookup("unit", "crate::b ").is_none());
-    assert!(registry.lookup("unit", "Crate::b").is_none());
-    assert!(registry.lookup("unit", "crate::").is_none());
-    assert!(registry.lookup("Unit", "crate::b").is_none());
+    assert!(
+        registry
+            .lookup(&FlakeId::new("unit", "crate::b"), Platform::default())
+            .is_some()
+    );
+    assert!(
+        registry
+            .lookup(&FlakeId::new("unit", "crate::b "), Platform::default())
+            .is_none()
+    );
+    assert!(
+        registry
+            .lookup(&FlakeId::new("unit", "Crate::b"), Platform::default())
+            .is_none()
+    );
+    assert!(
+        registry
+            .lookup(&FlakeId::new("unit", "crate::"), Platform::default())
+            .is_none()
+    );
+    assert!(
+        registry
+            .lookup(&FlakeId::new("Unit", "crate::b"), Platform::default())
+            .is_none()
+    );
 }
 
 #[test]
 fn the_same_key_under_two_checks_is_two_entries() {
     let (registry, _) = parse(FULL);
-    let unit = registry.lookup("unit", "crate::a::slow").unwrap();
-    let smoke = registry.lookup("smoke", "crate::a::slow").unwrap();
+    let unit = registry
+        .lookup(&FlakeId::new("unit", "crate::a::slow"), Platform::default())
+        .unwrap();
+    let smoke = registry
+        .lookup(
+            &FlakeId::new("smoke", "crate::a::slow"),
+            Platform::default(),
+        )
+        .unwrap();
     assert_ne!(unit.line, smoke.line);
 }
 
 #[test]
 fn the_signature_is_stable_and_differs_by_check() {
-    let sig = signature("unit", "crate::a");
-    assert_eq!(sig, signature("unit", "crate::a"));
-    assert_ne!(sig, signature("smoke", "crate::a"));
+    let sig = Registry::signature(&FlakeId::new("unit", "crate::a"), Platform::default());
+    assert_eq!(
+        sig,
+        Registry::signature(&FlakeId::new("unit", "crate::a"), Platform::default())
+    );
+    assert_ne!(
+        sig,
+        Registry::signature(&FlakeId::new("smoke", "crate::a"), Platform::default())
+    );
     assert!(sig.starts_with("flaky-"));
     let hex = &sig["flaky-".len()..];
     assert_eq!(hex.len(), 16);
@@ -187,7 +220,10 @@ fn outcome_of(verdicts: Vec<TestVerdict>) -> crate::flaky::FlakyOutcome {
             .map(|(i, verdict)| crate::flaky::TestOutcome {
                 check: "unit".to_string(),
                 key: format!("k{i}"),
-                signature: signature("unit", &format!("k{i}")),
+                signature: Registry::signature(
+                    &FlakeId::new("unit", &format!("k{i}")),
+                    Platform::default(),
+                ),
                 verdict,
             })
             .collect(),
@@ -222,7 +258,7 @@ fn known_first_time_and_not_rerun_clear_and_are_noted() {
     let outcome = outcome_of(verdicts);
     assert_eq!(
         outcome.tests[0].signature,
-        signature("unit", "k0"),
+        Registry::signature(&FlakeId::new("unit", "k0"), Platform::default()),
         "helper signature"
     );
     let named = classify(ClassifyInput {
@@ -235,7 +271,10 @@ fn known_first_time_and_not_rerun_clear_and_are_noted() {
         tip: &tip,
         base: &base,
     });
-    assert_eq!(named.tests[0].signature, signature("unit", "a"));
+    assert_eq!(
+        named.tests[0].signature,
+        Registry::signature(&FlakeId::new("unit", "a"), Platform::default())
+    );
     assert!(named.clears(&failing));
     assert!(!named.blocks_accepting());
     assert_eq!(
@@ -434,8 +473,10 @@ fn a_registered_test_over_the_rate_threshold_is_not_accepted() {
     );
 
     let registry = registry(&["a"]);
-    let history: FlakeHistory =
-        BTreeMap::from([(signature("unit", "a"), vec![true, true, true, false])]);
+    let history: FlakeHistory = BTreeMap::from([(
+        Registry::signature(&FlakeId::new("unit", "a"), Platform::default()),
+        vec![true, true, true, false],
+    )]);
     let failing = keys(&["a"]);
     let verdicts = run(
         &failing,
@@ -466,7 +507,7 @@ fn a_registered_test_over_the_rate_threshold_is_not_accepted() {
 #[test]
 fn rows_list_each_entry_with_its_item_state_and_recent_flakes() {
     let (registry, _) = parse(FULL);
-    let slow = signature("unit", "crate::a::slow");
+    let slow = Registry::signature(&FlakeId::new("unit", "crate::a::slow"), Platform::default());
     let items = BTreeMap::from([(slow.clone(), ItemStatus::Claimed)]);
     let mut outcomes = vec![false; 16];
     outcomes.extend([true, true, true, true]);
@@ -635,12 +676,16 @@ fn fixture_registry_parses_to_its_entries_without_findings() {
     assert!(findings.is_empty(), "{findings:?}");
     assert_eq!(registry.queue, "fixes");
     assert_eq!(registry.tests.len(), 2);
-    let slow = registry.lookup("unit", "crate::a::slow").unwrap();
+    let slow = registry
+        .lookup(&FlakeId::new("unit", "crate::a::slow"), Platform::default())
+        .unwrap();
     assert_eq!(slow.group.as_deref(), Some("timing"));
     assert_eq!(slow.first_seen.as_deref(), Some("first run"));
     assert_eq!(slow.evidence, ["run 1", "run 2"]);
     assert_eq!(slow.item.as_deref(), Some("FIX-1"));
-    let bare = registry.lookup("unit", "crate::b").unwrap();
+    let bare = registry
+        .lookup(&FlakeId::new("unit", "crate::b"), Platform::default())
+        .unwrap();
     assert_eq!(bare.group, None);
     assert!(bare.evidence.is_empty());
 }
@@ -658,7 +703,10 @@ fn fixture_signatures_match_the_current_signature() {
         let [check, key, sig] = line.split('\t').collect::<Vec<_>>()[..] else {
             panic!("bad fixture line {line:?}");
         };
-        assert_eq!(signature(check, key), sig);
+        assert_eq!(
+            Registry::signature(&FlakeId::new(check, key), Platform::default()),
+            sig
+        );
         lines += 1;
     }
     assert_eq!(lines, 3);
@@ -705,4 +753,40 @@ fn flake_id_round_trips_and_orders_by_check_then_key() {
         key: "crate::b".into(),
     };
     assert!(id < later);
+}
+
+#[test]
+fn registry_lookup_ignores_an_entry_of_another_platform() {
+    let (mut registry, _) = parse(FIXTURE_REGISTRY);
+    let id = FlakeId::new("unit", "crate::b");
+    assert!(registry.lookup(&id, Platform::default()).is_some());
+    assert!(registry.lookup(&id, Platform::TestOther).is_none());
+    for entry in &mut registry.tests {
+        entry.platform = Platform::TestOther;
+    }
+    assert!(registry.lookup(&id, Platform::default()).is_none());
+    assert!(registry.lookup(&id, Platform::TestOther).is_some());
+}
+
+#[test]
+fn registry_default_signature_is_the_recorded_string() {
+    let id = FlakeId::new("unit", "crate::b");
+    assert_eq!(
+        Registry::signature(&id, Platform::default()),
+        "flaky-1b4333244dbb7e97"
+    );
+    assert_ne!(
+        Registry::signature(&id, Platform::TestOther),
+        Registry::signature(&id, Platform::default())
+    );
+}
+
+#[test]
+fn empty_registry_finds_nothing() {
+    let registry = Registry::default();
+    assert!(
+        registry
+            .lookup(&FlakeId::new("unit", "crate::b"), Platform::default())
+            .is_none()
+    );
 }

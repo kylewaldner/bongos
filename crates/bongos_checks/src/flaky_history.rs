@@ -30,7 +30,9 @@ use std::path::Path;
 
 use bongos_checks_model::decl::{CheckDecl, FlakyPolicy};
 use bongos_checks_model::evidence::{EvidenceRecord, Scope, TreeKind};
-use bongos_checks_model::flaky::{self, FlakeHistory, FlakyOutcome, Registry, TestVerdict};
+use bongos_checks_model::flaky::{
+    FlakeHistory, FlakeId, FlakyOutcome, Platform, Registry, TestVerdict,
+};
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::{StateHandle, StateRead, StateTx, StateWriter};
 
@@ -157,7 +159,10 @@ pub(crate) fn outcomes_of(
                     )
             })
         });
-        found.insert(flaky::signature(check, &entry.key), flaked);
+        found.insert(
+            Registry::signature(&FlakeId::new(check, &entry.key), Platform::default()),
+            flaked,
+        );
     }
     found.into_iter().collect()
 }
