@@ -433,7 +433,7 @@ impl ChecksNode {
         // in the workflow run all the same.
         let tries = Arc::downgrade(&shared);
         engine.update(cx, |engine, _| {
-            engine.node_tries.push(Rc::new(move || {
+            engine.table.push_node_tries(Rc::new(move || {
                 tries.upgrade().map_or_else(Vec::new, |shared| {
                     let shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
                     shared.current.keys().cloned().collect()
