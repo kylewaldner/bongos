@@ -2049,6 +2049,43 @@ fn generate_verify_job_times_out_after_verify_minutes() {
 }
 
 #[test]
+fn generate_dispatch_job_times_out_after_dispatch_job_minutes() {
+    for (minutes, expected_job, expected_step) in [(None, 15, 5), (Some(3), 3, 3), (Some(40), 40, 5)]
+    {
+        let mut fixture = host_is_project();
+        if let Some(minutes) = minutes {
+            fixture.hosted.timing.dispatch_job_minutes = minutes;
+        }
+        let (_, files) = with_fan_out(fixture, 0);
+        let content = &get(&files, DISPATCH_FILE).content;
+        assert!(
+            content.contains(&format!("    timeout-minutes: {expected_job}\n")),
+            "{content}"
+        );
+        assert!(!content.contains("    timeout-minutes: 360\n"), "{content}");
+        for block in step_blocks(content) {
+            if block.contains("Install bongos-headless")
+                || block.contains("Clone the project repository")
+            {
+                assert!(
+                    block.contains(&format!("        timeout-minutes: {expected_step}\n")),
+                    "{block}"
+                );
+            }
+        }
+        let lane = &get(&files, &lane_file("implement")).content;
+        assert!(lane.contains("    timeout-minutes: 360\n"), "{lane}");
+        for block in step_blocks(lane) {
+            if block.contains("Install bongos-headless")
+                || block.contains("Clone the project repository")
+            {
+                assert!(!block.contains("timeout-minutes"), "{block}");
+            }
+        }
+    }
+}
+
+#[test]
 fn generate_keyed_restore_steps_may_fail_and_time_out_after_restore_minutes() {
     for minutes in [5, 7] {
         let mut fixture = keyed_fixture();
