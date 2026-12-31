@@ -31,6 +31,9 @@ FAKE_TRAITS = {
     "fake_task_source": "TaskSource",
     "fake_flaky_queue": "FlakyQueue",
     "fake_registry_repo": "RegistryRepo",
+    "fake_project_port": "ProjectPort",
+    "fake_engine_port": "EnginePort",
+    "fake_host_port": "HostPort",
 }
 RULES = ["keymap_test_files"] + list(TEXT_COUNTS) + list(FAKE_TRAITS)
 

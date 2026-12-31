@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Guards function length in crates/bongos_checks/src: no non-test function may exceed max_lines.
+
+Usage: long-functions-check [root] [config.toml]   check a tree (default: the repository)
+       long-functions-check --self-test            run the fixtures under fixtures/long-functions
+A function longer than the maximum exits 1 with a message; a longest below it prints a hint (not fatal).
+A function's length is its lines from the `fn` line to its matching closing brace (string literals and
+comments ignored). Test code is skipped: *_tests.rs, tests.rs, tests/ directories and #[cfg(test)] mod bodies.
+Standard library only.
+"""
+import os
+import re
+import subprocess
+import sys
+import tomllib
+
+sys.dont_write_bytecode = True
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CONFIG = os.path.join(HERE, "long-functions.toml")
+FIXTURES = os.path.join(HERE, "fixtures", "long-functions")
+SCAN_DIR = "crates/bongos_checks/src"
+SKIP_DIRS = {"target", ".git", "node_modules"}
+FN = re.compile(r"\bfn\s+(\w+)")
+CFG_TEST_MOD = re.compile(r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{")
+RAW_START = re.compile(r'b?r(#*)"')
+CHAR_LIT = re.compile(r"b?'(?:\\.[^']*|[^'\\])'")
+
+
+def strip_rust(text):
+    """The text with string literals, char literals and comments blanked out; newlines are kept."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif text.startswith("/*", i):
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if text.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif text.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    if text[i] == "\n":
+                        out.append("\n")
+                    i += 1
+        elif (m := RAW_START.match(text, i)) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            end = text.find('"' + m.group(1), m.end())
+            end = n if end < 0 else end + 1 + len(m.group(1))
+            out.append("\n" * text.count("\n", i, end))
+            i = end
+        elif c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            out.append("\n" * text.count("\n", i, j))
+            i = j + 1
+        elif c == "'" and (m := CHAR_LIT.match(text, i)):
+            i = m.end()
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def match_brace(code, open_at):
+    """Index of the brace closing the one at open_at, or -1."""
+    depth = 0
+    for k in range(open_at, len(code)):
+        if code[k] == "{":
+            depth += 1
+        elif code[k] == "}":
+            depth -= 1
+            if depth == 0:
+                return k
+    return -1
+
+
+def is_test_file(rel):
+    name = os.path.basename(rel)
+    return name.endswith("_tests.rs") or name == "tests.rs" or "/tests/" in rel
+
+
+def functions(text):
+    """Yield (name, first line, length in lines) for every function with a body outside #[cfg(test)] mods."""
+    code = strip_rust(text)
+    line_of = lambda pos: code.count("\n", 0, pos) + 1
+    tests = []
+    for m in CFG_TEST_MOD.finditer(code):
+        close = match_brace(code, m.end() - 1)
+        tests.append((m.start(), len(code) if close < 0 else close))
+    for m in FN.finditer(code):
+        if any(a <= m.start() <= b for a, b in tests):
+            continue
+        k, depth = m.end(), 0
+        while k < len(code):
+            ch = code[k]
+            if ch in "([":
+                depth += 1
+            elif ch in ")]":
+                depth -= 1
+            elif depth <= 0 and ch in "{;":
+                break
+            k += 1
+        if k >= len(code) or code[k] == ";":
+            continue
+        close = match_brace(code, k)
+        if close >= 0:
+            yield m.group(1), line_of(m.start()), line_of(close) - line_of(m.start()) + 1
+
+
+def rust_files(root):
+    base = os.path.join(root, SCAN_DIR)
+    for dirpath, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for name in sorted(files):
+            if name.endswith(".rs"):
+                path = os.path.join(dirpath, name)
+                yield path, os.path.relpath(path, root).replace(os.sep, "/")
+
+
+def longest(root):
+    """(length, file:line, name) of the longest non-test function, or (0, '', '')."""
+    best = (0, "", "")
+    for path, rel in rust_files(root):
+        if is_test_file(rel):
+            continue
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+        for name, line, length in functions(text):
+            if length > best[0]:
+                best = (length, f"{rel}:{line}", name)
+    return best
+
+
+def check(root, config_path):
+    """Returns (failures, hints, longest) for the tree at root."""
+    with open(config_path, "rb") as handle:
+        maximum = tomllib.load(handle)["longest"]["max_lines"]
+    length, where, name = longest(root)
+    failures, hints = [], []
+    if length > maximum:
+        failures.append(f"{where}: function {name} is {length} lines, above the maximum {maximum}")
+    elif length < maximum:
+        hints.append(f"the longest function is {length} lines, below the maximum {maximum}; "
+                     f"lower max_lines in {os.path.basename(config_path)}")
+    return failures, hints, (length, where, name)
+
+
+def report(root, config_path):
+    failures, hints, _ = check(root, config_path)
+    for hint in hints:
+        print(f"long-functions: hint: {hint}")
+    for failure in failures:
+        print(f"long-functions: FAIL: {failure}")
+    return 1 if failures else 0
+
+
+def self_test():
+    config = os.path.join(FIXTURES, "ceilings.toml")
+    ok = True
+    for case, expect_fail in (("clean", False), ("too-long", True), ("test-code", False)):
+        failures, _, _ = check(os.path.join(FIXTURES, case), config)
+        good = bool(failures) == expect_fail
+        ok = ok and good
+        print(f"long-functions self-test: {case}: {'ok' if good else 'WRONG'}")
+    failures, _, _ = check(os.path.dirname(os.path.dirname(HERE)), CONFIG)
+    print(f"long-functions self-test: real tree: {'ok' if not failures else 'FAILS'}")
+    for failure in failures:
+        print(f"  {failure}")
+    return 0 if ok and not failures else 1
+
+
+def main(argv):
+    if argv[1:] == ["--self-test"]:
+        return self_test()
+    root = argv[1] if len(argv) > 1 else subprocess.check_output(
+        ["git", "-C", HERE, "rev-parse", "--show-toplevel"], text=True).strip()
+    return report(root, argv[2] if len(argv) > 2 else CONFIG)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

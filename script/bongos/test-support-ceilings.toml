@@ -34,7 +34,7 @@ excluded_crates = [
 #   AppState::test, MultiWorkspace::test_new, LoadThemes::JustBase.
 # fake_*: `impl <path::>Trait for` lines in test code (*_tests.rs, tests/ directories, test_world.rs,
 #   and lines after the first #[cfg(test)] of other files); traits are AuthoritySystem, TaskSource,
-#   FlakyQueue and RegistryRepo. A crate's own test_support* files are not counted.
+#   FlakyQueue, RegistryRepo, ProjectPort, EnginePort and HostPort. A crate's own test_support* files are not counted.
 [ceilings]
 keymap_test_files = 0
 app_state_test = 164
@@ -44,3 +44,6 @@ fake_authority_system = 0
 fake_task_source = 0
 fake_flaky_queue = 0
 fake_registry_repo = 0
+fake_project_port = 0
+fake_engine_port = 0
+fake_host_port = 0
