@@ -32,6 +32,7 @@ use crate::core::project_reads;
 use crate::core::rerun::{RerunCommit, RetryRefusal};
 use crate::core::roll_error::RollError;
 use crate::core::run_facts::RunFacts;
+use crate::router::router_seams::FixQueueFiler;
 use crate::sections::{LaneCounts, SectionsInput};
 use crate::supervision_rows::SupervisionRows;
 
@@ -231,6 +232,8 @@ pub(crate) struct FakeProject {
     healer_alerts: Mutex<Vec<String>>,
     /// The key of each alert about the environment, in order.
     environment_alerts: Mutex<Vec<String>>,
+    /// Files, names the queue of and fires the triggers for stops in place of the table, when set.
+    filer: Mutex<Option<Arc<dyn FixQueueFiler>>>,
     /// Answers `effective_heal` in place of the table, when set.
     bounds: Mutex<Option<BoundsHook>>,
 }
@@ -260,6 +263,15 @@ impl FakeProject {
     /// The key of each alert about the environment so far, in order.
     pub fn environment_alerts(&self) -> Vec<String> {
         lock(&self.environment_alerts).clone()
+    }
+
+    /// Hands the fix queue, filing and triggers to `filer` in place of the answers table.
+    pub fn file_through(&self, filer: Arc<dyn FixQueueFiler>) {
+        *lock(&self.filer) = Some(filer);
+    }
+
+    fn filer(&self) -> Option<Arc<dyn FixQueueFiler>> {
+        lock(&self.filer).clone()
     }
 
     /// Changes the answers.
@@ -533,6 +545,9 @@ impl ProjectPort for FakeProject {
 
     fn fix_queue(&self, project: &str) -> Option<String> {
         self.calls.push("fix_queue", &[project]);
+        if let Some(filer) = self.filer() {
+            return filer.fix_queue(project);
+        }
         self.answers().fix_queue.clone()
     }
 
@@ -553,6 +568,9 @@ impl ProjectPort for FakeProject {
     fn file_stop(&self, project: &str, stop: &StopFacts) -> Result<Filed, HealError> {
         self.calls.push("file_stop", &[project, &stop.reason]);
         self.refusals.check("file_stop")?;
+        if let Some(filer) = self.filer() {
+            return filer.file(project, stop);
+        }
         self.answers()
             .filed
             .clone()
@@ -564,6 +582,9 @@ impl ProjectPort for FakeProject {
     fn fire_triggers(&self, project: &str, stop: &StopFacts) -> Result<Vec<StopFired>, HealError> {
         self.calls.push("fire_triggers", &[project, &stop.reason]);
         self.refusals.check("fire_triggers")?;
+        if let Some(filer) = self.filer() {
+            return filer.fire_triggers(project, stop);
+        }
         Ok(self.answers().fired.clone())
     }
 

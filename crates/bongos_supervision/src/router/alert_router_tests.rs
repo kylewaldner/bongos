@@ -136,8 +136,7 @@ impl Fixture {
                 project: self.project.clone(),
                 presence: recorder.clone(),
                 desktop: recorder.clone(),
-                inbox: recorder,
-                fix_queue: Arc::new(crate::router::router_seams::FixQueueOff),
+                inbox: Some(recorder),
             },
         );
         router.set_store(Some(self.store.clone()));
