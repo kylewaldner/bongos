@@ -2050,7 +2050,8 @@ fn generate_verify_job_times_out_after_verify_minutes() {
 
 #[test]
 fn generate_dispatch_job_times_out_after_dispatch_job_minutes() {
-    for (minutes, expected_job, expected_step) in [(None, 15, 5), (Some(3), 3, 3), (Some(40), 40, 5)]
+    for (minutes, expected_job, expected_step) in
+        [(None, 15, 5), (Some(3), 3, 3), (Some(40), 40, 5)]
     {
         let mut fixture = host_is_project();
         if let Some(minutes) = minutes {

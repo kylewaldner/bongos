@@ -354,7 +354,8 @@ fn hosted_verify_minutes_above_the_provider_limit_is_refused() {
 #[test]
 fn hosted_dispatch_job_minutes_defaults_to_15_and_parses() {
     assert_eq!(HostedSettings::default().timing.dispatch_job_minutes, 15);
-    let parsed = HostedSettings::parse("schema = 1\n[timing]\ndispatch_job_minutes = 20\n").unwrap();
+    let parsed =
+        HostedSettings::parse("schema = 1\n[timing]\ndispatch_job_minutes = 20\n").unwrap();
     assert_eq!(parsed.timing.dispatch_job_minutes, 20);
 }
 
