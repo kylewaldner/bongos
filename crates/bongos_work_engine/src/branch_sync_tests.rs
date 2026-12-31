@@ -573,7 +573,7 @@ fn ensuring_a_group_branch_runs_git_with_the_targets_variables_and_token() {
         "probe tok-secret-1\n",
         "the push that made the branch had the target's variable and token"
     );
-    assert_eq!(fixture.remote_tip("g1"), Some(fixture.first.clone()));
+    assert_eq!(fixture.remote_tip("g1"), Some(fixture.first));
 }
 
 #[cfg(unix)]
