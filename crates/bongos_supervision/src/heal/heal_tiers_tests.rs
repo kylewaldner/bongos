@@ -1,10 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
+use bongos_project_repo::OwnedTreeFiles;
 use bongos_project_repo_model::FileChange;
 use gpui::{BorrowAppContext as _, TestAppContext};
 use settings::SettingsStore;
 
-use crate::heal::heal_tiers::{HealTiers, HealTree, heal_tier_problems};
+use crate::heal::heal_tiers::{FilesTree, HealTiers, heal_tier_problems};
 
 const TABLE: &str = "routing/routing.toml";
 
@@ -18,6 +19,7 @@ runner = "claude"
 model = ""
 "#;
 
+/// The files of a test tree, relative to `definitions/`, read through the real [`FilesTree`].
 #[derive(Default)]
 struct MapTree(BTreeMap<String, String>);
 
@@ -26,22 +28,26 @@ impl MapTree {
         self.0.insert(path.to_string(), text.to_string());
         self
     }
+
+    /// The tree's files as a landing check holds them.
+    fn files(&self) -> OwnedTreeFiles {
+        OwnedTreeFiles::from_files(
+            self.0
+                .iter()
+                .map(|(path, text)| (path.clone(), text.as_bytes().to_vec())),
+        )
+    }
 }
 
-impl HealTree for MapTree {
-    fn read(&self, path: &str) -> Option<String> {
-        self.0.get(path).cloned()
-    }
-
-    fn workflow_dirs(&self) -> Vec<String> {
-        self.0
-            .keys()
-            .filter_map(|path| path.strip_prefix("workflows/")?.split('/').next())
-            .map(str::to_string)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    }
+fn tier_problems(
+    tree: &MapTree,
+    files: &[(String, FileChange)],
+    table: &str,
+    enabled: bool,
+) -> Vec<String> {
+    let owned = tree.files();
+    let view = owned.view();
+    heal_tier_problems(&FilesTree(&view), files, table, enabled)
 }
 
 fn definition(tier: &str) -> String {
@@ -58,7 +64,7 @@ fn changed(paths: &[&str]) -> Vec<(String, FileChange)> {
 }
 
 fn problems(tree: &MapTree, paths: &[&str], enabled: bool) -> Vec<String> {
-    heal_tier_problems(tree, &changed(paths), TABLE, enabled)
+    tier_problems(tree, &changed(paths), TABLE, enabled)
 }
 
 #[test]
@@ -215,7 +221,7 @@ fn the_table_path_set_at_run_time_is_the_one_read_next() {
         .with("other/table.toml", ROUTING)
         .with("project.toml", "[heal]\ntriage_tier = \"tiny\"\n");
     assert_eq!(
-        heal_tier_problems(
+        tier_problems(
             &tree,
             &changed(&["project.toml"]),
             &check.table(),

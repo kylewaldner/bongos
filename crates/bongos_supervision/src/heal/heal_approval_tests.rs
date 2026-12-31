@@ -18,20 +18,53 @@ use crate::heal::heal_approval::{
     HEALER_NOTES_HOOK, HEALER_PROTECTED_HOOK, HEALER_REVIEW_HOOK, Switch, heal_hooks,
 };
 use crate::heal::heal_rows::{
-    HEAL_NAMESPACE, HealChangeKind, HealChangeRow, HealReviewRow, HealRows, ProjectStateRows,
-    change_digest, change_key, review_key,
+    HEAL_NAMESPACE, HealChangeKind, HealChangeRow, HealReviewRow, ProjectStateRows, change_digest,
+    change_key, review_key,
 };
 
 const CHANGE: &str = "change-1";
 const PROJECT: &str = "project-1";
 const NOTES: &str = "healing/build.md";
 
-#[derive(Default)]
-struct MapRows(BTreeMap<String, toml::Value>);
+/// The `heal` rows of [`PROJECT`], written into a real project state store under a temporary
+/// folder and read back through [`ProjectStateRows`].
+struct MapRows {
+    _root: TempDir,
+    rows: ProjectStateRows,
+}
 
-impl HealRows for MapRows {
-    fn get(&self, _project_id: &str, key: &str) -> Option<toml::Value> {
-        self.0.get(key).cloned()
+impl Default for MapRows {
+    /// No project is recorded, so no row is found.
+    fn default() -> Self {
+        Self::from_rows(BTreeMap::new())
+    }
+}
+
+impl MapRows {
+    fn from_rows(rows: BTreeMap<String, toml::Value>) -> Self {
+        let root = TempDir::new().unwrap();
+        let file = root.path().join("project-repositories.toml");
+        if !rows.is_empty() {
+            let location = location(&root);
+            let hooks = StateApplyHooks::default();
+            let writer = StateStore::open_writer_with_hooks(&location, &hooks).unwrap();
+            writer
+                .transact(|tx| {
+                    for (key, value) in &rows {
+                        tx.kv(HEAL_NAMESPACE).put(key, value.clone())?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            RepositoryLocations::load(&file)
+                .unwrap()
+                .record(location)
+                .unwrap();
+        }
+        Self {
+            rows: ProjectStateRows::new(&file),
+            _root: root,
+        }
     }
 }
 
@@ -57,14 +90,14 @@ fn review_row(digest: &str) -> HealReviewRow {
 }
 
 fn rows(change: Option<HealChangeRow>, review: Option<HealReviewRow>) -> MapRows {
-    let mut rows = MapRows::default();
+    let mut rows = BTreeMap::new();
     if let Some(change) = change {
-        rows.0.insert(change_key(CHANGE), change.to_value());
+        rows.insert(change_key(CHANGE), change.to_value());
     }
     if let Some(review) = review {
-        rows.0.insert(review_key(CHANGE), review.to_value());
+        rows.insert(review_key(CHANGE), review.to_value());
     }
-    rows
+    MapRows::from_rows(rows)
 }
 
 /// A master checkout and a change checkout, each with `definitions/` under it.
@@ -132,7 +165,7 @@ fn opinions(
         change_root: trees.change.path(),
         stamp_paths: &[],
     };
-    heal_hooks(&Switch::new(on), Arc::new(rows))
+    heal_hooks(&Switch::new(on), Arc::new(rows.rows))
         .into_iter()
         .map(|hook| (hook.name().to_string(), (hook.rule(), hook.judge(&input))))
         .collect()
