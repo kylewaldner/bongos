@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, anyhow};
-use bongos_checks_model::flaky::{self, FlakyRow, ItemStatus};
+use bongos_checks_model::flaky::{self, FlakeId, FlakyRow, ItemStatus, Platform, Registry};
 use gpui::{App, AppContext as _, Entity, Global, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -198,7 +198,10 @@ pub fn flaky_listing(project: Option<&str>, cx: &mut App) -> Task<Result<FlakyLi
         let mut asked = Vec::new();
         for entry in &registry.tests {
             if let Some(id) = &entry.item {
-                let signature = flaky::signature(&entry.check, &entry.key);
+                let signature = Registry::signature(
+                    &FlakeId::new(&entry.check, &entry.key),
+                    Platform::default(),
+                );
                 asked.push((signature, queue.item(&registry.queue, id)));
             }
         }
@@ -212,7 +215,9 @@ pub fn flaky_listing(project: Option<&str>, cx: &mut App) -> Task<Result<FlakyLi
         let signatures: Vec<String> = registry
             .tests
             .iter()
-            .map(|entry| flaky::signature(&entry.check, &entry.key))
+            .map(|entry| {
+                Registry::signature(&FlakeId::new(&entry.check, &entry.key), Platform::default())
+            })
             .collect();
         // Through the handle's read, so a window that only reads the state (the writer held by
         // another process, or released) shows what the command line shows.
@@ -225,7 +230,13 @@ pub fn flaky_listing(project: Option<&str>, cx: &mut App) -> Task<Result<FlakyLi
             .iter()
             .filter_map(|entry| {
                 let latest = entry.evidence.last()?.clone();
-                Some((flaky::signature(&entry.check, &entry.key), latest))
+                Some((
+                    Registry::signature(
+                        &FlakeId::new(&entry.check, &entry.key),
+                        Platform::default(),
+                    ),
+                    latest,
+                ))
             })
             .collect();
         let rows = flaky::rows(&registry, &items, &histories);

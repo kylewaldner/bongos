@@ -8,7 +8,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_checks_model::evidence::{EvidenceRecord, Params, TreeKind};
-use bongos_checks_model::flaky::{self, FlakyOutcome, TestOutcome, TestVerdict};
+use bongos_checks_model::flaky::{
+    self, FlakeId, FlakyOutcome, Platform, Registry, TestOutcome, TestVerdict,
+};
 use bongos_checks_model::verdict::{NoVerdictReason, Verdict};
 use bongos_project_repo::StateWriter;
 use futures::channel::oneshot;
@@ -54,7 +56,7 @@ fn now() -> Now {
 }
 
 fn signature() -> String {
-    flaky::signature(CHECK, RETRY)
+    Registry::signature(&FlakeId::new(CHECK, RETRY), Platform::default())
 }
 
 // The fake fix queue.
@@ -115,7 +117,9 @@ trait MasterEntry {
 
 impl MasterEntry for FakeRegistryRepo {
     fn has_entry(&self) -> bool {
-        self.master().lookup(CHECK, RETRY).is_some()
+        self.master()
+            .lookup(&FlakeId::new(CHECK, RETRY), Platform::default())
+            .is_some()
     }
 }
 
@@ -865,6 +869,7 @@ fn the_latest_sighting_is_a_project_run_only_when_the_setting_is_on() {
         first_seen: None,
         evidence: Vec::new(),
         item: Some(ITEM.to_string()),
+        platform: Platform::default(),
         line: 1,
     };
     let mut task = sighting_record();

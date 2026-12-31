@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_checks_model::flaky::signature;
+use bongos_checks_model::flaky::{FlakeId, Platform, Registry};
 use bongos_project_repo_model::DefinitionTree;
 use futures::channel::oneshot;
 use gpui::{BorrowAppContext as _, TestAppContext};
@@ -151,7 +151,13 @@ fn flaky_world(cx: &mut TestAppContext, registry_on: bool) -> World {
     outcomes.extend([true; 4]);
     world
         .writer()
-        .transact(|tx| put_history(tx, &signature("unit", "a::first"), &HistoryRow { outcomes }))
+        .transact(|tx| {
+            put_history(
+                tx,
+                &Registry::signature(&FlakeId::new("unit", "a::first"), Platform::default()),
+                &HistoryRow { outcomes },
+            )
+        })
         .unwrap();
     cx.update(|cx| {
         FlakyQueueRegistry::set(Rc::new(items(&[("fixes#7", FlakyItemState::Claimed)])), cx);

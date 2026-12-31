@@ -42,7 +42,9 @@ use std::sync::Arc;
 
 use bongos_checks_model::decl::Severity;
 use bongos_checks_model::evidence::{EvidenceRecord, StartedBy};
-use bongos_checks_model::flaky::{self, Entry, FlakyOutcome, Registry, TestVerdict};
+use bongos_checks_model::flaky::{
+    self, Entry, FlakeId, FlakyOutcome, Platform, Registry, TestVerdict,
+};
 use bongos_project_repo::{StateHandle, StateWriter};
 use gpui::{App, AsyncApp, Context};
 
@@ -115,7 +117,7 @@ pub(crate) fn owed(
         .tests
         .iter()
         .filter_map(|test| {
-            let entry = registry.lookup(&test.check, &test.key);
+            let entry = registry.lookup(&FlakeId::new(&test.check, &test.key), Platform::default());
             let (kind, note) = match (&test.verdict, entry) {
                 (TestVerdict::Known { .. } | TestVerdict::KnownNotRerun, Some(_)) => {
                     (SIGHTING, None)
@@ -143,7 +145,10 @@ pub(crate) fn owed(
                 item: None,
                 sent: None,
             };
-            Some((flaky::signature(&test.check, &test.key), row))
+            Some((
+                Registry::signature(&FlakeId::new(&test.check, &test.key), Platform::default()),
+                row,
+            ))
         })
         .collect()
 }
@@ -520,9 +525,11 @@ impl Filer {
             if self.is_in_flight(project, &signature) {
                 continue;
             }
-            let present = master
-                .as_ref()
-                .is_some_and(|master| master.lookup(&row.check, &row.key).is_some());
+            let present = master.as_ref().is_some_and(|master| {
+                master
+                    .lookup(&FlakeId::new(&row.check, &row.key), Platform::default())
+                    .is_some()
+            });
             // Evidence folded into it is still owed to the item: such a row is worked as usual.
             if row.kind == ADD && present && row.earlier.is_empty() {
                 if let Err(error) = state.transact(|tx| delete_pending(tx, &signature)) {
@@ -666,7 +673,7 @@ impl Filer {
             // A person took the registry away: there is no entry to make.
             return Ok(Step::Done);
         };
-        let entry = master.lookup(&row.check, &row.key);
+        let entry = master.lookup(&FlakeId::new(&row.check, &row.key), Platform::default());
         let change = if row.kind == ADD {
             if entry.is_some() {
                 return Ok(Step::Done);
@@ -678,6 +685,7 @@ impl Filer {
                 first_seen: Some((self.now)()),
                 evidence: vec![row.evidence.clone()],
                 item: Some(item),
+                platform: Platform::default(),
                 line: 0,
             })
         } else {

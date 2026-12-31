@@ -21,7 +21,7 @@
 use std::rc::Rc;
 
 use bongos_checks_model::decl::Severity;
-use bongos_checks_model::flaky::{self, Entry};
+use bongos_checks_model::flaky::{self, Entry, FlakeId, Platform};
 use bongos_project_repo::{LandingRefusal, LandingResult, LandingWait};
 use bongos_project_repo_model::{Author, ChangeMeta};
 use futures::lock::Mutex;
@@ -344,9 +344,9 @@ fn first_error(text: &str) -> Option<String> {
 }
 
 /// Matches the `[[test]]` table of `check` and `key`.
-fn is_entry(table: &Table, check: &str, key: &str) -> bool {
-    table.get("check").and_then(Item::as_str) == Some(check)
-        && table.get("key").and_then(Item::as_str) == Some(key)
+fn is_entry(table: &Table, id: &FlakeId) -> bool {
+    table.get("check").and_then(Item::as_str) == Some(id.check.as_str())
+        && table.get("key").and_then(Item::as_str) == Some(id.key.as_str())
 }
 
 fn entry_table(entry: &Entry, spaced: bool) -> Table {
@@ -390,7 +390,8 @@ pub fn edit_registry(master: &str, change: &RegistryChange) -> Result<Option<Str
     }
     let (registry, _) = flaky::parse(master);
     let (check, key) = (change.check(), change.key());
-    let current = registry.lookup(check, key);
+    let id = FlakeId::new(check, key);
+    let current = registry.lookup(&id, Platform::default());
     let mut doc: DocumentMut = master
         .parse()
         .map_err(|error| format!("flaky.toml is invalid: {error}"))?;
@@ -413,7 +414,7 @@ pub fn edit_registry(master: &str, change: &RegistryChange) -> Result<Option<Str
             }
             let table = tests_mut(&mut doc)?
                 .iter_mut()
-                .find(|table| is_entry(table, check, key))
+                .find(|table| is_entry(table, &id))
                 .ok_or_else(|| format!("no [[test]] table for check `{check}` and key `{key}`"))?;
             table.insert("item", value(item.as_str()));
         }
@@ -424,7 +425,7 @@ pub fn edit_registry(master: &str, change: &RegistryChange) -> Result<Option<Str
             let tests = tests_mut(&mut doc)?;
             let index = tests
                 .iter()
-                .position(|table| is_entry(table, check, key))
+                .position(|table| is_entry(table, &id))
                 .ok_or_else(|| format!("no [[test]] table for check `{check}` and key `{key}`"))?;
             tests.remove(index);
         }

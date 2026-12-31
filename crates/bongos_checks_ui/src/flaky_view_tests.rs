@@ -9,7 +9,9 @@ use std::rc::Rc;
 
 use anyhow::Result;
 use bongos_checks::host::FlakyListing;
-use bongos_checks_model::flaky::{self, Entry, FlakeHistory, ItemStatus, Registry};
+use bongos_checks_model::flaky::{
+    self, Entry, FlakeHistory, FlakeId, ItemStatus, Platform, Registry,
+};
 use bongos_pools_model::{Item, ItemState, Stamp};
 use bongos_pools_ui::queue_view::{QueueData, QueueSource, QueueView};
 use chrono::{DateTime, TimeZone as _, Utc};
@@ -43,6 +45,7 @@ fn entry(check: &str, key: &str, item: Option<&str>, evidence: &[&str]) -> Entry
         first_seen: Some("2026-03-01".to_string()),
         evidence: evidence.iter().map(|id| id.to_string()).collect(),
         item: item.map(str::to_string),
+        platform: Platform::default(),
         line: 0,
     }
 }
@@ -62,7 +65,7 @@ fn listing() -> FlakyListing {
             entry("unit", "crate::b::other", None, &["rec-9"]),
         ],
     };
-    let slow = flaky::signature("unit", "crate::a::slow");
+    let slow = Registry::signature(&FlakeId::new("unit", "crate::a::slow"), Platform::default());
     let items = BTreeMap::from([(slow.clone(), ItemStatus::Claimed)]);
     let mut outcomes = vec![false; 16];
     outcomes.extend([true; 4]);
@@ -72,7 +75,7 @@ fn listing() -> FlakyListing {
         .iter()
         .filter_map(|entry| {
             Some((
-                flaky::signature(&entry.check, &entry.key),
+                Registry::signature(&FlakeId::new(&entry.check, &entry.key), Platform::default()),
                 entry.evidence.last()?.clone(),
             ))
         })
