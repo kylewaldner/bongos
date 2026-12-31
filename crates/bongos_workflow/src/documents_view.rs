@@ -516,6 +516,43 @@ pub fn check_read_roots(read_roots: &[PathBuf], writable: &[PathBuf]) -> Result<
     Ok(())
 }
 
+/// Where a run's documents view is: the task folder and the group folder, when it has one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewPaths {
+    pub task: PathBuf,
+    pub group: Option<PathBuf>,
+}
+
+impl ViewPaths {
+    /// The view in `run_dir`; `None` for a run that has none.
+    pub fn load(run_dir: &Path) -> Option<Self> {
+        MaterializedView::load(run_dir).map(|view| view.paths())
+    }
+
+    /// The lines of an agent's system notes that name the view: the two folders, that they are
+    /// read-only, and that other project documents are not on this machine.
+    pub fn notes(&self) -> String {
+        let mut out = format!("Task documents: {}\n", self.task.display());
+        if let Some(group) = &self.group {
+            out.push_str(&format!("Group documents: {}\n", group.display()));
+        }
+        out.push_str(
+            "These documents folders are read-only. Other project documents are not \
+             available on this machine.\n",
+        );
+        out
+    }
+}
+
+impl MaterializedView {
+    pub fn paths(&self) -> ViewPaths {
+        ViewPaths {
+            task: self.task_dir(),
+            group: self.group_dir(),
+        }
+    }
+}
+
 /// The log line naming the read roots; `None` with none.
 pub fn readable_line(read_roots: &[PathBuf]) -> Option<String> {
     (!read_roots.is_empty()).then(|| {
