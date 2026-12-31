@@ -137,7 +137,7 @@ pub(crate) struct CoordinatorSeams {
     pub project: Arc<dyn ProjectPort>,
     /// What the coordinator asks of the engine: run facts, starting, cancelling, retrying and
     /// revising runs, their cost, stopping tries and the overrun lines.
-    pub engine_port: Arc<dyn EnginePort>,
+    pub engine: Arc<dyn EnginePort>,
     pub inbox: Arc<dyn InboxSink>,
     pub jobs: Arc<dyn JobHeals>,
     #[cfg(test)]
@@ -396,7 +396,7 @@ impl Coordinator {
         if !self.enabled() {
             return false;
         }
-        let Some(facts) = self.seams.engine_port.run_facts(&self.project, run_id) else {
+        let Some(facts) = self.seams.engine.run_facts(&self.project, run_id) else {
             return false;
         };
         let Ok(state) = State::load(self.store.as_ref()) else {
@@ -456,7 +456,7 @@ impl Coordinator {
         let run_id = &now.run;
         let facts = self
             .seams
-            .engine_port
+            .engine
             .run_facts(&self.project, run_id)
             .ok_or_else(|| HealError::NoRun {
                 run: run_id.to_string(),
@@ -517,7 +517,7 @@ impl Coordinator {
                 return Ok(Outcome::Environment);
             }
         }
-        let Some(facts) = self.seams.engine_port.run_facts(&self.project, &input.run) else {
+        let Some(facts) = self.seams.engine.run_facts(&self.project, &input.run) else {
             return Ok(Outcome::Ignored);
         };
         let enabled = self.workflow_enabled(&facts.workflow);
@@ -546,7 +546,7 @@ impl Coordinator {
             };
             if let Err(error) = self
                 .seams
-                .engine_port
+                .engine
                 .stop_stalled(&self.project, &input.run, node)
             {
                 log::error!(
@@ -812,7 +812,7 @@ impl Coordinator {
                 facts.job
             );
         }
-        if let Err(error) = self.seams.engine_port.start_heal(&self.project, &heal) {
+        if let Err(error) = self.seams.engine.start_heal(&self.project, &heal) {
             log::error!(
                 "supervision: starting {} of {} for {}: {error}",
                 heal.workflow,
@@ -1465,7 +1465,7 @@ impl Coordinator {
             return Ok(Outcome::Ignored);
         };
         ops.push(HealOp::delete_heal(queue_key(workflow, n)));
-        let Some(facts) = self.seams.engine_port.run_facts(&self.project, &item.run) else {
+        let Some(facts) = self.seams.engine.run_facts(&self.project, &item.run) else {
             self.store.commit(&ops)?;
             return Ok(Outcome::Ignored);
         };
@@ -1501,7 +1501,7 @@ impl Coordinator {
         let _guard = self.lock();
         let facts = self
             .seams
-            .engine_port
+            .engine
             .run_facts(&self.project, run_id)
             .ok_or_else(|| HealError::NoRun {
                 run: run_id.to_string(),

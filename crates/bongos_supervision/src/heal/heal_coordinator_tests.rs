@@ -520,7 +520,7 @@ impl Fixture {
                 store.clone(),
                 CoordinatorSeams {
                     project: project.clone(),
-                    engine_port: engine.clone(),
+                    engine: engine.clone(),
                     inbox: recorder.clone(),
                     jobs: recorder.clone(),
                     definitions: Arc::new(NoDefinitionEdit),
@@ -550,7 +550,7 @@ impl Fixture {
     pub(crate) fn seams(&self) -> CoordinatorSeams {
         CoordinatorSeams {
             project: self.project.clone(),
-            engine_port: self.engine.clone(),
+            engine: self.engine.clone(),
             inbox: self.recorder.clone(),
             jobs: self.recorder.clone(),
             definitions: Arc::new(NoDefinitionEdit),

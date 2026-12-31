@@ -249,10 +249,7 @@ impl Coordinator {
                 .then(|| landing.heal_run.clone())
             });
         if let Some(heal_run) = &heal_run
-            && let Err(error) = self
-                .seams
-                .engine_port
-                .cancel(project, heal_run, CANCEL_REASON)
+            && let Err(error) = self.seams.engine.cancel(project, heal_run, CANCEL_REASON)
         {
             log::error!(
                 "supervision: cancelling heal run {heal_run} of {}: {error}",
@@ -554,7 +551,7 @@ impl Coordinator {
             }
             let status = self
                 .seams
-                .engine_port
+                .engine
                 .run_facts(&project, &heal.run)
                 .and_then(|facts| facts.status);
             if status == Some(RunStatus::Cancelled) {

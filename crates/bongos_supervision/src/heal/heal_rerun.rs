@@ -68,7 +68,7 @@ impl Coordinator {
                 commit: landed.to_string(),
             });
         }
-        let facts = self.seams.engine_port.run_facts(project, &heal.run);
+        let facts = self.seams.engine.run_facts(project, &heal.run);
         let failed = facts
             .as_ref()
             .is_some_and(|facts| facts.status == Some(bongos_workflow::RunStatus::Failed));
@@ -330,7 +330,7 @@ impl Coordinator {
             .filter(|run| !run.is_empty())
             .or_else(|| self.seams.landing.heal_run_of(project, &heal.heal_id));
         if let Some(heal_run) = &heal_run
-            && let Err(error) = self.seams.engine_port.cancel(
+            && let Err(error) = self.seams.engine.cancel(
                 project,
                 heal_run,
                 &format!("the heal ran past its wall time of {minutes} minutes"),

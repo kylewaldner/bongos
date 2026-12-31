@@ -681,7 +681,7 @@ impl Coordinator {
             cause: heal.cause.clone().unwrap_or_default(),
             cost_usd: self
                 .seams
-                .engine_port
+                .engine
                 .cost_usd(self.project(), &landing.heal_run),
             outcome: outcome.to_string(),
             change_id: change_id.map(str::to_string),

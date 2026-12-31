@@ -16,6 +16,7 @@ use bongos_work_model::Author;
 use bongos_workflow::{RunStatus, WorkflowEvent};
 use tempfile::TempDir;
 
+use crate::core::heal_error::HealError;
 use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of};
 use crate::heal::heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
 use crate::heal::heal_coordinator_tests::{Fixture, alert, facts};
@@ -32,7 +33,6 @@ use crate::heal::heal_rerun_tests::{
     LANDED, LANE, OTHER_KEY, job_commit, landed, landing_with_rerun, lane_record, reruns,
 };
 use crate::heal::heal_rows::change_key;
-use crate::core::heal_error::HealError;
 use crate::heal::heal_starter::pass_limits;
 use crate::test_support::FakeProject;
 

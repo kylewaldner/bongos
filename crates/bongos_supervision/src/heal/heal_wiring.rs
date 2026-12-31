@@ -509,7 +509,7 @@ impl HealContext {
         let ports = Arc::new(HealPorts::new(self.clone()));
         let seams = CoordinatorSeams {
             project: ports.clone(),
-            engine_port: ports,
+            engine: ports,
             inbox: Arc::new(notices),
             jobs: Arc::new(self.ledger(&repo, writer)),
             #[cfg(test)]
