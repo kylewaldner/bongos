@@ -18,12 +18,10 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_core::jsonl;
 use bongos_project_repo::StateWriter;
-use bongos_workflow::runtime::EVENTS_FILE;
-use bongos_workflow_model::record::StartedBy;
 use gpui::{App, Global, Task};
 
+use crate::core::project_reads;
 use crate::core::roll_starter::RollInputs;
 use crate::roll::roll_coordinator::{
     HandStartedRuns, ProjectRepoRoll, RollAlerts, RollCoordinator, RollSeams, VerificationLog,
@@ -117,31 +115,8 @@ pub(crate) struct EngineVerificationLog(pub RollInputs);
 
 impl VerificationLog for EngineVerificationLog {
     fn ran(&self, _project: &str, run: &str) -> bool {
-        let Some(dir) =
-            (self.0.engine)().and_then(|engine| engine.lifecycle().current_attempt_dir(run))
-        else {
-            return false;
-        };
-        let Ok(text) = std::fs::read_to_string(dir.join(EVENTS_FILE)) else {
-            return false;
-        };
-        log_has_verifying(&text)
+        project_reads::verification_ran((self.0.engine)().as_ref(), run)
     }
-}
-
-/// Whether the run log `text` (one JSON event per line) has a `Verifying` event.
-/// A line that is not JSON is skipped; a last line without its newline still counts when it
-/// parses.
-pub(crate) fn log_has_verifying(text: &str) -> bool {
-    let options = jsonl::ReadOptions {
-        invalid: jsonl::Invalid::Skip,
-        torn_last: jsonl::TornLast::Skip,
-    };
-    jsonl::read_from::<serde_json::Value>(text.as_bytes(), 0, options).is_ok_and(|read| {
-        read.items
-            .iter()
-            .any(|event| event.get("event").and_then(|name| name.as_str()) == Some("Verifying"))
-    })
 }
 
 /// Raises the canary's alert for the healer as a halt alert of the run through the alert router,
@@ -175,30 +150,6 @@ pub(crate) struct EngineHandStarted {
 
 impl HandStartedRuns for EngineHandStarted {
     fn live(&self, project: &str) -> Vec<String> {
-        let Some(engine) = (self.inputs.engine)() else {
-            return Vec::new();
-        };
-        let dispatcher = self
-            .writer
-            .transact(bongos_lanes::dispatcher_record)
-            .ok()
-            .flatten()
-            .map(|record| record.run_id);
-        let lifecycle = engine.lifecycle();
-        lifecycle
-            .active_runs()
-            .into_iter()
-            .filter(|run| engine.run_project_id(run).as_deref() == Some(project))
-            .filter(|run| Some(run) != dispatcher.as_ref())
-            .filter(|run| {
-                lifecycle.record(run).is_some_and(|record| {
-                    record.lane.is_none()
-                        && !matches!(
-                            record.started_by,
-                            StartedBy::Lane | StartedBy::Landing | StartedBy::Healer
-                        )
-                })
-            })
-            .collect()
+        project_reads::live_hand_started((self.inputs.engine)().as_ref(), &self.writer, project)
     }
 }

@@ -23,7 +23,7 @@ use bongos_inbox_model::format::{Item, SUPPORTED_VERSION};
 use bongos_lanes::{
     Dispatcher, DispatcherRecord, LaneEvent, LaneTarget, Lanes, RecordedBound, StartLanes,
 };
-use bongos_lanes_model::{Author as LaneAuthor, LaneState, PickBound, TaskId};
+use bongos_lanes_model::{Author as LaneAuthor, PickBound, TaskId};
 use bongos_project_repo::{PeerIdentity, StateWriter};
 use bongos_supervision_model::roll::{
     NO_LANE_RUNNING, RerunRow, Restart, RestartBound, StopRow, WAITING_FOR_A_HELD_JOB,
@@ -118,12 +118,7 @@ impl RolloutLanes for LanesRollout {
 
     fn at_rest(&self) -> Result<bool, String> {
         let status = self.lanes.status().map_err(|error| format!("{error:#}"))?;
-        Ok(status.lanes.iter().all(|lane| {
-            matches!(
-                lane.state,
-                LaneState::Stopped | LaneState::Halted | LaneState::Paused
-            )
-        }))
+        Ok(crate::core::project_reads::at_rest(&status))
     }
 
     fn stop_all(&self, by: &str, cx: &mut App) -> Result<(), String> {
