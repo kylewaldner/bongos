@@ -45,8 +45,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use bongos_project_repo::{
-    ActivitySource, ActivitySources, DEFAULT_MAX_WRITES_PER_MINUTE, ProjectHooks, StateError,
-    StateWriter,
+    ActivitySource, DEFAULT_MAX_WRITES_PER_MINUTE, ProjectHooks, StateError, StateWriter,
 };
 use bongos_project_repo_model::authority::UnixSeconds;
 use futures::channel::oneshot;
@@ -117,7 +116,7 @@ pub struct ConnectionConfig {
 }
 
 impl ConnectionConfig {
-    /// A controller for `project_id` at `handoff`, with the activity sources registered so far,
+    /// A controller for `project_id` at `handoff`, with the activity sources of `hooks`,
     /// the wall clock, the executor's timer and the default write budget.
     pub fn new(
         project_id: impl Into<String>,
@@ -130,7 +129,7 @@ impl ConnectionConfig {
             project_id: project_id.into(),
             handoff,
             writer,
-            sources: ActivitySources::global().all(),
+            sources: Vec::new(),
             hooks,
             clock: Arc::new(SystemCacheClock),
             waiter: Arc::new(ExecutorTimer(executor)),

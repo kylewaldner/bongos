@@ -1,5 +1,5 @@
-//! Registries other features fill from their `init`: exporters of their state into a snapshot,
-//! and sources of activity that a restore must wait for.
+//! The registry of state exporters other features fill from their `init`, and the traits of the
+//! activity and record sources they register in the project hooks.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -85,28 +85,6 @@ impl StateExporters {
     }
 }
 
-pub struct ActivitySources {
-    sources: Mutex<Vec<Arc<dyn ActivitySource>>>,
-}
-
-static GLOBAL_ACTIVITY_SOURCES: ActivitySources = ActivitySources {
-    sources: Mutex::new(Vec::new()),
-};
-
-impl ActivitySources {
-    pub fn global() -> &'static Self {
-        &GLOBAL_ACTIVITY_SOURCES
-    }
-
-    pub fn register(&self, source: Arc<dyn ActivitySource>) {
-        self.sources.lock().push(source);
-    }
-
-    pub fn all(&self) -> Vec<Arc<dyn ActivitySource>> {
-        self.sources.lock().clone()
-    }
-}
-
 /// Keeps per-machine records about projects outside the project's folder (inbox items, chats,
 /// pins), which removing a project counts in its listing and then forgets.
 pub trait MachineRecordSource: Send + Sync + 'static {
@@ -137,36 +115,6 @@ pub fn remove_files(paths: &[PathBuf]) -> Result<()> {
         }
     }
     Ok(())
-}
-
-pub struct MachineRecordSources {
-    sources: Mutex<Vec<Arc<dyn MachineRecordSource>>>,
-}
-
-static GLOBAL_MACHINE_RECORD_SOURCES: MachineRecordSources = MachineRecordSources {
-    sources: Mutex::new(Vec::new()),
-};
-
-impl MachineRecordSources {
-    pub fn global() -> &'static Self {
-        &GLOBAL_MACHINE_RECORD_SOURCES
-    }
-
-    pub fn register(&self, source: Arc<dyn MachineRecordSource>) {
-        self.sources.lock().push(source);
-    }
-
-    pub fn all(&self) -> Vec<Arc<dyn MachineRecordSource>> {
-        self.sources.lock().clone()
-    }
-
-    /// The counts of every source for the project, in the order the sources registered.
-    pub fn counts(&self, project_id: &str) -> Vec<(String, usize)> {
-        self.all()
-            .iter()
-            .flat_map(|source| source.count(project_id))
-            .collect()
-    }
 }
 
 #[cfg(test)]

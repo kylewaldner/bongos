@@ -157,3 +157,53 @@ fn extend_unique_skips_entries_already_listed() {
     assert!(Arc::ptr_eq(&all[0], &first));
     assert!(Arc::ptr_eq(&all[1], &second));
 }
+
+#[test]
+fn a_backup_on_a_background_thread_sees_a_source_registered_after_its_service_was_built() {
+    let (_dir, repo) = repo();
+    let hooks = Arc::new(ProjectHooks::new());
+    repo.use_hooks(hooks.clone());
+    let (registered, wait_registered) = std::sync::mpsc::channel::<()>();
+    let service = repo.clone();
+    let backup = std::thread::spawn(move || {
+        wait_registered
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the source is registered");
+        service
+            .activity_sources()
+            .iter()
+            .map(|source| source.name().to_string())
+            .collect::<Vec<_>>()
+    });
+    hooks
+        .activity_sources
+        .push(Arc::new(Idle("registered-late")));
+    registered.send(()).unwrap();
+    let names = backup.join().unwrap();
+    assert_eq!(names, vec!["registered-late".to_string()]);
+}
+
+#[test]
+fn removal_counts_the_record_sources_in_registration_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let hooks = Arc::new(ProjectHooks::new());
+    let facts = crate::RemoveFacts::machine(
+        crate::RepositoryLocations::load(dir.path().join("locations.toml")).unwrap(),
+        crate::Git::at("git".into()).isolated(),
+        hooks.clone(),
+    );
+    assert!(facts.record_sources().is_empty());
+    for name in ["third-alphabetically", "first-alphabetically", "second"] {
+        hooks.machine_record_sources.push(Arc::new(Records(name)));
+    }
+    let counted: Vec<String> = facts
+        .record_sources()
+        .iter()
+        .flat_map(|source| source.count("project"))
+        .map(|(what, _)| what)
+        .collect();
+    assert_eq!(
+        counted,
+        ["third-alphabetically", "first-alphabetically", "second"]
+    );
+}

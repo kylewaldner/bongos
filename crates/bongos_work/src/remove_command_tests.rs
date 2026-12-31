@@ -5,9 +5,7 @@
 
 use std::sync::Arc;
 
-use bongos_project_repo::{
-    ActivitySource, ActivitySources, Location, OpenError, RepositoryLocations, StateStore,
-};
+use bongos_project_repo::{ActivitySource, Location, OpenError, RepositoryLocations, StateStore};
 use db::AppDatabase;
 use db::kvp::KeyValueStore;
 use editor::Editor;
@@ -135,7 +133,14 @@ async fn open_list(harness: &Harness, cx: &mut VisualTestContext, slug: &str) ->
     wait_rows(harness, cx, "the list of the removal", |_| true).await
 }
 
-fn running_source(project: &Location) {
+/// Installs project hooks for the command to read, as the engine does, and returns them.
+fn install_hooks(cx: &mut VisualTestContext) -> Arc<bongos_project_repo::ProjectHooks> {
+    let hooks = Arc::new(bongos_project_repo::ProjectHooks::new());
+    cx.update(|_, cx| bongos_project_repo::set_project_hooks(hooks.clone(), cx));
+    hooks
+}
+
+fn running_source(project: &Location, cx: &mut VisualTestContext) {
     struct Running(String);
     impl ActivitySource for Running {
         fn name(&self) -> &str {
@@ -154,7 +159,9 @@ fn running_source(project: &Location) {
 
         fn release_new_work(&self, _: &str) {}
     }
-    ActivitySources::global().register(Arc::new(Running(project.id.clone())));
+    install_hooks(cx)
+        .activity_sources
+        .push(Arc::new(Running(project.id.clone())));
 }
 
 fn in_record(harness: &Harness, cx: &mut VisualTestContext, id: &str) -> bool {
@@ -360,7 +367,7 @@ async fn discard_is_offered_only_when_every_refusal_may_be_overridden(cx: &mut T
     assert!(!in_record(&harness, cx, &billing.id));
 
     // Running work is never overridden: no discard row, though the commits alone would offer it.
-    running_source(&payroll);
+    running_source(&payroll, cx);
     open_list(&harness, cx, "payroll").await;
     harness.answer(cx, &Input::Pick("repository")).await;
     let rows = wait_rows(&harness, cx, "the repository box to flip", |rows| {
@@ -610,6 +617,7 @@ async fn remove_deletes_the_inbox_items_aimed_at_the_projects_tasks(cx: &mut Tes
     bongos_inbox_engine::project_sources::init(
         bongos_inbox_engine::InboxDirs::at(root.clone()),
         task_of_project,
+        &install_hooks(cx),
     );
     let tree = harness.tree(cx);
     let task = |slug: &str| {

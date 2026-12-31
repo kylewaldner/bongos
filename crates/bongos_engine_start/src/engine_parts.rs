@@ -327,6 +327,8 @@ pub fn started(cx: &App) -> &[Part] {
 pub fn init(inputs: EngineInputs, between: &mut dyn FnMut(Part, &mut App), cx: &mut App) {
     let role = inputs.role.role();
     let mut bodies = Bodies::new(inputs);
+    // Before any part, so the parts that register in the hooks find them.
+    bongos_project_repo::set_project_hooks(bodies.project_hooks.clone(), cx);
     run(
         order(role),
         &mut |part, cx| bodies.start(part, cx),
