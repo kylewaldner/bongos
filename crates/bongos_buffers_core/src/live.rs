@@ -66,13 +66,21 @@ pub trait BufferKind {
     ) -> Option<Box<dyn ItemHandle>>;
     /// What killing the buffer would lose. `KillCheck::Modified` marks the buffer dirty in the
     /// list.
-    fn kill_check(&self, cx: &App) -> KillCheck;
+    fn kill_check(&self, _cx: &App) -> KillCheck {
+        KillCheck::Clean
+    }
     /// Kills the buffer's model: stops its process, releases its file.
-    fn kill(&self, window: &mut Window, cx: &mut App) -> Task<Result<()>>;
+    fn kill(&self, _window: &mut Window, _cx: &mut App) -> Task<Result<()>> {
+        Task::ready(Ok(()))
+    }
     /// Whether a process runs in the buffer.
-    fn has_live_process(&self, cx: &App) -> bool;
+    fn has_live_process(&self, _cx: &App) -> bool {
+        false
+    }
     /// What a session saves to restore the buffer, or `None` when it is not restored.
-    fn restore_record(&self, cx: &App) -> Option<RestoreRecord>;
+    fn restore_record(&self, _cx: &App) -> Option<RestoreRecord> {
+        None
+    }
     /// The project path of the file the buffer holds, or `None` when it holds no file.
     fn project_path(&self, _cx: &App) -> Option<ProjectPath> {
         None
@@ -95,6 +103,91 @@ pub trait BufferKind {
     /// Returns the loading task, or `None` when the model is loaded already.
     fn prepare_show(&self, _cx: &mut App) -> Option<Task<Result<()>>> {
         None
+    }
+}
+
+type ReportName = Box<dyn Fn(&App) -> SharedString>;
+type ReportView =
+    Box<dyn Fn(&Entity<Workspace>, &mut Window, &mut App) -> Option<Box<dyn ItemHandle>>>;
+type ReportKill = Box<dyn Fn(&mut Window, &mut App) -> Task<Result<()>>>;
+
+/// A read-only report buffer: a name, a major mode and a view, clean, processless and not
+/// restored. A report whose kill drops a model entry sets it with [`ReportKind::on_kill`].
+pub struct ReportKind {
+    kind_name: &'static str,
+    name: ReportName,
+    mode: ModeName,
+    view: ReportView,
+    rule: ShowRule,
+    on_kill: Option<ReportKill>,
+}
+
+impl ReportKind {
+    /// A report shown with `ShowRule::Twice`.
+    pub fn new(
+        kind_name: &'static str,
+        name: impl Fn(&App) -> SharedString + 'static,
+        mode: ModeName,
+        view: impl Fn(&Entity<Workspace>, &mut Window, &mut App) -> Option<Box<dyn ItemHandle>>
+        + 'static,
+    ) -> Self {
+        Self {
+            kind_name,
+            name: Box::new(name),
+            mode,
+            view: Box::new(view),
+            rule: ShowRule::Twice,
+            on_kill: None,
+        }
+    }
+
+    /// Shows the report with `rule` instead of the default.
+    pub fn show_rule(mut self, rule: ShowRule) -> Self {
+        self.rule = rule;
+        self
+    }
+
+    /// Runs `kill` when the buffer is killed.
+    pub fn on_kill(
+        mut self,
+        kill: impl Fn(&mut Window, &mut App) -> Task<Result<()>> + 'static,
+    ) -> Self {
+        self.on_kill = Some(Box::new(kill));
+        self
+    }
+}
+
+impl BufferKind for ReportKind {
+    fn kind_name(&self) -> &'static str {
+        self.kind_name
+    }
+
+    fn name(&self, cx: &App) -> SharedString {
+        (self.name)(cx)
+    }
+
+    fn major_mode(&self, _cx: &App) -> ModeName {
+        self.mode.clone()
+    }
+
+    fn show_rule(&self) -> ShowRule {
+        self.rule
+    }
+
+    fn new_view(
+        &self,
+        workspace: &Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Box<dyn ItemHandle>> {
+        (self.view)(workspace, window, cx)
+    }
+
+    fn kill(&self, window: &mut Window, cx: &mut App) -> Task<Result<()>> {
+        match &self.on_kill {
+            Some(on_kill) => on_kill(window, cx),
+            None => Task::ready(Ok(())),
+        }
     }
 }
 

@@ -3,9 +3,8 @@
 
 use std::rc::Rc;
 
-use anyhow::Result;
-use bongos_buffers_core::live::{self, BufferKind, LiveBuffers};
-use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
+use bongos_buffers_core::live::{self, BufferKind, LiveBuffers, ReportKind};
+use bongos_buffers_model::{BufferId, ModeName};
 use editor::{Editor, EditorEvent};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
@@ -28,53 +27,17 @@ struct HelpBuffer {
 
 impl Global for HelpBuffer {}
 
-struct HelpKind {
-    text: Entity<Buffer>,
-}
-
-impl BufferKind for HelpKind {
-    fn kind_name(&self) -> &'static str {
-        "help"
-    }
-
-    fn name(&self, _: &App) -> SharedString {
-        HELP_BUFFER_NAME.into()
-    }
-
-    fn major_mode(&self, _: &App) -> ModeName {
-        ModeName::new(HELP_MODE)
-    }
-
-    fn show_rule(&self) -> ShowRule {
-        ShowRule::Twice
-    }
-
-    fn new_view(
-        &self,
-        _: &Entity<Workspace>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<Box<dyn ItemHandle>> {
-        let text = self.text.clone();
-        let view = cx.new(|cx| HelpView::new(text, window, cx));
-        Some(Box::new(view))
-    }
-
-    fn kill_check(&self, _: &App) -> KillCheck {
-        KillCheck::Clean
-    }
-
-    fn kill(&self, _: &mut Window, _: &mut App) -> Task<Result<()>> {
-        Task::ready(Ok(()))
-    }
-
-    fn has_live_process(&self, _: &App) -> bool {
-        false
-    }
-
-    fn restore_record(&self, _: &App) -> Option<RestoreRecord> {
-        None
-    }
+fn help_kind(text: Entity<Buffer>) -> ReportKind {
+    ReportKind::new(
+        "help",
+        |_| HELP_BUFFER_NAME.into(),
+        ModeName::new(HELP_MODE),
+        move |_, window, cx| {
+            let text = text.clone();
+            let view = cx.new(|cx| HelpView::new(text, window, cx));
+            Some(Box::new(view))
+        },
+    )
 }
 
 /// A view of the help buffer: a read-only editor.
@@ -177,7 +140,7 @@ fn help_buffer(cx: &mut App) -> Option<(BufferId, Entity<Buffer>)> {
         return Some((help.id, help.text.clone()));
     }
     let text = cx.new(|cx| Buffer::local("", cx));
-    let kind: Rc<dyn BufferKind> = Rc::new(HelpKind { text: text.clone() });
+    let kind: Rc<dyn BufferKind> = Rc::new(help_kind(text.clone()));
     let id = live::register(kind, None, cx)?;
     cx.set_global(HelpBuffer {
         id,

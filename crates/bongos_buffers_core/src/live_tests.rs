@@ -649,6 +649,104 @@ async fn kill_forwards_to_the_handler_or_echoes(cx: &mut TestAppContext) {
     assert_eq!(*asked.borrow(), vec![vec![id, other]]);
 }
 
+struct BareKind;
+
+impl BufferKind for BareKind {
+    fn kind_name(&self) -> &'static str {
+        "bare"
+    }
+
+    fn name(&self, _: &App) -> SharedString {
+        "bare".into()
+    }
+
+    fn major_mode(&self, _: &App) -> ModeName {
+        ModeName::new("bare-mode")
+    }
+
+    fn show_rule(&self) -> ShowRule {
+        ShowRule::Twice
+    }
+
+    fn new_view(
+        &self,
+        _: &Entity<Workspace>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<Box<dyn ItemHandle>> {
+        None
+    }
+}
+
+#[gpui::test]
+async fn a_kind_with_no_overrides_is_clean_ready_processless_and_unrestored(
+    cx: &mut TestAppContext,
+) {
+    let (window, _workspace) = init_test(cx).await;
+    let kind = BareKind;
+    cx.update(|cx| {
+        assert_eq!(kind.kill_check(cx), KillCheck::Clean);
+        assert!(!kind.has_live_process(cx));
+        assert!(kind.restore_record(cx).is_none());
+    });
+    in_window(cx, window, |window, cx| kind.kill(window, cx))
+        .await
+        .unwrap();
+}
+
+#[gpui::test]
+async fn a_report_kind_shows_kills_and_lists_like_a_report(cx: &mut TestAppContext) {
+    let (window, workspace) = init_test(cx).await;
+    let kills = Rc::new(Cell::new(0));
+    let kind = Rc::new(
+        live::ReportKind::new(
+            "report",
+            |_| "*Report*".into(),
+            ModeName::new("report-mode"),
+            |_, _, cx| {
+                let item = FakeItem::new("report", cx);
+                Some(Box::new(cx.new(|_| item)))
+            },
+        )
+        .on_kill({
+            let kills = kills.clone();
+            move |_, _| {
+                kills.set(kills.get() + 1);
+                Task::ready(Ok(()))
+            }
+        }),
+    );
+    assert_eq!(kind.show_rule(), ShowRule::Twice);
+    let id = cx
+        .update(|cx| live::register(kind.clone(), None, cx))
+        .expect("registry installed");
+    let pane = active_pane(&workspace, cx);
+    show(id, &workspace, &pane, window, cx);
+    assert_eq!(items(&pane, cx).len(), 1);
+
+    let rows = cx.update(|cx| live::list(cx));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name.as_ref(), "*Report*");
+    assert_eq!(rows[0].kind, "report");
+    assert_eq!(rows[0].mode, ModeName::new("report-mode"));
+    assert!(!rows[0].dirty);
+    assert!(!rows[0].live);
+
+    in_window(cx, window, |window, cx| kind.kill(window, cx))
+        .await
+        .unwrap();
+    assert_eq!(kills.get(), 1);
+
+    let moving = live::ReportKind::new(
+        "plain",
+        |_| "plain".into(),
+        ModeName::new("plain-mode"),
+        |_, _, _| None,
+    )
+    .show_rule(ShowRule::Moves);
+    assert_eq!(moving.show_rule(), ShowRule::Moves);
+}
+
 #[gpui::test]
 async fn twice_show_in_a_pane_with_an_older_view_activates_it(cx: &mut TestAppContext) {
     let (window, workspace) = init_test(cx).await;
