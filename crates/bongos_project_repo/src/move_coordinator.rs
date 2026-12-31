@@ -28,17 +28,17 @@ use futures::FutureExt as _;
 use futures::future::Either;
 use serde::Serialize;
 
-use crate::approval::{NEEDS_A_WINDOW, PersonGrant};
+use crate::approval::PersonGrant;
 use crate::changes::ChangeFilter;
 use crate::create::ProjectRepo;
 use crate::git::{CommitId, TreeRef};
-use crate::landing::{
-    ALREADY_LANDING, LandMode, LandRequest, LandingRecord, LandingResult, author_identity,
-};
+use crate::landing::{LandMode, LandRequest, LandingRecord, LandingResult, author_identity};
 use crate::loader::load_definition_tree;
 use crate::moves::{
     MovePhase, MoveRecord, MoveRole, claim, holding_dir, read_record, release_claims, write_record,
 };
+use crate::outcome::LandingWait;
+use crate::repo_error::RepoError;
 use crate::working_copies::AbandonRefused;
 
 /// What a move ended as.
@@ -89,11 +89,11 @@ struct RollbackRecord<'a> {
 /// The reasons a landing result that is not a landing gives.
 fn reasons_of(result: &LandingResult) -> Vec<String> {
     match result {
-        LandingResult::Refused { reasons } => reasons.clone(),
+        LandingResult::Refused { reasons } => reasons.iter().map(ToString::to_string).collect(),
         LandingResult::Conflict { files } => {
             vec![format!("conflicts in {}", files.join(", "))]
         }
-        LandingResult::NoVerdict { reason } => vec![reason.clone()],
+        LandingResult::NoVerdict { reason } => vec![reason.to_string()],
         LandingResult::Abandoned => vec!["the change was abandoned".to_string()],
         LandingResult::NotRequested => vec!["the change was not asked to land".to_string()],
         LandingResult::Checked { .. } => vec!["the change was only checked".to_string()],
@@ -575,7 +575,7 @@ impl MoveCoordinator {
     pub async fn reconfirm(&self, ctx: &mut WorkContext, now: DateTime<Utc>) -> Result<()> {
         let person = PersonGrant::from_context(ctx)
             .map(PersonGrant::into_name)
-            .ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+            .ok_or(RepoError::NeedsWindow)?;
         let record = self.record()?;
         if !matches!(
             record.phase,
@@ -934,8 +934,12 @@ impl MoveCoordinator {
             let result = repo
                 .land_granted(change_id, request.clone(), None, now)
                 .await?;
-            if !matches!(&result, LandingResult::NoVerdict { reason } if reason == ALREADY_LANDING)
-            {
+            if !matches!(
+                &result,
+                LandingResult::NoVerdict {
+                    reason: LandingWait::AlreadyLanding
+                }
+            ) {
                 return Ok(result);
             }
             loop {

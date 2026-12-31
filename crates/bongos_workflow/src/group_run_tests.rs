@@ -5,8 +5,6 @@
 //! is refused as before. A child of the lifecycle tests, so it shares their world and runner;
 //! the remote is a bare repository in the test's own temporary directory.
 
-use std::process::Command;
-
 use bongos_work_model::GroupBranch;
 use bongos_workflow_model::parse;
 use gpui::TestAppContext;
@@ -48,23 +46,8 @@ kind = "success"
 "#;
 
 /// Runs git in `dir` with no user or system configuration, and returns its trimmed output.
-// Blocking is fine here: the fixtures are made before the steps of a test.
-#[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-        .args(args)
-        .output()
-        .expect("git runs");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
+    bongos_test_support::git::Isolation::new().git_in(dir, args)
 }
 
 /// Adds a childless branch-owning group with no todos to the world's project, and the `give`

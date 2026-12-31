@@ -5,13 +5,13 @@ use std::sync::Arc;
 use bongos_forge::{CallOptions, FakeForge, ForgeError, RepoRef, RunInfo};
 use bongos_hosted_model::dispatch::WorkItem;
 use bongos_hosted_model::healing::{Ending, Filed, HealthStop, StopFacts, StopFired, StopSource};
-use bongos_hosted_model::note::{self, EndClass, HostedNote, RunEnd};
+use bongos_hosted_model::note::{self, EndClass, HostedNote, RunEnd, UsageReset};
 use bongos_hosted_model::{HostedSettings, SelfHealing};
 use bongos_project_repo_model::authority::{EngineId, LockRecord, RecordKey};
 
 use crate::dispatch::{
-    ClaimSeen, DISPATCHER_ENGINE, PASS_RECORD, PassOptions, PassRecord, PassSeams, PassStore,
-    PassWrite, Records, SeamInput, SeamReport, Stored, run_pass,
+    ClaimSeen, DISPATCHER_ENGINE, LockSeen, PASS_RECORD, PassOptions, PassRecord, PassSeams,
+    PassStore, PassWrite, Records, SeamInput, SeamReport, Stored, run_pass,
 };
 use crate::finish::class_word;
 use crate::health::*;
@@ -115,6 +115,7 @@ fn prev_note(attempts: u32) -> HostedNote {
         held_by: None,
         ending: None,
         limit_ends: 0,
+        usage_ends: 0,
     }
 }
 
@@ -143,6 +144,8 @@ struct Fake {
     cedes: Vec<Vec<CedeWrite>>,
     created: Vec<(RecordKey, String)>,
     locks: Vec<(String, LockRecord)>,
+    /// Every lock the store lists, expired or not ([`HealthSeams::listed_locks`]).
+    listed_locks: Vec<(String, LockRecord)>,
     broken: Vec<(String, LockRecord)>,
     trees: BTreeMap<String, String>,
     cede_error: Option<WriteError>,
@@ -162,6 +165,8 @@ struct Fake {
     fire_error: Option<String>,
     /// Whether a run at the job time limit is one stop (`github_lanes.run_reporting`).
     reports_limits: bool,
+    /// Every fix-queue item given back: queue, seq, holder, run id and why, in order.
+    items_given_back: Vec<(String, u64, String, String, String)>,
 }
 
 /// A fix queue that de-duplicates its stops on their signature, as the real sink's queue does.
@@ -347,6 +352,10 @@ impl HealthSeams for Fake {
         Ok(self.locks.clone())
     }
 
+    fn listed_locks(&mut self) -> Result<Vec<(String, LockRecord)>, WriteError> {
+        Ok(self.listed_locks.clone())
+    }
+
     fn break_lock(&mut self, name: &str, seen: &LockRecord) -> Result<(), WriteError> {
         self.log.push(format!("break {name}"));
         self.broken.push((name.to_string(), seen.clone()));
@@ -434,6 +443,25 @@ impl HealthSeams for Fake {
                 })
             })
             .collect())
+    }
+
+    fn give_back_item(
+        &mut self,
+        queue: &str,
+        seq: u64,
+        holder: &str,
+        run_id: &str,
+        why: &str,
+    ) -> Result<bool, WriteError> {
+        self.log.push(format!("give back {queue}#{seq}"));
+        self.items_given_back.push((
+            queue.to_string(),
+            seq,
+            holder.to_string(),
+            run_id.to_string(),
+            why.to_string(),
+        ));
+        Ok(true)
     }
 
     /// As the store's release: one swap of a record kept halted and held by `item`.
@@ -551,6 +579,7 @@ fn end(class: EndClass) -> RunEnd {
         class,
         usage_limit: false,
         cancel_recorded: class == EndClass::Cancelled,
+        reset: UsageReset::Named,
     }
 }
 
@@ -595,6 +624,61 @@ fn a_completed_runs_claim_is_ceded_with_the_note_of_note_after() {
     assert_eq!(report.gave_back.len(), 1, "{report:?}");
     assert!(report.gave_back[0].contains("runner-lost, attempt 2 of 3"));
     assert!(fake.created.is_empty(), "no item below max_attempts");
+}
+
+/// The record of the fix queue `fixes` with one claimed item per `(seq, holder, run)`.
+fn queue_body(items: &[(u64, &str, Option<&str>)]) -> String {
+    let mut body = format!("sequence = {}\n", items.len());
+    for (seq, holder, run) in items {
+        body.push_str(&format!("\n[[items]]\nholder = \"{holder}\"\n"));
+        if let Some(run) = run {
+            body.push_str(&format!(
+                "[items.run]\nrun_id = \"{run}\"\nattempt = 1\nurl = \"https://example.invalid/runs/{run}\"\n"
+            ));
+        }
+        body.push_str(&format!(
+            "[items.item]\nid = \"id-{seq}\"\nqueue = \"fixes\"\nseq = {seq}\nstate = \"claimed\"\n\
+             attempts = 0\n[items.item.pushed]\nby = \"kim\"\nat = \"2027-01-15T07:00:00Z\"\n\
+             [items.item.claim]\nrun = \"{}\"\nsince = \"2027-01-15T08:00:00Z\"\n\
+             [items.item.claim.by]\nlane = \"build-1\"\n",
+            run.unwrap_or("none")
+        ));
+    }
+    body
+}
+
+#[test]
+fn a_completed_runs_fix_item_is_given_back_and_live_or_desktop_items_are_left() {
+    let read = Read::default().put(
+        RecordKey::Queue("fixes".to_string()),
+        &queue_body(&[
+            (1, "hosted-build-1", Some("6502")),
+            (2, "hosted-build-2", Some("100")),
+            (3, "kyle-desktop", Some("7000")),
+        ]),
+    );
+    let read = read.0;
+    let mut fake = Fake::new(&read);
+    let pass = Pass::new(true);
+    pass.forge
+        .push_run_view(Ok(run(6502, "completed", Some("failure"))));
+    pass.forge.push_run_view(Ok(run(100, "in_progress", None)));
+
+    pass.run(&mut fake, &read);
+
+    assert_eq!(
+        fake.items_given_back.len(),
+        1,
+        "{:?}",
+        fake.items_given_back
+    );
+    let (queue, seq, holder, run_id, why) = &fake.items_given_back[0];
+    assert_eq!(
+        (queue.as_str(), *seq, holder.as_str(), run_id.as_str()),
+        ("fixes", 1, "hosted-build-1", "6502")
+    );
+    assert!(why.contains("runner-lost"), "{why}");
+    assert_eq!(pass.views(), 2, "the desktop holder's run is never viewed");
 }
 
 #[test]
@@ -1132,6 +1216,140 @@ fn only_expired_locks_of_hosted_engines_with_no_live_run_are_broken_at_the_recor
     pass.forge.push_run_view(Ok(run(300, "in_progress", None)));
     pass.run(&mut fake, &read);
     assert!(fake.broken.is_empty());
+}
+
+/// A full listing of [`crate::dispatch::RUNS_LIMIT`] completed `build` runs of slot 1, the
+/// oldest created `oldest_age` seconds before `NOW`.
+fn full_build_listing(oldest_age: u64) -> Vec<RunInfo> {
+    (0..u64::from(crate::dispatch::RUNS_LIMIT))
+        .map(|i| {
+            let created = if i == 0 { NOW - oldest_age } else { NOW - 60 };
+            RunInfo {
+                created_at: chrono::DateTime::from_timestamp(created as i64, 0)
+                    .unwrap()
+                    .to_rfc3339(),
+                ..run(1000 + i, "completed", Some("success"))
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn an_expired_slot_lock_whose_run_may_be_older_than_a_full_listing_is_not_broken() {
+    let read = Read::default().0;
+    let mut fake = Fake::new(&read);
+    fake.locks = vec![("old-slot".to_string(), lock("hosted-build-5"))];
+    let mut pass = Pass::new(true);
+    // The newest runs of the workflow, all of slot 1, reach back one hour: a live run of slot 5
+    // started two hours ago is not among them.
+    pass.runs = full_build_listing(3600);
+    pass.run(&mut fake, &read);
+    assert!(fake.broken.is_empty(), "{:?}", fake.broken);
+}
+
+#[test]
+fn an_expired_slot_lock_absent_from_a_full_listing_that_covers_the_job_limit_is_broken() {
+    let read = Read::default().0;
+    let mut fake = Fake::new(&read);
+    fake.locks = vec![("old-slot".to_string(), lock("hosted-build-5"))];
+    let mut pass = Pass::new(true);
+    let timing = &pass.settings.timing;
+    let window = u64::from(timing.provider_job_limit_minutes + timing.queued_grace_minutes) * 60;
+    pass.runs = full_build_listing(window);
+    pass.run(&mut fake, &read);
+    assert_eq!(
+        fake.broken,
+        vec![("old-slot".to_string(), lock("hosted-build-5"))]
+    );
+}
+
+/// The pass record of an earlier pass that saw `dead-slot` (held by slot 1 at `taken_at`) `age`
+/// seconds before `NOW`, as a one-record read.
+fn lock_seen_read(taken_at: u64, age: u64) -> Records {
+    let record = PassRecord {
+        locks_seen: vec![LockSeen {
+            name: "dead-slot".into(),
+            holder: "hosted-build-1".into(),
+            taken_at,
+            at: NOW - age,
+        }],
+        ..PassRecord::default()
+    };
+    Read::default()
+        .put(hosted(PASS_RECORD), &record.to_toml_string())
+        .0
+}
+
+/// A pass whose newest slot 1 run failed (`live` false) or is still going (`live` true).
+fn slot_one_pass(live: bool) -> Pass {
+    let mut pass = Pass::new(true);
+    pass.runs = vec![if live {
+        run(1, "in_progress", None)
+    } else {
+        run(1, "completed", Some("failure"))
+    }];
+    pass
+}
+
+#[test]
+fn a_lock_first_seen_this_pass_is_not_broken_and_its_sighting_is_kept() {
+    let read = Read::default().0;
+    let mut fake = Fake::new(&read);
+    fake.listed_locks = vec![("dead-slot".to_string(), lock("hosted-build-1"))];
+    let report = slot_one_pass(false).run(&mut fake, &read);
+    assert!(fake.broken.is_empty(), "{:?}", fake.broken);
+    let seen = report
+        .locks_seen
+        .clone()
+        .unwrap_or_else(|| panic!("the report keeps the lock sightings: {report:?}"));
+    assert_eq!(
+        seen,
+        vec![LockSeen {
+            name: "dead-slot".into(),
+            holder: "hosted-build-1".into(),
+            taken_at: 1,
+            at: NOW,
+        }]
+    );
+}
+
+#[test]
+fn a_lock_seen_past_its_expiry_with_no_live_run_is_broken_and_keeps_its_sighting() {
+    let read = lock_seen_read(1, 61);
+    let mut fake = Fake::new(&read);
+    fake.listed_locks = vec![("dead-slot".to_string(), lock("hosted-build-1"))];
+    let report = slot_one_pass(false).run(&mut fake, &read);
+    assert_eq!(
+        fake.broken,
+        vec![("dead-slot".to_string(), lock("hosted-build-1"))]
+    );
+    let seen = report
+        .locks_seen
+        .clone()
+        .unwrap_or_else(|| panic!("the report keeps the lock sightings: {report:?}"));
+    assert_eq!(
+        seen.iter().map(|entry| entry.at).collect::<Vec<_>>(),
+        vec![NOW - 61]
+    );
+}
+
+#[test]
+fn a_lock_taken_anew_since_its_sighting_is_not_broken() {
+    // The sighting was of the lock taken at 7; the lock now is the one taken at 1.
+    let read = lock_seen_read(7, 61);
+    let mut fake = Fake::new(&read);
+    fake.listed_locks = vec![("dead-slot".to_string(), lock("hosted-build-1"))];
+    slot_one_pass(false).run(&mut fake, &read);
+    assert!(fake.broken.is_empty(), "{:?}", fake.broken);
+}
+
+#[test]
+fn an_old_sighted_lock_whose_holder_has_a_live_run_is_not_broken() {
+    let read = lock_seen_read(1, 61);
+    let mut fake = Fake::new(&read);
+    fake.listed_locks = vec![("dead-slot".to_string(), lock("hosted-build-1"))];
+    slot_one_pass(true).run(&mut fake, &read);
+    assert!(fake.broken.is_empty(), "{:?}", fake.broken);
 }
 
 #[test]

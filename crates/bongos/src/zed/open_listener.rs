@@ -102,6 +102,15 @@ impl std::fmt::Debug for OpenRequestKind {
     }
 }
 
+/// The action a `bongos://settings` link runs: open the settings editor, at `setting_path` when
+/// the link names one.
+pub fn settings_link_action(setting_path: Option<String>) -> Box<dyn gpui::Action> {
+    match setting_path {
+        None => Box::new(zed_actions::OpenSettings),
+        Some(path) => Box::new(zed_actions::OpenSettingsAt { path, target: None }),
+    }
+}
+
 impl OpenRequest {
     pub fn is_focus_app_only(&self) -> bool {
         matches!(self.kind, Some(OpenRequestKind::FocusApp))

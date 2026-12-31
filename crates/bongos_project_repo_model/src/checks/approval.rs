@@ -294,12 +294,15 @@ impl ApprovalVerdict {
 
     /// What a waiting change shows.
     pub fn waiting_reason(&self) -> Option<String> {
+        self.pending_reason()
+            .map(|pending| format!("waiting for approval: {pending}; run project: approve"))
+    }
+
+    /// What the approval still needs, the reasons joined with `; `; `None` once approved.
+    pub fn pending_reason(&self) -> Option<String> {
         match self {
             ApprovalVerdict::Approved { .. } => None,
-            ApprovalVerdict::NeedsPerson { reasons } => Some(format!(
-                "waiting for approval: {}; run project: approve",
-                reasons.join("; ")
-            )),
+            ApprovalVerdict::NeedsPerson { reasons } => Some(reasons.join("; ")),
         }
     }
 }

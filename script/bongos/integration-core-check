@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Fails when integration code bypasses the shared integration crates.
+
+Scans the .rs and .toml files under <root>/crates (skipping target and .git) for:
+  a. HTTP helpers that bongos_integration_core owns, written again in another bongos crate.
+  b. pulldown_cmark in bongos_notion_model (Markdown structure comes from bongos_markdown_model).
+  c. pinned::ensure_installed outside bongos_server_install (a server download goes through it).
+  d. a dependency of bongos_java or bongos_terraform on bongos_kotlin (read from cargo metadata).
+Usage: integration-core-check <root> [--metadata <cargo metadata json file> | --no-metadata]
+The environment variable INTEGRATION_CORE_METADATA names a metadata file the same way.
+Standard library only.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+
+CORE = "crates/bongos_integration_core/"
+INSTALL = "crates/bongos_server_install/"
+NOTION_MODEL = "crates/bongos_notion_model/"
+
+DENIED_HELPERS = re.compile(
+    r"\bfn\s+loopback_url\b|\bfn\s+resolve_endpoint\b|\bRedirectPolicy::NoFollow\b|\bMAX_RESPONSE_BYTES\b"
+)
+NO_FOLLOW = re.compile(r"\bRedirectPolicy::NoFollow\b")
+PULLDOWN = re.compile(r"\bpulldown[-_]cmark\b")
+PINNED_CALL = re.compile(r"\bpinned::ensure_installed\b")
+PINNED_IMPORT = re.compile(r"\bpinned::\{[^}]*?\bensure_installed\b[^}]*\}")
+
+# path -> reason, per rule.
+HELPER_ALLOWED = {
+    "crates/bongos_slack_engine/src/client_tests.rs": "asserts the request's redirect policy is NoFollow",
+    "crates/bongos_notion/src/client_tests.rs": "asserts the request's redirect policy is NoFollow",
+}
+PINNED_ALLOWED = {
+    "crates/bongos_kotlin/tests/pinned_fixtures.rs": "fixtures for the pinned install itself",
+}
+# crate -> crates it must not depend on.
+FORBIDDEN_DEPENDENCIES = {"bongos_java": "bongos_kotlin", "bongos_terraform": "bongos_kotlin"}
+
+
+def blank_comments(text, is_rust):
+    marker = r"//.*" if is_rust else r"#.*"
+    return "\n".join(re.sub(marker, "", line) for line in text.split("\n"))
+
+
+def line_of(text, offset):
+    return text.count("\n", 0, offset) + 1
+
+
+def scan_files(root):
+    problems = []
+    crates = os.path.join(root, "crates")
+    for base, dirs, files in os.walk(crates):
+        dirs[:] = [d for d in dirs if d not in ("target", ".git")]
+        for name in sorted(files):
+            is_rust = name.endswith(".rs")
+            if not (is_rust or name.endswith(".toml")):
+                continue
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                text = blank_comments(handle.read(), is_rust)
+            if (
+                is_rust
+                and rel.startswith("crates/bongos_")
+                and not rel.startswith(CORE)
+            ):
+                for match in DENIED_HELPERS.finditer(text):
+                    if rel in HELPER_ALLOWED and NO_FOLLOW.fullmatch(match.group(0)):
+                        continue
+                    problems.append(
+                        f"{rel}:{line_of(text, match.start())}: {match.group(0)} belongs to bongos_integration_core"
+                    )
+            if rel.startswith(NOTION_MODEL):
+                for match in PULLDOWN.finditer(text):
+                    problems.append(
+                        f"{rel}:{line_of(text, match.start())}: pulldown_cmark: use bongos_markdown_model"
+                    )
+            if is_rust and not rel.startswith(INSTALL) and rel not in PINNED_ALLOWED:
+                for pattern in (PINNED_CALL, PINNED_IMPORT):
+                    for match in pattern.finditer(text):
+                        problems.append(
+                            f"{rel}:{line_of(text, match.start())}: pinned ensure_installed: use bongos_server_install"
+                        )
+    return problems
+
+
+def check_metadata(metadata):
+    problems = []
+    for package in metadata.get("packages", []):
+        forbidden = FORBIDDEN_DEPENDENCIES.get(package.get("name"))
+        if forbidden and any(dep.get("name") == forbidden for dep in package.get("dependencies", [])):
+            problems.append(f"{package['name']} depends on {forbidden}: a language crate must not need another")
+    return problems
+
+
+def load_metadata(root, metadata_file):
+    if metadata_file:
+        with open(metadata_file, encoding="utf-8") as handle:
+            return json.load(handle)
+    result = subprocess.run(
+        ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"cargo metadata failed: {result.stderr.strip() or result.stdout.strip()}")
+    return json.loads(result.stdout)
+
+
+def main(argv):
+    args = argv[1:]
+    metadata_file = os.environ.get("INTEGRATION_CORE_METADATA")
+    skip_metadata = False
+    root = None
+    while args:
+        arg = args.pop(0)
+        if arg == "--no-metadata":
+            skip_metadata = True
+        elif arg == "--metadata" and args:
+            metadata_file = args.pop(0)
+        elif root is None and not arg.startswith("--"):
+            root = arg
+        else:
+            root = None
+            break
+    if root is None:
+        print("usage: integration-core-check <root> [--metadata <file> | --no-metadata]", file=sys.stderr)
+        return 2
+    problems = scan_files(root)
+    if not skip_metadata:
+        try:
+            problems += check_metadata(load_metadata(root, metadata_file))
+        except (OSError, ValueError, RuntimeError) as error:
+            problems.append(f"dependency check could not run: {error}")
+    for problem in problems:
+        print(problem)
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

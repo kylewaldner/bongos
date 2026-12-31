@@ -2,7 +2,6 @@
 //! `git status` run that refreshes it. The lookup in the git store of an open window stays in
 //! `changes`, which installs it as a hook that [`WorkStore::refresh_changed_files`] asks first.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -69,9 +68,9 @@ pub fn count_porcelain(output: &str) -> usize {
 /// git panel counts them.
 async fn git_status_count(directory: &Path) -> anyhow::Result<usize> {
     let git_binary = which::which("git")?;
-    let output = util::command::new_command(git_binary)
+    let output = bongos_git::GitCommand::new(git_binary, &bongos_git::EnvPolicy::PLAIN)
         .current_dir(directory)
-        .args(["status", "--porcelain", "--untracked-files=all"].map(OsString::from))
+        .args(["status", "--porcelain", "--untracked-files=all"])
         .output()
         .await?;
     anyhow::ensure!(
@@ -168,5 +167,32 @@ impl WorkStore {
             cx.emit(crate::WorkStoreEvent::ChangedFilesChanged);
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::git_status_count;
+    use crate::hostile_fixture::{assert_child_passes, pair, repository, work_directory};
+
+    #[test]
+    fn the_changes_counted_are_the_work_repositorys_whatever_git_variables_are_inherited() {
+        if bongos_git::testing::in_hostile_child() {
+            let count = smol::block_on(git_status_count(&work_directory())).unwrap();
+            assert_eq!(count, 3);
+            return;
+        }
+        let (_temp, decoy, work) = pair();
+        repository(&decoy);
+        repository(&work);
+        std::fs::write(decoy.join("decoy-change.txt"), "x").unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::write(work.join(format!("{name}-change.txt")), "x").unwrap();
+        }
+        assert_child_passes(
+            "changes_engine::hostile_tests::the_changes_counted_are_the_work_repositorys_whatever_git_variables_are_inherited",
+            &decoy,
+            &work,
+        );
     }
 }

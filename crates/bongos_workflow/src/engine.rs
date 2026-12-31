@@ -140,6 +140,9 @@ pub struct WorkflowEngine {
     /// Whether a node's gate reads the project's `[[gates]]` rules (`github_lanes.enabled`), set
     /// at every tick ([`crate::gate_policy`]).
     gate_policy_on: Arc<AtomicBool>,
+    /// Whether a step reads the project's token grants (`workflows.scoped_tokens`), set at every
+    /// tick ([`crate::token_policy`]).
+    token_policy_on: Arc<AtomicBool>,
     /// Project id to the master commit its unattended approvals are on at.
     unattended: crate::gate_policy::UnattendedProjects,
     /// Project id to why every run start in it is refused, whatever started it
@@ -403,6 +406,21 @@ pub fn refresh_claude_check(cx: &mut App) -> gpui::Task<()> {
     bongos_chat::health::wait_for_probe(&health, cx)
 }
 
+/// As [`refresh_claude_check`], with `timeout` for each probe of this round, bypassing the spacing
+/// of interactive refreshes. For a caller that probes again when the CLI did not answer.
+pub fn refresh_claude_check_with_timeout(
+    timeout: std::time::Duration,
+    cx: &mut App,
+) -> gpui::Task<()> {
+    let Some(health) = ChatHealth::global(cx) else {
+        return gpui::Task::ready(());
+    };
+    health.update(cx, |health, cx| {
+        health.refresh_now_with_timeout(timeout, cx)
+    });
+    bongos_chat::health::wait_until_settled(&health, timeout, cx)
+}
+
 /// The agent health part of an [`AppReading`].
 pub(crate) struct HealthReading {
     pub(crate) command: AgentCommand,
@@ -546,6 +564,11 @@ impl WorkflowEngine {
         let gate_policy_on = gate_rules.enabled();
         let unattended = gate_rules.unattended_projects();
         lifecycle.runtime_mut().set_gate_rules(Box::new(gate_rules));
+        let token_grants = crate::token_policy::VerifiedTokenGrants::new(projects.clone());
+        let token_policy_on = token_grants.enabled();
+        lifecycle
+            .runtime_mut()
+            .set_token_grants(Box::new(token_grants));
         Self {
             dirs,
             runs: Arc::new(Mutex::new(lifecycle)),
@@ -554,6 +577,7 @@ impl WorkflowEngine {
             projects,
             work_ahead: Arc::default(),
             gate_policy_on,
+            token_policy_on,
             unattended,
             start_refusals: Arc::default(),
             unplaced: Arc::default(),
@@ -980,6 +1004,8 @@ impl WorkflowEngine {
         self.refresh_runner_inputs(cx);
         let settings = WorkflowsSettings::get_global(cx).clone();
         let graph_edits = GraphEditSinks::is_set(cx);
+        self.token_policy_on
+            .store(settings.scoped_tokens, Ordering::SeqCst);
         self.gate_policy_on.store(
             bongos_project_repo::GithubLanesSettings::try_get(cx)
                 .is_some_and(|settings| settings.enabled),
@@ -1321,6 +1347,7 @@ impl WorkflowEngine {
         engine.register_project_sources(cx);
         engine.install_landing_runs(cx);
         crate::gates::register(&engine, cx);
+        crate::token_preflight::register(&engine, cx);
         crate::run_view::observe_focus(&engine, cx);
         engine.attach(cx);
         Some(engine)

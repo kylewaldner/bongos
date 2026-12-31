@@ -25,6 +25,7 @@ mod needs_you;
 mod preview;
 mod refresh;
 mod settings;
+mod settings_rows;
 mod stacks;
 mod status;
 mod subtickets;
@@ -53,6 +54,7 @@ pub fn init(cx: &mut App) {
     stacks::install(cx);
     conventions::install(cx);
     init_palette(cx);
+    settings_rows::register(cx);
 }
 
 /// Installs the client that talks to Linear over the application's HTTP client. Call once the
@@ -80,6 +82,8 @@ mod import_tests;
 mod link_tests;
 #[cfg(test)]
 mod refresh_tests;
+#[cfg(test)]
+mod settings_rows_tests;
 #[cfg(test)]
 mod stacks_tests;
 #[cfg(test)]

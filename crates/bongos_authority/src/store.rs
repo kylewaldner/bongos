@@ -757,13 +757,19 @@ impl Inner {
             if let Some(tip) = &tip {
                 self.load(std::slice::from_ref(tip)).await?;
             }
-            let parents: Vec<&str> = tip.as_deref().into_iter().collect();
-            let commit = self
-                .commit(&key, &append.entry, &parents, tip.as_deref())
-                .await?;
+            // One commit per entry, each the first parent of the next, then one push of the end.
+            let mut last = tip.clone();
+            for entry in &append.entries {
+                let parents: Vec<&str> = last.as_deref().into_iter().collect();
+                let commit = self.commit(&key, entry, &parents, last.as_deref()).await?;
+                last = Some(commit);
+            }
+            if last == tip {
+                return Ok(());
+            }
             let swaps = vec![RefSwap {
                 reference: reference.clone(),
-                new: Some(commit),
+                new: last,
                 expected: tip,
             }];
             let error = match self.push(swaps.clone(), &meta).await {

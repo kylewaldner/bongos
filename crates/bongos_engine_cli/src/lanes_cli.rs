@@ -730,6 +730,16 @@ pub use real::RealEnv;
 #[cfg(unix)]
 pub(crate) mod real;
 
+/// `client` waiting `timeout` for every answer, whatever the request asks for.
+#[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code))]
+fn with_answer_timeout(
+    client: bongos_engine_protocol::client::BlockingClient,
+    timeout: std::time::Duration,
+) -> bongos_engine_protocol::client::BlockingClient {
+    client.with_answer_timeout(timeout)
+}
+
 #[cfg(test)]
 #[path = "lanes_cli_tests.rs"]
 mod tests;

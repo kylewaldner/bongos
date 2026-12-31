@@ -512,6 +512,10 @@ impl AuthoritySystem for GithubAuthority {
             .provenance(namespace, unix_seconds(self.clock.as_ref()))
     }
 
+    fn last_refresh_error(&self) -> Option<(UnixSeconds, String)> {
+        self.cache.last_refresh_error()
+    }
+
     fn remote_unreachable(&self) -> Option<Option<UnixSeconds>> {
         match self.connection.state() {
             Connection::Unreachable { last_good, .. } => Some(last_good),
@@ -629,7 +633,7 @@ impl SharedState for ConnectedState {
         let store = self.store.clone();
         let connection = self.connection.clone();
         self.executor
-            .spawn(async move { connection.write(|| store.append(append)).await })
+            .spawn(async move { connection.write_progress(|| store.append(append)).await })
     }
 
     fn ledger_writes(&self) -> Task<Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>> {

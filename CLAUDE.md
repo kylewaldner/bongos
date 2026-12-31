@@ -86,6 +86,17 @@ A new box is anything the user can see, switch to or kill: a view, a list, a log
 
 The test `claude_md_states_the_every_surface_is_a_buffer_rule` keeps this section in place.
 
+## Hosted set up and the forge
+
+Hosted set up runs as one session with a front end, so the window and the headless path share it:
+
+* The session code lives in `crates/bongos_hosted_setup`; a front end only shows its steps and answers its prompts. Never write a second set up flow.
+* GitHub is reached only through the `Forge` trait (`crates/bongos_forge`), from the `bongos_hosted*` crates. Never spawn `gh` there; `script/bongos/forge-check` guards this.
+* Out of scope, and still spawning `gh` themselves: `bongos_work_engine` (`pr_watch`), `bongos_review` (`gh_command`), `bongos_unattended` (`run_checks`), `bongos_authority` (`pull_request`) and `bongos_workflow` (the wait node).
+* Tests use `FakeForge` through the `test-support` feature of `bongos_forge`, enabled only under `[dev-dependencies]`. Extend `FakeForge` instead of writing another `Forge` impl.
+
+The test `claude_md_states_the_one_set_up_session_rule` keeps this section in place.
+
 # Test support
 
 Three shared crates hold what tests need in common; they are used as dev-dependencies only.
@@ -127,6 +138,18 @@ The guard `script/bongos/core-helpers-check` fails on a new copy of one of these
 Engine hosts speak the typed protocol only. Do not hand-build `"message": "hello"` or `"message": "request"` JSON, and do not read `payload["verb"]` (with `.as_str`, `==` or `!=`) outside the crate, except in the spots the guard allowlists. `bongos_engine_host` does not depend on `bongos_engine_cli`. Exit-code literals in the CLI crates stay under their ceilings: use `ExitClass`.
 
 The guards `script/bongos/engine-protocol-check` and `script/bongos/engine-protocol-ceilings` fail on a new copy of one of these; `script/bongos/check` runs them.
+
+# One git and gh layer
+
+`bongos_git` is the only way to run `git` or `gh`: `GitCommand` with a named `EnvPolicy` (for example `EnvPolicy::PLAIN`) for git, `GhCommand` with `Credentials` for gh. `run_blocking` (and `GitCommand::run_blocking`) is never called on the main thread; use a background task. Tests use `bongos_test_support::git` and `bongos_git::testing::hostile_child`. The guard `script/bongos/git-layer-check` (part of `script/bongos/check`) fails on any raw git or gh spawn, or `GH_TOKEN` env write, outside `crates/bongos_git/` and `crates/bongos_test_support/src/git.rs`; every ceiling in `script/bongos/git-layer-ceilings` is 0.
+
+# Integrations and server installs
+
+* A new HTTP integration builds on `bongos_integration_core` (the loopback URL, endpoint resolution, redirect policy and response size limit) and publishes an `IntegrationStatus`.
+* Markdown structure comes from `bongos_markdown_model`; `bongos_notion_model` does not use `pulldown_cmark`.
+* A language server download goes through `bongos_server_install`, not `pinned::ensure_installed`; `bongos_java` and `bongos_terraform` do not depend on `bongos_kotlin`.
+
+`script/bongos/integration-core-check` (part of `script/bongos/check`) enforces these; its self-test is `script/bongos/fixtures/integration_core_check_test.py`.
 
 # GPUI
 
@@ -242,6 +265,17 @@ Other entities can then register a callback to handle these events by doing `cx.
 - Redact JSON and TOML through `redact_json` and `redact_toml` (`redact_toml_document` for rendered records).
 - `script/bongos/redaction-check` counts the hand-written redaction functions and closures and compares the count with `script/bongos/redaction-budget.txt`.
 - The budget only goes down: a pull request that removes one lowers the number in the same pull request, and a new hand-written scrub or redact function needs the redactor instead.
+
+# Errors
+
+- A function that can fail for a reason a caller might act on returns a typed error (a `thiserror` enum in a library crate), never `Result<_, String>`.
+- Never decide an outcome by comparing or searching message text: match a variant. Where text crosses a stored or wire boundary, decode it once, beside its encoder.
+- Every variant's `Display` text is pinned by a test.
+- One error enum per area, each variant carrying the data its message needs, never a preformatted sentence or a `Message(String)` catch-all. The `anyhow` rule below describes the target; `script/bongos/string-errors-check` ratchets the existing uses down.
+- Add context with `.context(..)` or `with_context`. Find a typed error you need to match with `downcast_ref` only in-process, never after `format!`, `{e:#}` or the socket.
+- `anyhow` is allowed only in the binaries and handlers `bongos`, `bongos_headless`, `bongos_engine_cli` and `bongos_engine_start`; never in `_model` crates or in seam (trait) signatures.
+- Anything with a location (a file, a line, a definition) reports it as a `Diagnostic` (`bongos_project_repo_model`, re-exported by `bongos_definitions_check_model`), not a second diagnostic type.
+- `script/bongos/string-errors-check` counts `Result<_, String>` types and named message-text matches per crate and compares them with `script/bongos/string-errors.toml`. A count may only go down: run `script/bongos/string-errors-check --write` after lowering one.
 
 # Definition rules
 

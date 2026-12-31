@@ -144,7 +144,7 @@ fn shared_writes_go_to_any_shared_state() {
     };
     block_on(written.append(LedgerAppend {
         engine: EngineId::new("laptop").unwrap(),
-        entry: "row".to_string(),
+        entries: vec!["row".to_string()],
     }))
     .unwrap();
 
@@ -254,4 +254,28 @@ fn refresh_fails_makes_refresh_fail_and_is_still_logged() {
 
     assert_eq!(error.to_string(), "the remote is unreachable");
     assert_eq!(*log.lock().unwrap(), ["refresh"]);
+}
+
+#[test]
+fn a_fresh_read_under_a_remote_authority_is_remote_whatever_the_cache_holds() {
+    let never_fetched = FakeAuthority::new(local())
+        .shared(Arc::new(FakeState::losing(0)))
+        .provenance(Provenance::Cache { at: None });
+    assert_eq!(
+        crate::fresh_read_provenance(Some(&never_fetched), "hosted", 500),
+        Provenance::Remote { at: 500 }
+    );
+}
+
+#[test]
+fn a_fresh_read_with_no_system_is_live_and_under_local_authority_is_the_systems_word() {
+    assert_eq!(
+        crate::fresh_read_provenance(None, "hosted", 500),
+        Provenance::Live
+    );
+    let local_fake = FakeAuthority::new(local()).provenance(Provenance::Cache { at: Some(7) });
+    assert_eq!(
+        crate::fresh_read_provenance(Some(&local_fake), "hosted", 500),
+        Provenance::Cache { at: Some(7) }
+    );
 }

@@ -20,7 +20,7 @@
 //!   commits beyond their base, any other is kept and listed as "kept: working copy of a crashed
 //!   heal". Nothing with unsaved work is removed.
 
-use bongos_project_repo::{LANDING_ABANDONED, LandingEvent, UNSAVED_EDITS};
+use bongos_project_repo::{LANDING_ABANDONED, LandingEnd, LandingEvent, LandingWait};
 use bongos_supervision_model::heal::{
     ActiveHeal, HealLogRow, KEPT_PREFIX, KeptCopy, LOG_PREFIX, kept_key, queue_key,
 };
@@ -29,6 +29,7 @@ use bongos_workflow::{RunStatus, WorkflowEvent};
 use serde::{Deserialize, Serialize};
 
 use crate::heal_coordinator::{Coordinator, State};
+use crate::heal_error::HealError;
 use crate::heal_landing::{ChangeNow, HealEnd};
 use crate::heal_rows::{HealChangeRow, change_key};
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, json_of};
@@ -360,10 +361,10 @@ impl Coordinator {
         if let Some(change_id) = &marker.change_id {
             ops.push(HealOp::delete_heal(change_key(change_id)));
         }
-        self.store.commit(&ops)
+        Ok(self.store.commit(&ops)?)
     }
 
-    fn cancelled_rows(&self) -> Result<Vec<CancelledHeal>, String> {
+    fn cancelled_rows(&self) -> Result<Vec<CancelledHeal>, HealError> {
         Ok(self
             .store
             .scan(HEAL_NAMESPACE, CANCELLED_PREFIX)?
@@ -378,7 +379,7 @@ impl Coordinator {
         &self,
         change_id: &str,
         event: &LandingEvent,
-    ) -> Result<Option<HealEnd>, String> {
+    ) -> Result<Option<HealEnd>, HealError> {
         let Some(marker) = self.landing_marker(change_id)? else {
             return Ok(None);
         };
@@ -386,7 +387,7 @@ impl Coordinator {
     }
 
     /// The row of the cancelled heal that left `change_id` landing.
-    fn landing_marker(&self, change_id: &str) -> Result<Option<CancelledHeal>, String> {
+    fn landing_marker(&self, change_id: &str) -> Result<Option<CancelledHeal>, HealError> {
         Ok(self.cancelled_rows()?.into_iter().find(|marker| {
             marker.stage == CancelStage::Landing && marker.change_id.as_deref() == Some(change_id)
         }))
@@ -400,7 +401,7 @@ impl Coordinator {
         marker: CancelledHeal,
         change_id: &str,
         event: &LandingEvent,
-    ) -> Result<(HealEnd, Option<Stopped>), String> {
+    ) -> Result<(HealEnd, Option<Stopped>), HealError> {
         let done = HealOp::delete_heal(cancelled_key(&marker.heal.heal_id));
         let end = match event {
             LandingEvent::Landed { commit } => {
@@ -422,7 +423,9 @@ impl Coordinator {
                     commit: commit.clone(),
                 }
             }
-            LandingEvent::Ended { reason } if reason == LANDING_ABANDONED => {
+            LandingEvent::Ended { .. }
+                if LandingEnd::of_event(event) == Some(LandingEnd::Abandoned) =>
+            {
                 // The change and its working copy are gone: so go its rows.
                 self.store
                     .commit(&[done, HealOp::delete_heal(change_key(change_id))])?;
@@ -453,8 +456,9 @@ impl Coordinator {
         marker: CancelledHeal,
         change_id: &str,
         event: &LandingEvent,
-    ) -> Result<Option<Stopped>, String> {
-        let unsaved = matches!(event, LandingEvent::Ended { reason } if reason == UNSAVED_EDITS);
+    ) -> Result<Option<Stopped>, HealError> {
+        let unsaved =
+            LandingEnd::of_event(event) == Some(LandingEnd::NoVerdict(LandingWait::UnsavedEdits));
         let copy = match &self.recovery {
             Some(recovery) => recovery.change_copy(self.project(), change_id),
             None => Err("the healer's working copies cannot be read".to_string()),

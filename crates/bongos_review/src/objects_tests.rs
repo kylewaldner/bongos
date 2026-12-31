@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use bongos_git::testing::{hostile_child, in_hostile_child, passed};
 use bongos_review_model::{FileStatus, PrKey, parse_pr_ref};
-use bongos_test_support::git::TempRepo;
+use bongos_test_support::git::{Isolation, TempRepo};
 
 use crate::objects::{
     Blob, DiffBase, FetchRequest, ObjectStore, ObjectsError, ReviewRef, Store, review_ref,
@@ -77,7 +78,7 @@ impl Fixture {
     }
 
     pub(crate) fn git(&self, dir: &Path, args: &[&str]) -> String {
-        run_git(&self.envs(), dir, args)
+        self.repo.git_in(dir, args)
     }
 
     pub(crate) fn commit(&self, files: &[(&str, &[u8])], message: &str) -> String {
@@ -125,27 +126,6 @@ impl Fixture {
     pub(crate) fn mirror_path(&self) -> PathBuf {
         self.mirrors().join("acme").join("widgets.git")
     }
-}
-
-/// Runs real git with the machine's configuration out of the way.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "a test sets up its repositories with blocking git"
-)]
-fn run_git(envs: &[(&'static str, String)], dir: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .envs(envs.iter().map(|(key, value)| (*key, value)))
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
 pub(crate) fn pr() -> PrKey {
@@ -263,14 +243,14 @@ fn a_moved_head_is_fetched_again_once() {
     let remote = fixture.remote();
     let advance = {
         let attempts = attempts.clone();
-        let envs = fixture.envs();
+        let isolation = Isolation::new();
         let new = new.clone();
         move |attempt: usize| {
             attempts.fetch_add(1, Ordering::SeqCst);
             if attempt == 1 {
                 // The pull request's head moves between the first fetch and the second.
                 let head = format!("refs/pull/{PR}/head");
-                run_git(&envs, &remote, &["update-ref", &head, &new]);
+                isolation.git_in(&remote, &["update-ref", &head, &new]);
             }
         }
     };
@@ -765,4 +745,37 @@ fn a_set_mirror_dir_setting_is_used() {
 #[test]
 fn the_default_mirror_dir_is_under_the_data_dir() {
     assert!(crate::objects::default_mirror_dir(Path::new("/data")).ends_with("review/mirrors"));
+}
+
+const HOSTILE_STORE_TEST: &str = "objects_tests::inherited_git_variables_do_not_redirect_the_store";
+
+#[test]
+fn inherited_git_variables_do_not_redirect_the_store() {
+    if in_hostile_child() {
+        // The child: GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and a numbered configuration entry
+        // name the decoy repository, and the store still reads the repository it was given.
+        let fixture = Fixture::new();
+        let head = fixture.stack();
+        let store = fixture.store();
+        smol::block_on(async {
+            let (mirror, fetched) = mirror_with_fetch(&fixture, &store, &head).await;
+            assert_eq!(fetched.head, head);
+            let own = store.pr_files(&mirror, &pr(), DiffBase::Own).await.unwrap();
+            assert_eq!(paths(&own), ["child.txt"]);
+        });
+        assert!(fixture.mirror_path().join("HEAD").is_file());
+        let decoy = std::env::var_os("GIT_WORK_TREE")
+            .map(PathBuf::from)
+            .unwrap();
+        assert!(!decoy.join("child.txt").exists());
+        return;
+    }
+    let (work, decoy) = (TempRepo::new(), TempRepo::new());
+    let output = hostile_child(HOSTILE_STORE_TEST, decoy.path(), work.path());
+    assert!(
+        passed(&output),
+        "the child run failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

@@ -1072,6 +1072,7 @@ fn a_free_fix_counts_for_the_kind_that_pulls_its_queue_and_starts_a_lane() {
         fan_live: 0,
         fan_cap: 0,
         fair: None,
+        max_failed_starts: 3,
     };
     assert_eq!(
         plan(&input).starts,
@@ -1255,6 +1256,95 @@ async fn health_on_path(cx: &mut TestAppContext, bin: &std::path::Path) {
     assert!(
         matches!(before, Some(Err(_))),
         "no agent CLI before the install: {before:?}"
+    );
+}
+
+/// A fake agent CLI whose first `--version` never answers (a cold first start) and whose later
+/// ones do. `marker` is created by the first call.
+fn install_slow_first_claude(bin: &std::path::Path, marker: &std::path::Path, always_hang: bool) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = bin.join("claude");
+    let hang = if always_hang {
+        "exec /bin/sleep 300".to_string()
+    } else {
+        format!(
+            "if [ ! -e '{m}' ]; then : > '{m}'; exec /bin/sleep 300; fi",
+            m = marker.display()
+        )
+    };
+    let script = FAKE_CLAUDE.replace(
+        "case \"$1\" in\n",
+        &format!("case \"$1\" in\n  --version) {hang}; echo \"2.1.400 (Claude Code)\" ;;\n"),
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[gpui::test]
+async fn the_agent_check_probes_again_when_the_first_version_probe_times_out(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    health_on_path(cx, &bin).await;
+    install_slow_first_claude(&bin, &root.path().join("first-call"), false);
+
+    let tries = [
+        std::time::Duration::from_millis(300),
+        std::time::Duration::from_secs(60),
+    ];
+    let marker = root.path().join("first-call");
+    let task = cx.spawn(async move |mut cx| crate::github_host::agent_check(&tries, &mut cx).await);
+    // The first `--version` call is running and hangs; the test clock moves only here.
+    for _ in 0..3000 {
+        if marker.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+    assert!(marker.exists(), "the first probe started");
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    let checked = task.await;
+    assert!(
+        checked.is_ok(),
+        "the second try reads the agent: {checked:?}"
+    );
+}
+
+#[gpui::test]
+async fn the_agent_check_failure_names_the_probe_the_limit_and_the_tries(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    health_on_path(cx, &bin).await;
+    install_slow_first_claude(&bin, &root.path().join("unused"), true);
+
+    let tries = [
+        std::time::Duration::from_millis(200),
+        std::time::Duration::from_millis(300),
+    ];
+    let task = cx.spawn(async move |mut cx| crate::github_host::agent_check(&tries, &mut cx).await);
+    // Each try's `--version` call hangs; move the test clock past each limit once its timer is set.
+    let mut task = std::pin::pin!(task);
+    let checked = loop {
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        if let Some(done) = futures::FutureExt::now_or_never(&mut task) {
+            break done;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let message = checked.expect_err("a CLI that never answers fails the check");
+    assert!(
+        message.contains("`--version` probe did not answer within 0.3 s after 2 tries"),
+        "{message}"
     );
 }
 
@@ -2408,6 +2498,7 @@ mod held_by_fix {
             run: None,
             this_run: true,
             succeeded: false,
+            usage_ends: 0,
         };
         give_back_over(
             authority,
@@ -2425,6 +2516,8 @@ mod held_by_fix {
                 outcome: JobOutcome::Halted,
                 pause_until: None,
                 now: 0,
+                no_reset_pause_minutes: 30,
+                max_pause_minutes: 360,
             },
         )
         .unwrap()
@@ -2439,6 +2532,7 @@ mod held_by_fix {
             held_by: None,
             ending: None,
             limit_ends: 0,
+            usage_ends: 0,
         }
     }
 
@@ -2748,6 +2842,7 @@ mod host_release {
             },
             executor: cx.executor(),
             triggers: Box::new(bongos_hosted_model::healing::NoStopTriggers),
+            item_give_back: None,
         }
     }
 
@@ -3161,6 +3256,7 @@ mod evidence_writes {
             run: None,
             this_run: true,
             succeeded: false,
+            usage_ends: 0,
         };
         let kept = BTreeMap::from([(
             TASK.to_string(),
@@ -3187,6 +3283,8 @@ mod evidence_writes {
                 outcome: JobOutcome::Halted,
                 pause_until: None,
                 now: 0,
+                no_reset_pause_minutes: 30,
+                max_pause_minutes: 360,
             },
         )
         .unwrap()
@@ -3489,6 +3587,7 @@ mod evidence_writes {
             token: token.to_string(),
             read_token: read_token.map(str::to_string),
             is_host: false,
+            tokens: Vec::new(),
         }
     }
 
@@ -3558,6 +3657,48 @@ mod evidence_writes {
             source.secret_names,
             names(&["GITHUB_TOKEN", "ACTIONS_API_TOKEN"])
         );
+    }
+
+    #[test]
+    fn evidence_the_scrub_source_of_the_single_token_fixtures_is_as_before() {
+        let fixture = bongos_hosted_model::plan::fixtures::private_with_host();
+        let plan = fixture.build().unwrap();
+        let source = EvidenceScrubSource::of(&fixture.hosted, &plan, None);
+        assert_eq!(
+            source.secret_names,
+            names(&[
+                "GITHUB_TOKEN",
+                "ACTIONS_API_TOKEN",
+                "PROJECT_TOKEN",
+                "PROJECT_REPOSITORY",
+                "ACTIONS_TOKEN",
+                "WAKE_TOKEN",
+                "APP_TOKEN",
+                "APP_READ_TOKEN",
+                "HOST_TOKEN",
+            ])
+        );
+    }
+
+    #[test]
+    fn evidence_holding_the_ship_secret_is_scrubbed() {
+        const SHIP: &str = "ghp_shipvalue0123456789";
+        const WORK: &str = "ghp_workvalue0123456789";
+        let fixture = bongos_hosted_model::plan::fixtures::named_tokens();
+        let plan = fixture.build().unwrap();
+        let source = EvidenceScrubSource::of(&fixture.hosted, &plan, None);
+        assert!(source.secret_names.contains("APP_SHIP_TOKEN"));
+        assert!(source.secret_names.contains("APP_WORK_TOKEN"));
+        let scrub = source.scrub(|name| match name {
+            "APP_SHIP_TOKEN" => Some(SHIP.to_string()),
+            "APP_WORK_TOKEN" => Some(WORK.to_string()),
+            _ => None,
+        });
+        let text = scrub.text(&format!("merged with {SHIP}; pushed with {WORK}"));
+        assert!(!text.contains(SHIP), "{text}");
+        assert!(!text.contains(WORK), "{text}");
+        let secrets = scrub.secrets(&format!("token={SHIP}"));
+        assert!(!secrets.contains(SHIP), "{secrets}");
     }
 }
 
@@ -4710,6 +4851,7 @@ mod warm_seam {
                 token: TOKEN_VARIABLE.into(),
                 read_token: None,
                 is_host: false,
+                tokens: Vec::new(),
             }],
             caches: vec![keyed_cache()],
             ..HostedPlan::default()
@@ -5408,6 +5550,126 @@ mod alerts_after_pass {
         assert_eq!(store.alerts().expect("a record").open.len(), 1);
     }
 
+    fn verify_record(passed: bool) -> bongos_hosted::dispatch::VerifyRecord {
+        bongos_hosted::dispatch::VerifyRecord {
+            nonce: "n1".to_string(),
+            passed,
+            checks: vec![bongos_hosted::dispatch::VerifyCheck {
+                name: "sandbox".to_string(),
+                passed,
+                reason: "probe".to_string(),
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn verify_alerts(
+        forge: &FakeForge,
+        store: &Store,
+        settings: &HostedSettings,
+        values: &BTreeMap<String, String>,
+        record: &bongos_hosted::dispatch::VerifyRecord,
+    ) -> Vec<String> {
+        let plan = private_with_host().build().expect("a plan");
+        let origin = slug(PROJECT_REPO);
+        let env = |name: &str| values.get(name).cloned();
+        crate::github_host::verify_alerts(
+            forge,
+            store,
+            settings,
+            &plan,
+            Some(&origin),
+            PROJECT,
+            record,
+            &env,
+        )
+    }
+
+    #[test]
+    fn a_failed_verify_with_the_token_opens_one_failed_verify_issue() {
+        let forge = host(true);
+        let store = Store::default();
+        let lines = verify_alerts(
+            &forge,
+            &store,
+            &settings(),
+            &token_env(),
+            &verify_record(false),
+        );
+        let open = open_issues(&forge);
+        assert_eq!(open.len(), 1, "{lines:?} {open:?}");
+        assert_eq!(store.alerts().expect("a record").open.len(), 1);
+    }
+
+    #[test]
+    fn a_second_failed_verify_opens_no_duplicate() {
+        let forge = host(true);
+        let store = Store::default();
+        let failed = verify_record(false);
+        verify_alerts(&forge, &store, &settings(), &token_env(), &failed);
+        verify_alerts(&forge, &store, &settings(), &token_env(), &failed);
+        assert_eq!(open_issues(&forge).len(), 1);
+        assert_eq!(forge.issues(&slug(ALERT_REPO)).len(), 1);
+    }
+
+    #[test]
+    fn a_passing_verify_closes_only_the_failed_verify_issue() {
+        let forge = host(true);
+        let store = Store::default();
+        halt(&store, "t1");
+        run(
+            &forge,
+            &store,
+            &settings(),
+            &report_of(&store),
+            &token_env(),
+            &CallOptions::default(),
+        );
+        assert_eq!(open_issues(&forge).len(), 1);
+        verify_alerts(
+            &forge,
+            &store,
+            &settings(),
+            &token_env(),
+            &verify_record(false),
+        );
+        assert_eq!(open_issues(&forge).len(), 2);
+        verify_alerts(
+            &forge,
+            &store,
+            &settings(),
+            &token_env(),
+            &verify_record(true),
+        );
+        let open = open_issues(&forge);
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert!(
+            !open[0].title.to_lowercase().contains("verify"),
+            "{:?}",
+            open[0].title
+        );
+    }
+
+    #[test]
+    fn a_failed_verify_with_alerts_off_or_no_token_calls_nothing() {
+        let forge = host(true);
+        let store = Store::default();
+        let failed = verify_record(false);
+        let lines = verify_alerts(
+            &forge,
+            &store,
+            &HostedSettings::default(),
+            &token_env(),
+            &failed,
+        );
+        assert!(lines.is_empty());
+        let lines = verify_alerts(&forge, &store, &settings(), &BTreeMap::new(), &failed);
+        assert!(lines.is_empty());
+        assert!(forge.calls().is_empty(), "{:?}", forge.calls());
+        assert_eq!(*store.reads.lock().unwrap(), 0);
+        assert_eq!(*store.swaps.lock().unwrap(), 0);
+    }
+
     #[test]
     fn the_project_visibility_is_read_with_the_pass_call_never_the_alert_token() {
         let forge = host(true);
@@ -5677,6 +5939,7 @@ mod alerts_after_pass {
             runs_complete: true,
             watch_complete: true,
             time_limits: true,
+            kind_holds: &[],
         })
         .needs
     }
@@ -6088,6 +6351,7 @@ fn the_plan_from_the_files_is_the_plan_load_at_reads() {
                 budget,
                 warm_setup: warm,
                 cache_limits: false,
+                scoped_tokens: false,
             },
             0,
             None,
@@ -6101,6 +6365,7 @@ fn the_plan_from_the_files_is_the_plan_load_at_reads() {
                     budget,
                     warm_setup: warm,
                     cache_limits: false,
+                    scoped_tokens: false,
                 },
             )
             .unwrap(),
@@ -6128,6 +6393,7 @@ mod gate_flag_tests {
             budget: false,
             warm_setup: false,
             cache_limits,
+            scoped_tokens: false,
         }
     }
 

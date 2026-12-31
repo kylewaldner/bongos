@@ -667,16 +667,24 @@ struct ConfigurationView {
 
 impl ConfigurationView {
     pub fn new(state: Entity<State>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let api_key_editor = cx.new(|cx| InputField::new(window, cx, "63e02e...").label("API key"));
+        let api_key_editor = cx.new(|cx| {
+            InputField::new(window, cx, "63e02e...")
+                .label("API key")
+                .tab_index(0)
+        });
 
         let api_url_editor = cx.new(|cx| {
-            let input = InputField::new(window, cx, OLLAMA_API_URL).label("API URL");
+            let input = InputField::new(window, cx, OLLAMA_API_URL)
+                .label("API URL")
+                .tab_index(0);
             input.set_text(&OllamaLanguageModelProvider::api_url(cx), window, cx);
             input
         });
 
         let context_window_editor = cx.new(|cx| {
-            let input = InputField::new(window, cx, "8192").label("Context Window");
+            let input = InputField::new(window, cx, "8192")
+                .label("Context Window")
+                .tab_index(0);
             if let Some(context_window) = OllamaLanguageModelProvider::settings(cx).context_window {
                 input.set_text(&context_window.to_string(), window, cx);
             }
@@ -882,6 +890,7 @@ impl ConfigurationView {
               .into_any_element()
         } else {
             ConfiguredApiCard::new(configured_card_label)
+                .button_tab_index(0)
                 .disabled(env_var_set)
                 .on_click(cx.listener(|this, _, window, cx| this.reset_api_key(window, cx)))
                 .when(env_var_set, |this| {
@@ -914,6 +923,7 @@ impl ConfigurationView {
                 )
                 .child(
                     Button::new("reset-context-window", "Reset")
+                        .tab_index(0isize)
                         .label_size(LabelSize::Small)
                         .start_icon(Icon::new(IconName::Undo).size(IconSize::Small))
                         .layer(ElevationIndex::ModalSurface)
@@ -959,6 +969,7 @@ impl ConfigurationView {
                 )
                 .child(
                     Button::new("reset-api-url", "Reset API URL")
+                        .tab_index(0isize)
                         .label_size(LabelSize::Small)
                         .start_icon(Icon::new(IconName::Undo).size(IconSize::Small))
                         .layer(ElevationIndex::ModalSurface)

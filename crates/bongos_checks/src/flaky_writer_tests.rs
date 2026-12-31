@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use bongos_checks_model::flaky::{self, Entry};
-use bongos_project_repo::LandingResult;
+use bongos_project_repo::{CheckFailure, LandingRefusal, LandingResult, LandingWait};
 use bongos_project_repo_model::{Author, AuthorKind};
 use futures::channel::oneshot;
 use gpui::{App, TestAppContext};
@@ -60,7 +60,7 @@ fn remove(key: &str) -> RegistryChange {
 struct Proofs(Rc<RefCell<Vec<RegistryChange>>>);
 
 impl RegistryProof for Proofs {
-    fn put_proof(&self, change: &RegistryChange, _cx: &mut App) -> Result<(), String> {
+    fn put_proof(&self, change: &RegistryChange, _cx: &mut App) -> Result<(), crate::ChecksError> {
         self.0.borrow_mut().push(change.clone());
         Ok(())
     }
@@ -75,7 +75,9 @@ async fn apply(
     change: RegistryChange,
     cx: &mut TestAppContext,
 ) -> Result<Applied, String> {
-    cx.update(|cx| writer.apply("p1", change, cx)).await
+    cx.update(|cx| writer.apply("p1", change, cx))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 fn keys(text: &str) -> Vec<String> {
@@ -154,7 +156,7 @@ async fn two_writers_adding_the_same_entry_end_with_one(cx: &mut TestAppContext)
     open_gate.send(()).unwrap();
 
     // The first loses the race, reads master again and finds the entry.
-    assert_eq!(first_apply.await, Ok(Applied::Unchanged));
+    assert_eq!(first_apply.await.ok(), Some(Applied::Unchanged));
     let master = repo.master_text().unwrap();
     assert_eq!(keys(&master), ["suite::old", "suite::new"]);
     assert_eq!(
@@ -420,7 +422,9 @@ fn an_invalid_registry_or_result_is_refused() {
 #[test]
 fn a_moved_master_is_told_apart_from_other_refusals() {
     let moved = land_outcome(LandingResult::Refused {
-        reasons: vec!["master moved to abc during the landing; land again".to_string()],
+        reasons: vec![LandingRefusal::MasterMoved {
+            commit: "abc".to_string(),
+        }],
     });
     assert!(
         matches!(moved, LandOutcome::MasterMoved { .. }),
@@ -435,7 +439,16 @@ fn a_moved_master_is_told_apart_from_other_refusals() {
     );
     assert_eq!(
         land_outcome(LandingResult::Refused {
-            reasons: vec!["secrets: a key".to_string(), "size".to_string()],
+            reasons: vec![
+                LandingRefusal::Check {
+                    check: "secrets".to_string(),
+                    message: "a key".to_string(),
+                    failure: CheckFailure::Other,
+                },
+                LandingRefusal::Relayed {
+                    text: "size".to_string(),
+                },
+            ],
         }),
         LandOutcome::Refused {
             reason: "secrets: a key; size".to_string(),
@@ -451,7 +464,7 @@ fn a_moved_master_is_told_apart_from_other_refusals() {
     );
     assert_eq!(
         land_outcome(LandingResult::NoVerdict {
-            reason: "sent as pull request #7".to_string(),
+            reason: LandingWait::SentAsPullRequest { number: 7 },
         }),
         LandOutcome::Sent {
             reason: "sent as pull request #7".to_string(),
@@ -459,7 +472,7 @@ fn a_moved_master_is_told_apart_from_other_refusals() {
     );
     assert_eq!(
         land_outcome(LandingResult::NoVerdict {
-            reason: "the landing engine is busy".to_string(),
+            reason: LandingWait::relayed("the landing engine is busy".to_string()),
         }),
         LandOutcome::Refused {
             reason: "the landing engine is busy".to_string(),

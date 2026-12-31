@@ -21,6 +21,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+use bongos_project_repo_model::release::{ReleaseAddress, release_address};
 use sha2::{Digest, Sha256};
 
 use crate::FanCache;
@@ -80,6 +81,8 @@ pub const WAKE_FILE: &str = crate::requirements::WAKE_WORKFLOW_FILE;
 
 /// The `repository_dispatch` type that starts the dispatcher.
 pub const DISPATCH_EVENT: &str = "bongos-dispatch";
+/// The concurrency group of the verify workflow: a second set up waits behind a running verify.
+pub const VERIFY_CONCURRENCY: &str = "bongos-verify";
 /// The paths of the project repository whose push wakes the dispatcher.
 pub const DEFINITIONS_PATHS: &str = "definitions/**";
 

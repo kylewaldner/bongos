@@ -189,12 +189,32 @@ fn each_github_word_sends_the_bytes_it_always_sent() {
         )),
         give_back(Value::Null)
     );
-    assert_eq!(
-        sent(github_job::mark_end_request("build", EndClass::UsageLimit)),
+    let mark_end = |until: Value| {
         old_wire(
-            json!({ "kind": "build", "caller": "mark-end", "outcome": "usage-limit" }),
-            "give-back"
+            json!({
+                "kind": "build",
+                "caller": "mark-end",
+                "outcome": "usage-limit",
+                "until": until,
+            }),
+            "give-back",
         )
+    };
+    assert_eq!(
+        sent(github_job::mark_end_request(
+            "build",
+            EndClass::UsageLimit,
+            None
+        )),
+        mark_end(Value::Null)
+    );
+    assert_eq!(
+        sent(github_job::mark_end_request(
+            "build",
+            EndClass::UsageLimit,
+            Some(1700)
+        )),
+        mark_end(json!(1700))
     );
 }
 
@@ -314,7 +334,10 @@ fn the_slow_and_branch_answer_timeouts_come_from_the_request() {
         ]
     );
     assert_eq!(GithubRequest::Prepare.answer_timeout(), SLOW_ANSWER_TIMEOUT);
-    assert_eq!(GithubRequest::Preflight.answer_timeout(), ANSWER_TIMEOUT);
+    assert_eq!(
+        GithubRequest::Preflight.answer_timeout(),
+        github_branch::BRANCH_ANSWER_TIMEOUT
+    );
     assert_eq!(
         branch.answer_timeout(),
         github_branch::BRANCH_ANSWER_TIMEOUT

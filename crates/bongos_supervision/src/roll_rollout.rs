@@ -232,7 +232,10 @@ async fn step(
 ) -> Result<bool, String> {
     let mut rolled = false;
     loop {
-        if let Some(row) = coordinator.pending_restart()? {
+        if let Some(row) = coordinator
+            .pending_restart()
+            .map_err(|error| error.to_string())?
+        {
             let restart = row.restart.clone().unwrap_or_default();
             let record = lanes.dispatcher()?;
             let ours = record
@@ -243,11 +246,16 @@ async fn step(
                 started.await?;
             }
             // Otherwise a dispatcher started since: nothing to start again.
-            coordinator.restarted(row.seq)?;
+            coordinator
+                .restarted(row.seq)
+                .map_err(|error| error.to_string())?;
             rolled = true;
             continue;
         }
-        let Some(row) = coordinator.agreed_stop()? else {
+        let Some(row) = coordinator
+            .agreed_stop()
+            .map_err(|error| error.to_string())?
+        else {
             return Ok(rolled);
         };
         let by = row.agreed_by().unwrap_or_default().to_string();
@@ -255,11 +263,15 @@ async fn step(
         match &row.restart {
             None => match record.filter(|record| record.ended.is_none()) {
                 None => {
-                    coordinator.applied(row.seq, NO_LANE_RUNNING)?;
+                    coordinator
+                        .applied(row.seq, NO_LANE_RUNNING)
+                        .map_err(|error| error.to_string())?;
                     rolled = true;
                 }
                 Some(record) => {
-                    coordinator.stopping(row.seq, restart_of(&record, &by))?;
+                    coordinator
+                        .stopping(row.seq, restart_of(&record, &by))
+                        .map_err(|error| error.to_string())?;
                     cx.update(|cx| lanes.stop_all(&by, cx))?;
                 }
             },
@@ -271,7 +283,9 @@ async fn step(
                         continue;
                     }
                     if lanes.at_rest()? {
-                        coordinator.waiting(row.seq, WAITING_FOR_A_HELD_JOB)?;
+                        coordinator
+                            .waiting(row.seq, WAITING_FOR_A_HELD_JOB)
+                            .map_err(|error| error.to_string())?;
                     }
                     return Ok(rolled);
                 }
@@ -279,13 +293,19 @@ async fn step(
                     if !lanes.at_rest()? {
                         return Ok(rolled);
                     }
-                    coordinator.applied(row.seq, "")?;
+                    coordinator
+                        .applied(row.seq, "")
+                        .map_err(|error| error.to_string())?;
                     rolled = true;
                 }
                 None => {
                     // Another dispatcher run started since the stop: the change is in it.
-                    coordinator.applied(row.seq, "")?;
-                    coordinator.restarted(row.seq)?;
+                    coordinator
+                        .applied(row.seq, "")
+                        .map_err(|error| error.to_string())?;
+                    coordinator
+                        .restarted(row.seq)
+                        .map_err(|error| error.to_string())?;
                     rolled = true;
                 }
             },

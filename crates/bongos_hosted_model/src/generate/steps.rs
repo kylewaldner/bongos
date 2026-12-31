@@ -66,10 +66,15 @@ echo "::add-mask::$name"
     Some(Step::run("Mask the project repository", script))
 }
 
+/// The `curl` of the install step, with the retries and the per-try time limit.
+const CURL: &str = "curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \\\n    --retry 3 --retry-delay 5 --max-time 300";
+
 /// Installs the headless binary under [`APP_DIR`]: the contract of `install-headless`, inlined.
-/// It fetches `SHA256SUMS` and `bongos-headless-<version>-linux-x86_64.tar.gz` from the release
-/// source (the release pin, else the newest version `SHA256SUMS` lists), checks the archive
-/// against its one line there and only then unpacks it.
+/// It resolves the release once, to its tag (the release pin, else the tag the releases page
+/// names as the latest), fetches `SHA256SUMS` and `bongos-headless-<version>-linux-x86_64.tar.gz`
+/// from that tag's download directory, checks the archive against its one line there and only
+/// then unpacks it. A plain directory source, which has no tags, serves the newest version its
+/// `SHA256SUMS` lists.
 pub(super) fn install_step(plan: &HostedPlan, shell_of: RunnerShell) -> Step {
     let Some(source) = plan.release_source.as_deref() else {
         return Step::run(
@@ -78,28 +83,75 @@ pub(super) fn install_step(plan: &HostedPlan, shell_of: RunnerShell) -> Step {
         );
     };
     let source = source.trim_end_matches('/');
-    let version = plan.release_pin.as_deref().unwrap_or("");
+    let pin = plan.release_pin.as_deref();
+    let address = match release_address(source, pin) {
+        Ok(address) => address,
+        Err(message) => {
+            return Step::run(
+                "Install bongos-headless",
+                format!("echo {}\nexit 1\n", shell(&format!("::error::{message}"))),
+            );
+        }
+    };
     let platform = shell_of.platform().archive_suffix();
     let mktemp = shell_of.mktemp_dir();
     let check = shell_of.sha256_check("expected");
-    let script = format!(
-        r#"source={source}
-version={version}
-dest={dest}
-download="$({mktemp})"
-fetch() {{
-  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-    --output "$download/$1" "$source/$1"
-}}
-fetch SHA256SUMS
-if [ -z "$version" ]; then
+    let select = match (&address, pin) {
+        (ReleaseAddress::Repository { releases }, Some(pin)) => format!(
+            "base={}\nversion={}\n",
+            shell(&format!("{releases}/download/v{pin}")),
+            shell(pin)
+        ),
+        (ReleaseAddress::Repository { releases }, None) => format!(
+            r#"url="$({CURL} \
+    --output /dev/null --write-out '%{{url_effective}}' {latest})"
+tag="${{url##*/}}"
+if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+  echo "::error::the latest release of {releases} has no vX.Y.Z tag"
+  exit 1
+fi
+base={download}"/$tag"
+version="${{tag#v}}"
+"#,
+            latest = shell(&format!("{releases}/latest")),
+            download = shell(&format!("{releases}/download")),
+        ),
+        (ReleaseAddress::Tagged { base }, pin) => {
+            format!(
+                "base={}\nversion={}\n",
+                shell(base),
+                shell(pin.unwrap_or(""))
+            )
+        }
+        (ReleaseAddress::Directory, _) => format!("base={}\nversion=''\n", shell(source)),
+    };
+    // Only a source with no tag to read the version from lists it in `SHA256SUMS`.
+    let newest = if matches!(
+        (&address, pin),
+        (ReleaseAddress::Repository { .. }, _) | (ReleaseAddress::Tagged { .. }, Some(_))
+    ) {
+        String::new()
+    } else {
+        format!(
+            r#"if [ -z "$version" ]; then
   version="$(awk '{{ name = $2; sub(/^\*/, "", name) }} name ~ /^bongos-headless-[0-9]+\.[0-9]+\.[0-9]+-{platform}\.tar\.gz$/ {{ sub(/^bongos-headless-/, "", name); sub(/-{platform}\.tar\.gz$/, "", name); print name }}' "$download/SHA256SUMS" | sort -V | tail -n 1)"
 fi
 if [ -z "$version" ]; then
   echo "::error::SHA256SUMS lists no bongos-headless release"
   exit 1
 fi
-archive="bongos-headless-$version-{platform}.tar.gz"
+"#
+        )
+    };
+    let script = format!(
+        r#"{select}dest={dest}
+download="$({mktemp})"
+fetch() {{
+  {CURL} \
+    --output "$download/$1" "$base/$1"
+}}
+fetch SHA256SUMS
+{newest}archive="bongos-headless-$version-{platform}.tar.gz"
 awk -v archive="$archive" 'length($1) == 64 && ($2 == archive || $2 == "*" archive)' \
   "$download/SHA256SUMS" > "$download/expected"
 if [ "$(wc -l < "$download/expected")" -ne 1 ]; then
@@ -114,8 +166,6 @@ tar -xzf "$download/$archive" -C "$dest" --strip-components=1
 "$dest/bin/bongos-headless" --version
 rm -rf "$download"
 "#,
-        source = shell(source),
-        version = shell(version),
         dest = shell(shell_of.app_dir()),
     );
     Step::run("Install bongos-headless", script)

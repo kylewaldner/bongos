@@ -79,7 +79,9 @@ plan; run the command again` when the statement now is not the signed one.
 
 `github_lanes.setup.headless` (on by default) turns the words on. `api_attempts`,
 `api_timeout_seconds`, `files_wait_seconds`, `verify_wait_seconds`, `poll_seconds` and
-`handoff_statement_seconds` bound the forge calls, the waits and the life of a handoff statement.
+`handoff_statement_seconds` bound the forge calls, the waits and the life of a handoff statement. `verify_wait_seconds` is
+optional: unset, the wait for the verify record is the verify job's timeout
+(`timing.verify_minutes`) plus ten minutes.
 
 ## Tests
 

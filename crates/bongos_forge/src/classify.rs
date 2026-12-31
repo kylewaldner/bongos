@@ -1,5 +1,6 @@
 //! Turning a failed `gh` run into a [`ForgeError`].
 
+use bongos_git::gh::{self, GhClass};
 use thiserror::Error;
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -30,66 +31,28 @@ pub enum ForgeError {
 /// absolute unix time from `x-ratelimit-reset: <secs>` or `reset at <secs>` (case-insensitive);
 /// relative hints such as "try again in 60 seconds" give `resets_at: None`.
 pub fn classify(exit: Option<i32>, stderr: &str) -> ForgeError {
-    let lower = stderr.to_lowercase();
-    let has = |needles: &[&str]| needles.iter().any(|n| lower.contains(n));
     if exit.is_none() {
         return ForgeError::Offline;
     }
-    if has(&[
-        "api rate limit exceeded",
-        "secondary rate limit",
-        "rate limit exceeded",
-        "http 429",
-        "abuse detection",
-    ]) {
-        return ForgeError::RateLimited {
-            resets_at: reset_time(&lower),
-        };
-    }
-    if has(&[
-        "http 401",
-        "bad credentials",
-        "authentication required",
-        "gh auth login",
-    ]) {
-        return ForgeError::Denied;
-    }
-    if has(&["http 403", "resource not accessible by integration"]) {
-        return ForgeError::Forbidden;
-    }
-    // `gh issue create` refusing an assignee says "could not assign user: 'x' not found"; that
-    // is no missing resource, so it stays `Other` with its text.
-    if has(&["could not assign user"]) {
-        return ForgeError::Other(stderr.trim().to_string());
-    }
-    if has(&["http 404", "not found", "could not resolve to a"]) {
-        return ForgeError::NotFound;
-    }
-    if has(&[
-        "error connecting to",
-        "dial tcp",
-        "no such host",
-        "i/o timeout",
-        "timeout",
-        "timed out",
-        "could not resolve host",
-        "connection refused",
-        "network is unreachable",
-    ]) {
-        return ForgeError::Offline;
-    }
-    ForgeError::Other(stderr.trim().to_string())
-}
-
-fn reset_time(lower: &str) -> Option<u64> {
-    for marker in ["x-ratelimit-reset:", "reset at", "resets at"] {
-        if let Some(index) = lower.find(marker) {
-            let rest = lower[index + marker.len()..].trim_start();
-            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-            if let Ok(value) = digits.parse() {
-                return Some(value);
-            }
+    let failure = gh::classify(exit, stderr);
+    if failure.has(GhClass::RateLimited) {
+        ForgeError::RateLimited {
+            resets_at: failure.resets_at(),
         }
+    } else if failure.has(GhClass::LoggedOut) {
+        ForgeError::Denied
+    } else if failure.has(GhClass::Forbidden) {
+        ForgeError::Forbidden
+    } else if failure.has(GhClass::AssignRefused) {
+        // `gh issue create` refusing an assignee says "could not assign user: 'x' not found";
+        // that is no missing resource, so it stays `Other` with its text.
+        ForgeError::Other(stderr.trim().to_string())
+    } else if failure.has(GhClass::NotFound) {
+        ForgeError::NotFound
+    } else if failure.has(GhClass::ServerError) || failure.has(GhClass::Offline) {
+        // A transient server error (5xx) is retried like an unreachable GitHub.
+        ForgeError::Offline
+    } else {
+        ForgeError::Other(stderr.trim().to_string())
     }
-    None
 }

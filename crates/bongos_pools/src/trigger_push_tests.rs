@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use bongos_project_repo::GithubLanesSettings;
 use bongos_project_repo_model::authority::RetryPolicy;
+use bongos_test_support::git::Isolation;
 use bongos_workflow::RunStatus;
 use bongos_workflow_model::InputValue;
 use gpui::TestAppContext;
@@ -27,6 +28,7 @@ struct Origin {
     _dir: TempDir,
     base: PathBuf,
     count: u32,
+    isolation: Isolation,
 }
 
 impl Origin {
@@ -39,6 +41,7 @@ impl Origin {
             _dir: dir,
             base,
             count: 0,
+            isolation: Isolation::new(),
         };
         origin.git(&origin.base, &["init", "--bare", "--quiet", "origin.git"]);
         origin.git(
@@ -68,30 +71,14 @@ impl Origin {
 
     /// Runs real git, isolated from the user's and system's configuration; its trimmed output.
     fn git(&self, directory: &Path, args: &[&str]) -> String {
-        let mut command = util::command::new_command("git");
-        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
-            command.env_remove(name);
-        }
-        command.current_dir(directory).args([
-            "-c",
-            "user.name=test",
-            "-c",
-            "user.email=test@localhost",
+        let mut full = vec![
             "-c",
             "init.defaultBranch=main",
             "-c",
             "commit.gpgsign=false",
-        ]);
-        for (key, value) in self.envs() {
-            command.env(key, value);
-        }
-        let output = smol::block_on(command.args(args).output()).unwrap();
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_string()
+        ];
+        full.extend_from_slice(args);
+        self.isolation.git_in(directory, &full)
     }
 
     /// A new commit on `main`, pushed; its id, the branch's new tip.
@@ -956,4 +943,71 @@ fn the_fire_command_carries_stored_inputs_when_it_has_them() {
         null,
         crate::TriggersCommand::Fire { inputs: None, .. }
     ));
+}
+
+// Invariant: an engine that is not a hosted runner of the trigger's lane kind never sweeps, marks
+// or fires a workflow push trigger; the hosted dispatcher owns it. The runner of the kind fires it.
+#[gpui::test]
+async fn a_desktop_engine_leaves_a_hosted_kind_push_trigger_to_the_dispatcher(
+    cx: &mut TestAppContext,
+) {
+    let mut origin = Origin::new();
+    origin.push_commit();
+    let bench = bench_over(&origin, cx);
+    let remote = Arc::new(FakeRemote::default());
+    bench.triggers.set_remote_marks(marks(&remote, "desk"));
+    bench
+        .triggers
+        .set_hosted_trigger_runner(Some("gh".to_string()));
+    cx.update(|cx| {
+        bongos_lanes::EngineScope {
+            runner: None,
+            only_kind: None,
+        }
+        .set(cx)
+    });
+
+    sweep(&bench, cx).await;
+    origin.push_commit();
+    sweep(&bench, cx).await;
+
+    assert_eq!(bench.host.push_asked.get(), 0);
+    assert_eq!(bench.record(TRIGGER), TriggerRecord::default());
+    assert_eq!(remote.body(&trigger_key(TRIGGER).unwrap()), None);
+    assert!(bench.engine.requests().is_empty());
+
+    // The runner of the kind sweeps it: the first sweep records the tip, the next fires.
+    cx.update(|cx| {
+        bongos_lanes::EngineScope {
+            runner: Some("gh".to_string()),
+            only_kind: None,
+        }
+        .set(cx)
+    });
+    sweep(&bench, cx).await;
+    let tip = origin.push_commit();
+    sweep(&bench, cx).await;
+    assert_eq!(bench.engine.requests().len(), 1);
+    assert_eq!(sha_of(&bench, 0), tip);
+}
+
+// A kind that is not hosted (no runner label resolved) keeps firing on a desktop engine.
+#[gpui::test]
+async fn a_local_kind_push_trigger_still_fires_on_a_desktop_engine(cx: &mut TestAppContext) {
+    let mut origin = Origin::new();
+    origin.push_commit();
+    let bench = bench_over(&origin, cx);
+    bench.triggers.set_hosted_trigger_runner(None);
+    cx.update(|cx| {
+        bongos_lanes::EngineScope {
+            runner: None,
+            only_kind: None,
+        }
+        .set(cx)
+    });
+    sweep(&bench, cx).await;
+    let tip = origin.push_commit();
+    sweep(&bench, cx).await;
+    assert_eq!(bench.engine.requests().len(), 1);
+    assert_eq!(sha_of(&bench, 0), tip);
 }

@@ -86,7 +86,6 @@ class NoDirectRepositoriesTest(unittest.TestCase):
         files = {
             "bongos_work_engine/src/repositories_engine.rs": CHAIN,
             "settings_content/src/settings_content.rs": NAMED,
-            "settings_ui/src/pages/work_repositories.rs": BOUND,
             "bongos_work/src/repositories.rs": BOUND,
             "bongos_x/src/a_tests.rs": CHAIN,
             "bongos_x/src/tests.rs": CHAIN,

@@ -239,6 +239,18 @@ fn hosted_wrong_types_name_their_line() {
 }
 
 #[test]
+fn hosted_max_failed_starts_defaults_to_3_parses_and_must_be_at_least_1() {
+    assert_eq!(Timing::default().max_failed_starts, 3);
+    let parsed = HostedSettings::parse("schema = 1\n[timing]\nmax_failed_starts = 5\n").unwrap();
+    assert_eq!(parsed.timing.max_failed_starts, 5);
+    assert_error_at(
+        "schema = 1\n[timing]\nmax_failed_starts = 0\n",
+        3,
+        "at least 1",
+    );
+}
+
+#[test]
 fn hosted_out_of_range_numbers_name_their_line() {
     assert_error_at("schema = 1\n[timing]\ntimer_minutes = 0\n", 3, "at least 1");
     assert_error_at("schema = 1\n[timing]\n\njob_minutes = 0\n", 4, "at least 1");
@@ -274,6 +286,98 @@ fn hosted_out_of_range_numbers_name_their_line() {
 #[test]
 fn hosted_an_empty_name_is_refused() {
     assert_error_at("schema = 1\n[tokens]\nagent = \"\"\n", 3, "empty");
+}
+
+#[test]
+fn hosted_verify_minutes_defaults_to_60_and_parses() {
+    assert_eq!(HostedSettings::default().timing.verify_minutes, 60);
+    let parsed = HostedSettings::parse("schema = 1\n[timing]\nverify_minutes = 90\n").unwrap();
+    assert_eq!(parsed.timing.verify_minutes, 90);
+}
+
+#[test]
+fn hosted_no_reset_pause_minutes_defaults_to_30_and_parses() {
+    assert_eq!(HostedSettings::default().timing.no_reset_pause_minutes, 30);
+    let parsed =
+        HostedSettings::parse("schema = 1\n[timing]\nno_reset_pause_minutes = 45\n").unwrap();
+    assert_eq!(parsed.timing.no_reset_pause_minutes, 45);
+}
+
+#[test]
+fn hosted_no_reset_pause_minutes_zero_is_refused() {
+    assert_error_at(
+        "schema = 1\n[timing]\nno_reset_pause_minutes = 0\n",
+        3,
+        "no_reset_pause_minutes is out of range: it must be at least 1",
+    );
+}
+
+#[test]
+fn hosted_no_reset_pause_minutes_above_the_max_pause_is_kept_for_the_give_back_to_clamp() {
+    // A file with a short longest pause and no `no_reset_pause_minutes` still parses.
+    let parsed = HostedSettings::parse("schema = 1\n[timing]\nmax_pause_minutes = 20\n").unwrap();
+    assert_eq!(
+        (
+            parsed.timing.max_pause_minutes,
+            parsed.timing.no_reset_pause_minutes
+        ),
+        (20, 30)
+    );
+    let parsed = HostedSettings::parse(
+        "schema = 1\n[timing]\nmax_pause_minutes = 60\nno_reset_pause_minutes = 61\n",
+    )
+    .unwrap();
+    assert_eq!(parsed.timing.no_reset_pause_minutes, 61);
+}
+
+#[test]
+fn hosted_verify_minutes_below_one_is_refused() {
+    assert_error_at(
+        "schema = 1\n[timing]\nverify_minutes = 0\n",
+        3,
+        "verify_minutes is out of range: it must be at least 1",
+    );
+}
+
+#[test]
+fn hosted_verify_minutes_above_the_provider_limit_is_refused() {
+    let text = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 100\nstop_new_work_minutes = 60\nverify_minutes = 121\n";
+    assert_error_at(
+        text,
+        6,
+        "verify_minutes (121) is above provider_job_limit_minutes (120)",
+    );
+    let ok = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 100\nstop_new_work_minutes = 60\nverify_minutes = 120\n";
+    assert!(HostedSettings::parse(ok).is_ok());
+}
+
+#[test]
+fn hosted_dispatch_job_minutes_defaults_to_15_and_parses() {
+    assert_eq!(HostedSettings::default().timing.dispatch_job_minutes, 15);
+    let parsed =
+        HostedSettings::parse("schema = 1\n[timing]\ndispatch_job_minutes = 20\n").unwrap();
+    assert_eq!(parsed.timing.dispatch_job_minutes, 20);
+}
+
+#[test]
+fn hosted_dispatch_job_minutes_below_one_is_refused() {
+    assert_error_at(
+        "schema = 1\n[timing]\ndispatch_job_minutes = 0\n",
+        3,
+        "dispatch_job_minutes is out of range: it must be at least 1",
+    );
+}
+
+#[test]
+fn hosted_dispatch_job_minutes_above_the_provider_limit_is_refused() {
+    let text = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 100\nstop_new_work_minutes = 60\ndispatch_job_minutes = 121\n";
+    assert_error_at(
+        text,
+        6,
+        "dispatch_job_minutes (121) is above provider_job_limit_minutes (120)",
+    );
+    let ok = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 100\nstop_new_work_minutes = 60\ndispatch_job_minutes = 120\n";
+    assert!(HostedSettings::parse(ok).is_ok());
 }
 
 #[test]

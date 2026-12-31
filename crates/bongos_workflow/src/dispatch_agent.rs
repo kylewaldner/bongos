@@ -13,7 +13,10 @@ use bongos_workflow_model::{Failure, FailureReason, NodeKey, RunState};
 
 use crate::agent_confinement::AgentJob;
 use crate::dispatch::{NodeKind, RunnerSnapshot};
-use crate::dispatch_program::{host_git, scratch_dir, tree_access};
+use crate::dispatch_program::{
+    host_git, scratch_dir, task_origin_url_configured, task_remote_url, tree_access,
+};
+use crate::documents_view::ViewPaths;
 use crate::lifecycle::{definition_copy_dir, prompt_with_revision, schema_text};
 use crate::process::ProcessRecord;
 use crate::run_view::try_dir;
@@ -58,6 +61,10 @@ impl NodeKind for AgentNodes {
         if let Some(detail) = binding.setup.refused_env() {
             return Err(fail(FailureReason::PolicyUnenforced, detail));
         }
+        // Exactly one token of each repository, the one the node's statements choose; a token
+        // the run does not hold fails the node before anything starts.
+        let tokens = crate::token_policy::node_edits_for(binding, node.definition, &key.node)
+            .map_err(|refusal| refusal.failure(key))?;
         let cli = match &inputs.claude {
             Some(Ok(cli)) => cli.clone(),
             Some(Err(failure)) => {
@@ -183,6 +190,13 @@ impl NodeKind for AgentNodes {
             Some(&cli.command),
         )?;
         let claude_node = ClaudeNode {
+            git_credential: crate::repo_access::credential_for(
+                &binding.setup.repositories,
+                &tokens.edits,
+                &tokens.chosen,
+                &|| task_remote_url(&Git::new("git"), binding),
+                &|| task_origin_url_configured(&Git::new("git"), binding),
+            ),
             caps,
             output: definition_node.output.clone(),
             schema: std::sync::Arc::new(schema),
@@ -214,7 +228,7 @@ impl NodeKind for AgentNodes {
             session,
             usage_limit_patterns: inputs.usage_limit_patterns.clone(),
             confinement,
-            env: binding.setup.env_edits(),
+            env: tokens.edits,
             fenced,
             policy,
             work_ahead: inputs.work_ahead.get(node.run).cloned(),
@@ -408,7 +422,12 @@ pub(crate) fn system_for(binding: &RunBinding) -> Result<String, String> {
         let context =
             project_session_context(&source.project, &source.files_dir, &source.definitions)
                 .map_err(|error| format!("{}: {error:#}", source.files_dir.display()))?;
-        return Ok(project_system_text(&context, &binding.workflow));
+        let documents = ViewPaths::load(&binding.run_dir);
+        return Ok(project_system_text(
+            &context,
+            &binding.workflow,
+            documents.as_ref(),
+        ));
     }
     let context = match &binding.setup.task_source {
         Some(source) => session_context_of(
@@ -430,7 +449,13 @@ pub(crate) fn system_for(binding: &RunBinding) -> Result<String, String> {
             .map(|value| value.to_text())
             .unwrap_or_default(),
     };
-    Ok(system_text(&context, &binding.workflow, &todo))
+    let documents = ViewPaths::load(&binding.run_dir);
+    Ok(system_text(
+        &context,
+        &binding.workflow,
+        &todo,
+        documents.as_ref(),
+    ))
 }
 
 /// Where `key` runs: the run worktree, or for a key inside a fan-out its branch worktree, which

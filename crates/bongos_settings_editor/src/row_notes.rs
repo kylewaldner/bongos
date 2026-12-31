@@ -1,6 +1,7 @@
 //! Notes under rows and cards. Another crate registers a note for a path (a row's setting path,
 //! or a list card's, as `work.repositories.#0`) and the editor shows it under the matching row or
-//! card, in the error color, until the note is replaced or cleared.
+//! card, in the error color, until the note is replaced or cleared. An info note is the same for
+//! a plain fact (not a problem), shown in the muted color.
 
 use std::collections::BTreeMap;
 
@@ -10,6 +11,7 @@ use gpui::{App, BorrowAppContext as _, Global};
 #[derive(Default)]
 pub struct RowNotes {
     notes: BTreeMap<String, String>,
+    infos: BTreeMap<String, String>,
 }
 
 impl Global for RowNotes {}
@@ -19,6 +21,40 @@ impl RowNotes {
     pub fn get(path: &str, cx: &App) -> Option<String> {
         cx.try_global::<Self>()
             .and_then(|notes| notes.notes.get(path).cloned())
+    }
+
+    /// The info note under `path`, when there is one.
+    pub fn info(path: &str, cx: &App) -> Option<String> {
+        cx.try_global::<Self>()
+            .and_then(|notes| notes.infos.get(path).cloned())
+    }
+
+    /// Replaces every info note whose path starts with `prefix` by `notes`. Editors redraw only
+    /// on a change.
+    pub fn replace_info_under(
+        prefix: &str,
+        notes: impl IntoIterator<Item = (String, String)>,
+        cx: &mut App,
+    ) {
+        let wanted: BTreeMap<String, String> = notes.into_iter().collect();
+        let unchanged = cx.try_global::<Self>().is_some_and(|this| {
+            let current: BTreeMap<&String, &String> = this
+                .infos
+                .iter()
+                .filter(|(path, _)| path.starts_with(prefix))
+                .collect();
+            current.len() == wanted.len()
+                && current
+                    .iter()
+                    .all(|(path, note)| wanted.get(*path) == Some(*note))
+        });
+        if unchanged || (wanted.is_empty() && cx.try_global::<Self>().is_none()) {
+            return;
+        }
+        cx.update_default_global::<Self, _>(|this, _| {
+            this.infos.retain(|path, _| !path.starts_with(prefix));
+            this.infos.extend(wanted);
+        });
     }
 
     /// Sets the note under `path`, or clears it with `None`. Editors redraw only on a change.

@@ -111,7 +111,7 @@ impl ProjectRepo {
         let path = self.working_copy_path(&name);
         let repository = &self.location.repository;
         if self.git.branch_exists(repository, &branch).await || path.exists() {
-            bail!("there is already a working copy named {name}");
+            return Err(crate::RepoError::WorkingCopyExists { name }.into());
         }
         let commit = self.shown_commit().await?;
         if let Some(parent) = path.parent() {
@@ -264,12 +264,7 @@ impl ProjectRepo {
         self.engine.signal.notify();
         let row = marked?;
         // Heard also when no landing runs to notice it (one that ended waiting, or none started).
-        self.engine.emit(
-            change_id,
-            crate::LandingEvent::Ended {
-                reason: crate::landing::LANDING_ABANDONED.to_string(),
-            },
-        );
+        self.engine.end(change_id, crate::LandingEnd::Abandoned);
         let repository = &self.location.repository;
         let path = self.working_copy_path(&row.name);
         // A landing that was checking the working copy out when it was abandoned holds git's
@@ -278,7 +273,10 @@ impl ProjectRepo {
         loop {
             match self.git.worktree_remove(repository, &path).await {
                 Ok(()) => break,
-                Err(error) if waited < 100 && error.to_string().contains("locked") => {
+                Err(error)
+                    if waited < 100
+                        && matches!(error, crate::git::GitError::WorktreeLocked { .. }) =>
+                {
                     waited += 1;
                     crate::landing::backoff(std::time::Duration::from_millis(50)).await;
                 }

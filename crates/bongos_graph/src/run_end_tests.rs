@@ -119,7 +119,7 @@ pub(crate) async fn approval_wait(
     events: &mut futures::channel::mpsc::UnboundedReceiver<(String, LandingEvent)>,
 ) -> String {
     wait_for_event(events, |_, event| {
-        matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"))
+        matches!(event, LandingEvent::Waiting { reason, .. } if reason.to_string().starts_with("waiting for approval"))
     })
     .await
     .0

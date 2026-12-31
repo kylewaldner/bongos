@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use bongos_integration_core::{Endpoint, TrailingSlash};
 use bongos_slack_model::types::{ConversationId, Ts};
 use bongos_slack_model::{ApiError, PostRequest, SlackApi, SlackToken};
 use bongos_test_support::http::{FakeServer, Reply};
@@ -13,8 +14,8 @@ use http_client::{AsyncBody, FakeHttpClient, HttpClient, RedirectPolicy, Respons
 use serde_json::{Value, json};
 
 use crate::client::{
-    ENDPOINT, HttpSlack, MAX_RESPONSE_BYTES, REDIRECT_CODE, TIMEOUT, TOO_LARGE_CODE, client,
-    http_factory, install_client_factory, resolve_endpoint,
+    ENDPOINT, HttpSlack, REDIRECT_CODE, RESPONSE_LIMIT, TIMEOUT, TOO_LARGE_CODE, client,
+    http_factory, install_client_factory,
 };
 
 const SECRET: &str = "xoxp-1111-2222-TESTSECRET";
@@ -110,39 +111,6 @@ async fn reads_are_form_encoded_and_a_post_is_json_with_formatting_off(cx: &mut 
     );
 }
 
-#[test]
-fn a_release_build_ignores_the_url_override() {
-    let local = "http://127.0.0.1:8123/";
-    assert!(resolve_endpoint(Some(local), true) == local);
-    assert!(resolve_endpoint(Some("http://127.0.0.1:8123"), true) == local);
-    assert!(resolve_endpoint(Some(local), false) == ENDPOINT);
-    assert!(resolve_endpoint(None, false) == ENDPOINT);
-    assert!(resolve_endpoint(None, true) == ENDPOINT);
-}
-
-#[test]
-fn a_url_override_that_is_not_loopback_is_ignored() {
-    for other in [
-        "http://example.com/",
-        "http://example.com:8123/",
-        "https://127.0.0.1:8123/",
-        "http://127.0.0.1/",
-        "http://127.0.0.1.evil.com:8123/",
-        "http://127.0.0.1@evil.com:8123/",
-        "http://user:pass@127.0.0.1:8123/",
-        "http://127.0.0.1:8123@evil.com/",
-        "http://localhost:8123/",
-        "http://127.0.0.2:8123/",
-        "http://[::1]:8123/",
-        "http://127.0.0.1:8123/?token=1",
-        "https://slack.com/api/",
-        "not a url",
-        "",
-    ] {
-        assert!(resolve_endpoint(Some(other), true) == ENDPOINT, "{other}");
-    }
-}
-
 #[gpui::test]
 async fn a_redirect_is_not_followed(cx: &mut TestAppContext) {
     let (http, seen) = FakeServer::new(|_| {
@@ -171,15 +139,14 @@ async fn a_body_over_four_megabytes_is_refused(cx: &mut TestAppContext) {
         body
     };
 
-    let (http, _) =
-        FakeServer::new(move |_| Reply::raw(AsyncBody::from(padded(MAX_RESPONSE_BYTES))));
+    let (http, _) = FakeServer::new(move |_| Reply::raw(AsyncBody::from(padded(RESPONSE_LIMIT))));
     assert!(
         slack(http, cx).auth_test().await.is_ok(),
         "the limit itself is read"
     );
 
     let (http, _) =
-        FakeServer::new(move |_| Reply::raw(AsyncBody::from(padded(MAX_RESPONSE_BYTES + 1))));
+        FakeServer::new(move |_| Reply::raw(AsyncBody::from(padded(RESPONSE_LIMIT + 1))));
     let error = slack(http, cx).auth_test().await.unwrap_err();
     assert!(
         error
@@ -291,4 +258,94 @@ fn without_a_token_or_a_real_http_client_no_client_is_built(cx: &mut TestAppCont
         assert!(client(Some(&token()), cx).is_ok());
     });
     assert!(seen.is_empty(), "building sends nothing");
+}
+
+/// A body that fails when read, so a test can tell whether it was read.
+struct Failing;
+
+impl futures::AsyncRead for Failing {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &mut [u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::task::Poll::Ready(Err(std::io::Error::other(format!("broken near {SECRET}"))))
+    }
+}
+
+#[gpui::test]
+async fn a_redirect_is_refused_before_its_body_is_read(cx: &mut TestAppContext) {
+    let (http, _) = FakeServer::new(|_| Reply::raw(AsyncBody::from_reader(Failing)));
+    assert!(
+        slack(http, cx).auth_test().await == Err(ApiError::Network),
+        "a body that fails to read is a network error"
+    );
+
+    let (http, seen) = FakeServer::new(|_| {
+        Reply::raw(AsyncBody::from_reader(Failing))
+            .status(301)
+            .header("location", "https://evil.example/steal")
+    });
+    let error = slack(http, cx).auth_test().await.unwrap_err();
+    assert!(
+        error
+            == ApiError::Other {
+                code: REDIRECT_CODE.to_string()
+            },
+        "the redirect's body was read"
+    );
+    assert!(seen.len() == 1, "the redirect was not followed");
+}
+
+#[gpui::test]
+async fn a_request_that_cannot_be_built_sends_nothing(cx: &mut TestAppContext) {
+    let (http, seen) = FakeServer::new(|_| auth_reply());
+    let client = HttpSlack::new(
+        http,
+        cx.executor(),
+        &token(),
+        "http://not a url/".to_string(),
+    );
+    assert!(
+        client.auth_test().await
+            == Err(ApiError::Other {
+                code: "invalid_request".to_string()
+            })
+    );
+    assert!(seen.is_empty());
+}
+
+#[gpui::test]
+async fn a_retry_after_is_kept_between_a_second_and_an_hour(cx: &mut TestAppContext) {
+    for (header, expected) in [("0", 1), ("3", 3), ("86400", 60 * 60)] {
+        let (http, _) = FakeServer::new(move |_| {
+            Reply::json(json!({ "ok": false, "error": "ratelimited" }))
+                .status(429)
+                .header("retry-after", header)
+        });
+        assert!(
+            slack(http, cx).users(None).await
+                == Err(ApiError::RateLimited {
+                    retry_after: Duration::from_secs(expected)
+                }),
+            "retry-after {header}"
+        );
+    }
+}
+
+#[test]
+fn resolve_endpoint_defaults_to_the_slack_endpoint_and_adds_a_slash_to_an_override() {
+    let url = Some("http://127.0.0.1:1/api");
+    assert_eq!(
+        Endpoint::resolve(None, ENDPOINT, true, TrailingSlash::Add),
+        ENDPOINT
+    );
+    assert_eq!(
+        Endpoint::resolve(url, ENDPOINT, false, TrailingSlash::Add),
+        ENDPOINT
+    );
+    assert_eq!(
+        Endpoint::resolve(url, ENDPOINT, true, TrailingSlash::Add),
+        "http://127.0.0.1:1/api/"
+    );
 }

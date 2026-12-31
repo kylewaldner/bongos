@@ -45,6 +45,7 @@ fn every_need() -> Vec<Need> {
         need(NeedKind::WatcherAlert, "slow-tests:992"),
         need(NeedKind::WatcherAlert, "silence:991"),
         need(NeedKind::TimeLimit, "fixes#5"),
+        need(NeedKind::StaleClaim, "fixes#6"),
     ]
 }
 
@@ -59,7 +60,8 @@ fn kind_words_round_trip() {
             "verify-failed",
             "dispatch-held",
             "watcher",
-            "time-limit"
+            "time-limit",
+            "stale-claim"
         ]
     );
     for kind in NeedKind::ALL {
@@ -127,6 +129,12 @@ fn keys_and_titles_are_as_written() {
             "fixes#5",
             "time-limit/fixes#5",
             "Job time limit: fixes#5",
+        ),
+        (
+            NeedKind::StaleClaim,
+            "fixes#6",
+            "stale-claim/fixes#6",
+            "Claimed too long: fixes#6",
         ),
     ];
     for (kind, subject, key, title) in cases {

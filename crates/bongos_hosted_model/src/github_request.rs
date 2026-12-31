@@ -298,9 +298,32 @@ impl GithubRequest {
     /// How long the request waits for the host's answer.
     pub fn answer_timeout(&self) -> Duration {
         match self {
-            GithubRequest::GiveBack { .. } | GithubRequest::Prepare => SLOW_ANSWER_TIMEOUT,
-            GithubRequest::Branch { .. } => BRANCH_ANSWER_TIMEOUT,
-            _ => ANSWER_TIMEOUT,
+            // A branch job runs for as long as the provider lets a job run; a verify job runs the
+            // profile's install steps and a preflight checks the same work, inside the one request.
+            GithubRequest::Branch { .. }
+            | GithubRequest::VerifyJob { .. }
+            | GithubRequest::Preflight => BRANCH_ANSWER_TIMEOUT,
+            GithubRequest::GiveBack { .. }
+            | GithubRequest::Prepare
+            | GithubRequest::Dispatch { .. }
+            | GithubRequest::Warm { .. }
+            | GithubRequest::CacheKey { .. }
+            | GithubRequest::CacheBudget { .. }
+            | GithubRequest::CachePrune { .. }
+            | GithubRequest::CachePlace { .. }
+            | GithubRequest::CacheFit { .. }
+            | GithubRequest::EvidenceWrite { .. }
+            | GithubRequest::Firing { .. }
+            | GithubRequest::Release { .. }
+            | GithubRequest::ClearPause { .. } => SLOW_ANSWER_TIMEOUT,
+            GithubRequest::Requirements { .. }
+            | GithubRequest::Status { .. }
+            | GithubRequest::Progress { .. }
+            | GithubRequest::Healing { .. }
+            | GithubRequest::PlannedPick { .. }
+            | GithubRequest::Evidence { .. }
+            | GithubRequest::RunLive { .. }
+            | GithubRequest::CancelCheck => ANSWER_TIMEOUT,
         }
     }
 }

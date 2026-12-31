@@ -150,8 +150,13 @@ impl JobHost for CliJobHost<'_> {
         self.github(give_back_request(kind, caller, outcome, pause_until))
     }
 
-    fn mark_end(&mut self, kind: &str, class: EndClass) -> Result<String, String> {
-        self.github(mark_end_request(kind, class))
+    fn mark_end(
+        &mut self,
+        kind: &str,
+        class: EndClass,
+        pause_until: Option<u64>,
+    ) -> Result<String, String> {
+        self.github(mark_end_request(kind, class, pause_until))
     }
 
     fn cancel_run(&mut self, run: &str, end: Option<EndClass>) -> Result<String, String> {
@@ -320,13 +325,18 @@ pub(super) fn give_back_request(
     }
 }
 
-/// The give-back that marks the end class of the job of `kind` before it ends, naming no pause.
-pub(super) fn mark_end_request(kind: &str, class: EndClass) -> GithubRequest {
+/// The give-back that marks the end class of the job of `kind` before it ends, and the pause it
+/// names (`until`, `null` with none).
+pub(super) fn mark_end_request(
+    kind: &str,
+    class: EndClass,
+    pause_until: Option<u64>,
+) -> GithubRequest {
     GithubRequest::GiveBack {
         kind: Some(kind.to_string()),
         caller: "mark-end".to_string(),
         outcome: class_word(class).to_string(),
-        until: None,
+        until: Some(pause_until),
         order: GiveBackOrder::Job,
     }
 }

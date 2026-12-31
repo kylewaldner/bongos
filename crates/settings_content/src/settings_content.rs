@@ -1730,9 +1730,10 @@ pub struct GithubLanesSetupSettingsContent {
     ///
     /// Default: 600
     pub files_wait_seconds: Option<u32>,
-    /// Seconds the setup waits for the verification run to finish.
+    /// Seconds the setup waits for the verification run to finish. Null waits for the verify
+    /// job's own timeout (`timing.verify_minutes`) plus ten minutes.
     ///
-    /// Default: 600
+    /// Default: null
     pub verify_wait_seconds: Option<u32>,
     /// Seconds between two polls while the setup waits.
     ///
@@ -3021,6 +3022,11 @@ pub struct WorkflowsSettingsContent {
     ///
     /// Default: true
     pub branch_files: Option<bool>,
+    /// Whether a run's merge and push steps use the narrowest token a repository declares for
+    /// them (`tokens` of a code repository) instead of its one `token`.
+    ///
+    /// Default: true
+    pub scoped_tokens: Option<bool>,
     /// The most a single run may cost, in US dollars. Null means no cap; a value at or below 0
     /// also means no cap.
     ///

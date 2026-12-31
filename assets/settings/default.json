@@ -2697,8 +2697,9 @@
       "api_timeout_seconds": 30,
       // Seconds the setup waits for the generated files to appear in the repository.
       "files_wait_seconds": 600,
-      // Seconds the setup waits for the verification run to finish.
-      "verify_wait_seconds": 600,
+      // Seconds the setup waits for the verification run to finish. Unset, it waits for the
+      // verify job's own timeout (`timing.verify_minutes`, 60 minutes by default) plus ten minutes.
+      "verify_wait_seconds": null,
       // Seconds between two polls while the setup waits.
       "poll_seconds": 10,
       // Seconds the setup waits for the handoff statement.
@@ -2841,6 +2842,9 @@
     // Whether a node may declare `files`, the files it collects from a fan-out's branches. On by
     // default.
     "branch_files": true,
+    // Whether a run's merge and push steps use the narrowest token a repository declares for
+    // them (`tokens` of a code repository) instead of its one `token`. On by default.
+    "scoped_tokens": true,
     // The most a single run may cost, in US dollars. Null means no cap; a value at or
     // below 0 also means no cap.
     "run_max_cost_usd": null,

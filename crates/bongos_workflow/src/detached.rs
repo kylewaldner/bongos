@@ -20,9 +20,11 @@ use serde_json::Value;
 use crate::builtin_nodes::{DetachedBuiltinJob, DetachedBuiltinOutcome};
 use crate::dispatch::AppRunner;
 use crate::dispatch_program::expand_with;
+use crate::gate_policy::GateFacts;
 use crate::lifecycle::definition_copy_dir;
 use crate::runtime::{NodeStart, RunBinding, RunFacts, RunSetup, Runner as _};
 use crate::task_link::prompt_scope;
+use crate::token_policy::{NodeEdits, TokenGrants, TokenRefusal};
 use crate::worktrees::{Added, Git, RunWorktree, TaskCheckout, add_worktree, read_git_dir};
 
 /// The run id a detached node runs under.
@@ -124,9 +126,16 @@ pub struct DetachedNode {
     pub inputs: Vec<Input>,
     /// The results of the nodes this one reads, by the key they finished under.
     pub upstream: BTreeMap<NodeKey, Value>,
-    /// The run's edits to the node's environment.
+    /// The run's edits to the node's environment, before [`crate::token_policy::node_edits`]
+    /// leaves them one token of each repository; the caller's copy is never changed.
     pub env: Vec<EnvEdit>,
     pub facts: RunFacts,
+    /// What the run's gates and grants are matched on; `None` when the caller has no run record,
+    /// and then the node holds only its repositories' default tokens.
+    pub gate: Option<GateFacts>,
+    /// The token grants as the caller read them for this node; off while
+    /// `workflows.scoped_tokens` is off, and then `env` is used as given.
+    pub token_grants: TokenGrants,
     /// An agent session of an earlier try to resume; a detached node has none to give.
     pub resume_session: Option<String>,
     /// How long to wait for the node in all when it sets no `max_minutes` ([`deadline_for`]);
@@ -185,8 +194,40 @@ pub fn read_definition_dir(dir: &Path) -> Result<Definition, String> {
     crate::lifecycle::read_definition(dir)
 }
 
-/// The reason the node cannot run detached, from the node itself and what was given.
-fn unavailable_for(request: &DetachedNode) -> Option<String> {
+/// [`crate::token_policy::node_edits`] of the request's node over its own copy of the edits: the
+/// grants and facts the caller gave, the workflow's and the node's `token` as the statements.
+fn node_tokens(request: &DetachedNode) -> Result<NodeEdits, TokenRefusal> {
+    let (declared, declared_names, named_tokens) = match request.token_grants {
+        TokenGrants::Unread(_) => (
+            crate::repo_access::declared(),
+            crate::repo_access::declared_names(),
+            crate::repo_access::declared_with_named_tokens(),
+        ),
+        _ => (Vec::new(), Vec::new(), Vec::new()),
+    };
+    crate::token_policy::node_edits(
+        request.env.clone(),
+        &declared,
+        &declared_names,
+        &named_tokens,
+        &request.token_grants,
+        request.gate.as_ref(),
+        request
+            .definition
+            .token
+            .as_ref()
+            .map(|token| token.value.as_str()),
+        request
+            .definition
+            .node(&request.node)
+            .and_then(|node| node.token.as_ref())
+            .map(|token| token.value.as_str()),
+    )
+}
+
+/// The reason the node cannot run detached, from the node itself, what was given and `env` (the
+/// node's edits as [`node_tokens`] left them).
+fn unavailable_for(request: &DetachedNode, env: &[EnvEdit]) -> Option<String> {
     let node = request.definition.node(&request.node)?;
     if request.resume_session.is_some() {
         return Some("the node resumes a session of an earlier try".to_string());
@@ -210,7 +251,7 @@ fn unavailable_for(request: &DetachedNode) -> Option<String> {
         return Some("the node asks a person".to_string());
     }
     let setup = RunSetup {
-        env: request.env.clone(),
+        env: env.to_vec(),
         ..RunSetup::default()
     };
     setup.refused_env()
@@ -268,9 +309,17 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 
 fn failed(key: &NodeKey, reason: FailureReason, detail: String) -> DetachedOutcome {
     DetachedOutcome::Finished(DetachedFinish {
+        failure: Some(Failure::new(reason, Some(key.clone()), detail)),
+        ..unstarted(key)
+    })
+}
+
+/// The finish of `key`'s node that never started, before its failure is set.
+fn unstarted(key: &NodeKey) -> DetachedFinish {
+    DetachedFinish {
         key: key.clone(),
         result: None,
-        failure: Some(Failure::new(reason, Some(key.clone()), detail)),
+        failure: None,
         cost_usd: 0.0,
         turns: None,
         elapsed_ms: 0,
@@ -279,7 +328,7 @@ fn failed(key: &NodeKey, reason: FailureReason, detail: String) -> DetachedOutco
         branch_tip: None,
         worktree: PathBuf::new(),
         bundle: None,
-    })
+    }
 }
 
 /// Takes the worktree and its branch away again, for a node that did not run.
@@ -317,7 +366,18 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
             format!("the definition has no node '{}'", request.node),
         );
     }
-    if let Some(reason) = unavailable_for(&request) {
+    // The node's edits hold one token of each repository, from here on the only copy it uses; a
+    // node asking for a token not held fails before anything starts.
+    let env = match node_tokens(&request) {
+        Ok(tokens) => tokens.edits,
+        Err(refusal) => {
+            return DetachedOutcome::Finished(DetachedFinish {
+                failure: Some(refusal.failure(&key)),
+                ..unstarted(&key)
+            });
+        }
+    };
+    if let Some(reason) = unavailable_for(&request, &env) {
         return DetachedOutcome::Unavailable { reason };
     }
     let scope = scope_of(&request);
@@ -427,6 +487,7 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
             path,
             deadline,
             clock.as_ref(),
+            env,
         );
     }
 
@@ -454,8 +515,10 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
         },
         inputs: request.inputs.clone(),
         setup: RunSetup {
-            env: request.env.clone(),
+            env,
             facts: request.facts,
+            gate: request.gate.clone(),
+            token_grants: request.token_grants.clone(),
             // A detached node has no task on this machine: its agent's context names none (an
             // empty goal), rather than failing to read a `task.toml` that is not there.
             task_source: Some(crate::runtime::TaskSource {
@@ -550,7 +613,7 @@ fn branch_tip(request: &DetachedNode) -> Option<String> {
 }
 
 /// Runs the `use` node of `request` through its detached built-in on `host`, in the worktree at
-/// `tree`, blocking until it ends.
+/// `tree`, blocking until it ends, with `env` (the node's edits holding its one token).
 fn run_through_host(
     request: &DetachedNode,
     host: &dyn DetachedHost,
@@ -560,6 +623,7 @@ fn run_through_host(
     tree: PathBuf,
     deadline: Duration,
     clock: &dyn DetachedClock,
+    env: Vec<EnvEdit>,
 ) -> DetachedOutcome {
     let scratch = request.work_dir.join("scratch");
     if let Err(error) = fs::create_dir_all(&scratch) {
@@ -595,7 +659,7 @@ fn run_through_host(
             .iter()
             .find(|node| node.name == request.node)
             .and_then(|node| node.settings.max_minutes),
-        env: request.env.clone(),
+        env,
     };
     let outcome = host.run(program, job);
     let elapsed = clock.now().saturating_duration_since(started_at);

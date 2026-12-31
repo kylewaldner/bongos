@@ -17,7 +17,7 @@ use bongos_lanes_model::{
 };
 use bongos_project_repo::{
     AmendOutcome, AmendingCheck, CheckInput, CommitId, LandMode, LandRequest, LandingEvent,
-    LandingResult, MAIN_BRANCH, ProjectRepo, Stamp, TreeRef,
+    LandingResult, LandingWait, MAIN_BRANCH, ProjectRepo, Stamp, TreeRef,
 };
 use bongos_project_repo_model::{
     ChangeMeta, ChangeSummary, PersonAtKeyboard, RelPath, TaskStateRecord,
@@ -292,7 +292,13 @@ fn a_change_that_needs_rebalancing_waits_without_the_workflow_engine() {
     let LandingResult::NoVerdict { reason } = result else {
         panic!("expected no verdict, got {result:?}");
     };
-    assert_eq!(reason, format!("{REBALANCE_CHECK}: {NO_ENGINE}"));
+    assert_eq!(
+        reason,
+        LandingWait::Check {
+            check: REBALANCE_CHECK.to_string(),
+            reason: NO_ENGINE.to_string(),
+        }
+    );
     assert_eq!(main_commit(&repo), master);
 }
 

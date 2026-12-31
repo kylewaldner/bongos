@@ -17,7 +17,24 @@ fn run_for(keys: &[CurrentKey], hours_ago: u64) -> WarmRun {
     WarmRun {
         key_set: crate::cache_key::key_set(&names),
         started_at: NOW - hours_ago * HOUR,
+        outcome: RunOutcome::Succeeded,
     }
+}
+
+fn run_with(keys: &[CurrentKey], seconds_ago: u64, outcome: RunOutcome) -> WarmRun {
+    WarmRun {
+        started_at: NOW - seconds_ago,
+        outcome,
+        ..run_for(keys, 0)
+    }
+}
+
+fn changed_key_profile(runs: Vec<WarmRun>) -> ProfileWarm {
+    let mut p = profile("p");
+    p.current_tip = Ok("bbb".to_string());
+    p.keys = Some(Ok(vec![key("target", true, false)]));
+    p.completed = runs;
+    p
 }
 
 fn profile(name: &str) -> ProfileWarm {
@@ -193,4 +210,85 @@ fn warm_parse_run_name_cases() {
         parse_run_name(&run_name("rust", "abc")),
         Some(("rust", "abc"))
     );
+}
+
+#[test]
+fn warm_a_failed_run_of_the_key_set_is_retried_after_the_delay() {
+    let keys = [key("target", true, false)];
+    let failed = run_with(&keys, 20 * 60, RunOutcome::Failed);
+    let out = decide(&input(vec![changed_key_profile(vec![failed])], 1));
+    assert_eq!(out.starts.len(), 1);
+    assert_eq!(out.starts[0].reason, "key changed");
+    assert_eq!(out.tips.get("p").map(String::as_str), Some("bbb"));
+    assert!(out.report.is_empty());
+
+    let ok = run_with(&keys, 20 * 60, RunOutcome::Succeeded);
+    let out = decide(&input(vec![changed_key_profile(vec![ok])], 1));
+    assert!(out.starts.is_empty());
+    assert_eq!(out.tips.get("p").map(String::as_str), Some("bbb"));
+}
+
+#[test]
+fn warm_a_recent_failed_run_waits_for_the_delay() {
+    let keys = [key("target", true, false)];
+    let failed = run_with(&keys, 300, RunOutcome::Failed);
+    let out = decide(&input(vec![changed_key_profile(vec![failed])], 1));
+    assert!(out.starts.is_empty());
+    assert!(out.report.is_empty());
+    assert_eq!(out.tips.get("p").map(String::as_str), Some("bbb"));
+}
+
+#[test]
+fn warm_three_failed_runs_stop_retrying_and_report() {
+    let keys = [key("target", true, false)];
+    let runs = (1..=3)
+        .map(|n| run_with(&keys, n * 1200, RunOutcome::Failed))
+        .collect();
+    let out = decide(&input(vec![changed_key_profile(runs)], 1));
+    assert!(out.starts.is_empty());
+    assert_eq!(out.tips.get("p").map(String::as_str), Some("bbb"));
+    assert_eq!(out.report.len(), 1);
+    assert!(out.report[0].contains("warm `p`"), "{:?}", out.report);
+    assert!(out.report[0].contains("failed 3 times"), "{:?}", out.report);
+}
+
+#[test]
+fn warm_a_cancelled_run_backs_off_like_a_success() {
+    let keys = [key("target", true, false)];
+    let cancelled = run_with(&keys, 20 * 60, RunOutcome::Cancelled);
+    let out = decide(&input(vec![changed_key_profile(vec![cancelled])], 1));
+    assert!(out.starts.is_empty());
+    assert_eq!(out.tips.get("p").map(String::as_str), Some("bbb"));
+}
+
+#[test]
+fn warm_a_failed_run_does_not_hide_a_due_timer_and_is_retried() {
+    // No first-budget keys: only the timer can start a run. The newest non-failed run is old.
+    let keys = [key("target", false, false)];
+    let mut p = profile("p");
+    p.keys = Some(Ok(keys.to_vec()));
+    p.completed = vec![
+        run_for(&[key("old", true, true)], 30),
+        run_with(&keys, 20 * 60, RunOutcome::Failed),
+    ];
+    assert!(needs_keys(&p, NOW));
+    let out = decide(&input(vec![p], 1));
+    assert_eq!(out.starts.len(), 1);
+    assert_eq!(out.starts[0].reason, "timer");
+}
+
+#[test]
+fn warm_a_failed_run_is_retried_when_the_tip_is_unchanged() {
+    let keys = [key("target", true, false)];
+    let mut p = profile("p");
+    p.keys = Some(Ok(keys.to_vec()));
+    p.completed = vec![
+        run_for(&[key("old", true, true)], 2),
+        run_with(&keys, 20 * 60, RunOutcome::Failed),
+    ];
+    assert_eq!(p.recorded_tip, p.current_tip.clone().ok());
+    assert!(needs_keys(&p, NOW));
+    let out = decide(&input(vec![p], 1));
+    assert_eq!(out.starts.len(), 1);
+    assert_eq!(out.starts[0].reason, "key changed");
 }

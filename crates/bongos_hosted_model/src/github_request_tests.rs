@@ -342,12 +342,30 @@ fn github_request_answer_timeout_by_verb() {
     assert_eq!(BRANCH_ANSWER_TIMEOUT, Duration::from_secs(390 * 60));
     for (request, _) in wire_rows() {
         let expected = match request.verb() {
-            GithubVerb::GiveBack | GithubVerb::Prepare => SLOW_ANSWER_TIMEOUT,
-            GithubVerb::Branch => BRANCH_ANSWER_TIMEOUT,
+            GithubVerb::Branch | GithubVerb::VerifyJob | GithubVerb::Preflight => {
+                BRANCH_ANSWER_TIMEOUT
+            }
+            GithubVerb::GiveBack
+            | GithubVerb::Prepare
+            | GithubVerb::Dispatch
+            | GithubVerb::Warm
+            | GithubVerb::CacheKey
+            | GithubVerb::CacheBudget
+            | GithubVerb::CachePrune
+            | GithubVerb::CachePlace
+            | GithubVerb::CacheFit
+            | GithubVerb::EvidenceWrite
+            | GithubVerb::Firing
+            | GithubVerb::Release
+            | GithubVerb::ClearPause => SLOW_ANSWER_TIMEOUT,
             _ => ANSWER_TIMEOUT,
         };
         assert_eq!(request.answer_timeout(), expected, "{request:?}");
     }
     assert_eq!(GithubRequest::Prepare.answer_timeout(), SLOW_ANSWER_TIMEOUT);
-    assert_eq!(GithubRequest::Preflight.answer_timeout(), ANSWER_TIMEOUT);
+    assert_eq!(GithubRequest::Preflight.answer_timeout(), BRANCH_ANSWER_TIMEOUT);
+    assert_eq!(
+        GithubRequest::Status { json: false }.answer_timeout(),
+        ANSWER_TIMEOUT
+    );
 }

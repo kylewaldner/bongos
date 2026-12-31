@@ -22,6 +22,10 @@ use crate::dispatch::{AppRunner, RunnerInputs, RunnerSnapshot};
 use crate::dispatch_program::ProgramNodes;
 use crate::runner_program::{Clock, Interpreter, ProgramSettings, SandboxProbe};
 use crate::runtime::RunFacts;
+use crate::token_policy::TokenGrants;
+use crate::token_policy_tests::{
+    SHIP_VALUE, WORK_VALUE, read_grants, ship_grant, token_edits, token_facts,
+};
 use crate::worktrees::Git;
 
 const FLOW: &str = r#"
@@ -188,6 +192,8 @@ impl Fixture {
                 started_by: Some(StartedBy::Person),
                 test_mode: false,
             },
+            gate: None,
+            token_grants: TokenGrants::Off,
             resume_session: None,
             deadline: None,
             host: None,
@@ -663,4 +669,152 @@ fn detached_program_branch_reads_its_frozen_document() {
     assert_eq!(doc["results"]["up"], json!({ "val": "frozen" }));
     assert_ne!(doc["run"]["id"], json!("detached"));
     assert_ne!(doc["run"]["task_id"], json!("detached"));
+}
+
+/// Writes the node's environment to `env.json` in its tree and answers `ready`.
+const ENV_DUMPING: &str = "import json, os\n\
+open('env.json', 'w').write(json.dumps(dict(os.environ)))\n\
+json.dump({'status': 'ready'}, open(os.environ['BONGOS_RESULT'], 'w'))\n";
+
+/// [`FLOW`] with `token = "ship"` on its `check` node.
+fn flow_asking_for_ship() -> bongos_workflow_model::Definition {
+    let text = FLOW.replace(
+        "script = \"check.py\"\n",
+        "script = \"check.py\"\ntoken = \"ship\"\n",
+    );
+    parse(&text).unwrap()
+}
+
+/// The environment the program node of `request` ran with.
+fn env_seen(fixture: &Fixture, mut request: DetachedNode) -> BTreeMap<String, String> {
+    // A real child is waited on, so the system clock.
+    request.clock = None;
+    let finish = finished(fixture.run(request));
+    assert_eq!(finish.failure, None, "{finish:?}");
+    serde_json::from_str(&fs::read_to_string(finish.worktree.join("env.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn detached_program_node_holding_work_sees_only_work() {
+    let Some(fixture) = Fixture::new(ENV_DUMPING) else {
+        return;
+    };
+    let mut request = fixture.request("holds_work");
+    request.env.extend(token_edits());
+    request.gate = Some(token_facts("flow", "project"));
+    request.token_grants = read_grants(Vec::new());
+    let env = env_seen(&fixture, request);
+    assert_eq!(env.get("GH_TOKEN").map(String::as_str), Some(WORK_VALUE));
+    assert!(!env.contains_key("SHIP_PAT"), "{env:?}");
+    assert!(env.values().all(|value| !value.contains(SHIP_VALUE)));
+}
+
+#[test]
+fn detached_program_node_with_no_facts_holds_only_the_default() {
+    let Some(fixture) = Fixture::new(ENV_DUMPING) else {
+        return;
+    };
+    // The grant would give `ship` to a run whose facts match, but the caller has none.
+    let grants = read_grants(vec![ship_grant("flow", "project", "h1")]);
+    let mut request = fixture.request("no_facts");
+    request.env.extend(token_edits());
+    request.token_grants = grants.clone();
+    let env = env_seen(&fixture, request);
+    assert_eq!(env.get("GH_TOKEN").map(String::as_str), Some(WORK_VALUE));
+    assert!(env.values().all(|value| !value.contains(SHIP_VALUE)));
+
+    // A node asking for `ship` fails before anything starts.
+    let mut request = fixture.request("no_facts_ship");
+    request.definition = flow_asking_for_ship();
+    request.env.extend(token_edits());
+    request.token_grants = grants;
+    let finish = finished(fixture.run(request));
+    let failure = finish.failure.expect("the node is refused");
+    assert_eq!(
+        failure.reason,
+        bongos_workflow_model::FailureReason::TokenNotHeld
+    );
+    assert!(failure.detail.contains("ship"), "{failure:?}");
+    assert_eq!(finish.result, None);
+    // Nothing started: no branch or worktree was made for it.
+    let home = fixture.root.path();
+    let branches = run_git(
+        home,
+        &fixture.repo,
+        &["branch", "--list", "fan/no_facts_ship"],
+    );
+    assert_eq!(branches, "");
+    let trees = run_git(home, &fixture.repo, &["worktree", "list"]);
+    assert!(!trees.contains("no_facts_ship"), "{trees}");
+}
+
+#[test]
+fn detached_program_node_with_the_setting_off_keeps_every_token() {
+    let Some(fixture) = Fixture::new(ENV_DUMPING) else {
+        return;
+    };
+    let mut request = fixture.request("setting_off");
+    request.env.extend(token_edits());
+    request.gate = Some(token_facts("flow", "project"));
+    let env = env_seen(&fixture, request);
+    assert_eq!(env.get("GH_TOKEN").map(String::as_str), Some(WORK_VALUE));
+    assert_eq!(env.get("SHIP_PAT").map(String::as_str), Some(SHIP_VALUE));
+}
+
+/// The secrets of the edits a detached built-in job got, by variable.
+fn job_secrets(job: &crate::builtin_nodes::DetachedBuiltinJob) -> Vec<(String, String)> {
+    job.env
+        .iter()
+        .filter_map(|edit| match edit {
+            EnvEdit::SetSecret { name, secret, .. } => Some((name.clone(), secret.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn detached_builtin_job_env_holds_one_token() {
+    let Some(fixture) = Fixture::new(FAILING) else {
+        return;
+    };
+    let host = FakeHost::serving(&["shard_check"]);
+    let grants = read_grants(vec![ship_grant("flow", "project", "h1")]);
+
+    let mut holds_work = use_request(&fixture, "job_work");
+    holds_work.host = Some(host.clone());
+    holds_work.env.extend(token_edits());
+    holds_work.gate = Some(token_facts("flow", "project"));
+    holds_work.token_grants = grants.clone();
+    finished(fixture.run(holds_work));
+
+    let mut holds_ship = use_request(&fixture, "job_ship");
+    holds_ship.definition = parse(&USE_FLOW.replace(
+        "use = \"shard_check\"\n",
+        "use = \"shard_check\"\ntoken = \"ship\"\n",
+    ))
+    .unwrap();
+    holds_ship.host = Some(host.clone());
+    holds_ship.env.extend(token_edits());
+    holds_ship.gate = Some(token_facts("flow", "project"));
+    holds_ship.token_grants = grants.clone();
+    finished(fixture.run(holds_ship));
+
+    let mut no_facts = use_request(&fixture, "job_no_facts");
+    no_facts.host = Some(host.clone());
+    no_facts.env.extend(token_edits());
+    no_facts.token_grants = grants;
+    finished(fixture.run(no_facts));
+
+    let jobs = host.jobs.lock().unwrap();
+    assert_eq!(jobs.len(), 3);
+    let gh_token = |secret: &str| vec![("GH_TOKEN".to_string(), secret.to_string())];
+    assert_eq!(job_secrets(&jobs[0].1), gh_token("WORK_TOKEN"));
+    assert_eq!(job_secrets(&jobs[1].1), gh_token("SHIP_TOKEN"));
+    assert_eq!(job_secrets(&jobs[2].1), gh_token("WORK_TOKEN"));
+    let seen: BTreeMap<String, String> = jobs[0].1.process_env(Vec::new()).into_iter().collect();
+    assert_eq!(seen.get("GH_TOKEN").map(String::as_str), Some(WORK_VALUE));
+    assert!(seen.values().all(|value| !value.contains(SHIP_VALUE)));
+    let seen: BTreeMap<String, String> = jobs[1].1.process_env(Vec::new()).into_iter().collect();
+    assert_eq!(seen.get("GH_TOKEN").map(String::as_str), Some(SHIP_VALUE));
+    assert!(seen.values().all(|value| !value.contains(WORK_VALUE)));
 }

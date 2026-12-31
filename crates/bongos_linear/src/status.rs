@@ -471,12 +471,15 @@ fn call<T>(
 fn failed_request(error: &ApiError, cx: &mut AsyncApp) -> String {
     cx.update(|cx| {
         if let Some(linear) = sync::global(cx) {
-            linear.update(cx, |linear, _| match error {
-                ApiError::Unauthorized => {
-                    linear.mark_rejected();
+            linear.update(cx, |linear, cx| {
+                match error {
+                    ApiError::Unauthorized => {
+                        linear.mark_rejected();
+                    }
+                    ApiError::RateLimited { reset_at } => linear.mark_limited(*reset_at),
+                    _ => {}
                 }
-                ApiError::RateLimited { reset_at } => linear.mark_limited(*reset_at),
-                _ => {}
+                linear.publish_status(cx);
             });
         }
     });

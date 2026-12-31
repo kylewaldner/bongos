@@ -1463,6 +1463,7 @@ fn time_limit_item(name: &str, state: FixState, run_name: &str) -> FixItem {
         stops: 2,
         run: Some("4242".to_string()),
         run_name: Some(run_name.to_string()),
+        claimed_at: None,
     }
 }
 
@@ -1483,6 +1484,7 @@ fn collect_time_limits(items: Result<Vec<FixItem>, String>) -> Collected {
         runs_complete: true,
         watch_complete: true,
         time_limits: true,
+        kind_holds: &[],
     });
     Collected {
         needs: collected.needs,

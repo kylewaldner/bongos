@@ -15,7 +15,7 @@ use icons::IconName;
 use parking_lot::Mutex;
 use std::sync::Arc;
 
-pub use crate::api_key::{ApiKey, ApiKeyState};
+pub use crate::api_key::{ApiKey, ApiKeyState, url_host};
 pub use crate::registry::*;
 pub use crate::request::{LanguageModelImageExt, gpui_size_to_image_size, image_size_to_gpui};
 pub use env_var::{EnvVar, env_var};

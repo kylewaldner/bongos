@@ -22,6 +22,8 @@ pub struct BlockingClient {
     socket: PathBuf,
     version: String,
     moving_timeout: Duration,
+    /// The wait for every answer in place of each request's own; tests set it.
+    answer_override: Option<Duration>,
     stream: Mutex<Streams>,
 }
 
@@ -60,6 +62,28 @@ fn open(socket: &Path, version: &str) -> Result<Streams, RequestError> {
     }
 }
 
+/// Why one ask of the writer failed.
+enum Asked {
+    /// The request did not reach the host or its connection closed: asking again is safe.
+    Retry(RequestError),
+    /// The request may have reached the host, or the answer cannot be read: it is not sent again.
+    Final(RequestError),
+}
+
+/// How a timeout's error names `command`: `namespace verb` for an extension (its namespace alone
+/// with no verb), otherwise the command's own key.
+fn request_name(command: &CliCommand) -> String {
+    match command {
+        CliCommand::Extension { namespace, payload } => match payload["verb"].as_str() {
+            Some(verb) => format!("{namespace} {verb}"),
+            None => namespace.clone(),
+        },
+        CliCommand::Workflow { .. } => "workflow".to_string(),
+        CliCommand::Lanes { .. } => "lanes".to_string(),
+        CliCommand::Host(_) => "host".to_string(),
+    }
+}
+
 impl BlockingClient {
     /// Connects to `socket` and says `Hello` as bongos `version`.
     pub fn connect(
@@ -71,8 +95,15 @@ impl BlockingClient {
             socket: socket.to_path_buf(),
             version: version.to_string(),
             moving_timeout,
+            answer_override: None,
             stream: Mutex::new(open(socket, version)?),
         })
+    }
+
+    /// Waits `timeout` for every answer, whatever the request asks for.
+    pub fn with_answer_timeout(mut self, timeout: Duration) -> Self {
+        self.answer_override = Some(timeout);
+        self
     }
 
     fn ask(
@@ -80,30 +111,48 @@ impl BlockingClient {
         id: u64,
         command: &CliCommand,
         timeout: Duration,
-    ) -> Result<Result<serde_json::Value, String>, RequestError> {
+    ) -> Result<Result<serde_json::Value, String>, Asked> {
         let mut guard = self
             .stream
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (reader, writer) = &mut *guard;
+        let timeout = self.answer_override.unwrap_or(timeout);
         reader.get_ref().set_read_timeout(Some(timeout)).ok();
         let line = encode_line(&ClientMessage::Request { id, command })
-            .map_err(|error| RequestError::Protocol(error.to_string()))?;
+            .map_err(|error| Asked::Final(RequestError::Protocol(error.to_string())))?;
         writer
             .write_all(&line)
-            .map_err(|error| RequestError::Unreachable(error.to_string()))?;
+            .map_err(|error| Asked::Retry(RequestError::Unreachable(error.to_string())))?;
         loop {
             let mut text = String::new();
             let read = reader.read_line(&mut text).map_err(|error| {
-                RequestError::Unreachable(format!("the engine host did not answer: {error}"))
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) {
+                    // The request is written: the host may still be running it, and sending it
+                    // again would run the work twice.
+                    Asked::Final(RequestError::Unreachable(format!(
+                        "the engine host did not answer {} within {} s (the request may still be running)",
+                        request_name(command),
+                        timeout.as_secs()
+                    )))
+                } else {
+                    Asked::Retry(RequestError::Unreachable(format!(
+                        "the engine host did not answer: {error}"
+                    )))
+                }
             })?;
             if read == 0 {
-                return Err(RequestError::Unreachable(
+                return Err(Asked::Retry(RequestError::Unreachable(
                     "the engine host closed the connection".to_string(),
-                ));
+                )));
             }
             let message: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
-                RequestError::Protocol(format!("reading the engine host's answer: {error}"))
+                Asked::Final(RequestError::Protocol(format!(
+                    "reading the engine host's answer: {error}"
+                )))
             })?;
             if message["message"] != "reply" || message["id"] != id {
                 continue;
@@ -113,16 +162,17 @@ impl BlockingClient {
                     HostResult::Ok(value) => Ok(value),
                     HostResult::Refused(text) => Err(text),
                 }),
-                _ => Err(RequestError::Protocol(format!(
+                _ => Err(Asked::Final(RequestError::Protocol(format!(
                     "unreadable reply {message}"
-                ))),
+                )))),
             };
         }
     }
 
     /// Sends `command` and returns the writer's answer, waiting `timeout` for it. While the
     /// writer moves, or cannot be reached, the request is tried again (on a new connection) until
-    /// the moving timeout passes; a protocol error is not tried again.
+    /// the moving timeout passes; a protocol error, or an answer not given within `timeout` (the
+    /// host may still be running the request), is not tried again.
     pub fn request(
         &self,
         command: &CliCommand,
@@ -135,8 +185,8 @@ impl BlockingClient {
                 Ok(Ok(value)) => return Ok(value),
                 Ok(Err(text)) if text == MOVING_REFUSAL && Instant::now() < deadline => {}
                 Ok(Err(text)) => return Err(RequestError::Refused(text)),
-                Err(error @ RequestError::Protocol(_)) => return Err(error),
-                Err(error) => {
+                Err(Asked::Final(error)) => return Err(error),
+                Err(Asked::Retry(error)) => {
                     if Instant::now() >= deadline {
                         return Err(error);
                     }

@@ -471,6 +471,7 @@ fn declared_repository(name: &str) -> bongos_project_repo_model::DeclaredReposit
         branch_template: None,
         token: None,
         read_token: None,
+        named_tokens: Vec::new(),
     }
 }
 

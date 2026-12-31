@@ -76,6 +76,8 @@ const TIMING_KEYS: &[&str] = &[
     "timer_minutes",
     "provider_job_limit_minutes",
     "job_minutes",
+    "verify_minutes",
+    "dispatch_job_minutes",
     "stop_new_work_minutes",
     "push_interval_minutes",
     "progress_seconds",
@@ -84,8 +86,10 @@ const TIMING_KEYS: &[&str] = &[
     "queued_grace_minutes",
     "idle_exit_seconds",
     "max_pause_minutes",
+    "no_reset_pause_minutes",
     "max_attempts",
     "max_limit_ends",
+    "max_failed_starts",
     "unit_minutes",
 ];
 
@@ -204,6 +208,11 @@ pub struct Timing {
     /// The longest a job may run on the provider (a value, not a code constant).
     pub provider_job_limit_minutes: u32,
     pub job_minutes: u32,
+    /// The length of the verify job, within `timing.provider_job_limit_minutes`.
+    pub verify_minutes: u32,
+    /// The length of the dispatcher job, within `timing.provider_job_limit_minutes`: a hung
+    /// step cuts the pass instead of blocking every later one.
+    pub dispatch_job_minutes: u32,
     pub stop_new_work_minutes: u32,
     pub push_interval_minutes: u32,
     pub progress_seconds: u32,
@@ -212,10 +221,16 @@ pub struct Timing {
     pub queued_grace_minutes: u32,
     pub idle_exit_seconds: u32,
     pub max_pause_minutes: u32,
+    /// The minutes a usage limit with no reset time pauses the lanes for, doubled on each
+    /// repeat for the same task; the pause never passes `max_pause_minutes` (a value above it
+    /// is used as `max_pause_minutes`).
+    pub no_reset_pause_minutes: u32,
     pub max_attempts: u32,
     /// How many job-time-limit ends that made progress a task may have in a row before it is
     /// kept halted.
     pub max_limit_ends: u32,
+    /// How many runs of a kind in a row may fail before any claim before the kind is held.
+    pub max_failed_starts: u32,
     /// The expected minutes one unit of work takes; 0 turns the bound off. A lane starts no
     /// unit later than this many minutes before the job is cut.
     pub unit_minutes: u32,
@@ -228,6 +243,8 @@ impl Default for Timing {
             // GitHub-hosted jobs stop after 6 hours.
             provider_job_limit_minutes: 360,
             job_minutes: 330,
+            verify_minutes: 60,
+            dispatch_job_minutes: 15,
             stop_new_work_minutes: 210,
             push_interval_minutes: 15,
             progress_seconds: 300,
@@ -236,8 +253,10 @@ impl Default for Timing {
             queued_grace_minutes: 30,
             idle_exit_seconds: 120,
             max_pause_minutes: 360,
+            no_reset_pause_minutes: 30,
             max_attempts: 3,
             max_limit_ends: 6,
+            max_failed_starts: 3,
             unit_minutes: 0,
         }
     }
@@ -799,6 +818,8 @@ impl HostedSettings {
                     &mut timing.provider_job_limit_minutes,
                 ),
                 ("job_minutes", &mut timing.job_minutes),
+                ("verify_minutes", &mut timing.verify_minutes),
+                ("dispatch_job_minutes", &mut timing.dispatch_job_minutes),
                 ("stop_new_work_minutes", &mut timing.stop_new_work_minutes),
                 ("push_interval_minutes", &mut timing.push_interval_minutes),
                 ("progress_seconds", &mut timing.progress_seconds),
@@ -810,8 +831,10 @@ impl HostedSettings {
                 ("queued_grace_minutes", &mut timing.queued_grace_minutes),
                 ("idle_exit_seconds", &mut timing.idle_exit_seconds),
                 ("max_pause_minutes", &mut timing.max_pause_minutes),
+                ("no_reset_pause_minutes", &mut timing.no_reset_pause_minutes),
                 ("max_attempts", &mut timing.max_attempts),
                 ("max_limit_ends", &mut timing.max_limit_ends),
+                ("max_failed_starts", &mut timing.max_failed_starts),
                 ("unit_minutes", &mut timing.unit_minutes),
             ] {
                 if let Some(item) = table.get(key) {
@@ -1081,6 +1104,8 @@ impl HostedSettings {
                 timing.provider_job_limit_minutes,
             ),
             ("job_minutes", timing.job_minutes),
+            ("verify_minutes", timing.verify_minutes),
+            ("dispatch_job_minutes", timing.dispatch_job_minutes),
             ("stop_new_work_minutes", timing.stop_new_work_minutes),
             ("push_interval_minutes", timing.push_interval_minutes),
             ("progress_seconds", timing.progress_seconds),
@@ -1092,8 +1117,10 @@ impl HostedSettings {
             ("queued_grace_minutes", timing.queued_grace_minutes),
             ("idle_exit_seconds", timing.idle_exit_seconds),
             ("max_pause_minutes", timing.max_pause_minutes),
+            ("no_reset_pause_minutes", timing.no_reset_pause_minutes),
             ("max_attempts", timing.max_attempts),
             ("max_limit_ends", timing.max_limit_ends),
+            ("max_failed_starts", timing.max_failed_starts),
         ] {
             if value == 0 {
                 problem(
@@ -1108,6 +1135,27 @@ impl HostedSettings {
                 format!(
                     "job_minutes ({}) is above provider_job_limit_minutes ({})",
                     timing.job_minutes, timing.provider_job_limit_minutes
+                ),
+            );
+        }
+        if timing.verify_minutes > timing.provider_job_limit_minutes {
+            problem(
+                &["timing.verify_minutes", "timing.provider_job_limit_minutes"],
+                format!(
+                    "verify_minutes ({}) is above provider_job_limit_minutes ({})",
+                    timing.verify_minutes, timing.provider_job_limit_minutes
+                ),
+            );
+        }
+        if timing.dispatch_job_minutes > timing.provider_job_limit_minutes {
+            problem(
+                &[
+                    "timing.dispatch_job_minutes",
+                    "timing.provider_job_limit_minutes",
+                ],
+                format!(
+                    "dispatch_job_minutes ({}) is above provider_job_limit_minutes ({})",
+                    timing.dispatch_job_minutes, timing.provider_job_limit_minutes
                 ),
             );
         }

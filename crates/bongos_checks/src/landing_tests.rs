@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::{
-    ApprovalHook as _, ApprovalInput, ApprovalOpinion, CheckOutcome, FolderValidator, LandMode,
-    LandRequest, LandingResult, LiveFacts, LiveSource, ProjectRepo,
+    ApprovalHook as _, ApprovalInput, ApprovalOpinion, CheckFailure, CheckOutcome, FolderValidator,
+    LandMode, LandRequest, LandingRefusal, LandingResult, LandingWait, LiveFacts, LiveSource,
+    ProjectRepo,
 };
 use bongos_project_repo_model::{ChangeMeta, ChangeSummary, DefinitionTree};
 use futures::channel::oneshot;
@@ -316,7 +317,11 @@ fn landing_a_registered_test_that_keeps_failing_still_refuses(cx: &mut TestAppCo
     assert_eq!(
         result,
         LandingResult::Refused {
-            reasons: vec!["validate: 1 problem; failing: a.toml".to_string()]
+            reasons: vec![LandingRefusal::Check {
+                check: "validate".to_string(),
+                message: "1 problem; failing: a.toml".to_string(),
+                failure: CheckFailure::Other,
+            }]
         }
     );
     assert_eq!(main_commit(&world.repo), old, "nothing landed");
@@ -338,7 +343,11 @@ fn landing_an_unregistered_failure_with_the_registry_on_still_refuses(cx: &mut T
     assert_eq!(
         result,
         LandingResult::Refused {
-            reasons: vec!["validate: 2 problems; failing: a.toml, b.toml".to_string()]
+            reasons: vec![LandingRefusal::Check {
+                check: "validate".to_string(),
+                message: "2 problems; failing: a.toml, b.toml".to_string(),
+                failure: CheckFailure::Other,
+            }]
         }
     );
     assert_eq!(main_commit(&world.repo), old, "nothing landed");
@@ -354,7 +363,11 @@ fn landing_a_failing_check_refuses_the_change_with_its_output(cx: &mut TestAppCo
     assert_eq!(
         result,
         LandingResult::Refused {
-            reasons: vec!["validate: 2 problems; failing: a.toml, b.toml".to_string()]
+            reasons: vec![LandingRefusal::Check {
+                check: "validate".to_string(),
+                message: "2 problems; failing: a.toml, b.toml".to_string(),
+                failure: CheckFailure::Other,
+            }]
         }
     );
     assert_eq!(main_commit(&world.repo), old, "nothing landed");
@@ -386,7 +399,11 @@ fn landing_a_change_to_the_check_script_is_judged_by_masters_copy(cx: &mut TestA
     assert_eq!(
         result,
         LandingResult::Refused {
-            reasons: vec!["validate: 2 problems; failing: a.toml, b.toml".to_string()]
+            reasons: vec![LandingRefusal::Check {
+                check: "validate".to_string(),
+                message: "2 problems; failing: a.toml, b.toml".to_string(),
+                failure: CheckFailure::Other,
+            }]
         }
     );
     assert_eq!(main_commit(&world.repo), old);
@@ -433,7 +450,11 @@ fn landing_a_pass_for_one_tree_does_not_count_after_master_moved(cx: &mut TestAp
     assert_eq!(
         result,
         LandingResult::Refused {
-            reasons: vec!["validate: x and y together".to_string()]
+            reasons: vec![LandingRefusal::Check {
+                check: "validate".to_string(),
+                message: "x and y together".to_string(),
+                failure: CheckFailure::Other,
+            }]
         }
     );
     let results = world.results(&x);
@@ -458,7 +479,10 @@ fn landing_no_verdict_leaves_the_change_waiting_as_could_not_check(cx: &mut Test
     assert_eq!(
         result,
         LandingResult::NoVerdict {
-            reason: "validate: undeclared exit code 3".to_string()
+            reason: LandingWait::Check {
+                check: "validate".to_string(),
+                reason: "undeclared exit code 3".to_string(),
+            }
         }
     );
     assert_eq!(main_commit(&world.repo), old);
@@ -498,7 +522,10 @@ fn landing_with_the_feature_off_the_kind_answers_no_verdict(cx: &mut TestAppCont
     assert_eq!(
         result,
         LandingResult::NoVerdict {
-            reason: format!("validate: {CHECKS_OFF}")
+            reason: LandingWait::Check {
+                check: "validate".to_string(),
+                reason: CHECKS_OFF.to_string(),
+            }
         }
     );
     assert_eq!(main_commit(&world.repo), old);

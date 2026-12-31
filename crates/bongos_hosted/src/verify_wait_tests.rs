@@ -93,6 +93,17 @@ fn record_body(nonce: &str, passed: bool) -> String {
     .unwrap()
 }
 
+/// [`run`] with the wait for the record on.
+fn run_wait(
+    forge: &FakeForge,
+    read: &mut dyn FnMut() -> Result<Option<String>, String>,
+    clock: &StepClock,
+    nonce: &str,
+) -> String {
+    run(forge, read, clock, nonce, false)
+}
+
+/// The lines of the wait's outcome, as one text.
 fn run(
     forge: &FakeForge,
     read: &mut dyn FnMut() -> Result<Option<String>, String>,
@@ -100,7 +111,7 @@ fn run(
     nonce: &str,
     no_wait: bool,
 ) -> String {
-    after_set_up(
+    let outcome = after_set_up_outcome(
         forge,
         &CallOptions::default(),
         &host(),
@@ -112,7 +123,10 @@ fn run(
             nonce,
             no_wait,
         },
-    )
+    );
+    let mut text = outcome.lines.join("\n");
+    text.push('\n');
+    text
 }
 
 #[test]
@@ -122,9 +136,14 @@ fn the_times_come_from_plain_seconds() {
     assert_eq!(times.verify_limit, Duration::from_secs(300));
     assert_eq!(times.files_poll, Duration::from_secs(10));
     assert_eq!(times.verify_poll, Duration::from_secs(10));
+    // The default waits for the verify job's own 60 minutes and the margin.
     assert_eq!(
         VerifyTimes::default(),
-        VerifyTimes::from_seconds(600, 600, 10)
+        VerifyTimes::from_settings(600, None, 10)
+    );
+    assert_eq!(
+        VerifyTimes::default().verify_limit,
+        Duration::from_secs(4200)
     );
     assert_eq!(
         VerifyTimes::from_seconds(5, 5, 0).files_poll,
@@ -229,7 +248,7 @@ fn two_waits_each_take_only_their_own_nonce_from_one_record() {
     assert!(text_a.contains("verify: passed"), "{text_a}");
     assert!(!text_b.contains("verify: passed"), "{text_b}");
     assert!(
-        text_b.ends_with("verify: PENDING, dispatched with nonce window-b\n"),
+        text_b.ends_with(&format!("{}\n", pending_line("window-b", None))),
         "{text_b}"
     );
     assert_eq!(clock_a.sleeps.get(), 0);
@@ -243,7 +262,9 @@ fn a_wait_that_times_out_ends_with_the_pending_line() {
     let text = run(&forge, &mut read, &clock, "n7", false);
     assert_eq!(
         text.lines().last(),
-        Some("verify: PENDING, dispatched with nonce n7"),
+        Some(
+            "verify: PENDING, dispatched with nonce n7; the verify job is still running; github: status and github: switch accept the record when it lands"
+        ),
         "{text}"
     );
     assert!(text.contains("dispatched on owner/actions-host (main) with nonce n7"));
@@ -251,6 +272,18 @@ fn a_wait_that_times_out_ends_with_the_pending_line() {
     let times = VerifyTimes::default();
     assert!(clock.now() >= times.verify_limit);
     assert!(clock.now() < times.verify_limit + times.verify_poll * 2);
+}
+
+#[test]
+fn a_verify_that_takes_twenty_minutes_is_waited_for_with_the_default_times() {
+    let forge = forge_with_files_landed();
+    let clock = clock();
+    let landed_at = Duration::from_secs(20 * 60);
+    let mut read = || Ok((clock.now() >= landed_at).then(|| record_body("slow", true)));
+    let text = run(&forge, &mut read, &clock, "slow", false);
+    assert!(text.contains("verify: passed"), "{text}");
+    assert!(!text.contains("PENDING"), "{text}");
+    assert!(clock.now() >= landed_at);
 }
 
 #[test]
@@ -266,7 +299,9 @@ fn a_record_that_cannot_be_read_is_retried_then_pending() {
     assert!(reads.get() > 1);
     assert_eq!(
         text.lines().last(),
-        Some("verify: PENDING, dispatched with nonce n8")
+        Some(
+            "verify: PENDING, dispatched with nonce n8; the verify job is still running; github: status and github: switch accept the record when it lands"
+        )
     );
 }
 
@@ -280,7 +315,9 @@ fn no_wait_dispatches_and_ends_pending_without_reading_or_sleeping() {
     assert_eq!(dispatches(&forge).len(), 1);
     assert_eq!(
         text.lines().last(),
-        Some("verify: PENDING, dispatched with nonce n9")
+        Some(
+            "verify: PENDING, dispatched with nonce n9; the verify job is still running; github: status and github: switch accept the record when it lands"
+        )
     );
     assert_eq!(clock.sleeps.get(), 0);
     assert!(
@@ -312,7 +349,7 @@ fn a_dispatch_that_keeps_failing_ends_pending() {
     assert_eq!(dispatches(&forge).len(), DISPATCH_ATTEMPTS as usize);
     assert_eq!(clock.now(), BACKOFF * 3);
     assert!(
-        text.starts_with("verify: PENDING, bongos-verify.yml could not be dispatched"),
+        text.starts_with("verify: FAILED, bongos-verify.yml could not be dispatched"),
         "{text}"
     );
 }
@@ -420,31 +457,6 @@ fn a_host_read_that_fails_transiently_is_retried_a_bounded_number_of_times() {
 }
 
 #[test]
-fn the_window_text_does_not_retry_a_transient_host_read() {
-    let forge = forge_on_main();
-    forge.push_repo_view(Err(ForgeError::Offline));
-    let clock = clock();
-    let mut read = || -> Result<Option<String>, String> { panic!("no record is read") };
-    let text = run(&forge, &mut read, &clock, "n-window", false);
-    assert!(
-        text.starts_with("verify: FAILED, reading the default branch"),
-        "{text}"
-    );
-    assert_eq!(clock.sleeps.get(), 0);
-    assert!(dispatches(&forge).is_empty());
-
-    let files_down = forge_on_main();
-    files_down.default_file_view(Err(ForgeError::Offline));
-    let clock = self::clock();
-    let text = run(&files_down, &mut read, &clock, "n-window", false);
-    assert!(
-        text.starts_with("verify: FAILED, reading the files on"),
-        "{text}"
-    );
-    assert_eq!(clock.sleeps.get(), 0);
-}
-
-#[test]
 fn retries_of_the_files_wait_share_one_deadline() {
     let times = VerifyTimes::from_seconds(60, 60, 10);
     let forge = forge_on_main();
@@ -477,4 +489,55 @@ fn retries_of_the_files_wait_share_one_deadline() {
         "{:?}",
         clock.now()
     );
+}
+
+#[test]
+fn the_wait_for_the_record_follows_verify_minutes_and_an_override_wins() {
+    assert_eq!(
+        VerifyTimes::default().with_verify_minutes(90).verify_limit,
+        Duration::from_secs(5400 + u64::from(VERIFY_WAIT_MARGIN_SECONDS))
+    );
+    let overridden = VerifyTimes::from_settings(600, Some(30), 10);
+    assert_eq!(
+        overridden.with_verify_minutes(90).verify_limit,
+        Duration::from_secs(30)
+    );
+    assert_eq!(verify_wait_seconds(60, None), 4200);
+    assert_eq!(verify_wait_seconds(60, Some(5)), 5);
+}
+
+#[test]
+fn the_pending_line_says_the_job_runs_and_where_the_record_is_accepted() {
+    let line = pending_line("n1", Some("https://example.test/runs/9"));
+    assert_eq!(
+        line,
+        "verify: PENDING, dispatched with nonce n1; the verify job is still running \
+         (https://example.test/runs/9); github: status and github: switch accept the record \
+         when it lands"
+    );
+    assert!(pending_line("n1", None).contains("the verify job is still running; github: status"));
+}
+
+#[test]
+fn a_timed_out_wait_links_the_run_named_after_its_nonce() {
+    use bongos_forge::RunInfo;
+    let run = |id: u64, name: &str| RunInfo {
+        id,
+        status: "in_progress".into(),
+        conclusion: None,
+        attempt: 1,
+        workflow: VERIFY_WORKFLOW.into(),
+        url: format!("https://example.test/runs/{id}"),
+        created_at: String::new(),
+        name: name.into(),
+    };
+    let forge = forge_with_files_landed();
+    forge.default_runs_list(Ok(vec![
+        run(1, "bongos verify other"),
+        run(2, "bongos verify n12"),
+    ]));
+    let clock = clock();
+    let mut read = || Ok(None);
+    let text = run_wait(&forge, &mut read, &clock, "n12");
+    assert!(text.contains("(https://example.test/runs/2)"), "{text}");
 }

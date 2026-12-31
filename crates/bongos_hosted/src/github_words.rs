@@ -126,6 +126,10 @@ pub struct Loaded {
     /// The held tasks and the pause, from the one fresh read of `status`; `None` when none was
     /// read.
     pub held: Option<HeldView>,
+    /// The token section of the requirements ([`bongos_hosted_model::requirements::token_requirements`],
+    /// rendered), filled only while `workflows.scoped_tokens` is on; `None` leaves the output as
+    /// it was.
+    pub token_section: Option<String>,
 }
 
 /// The name prefix of a released-hold decision record (`hosted/released-...`).
@@ -526,9 +530,17 @@ fn requirements_answer(loaded: &Loaded, forge: &dyn Forge, json: bool) -> Result
     let text = scrub.text(&if json {
         render_json_by_hand(&list)
     } else if list.is_empty() {
-        "no hosted lane kind is declared; nothing is required\n".to_string()
+        let mut empty = "no hosted lane kind is declared; nothing is required\n".to_string();
+        if let Some(section) = &loaded.token_section {
+            empty.push_str(section);
+        }
+        empty
     } else {
-        bongos_hosted_model::requirements::render_grouped(&list)
+        let mut grouped = bongos_hosted_model::requirements::render_grouped(&list);
+        if let Some(section) = &loaded.token_section {
+            grouped.push_str(section);
+        }
+        grouped
     });
     // The last verify is not read here (no record of it is passed in), so it never decides.
     let decided: Vec<Requirement> = list
@@ -578,6 +590,7 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
                 "idle_exit_seconds": hosted.timing.idle_exit_seconds,
                 "unit_minutes": hosted.timing.unit_minutes,
                 "max_limit_ends": hosted.timing.max_limit_ends,
+                "max_failed_starts": hosted.timing.max_failed_starts,
             },
             "self_healing": {
                 "enabled": hosted.self_healing.enabled,
@@ -627,6 +640,21 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
         let waits = fix_waits(loaded);
         if !waits.is_empty() {
             doc["fix_waits"] = serde_json::json!(waits);
+        }
+        let holds = kind_holds(loaded);
+        if !holds.is_empty() {
+            doc["kind_holds"] = holds
+                .iter()
+                .map(|hold| {
+                    serde_json::json!({
+                        "kind": hold.kind,
+                        "reason": hold.reason,
+                        "failed": hold.failed,
+                        "text": hold.text(),
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into();
         }
         if !loaded.budget.sides.is_empty() {
             doc["side_waits"] = loaded
@@ -735,6 +763,9 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
     for wait in fix_waits(loaded) {
         out.push_str(&format!("fix {wait}\n"));
     }
+    for hold in kind_holds(loaded) {
+        out.push_str(&format!("held: {}\n", hold.text()));
+    }
     out.push_str(&alerts_text(loaded));
     if let Some(held) = &loaded.held {
         for line in held.lines(hosted.timing.max_pause_minutes, loaded.now) {
@@ -752,6 +783,15 @@ fn fix_waits(loaded: &Loaded) -> &[String] {
         .pass
         .as_ref()
         .map_or(&[], |pass| pass.fix_waits.as_slice())
+}
+
+/// The kinds the last pass held by their own runs' failures.
+fn kind_holds(loaded: &Loaded) -> &[bongos_hosted_model::dispatch::KindHold] {
+    loaded
+        .budget
+        .pass
+        .as_ref()
+        .map_or(&[], |pass| pass.kind_holds.as_slice())
 }
 
 /// The derived caps of the plan's kinds, when the job budget is on.

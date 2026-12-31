@@ -5,10 +5,10 @@
 //! protected here. Pure over the two project files; it writes nothing.
 //!
 //! The `hosted-protected` check: the declarations of GitHub-hosted lanes only a person may
-//! change (`definitions/github/**`, the code repositories and gates of `project.toml`, the lane
-//! table's `runner` keys, `.github/workflows/bongos-*.yml`, and the files of a profile with
-//! runner labels while the project declares hosted lanes). Pure over both trees; it reads no
-//! setting and writes nothing.
+//! change (`definitions/github/**`, the code repositories, gates and token grants of
+//! `project.toml`, the lane table's `runner` keys, `.github/workflows/bongos-*.yml`, and the
+//! files of a profile with runner labels while the project declares hosted lanes). Pure over
+//! both trees; it reads no setting and writes nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -142,6 +142,7 @@ pub(crate) fn is_hosted_text(path: &str) -> bool {
 const DEFINITIONS_PREFIX: &str = "definitions/";
 const CODE_REPOSITORY_TABLE: &str = "code_repository";
 const GATES_ARRAY: &str = "gates";
+const TOKEN_GRANTS_ARRAY: &str = "token_grants";
 const APPROVAL: &str = "only a person can change it; the owner's own commit is the approval";
 
 /// The refusal of a change to the one file `path` (from the repository root) judged as `author`,
@@ -163,8 +164,8 @@ pub fn hosted_settings_refusal(author: AuthorKind, path: &str) -> Option<String>
 }
 
 /// The `hosted-protected` verdict: a change judged as anything but a person is refused when it
-/// changes `definitions/github/**`, a `[code_repository.<name>]` table or `[[gates]]` of
-/// `project.toml`, a `runner` key of the lane table, a `.github/workflows/bongos-*.yml` file,
+/// changes `definitions/github/**`, a `[code_repository.<name>]` table, `[[gates]]` or
+/// `[[token_grants]]` of `project.toml`, a `runner` key of the lane table, a `.github/workflows/bongos-*.yml` file,
 /// or (only while either tree declares hosted lanes) any file of a profile with runner labels
 /// before or after the change. Each refusal names the path.
 pub(crate) fn hosted_protected(input: &HostedProtectedInput) -> CheckOutcome {
@@ -212,10 +213,16 @@ pub(crate) fn hosted_protected(input: &HostedProtectedInput) -> CheckOutcome {
                 if old.get(GATES_ARRAY) != now.get(GATES_ARRAY) {
                     refuse(&format!("{project_path} [[{GATES_ARRAY}]]"), "the gates");
                 }
+                if old.get(TOKEN_GRANTS_ARRAY) != now.get(TOKEN_GRANTS_ARRAY) {
+                    refuse(
+                        &format!("{project_path} [[{TOKEN_GRANTS_ARRAY}]]"),
+                        "the token grants",
+                    );
+                }
             }
             _ => refuse(
                 &project_path,
-                "a project file that does not parse (its code repositories and gates are protected)",
+                "a project file that does not parse (its code repositories, gates and token grants are protected)",
             ),
         }
     }

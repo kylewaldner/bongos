@@ -120,6 +120,23 @@ impl AuthorityDroppedHooks {
     }
 }
 
+/// Where values of `namespace` shown at `at` come from when the caller just read them fresh
+/// from the shared state. Under a remote authority a fresh read is the remote's, whatever the
+/// cache holds; otherwise the system says. No opened system is live.
+pub fn fresh_read_provenance(
+    system: Option<&dyn AuthoritySystem>,
+    namespace: &str,
+    at: UnixSeconds,
+) -> Provenance {
+    match system {
+        None => Provenance::Live,
+        Some(system) => match system.shared() {
+            SharedWrites::Remote(_) => Provenance::Remote { at },
+            SharedWrites::InTransaction => system.provenance(namespace),
+        },
+    }
+}
+
 /// A system that owns a project's shared state.
 pub trait AuthoritySystem: Send + Sync + 'static {
     /// The engine (this machine's bongos) the system was opened for.
@@ -147,6 +164,12 @@ pub trait AuthoritySystem: Send + Sync + 'static {
     /// (`None` inside when none did yet); `None` while it answers, and always for a system with
     /// no remote.
     fn remote_unreachable(&self) -> Option<Option<UnixSeconds>> {
+        None
+    }
+
+    /// The last failure of a refresh from the remote and when it happened (unix seconds); `None`
+    /// once a refresh succeeded, before any ran, and always for a system with no remote.
+    fn last_refresh_error(&self) -> Option<(UnixSeconds, String)> {
         None
     }
 
@@ -313,11 +336,12 @@ pub struct Swapped {
     pub versions: Vec<(RecordKey, Option<String>)>,
 }
 
-/// One entry added to an engine's ledger.
+/// Entries added to an engine's ledger in one write, oldest first. Each entry is its own ledger
+/// commit, so readers see the same rows whether they came in one append or many.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LedgerAppend {
     pub engine: EngineId,
-    pub entry: String,
+    pub entries: Vec<String>,
 }
 
 /// The ledgers of every engine as one read of the remote found them ([`SharedState::read_ledgers`]).

@@ -3,7 +3,6 @@
 //! start a task with no window. `worktrees` re-exports everything here.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -1810,9 +1809,9 @@ pub(crate) async fn resolve_sha(repository: &dyn GitRepository, branch: &str) ->
 /// Runs git with `args` in `directory` and returns its trimmed output, or its error output as
 /// the error.
 async fn run_git(git_binary: &Path, directory: &Path, args: &[&str]) -> Result<String> {
-    let output = util::command::new_command(git_binary)
+    let output = bongos_git::GitCommand::new(git_binary, &bongos_git::EnvPolicy::PLAIN)
         .current_dir(directory)
-        .args(args.iter().map(OsString::from))
+        .args(args)
         .output()
         .await
         .with_context(|| format!("running git {}", args.join(" ")))?;
@@ -1824,5 +1823,56 @@ async fn run_git(git_binary: &Path, directory: &Path, args: &[&str]) -> Result<S
             args.join(" "),
             String::from_utf8_lossy(&output.stderr).trim()
         ))
+    }
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::run_git;
+    use crate::hostile_fixture::{
+        assert_child_passes, decoy_git_dir, pair, repository, work_directory,
+    };
+
+    #[test]
+    fn a_task_worktree_is_made_in_the_work_repository_whatever_git_variables_are_inherited() {
+        if bongos_git::testing::in_hostile_child() {
+            let work = work_directory();
+            let git = which::which("git").unwrap();
+            let created = work.parent().unwrap().join("task-tree");
+            smol::block_on(async {
+                run_git(
+                    &git,
+                    &work,
+                    &[
+                        "worktree",
+                        "add",
+                        "-q",
+                        "-b",
+                        "task",
+                        created.to_str().unwrap(),
+                    ],
+                )
+                .await
+                .unwrap();
+                let top = run_git(&git, &created, &["rev-parse", "--show-toplevel"])
+                    .await
+                    .unwrap();
+                assert_eq!(std::fs::canonicalize(top).unwrap(), created);
+                let listed = run_git(&git, &work, &["worktree", "list", "--porcelain"])
+                    .await
+                    .unwrap();
+                assert!(listed.contains("task-tree"), "{listed}");
+            });
+            assert!(!decoy_git_dir().join("worktrees").exists());
+            return;
+        }
+        let (_temp, decoy, work) = pair();
+        repository(&decoy);
+        repository(&work);
+        assert_child_passes(
+            "worktrees_engine::hostile_tests::a_task_worktree_is_made_in_the_work_repository_whatever_git_variables_are_inherited",
+            &decoy,
+            &work,
+        );
     }
 }

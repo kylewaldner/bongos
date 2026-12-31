@@ -650,9 +650,9 @@ async fn a_landing_that_breaks_a_workflow_is_refused_and_a_started_run_is_not_to
         panic!("expected a refusal, got {result:?}");
     };
     assert!(
-        reasons
-            .iter()
-            .any(|reason| reason.contains("workflow review: node work, line ")),
+        reasons.iter().any(|reason| reason
+            .to_string()
+            .contains("workflow review: node work, line ")),
         "{reasons:?}"
     );
     assert_eq!(main_commit(&setup.repo), before);

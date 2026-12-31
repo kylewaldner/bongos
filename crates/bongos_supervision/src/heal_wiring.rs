@@ -54,11 +54,12 @@ use crate::SupervisionSettings;
 use crate::estimate_writer::EstimateWriter;
 use crate::heal_check::{CheckContext, CheckTrees, HealCheckWork};
 use crate::heal_coordinator::{Coordinator, CoordinatorSeams};
+use crate::heal_error::HealError;
 use crate::heal_handoff::TryEnd;
 use crate::heal_hub::{HealHub, HealHubGlobal};
 use crate::heal_landing::{ChangeNow, HealChange, HealLandingSeam, HealRunRecord};
 use crate::heal_notes::HealLearning;
-use crate::heal_recovery::{HealRecovery, HealerCopy, NO_WORKING_COPY};
+use crate::heal_recovery::{HealRecovery, HealerCopy};
 use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal_rows::change_digest;
 use crate::heal_seams::{
@@ -243,8 +244,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Runs a repository future (which spawns git or jj) to completion on this thread. These calls
+/// never run on the main thread.
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    futures::executor::block_on(future)
+    bongos_git::run_blocking(future)
 }
 
 impl HealContext {
@@ -702,7 +705,10 @@ impl HealContext {
                     }
                     let ended = !status.is_active() || status == RunStatus::Failed;
                     if result.is_ok() && ended {
-                        result = coordinator.heal_run_ended(&heal_id, &run).map(|_| ());
+                        result = coordinator
+                            .heal_run_ended(&heal_id, &run)
+                            .map(|_| ())
+                            .map_err(String::from);
                     }
                     result
                 }
@@ -999,16 +1005,13 @@ pub fn triage_text(state: &RunState) -> Option<String> {
 }
 
 /// The verified commit of `repo` (or the creation commit before one).
-fn shown_commit(repo: &ProjectRepo) -> Result<String, String> {
-    block_on(repo.shown_commit())
-        .map(|commit| commit.0)
-        .map_err(|error| format!("{error:#}"))
+fn shown_commit(repo: &ProjectRepo) -> Result<String, HealError> {
+    Ok(block_on(repo.shown_commit()).map(|commit| commit.0)?)
 }
 
-fn git(repo: &ProjectRepo, dir: &Path, args: &[&str]) -> Result<String, String> {
-    block_on(repo.git().run_raw(dir, args))
-        .map(|output| String::from_utf8_lossy(&output).into_owned())
-        .map_err(|error| format!("{error}"))
+fn git(repo: &ProjectRepo, dir: &Path, args: &[&str]) -> Result<String, HealError> {
+    let output = block_on(repo.git().run_raw(dir, args))?;
+    Ok(String::from_utf8_lossy(&output).into_owned())
 }
 
 /// The file `relative` of the definitions at `commit`; `None` when it has none.
@@ -1189,9 +1192,10 @@ impl HealBoundsSource for DefinitionBounds {
 /// The engine's acts, queued to the main thread; reads are taken here.
 struct QueuedEngine(Arc<HealContext>);
 
-fn node_key(key: &str) -> Result<NodeKey, String> {
-    key.parse::<NodeKey>()
-        .map_err(|_| format!("{key} is not a node key"))
+fn node_key(key: &str) -> Result<NodeKey, HealError> {
+    key.parse::<NodeKey>().map_err(|_| HealError::NotANodeKey {
+        key: key.to_string(),
+    })
 }
 
 impl HealEngine for QueuedEngine {
@@ -1273,16 +1277,22 @@ impl OverrunStops for EngineOverrunStops {
         run_id: &str,
         node_key_text: &str,
         stop: bongos_workflow_model::StopOptions,
-    ) -> Result<(), String> {
+    ) -> Result<(), HealError> {
         let key = node_key(node_key_text)?;
-        let engine = self
-            .0
-            .engine()
-            .ok_or_else(|| "no workflow engine runs in this process".to_string())?;
+        let engine = self.0.engine().ok_or(HealError::NoEngine)?;
         match engine.lifecycle().status(run_id) {
             Some(status) if status.is_active() => {}
-            Some(status) => return Err(format!("run {run_id} is {}", status.label())),
-            None => return Err(format!("there is no run {run_id}")),
+            Some(status) => {
+                return Err(HealError::RunNotActive {
+                    run: run_id.to_string(),
+                    status: status.label().to_string(),
+                });
+            }
+            None => {
+                return Err(HealError::NoRunToStop {
+                    run: run_id.to_string(),
+                });
+            }
         }
         let run = run_id.to_string();
         self.0.queue.run(move |cx| {
@@ -1342,8 +1352,11 @@ struct QueuedHealStart {
 }
 
 impl HealStart for QueuedHealStart {
-    fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), String> {
-        let request = self.starter.request(project, heal)?;
+    fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), HealError> {
+        let request = self
+            .starter
+            .request(project, heal)
+            .map_err(HealError::StartRefused)?;
         let context = self.context.clone();
         let project = project.to_string();
         let heal_id = heal.heal_id.clone();
@@ -1448,8 +1461,13 @@ impl HealRoll for HubRoll {
         }
         match self.0.repo(project).map(|repo| shown_commit(&repo)) {
             Some(Ok(commit)) => RerunCommit::Use(commit),
-            Some(Err(error)) => RerunCommit::Wait(error),
-            None => RerunCommit::Wait(format!("project {project} is not open here")),
+            Some(Err(error)) => RerunCommit::Wait(error.to_string()),
+            None => RerunCommit::Wait(
+                HealError::NotOpenHere {
+                    project: project.to_string(),
+                }
+                .to_string(),
+            ),
         }
     }
 
@@ -1474,10 +1492,10 @@ impl HealRoll for HubRoll {
 struct RepoCopies(Arc<HealContext>);
 
 impl RepoCopies {
-    fn repo(&self, project: &str) -> Result<ProjectRepo, String> {
-        self.0
-            .repo(project)
-            .ok_or_else(|| format!("this process does not hold the writer of project {project}"))
+    fn repo(&self, project: &str) -> Result<ProjectRepo, HealError> {
+        self.0.repo(project).ok_or_else(|| HealError::NotTheWriter {
+            project: project.to_string(),
+        })
     }
 }
 
@@ -1492,11 +1510,11 @@ fn healer_change(repo: &ProjectRepo, name: &str) -> Option<bongos_project_repo::
     .find(|row| row.name == name)
 }
 
-fn abandon(repo: &ProjectRepo, change_id: &str) -> Result<(), String> {
+fn abandon(repo: &ProjectRepo, change_id: &str) -> Result<(), HealError> {
     match block_on(repo.abandon_now(change_id, chrono::Utc::now())) {
         Ok(()) => Ok(()),
-        Err(AbandonRefused::Unknown(id)) => Err(format!("{NO_WORKING_COPY}: {id}")),
-        Err(error) => Err(error.to_string()),
+        Err(AbandonRefused::Unknown(id)) => Err(HealError::NoWorkingCopy(id)),
+        Err(error) => Err(HealError::Abandon(error)),
     }
 }
 
@@ -1512,8 +1530,8 @@ impl HealWorkingCopies for RepoCopies {
     fn abandon(&self, project: &str, name: &str) -> Result<(), String> {
         let repo = self.repo(project)?;
         let change =
-            healer_change(&repo, name).ok_or_else(|| format!("{NO_WORKING_COPY}: {name}"))?;
-        abandon(&repo, &change.change_id)
+            healer_change(&repo, name).ok_or_else(|| HealError::NoWorkingCopy(name.to_string()))?;
+        Ok(abandon(&repo, &change.change_id)?)
     }
 
     fn put_run_file(
@@ -1673,10 +1691,9 @@ pub const FAILURE_NOTES_FILE: &str = "heal-notes.md";
 
 impl HealLearning for RepoLearning {
     fn master_notes(&self, project: &str, path: &str) -> Result<Option<String>, String> {
-        let repo = self
-            .0
-            .repo(project)
-            .ok_or_else(|| format!("project {project} is not open here"))?;
+        let repo = self.0.repo(project).ok_or_else(|| HealError::NotOpenHere {
+            project: project.to_string(),
+        })?;
         let commit = shown_commit(&repo)?;
         Ok(definition_at(&repo, &commit, path))
     }
@@ -1701,10 +1718,10 @@ impl HealLearning for RepoLearning {
 struct RepoRecovery(Arc<HealContext>);
 
 impl RepoRecovery {
-    fn repo(&self, project: &str) -> Result<ProjectRepo, String> {
-        self.0
-            .repo(project)
-            .ok_or_else(|| format!("project {project} is not open here"))
+    fn repo(&self, project: &str) -> Result<ProjectRepo, HealError> {
+        self.0.repo(project).ok_or_else(|| HealError::NotOpenHere {
+            project: project.to_string(),
+        })
     }
 
     fn copy_of(&self, repo: &ProjectRepo, row: &bongos_project_repo::ChangeRow) -> HealerCopy {
@@ -1747,15 +1764,13 @@ impl HealRecovery for RepoRecovery {
                 state: Some(ChangeState::Open),
                 ..ChangeFilter::default()
             })
-            .map_err(|error| format!("{error:#}"))?;
+            .map_err(HealError::from)?;
         Ok(rows.iter().map(|row| self.copy_of(&repo, row)).collect())
     }
 
     fn healer_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, String> {
         let repo = self.repo(project)?;
-        let row = repo
-            .change(change_id)
-            .map_err(|error| format!("{error:#}"))?;
+        let row = repo.change(change_id).map_err(HealError::from)?;
         Ok(row
             .filter(|row| row.state == ChangeState::Open && row.author.kind() == AuthorKind::Healer)
             .map(|row| self.copy_of(&repo, &row)))
@@ -1763,16 +1778,14 @@ impl HealRecovery for RepoRecovery {
 
     fn change_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, String> {
         let repo = self.repo(project)?;
-        let row = repo
-            .change(change_id)
-            .map_err(|error| format!("{error:#}"))?;
+        let row = repo.change(change_id).map_err(HealError::from)?;
         Ok(row
             .filter(|row| repo.working_copy_path(&row.name).exists())
             .map(|row| self.copy_of(&repo, &row)))
     }
 
     fn abandon_change(&self, project: &str, change_id: &str) -> Result<(), String> {
-        abandon(&self.repo(project)?, change_id)
+        Ok(abandon(&self.repo(project)?, change_id)?)
     }
 }
 
@@ -1781,36 +1794,38 @@ impl HealRecovery for RepoRecovery {
 struct RepoLanding(Arc<HealContext>);
 
 impl RepoLanding {
-    fn repo(&self, project: &str) -> Result<ProjectRepo, String> {
-        self.0
-            .repo(project)
-            .ok_or_else(|| format!("project {project} is not open here"))
+    fn repo(&self, project: &str) -> Result<ProjectRepo, HealError> {
+        self.0.repo(project).ok_or_else(|| HealError::NotOpenHere {
+            project: project.to_string(),
+        })
     }
 }
 
 impl HealLandingSeam for RepoLanding {
-    fn run(&self, _project: &str, heal_run: &str) -> Result<HealRunRecord, String> {
-        let engine = self
-            .0
-            .engine()
-            .ok_or_else(|| "no workflow engine runs in this process".to_string())?;
+    fn run(&self, _project: &str, heal_run: &str) -> Result<HealRunRecord, HealError> {
+        let engine = self.0.engine().ok_or(HealError::NoEngine)?;
         let lifecycle = engine.lifecycle();
         let record = lifecycle
             .record(heal_run)
-            .ok_or_else(|| format!("the heal run {heal_run} has no record here"))?;
+            .ok_or_else(|| HealError::RunHasNoRecord {
+                run: heal_run.to_string(),
+            })?;
         let state = lifecycle
             .state(heal_run)
-            .ok_or_else(|| format!("the state of heal run {heal_run} cannot be read"))?;
+            .ok_or_else(|| HealError::RunStateUnreadable {
+                run: heal_run.to_string(),
+            })?;
         Ok(HealRunRecord {
             state,
             pass_limits: record.pass_limits.clone(),
         })
     }
 
-    fn change(&self, project: &str, heal_id: &str) -> Result<HealChange, String> {
+    fn change(&self, project: &str, heal_id: &str) -> Result<HealChange, HealError> {
         let repo = self.repo(project)?;
-        let row = healer_change(&repo, heal_id)
-            .ok_or_else(|| format!("the working copy of {heal_id} has no open change"))?;
+        let row = healer_change(&repo, heal_id).ok_or_else(|| HealError::NoOpenChange {
+            heal: heal_id.to_string(),
+        })?;
         let copy = repo.working_copy_path(&row.name);
         let master = definitions_at(&repo, &shown_commit(&repo)?);
         let files = file_changes(&master, &definitions_in(&copy));
@@ -1821,7 +1836,7 @@ impl HealLandingSeam for RepoLanding {
         })
     }
 
-    fn land(&self, project: &str, change_id: &str, meta: ChangeMeta) -> Result<(), String> {
+    fn land(&self, project: &str, change_id: &str, meta: ChangeMeta) -> Result<(), HealError> {
         let repo = self.repo(project)?;
         let change_id = change_id.to_string();
         self.0.queue.run(move |cx| {
@@ -1860,10 +1875,10 @@ impl HealLandingSeam for RepoLanding {
             .is_ok_and(|repo| !repo.landing_in_process(change_id))
     }
 
-    fn review_again(&self, _: &str, _: &ActiveHeal, change_id: &str) -> Result<(), String> {
-        Err(format!(
-            "the heal workflow has no review-only start, so the rebased change {change_id} is not reviewed again"
-        ))
+    fn review_again(&self, _: &str, _: &ActiveHeal, change_id: &str) -> Result<(), HealError> {
+        Err(HealError::NoReviewOnlyStart {
+            change: change_id.to_string(),
+        })
     }
 
     fn heal_run_alive(&self, project: &str, heal_id: &str) -> bool {
@@ -1905,18 +1920,19 @@ impl HealLandingSeam for RepoLanding {
 pub struct RepoHealCheck(pub Arc<HealContext>);
 
 impl RepoHealCheck {
-    fn project_of(&self, run: &str) -> Result<(String, ProjectRepo), String> {
-        let engine = self
-            .0
-            .engine()
-            .ok_or_else(|| "no workflow engine runs in this process".to_string())?;
+    fn project_of(&self, run: &str) -> Result<(String, ProjectRepo), HealError> {
+        let engine = self.0.engine().ok_or(HealError::NoEngine)?;
         let project = engine
             .run_project_id(run)
-            .ok_or_else(|| format!("heal run {run} has no project"))?;
+            .ok_or_else(|| HealError::RunHasNoProject {
+                run: run.to_string(),
+            })?;
         let repo = self
             .0
             .repo(&project)
-            .ok_or_else(|| format!("this process does not hold the writer of project {project}"))?;
+            .ok_or_else(|| HealError::NotTheWriter {
+                project: project.clone(),
+            })?;
         Ok((project, repo))
     }
 }
@@ -2031,7 +2047,7 @@ impl HealCheckWork for RepoHealCheck {
         };
         let project = match self.project_of(run) {
             Ok((project, _)) => project,
-            Err(why) => return no_verdict(why),
+            Err(why) => return no_verdict(why.to_string()),
         };
         // The bench is made on the main thread; the cases run here, on the check's own thread.
         let (sender, receiver) = std::sync::mpsc::channel();

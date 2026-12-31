@@ -4,9 +4,9 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use bongos_confine::private_git::{MARKER, PrivateGit, RecoverOutcome, prepare, recover};
+use bongos_test_support::git::Isolation;
 use bongos_workflow::builtin_merge::MergeStyle;
 use bongos_workflow::worktrees::run_branch_name;
 use gpui::TestAppContext;
@@ -45,7 +45,8 @@ fn plant_canaries(dir: &Path, canary: &Path) {
 /// The pid of a child process that has exited and been reaped.
 #[allow(clippy::disallowed_methods)]
 fn dead_pid() -> u32 {
-    let mut child = Command::new("git")
+    let mut child = Isolation::new()
+        .command_in(&std::env::temp_dir())
         .arg("--version")
         .stdout(std::process::Stdio::null())
         .spawn()

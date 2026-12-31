@@ -1,7 +1,7 @@
 //! The needs of one pass: what only a person can answer, gathered from what the pass read.
 //!
 //! [`collect`] is pure: every input, the clock included, is passed in through [`NeedInputs`].
-//! It finds six kinds of need ([`NeedKind`]):
+//! It finds seven kinds of need ([`NeedKind`]):
 //!
 //! - needs you: a task record kept halted whose note no fix item holds, or held by a fix item
 //!   only a person can answer;
@@ -9,14 +9,19 @@
 //! - verify failed: the verify record says the verify failed (one need, the failing checks as
 //!   its evidence);
 //! - dispatch held: the plan holds dispatch because the verify has not passed while the verify
-//!   record did not fail (no record, or a verified file changed), and a pause still running
-//!   past its limit;
+//!   record did not fail (no record, or a verified file changed), a pause still running past its
+//!   limit, and a kind held because its runs failed before claiming work (or because the provider
+//!   refused to start its run), one need per kind;
 //! - watcher: a hard watcher line the pass may not cancel (`cancel` off), or a deadline overrun;
 //! - job time limit: an open or claimed fix item whose stop is a run that hit the job time limit
-//!   (with `github_lanes.run_reporting` on); several stops folded into one item are one need.
+//!   (with `github_lanes.run_reporting` on); several stops folded into one item are one need;
+//! - stale claim: a fix item claimed longer than a hosted job can run
+//!   (`timing.provider_job_limit_minutes` plus `timing.unknown_run_grace_minutes`), which no
+//!   pass gave back (a desktop holder, or a run the pass cannot judge).
 //!
-//! Automatic stops (a run the pass cancels), problems self-healing answers, killed jobs and
-//! stall retries are never needs.
+//! Automatic stops (a run the pass cancels), problems self-healing answers, a single killed job
+//! and stall retries are never needs; jobs that keep failing before a claim are, once their kind
+//! is held (`timing.max_failed_starts`).
 //!
 //! [`Collected::complete`] names the kinds the read saw whole: a kind left out of it may have
 //! needs the pass could not see, so an open alert of that kind is never closed on this pass.
@@ -26,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::acted::ActedBy;
 use bongos_hosted_model::alerts::{Need, NeedKind, PAUSE_OVER_LIMIT, VERIFY_SUBJECT, format_utc};
-use bongos_hosted_model::dispatch::{Hold, PauseInput};
+use bongos_hosted_model::dispatch::{Hold, KindHold, KindHoldReason, PauseInput, workflow_file};
 use bongos_hosted_model::healing::is_time_limit;
 use bongos_hosted_model::note::{HostedNote, HostedRun};
 use bongos_project_repo_model::authority::RecordKey;
@@ -114,6 +119,8 @@ pub struct FixItem {
     pub run: Option<String>,
     /// The name of that run, when the item names it.
     pub run_name: Option<String>,
+    /// When the item was claimed, in unix seconds, while it is claimed and the time is known.
+    pub claimed_at: Option<u64>,
 }
 
 /// One line a watcher said this pass.
@@ -167,6 +174,8 @@ pub struct NeedInputs<'a> {
     pub watch_complete: bool,
     /// Whether a run at the job time limit is reported (`github_lanes.run_reporting`).
     pub time_limits: bool,
+    /// The kinds the plan held by their own runs' failures.
+    pub kind_holds: &'a [KindHold],
 }
 
 /// The needs of one pass, and the kinds the pass saw whole.
@@ -657,25 +666,81 @@ fn time_limits(items: &[FixItem], needs: &mut Vec<Need>) {
     }
 }
 
+/// The age past which a claimed fix item is stale, in seconds: the provider's job limit plus the
+/// grace for a run the provider does not list. No hosted run holds an item that long.
+fn stale_claim_bound(settings: &HostedSettings) -> u64 {
+    (u64::from(settings.timing.provider_job_limit_minutes)
+        + u64::from(settings.timing.unknown_run_grace_minutes))
+        * 60
+}
+
+/// A need for each claimed fix item whose claim is older than [`stale_claim_bound`]; an item
+/// with no known claim time is never stale.
+fn stale_claims(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>) {
+    let bound = stale_claim_bound(input.settings);
+    for item in items.iter().filter(|item| item.state == FixState::Claimed) {
+        let Some(at) = item.claimed_at else {
+            continue;
+        };
+        let age = input.now.saturating_sub(at);
+        if age <= bound {
+            continue;
+        }
+        needs.push(
+            Need::new(
+                NeedKind::StaleClaim,
+                item.name.clone(),
+                format!(
+                    "Fix {} has been claimed for {} minutes, longer than a hosted job can run",
+                    item.name,
+                    age / 60
+                ),
+                vec![
+                    format!("claimed: {}", format_utc(at)),
+                    format!("bound: {} minutes", bound / 60),
+                ],
+                queue_close(&item.name),
+            )
+            .with_window(QUEUE_CLOSE_ROUTE),
+        );
+    }
+}
+
+/// The need a failed verify record makes.
+fn verify_failed_need(record: &VerifyRecord) -> Need {
+    let evidence = record
+        .checks
+        .iter()
+        .filter(|check| !check.passed)
+        .map(|check| format!("{}: {}", check.name, check.reason))
+        .collect();
+    Need::new(
+        NeedKind::VerifyFailed,
+        VERIFY_SUBJECT,
+        "The verify run of the hosted files failed",
+        evidence,
+        "bongos github set-up",
+    )
+    .with_window(SET_UP_ROUTE)
+}
+
+/// What the verify job itself knows: the failed-verify need when `record` failed, and only that
+/// kind seen whole, so a pass closes the failed-verify issue and no other kind's.
+pub fn verify_collected(record: &VerifyRecord) -> Collected {
+    Collected {
+        needs: if record.passed {
+            Vec::new()
+        } else {
+            vec![verify_failed_need(record)]
+        },
+        complete: BTreeSet::from([NeedKind::VerifyFailed]),
+    }
+}
+
 fn verify(input: &NeedInputs, needs: &mut Vec<Need>) {
     let failed = input.verify_failed.filter(|record| !record.passed);
     if let Some(record) = failed {
-        let evidence = record
-            .checks
-            .iter()
-            .filter(|check| !check.passed)
-            .map(|check| format!("{}: {}", check.name, check.reason))
-            .collect();
-        needs.push(
-            Need::new(
-                NeedKind::VerifyFailed,
-                VERIFY_SUBJECT,
-                "The verify run of the hosted files failed",
-                evidence,
-                "bongos github set-up",
-            )
-            .with_window(SET_UP_ROUTE),
-        );
+        needs.push(verify_failed_need(record));
         return;
     }
     // A failed verify is told once, as a failed verify; only a hold with no failure behind it is
@@ -727,6 +792,37 @@ fn pause(input: &NeedInputs, needs: &mut Vec<Need>) {
         "bongos github clear-pause",
     );
     needs.push(routed(need, clear_pause_route(WINDOW_ROUTES)));
+}
+
+fn kind_holds(input: &NeedInputs, needs: &mut Vec<Need>) {
+    for hold in input.kind_holds {
+        let file = workflow_file(&hold.kind);
+        let (reason, clear) = match hold.reason {
+            KindHoldReason::FailedBeforeClaim => (
+                format!(
+                    "Kind {} is held: its runs keep failing before they claim work",
+                    hold.kind
+                ),
+                format!(
+                    "gh run list --workflow {file}; once fixed, gh workflow run {file} -f slot=1"
+                ),
+            ),
+            KindHoldReason::AuthRefused => (
+                format!(
+                    "The provider refused to start a run of kind {}: authentication",
+                    hold.kind
+                ),
+                "check the dispatcher's actions token".to_string(),
+            ),
+        };
+        needs.push(Need::new(
+            NeedKind::DispatchHeld,
+            format!("kind-{}", hold.kind),
+            reason,
+            vec![hold.text()],
+            clear,
+        ));
+    }
 }
 
 fn watchers(input: &NeedInputs, needs: &mut Vec<Need>) {
@@ -784,6 +880,7 @@ pub fn collect(input: &NeedInputs) -> Collected {
             complete.remove(&NeedKind::NeedsYou);
             complete.remove(&NeedKind::RepairExhausted);
             complete.remove(&NeedKind::TimeLimit);
+            complete.remove(&NeedKind::StaleClaim);
             None
         }
         None => None,
@@ -806,9 +903,11 @@ pub fn collect(input: &NeedInputs) -> Collected {
         if input.time_limits {
             time_limits(items, &mut needs);
         }
+        stale_claims(input, items, &mut needs);
     }
     verify(input, &mut needs);
     pause(input, &mut needs);
+    kind_holds(input, &mut needs);
     watchers(input, &mut needs);
 
     needs.sort_by(|a, b| (a.kind, &a.subject).cmp(&(b.kind, &b.subject)));

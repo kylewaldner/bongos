@@ -470,6 +470,7 @@ impl ConfigurationView {
                 cx,
                 "xai-0000000000000000000000000000000000000000000000000",
             )
+            .tab_index(0)
             .label("API key")
         });
 
@@ -597,7 +598,10 @@ impl Render for ConfigurationView {
             if api_url == XAI_API_URL {
                 "API key configured".to_string()
             } else {
-                format!("API key configured for {}", api_url)
+                format!(
+                    "API key configured for {}",
+                    language_model::url_host(&api_url)
+                )
             }
         };
 

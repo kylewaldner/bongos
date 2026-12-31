@@ -433,7 +433,7 @@ impl ConfigurationView {
         }));
 
         Self {
-            api_key_editor: cx.new(|cx| InputField::new(window, cx, "AIzaSy...")),
+            api_key_editor: cx.new(|cx| InputField::new(window, cx, "AIzaSy...").tab_index(0)),
             target_agent,
             state,
             load_credentials_task,
@@ -490,7 +490,10 @@ impl Render for ConfigurationView {
             if api_url == google_ai::API_URL {
                 "API key configured".to_string()
             } else {
-                format!("API key configured for {}", api_url)
+                format!(
+                    "API key configured for {}",
+                    language_model::url_host(&api_url)
+                )
             }
         };
 

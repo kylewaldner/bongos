@@ -88,6 +88,29 @@ pub fn set_engine_only_secrets(names: impl IntoIterator<Item = String>) {
         names.into_iter().filter(|name| !name.is_empty()).collect();
 }
 
+/// Variables no process a profile check starts may inherit, such as the alert token of a verify
+/// job (the engine reads it in-process; project scripts never need it).
+static WITHHELD_FROM_CHECKS: RwLock<BTreeSet<String>> = RwLock::new(BTreeSet::new());
+
+/// Adds `names` to the variables withheld from the processes of profile checks; an empty name is
+/// ignored.
+pub fn withhold_from_checks(names: impl IntoIterator<Item = String>) {
+    WITHHELD_FROM_CHECKS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend(names.into_iter().filter(|name| !name.is_empty()));
+}
+
+/// The variables withheld from the processes of profile checks ([`withhold_from_checks`]).
+pub fn withheld_from_checks() -> Vec<String> {
+    WITHHELD_FROM_CHECKS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .cloned()
+        .collect()
+}
+
 /// Whether `name` is a variable only the engine may hold: a declared engine-only secret or one
 /// of the fixed names.
 pub fn is_engine_only_secret(name: &str) -> bool {
@@ -141,14 +164,18 @@ fn follow_checkouts(checkouts: Checkouts, cx: &mut gpui::App) {
         *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
         let open = bongos_work::OpenProjectRepos::global(cx);
         let open_ships = open.clone();
+        let open_named = open.clone();
         crate::repo_access::set_open_declared(move || open_declared_access(&open));
         crate::repo_access::set_open_ships(move || open_declared_ships(&open_ships));
+        crate::repo_access::set_open_named(move || with_named_tokens(&open_named.list()));
         crate::repo_access::set_declared(declared_access(cx));
         crate::repo_access::set_ships(repository_ships(cx));
+        crate::repo_access::set_named(listed_with_named_tokens(cx));
         cx.observe_global::<::settings::SettingsStore>(move |cx| {
             *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
             crate::repo_access::set_declared(declared_access(cx));
             crate::repo_access::set_ships(repository_ships(cx));
+            crate::repo_access::set_named(listed_with_named_tokens(cx));
         })
         .detach();
     }
@@ -178,13 +205,35 @@ fn declared_access(cx: &gpui::App) -> Vec<crate::repo_access::RepoAccess> {
     if bongos_work::WorkSettings::try_get(cx).is_none() {
         return Vec::new();
     }
-    bongos_work::repositories_engine::RepositorySource::all(cx)
+    let open = declared_access_of(&bongos_work::OpenProjectRepos::listed(cx));
+    settings_access(
+        bongos_work::repositories_engine::RepositorySource::all(cx),
+        &open,
+    )
+}
+
+/// The entries of `repositories` (the settings merged with the open projects' declarations) that
+/// have a URL and a token, each with the other tokens `open` (those declarations, read now) gives
+/// its name with the same default, so the snapshot still tells them apart after the project closes.
+pub(crate) fn settings_access(
+    repositories: Vec<bongos_work::settings::Repository>,
+    open: &[crate::repo_access::RepoAccess],
+) -> Vec<crate::repo_access::RepoAccess> {
+    repositories
         .into_iter()
         .filter_map(|repository| {
+            let url = repository.url?;
+            let token = repository.token?;
+            let other_tokens = open
+                .iter()
+                .find(|declared| declared.name == repository.name && declared.token == token)
+                .map(|declared| declared.other_tokens.clone())
+                .unwrap_or_default();
             Some(crate::repo_access::RepoAccess {
                 name: repository.name,
-                url: repository.url?,
-                token: repository.token?,
+                url,
+                token,
+                other_tokens,
             })
         })
         .collect()
@@ -219,13 +268,47 @@ fn open_declared_ships(open: &bongos_work::OpenProjectRepos) -> Vec<(String, boo
     found
 }
 
+/// The repositories with named tokens that the listed projects declare, as the settings are read.
+fn listed_with_named_tokens(cx: &gpui::App) -> Vec<String> {
+    use ::settings::Settings as _;
+    if bongos_work::WorkSettings::try_get(cx).is_none() {
+        return Vec::new();
+    }
+    with_named_tokens(&bongos_work::OpenProjectRepos::listed(cx))
+}
+
+/// The names of the repositories the projects `loaded` declare with a `tokens` table: their
+/// other tokens are known only when [`declared_access_of`] keeps them.
+fn with_named_tokens(loaded: &[Arc<bongos_project_repo::LoadedProject>]) -> Vec<String> {
+    let mut named: Vec<String> = Vec::new();
+    for loaded in loaded {
+        let Some(project) = loaded.definitions().project.clone() else {
+            continue;
+        };
+        for declared in bongos_project_repo_model::declared_repositories(&project) {
+            if !declared.named_tokens.is_empty() && !named.contains(&declared.name) {
+                named.push(declared.name);
+            }
+        }
+    }
+    named
+}
+
 /// The repositories with a URL and a token that the projects open in `open` declare now, the first
 /// declaration of a name winning.
 pub(crate) fn open_declared_access(
     open: &bongos_work::OpenProjectRepos,
 ) -> Vec<crate::repo_access::RepoAccess> {
+    declared_access_of(&open.list())
+}
+
+/// The repositories with a URL and a token that the projects `loaded` declare, the first
+/// declaration of a name winning, each with the secrets of its other tokens.
+fn declared_access_of(
+    loaded: &[Arc<bongos_project_repo::LoadedProject>],
+) -> Vec<crate::repo_access::RepoAccess> {
     let mut found: Vec<crate::repo_access::RepoAccess> = Vec::new();
-    for loaded in open.list() {
+    for loaded in loaded {
         let Some(project) = loaded.definitions().project.clone() else {
             continue;
         };
@@ -236,10 +319,17 @@ pub(crate) fn open_declared_access(
             if declared.url.is_empty() || found.iter().any(|known| known.name == declared.name) {
                 continue;
             }
+            let other_tokens = declared
+                .named_tokens
+                .iter()
+                .filter(|named| !named.default && named.secret != token)
+                .map(|named| named.secret.clone())
+                .collect();
             found.push(crate::repo_access::RepoAccess {
                 name: declared.name,
                 url: declared.url,
                 token,
+                other_tokens,
             });
         }
     }
@@ -828,6 +918,28 @@ impl WaitNode {
                 format!("`with.env` cannot pass the engine-only secret {name}"),
             ));
         }
+        // The node's chosen token of the task repository; a token the run does not hold fails
+        // the node before any pass starts.
+        let tokens = crate::token_policy::node_edits_for(binding, start.definition, &key.node)
+            .map_err(|refusal| refusal.failure(key))?;
+        // While `workflows.scoped_tokens` is on, `with.env` passes no token but that one.
+        let grants = &binding.setup.token_grants;
+        let declared_access = match grants {
+            crate::token_policy::TokenGrants::Off => Vec::new(),
+            _ => crate::repo_access::declared(),
+        };
+        let profile_edits = binding.setup.env_edits();
+        if let Some(token) = names.iter().find_map(|name| {
+            crate::token_policy::token_in_with_env(
+                name,
+                &profile_edits,
+                &declared_access,
+                grants,
+                &tokens.chosen,
+            )
+        }) {
+            return Err(invalid(key, format!("`with.env` cannot pass {token}")));
+        }
         let mut env = BTreeMap::new();
         let gh_vars = if condition.uses_gh() { GH_VARS } else { &[] };
         for name in BASE_VARS
@@ -842,6 +954,7 @@ impl WaitNode {
             }
         }
         if condition.uses_gh() {
+            // The node's chosen token of the task repository, read in place of its default.
             let declared = crate::repo_access::declared();
             let access =
                 crate::repo_access::task_access(&declared, &binding.setup.repositories, &|| {
@@ -851,6 +964,7 @@ impl WaitNode {
                 &mut env,
                 &declared,
                 access.as_ref(),
+                &tokens.chosen,
                 &*self.vars,
             );
         }

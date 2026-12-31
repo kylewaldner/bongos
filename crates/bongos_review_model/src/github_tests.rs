@@ -401,6 +401,11 @@ fn classifies_other_failures_with_trimmed_text() {
         GhError::Other("something odd happened".to_string())
     );
     assert!(matches!(classify(None, "something odd"), GhError::Other(_)));
+    // A server error is no offline GitHub here.
+    assert_eq!(
+        classify(Some(1), "HTTP 502: Bad Gateway\n"),
+        GhError::Other("HTTP 502: Bad Gateway".to_string())
+    );
 }
 
 #[test]
@@ -431,4 +436,64 @@ fn errors_map_to_cli_statuses() {
 #[test]
 fn the_github_trait_is_object_safe() {
     fn _assert(_: &dyn GitHub) {}
+}
+
+#[test]
+fn every_phrase_of_a_class_gives_that_error() {
+    let missing = [
+        "executable file not found",
+        "command not found",
+        "no such file or directory",
+    ];
+    let logged_out = [
+        "gh auth login",
+        "not logged in",
+        "authentication required",
+        "bad credentials",
+        "http 401",
+    ];
+    let offline = [
+        "could not resolve host",
+        "dial tcp",
+        "timeout",
+        "timed out",
+        "connection refused",
+        "network is unreachable",
+        "no route to host",
+        "tls handshake",
+        "connection reset",
+        "temporary failure in name resolution",
+        "error connecting to",
+        "no such host",
+        "i/o timeout",
+    ];
+    let not_found = ["http 404", "not found", "could not resolve to a"];
+    for phrase in missing {
+        assert_eq!(classify(Some(127), phrase), GhError::Missing, "{phrase}");
+        assert_eq!(
+            classify(Some(127), &phrase.to_uppercase()),
+            GhError::Missing,
+            "{phrase}"
+        );
+    }
+    for phrase in logged_out {
+        assert_eq!(classify(Some(1), phrase), GhError::LoggedOut, "{phrase}");
+    }
+    for phrase in offline {
+        assert_eq!(classify(Some(1), phrase), GhError::Offline, "{phrase}");
+    }
+    for phrase in not_found {
+        assert_eq!(classify(Some(1), phrase), GhError::NotFound, "{phrase}");
+    }
+    assert_eq!(
+        classify(
+            Some(1),
+            "dial tcp: lookup api.github.com: no such host: not found"
+        ),
+        GhError::Offline
+    );
+    assert_eq!(
+        classify(Some(1), "no such host, repository not found"),
+        GhError::Offline
+    );
 }

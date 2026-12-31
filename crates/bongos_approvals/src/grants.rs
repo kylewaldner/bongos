@@ -19,9 +19,7 @@ use anyhow::Result;
 use bongos_approvals_model::{
     ApprovalGrant, ApprovalSigner as _, AuthorKind, GrantScope, SignError, SignedGrant,
 };
-use bongos_project_repo::{
-    APPROVAL_GRANTS_NAMESPACE, APPROVALS_DEFERRED, ProjectRepo, RepoCommand,
-};
+use bongos_project_repo::{APPROVAL_GRANTS_NAMESPACE, ProjectRepo, RepoCommand, RepoError};
 use bongos_work_model::PersonAtKeyboard;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use futures::FutureExt as _;
@@ -168,7 +166,7 @@ pub enum GrantError {
     #[error("the host did not take the grant: {0}")]
     Send(String),
     /// The project's authority gives approvals elsewhere.
-    #[error("{APPROVALS_DEFERRED}")]
+    #[error("{}", RepoError::ApprovalsDeferred)]
     Deferred,
 }
 

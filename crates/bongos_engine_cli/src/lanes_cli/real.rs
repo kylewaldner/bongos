@@ -21,7 +21,37 @@ use super::{
     RequestError, Session, StartFailure, Writer, WriterInfo,
 };
 
-const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a host started from a checkout may probe the checkout's remote before naming
+/// itself: `REMOTE_PROBE_TIMEOUT` in `bongos_engine_host::checkout` (kept equal by hand, as
+/// this crate does not depend on the host).
+pub(crate) const CHECKOUT_PROBE_LIMIT: Duration = Duration::from_secs(30);
+/// How long a host started from a checkout may wait for the checkout to be ready before
+/// naming itself: `READINESS_TIMEOUT` in `bongos_engine_host::checkout` (kept equal by hand).
+pub(crate) const CHECKOUT_READINESS_LIMIT: Duration = Duration::from_secs(120);
+/// How long the host may take to open the project once the checkout is ready:
+/// `OPEN_TIMEOUT` in `bongos_engine_start::engine_host`. It must be kept equal to that by
+/// hand, as this crate does not depend on it.
+pub(crate) const CHECKOUT_OPEN_LIMIT: Duration = Duration::from_secs(120);
+/// What a checkout start waits beyond the host's own limits, for its process start, git
+/// time and the rest of its start.
+const CHECKOUT_START_MARGIN: Duration = Duration::from_secs(60);
+
+/// How long a start waits for the host to become the live writer: the setting (or
+/// [`DEFAULT_START_TIMEOUT`], the handover wait); for a host started from a checkout, that
+/// wait plus what the host may take before naming itself: its probe, readiness and project
+/// open limits, and a margin.
+pub(crate) fn host_start_wait(setting: Option<Duration>, checkout: bool) -> Duration {
+    let wait = setting.unwrap_or(DEFAULT_START_TIMEOUT);
+    if checkout {
+        wait + CHECKOUT_PROBE_LIMIT
+            + CHECKOUT_OPEN_LIMIT
+            + CHECKOUT_READINESS_LIMIT
+            + CHECKOUT_START_MARGIN
+    } else {
+        wait
+    }
+}
 const POLL: Duration = Duration::from_millis(25);
 /// How long a caller waits for the writer that refused a started host to announce itself.
 const EXITED_GRACE: Duration = Duration::from_secs(2);
@@ -110,11 +140,16 @@ pub(crate) fn cached_settings(cell: &OnceLock<Value>, read: impl Fn() -> Option<
     }
 }
 
-fn start_timeout() -> Duration {
+/// The user's `lanes.host.start_timeout_seconds`, when set and positive.
+fn start_timeout_setting() -> Option<Duration> {
     user_settings()["lanes"]["host"]["start_timeout_seconds"]
         .as_f64()
         .filter(|seconds| *seconds > 0.0)
-        .map_or(DEFAULT_START_TIMEOUT, Duration::from_secs_f64)
+        .map(Duration::from_secs_f64)
+}
+
+fn start_timeout() -> Duration {
+    start_timeout_setting().unwrap_or(DEFAULT_START_TIMEOUT)
 }
 
 fn host_file(project: &ProjectRef) -> Option<(HostInfo, bool)> {
@@ -169,15 +204,12 @@ impl Machine for RealEnv {
     }
 
     // One short `git show` before the word's process starts, as `main_profile_files` reads.
-    #[allow(clippy::disallowed_methods)]
     fn checkout_under_github(&self, project: &ProjectRef) -> Option<bool> {
         let checkout = project.checkout.as_deref()?;
-        let output = std::process::Command::new("git")
-            .arg("-C")
-            .arg(checkout)
+        let output = bongos_git::GitCommand::new("git", &bongos_git::EnvPolicy::PLAIN)
+            .current_dir(checkout)
             .args(["show", &format!("main:{DEFINITIONS_DIR}/project.toml")])
-            .stdin(Stdio::null())
-            .output()
+            .output_blocking()
             .ok()
             .filter(|output| output.status.success())?;
         super::names_github_authority(&String::from_utf8_lossy(&output.stdout))
@@ -282,7 +314,7 @@ impl Writer for RealEnv {
             reason,
             hand_over,
             &log,
-            start_timeout(),
+            host_start_wait(start_timeout_setting(), project.checkout.is_some()),
             EXITED_GRACE,
         )
     }
@@ -397,15 +429,12 @@ pub(crate) fn engine_host_args(project: &ProjectRef) -> Vec<std::ffi::OsString> 
 
 /// The folder name and text of each `profile.toml` of `definitions/profiles` on the `main` of
 /// `checkout`, read with git; none when git cannot list the folder.
-#[allow(clippy::disallowed_methods)]
 fn main_profile_files(checkout: &Path) -> Vec<(String, String)> {
     let git = |args: &[&str]| {
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(checkout)
+        bongos_git::GitCommand::new("git", &bongos_git::EnvPolicy::PLAIN)
+            .current_dir(checkout)
             .args(args)
-            .stdin(Stdio::null())
-            .output()
+            .output_blocking()
             .ok()
             .filter(|output| output.status.success())
             .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
@@ -430,18 +459,15 @@ fn main_profile_files(checkout: &Path) -> Vec<(String, String)> {
 /// The checkout at `dir`: its real path and the project id in `definitions/project.toml` on
 /// its `main`, read with git. `None` when `dir` is no directory, git cannot read the file, or
 /// the file names no id.
-#[allow(clippy::disallowed_methods)]
 pub(crate) fn checkout_info(dir: &Path) -> Option<CheckoutInfo> {
     let path = std::fs::canonicalize(dir).ok()?;
     if !path.is_dir() {
         return None;
     }
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&path)
+    let output = bongos_git::GitCommand::new("git", &bongos_git::EnvPolicy::PLAIN)
+        .current_dir(&path)
         .args(["show", "main:definitions/project.toml"])
-        .stdin(Stdio::null())
-        .output()
+        .output_blocking()
         .ok()?;
     if !output.status.success() {
         return None;
@@ -523,11 +549,40 @@ pub(crate) fn start_host_process(
             }
         }
         if Instant::now() >= deadline {
+            // The host may have named itself since the last check.
+            if let Some((file, true)) = host_file(project)
+                && file.moving.is_none()
+                && (!hand_over || file.mode == HostMode::Host)
+            {
+                return Ok(writer_of(&file));
+            }
+            // A host left running would contend with the next start for the writer.
+            stop_host(&mut child);
             return Err(failure(format!(
-                "the engine host did not start within {}s",
-                timeout.as_secs_f64()
+                "the engine host did not start within {}s{}",
+                timeout.as_secs_f64(),
+                if project.checkout.is_some() {
+                    " (a start from a checkout)"
+                } else {
+                    ""
+                }
             )));
         }
+        std::thread::sleep(POLL);
+    }
+}
+
+/// How long a start that gave up on its host waits for that host to exit once killed.
+const KILL_REAP_BOUND: Duration = Duration::from_secs(5);
+
+/// Kills the host `child` (its whole process group) and reaps it, waiting up to
+/// [`KILL_REAP_BOUND`] for it to exit.
+fn stop_host(child: &mut util::process::Child) {
+    if child.kill().is_err() {
+        return;
+    }
+    let bound = Instant::now() + KILL_REAP_BOUND;
+    while !matches!(child.try_status(), Ok(Some(_)) | Err(_)) && Instant::now() < bound {
         std::thread::sleep(POLL);
     }
 }

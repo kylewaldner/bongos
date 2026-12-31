@@ -395,8 +395,14 @@ impl WriterParticipant for PoolsParticipant {
                                 let changed = changed.clone();
                                 Rc::new(move |texts: &CommitTexts| {
                                     changed(texts);
-                                    *commit_hosted.borrow_mut() =
-                                        hosted_settings_of(texts.hosted.as_deref());
+                                    let hosted = hosted_settings_of(texts.hosted.as_deref());
+                                    triggers.set_hosted_trigger_runner(hosted_trigger_runner_of(
+                                        texts.lanes.as_deref(),
+                                        hosted
+                                            .as_ref()
+                                            .and_then(|hosted| hosted.trigger_kind.as_deref()),
+                                    ));
+                                    *commit_hosted.borrow_mut() = hosted;
                                     triggers.set_text(&texts.triggers);
                                     // A newly declared condition stores its value now, without
                                     // firing.
@@ -690,19 +696,25 @@ pub(crate) fn remote_pool_store(
 }
 
 /// The queues of this engine on `remote`. Another engine's items show as stale after
-/// [`DEFAULT_LOCK_EXPIRY_SECONDS`], as its pool holds do.
+/// [`DEFAULT_LOCK_EXPIRY_SECONDS`], as its pool holds do. On a hosted engine each item it takes
+/// records the hosted run of this process's environment.
 pub(crate) fn remote_queue_store(
     remote: RemoteAuthority,
     background: &gpui::BackgroundExecutor,
 ) -> RemoteQueueStore {
-    RemoteQueueStore::new(
+    let hosted = remote.engine.is_hosted();
+    let store = RemoteQueueStore::new(
         remote.engine,
         remote.state,
         system_seconds(),
         remote.retry,
         Arc::new(ExecutorWaiter::new(background.clone())),
         DEFAULT_LOCK_EXPIRY_SECONDS,
-    )
+    );
+    if hosted {
+        store.set_hosted_run(bongos_hosted_model::note::HostedRun::from_env());
+    }
+    store
 }
 
 /// The wall clock in Unix seconds.
@@ -763,6 +775,42 @@ pub(crate) fn hosted_settings_of(
     text: Option<&str>,
 ) -> Option<bongos_hosted_model::HostedSettings> {
     bongos_hosted_model::HostedSettings::parse(text?).ok()
+}
+
+/// The runner label of the lane kind `trigger_kind` in the lane table `lanes` (the implicit table
+/// when absent); `None` when no kind is named, the table does not parse, or the kind is local.
+pub(crate) fn hosted_trigger_runner_of(
+    lanes: Option<&str>,
+    trigger_kind: Option<&str>,
+) -> Option<String> {
+    let kind = trigger_kind?;
+    let table = match lanes {
+        Some(text) => {
+            bongos_lanes_model::parse_accepting(text, &crate::references::LANE_TABLE_KEYS).ok()?
+        }
+        None => bongos_lanes_model::LaneTable::implicit(),
+    };
+    let declared = table.kinds.iter().find(|declared| declared.name == kind)?;
+    declared.runner.as_ref().map(|label| label.value.clone())
+}
+
+#[cfg(test)]
+mod hosted_trigger_runner_tests {
+    use super::hosted_trigger_runner_of;
+
+    const TABLE: &str = "schema = 1\n\n[[kind]]\nname = \"gh\"\ncount = 1\nrunner = \"hosted-1\"\n\n[[kind]]\nname = \"local\"\ncount = 1\n";
+
+    #[test]
+    fn a_hosted_kind_names_its_runner_and_others_none() {
+        assert_eq!(
+            hosted_trigger_runner_of(Some(TABLE), Some("gh")),
+            Some("hosted-1".to_string())
+        );
+        assert_eq!(hosted_trigger_runner_of(Some(TABLE), Some("local")), None);
+        assert_eq!(hosted_trigger_runner_of(Some(TABLE), Some("nope")), None);
+        assert_eq!(hosted_trigger_runner_of(Some(TABLE), None), None);
+        assert_eq!(hosted_trigger_runner_of(None, Some("gh")), None);
+    }
 }
 
 /// Reads [`CommitTexts`] of a commit.

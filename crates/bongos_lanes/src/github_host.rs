@@ -50,7 +50,7 @@ use bongos_hosted::progress::{
 };
 use bongos_hosted::requirements::{PresenceOptions, repo_ref_of_url};
 use bongos_hosted::triggers::{HostedTriggers, TriggerEffects, TriggerSweep};
-use bongos_hosted::verify_job::{RunnerChecks, VerifyInput, run_verify_job};
+use bongos_hosted::verify_job::{RunnerChecks, VerifyInput};
 use bongos_hosted::watch::WatchSeams;
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::cache_paths::clone_keep_report;
@@ -355,6 +355,41 @@ pub trait PassHolds: Send {
 /// Builds the dead-hold step of the dispatcher pass; `None` runs the pass with no such step.
 pub type PassHoldsFactory = Rc<dyn Fn(PassHoldsRequest, &mut App) -> Option<Box<dyn PassHolds>>>;
 
+/// What the queue-item give-back of the dispatcher pass is built from: the pass's engine and
+/// shared state, the project, its `[self_healing]` table and the queues file at the commit the
+/// pass reads.
+pub struct ItemGiveBackRequest {
+    pub project: String,
+    pub engine: EngineId,
+    pub state: Arc<dyn bongos_project_repo::SharedState>,
+    pub retry: RetryPolicy,
+    pub self_healing: bongos_hosted_model::SelfHealing,
+    /// The text of the queues file ([`QUEUES_DEFINITIONS_FILE`]) at that commit; empty when there
+    /// is none.
+    pub queues_text: String,
+}
+
+/// Gives back a queue item whose hosted run was lost: the health step's
+/// [`HealthSeams::give_back_item`], over the queue records the pools crate owns. It runs on the
+/// pass's own thread and blocks it.
+pub trait ItemGiveBack: Send {
+    /// Gives item `seq` of `queue` back after the run `run_id` of `holder` was lost (`why`), one
+    /// try used; `Ok(false)` when it is no longer claimed by `holder` under `run_id`.
+    fn give_back(
+        &mut self,
+        queue: &str,
+        seq: u64,
+        holder: &str,
+        run_id: &str,
+        why: &str,
+    ) -> Result<bool, bongos_hosted::health::WriteError>;
+}
+
+/// Builds the queue-item give-back of the dispatcher pass; `None` leaves the health step with no
+/// queue to write, so it gives back no item.
+pub type ItemGiveBackFactory =
+    Rc<dyn Fn(ItemGiveBackRequest, &mut App) -> Option<Box<dyn ItemGiveBack>>>;
+
 /// What the watchers step of the dispatcher pass judges with: the watcher declarations in force at
 /// the commit the pass reads (or why they could not be read) and the thresholds they override.
 pub struct PassWatchRules {
@@ -470,6 +505,7 @@ struct HostedHooks {
     verify: Option<RunnerVerify>,
     pass_triggers: Option<PassTriggersFactory>,
     pass_holds: Option<PassHoldsFactory>,
+    item_give_back: Option<ItemGiveBackFactory>,
     pass_queues: Option<PassQueuesFactory>,
     pass_watch: Option<PassWatchFactory>,
     stop_sink: Option<StopSinkFactory>,
@@ -509,6 +545,12 @@ pub fn set_pass_triggers(factory: PassTriggersFactory, cx: &mut App) {
 /// this one, owns the pool records and their declarations).
 pub fn set_pass_holds(factory: PassHoldsFactory, cx: &mut App) {
     cx.default_global::<HostedHooks>().pass_holds = Some(factory);
+}
+
+/// Sets what builds the queue-item give-back of the dispatcher pass's health step (the pools
+/// crate, which sits above this one, owns the queue records).
+pub fn set_item_give_back(factory: ItemGiveBackFactory, cx: &mut App) {
+    cx.default_global::<HostedHooks>().item_give_back = Some(factory);
 }
 
 /// Sets what names the queues the dispatcher pass reads for the links of their fixes (the pools
@@ -691,6 +733,8 @@ pub struct PlanSettings {
     pub warm_setup: bool,
     /// `github_lanes.cache_limits`.
     pub cache_limits: bool,
+    /// `workflows.scoped_tokens`: the requirements list the tokens and their holders.
+    pub scoped_tokens: bool,
 }
 
 /// The plan settings now in `cx`.
@@ -700,6 +744,8 @@ pub fn plan_settings(cx: &App) -> PlanSettings {
         budget: settings.is_none_or(|settings| settings.job_budget),
         warm_setup: settings.is_none_or(|settings| settings.warm_setup),
         cache_limits: settings.is_none_or(|settings| settings.cache_limits),
+        scoped_tokens: bongos_workflow::WorkflowsSettings::try_get(cx)
+            .is_some_and(|settings| settings.scoped_tokens),
     }
 }
 
@@ -1430,6 +1476,10 @@ impl GiveBackSeams for HostGiveBack {
         self.local.clone()
     }
 
+    fn released_usage_ends(&mut self) -> Option<u32> {
+        ClaimNotes::released_usage_ends(&self.remote.engine, &self.lane)
+    }
+
     fn held(&mut self) -> Result<Option<Held>, String> {
         self.held.clone()
     }
@@ -1857,6 +1907,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                         runner.is_none() || run.is_none() || claim.run.as_ref() == run.as_ref();
                     Held {
                         task: task.0,
+                        usage_ends: claim.note.as_ref().map_or(0, |note| note.usage_ends),
                         run: claim.run,
                         this_run,
                         succeeded,
@@ -1894,6 +1945,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                             run: claim.run,
                             this_run,
                             succeeded: false,
+                            usage_ends: 0,
                         }
                     })
                 });
@@ -2047,6 +2099,8 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             outcome: ask.outcome,
             pause_until: ask.pause_until,
             now: unix_now(),
+            no_reset_pause_minutes: settings.timing.no_reset_pause_minutes,
+            max_pause_minutes: settings.timing.max_pause_minutes,
         });
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
@@ -2055,13 +2109,15 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                     .map(|done| done.text())
                     .map_err(|error| error.to_string()),
                 (None, JobOutcome::Ended(class)) => {
-                    bongos_hosted::finish::mark_end(&mut seams, class).map(|task| {
-                        if task.is_some() {
-                            "the end class of the claim's release is set".to_string()
-                        } else {
-                            "no claim to set an end class for".to_string()
-                        }
-                    })
+                    bongos_hosted::finish::mark_end(&mut seams, class, ask.pause_until).map(
+                        |task| {
+                            if task.is_some() {
+                                "the end class of the claim's release is set".to_string()
+                            } else {
+                                "no claim to set an end class for".to_string()
+                            }
+                        },
+                    )
                 }
                 (None, _) => Err("github give-back mark-end needs an end class".to_string()),
             };
@@ -2305,7 +2361,8 @@ pub(crate) struct EvidenceScrubSource {
 
 impl EvidenceScrubSource {
     /// The source of `loaded`: every token of the hosted settings (the job's own token when the
-    /// Actions credential is it), each code repository's tokens, and the variables the Actions
+    /// Actions credential is it), each code repository's tokens (every named one and the read
+    /// token), and the variables the Actions
     /// API is called with; the project repository (`project_repository`, from `origin`) and the
     /// code repositories of `plan`.
     pub(crate) fn of(
@@ -2327,8 +2384,9 @@ impl EvidenceScrubSource {
                 .filter(|_| !tokens.actions_uses_job_token()),
         ];
         secret_names.extend(named.into_iter().flatten().cloned());
+        // Every named token of each repository (`ship` as much as the default), and its read token.
         for repository in &plan.repositories {
-            secret_names.insert(repository.token.clone());
+            secret_names.extend(repository.token_secrets().into_iter().map(str::to_string));
             secret_names.extend(repository.read_token.clone());
         }
         secret_names.retain(|name| !name.is_empty());
@@ -3418,6 +3476,9 @@ pub(crate) struct HostHealth {
     pub(crate) executor: gpui::BackgroundExecutor,
     /// The project's halt and alert triggers, fired for a halt whether or not self-healing is on.
     pub(crate) triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
+    /// Gives back a queue item whose hosted run was lost; `None` when no give-back is set, and
+    /// then no item is given back.
+    pub(crate) item_give_back: Option<Box<dyn ItemGiveBack>>,
 }
 
 /// The items of a fix queue's record `body` that ended (`Done` or `Closed`), each named
@@ -3454,8 +3515,8 @@ pub(crate) fn ended_items_of(body: &str) -> Result<Vec<bongos_hosted::health::En
 /// Every item of a fix queue's record `body`, as the needs of the alert sync read them: named
 /// `<queue>#<seq>` as [`ended_items_of`] names them, with its state, repair depth (1 for a first
 /// repair), whether only a person may take it, the tasks it holds, its last failure's reason
-/// (else why it ended), the reason of the stop it was filed for (its `reason` field) and how many
-/// stops it gathered.
+/// (else why it ended), the reason of the stop it was filed for (its `reason` field), how many
+/// stops it gathered and, while it is claimed, when its claim began.
 pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs::FixItem>, String> {
     use bongos_hosted::alert_needs::{FixItem, FixState};
     use bongos_pools_model::{ItemState, LinkKind};
@@ -3466,7 +3527,14 @@ pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs:
         .map(|entry| {
             let item = entry.item;
             let healing = item.healing.clone().unwrap_or_default();
+            let claimed_at = item
+                .claim
+                .as_ref()
+                .filter(|_| item.state == ItemState::Claimed)
+                .and_then(|claim| chrono::DateTime::parse_from_rfc3339(&claim.since).ok())
+                .and_then(|at| u64::try_from(at.timestamp()).ok());
             FixItem {
+                claimed_at,
                 name: bongos_pools_model::links::item_name(&item),
                 state: match item.state {
                     ItemState::Open => FixState::Open,
@@ -3657,11 +3725,34 @@ impl HealthSeams for HostHealth {
         .map_err(|error| error.to_string())
     }
 
+    fn give_back_item(
+        &mut self,
+        queue: &str,
+        seq: u64,
+        holder: &str,
+        run_id: &str,
+        why: &str,
+    ) -> Result<bool, WriteError> {
+        match self.item_give_back.as_mut() {
+            Some(give_back) => give_back.give_back(queue, seq, holder, run_id, why),
+            None => Err(WriteError::Remote("no queue writer".to_string())),
+        }
+    }
+
     fn expired_locks(
         &mut self,
     ) -> Result<Vec<(String, bongos_project_repo_model::authority::LockRecord)>, String> {
         match &self.locks {
             Some(locks) => smol::block_on(locks.expired()).map_err(|error| error.to_string()),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn listed_locks(
+        &mut self,
+    ) -> Result<Vec<(String, bongos_project_repo_model::authority::LockRecord)>, WriteError> {
+        match &self.locks {
+            Some(locks) => smol::block_on(locks.list()).map_err(write_error),
             None => Ok(Vec::new()),
         }
     }
@@ -3889,6 +3980,10 @@ impl bongos_hosted::warm_pass::WarmSeam for HostWarm {
 }
 
 impl PassSeams for HostSeams {
+    fn pause(&mut self, duration: std::time::Duration) {
+        std::thread::sleep(duration);
+    }
+
     fn health(&mut self, input: &SeamInput) -> SeamReport {
         let report = bongos_hosted::health::give_back(&mut self.health, input);
         health_step(
@@ -4717,6 +4812,21 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         };
         let warm = HostWarm::of(&loaded.plan, code.clone(), Arc::new(GhForge::new()));
         let warm_on = warm.is_some();
+        // The health step gives back the queue items of hosted jobs that died.
+        let item_give_back = cx.update(|cx| {
+            let factory = cx.try_global::<HostedHooks>()?.item_give_back.clone()?;
+            factory(
+                ItemGiveBackRequest {
+                    project: project.clone(),
+                    engine: request.engine.clone(),
+                    state: request.state.clone(),
+                    retry: request.retry,
+                    self_healing: request.self_healing.clone(),
+                    queues_text: request.queues_text.clone(),
+                },
+                cx,
+            )
+        });
         let triggers = cx.update(|cx| {
             let factory = cx.try_global::<HostedHooks>()?.pass_triggers.clone()?;
             factory(request, cx)
@@ -4776,6 +4886,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 retry: remote.retry,
                 executor: cx.background_executor().clone(),
                 triggers: health_triggers,
+                item_give_back,
             },
             merged: HostMerged {
                 enabled: merged_enabled,
@@ -4996,6 +5107,49 @@ pub(crate) struct AfterPass<'a> {
 /// A pass that ended early (`failure` set, as a rate limit leaves it) still syncs, but its plan
 /// and watchers saw too little to close a held dispatch or a watcher's issue.
 pub(crate) fn alerts_after_pass(after: AfterPass<'_>) -> Vec<String> {
+    if !after.settings.alerts.is_on() {
+        return Vec::new();
+    }
+    let collected = bongos_hosted::alert_needs::collect(&need_inputs(&after).inputs());
+    let key = RecordKey::Hosted(bongos_hosted_model::alerts::ALERTS_RECORD.to_string());
+    let stored = after.report.records.get(&key).cloned();
+    sync_alert_record(
+        &AlertSyncCx {
+            forge: after.forge,
+            pass_call: after.pass_call,
+            store: after.store,
+            now: after.now,
+            env: after.env,
+            settings: after.settings,
+            plan: after.plan,
+            project: after.project,
+            project_repository: after.project_repository,
+        },
+        &collected,
+        stored,
+    )
+}
+
+/// What [`sync_alert_record`] needs besides the needs and the stored alert record.
+pub(crate) struct AlertSyncCx<'a> {
+    pub(crate) forge: &'a dyn bongos_forge::Forge,
+    pub(crate) pass_call: &'a CallOptions,
+    pub(crate) store: &'a dyn PassStore,
+    pub(crate) now: u64,
+    pub(crate) env: &'a dyn Fn(&str) -> Option<String>,
+    pub(crate) settings: &'a HostedSettings,
+    pub(crate) plan: &'a HostedPlan,
+    pub(crate) project: &'a str,
+    pub(crate) project_repository: Option<&'a RepoRef>,
+}
+
+/// Syncs the alert repository with `collected` and swaps `hosted/alerts` at the version of
+/// `stored` (a lost swap reads it again and syncs once more). Returns the `alerts:` lines.
+pub(crate) fn sync_alert_record(
+    after: &AlertSyncCx<'_>,
+    collected: &bongos_hosted::alert_needs::Collected,
+    stored: Option<bongos_hosted::dispatch::Stored>,
+) -> Vec<String> {
     use bongos_hosted::alert_sync::{ALERT_CHECK_EVERY, SyncInput, sync};
     use bongos_hosted_model::alerts::{ALERTS_RECORD, AlertsRecord, SyncOutcome as Outcome};
 
@@ -5017,7 +5171,6 @@ pub(crate) fn alerts_after_pass(after: AfterPass<'_>) -> Vec<String> {
     };
     let alert_call = CallOptions::with_token(bongos_forge::Token::new(token));
 
-    let collected = bongos_hosted::alert_needs::collect(&need_inputs(&after).inputs());
     let scrub = bongos_hosted::scrub::for_alerts(
         after.plan,
         after.project_repository,
@@ -5036,7 +5189,7 @@ pub(crate) fn alerts_after_pass(after: AfterPass<'_>) -> Vec<String> {
     );
 
     let key = RecordKey::Hosted(ALERTS_RECORD.to_string());
-    let mut stored = after.report.records.get(&key).cloned();
+    let mut stored = stored;
     let mut lines = Vec::new();
     for attempt in 0..2 {
         let record = match stored
@@ -5075,7 +5228,7 @@ pub(crate) fn alerts_after_pass(after: AfterPass<'_>) -> Vec<String> {
             probe_repos: probe_repos.clone(),
             project_private,
             project_id: after.project,
-            collected: &collected,
+            collected: collected,
             record: record.as_ref(),
             settings: alerts,
             scrub: &scrub_text,
@@ -5202,6 +5355,7 @@ impl NeedInputsOwned<'_> {
             runs_complete: report.failure.is_none(),
             watch_complete: report.seams.watch_complete(),
             time_limits: self.after.time_limits,
+            kind_holds: report.kind_holds(),
         }
     }
 }
@@ -5379,9 +5533,14 @@ pub async fn read_hosted_view(repo: &ProjectRepo, settings: PlanSettings) -> Res
         ),
         None => Err("the repository the workflows run in is not known".to_string()),
     };
-    let provenance = repo
-        .opened_authority()
-        .map_or(Provenance::Live, |system| system.provenance("hosted"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let provenance = bongos_project_repo::fresh_read_provenance(
+        repo.opened_authority().as_deref(),
+        "hosted",
+        now,
+    );
     Ok(desktop_hosted_view(
         records
             .iter()
@@ -5702,14 +5861,41 @@ pub fn publish_hosted_view(project: &str, view: HostedView, cx: &mut App) {
     cx.set_global(views);
 }
 
-/// How long the verify job waits for the agent's health to be read.
-const AGENT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// The limit of each probe of the agent CLI in the verify job's tries: a first start right after
+/// the install can be slow, so each try waits longer than the one before.
+const AGENT_PROBE_TRIES: [std::time::Duration; 3] = [
+    std::time::Duration::from_secs(10),
+    std::time::Duration::from_secs(20),
+    std::time::Duration::from_secs(40),
+];
+
+/// Reads the agent's health for the verify job: probes, and when the CLI did not answer
+/// `--version`, probes again with the next (longer) limit of `tries`.
+pub(crate) async fn agent_check(
+    tries: &[std::time::Duration],
+    cx: &mut gpui::AsyncApp,
+) -> Result<String, String> {
+    for timeout in tries {
+        cx.update(|cx| bongos_workflow::engine::refresh_claude_check_with_timeout(*timeout, cx))
+            .await;
+        if let Some(found) = cx.update(|cx| bongos_workflow::engine::claude_check_now(cx)) {
+            return found;
+        }
+    }
+    let last = tries.last().copied().unwrap_or_default();
+    Err(format!(
+        "the agent's `--version` probe did not answer within {} s after {} tries, so the check could not run",
+        last.as_secs_f64(),
+        tries.len()
+    ))
+}
 
 /// The runner checks of a verify job, each run before the job's checks are read.
 pub(crate) struct RanChecks {
     sandbox: Result<String, String>,
     agent: Result<String, String>,
     clones: BTreeMap<String, Result<String, FailureReason>>,
+    pushes: BTreeMap<String, Result<String, String>>,
     profile: Result<String, String>,
 }
 
@@ -5727,6 +5913,13 @@ impl RunnerChecks for RanChecks {
             .get(&repository.name)
             .cloned()
             .unwrap_or(Err(FailureReason::RepositoryUnavailable))
+    }
+
+    fn push_repository(&mut self, repository: &Repository) -> Result<String, String> {
+        self.pushes
+            .get(&repository.name)
+            .cloned()
+            .unwrap_or_else(|| Ok("the write access was not probed".into()))
     }
 
     fn profile(&mut self) -> Result<String, String> {
@@ -5767,26 +5960,11 @@ pub(crate) async fn runner_checks(
         })
         .await;
 
-    cx.update(bongos_workflow::engine::refresh_claude_check)
-        .await;
-    let waited = std::time::Instant::now();
-    let agent = loop {
-        if let Some(found) = cx.update(|cx| bongos_workflow::engine::claude_check_now(cx)) {
-            break found;
-        }
-        if waited.elapsed() >= AGENT_WAIT {
-            break Err(format!(
-                "the agent's health was not read within {} seconds, so the check could not run",
-                AGENT_WAIT.as_secs()
-            ));
-        }
-        cx.background_executor()
-            .timer(std::time::Duration::from_secs(1))
-            .await;
-    };
+    let agent = agent_check(&AGENT_PROBE_TRIES, cx).await;
 
     let headless = std::env::current_exe().context("finding this executable")?;
     let mut clones = BTreeMap::new();
+    let mut pushes = BTreeMap::new();
     for repository in repositories {
         let outcome = checkouts::prepare(
             paths::state_dir(),
@@ -5796,6 +5974,17 @@ pub(crate) async fn runner_checks(
         .await
         .map(|_| format!("cloned {}", repository.name))
         .map_err(|error| error.failure_reason());
+        if outcome.is_ok() {
+            let probed = repository.clone();
+            let push = cx
+                .background_spawn(async move {
+                    bongos_hosted::verify_job::probe_push(&GhForge::new(), &probed, &|name| {
+                        std::env::var(name).ok()
+                    })
+                })
+                .await;
+            pushes.insert(repository.name.clone(), push);
+        }
         clones.insert(repository.name.clone(), outcome);
     }
 
@@ -5803,8 +5992,56 @@ pub(crate) async fn runner_checks(
         sandbox,
         agent,
         clones,
+        pushes,
         profile,
     })
+}
+
+/// The verify job's alert hook: with alerts on and the alert token set, syncs the failed-verify
+/// need of `record` (a pass closes it). Does nothing otherwise: no forge call, no record read.
+pub(crate) fn verify_alerts(
+    forge: &dyn bongos_forge::Forge,
+    store: &dyn PassStore,
+    settings: &HostedSettings,
+    plan: &HostedPlan,
+    project_repository: Option<&RepoRef>,
+    project: &str,
+    record: &bongos_hosted::dispatch::VerifyRecord,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    if !settings.alerts.is_on() {
+        return Vec::new();
+    }
+    let token_set = settings
+        .alerts
+        .token
+        .as_deref()
+        .and_then(env)
+        .is_some_and(|value| !value.is_empty());
+    if !token_set {
+        return Vec::new();
+    }
+    let key = RecordKey::Hosted(bongos_hosted_model::alerts::ALERTS_RECORD.to_string());
+    let stored = match store.read_fresh(std::slice::from_ref(&key)) {
+        Ok(mut records) => records.remove(&key),
+        Err(error) => return vec![format!("alerts: the alert record was not read: {error}")],
+    };
+    let now = unix_now();
+    sync_alert_record(
+        &AlertSyncCx {
+            forge,
+            pass_call: &actions_call(),
+            store,
+            now,
+            env,
+            settings,
+            plan,
+            project,
+            project_repository,
+        },
+        &bongos_hosted::alert_needs::verify_collected(record),
+        stored,
+    )
 }
 
 /// `github verify-job`: the verify job on this runner. Every check runs, then the record
@@ -5830,6 +6067,11 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
         let project = repo.location().id.clone();
         let loaded = load(&repo, true, plan_settings_async(&cx)).await?;
 
+        // The alert hook reads the alert token in this process; no project script of the profile
+        // check may inherit it.
+        if loaded.hosted.alerts.is_on() {
+            bongos_workflow::builtin_run::withhold_from_checks(loaded.hosted.alerts.token.clone());
+        }
         let repositories = bongos_hosted::verify_job::repositories(&loaded.plan);
         let checks = runner_checks(&project, repositories, VERIFY_SANDBOX_PROBE, cx).await?;
         let project_url = loaded
@@ -5850,6 +6092,9 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
             state: remote.state.clone(),
             code: None,
         };
+        let alert_settings = loaded.hosted.clone();
+        let alert_plan = loaded.plan.clone();
+        let alert_origin = loaded.options.project_repository.clone();
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
             let forge = GhForge::new();
@@ -5870,9 +6115,28 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
             };
             let mut checks = checks;
             let mut lines = Vec::new();
-            let code = run_verify_job(&input, &mut checks, &read_file, &state, &mut |line| {
-                lines.push(line.to_string())
-            });
+            let alert_forge = GhForge::new();
+            let env = |name: &str| std::env::var(name).ok();
+            let mut alerts = |record: &bongos_hosted::dispatch::VerifyRecord| {
+                verify_alerts(
+                    &alert_forge,
+                    &state,
+                    &alert_settings,
+                    &alert_plan,
+                    alert_origin.as_ref(),
+                    &project,
+                    record,
+                    &env,
+                )
+            };
+            let code = bongos_hosted::verify_job::run_verify_job_with(
+                &input,
+                &mut checks,
+                &read_file,
+                &state,
+                &mut alerts,
+                &mut |line| lines.push(line.to_string()),
+            );
             tx.send((code, lines)).ok();
         });
         let (code, lines) = rx
@@ -6313,18 +6577,19 @@ async fn plan_files_at(repo: &ProjectRepo, commit: &str) -> Result<DefinitionFil
 /// the job budget, warm setup and cache limits of `settings`. Pure: no Git, forge or clock. Fails as
 /// [`load`] fails, with [`PlanBuildError`] when the plan cannot be built.
 pub fn plan_from_files(files: &DefinitionFiles, settings: PlanSettings) -> Result<HostedPlan> {
-    hosted_and_plan_from_files(files, settings).map(|(_, plan)| plan)
+    hosted_and_plan_from_files(files, settings).map(|(_, plan, _, _)| plan)
 }
 
 /// [`plan_from_files`] with the hosted settings it read.
 fn hosted_and_plan_from_files(
     files: &DefinitionFiles,
     settings: PlanSettings,
-) -> Result<(HostedSettings, HostedPlan)> {
+) -> Result<(HostedSettings, HostedPlan, ProjectFile, Vec<Profile>)> {
     let PlanSettings {
         budget,
         warm_setup,
         cache_limits,
+        scoped_tokens: _,
     } = settings;
     let text = |path: &str| {
         files
@@ -6372,7 +6637,7 @@ fn hosted_and_plan_from_files(
         .with_push_branches(push_branches(&triggers))
         .with_warm_setup(warm_setup)
         .with_cache_limits(cache_limits);
-    Ok((hosted, plan))
+    Ok((hosted, plan, project, profiles))
 }
 
 /// The project's definitions at the commit it shows, as the answers read them, with the
@@ -6396,15 +6661,17 @@ pub async fn load_at(
         budget,
         warm_setup,
         cache_limits,
+        scoped_tokens,
     } = settings;
     let commit = repo.shown_commit().await?.0;
     let files = plan_files_at(repo, &commit).await?;
-    let (hosted, plan) = hosted_and_plan_from_files(
+    let (hosted, plan, project, profiles) = hosted_and_plan_from_files(
         &files,
         PlanSettings {
             budget,
             warm_setup,
             cache_limits,
+            scoped_tokens,
         },
     )?;
     // The project repository is the project's own `origin`; its owner is not known to be a person,
@@ -6434,6 +6701,20 @@ pub async fn load_at(
         user_owners: Default::default(),
     };
     let alerts = bongos_hosted::github_words::AlertsView::build(&hosted.alerts, alerts_record);
+    // The token section lists only while `workflows.scoped_tokens` is on.
+    let token_section = scoped_tokens.then(|| {
+        bongos_hosted_model::requirements::token_requirements(
+            &project,
+            &profiles,
+            &plan.kinds,
+            |workflow, layer| match layer {
+                "project" => hashes.get(workflow).cloned(),
+                "shipped" => bongos_workflow::definitions::shipped_definition_hash(workflow),
+                _ => None,
+            },
+        )
+        .render()
+    });
     Ok(Loaded {
         enabled,
         run_reporting: false,
@@ -6454,6 +6735,7 @@ pub async fn load_at(
         now,
         alerts,
         held: None,
+        token_section,
     })
 }
 

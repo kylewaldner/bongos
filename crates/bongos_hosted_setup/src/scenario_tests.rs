@@ -215,7 +215,7 @@ impl Machine<'_> {
                 nonce: &self.nonce("plan"),
                 method: ProofMethod::Keyring,
                 input: &world.input,
-                forge: &*world.hub,
+                forge: world.hub.forge(),
                 env: &*world.env,
             });
             return match plan {
@@ -235,7 +235,7 @@ impl Machine<'_> {
             nonce: &self.nonce("plan"),
             method: ProofMethod::Keyring,
             input: &world.input,
-            forge: &**hub,
+            forge: hub.forge(),
             clock: &clock(),
             limits: ApiLimits::default(),
             list_workflows: &|repo| hub.list(repo),
@@ -265,7 +265,7 @@ impl Machine<'_> {
                 on: args[4] == "on",
                 line,
                 input: &world.input,
-                forge: &**hub,
+                forge: hub.forge(),
                 writes_for: &*writes,
                 records: &Records::new(),
                 env: &*world.env,
@@ -282,7 +282,7 @@ impl Machine<'_> {
             project_id: PROJECT_ID,
             line,
             input: &world.input,
-            forge: &**hub,
+            forge: hub.forge(),
             writes_for: &*writes,
             clock: &clock(),
             limits: ApiLimits::default(),
@@ -340,10 +340,17 @@ impl Machine<'_> {
                 now: 0,
                 alerts: None,
                 held: None,
+                token_section: None,
             })
         };
         Ok(
-            match answer("requirements", &args[2..], false, loaded, &*self.world.hub) {
+            match answer(
+                "requirements",
+                &args[2..],
+                false,
+                loaded,
+                self.world.hub.forge(),
+            ) {
                 Ok(text) => ReadOutput {
                     code: 0,
                     stdout: text,
@@ -827,7 +834,7 @@ fn the_headless_setup_from_first_use_to_a_refused_job() {
             nonce: "direct-1",
             method: ProofMethod::Paired,
             input: &scenario.world.input,
-            forge: &**hub,
+            forge: hub.forge(),
             clock: &clock(),
             limits: ApiLimits::default(),
             list_workflows: &|repo| hub.list(repo),

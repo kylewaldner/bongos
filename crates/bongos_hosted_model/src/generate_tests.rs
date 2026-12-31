@@ -169,13 +169,13 @@ fn generate_lane_env_is_exactly_the_declared_secrets_and_seven_bongos_names() {
         for kind in &plan.kinds {
             let lane = get(&files, &lane_file(&kind.name));
             let mut expected: Vec<String> = plan
-                .lane_env_names()
+                .lane_env_names_of(&kind.name)
                 .into_iter()
                 .map(String::from)
                 .collect();
             expected.extend(HOSTED_ENV_NAMES.iter().map(|name| name.to_string()));
             assert_eq!(job_env(&lane.content), expected, "{}", lane.path);
-            for name in plan.lane_env_names() {
+            for name in plan.lane_env_names_of(&kind.name) {
                 assert!(
                     lane.content
                         .contains(&format!("      {name}: ${{{{ secrets.{name} }}}}\n"))
@@ -368,15 +368,77 @@ fn generate_install_checks_the_sum_of_the_pinned_or_newest_release() {
     let (_, files) = solo();
     let lane = &get(&files, &lane_file("implement")).content;
     assert!(lane.contains("version='0.4.7'\n"));
-    assert!(lane.contains("source='https://example.com/owner/repo/releases'\n"));
+    assert!(lane.contains("base='https://example.com/owner/repo/releases/download/v0.4.7'\n"));
     let check = lane.find("sha256sum --check --strict").unwrap();
     let unpack = lane.find("tar -xzf").unwrap();
     assert!(check < unpack);
     assert!(lane.contains("archive=\"bongos-headless-$version-linux-x86_64.tar.gz\""));
     let (_, files) = private();
     let lane = &get(&files, &lane_file("implement")).content;
-    assert!(lane.contains("version=''\n"));
-    assert!(lane.contains("sort -V | tail -n 1"));
+    assert!(lane.contains("version=\"${tag#v}\"\n"));
+    assert!(lane.contains("tag=\"${url##*/}\""));
+}
+
+/// The install step of the lane of `kind` in `plan`.
+fn install_script(plan: &HostedPlan) -> String {
+    let files = generate(plan, &options());
+    let lane = &get(&files, &lane_file("implement")).content;
+    let start = lane.find("Install bongos-headless").expect("install step");
+    let end = lane[start..].find("\n      - name:").expect("end") + start;
+    lane[start..end].to_string()
+}
+
+#[test]
+fn release_address_generate_install_downloads_a_pinned_release_from_its_tag() {
+    let (plan, _) = solo();
+    let script = install_script(&plan);
+    assert!(
+        script.contains("base='https://example.com/owner/repo/releases/download/v0.4.7'\n"),
+        "{script}"
+    );
+    assert!(script.contains("\"$base/$1\""), "{script}");
+    assert!(!script.contains("source="), "{script}");
+    assert!(!script.contains("/latest"), "{script}");
+    assert!(
+        script.contains("--retry 3 --retry-delay 5 --max-time 300"),
+        "{script}"
+    );
+}
+
+#[test]
+fn release_address_generate_install_resolves_the_newest_release_once_and_downloads_from_its_tag() {
+    let (plan, _) = private();
+    let script = install_script(&plan);
+    assert!(
+        script.contains("'https://example.com/owner/repo/releases/latest'"),
+        "{script}"
+    );
+    assert!(
+        script.contains("--write-out '%{url_effective}'"),
+        "{script}"
+    );
+    assert!(script.contains("tag=\"${url##*/}\""), "{script}");
+    assert!(
+        script.contains("base='https://example.com/owner/repo/releases/download'\"/$tag\""),
+        "{script}"
+    );
+    assert!(script.contains("\"$base/$1\""), "{script}");
+    assert!(!script.contains("sort -V"), "{script}");
+    assert_eq!(script.matches("--max-time 300").count(), 2, "{script}");
+    let check = script.find("sha256sum --check --strict").unwrap();
+    assert!(script.find("fetch SHA256SUMS").unwrap() < check);
+}
+
+#[test]
+fn release_address_generate_install_of_an_unaddressable_pin_fails_with_its_reason() {
+    let (mut plan, _) = solo();
+    plan.release_source = Some("https://example.com/files/bongos".into());
+    let script = install_script(&plan);
+    assert!(
+        script.contains("::error::release pin 0.4.7 cannot be downloaded"),
+        "{script}"
+    );
+    assert!(!script.contains("curl"), "{script}");
 }
 
 #[test]
@@ -1427,6 +1489,113 @@ fn generate_dispatcher_env_gains_the_code_repository_tokens_only_with_a_fan_cap(
     }
 }
 
+/// `host_is_project` with its one token declared as the default of a `tokens` table.
+fn solo_with_a_default_named_token(fan_out: u32) -> (HostedPlan, Vec<GeneratedFile>) {
+    let mut fixture = host_is_project();
+    let app = fixture
+        .project
+        .extra
+        .get_mut("code_repository")
+        .and_then(|value| value.as_table_mut())
+        .and_then(|tables| tables.get_mut("app"))
+        .and_then(|value| value.as_table_mut())
+        .unwrap();
+    app.remove("token");
+    let tokens: toml::Table =
+        toml::from_str("[work]\nsecret = \"APP_TOKEN\"\npurpose = \"all\"\ndefault = true\n")
+            .unwrap();
+    app.insert("tokens".into(), toml::Value::Table(tokens));
+    with_fan_out(fixture, fan_out)
+}
+
+#[test]
+fn generate_a_default_named_token_writes_the_golden_files() {
+    let (plan, files) = solo_with_a_default_named_token(0);
+    assert_eq!(plan.repositories[0].tokens.len(), 1);
+    assert_golden(&files, GOLDEN_SOLO);
+    let (_, files) = solo_with_a_default_named_token(3);
+    assert_fan_golden(&files, GOLDEN_SOLO, GOLDEN_SOLO_FAN);
+}
+
+/// The named tokens fixture's plan with `caps.fan_out` set and the ship variable's scope, and
+/// its files.
+fn named(fan_out: u32, ship_scope: &str) -> (HostedPlan, Vec<GeneratedFile>) {
+    let mut fixture = crate::plan::fixtures::named_tokens();
+    fixture.profiles[0].variable[1].scope = ship_scope.into();
+    with_fan_out(fixture, fan_out)
+}
+
+#[test]
+fn generate_named_ship_is_mapped_only_into_the_lane_file_of_the_kind_that_binds_it() {
+    let (plan, files) = named(3, "kind:finish");
+    let finish = lane_file("finish");
+    let mut seen_finish = false;
+    for file in &files {
+        if file.path == finish {
+            seen_finish = true;
+            let env = job_env(&file.content);
+            assert!(env.iter().any(|name| name == "APP_SHIP_TOKEN"), "{env:?}");
+            assert!(
+                file.content
+                    .contains("      APP_SHIP_TOKEN: ${{ secrets.APP_SHIP_TOKEN }}\n")
+            );
+            let mut expected: Vec<String> = plan
+                .lane_env_names_of("finish")
+                .into_iter()
+                .map(String::from)
+                .collect();
+            expected.extend(HOSTED_ENV_NAMES.iter().map(|name| name.to_string()));
+            assert_eq!(env, expected);
+        } else {
+            assert!(
+                !file.content.contains("APP_SHIP_TOKEN"),
+                "{} maps ship",
+                file.path
+            );
+        }
+    }
+    assert!(seen_finish);
+    // Every lane file maps work.
+    for kind in &plan.kinds {
+        let lane = get(&files, &lane_file(&kind.name));
+        assert!(
+            job_env(&lane.content)
+                .iter()
+                .any(|name| name == "APP_WORK_TOKEN"),
+            "{}",
+            lane.path
+        );
+    }
+    // The fan, dispatcher and verify files exist, so the check above covered them.
+    for path in [FAN_PATH, DISPATCH_FILE, VERIFY_FILE, TIMER_FILE] {
+        get(&files, path);
+    }
+}
+
+#[test]
+fn generate_named_ship_is_kept_out_of_fan_and_dispatcher_even_when_every_kind_binds_it() {
+    let (plan, files) = named(3, "all");
+    for kind in &plan.kinds {
+        let env = job_env(&get(&files, &lane_file(&kind.name)).content);
+        assert!(
+            env.iter().any(|name| name == "APP_SHIP_TOKEN"),
+            "{}",
+            kind.name
+        );
+    }
+    for path in [FAN_PATH, DISPATCH_FILE, VERIFY_FILE] {
+        let content = &get(&files, path).content;
+        let env = job_env(content);
+        assert!(!content.contains("APP_SHIP_TOKEN"), "{path}");
+        if path != VERIFY_FILE {
+            assert!(
+                env.iter().any(|name| name == "APP_WORK_TOKEN"),
+                "{path}: {env:?}"
+            );
+        }
+    }
+}
+
 /// The lines of a file without its header's hash, which follows the body.
 fn body_lines(content: &str) -> Vec<&str> {
     content
@@ -1436,7 +1605,7 @@ fn body_lines(content: &str) -> Vec<&str> {
 }
 
 #[test]
-fn generate_alerts_on_adds_only_the_alert_token_to_the_dispatcher_env() {
+fn generate_alerts_on_adds_one_alert_token_line_to_the_dispatcher_and_verify_files() {
     for (fixture, fan_out) in [
         (host_is_project(), 0),
         (private_with_host(), 0),
@@ -1457,6 +1626,34 @@ fn generate_alerts_on_adds_only_the_alert_token_to_the_dispatcher_env() {
         };
         assert_eq!(paths(&on), paths(&off));
         for (on, off) in on.iter().zip(&off) {
+            if on.path == VERIFY_FILE {
+                // The Verify step gains the token on its own env; the job env does not.
+                assert!(!job_env(&on.content).contains(&"ALERTS_TOKEN".to_string()));
+                assert_eq!(on.content.matches("ALERTS_TOKEN").count(), 2);
+                let at = on.content.find("ALERTS_TOKEN").unwrap();
+                let step = on.content[..at].rfind("      - name:").unwrap();
+                assert!(on.content[step..].starts_with("      - name: Verify\n"));
+                let without: Vec<&str> = on
+                    .content
+                    .lines()
+                    .filter(|line| !line.contains("ALERTS_TOKEN") && !line.contains("sha256="))
+                    .collect();
+                assert_eq!(
+                    on.content
+                        .lines()
+                        .filter(|line| line.contains("ALERTS_TOKEN"))
+                        .count(),
+                    1
+                );
+                // The header's body hash differs by design; every other line is the same.
+                let off_lines: Vec<&str> = off
+                    .content
+                    .lines()
+                    .filter(|line| !line.contains("sha256="))
+                    .collect();
+                assert_eq!(without, off_lines);
+                continue;
+            }
             if on.path != DISPATCH_FILE {
                 assert_eq!(on, off, "{} changed with alerts on", on.path);
                 assert!(!on.content.contains("ALERTS_TOKEN"), "{}", on.path);
@@ -1817,6 +2014,74 @@ fn generate_keyed_cache_is_never_saved_from_a_lane_or_fan_file() {
                 file.path
             );
             assert!(!file.content.contains("bongos-ci-cargo-"), "{}", file.path);
+        }
+    }
+}
+
+#[test]
+fn generate_verify_workflow_has_a_concurrency_group_in_every_variant() {
+    for golden in [GOLDEN_SOLO, GOLDEN_PRIVATE, GOLDEN_KEYED] {
+        let (_, content) = golden
+            .iter()
+            .find(|(path, _)| *path == VERIFY_FILE)
+            .expect("a verify golden");
+        assert!(
+            content.contains("concurrency:\n  group: bongos-verify\n  cancel-in-progress: false\n"),
+            "{content}"
+        );
+    }
+}
+
+#[test]
+fn generate_verify_job_times_out_after_verify_minutes() {
+    for (minutes, expected) in [(None, 60), (Some(90), 90)] {
+        let mut fixture = host_is_project();
+        if let Some(minutes) = minutes {
+            fixture.hosted.timing.verify_minutes = minutes;
+        }
+        let (_, files) = with_fan_out(fixture, 0);
+        let content = &get(&files, VERIFY_FILE).content;
+        assert!(
+            content.contains(&format!("    timeout-minutes: {expected}\n")),
+            "{content}"
+        );
+    }
+}
+
+#[test]
+fn generate_dispatch_job_times_out_after_dispatch_job_minutes() {
+    for (minutes, expected_job, expected_step) in
+        [(None, 15, 5), (Some(3), 3, 3), (Some(40), 40, 5)]
+    {
+        let mut fixture = host_is_project();
+        if let Some(minutes) = minutes {
+            fixture.hosted.timing.dispatch_job_minutes = minutes;
+        }
+        let (_, files) = with_fan_out(fixture, 0);
+        let content = &get(&files, DISPATCH_FILE).content;
+        assert!(
+            content.contains(&format!("    timeout-minutes: {expected_job}\n")),
+            "{content}"
+        );
+        assert!(!content.contains("    timeout-minutes: 360\n"), "{content}");
+        for block in step_blocks(content) {
+            if block.contains("Install bongos-headless")
+                || block.contains("Clone the project repository")
+            {
+                assert!(
+                    block.contains(&format!("        timeout-minutes: {expected_step}\n")),
+                    "{block}"
+                );
+            }
+        }
+        let lane = &get(&files, &lane_file("implement")).content;
+        assert!(lane.contains("    timeout-minutes: 360\n"), "{lane}");
+        for block in step_blocks(lane) {
+            if block.contains("Install bongos-headless")
+                || block.contains("Clone the project repository")
+            {
+                assert!(!block.contains("timeout-minutes"), "{block}");
+            }
         }
     }
 }
@@ -3030,4 +3295,30 @@ fn generate_bodies_match_ignores_only_the_first_header_line() {
     assert!(!bodies_match("name: x\n", "name: x\n"));
     assert!(!bodies_match("name: x\n", content));
     assert!(!bodies_match(content, "name: x\n"));
+}
+
+#[test]
+fn generate_every_curl_retries_a_transient_failure() {
+    let mut seen = std::collections::BTreeSet::new();
+    for (_, files) in both().into_iter().chain(both_fan()) {
+        for file in &files {
+            let joined = file.content.replace("\\\n", " ");
+            for line in joined.lines().filter(|l| l.contains("curl --fail")) {
+                assert!(
+                    line.contains("--retry 3 --retry-delay 5"),
+                    "{}: {line}",
+                    file.path
+                );
+                assert!(line.contains("--proto '=https'"), "{}: {line}", file.path);
+                seen.insert(file.path.clone());
+            }
+        }
+    }
+    // The install fetch, the timer's dispatch and the wake's dispatch.
+    for path in ["bongos-dispatch.yml", "bongos-timer.yml", "bongos-wake.yml"] {
+        assert!(
+            seen.iter().any(|seen| seen.ends_with(path)),
+            "no curl in {path}: {seen:?}"
+        );
+    }
 }
