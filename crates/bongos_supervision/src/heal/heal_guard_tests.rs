@@ -5,7 +5,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bongos_unattended_model::edit_match::unparseable_after;
 use bongos_unattended_model::hook::{self, HookOutput, LOG_FILE, POLICY_FILE};
@@ -21,9 +22,10 @@ use tempfile::TempDir;
 use crate::heal::heal_guard::{
     FIX_NODE, HEALER_NO_SHELL, HEALER_OUTSIDE_COPY, HEALER_PROTECTED, HEALER_REPO_CONFIG,
     HOSTED_DECLARATIONS_MESSAGE, PROTECTED_MESSAGE, REPAIR_HOSTED_DECLARATIONS, REPAIR_PROTECTED,
-    REPAIR_PROTECTED_MESSAGE, REPO_CONFIG_MESSAGE, RepairClaim, RepairClaimSource, RepairClaims,
+    REPAIR_PROTECTED_MESSAGE, REPO_CONFIG_MESSAGE, RepairClaim, RepairClaimSource,
     heal_mode, heal_rules, register_heal_guard, repair_claim_of, repair_mode, repair_rules,
 };
+use crate::test_support::FakeEngine;
 
 const WORKFLOW: &str = r#"schema = 1
 name = "flow"
@@ -368,7 +370,7 @@ fn a_refusal_is_listed_in_the_tool_policy_view() {
 #[gpui::test]
 fn the_registered_guard_forces_enforce_and_adds_the_fix_rules(cx: &mut TestAppContext) {
     let heal = Heal::new();
-    cx.update(register_heal_guard);
+    cx.update(guard);
     let nodes = ["triage", FIX_NODE, "review"].map(str::to_string);
     let extra = cx.update(|cx| ExtraPolicyRules::of_run(&heal.run(StartedBy::Healer), &nodes, cx));
     assert_eq!(extra.forced_mode, Some(Mode::Enforce));
@@ -831,19 +833,22 @@ fn a_heal_run_keeps_exactly_its_four_rules_whatever_its_claim() {
     }
 }
 
-/// A claim source that answers `claim` for every run.
-struct FixedClaim(RepairClaim);
+/// Registers the guard, with the runs' claims read through an engine fake that answers none.
+fn guard(cx: &mut App) {
+    register_heal_guard(Arc::new(FakeEngine::default()), cx);
+}
 
-impl RepairClaims for FixedClaim {
-    fn claim_of(&self, _run_id: &str, _cx: &App) -> RepairClaim {
-        self.0
-    }
+/// A claim source that answers `claim` for every run: the shared engine fake.
+fn fixed_claim(claim: RepairClaim) -> FakeEngine {
+    let engine = FakeEngine::default();
+    engine.hook(|hooks| hooks.repair_claim = Some(Arc::new(move |_| claim)));
+    engine
 }
 
 #[gpui::test]
 fn the_registered_guard_reads_no_claim_when_no_source_is_registered(cx: &mut TestAppContext) {
     let heal = repair_copy();
-    cx.update(register_heal_guard);
+    cx.update(guard);
     let nodes = [WORK_NODE, FIX_NODE].map(str::to_string);
     let extra = cx.update(|cx| ExtraPolicyRules::of_run(&heal.run(StartedBy::Lane), &nodes, cx));
     assert_eq!(extra.forced_mode, None);
@@ -854,22 +859,40 @@ fn the_registered_guard_reads_no_claim_when_no_source_is_registered(cx: &mut Tes
     );
 }
 
-/// A claim source that counts its reads.
-struct CountingClaim(std::cell::Cell<usize>, RepairClaim);
+/// How many times a claim was read.
+#[derive(Default)]
+struct Reads(AtomicUsize);
 
-impl RepairClaims for CountingClaim {
-    fn claim_of(&self, _run_id: &str, _cx: &App) -> RepairClaim {
-        self.0.set(self.0.get() + 1);
-        self.1
+impl Reads {
+    fn get(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// A claim source that counts its reads.
+struct CountingClaim(Reads, RepairClaim);
+
+impl CountingClaim {
+    /// The shared engine fake, whose claims are read through this source.
+    fn engine(self: &Arc<Self>) -> Arc<FakeEngine> {
+        let engine = Arc::new(FakeEngine::default());
+        let source = self.clone();
+        engine.hook(|hooks| {
+            hooks.repair_claim = Some(Arc::new(move |_| {
+                source.0.0.fetch_add(1, Ordering::SeqCst);
+                source.1
+            }));
+        });
+        engine
     }
 }
 
 #[gpui::test]
 fn the_claim_of_a_run_is_read_once_for_its_mode_and_all_its_nodes(cx: &mut TestAppContext) {
     let heal = repair_copy();
-    cx.update(register_heal_guard);
-    let source = Rc::new(CountingClaim(std::cell::Cell::new(0), RepairClaim::Repair));
-    cx.update(|cx| RepairClaimSource::register(source.clone(), cx));
+    cx.update(guard);
+    let source = Arc::new(CountingClaim(Reads::default(), RepairClaim::Repair));
+    cx.update(|cx| RepairClaimSource::register(source.engine(), cx));
     let nodes = [WORK_NODE, FIX_NODE, "review"].map(str::to_string);
     let extra = cx.update(|cx| ExtraPolicyRules::of_run(&heal.run(StartedBy::Lane), &nodes, cx));
     assert_eq!(extra.forced_mode, Some(Mode::Enforce));
@@ -892,7 +915,7 @@ fn the_pools_claims_map_onto_the_guard_claims() {
 #[gpui::test]
 fn the_registered_guard_asks_the_claim_source(cx: &mut TestAppContext) {
     let heal = repair_copy();
-    cx.update(register_heal_guard);
+    cx.update(guard);
     let nodes = [WORK_NODE, FIX_NODE, "review"].map(str::to_string);
     let run = heal.run(StartedBy::Lane);
     for claim in [
@@ -901,7 +924,7 @@ fn the_registered_guard_asks_the_claim_source(cx: &mut TestAppContext) {
         RepairClaim::Repair,
         RepairClaim::Unreadable,
     ] {
-        cx.update(|cx| RepairClaimSource::register(Rc::new(FixedClaim(claim)), cx));
+        cx.update(|cx| RepairClaimSource::register(Arc::new(fixed_claim(claim)), cx));
         let extra = cx.update(|cx| ExtraPolicyRules::of_run(&run, &nodes, cx));
         if claim.is_guarded() {
             assert_eq!(extra.forced_mode, Some(Mode::Enforce), "{claim:?}");

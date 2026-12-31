@@ -58,7 +58,7 @@ use crate::SupervisionSettings;
 use crate::core::heal_error::HealError;
 use crate::core::heal_hub::{HealHub, HealHubGlobal, HubCoordinator};
 use crate::core::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
-use crate::core::ports::{EnginePort, Landing, LandingDetails, ProjectPort};
+use crate::core::ports::{EnginePort, Landing, LandingDetails, ProjectPort, RepairClaim};
 use crate::core::project_reads;
 use crate::core::published::Published;
 use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
@@ -2200,6 +2200,10 @@ impl EnginePort for HealPorts {
 
     fn check_tests(&self, run: &str, copy: &Path, commit: &str, dir: &str) -> TestsReport {
         self.check_tests_of(run, copy, commit, dir)
+    }
+
+    fn repair_claim(&self, run_id: &str, cx: &App) -> RepairClaim {
+        crate::heal::heal_guard::queue_repair_claim(run_id, cx)
     }
 
     fn verification_ran(&self, _project: &str, run: &str) -> bool {

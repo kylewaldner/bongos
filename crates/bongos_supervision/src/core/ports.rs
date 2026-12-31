@@ -127,6 +127,26 @@ pub(crate) struct CheckContext {
     pub shared: Vec<String>,
 }
 
+/// What a run's claimed queue item says about the run, for the repair rules of the heal guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RepairClaim {
+    /// The run claims no queue item.
+    NoClaim,
+    /// The run claims an item that is not a repair.
+    Plain,
+    /// The run claims a repair item.
+    Repair,
+    /// The run's claim cannot be read; treated as a repair (fail closed).
+    Unreadable,
+}
+
+impl RepairClaim {
+    /// Whether the repair rules apply to a run with this claim.
+    pub fn is_guarded(self) -> bool {
+        matches!(self, Self::Repair | Self::Unreadable)
+    }
+}
+
 /// The failure a heal is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HealFailure {
@@ -385,6 +405,12 @@ pub trait EnginePort: Send + Sync {
     /// Runs the cases of `workflows/<dir>` of `copy` in test mode on `commit`, skipping live
     /// ones.
     fn check_tests(&self, run: &str, copy: &Path, commit: &str, dir: &str) -> TestsReport;
+
+    // Repair claims.
+
+    /// What the claimed queue item of the run `run_id` says about it, read on the main thread
+    /// by the host that owns the queues.
+    fn repair_claim(&self, run_id: &str, cx: &App) -> RepairClaim;
 
     // Hand-started runs and verification.
 

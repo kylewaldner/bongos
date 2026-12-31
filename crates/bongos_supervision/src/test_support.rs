@@ -29,7 +29,7 @@ use gpui::App;
 use crate::core::heal_error::HealError;
 use crate::core::ports::{
     ChangeNow, CheckContext, CheckTrees, EnginePort, HealChange, HealFailure, HealRunRecord,
-    HealerCopy, Landing, LandingDetails, ProjectPort, SharedHealBudget,
+    HealerCopy, Landing, LandingDetails, ProjectPort, RepairClaim, SharedHealBudget,
 };
 use crate::core::project_reads;
 use crate::core::rerun::{RerunCommit, RetryRefusal};
@@ -799,6 +799,8 @@ pub(crate) struct EngineHooks {
     /// `validate_copy(copy, dir)`; without it the definition on disk is checked, with no rule
     /// for `needs`.
     pub validate_copy: Option<Arc<dyn Fn(&Path, &str) -> Vec<String> + Send + Sync>>,
+    /// `repair_claim(run)`; without it no run claims an item.
+    pub repair_claim: Option<Arc<dyn Fn(&str) -> RepairClaim + Send + Sync>>,
     /// `check_tests(run, copy, commit, dir)`; without it every workflow is untested.
     pub check_tests: Option<Arc<dyn Fn(&str, &Path, &str, &str) -> TestsReport + Send + Sync>>,
 }
@@ -1012,6 +1014,13 @@ impl EnginePort for FakeEngine {
             Some(tests) => tests(run, copy, commit, dir),
             None => TestsReport::Untested,
         }
+    }
+
+    fn repair_claim(&self, run_id: &str, _cx: &App) -> RepairClaim {
+        self.calls.push("repair_claim", &[run_id]);
+        self.hooks()
+            .repair_claim
+            .map_or(RepairClaim::NoClaim, |claim| claim(run_id))
     }
 
     fn job_history(&self, project: &str) -> Result<Vec<JobRow>, HealError> {
