@@ -1777,7 +1777,13 @@ pub fn run_pass(
         timer_started_at: if timer_wanted {
             Some(now)
         } else {
-            timer_pending
+            // A timer still waiting keeps the previous stamp, even a stale one, so its own
+            // pass later sees a stamp and does not count itself as waiting.
+            timer_pending.or(if timer_live {
+                previous.timer_started_at
+            } else {
+                None
+            })
         },
         pause_seen,
         claims_seen: report
