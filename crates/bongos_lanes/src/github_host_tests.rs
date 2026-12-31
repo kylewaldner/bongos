@@ -1307,9 +1307,13 @@ async fn the_agent_check_probes_again_when_the_first_version_probe_times_out(
     }
     assert!(marker.exists(), "the first probe started");
     cx.run_until_parked();
-    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
     let checked = task.await;
-    assert!(checked.is_ok(), "the second try reads the agent: {checked:?}");
+    assert!(
+        checked.is_ok(),
+        "the second try reads the agent: {checked:?}"
+    );
 }
 
 #[gpui::test]
@@ -1330,7 +1334,8 @@ async fn the_agent_check_failure_names_the_probe_the_limit_and_the_tries(cx: &mu
     let mut task = std::pin::pin!(task);
     let checked = loop {
         cx.run_until_parked();
-        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
         if let Some(done) = futures::FutureExt::now_or_never(&mut task) {
             break done;
         }
