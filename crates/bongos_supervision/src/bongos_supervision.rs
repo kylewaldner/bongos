@@ -49,6 +49,8 @@ mod test_support_tests;
 mod unattended_protected_tests;
 #[cfg(test)]
 mod wait_graph_starved_tests;
+#[cfg(test)]
+mod watch_thresholds_tests;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -68,13 +70,12 @@ use heal::heal_exporter::HealExporter;
 use heal::heal_guard::register_heal_guard;
 use heal::heal_tiers::HealTiers;
 use roll::roll_rollout::Agreement;
-use supervision_settings::WatchSettings;
 use unattended_protected::register_unattended_protected;
 
 pub use bongos_supervision_model;
 pub use core::roll_error::RecordedAuthor;
 pub use router::writer_wiring::init_writer;
-pub use supervision_settings::SupervisionSettings;
+pub use supervision_settings::{SupervisionSettings, WatchContext};
 
 /// Registers the `supervision` settings, the `heal-tiers` and `compatibility-mark` landing
 /// checks, the `watchers`, `healing` and `supervision` definition folders, the approval hooks of
@@ -249,14 +250,9 @@ pub fn hosted_watch_rules(
     if !settings.enabled {
         return None;
     }
-    let handover = bongos_lanes::LanesSettings::try_get(cx)
-        .map_or(0, |lanes| lanes.host.handover_timeout.as_secs());
-    let long_hours = bongos_unattended::UnattendedRunsSettings::try_get(cx).map_or(0, |runs| {
-        u64::try_from(runs.waits.long.num_hours().max(0)).unwrap_or(0)
-    });
     Some(bongos_lanes::github_host::PassWatchRules {
         declarations: files.map(|files| watcher_declarations(&files)),
-        thresholds: watch_thresholds(&settings.watch, handover, long_hours),
+        thresholds: settings.watch.thresholds(WatchContext::from_app(cx)),
     })
 }
 
@@ -270,36 +266,4 @@ pub fn watcher_declarations(
         log::warn!("watchers: the declaration {name} is not used: {problem}");
     }
     declarations.into_values().collect()
-}
-
-/// The pass thresholds the `supervision.watch` settings give, over the built-in defaults;
-/// `handover_timeout_seconds` is `lanes.host.handover_timeout_seconds` and `long_hours`
-/// `unattended_runs.wait.long_hours`, which the caller reads.
-pub fn watch_thresholds(
-    watch: &WatchSettings,
-    handover_timeout_seconds: u64,
-    long_hours: u64,
-) -> bongos_supervision_model::pass::Thresholds {
-    bongos_supervision_model::pass::Thresholds {
-        stall_minutes: watch.stall_minutes,
-        heartbeat_minutes: watch.heartbeat_minutes,
-        repeat_minutes: watch.repeat_minutes,
-        debounce_seconds: watch.debounce.as_secs(),
-        linger_minutes: watch.linger_minutes,
-        long_hours,
-        stuck_hold_hours: watch.stuck_hold_hours,
-        starved_minutes: watch.starved_minutes,
-        overrun_cold_minutes: watch.overrun_cold_minutes,
-        overrun_extend_factor: watch.overrun_extend_factor,
-        overrun_wait_extra: watch.overrun_wait_extra,
-        overrun_silence_minutes: watch.overrun_silence_minutes,
-        overrun_stale_minutes: watch.overrun_stale_minutes,
-        overrun_limit_guard_minutes: watch.overrun_limit_guard_minutes,
-        stall_enabled: true,
-        disk_min_bytes: watch.disk_floor.min_bytes,
-        disk_min_percent: u64::from(watch.disk_floor.min_percent),
-        disk_rearm_percent: u64::from(watch.disk_rearm_percent),
-        interval_seconds: watch.interval.as_secs(),
-        handover_timeout_seconds,
-    }
 }

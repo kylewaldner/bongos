@@ -102,7 +102,56 @@ pub struct WatchSettings {
     pub overrun_limit_guard_minutes: u64,
 }
 
+/// The two values the pass thresholds take from outside `supervision.watch`:
+/// `lanes.host.handover_timeout_seconds` and `unattended_runs.wait.long_hours`.
+/// The default is `(0, 0)`, for callers that do not judge handover or long waits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WatchContext {
+    pub handover_timeout_seconds: u64,
+    pub long_hours: u64,
+}
+
+impl WatchContext {
+    /// Reads both values from the settings, once; a setting that is not registered reads as 0.
+    pub fn from_app(cx: &gpui::App) -> Self {
+        Self {
+            handover_timeout_seconds: bongos_lanes::LanesSettings::try_get(cx)
+                .map_or(0, |lanes| lanes.host.handover_timeout.as_secs()),
+            long_hours: bongos_unattended::UnattendedRunsSettings::try_get(cx).map_or(0, |runs| {
+                u64::try_from(runs.waits.long.num_hours().max(0)).unwrap_or(0)
+            }),
+        }
+    }
+}
+
 impl WatchSettings {
+    /// The pass thresholds these settings give over the built-in defaults, with the values of
+    /// `context`. Every caller takes its thresholds from here, so one place reads the settings.
+    pub fn thresholds(&self, context: WatchContext) -> bongos_supervision_model::pass::Thresholds {
+        bongos_supervision_model::pass::Thresholds {
+            stall_minutes: self.stall_minutes,
+            heartbeat_minutes: self.heartbeat_minutes,
+            repeat_minutes: self.repeat_minutes,
+            debounce_seconds: self.debounce.as_secs(),
+            linger_minutes: self.linger_minutes,
+            long_hours: context.long_hours,
+            stuck_hold_hours: self.stuck_hold_hours,
+            starved_minutes: self.starved_minutes,
+            overrun_cold_minutes: self.overrun_cold_minutes,
+            overrun_extend_factor: self.overrun_extend_factor,
+            overrun_wait_extra: self.overrun_wait_extra,
+            overrun_silence_minutes: self.overrun_silence_minutes,
+            overrun_stale_minutes: self.overrun_stale_minutes,
+            overrun_limit_guard_minutes: self.overrun_limit_guard_minutes,
+            stall_enabled: true,
+            disk_min_bytes: self.disk_floor.min_bytes,
+            disk_min_percent: u64::from(self.disk_floor.min_percent),
+            disk_rearm_percent: u64::from(self.disk_rearm_percent),
+            interval_seconds: self.interval.as_secs(),
+            handover_timeout_seconds: context.handover_timeout_seconds,
+        }
+    }
+
     /// The estimate parameters `watch.estimate_*` give.
     pub fn estimate_params(&self) -> bongos_supervision_model::estimate::EstimateParams {
         bongos_supervision_model::estimate::EstimateParams {
