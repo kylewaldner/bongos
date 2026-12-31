@@ -22,8 +22,8 @@ use tempfile::TempDir;
 use crate::heal::heal_guard::{
     FIX_NODE, HEALER_NO_SHELL, HEALER_OUTSIDE_COPY, HEALER_PROTECTED, HEALER_REPO_CONFIG,
     HOSTED_DECLARATIONS_MESSAGE, PROTECTED_MESSAGE, REPAIR_HOSTED_DECLARATIONS, REPAIR_PROTECTED,
-    REPAIR_PROTECTED_MESSAGE, REPO_CONFIG_MESSAGE, RepairClaim, RepairClaimSource,
-    heal_mode, heal_rules, register_heal_guard, repair_claim_of, repair_mode, repair_rules,
+    REPAIR_PROTECTED_MESSAGE, REPO_CONFIG_MESSAGE, RepairClaim, RepairClaimSource, heal_mode,
+    heal_rules, register_heal_guard, repair_claim_of, repair_mode, repair_rules,
 };
 use crate::test_support::FakeEngine;
 

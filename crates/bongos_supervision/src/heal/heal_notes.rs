@@ -289,9 +289,7 @@ impl Coordinator {
         entry: NotesEntry,
     ) -> Result<u32, HealError> {
         let run = heal.run.clone();
-        self.land_notes_with(heal, name, move |notes| {
-            append(&notes, entry, &run, None)
-        })
+        self.land_notes_with(heal, name, move |notes| append(&notes, entry, &run, None))
     }
 
     /// [`Self::land_notes`] with `edit` making the new notes from master's.

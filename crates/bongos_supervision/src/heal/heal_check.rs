@@ -28,8 +28,8 @@ use bongos_workflow_model::{
 use gpui::App;
 
 use crate::core::heal_error::HealError;
-pub(crate) use crate::core::ports::{CheckContext, CheckTrees};
 use crate::core::ports::EnginePort;
+pub(crate) use crate::core::ports::{CheckContext, CheckTrees};
 use crate::heal::heal_starter::WORKFLOWS_DIR;
 
 /// The `use` name of the built-in.

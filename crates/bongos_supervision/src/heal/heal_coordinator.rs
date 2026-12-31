@@ -800,7 +800,12 @@ impl Coordinator {
             }
             return Err(error);
         }
-        if counted && let Err(error) = self.seams.engine.set_heals(&self.project, &facts.job, count) {
+        if counted
+            && let Err(error) = self
+                .seams
+                .engine
+                .set_heals(&self.project, &facts.job, count)
+        {
             log::error!(
                 "supervision: setting the heal count of job {}: {error}",
                 facts.job
@@ -827,10 +832,10 @@ impl Coordinator {
             }
             self.store.commit(&undo)?;
             if counted
-                && let Err(error) = self
-                    .seams
-                    .engine
-                    .set_heals(&self.project, &facts.job, rows.count)
+                && let Err(error) =
+                    self.seams
+                        .engine
+                        .set_heals(&self.project, &facts.job, rows.count)
             {
                 log::error!(
                     "supervision: setting the heal count of job {}: {error}",
