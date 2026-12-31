@@ -35,7 +35,6 @@ use crate::heal::heal_coordinator_tests::{Runs, alert};
 use crate::heal::heal_seams::RunFacts;
 use crate::heal::heal_starter::HEAL_WORKFLOW;
 use crate::heal::heal_wiring::install_with;
-use crate::router::router_seams::{HealAlertSink as _, HealingPolicy as _};
 use crate::test_support::FakeEngine;
 
 const RUN: &str = "run-1";
