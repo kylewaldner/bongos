@@ -3167,20 +3167,27 @@ fn each_command_waits_for_its_answer_as_long_as_it_always_did() {
         answer_timeout(&CliCommand::extension("authority-handoff", json!({}))),
         SLOW_ANSWER_TIMEOUT
     );
+    // A `github` command waits as long as its request says.
+    let give_back = GithubRequest::GiveBack {
+        kind: None,
+        caller: "finish".to_string(),
+        outcome: "runner-lost".to_string(),
+        until: None,
+        order: Default::default(),
+    };
+    assert_eq!(give_back.answer_timeout(), SLOW_ANSWER_TIMEOUT);
+    assert_eq!(GithubRequest::Prepare.answer_timeout(), SLOW_ANSWER_TIMEOUT);
+    let branch = GithubRequest::Branch {
+        request: "f0".to_string(),
+        round: 1,
+        index: 0,
+    };
     assert_eq!(
-        answer_timeout(&extension("github", "give-back")),
-        SLOW_ANSWER_TIMEOUT
+        branch.answer_timeout(),
+        github_branch::BRANCH_ANSWER_TIMEOUT
     );
     assert_eq!(
-        answer_timeout(&extension("github", "prepare")),
-        SLOW_ANSWER_TIMEOUT
-    );
-    assert_eq!(
-        answer_timeout(&extension("github", "branch")),
-        github_branch::ANSWER_TIMEOUT
-    );
-    assert_eq!(
-        answer_timeout(&extension("github", "status")),
+        GithubRequest::Status { json: false }.answer_timeout(),
         ANSWER_TIMEOUT
     );
     // The verb only counts in the namespace that names it.
@@ -3577,3 +3584,6 @@ fn a_read_mode_exit_code_of_no_class_passes_through() {
     );
     assert_eq!(outcome.class(), None);
 }
+
+#[path = "lanes_cli/github_tests.rs"]
+mod github_tests;
