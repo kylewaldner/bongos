@@ -46,9 +46,7 @@ pub const LANDED_AFTER_CANCEL: &str = "landed after the run was cancelled";
 pub const CANCELLED_PREFIX: &str = "cancelled/";
 /// What the heal run is told when it is cancelled with the healed run.
 const CANCEL_REASON: &str = "the healed run was cancelled";
-/// The start of the error of an abandon (`HealWorkingCopies::abandon`,
-/// `HealRecovery::abandon_change`) of a working copy or change that is gone already.
-pub const NO_WORKING_COPY: &str = "no such working copy";
+pub use crate::core::heal_error::NO_WORKING_COPY;
 
 /// Whether `error` says the working copy or change was gone already.
 pub fn copy_gone(error: &str) -> bool {

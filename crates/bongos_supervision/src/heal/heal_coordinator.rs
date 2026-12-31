@@ -65,6 +65,20 @@ use crate::router::router_seams::{EnvironmentSink, INBOX_KIND, InboxAlert, Inbox
 use crate::router::router_store::SUPERVISION_NAMESPACE;
 use crate::watch::supervision_participant::Clock;
 
+impl crate::core::heal_hub::HubCoordinator for Coordinator {
+    fn project(&self) -> &str {
+        Coordinator::project(self)
+    }
+
+    fn on_alert(&self, row: &AlertRow) -> Result<(), HealError> {
+        Coordinator::on_alert(self, row).map(|_| ())
+    }
+
+    fn healing_on(&self, run_id: &str) -> bool {
+        Coordinator::healing_on(self, run_id)
+    }
+}
+
 const ALERT_PREFIX: &str = "supervision/alert/";
 /// The watcher whose alerts stop a try instead of starting a heal.
 pub const STALL_WATCHER: &str = "stall";

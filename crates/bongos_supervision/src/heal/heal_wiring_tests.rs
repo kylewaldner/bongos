@@ -27,9 +27,10 @@ use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
 use crate::SupervisionSettings;
+use crate::core::heal_hub::HealHubGlobal;
 use crate::core::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
+use crate::heal::heal_coordinator::Coordinator;
 use crate::heal::heal_coordinator_tests::{Runs, alert};
-use crate::heal::heal_hub::HealHubGlobal;
 use crate::heal::heal_seams::RunFacts;
 use crate::heal::heal_starter::HEAL_WORKFLOW;
 use crate::heal::heal_wiring::{RunStarts, install_with};
@@ -129,6 +130,7 @@ fn failed_run() -> Arc<Runs> {
 /// the hub as the router does.
 fn alert_failed_run(project: &Project, starts: Arc<Starts>, cx: &mut TestAppContext) {
     cx.update(|cx| {
+        crate::install_roll_wiring(cx);
         install_with(Some(failed_run()), Some(starts), cx);
     });
     let hub = cx.update(HealHubGlobal::get);
@@ -165,7 +167,7 @@ fn a_failed_runs_alert_starts_a_heal_run_in_a_new_working_copy_when_healing_is_o
     let hub = cx.update(HealHubGlobal::get);
     assert!(hub.healing_on(&project.id, RUN), "heal.enabled is on");
     let coordinator = hub
-        .coordinator(&project.id)
+        .coordinator_of::<Coordinator>(&project.id)
         .expect("the project's coordinator");
     let heal = coordinator
         .active_heal("build")
@@ -220,7 +222,7 @@ fn with_healing_off_a_failed_runs_alert_starts_nothing(cx: &mut TestAppContext) 
     let hub = cx.update(HealHubGlobal::get);
     assert!(!hub.healing_on(&project.id, RUN), "heal.enabled is off");
     let coordinator = hub
-        .coordinator(&project.id)
+        .coordinator_of::<Coordinator>(&project.id)
         .expect("the project's coordinator");
     assert!(coordinator.active_heal("build").unwrap().is_none());
     assert!(starts.requests.lock().unwrap().is_empty());
@@ -240,7 +242,7 @@ fn a_heal_run_the_engine_refuses_ends_the_heal_and_drops_its_working_copy(cx: &m
 
     assert_eq!(starts.requests.lock().unwrap().len(), 1);
     let hub = cx.update(HealHubGlobal::get);
-    let coordinator = hub.coordinator(&project.id).unwrap();
+    let coordinator = hub.coordinator_of::<Coordinator>(&project.id).unwrap();
     assert!(
         coordinator.active_heal("build").unwrap().is_none(),
         "the refused heal ended"

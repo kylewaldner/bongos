@@ -48,8 +48,10 @@ mod unattended_protected_tests;
 #[cfg(test)]
 mod wait_graph_starved_tests;
 
+use std::rc::Rc;
 use std::sync::Arc;
 
+use anyhow::anyhow;
 use bongos_project_repo::{
     DefinitionRuleSet, FolderValidator, LandingChecks, RuleContext, install_contributor,
 };
@@ -60,6 +62,7 @@ pub use bongos_supervision_model;
 pub use compatibility_mark::{
     COMPATIBILITY_MARK_CHECK, CompatibilityMarkCheck, compatibility_mark_outcome,
 };
+pub use core::heal_hub::{HealHub, HealHubGlobal};
 pub use heal::hand_off::{HandOffInput, HandOffRun, OpenDecision};
 pub use heal::heal_approval::{
     HEALER_NOTES_HOOK, HEALER_PROTECTED_HOOK, HEALER_REVIEW_HOOK, Switch, heal_hooks,
@@ -69,7 +72,6 @@ pub use heal::heal_command_engine::{HealCommand, apply_with};
 pub use heal::heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
 pub use heal::heal_exporter::HealExporter;
 pub use heal::heal_guard::{HealGuard, register_heal_guard};
-pub use heal::heal_hub::{HealHub, HealHubGlobal};
 pub use heal::heal_rows::{
     HEAL_NAMESPACE, HealChangeKind, HealChangeRow, HealReviewRow, HealRows, ProjectStateRows,
     change_digest, change_key, review_key,
@@ -192,10 +194,79 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     // of, read through the app's heal wiring.
     let heal = heal::heal_wiring::HealContext::global(cx);
     heal::heal_check::register_heal_check(Arc::new(heal::heal_wiring::RepoHealCheck(heal)), cx);
-    heal::heal_host_command::install(cx);
+    install_roll_wiring(cx);
+    heal::heal_host_command::install(Rc::new(roll_host_command), cx);
     heal::progress_input::register(cx);
     test_mode::install(cx);
     (check, switch)
+}
+
+/// Where heal and roll meet: installs the process's [`core::roll_starter::RollStarter`], through
+/// which the heal wiring starts, stops and installs the roll coordinators, and gives the heal hub
+/// the rolls' rerun answers. Once per process; later calls do nothing.
+pub fn install_roll_wiring(cx: &mut App) {
+    use core::roll_starter::RollStarter;
+    if RollStarter::global(cx).is_some() {
+        return;
+    }
+    let rolls = roll::roll_hub::RollHub::global(cx);
+    let lookup = rolls.clone();
+    HealHubGlobal::get(cx).set_rolls(Arc::new(move |project| {
+        lookup
+            .roll(project)
+            .map(|roll| roll as Arc<dyn core::rerun::HealRoll>)
+    }));
+    let (stopped, seams) = (rolls.clone(), rolls);
+    RollStarter {
+        start: Box::new(roll::roll_wiring::start_roll),
+        stop: Box::new(move |project, cx| {
+            stopped.remove(project);
+            roll::roll_wiring::stop_roll(project, cx);
+        }),
+        install_seams: Box::new(move |cx| roll::roll_coordinator::install_roll_seams(&seams, cx)),
+    }
+    .install(cx);
+}
+
+/// The writer's side of the roll's `supervision` host commands (`roll: apply`, `roll: mark`);
+/// `None` for the other commands, which the heal coordinator serves.
+fn roll_host_command(
+    command: &HealCommand,
+    project: &str,
+    peer: &bongos_project_repo::PeerIdentity,
+    cx: &mut App,
+) -> Option<anyhow::Result<serde_json::Value>> {
+    let roll_of = |cx: &mut App| {
+        roll::roll_hub::RollHub::global(cx)
+            .roll(project)
+            .ok_or_else(|| anyhow!("this process does not hold the roll of project {project}"))
+    };
+    let answer = match command {
+        HealCommand::RollApply { person } => (|| {
+            let roll = roll_of(cx)?;
+            let applied = roll
+                .apply(Agreement::Client { person, peer })
+                .map_err(|error| anyhow!(error))?;
+            Ok(serde_json::json!({ "message": heal::heal_command_engine::roll_message(&applied) }))
+        })(),
+        HealCommand::RollMark {
+            seq,
+            reason,
+            person,
+        } => (|| {
+            if !peer.may_attest_person() || person.trim().is_empty() {
+                anyhow::bail!("only a person at a window marks a change");
+            }
+            let roll = roll_of(cx)?;
+            let author = supervision_source::recorded_author_of(project, &roll, *seq, cx)?;
+            let message = roll
+                .mark_safe(*seq, person, reason, author.as_ref())
+                .map_err(|error| anyhow!(error))?;
+            Ok(serde_json::json!({ "message": message }))
+        })(),
+        _ => return None,
+    };
+    Some(answer)
 }
 
 /// The rules of the hosted dispatcher pass's watchers step: the declarations in force over the

@@ -220,9 +220,4 @@ pub fn write(state_dir: &Path, input: &HandOffInput<'_>) -> Result<PathBuf, Stri
     Ok(path)
 }
 
-/// Writes the hand-off of a project on behalf of the `hand_off` host command, in the process that
-/// holds the project's writer.
-pub trait HandOffRun: Send + Sync {
-    /// Gathers the project's state, writes the hand-off and returns its path.
-    fn write(&self, project: &str) -> Result<PathBuf, String>;
-}
+pub use crate::core::heal_hub::HandOffRun;
