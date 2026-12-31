@@ -102,6 +102,7 @@ pub fn class_word(class: EndClass) -> &'static str {
         EndClass::RunnerLost => "runner-lost",
         EndClass::UsageLimit => "usage-limit",
         EndClass::FanWaited => "fan-waited",
+        EndClass::GivenBack => "given-back",
     }
 }
 
@@ -113,6 +114,7 @@ pub fn parse_class(word: &str) -> Option<EndClass> {
         EndClass::RunnerLost,
         EndClass::UsageLimit,
         EndClass::FanWaited,
+        EndClass::GivenBack,
     ]
     .into_iter()
     .find(|class| class_word(*class) == word)
@@ -357,8 +359,12 @@ fn release_of(
     let end = |class: EndClass| {
         Release::Note(RunEnd {
             class,
-            // A fan that waited for a hosted job gives back uncounted, as a usage limit does.
-            usage_limit: matches!(class, EndClass::UsageLimit | EndClass::FanWaited),
+            // A fan that waited for a hosted job, or a workflow give-back, gives back uncounted, as a
+            // usage limit does.
+            usage_limit: matches!(
+                class,
+                EndClass::UsageLimit | EndClass::FanWaited | EndClass::GivenBack
+            ),
             cancel_recorded: class == EndClass::Cancelled,
             // Whether the usage limit named its reset time: a start cannot know, so the dead
             // run's end neither counts nor clears the count.

@@ -340,6 +340,7 @@ impl GiveBackSeams for Fake {
                     ending: None,
                     limit_ends: 0,
                     usage_ends: 0,
+                    give_backs: 0,
                 });
                 note.held_by = Some(item.clone());
                 note.ending = Some(Ending::FixQueued { item });
@@ -428,6 +429,7 @@ impl GiveBackSeams for Fake {
             ending: None,
             limit_ends: 0,
             usage_ends: 0,
+            give_backs: 0,
         });
         note.held_by = Some(item.to_string());
         note.ending = Some(Ending::FixQueued {
@@ -728,7 +730,7 @@ fn finish_repeated_usage_limits_with_no_reset_time_grow_the_pause_and_end_in_a_h
     assert_eq!(minutes, [30, 60, 120]);
     let note = fake.record.unwrap().note.unwrap();
     assert_eq!(note.usage_ends, 3);
-    assert!(bongos_hosted_model::note::reached(&note, 3, 6));
+    assert!(bongos_hosted_model::note::reached(&note, 3, 6, 3));
 }
 
 #[test]
@@ -755,7 +757,7 @@ fn finish_a_no_reset_usage_limit_the_lane_released_counts_once_grows_the_pause_a
             "after end {end}"
         );
         assert_eq!(
-            bongos_hosted_model::note::reached(&note, 3, 6),
+            bongos_hosted_model::note::reached(&note, 3, 6, 3),
             end == 3,
             "after end {end}"
         );

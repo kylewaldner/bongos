@@ -684,6 +684,26 @@ impl<'a> Validator<'a> {
                     format!("'{}' is both a node and an end", end.name),
                 );
             }
+            if end.kind == EndKind::GiveBack {
+                if end
+                    .reason
+                    .as_deref()
+                    .is_none_or(|reason| reason.trim().is_empty())
+                {
+                    self.error(
+                        Some(&end.name),
+                        end.line,
+                        format!("give_back end '{}' needs a non-empty reason", end.name),
+                    );
+                }
+                if !end.outcomes.is_empty() {
+                    self.error(
+                        Some(&end.name),
+                        end.line,
+                        format!("give_back end '{}' cannot declare outcomes", end.name),
+                    );
+                }
+            }
         }
 
         let start = definition.start_node();
