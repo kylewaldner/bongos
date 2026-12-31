@@ -69,7 +69,7 @@ bongos_undo_tree globals=6 static_registries=0
 bongos_wait_graph globals=2 static_registries=0
 bongos_window globals=1 static_registries=0
 bongos_work globals=12 static_registries=0
-bongos_work_engine globals=22 static_registries=0
+bongos_work_engine globals=17 static_registries=0
 bongos_work_model globals=2 static_registries=0
 bongos_workflow globals=22 static_registries=5
 bongos_workflow_ui globals=4 static_registries=0
