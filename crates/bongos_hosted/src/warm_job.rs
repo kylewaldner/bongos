@@ -24,8 +24,9 @@
 //! named by [`PROJECT_DIR_ENV`], plans the steps over [`runner_machine`] and refuses, naming the
 //! step, an entry of `[warm] install` that is no `[[install]]` step, a step with a problem, a step
 //! bound to a secret, a kind of step a warm run cannot perform, and a directory or file outside
-//! `$HOME` (lexically, through `..` and through symlinks). A `run_command` step runs as
-//! `/bin/sh <script> <args>` with the environment [`build_env`] gives (the `[warm] env` entries
+//! `$HOME` (lexically, through `..` and through symlinks). A `run_command` step runs the script
+//! itself (its `#!` line picks the interpreter, as in a lane; a script with no `#!` line runs as
+//! `/bin/sh <script> <args>`) with the environment [`build_env`] gives (the `[warm] env` entries
 //! and the `BONGOS_*` names of [`command_env`]), in its `cwd` or in the clone. A failed step fails
 //! the phase unless it sets `continue_on_failure`. A crash leaves the runner, which is discarded.
 //!
@@ -270,14 +271,7 @@ pub fn build_env_in(
 ) -> Vec<(String, String)> {
     let mut env: BTreeMap<String, String> =
         build_env(base, warm_env, secrets).into_iter().collect();
-    let uses_sccache = env
-        .get("RUSTC_WRAPPER")
-        .is_some_and(|wrapper| wrapper.contains("sccache"))
-        || env.keys().any(|name| name.starts_with("SCCACHE_"));
-    if uses_sccache {
-        env.entry("SCCACHE_BASEDIRS".to_string())
-            .or_insert_with(|| clone.display().to_string());
-    }
+    bongos_workflow_model::sccache::set_base_dirs(&mut env, clone);
     env.into_iter().collect()
 }
 
@@ -688,25 +682,50 @@ fn confine(home: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(target.to_path_buf())
 }
 
-/// Runs `/bin/sh` with `args` in `cwd` with exactly `env`; the status and the output.
-async fn run_sh(
+/// Runs the script `args[0]` with the rest as its arguments in `cwd` with exactly `env`; the
+/// status and the output. A script that starts with `#!` is executed itself (made executable
+/// first), so its `#!` line decides the interpreter as in a lane; any other runs under `/bin/sh`.
+async fn run_script(
     args: &[String],
     cwd: &Path,
     env: &[(String, String)],
 ) -> Result<(std::process::ExitStatus, String), String> {
-    let mut command = util::command::new_command("/bin/sh");
+    let script = &args[0];
+    let has_shebang = {
+        use std::io::Read;
+        let mut head = [0u8; 2];
+        std::fs::File::open(script)
+            .and_then(|mut file| file.read_exact(&mut head))
+            .map(|()| head == *b"#!")
+            .unwrap_or(false)
+    };
+    let mut command = if has_shebang {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata =
+            std::fs::metadata(script).map_err(|error| format!("cannot read {script}: {error}"))?;
+        let mut permissions = metadata.permissions();
+        permissions.set_mode(permissions.mode() | 0o100);
+        std::fs::set_permissions(script, permissions)
+            .map_err(|error| format!("cannot make {script} executable: {error}"))?;
+        let mut command = util::command::new_command(script);
+        command.args(&args[1..]);
+        command
+    } else {
+        let mut command = util::command::new_command("/bin/sh");
+        command.args(args);
+        command
+    };
     command
         .env_clear()
         .envs(env.iter().cloned())
         .current_dir(cwd)
-        .args(args)
         .stdin(util::command::Stdio::null())
         .stdout(util::command::Stdio::piped())
         .stderr(util::command::Stdio::piped());
     let output = command
         .output()
         .await
-        .map_err(|error| format!("cannot run sh: {error}"))?;
+        .map_err(|error| format!("cannot run {script}: {error}"))?;
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stderr));
     Ok((output.status, tail(&text, TAIL_LINES)))
@@ -762,7 +781,7 @@ async fn perform(
             }
             let script_path = |name: &str| folder.join(name).display().to_string();
             if let Some(skip_if) = skip_if {
-                let (status, _) = run_sh(&[script_path(skip_if)], &cwd, env).await?;
+                let (status, _) = run_script(&[script_path(skip_if)], &cwd, env).await?;
                 if status.success() {
                     say(format!(
                         "{LOG_PREFIX}: install step `{}` skipped: {skip_if} succeeded",
@@ -773,7 +792,7 @@ async fn perform(
             }
             let mut sh_args = vec![script_path(script)];
             sh_args.extend(args.iter().cloned());
-            let (status, output) = run_sh(&sh_args, &cwd, env).await?;
+            let (status, output) = run_script(&sh_args, &cwd, env).await?;
             if !output.is_empty() {
                 say(output);
             }
