@@ -9,9 +9,7 @@ use bongos_project_repo::LandingEvent;
 use bongos_project_repo_model::ChangeMeta;
 use bongos_supervision_model::bounds::DEFAULT_RECURRENCE_DAYS;
 use bongos_supervision_model::brief::RECURRING_ASK;
-use bongos_supervision_model::heal::{
-    ActiveHeal, HealLine, HealLogRow, KeptCopy, kept_key, line_key, log_key,
-};
+use bongos_supervision_model::heal::{HealLine, HealLogRow, KeptCopy, kept_key, line_key, log_key};
 use bongos_supervision_model::notes::{NotesEntry, append, parse, render};
 use bongos_supervision_model::watchers::To;
 use bongos_work_model::{Author, AuthorKind};
@@ -23,10 +21,9 @@ use tempfile::TempDir;
 
 use crate::core::heal_error::HealError;
 use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore};
-use crate::heal::heal_coordinator::CoordinatorSeams;
 use crate::heal::heal_coordinator_tests::{Fixture, NOW, PROJECT, alert, facts};
 use crate::heal::heal_handoff::{HANDOFF_FILE, TryEnd};
-use crate::heal::heal_landing::{ChangeNow, HealChange, HealEnd, HealLandingSeam, HealRunRecord};
+use crate::heal::heal_landing::{HealChange, HealEnd};
 use crate::heal::heal_landing_tests::{
     CAUSE, CHANGE, HEAL_RUN, KEY, check, drive, ended, event, fix, healing, log_rows,
     passing_tests, review, triage,
@@ -119,11 +116,7 @@ pub(crate) struct Landing {
 
 pub(crate) const NOTES_CHANGE: &str = "notes-";
 
-impl HealLandingSeam for Landing {
-    fn run(&self, project: &str, heal_run: &str) -> Result<HealRunRecord, HealError> {
-        self.inner.run(project, heal_run)
-    }
-
+impl Landing {
     fn change(&self, project: &str, heal_id: &str) -> Result<HealChange, HealError> {
         if heal_id.contains("-notes") {
             return Ok(HealChange {
@@ -151,29 +144,16 @@ impl HealLandingSeam for Landing {
         Ok(())
     }
 
-    fn change_now(&self, project: &str, change_id: &str) -> Option<ChangeNow> {
-        self.inner.change_now(project, change_id)
-    }
-
-    fn landing_stopped(&self, project: &str, change_id: &str) -> bool {
-        self.inner.landing_stopped(project, change_id)
-    }
-
-    fn review_again(
-        &self,
-        project: &str,
-        heal: &ActiveHeal,
-        change_id: &str,
-    ) -> Result<(), HealError> {
-        self.inner.review_again(project, heal, change_id)
-    }
-
-    fn heal_run_alive(&self, project: &str, heal_id: &str) -> bool {
-        self.inner.heal_run_alive(project, heal_id)
-    }
-
-    fn heal_run_of(&self, project: &str, heal_id: &str) -> Option<String> {
-        self.inner.heal_run_of(project, heal_id)
+    /// Answers the heals' changes and their landing of `project` through this landing, over the
+    /// inner landing's other answers.
+    pub(crate) fn hook_into(self: &Arc<Self>, project: &FakeProject) {
+        let (changes, lands) = (self.clone(), self.clone());
+        project.hook(|hooks| {
+            hooks.heal_change = Some(Arc::new(move |heal_id| changes.change(PROJECT, heal_id)));
+            hooks.land = Some(Arc::new(move |change_id, meta| {
+                lands.land(PROJECT, change_id, meta)
+            }));
+        });
     }
 }
 
@@ -202,12 +182,8 @@ fn arm(mut fixture: Fixture) -> Armed {
     });
     copies.hook_into(&fixture.project);
     learning.hook_into(&fixture.project);
-    fixture.coordinator = fixture
-        .coordinator_over(CoordinatorSeams {
-            landing: landing.clone(),
-            ..fixture.seams()
-        })
-        .with_learning();
+    landing.hook_into(&fixture.project);
+    fixture.coordinator = fixture.coordinator_over(fixture.seams()).with_learning();
     Armed {
         fixture,
         landing,

@@ -1,10 +1,10 @@
 //! Rerun, verify and wall time: what the heal coordinator does once a heal's fix landed, and
 //! when a heal runs past its `timeout_minutes`.
 //!
-//! - Rerun: with `rerun` on, the coordinator asks [`HealRoll::commit_for_rerun`] which commit the
+//! - Rerun: with `rerun` on, the coordinator asks [`EnginePort::commit_for_rerun`] which commit the
 //!   run's lane may take now (a hand-started run takes master). When that commit includes the
 //!   fix, the failed node is rerun on it with the definition read fresh
-//!   ([`HealRerunEngine::retry_fresh_at`]). For a lane job the lane's new commit is recorded in
+//!   ([`EnginePort::retry_fresh_at`]). For a lane job the lane's new commit is recorded in
 //!   one writer transaction twice: the roll row `lane/<lane id>` and the lanes' own record of the
 //!   job ([`HealOp::SetJobCommit`]). A refused rerun (the new graph drops a completed node) ends
 //!   the heal with the reason and a `workflow: restart` offer for the person. With `rerun` off
@@ -85,8 +85,8 @@ impl Coordinator {
             _ => heal.key.clone(),
         };
         let lane = facts.and_then(|facts| facts.lane);
-        let commit = match self.seams.roll.commit_for_rerun(project, lane.as_deref()) {
-            RerunCommit::Use(commit) if self.seams.roll.includes(project, &commit, landed) => {
+        let commit = match self.seams.engine.commit_for_rerun(project, lane.as_deref()) {
+            RerunCommit::Use(commit) if self.seams.engine.includes(project, &commit, landed) => {
                 commit
             }
             RerunCommit::Use(commit) => {
@@ -99,7 +99,7 @@ impl Coordinator {
         };
         if let Err(refusal) =
             self.seams
-                .rerun
+                .engine
                 .retry_fresh_at(project, &heal.run, &failure_key, &commit)
         {
             let why = format!("escalated: the rerun was refused: {}", refusal.reason);
@@ -328,7 +328,7 @@ impl Coordinator {
             .as_ref()
             .map(|landing| landing.heal_run.clone())
             .filter(|run| !run.is_empty())
-            .or_else(|| self.seams.landing.heal_run_of(project, &heal.heal_id));
+            .or_else(|| self.seams.project.heal_run_of(project, &heal.heal_id));
         if let Some(heal_run) = &heal_run
             && let Err(error) = self.seams.engine.cancel(
                 project,

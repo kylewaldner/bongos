@@ -22,7 +22,7 @@ use bongos_hosted_model::healing::{HealBegin, HealBudget, HealClaim, StopFacts};
 
 use crate::core::heal_error::HealError;
 use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
-use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
+use crate::core::rerun::{RerunCommit, RetryRefusal};
 use crate::heal::heal_coordinator::{BUDGET_PREFIX, Coordinator, CoordinatorSeams, Outcome};
 use crate::heal::heal_landing_tests::FakeLanding;
 use crate::heal::heal_seams::{RunFacts, SharedHealBudget};
@@ -206,10 +206,9 @@ pub(crate) struct Recorder {
     pub(crate) refuse_rerun: Mutex<Option<RetryRefusal>>,
 }
 
-impl HealRerunEngine for Recorder {
+impl Recorder {
     fn retry_fresh_at(
         &self,
-        _project: &str,
         run: &str,
         failure_key: &str,
         commit: &str,
@@ -237,8 +236,8 @@ pub(crate) struct TestRoll {
     pub(crate) asked: Mutex<Vec<Option<String>>>,
 }
 
-impl HealRoll for TestRoll {
-    fn commit_for_rerun(&self, _project: &str, lane: Option<&str>) -> RerunCommit {
+impl TestRoll {
+    fn commit_for_rerun(&self, lane: Option<&str>) -> RerunCommit {
         self.asked.lock().unwrap().push(lane.map(str::to_string));
         if let Some(answer) = self.answer.lock().unwrap().clone() {
             return answer;
@@ -249,12 +248,21 @@ impl HealRoll for TestRoll {
         }
     }
 
-    fn includes(&self, _project: &str, commit: &str, _landed: &str) -> bool {
+    fn includes(&self, commit: &str) -> bool {
         if self.lacking.lock().unwrap().iter().any(|old| old == commit) {
             return false;
         }
         // Master was read after the fix landed on it.
         self.includes.lock().unwrap().unwrap_or(true)
+    }
+
+    /// Answers `engine`'s rerun commit and whether it includes the landed fix.
+    pub(crate) fn hook_into(self: &Arc<Self>, engine: &FakeEngine) {
+        let (commits, includes) = (self.clone(), self.clone());
+        engine.hook(|hooks| {
+            hooks.commit_for_rerun = Some(Arc::new(move |lane| commits.commit_for_rerun(lane)));
+            hooks.includes = Some(Arc::new(move |commit, _landed| includes.includes(commit)));
+        });
     }
 }
 
@@ -304,7 +312,8 @@ impl Recorder {
     /// Answers `project`'s working copies and `engine`'s cancel, retry, revise, cost and heal
     /// counts.
     fn hook_into(self: &Arc<Self>, project: &FakeProject, engine: &FakeEngine) {
-        let (copies, cancels, retries, revises, costs, heals) = (
+        let (copies, cancels, retries, revises, costs, heals, reruns) = (
+            self.clone(),
             self.clone(),
             self.clone(),
             self.clone(),
@@ -327,6 +336,9 @@ impl Recorder {
             }));
             hooks.cost_usd = Some(Arc::new(move |_run| costs.cost_usd()));
             hooks.set_heals = Some(Arc::new(move |job, count| heals.set_heals(job, count)));
+            hooks.retry_fresh_at = Some(Arc::new(move |run, failure_key, commit| {
+                reruns.retry_fresh_at(run, failure_key, commit)
+            }));
         });
     }
 }
@@ -499,6 +511,8 @@ impl Fixture {
             refuse: Mutex::new(None),
         });
         let firing = Arc::new(Firing::default());
+        landing.hook_into(&project);
+        roll.hook_into(&engine);
         let live_bounds = bounds.clone();
         project.answer_bounds_with(move |_project, workflow| live_bounds.effective(workflow));
         let stalls = recorder.clone();
@@ -521,9 +535,6 @@ impl Fixture {
                     project: project.clone(),
                     engine: engine.clone(),
                     inbox: recorder.clone(),
-                    landing: landing.clone(),
-                    roll: roll.clone(),
-                    rerun: recorder.clone(),
                     enabled: Arc::new(|| true),
                 },
                 Arc::new(move || *clock.lock().unwrap()),
@@ -549,9 +560,6 @@ impl Fixture {
             project: self.project.clone(),
             engine: self.engine.clone(),
             inbox: self.recorder.clone(),
-            landing: self.landing.clone(),
-            roll: self.roll.clone(),
-            rerun: self.recorder.clone(),
             enabled: Arc::new(|| true),
         }
     }

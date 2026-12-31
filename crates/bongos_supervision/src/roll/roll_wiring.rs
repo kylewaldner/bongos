@@ -42,7 +42,6 @@ pub(crate) fn build_roll(inputs: &RollInputs, project: &str) -> Option<Arc<RollC
         project: inputs.project.clone(),
         engine: inputs.engine_port.clone(),
         runs: inputs.runs.clone(),
-        rerun: inputs.rerun.clone(),
     };
     Some(Arc::new(RollCoordinator::new(
         project,
