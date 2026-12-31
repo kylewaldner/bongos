@@ -26,13 +26,13 @@ use settings::Settings as _;
 use crate::SupervisionSettings;
 
 /// The name of the landing check.
-pub const HEAL_TIERS_CHECK: &str = "heal-tiers";
+pub(crate) const HEAL_TIERS_CHECK: &str = "heal-tiers";
 
 /// The routing table's path when no setting is read yet (`unattended_runs.routing.table`).
 const DEFAULT_TABLE: &str = "routing/routing.toml";
 
 /// The files of a change's tree, with paths relative to `definitions/`.
-pub trait HealTree {
+pub(crate) trait HealTree {
     /// The text of the file at `path`; `None` when there is none.
     fn read(&self, path: &str) -> Option<String>;
     /// The folders directly under `workflows/`.
@@ -74,7 +74,11 @@ impl HealTree for FilesTree<'_> {
 /// The refusals of `heal-tiers` over the files of a tree alone: every heal tier of the project
 /// file and of every workflow definition that the routing table at `table` does not declare, as
 /// findings. None while `enabled` is false.
-pub fn heal_tree_diagnostics(files: &TreeFiles, table: &str, enabled: bool) -> Vec<Diagnostic> {
+pub(crate) fn heal_tree_diagnostics(
+    files: &TreeFiles,
+    table: &str,
+    enabled: bool,
+) -> Vec<Diagnostic> {
     let prefix = format!("{DEFINITIONS_DIR}/");
     let changed: Vec<(String, FileChange)> = files
         .paths
@@ -100,7 +104,7 @@ pub(crate) fn tree_check_values(settings: &CheckSettings) -> (String, bool) {
 /// The `heal-tiers` check. It holds the app values it reads when it runs, which the settings
 /// observer keeps current.
 #[derive(Clone)]
-pub struct HealTiers {
+pub(crate) struct HealTiers {
     table: Arc<RwLock<String>>,
     enabled: Arc<AtomicBool>,
 }
@@ -218,7 +222,7 @@ fn relevant_files<'a>(files: &'a [(String, FileChange)], table: &str) -> Vec<&'a
 /// of a changed workflow definition, or of `project.toml`, that the routing table at `table` does
 /// not declare. A change to the table or to `project.toml` checks every definition and the project
 /// file. Nothing is refused while `enabled` is false or when the tree has no sound table there.
-pub fn heal_tier_problems(
+pub(crate) fn heal_tier_problems(
     tree: &dyn HealTree,
     files: &[(String, FileChange)],
     table: &str,

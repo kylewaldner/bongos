@@ -13,7 +13,7 @@ use crate::core::heal_error::HealError;
 use crate::router::router_store::SUPERVISION_NAMESPACE;
 
 /// The `kv` namespace of the heal coordinator's rows.
-pub const HEAL_NAMESPACE: &str = "heal";
+pub(crate) const HEAL_NAMESPACE: &str = "heal";
 
 /// One write of a [`HealStore::commit`].
 #[derive(Debug, Clone, PartialEq)]
@@ -80,14 +80,14 @@ impl HealOp {
     }
 }
 
-pub fn json_value(json: String) -> toml::Value {
+pub(crate) fn json_value(json: String) -> toml::Value {
     let mut table = toml::Table::new();
     table.insert("json".into(), toml::Value::String(json));
     toml::Value::Table(table)
 }
 
 /// The JSON a row holds.
-pub fn json_of(value: &toml::Value) -> Option<&str> {
+pub(crate) fn json_of(value: &toml::Value) -> Option<&str> {
     value.get("json")?.as_str()
 }
 
@@ -100,7 +100,7 @@ pub trait HealStore: Send + Sync {
 }
 
 /// The store over a project's state writer.
-pub struct StateWriterHealStore(pub Arc<StateWriter>);
+pub(crate) struct StateWriterHealStore(pub Arc<StateWriter>);
 
 impl HealStore for StateWriterHealStore {
     fn scan(&self, namespace: &str, prefix: &str) -> Result<Vec<(String, toml::Value)>, HealError> {

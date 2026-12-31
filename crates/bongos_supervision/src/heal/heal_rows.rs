@@ -14,22 +14,22 @@ use bongos_project_repo_model::layout::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-pub use crate::core::heal_store::HEAL_NAMESPACE;
+pub(crate) use crate::core::heal_store::HEAL_NAMESPACE;
 
 /// The key of the row a heal's change was created with: `changes/<change id>`.
-pub fn change_key(change_id: &str) -> String {
+pub(crate) fn change_key(change_id: &str) -> String {
     format!("changes/{change_id}")
 }
 
 /// The key of the row a heal's independent review wrote: `review/<change id>`.
-pub fn review_key(change_id: &str) -> String {
+pub(crate) fn review_key(change_id: &str) -> String {
     format!("review/{change_id}")
 }
 
 /// What a heal's change is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum HealChangeKind {
+pub(crate) enum HealChangeKind {
     /// The fix of the failure: lands only through an independent review that said ship.
     Fix,
     /// The workflow's notes file only.
@@ -42,7 +42,7 @@ pub enum HealChangeKind {
 
 /// Row `heal/changes/<change id>`: the heal that made the change and what it is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HealChangeRow {
+pub(crate) struct HealChangeRow {
     pub heal_id: String,
     pub kind: HealChangeKind,
     /// The workflow the heal is of.
@@ -52,7 +52,7 @@ pub struct HealChangeRow {
 }
 
 /// The verdict of a review that lets a fix land.
-pub const SHIP: &str = "ship";
+pub(crate) const SHIP: &str = "ship";
 
 /// Row `heal/review/<change id>`: what the heal's independent review said of the change.
 ///
@@ -61,7 +61,7 @@ pub const SHIP: &str = "ship";
 /// `reviewed_digest` is [`change_digest`] of the files the review saw, so a change whose files
 /// differ now (after a rebase, say) is not approved by it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HealReviewRow {
+pub(crate) struct HealReviewRow {
     pub heal_id: String,
     /// `ship`, `fix_first` or `block`.
     pub verdict: String,
@@ -90,7 +90,7 @@ impl HealReviewRow {
 
 /// Whether `path` (relative to `definitions/`) is in the task tree: the top group's `task.toml`
 /// and `plan.md`, and everything under `tasks/` and `documents/`.
-pub fn in_task_tree(path: &str) -> bool {
+pub(crate) fn in_task_tree(path: &str) -> bool {
     path == TASK_FILE
         || path == PLAN_FILE
         || path.starts_with(&format!("{TASKS_DIR}/"))
@@ -104,7 +104,7 @@ pub fn in_task_tree(path: &str) -> bool {
 /// bytes; `2` for a symlink, then the length of its target text as 8 little-endian bytes and that
 /// text (the link is never followed); `3` for a path under a symlinked directory. `root` is the
 /// change's checkout (with `definitions/` under it); `files` are relative to `definitions/`.
-pub fn change_digest(root: &Path, files: &[(String, FileChange)]) -> String {
+pub(crate) fn change_digest(root: &Path, files: &[(String, FileChange)]) -> String {
     let mut paths: Vec<&str> = files
         .iter()
         .map(|(path, _)| path.as_str())
@@ -193,7 +193,7 @@ pub(crate) fn safe_relative(path: &str) -> bool {
 }
 
 /// Reads the `heal` rows of a project by id.
-pub trait HealRows: Send + Sync + 'static {
+pub(crate) trait HealRows: Send + Sync + 'static {
     /// The row at `key` of the `heal` namespace of project `project_id`; `None` when there is
     /// none or it cannot be read.
     fn get(&self, project_id: &str, key: &str) -> Option<toml::Value>;
@@ -213,7 +213,7 @@ pub trait HealRows: Send + Sync + 'static {
 
 /// The rows of the projects this machine records, read from each project's state store with a
 /// reader (which never writes and never takes the writer's lock).
-pub struct ProjectStateRows {
+pub(crate) struct ProjectStateRows {
     locations_file: std::path::PathBuf,
 }
 

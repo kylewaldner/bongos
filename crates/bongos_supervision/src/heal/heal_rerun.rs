@@ -28,24 +28,12 @@ use bongos_supervision_model::snapshot::Timestamp;
 
 use crate::core::heal_error::HealError;
 use crate::core::heal_store::HealOp;
-use crate::core::rerun::{HealRerunEngine, RerunCommit, RetryRefusal};
+use crate::core::rerun::RerunCommit;
 use crate::heal::heal_coordinator::{Coordinator, State};
 use crate::heal::heal_landing::HealEnd;
 
-/// No engine: every rerun is refused, so a heal that reaches it goes to the person.
-pub struct NoRerunEngine;
-
-impl HealRerunEngine for NoRerunEngine {
-    fn retry_fresh_at(&self, _: &str, run: &str, _: &str, _: &str) -> Result<(), RetryRefusal> {
-        Err(RetryRefusal {
-            reason: format!("rerunning {run} is not available"),
-            restart: false,
-        })
-    }
-}
-
 /// What the person is offered when a rerun is refused for a dropped node.
-pub const RESTART_OFFER: &str = "restart the run instead (workflow: restart)";
+pub(crate) const RESTART_OFFER: &str = "restart the run instead (workflow: restart)";
 
 impl Coordinator {
     fn rerun_on(&self, workflow: &str) -> bool {

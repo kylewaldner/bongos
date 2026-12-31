@@ -9,8 +9,10 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bongos_project_repo::StateWriter;
+#[cfg(test)]
+use bongos_supervision_model::router::MuteRow;
 use bongos_supervision_model::router::{
-    AlertRow, MuteRow, WakeMode, parse_alert_key, parse_mute_key, router_offset_key, wake_key,
+    AlertRow, WakeMode, parse_alert_key, parse_mute_key, router_offset_key, wake_key,
 };
 
 use crate::core::heal_error::HealError;
@@ -22,7 +24,7 @@ const ROW_PREFIX: &str = "supervision/";
 
 /// `supervision/router/offset`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct StoredOffset {
+pub(crate) struct StoredOffset {
     /// Bytes of `alerts.jsonl` already routed.
     pub offset: u64,
     /// The `seq` of the last line routed from the file; 0 before any.
@@ -47,7 +49,7 @@ impl StoredOffset {
 
 /// What the router reads of the store at the start of a pass.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct RouterRows {
+pub(crate) struct RouterRows {
     pub offset: Option<StoredOffset>,
     /// Every `supervision/alert/...` row with its key.
     pub alerts: Vec<(String, AlertRow)>,
@@ -58,7 +60,7 @@ pub struct RouterRows {
 
 /// Everything one pass writes, committed in one transaction.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct RouterCommit {
+pub(crate) struct RouterCommit {
     pub offset: Option<StoredOffset>,
     pub puts: Vec<(String, AlertRow)>,
     pub wake: Option<WakeMode>,
@@ -75,7 +77,7 @@ impl RouterCommit {
 }
 
 /// The project's state store as the router uses it.
-pub trait RouterStore: Send + Sync {
+pub(crate) trait RouterStore: Send + Sync {
     fn load(&self) -> Result<RouterRows, HealError>;
     /// Writes every part of `commit` in one transaction: all of it or none.
     fn commit(&self, commit: &RouterCommit) -> Result<(), HealError>;
@@ -91,7 +93,8 @@ pub(crate) fn alert_value(row: &AlertRow) -> toml::Value {
     json_value(row.to_json())
 }
 
-pub fn mute_value(row: &MuteRow) -> toml::Value {
+#[cfg(test)]
+pub(crate) fn mute_value(row: &MuteRow) -> toml::Value {
     json_value(row.to_json())
 }
 

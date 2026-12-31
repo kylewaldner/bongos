@@ -24,7 +24,7 @@ fn enabled(cx: &App) -> bool {
 
 /// Answers the commands of the roll (`roll: apply`, `roll: mark`) for a project; `None` for a
 /// command that is not the roll's.
-pub type RollCommands = Rc<
+pub(crate) type RollCommands = Rc<
     dyn Fn(
         &HealCommand,
         &str,
@@ -35,7 +35,7 @@ pub type RollCommands = Rc<
 
 /// Serves the `supervision` healing commands of client windows, in the process that holds the
 /// writer; the roll's commands go to `roll`.
-pub fn register_host_command(hub: Arc<HealHub>, roll: RollCommands, cx: &mut App) {
+pub(crate) fn register_host_command(hub: Arc<HealHub>, roll: RollCommands, cx: &mut App) {
     let handler: HostHandler =
         Rc::new(move |payload, peer, cx| handle(&hub, &roll, payload, peer, cx));
     HostCommands::register(SUPERVISION_COMMAND_NAMESPACE, handler, cx);

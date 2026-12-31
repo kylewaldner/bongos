@@ -30,7 +30,7 @@ impl HealAlertSink for LoggingHealSink {
 
 /// Takes an alert about the environment: it waits for the environment and wakes nobody. Never
 /// the healer.
-pub trait EnvironmentSink: Send + Sync {
+pub(crate) trait EnvironmentSink: Send + Sync {
     fn alert(&self, project: &str, row: &AlertRow);
 }
 
@@ -102,8 +102,10 @@ pub trait FixQueueFiler: Send + Sync {
 }
 
 /// Self-healing is off: there is no fix queue and nothing is filed.
-pub struct FixQueueOff;
+#[cfg(test)]
+pub(crate) struct FixQueueOff;
 
+#[cfg(test)]
 impl FixQueueFiler for FixQueueOff {
     fn fix_queue(&self, _project: &str) -> Option<String> {
         None

@@ -20,7 +20,7 @@ use crate::core::heal_store::{HealOp, HealStore, json_of, json_value};
 use crate::router::router_store::SUPERVISION_NAMESPACE;
 
 /// The ledger's job rows (53's `Ledger::jobs`).
-pub trait JobHistory: Send + Sync {
+pub(crate) trait JobHistory: Send + Sync {
     fn jobs(&self) -> Result<Vec<JobRow>, String>;
 }
 
@@ -31,7 +31,7 @@ impl JobHistory for bongos_unattended::Ledger {
 }
 
 /// The kind of lane `lane` (`build-2`) is.
-pub fn lane_kind_of(lane: &str) -> Option<String> {
+pub(crate) fn lane_kind_of(lane: &str) -> Option<String> {
     LaneId::parse(lane).map(|id| id.kind)
 }
 
@@ -42,7 +42,7 @@ fn millis(text: &str) -> Option<Timestamp> {
 }
 
 /// The ledger rows as an estimate reads them; a row with no readable start is left out.
-pub fn history_of(rows: &[JobRow]) -> Vec<HistoryJob> {
+pub(crate) fn history_of(rows: &[JobRow]) -> Vec<HistoryJob> {
     rows.iter()
         .filter_map(|row| {
             Some(HistoryJob {
@@ -59,7 +59,7 @@ pub fn history_of(rows: &[JobRow]) -> Vec<HistoryJob> {
 }
 
 /// Writes the estimate of a job or run when it starts.
-pub struct EstimateWriter {
+pub(crate) struct EstimateWriter {
     store: Arc<dyn HealStore>,
     history: Arc<dyn JobHistory>,
     params: Arc<dyn Fn() -> EstimateParams + Send + Sync>,
@@ -122,13 +122,14 @@ impl EstimateWriter {
     }
 
     /// The estimate rows of the project, for the snapshot.
+    #[cfg(test)]
     pub fn entries(&self) -> Result<Vec<EstimateEntry>, String> {
         read_entries(self.store.as_ref())
     }
 }
 
 /// The estimate rows of the store as snapshot entries, by run id.
-pub fn read_entries(store: &dyn HealStore) -> Result<Vec<EstimateEntry>, String> {
+pub(crate) fn read_entries(store: &dyn HealStore) -> Result<Vec<EstimateEntry>, String> {
     let mut entries: Vec<EstimateEntry> = store
         .scan(SUPERVISION_NAMESPACE, ESTIMATE_PREFIX)?
         .into_iter()

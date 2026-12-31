@@ -17,7 +17,7 @@ use crate::supervision_rows::SupervisionRows;
 
 /// The lines for `rows` since `since` (Unix milliseconds; `None` for all). `None` when there is
 /// nothing to say.
-pub fn lines(rows: &SupervisionRows, since: Option<Timestamp>) -> Option<String> {
+pub(crate) fn lines(rows: &SupervisionRows, since: Option<Timestamp>) -> Option<String> {
     let sections = SupervisionSections::build(&SectionsInput {
         rows: rows.clone(),
         ..SectionsInput::default()
@@ -47,7 +47,7 @@ pub fn lines(rows: &SupervisionRows, since: Option<Timestamp>) -> Option<String>
 }
 
 /// The registered input: reads the project's rows and the time of the last progress report.
-pub fn progress_lines(read: &StateRead) -> Option<String> {
+pub(crate) fn progress_lines(read: &StateRead) -> Option<String> {
     let rows = SupervisionRows::read(read).ok()?;
     let since = jobs_in(read, None)
         .ok()?
@@ -60,6 +60,6 @@ pub fn progress_lines(read: &StateRead) -> Option<String> {
 }
 
 /// Adds [`progress_lines`] to the progress report.
-pub fn register(cx: &mut App) {
+pub(crate) fn register(cx: &mut App) {
     ProgressInputs::register(progress_lines, cx);
 }

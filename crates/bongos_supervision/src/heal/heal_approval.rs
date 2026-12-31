@@ -33,11 +33,11 @@ use crate::heal::heal_rows::{
 };
 
 /// The name of the hook that holds a healer's protected change for a person.
-pub const HEALER_PROTECTED_HOOK: &str = "healer-protected";
+pub(crate) const HEALER_PROTECTED_HOOK: &str = "healer-protected";
 /// The name of the hook that approves a heal's reviewed fix.
-pub const HEALER_REVIEW_HOOK: &str = "healer-review";
+pub(crate) const HEALER_REVIEW_HOOK: &str = "healer-review";
 /// The name of the hook that approves a heal's notes change.
-pub const HEALER_NOTES_HOOK: &str = "healer-notes";
+pub(crate) const HEALER_NOTES_HOOK: &str = "healer-notes";
 
 /// Whether supervision is on, shared by the landing check and hooks and kept current by the
 /// settings observer.
@@ -59,14 +59,14 @@ impl Switch {
 }
 
 /// Registers the three hooks over `rows`, judging while `switch` is on.
-pub fn register_heal_hooks(switch: &Switch, rows: Arc<dyn HealRows>, cx: &mut App) {
+pub(crate) fn register_heal_hooks(switch: &Switch, rows: Arc<dyn HealRows>, cx: &mut App) {
     for hook in heal_hooks(switch, rows) {
         ApprovalHooks::register(hook, cx);
     }
 }
 
 /// The three hooks over `rows`, judging while `switch` is on.
-pub fn heal_hooks(switch: &Switch, rows: Arc<dyn HealRows>) -> Vec<Arc<dyn ApprovalHook>> {
+pub(crate) fn heal_hooks(switch: &Switch, rows: Arc<dyn HealRows>) -> Vec<Arc<dyn ApprovalHook>> {
     vec![
         Arc::new(HealerProtected {
             switch: switch.clone(),
@@ -100,7 +100,7 @@ pub(crate) fn read_files<'a>(root: &Path, paths: impl IntoIterator<Item = &'a st
 
 /// `healer-protected`: a change by the healer that touches the protected section (the built-in
 /// one with master's `supervision/protected.toml` additions) waits for a person.
-pub struct HealerProtected {
+pub(crate) struct HealerProtected {
     switch: Switch,
 }
 
@@ -169,7 +169,7 @@ pub(crate) fn protected_section_opinion(input: &ApprovalInput) -> ApprovalOpinio
 
 /// `healer-review`: a heal's fix is approved when its review row says ship, the review ran in a
 /// session none of the heal's fix tries ran in, and the change's files are the ones reviewed.
-pub struct HealerReview {
+pub(crate) struct HealerReview {
     switch: Switch,
     rows: Arc<dyn HealRows>,
 }
@@ -225,7 +225,7 @@ impl ApprovalHook for HealerReview {
 
 /// `healer-notes`: a heal's notes change is approved when it changes the heal's notes file and
 /// nothing else.
-pub struct HealerNotes {
+pub(crate) struct HealerNotes {
     switch: Switch,
     rows: Arc<dyn HealRows>,
 }

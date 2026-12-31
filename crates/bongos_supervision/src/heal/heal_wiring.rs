@@ -64,9 +64,11 @@ use crate::heal::heal_landing::{ChangeNow, HealChange, HealLandingSeam, HealRunR
 use crate::heal::heal_notes::HealLearning;
 use crate::heal::heal_recovery::{HealRecovery, HealerCopy};
 use crate::heal::heal_rows::change_digest;
+#[cfg(test)]
+use crate::heal::heal_seams::NoDefinitionEdit;
 use crate::heal::heal_seams::{
-    HealBoundsSource, HealBudgets, HealStart, NoDefinitionEdit, OverrunFiring, OverrunSeams,
-    OverrunStops, QueuedStallStops, RunFacts, SharedHealBudget,
+    HealBoundsSource, HealBudgets, HealStart, OverrunFiring, OverrunSeams, OverrunStops,
+    QueuedStallStops, RunFacts, SharedHealBudget,
 };
 use crate::heal::heal_starter::{
     HEAL_WORKFLOW, HealBriefs, HealEngine, HealFailure, HealFailures, HealProject, HealRouting,
@@ -80,19 +82,19 @@ use crate::router::writer_wiring::{
 use crate::supervision_source::SupervisionSource as _;
 
 /// Where the files of a heal run made for a working copy go, under the project's `files/`.
-pub const HEAL_RUN_FILES: &str = "heal";
+pub(crate) const HEAL_RUN_FILES: &str = "heal";
 /// The longest the wall-time timer sleeps between two looks.
 const TIMER_MAX: Duration = Duration::from_secs(60);
 
-pub use crate::core::main_queue::{MainJob, MainQueue};
+pub(crate) use crate::core::main_queue::MainQueue;
 
 /// Starts a workflow run on the main thread; the run's id.
-pub trait RunStarts: Send + Sync {
+pub(crate) trait RunStarts: Send + Sync {
     fn start(&self, request: StartRequest, cx: &mut App) -> Result<String, String>;
 }
 
 /// Starts runs through the app's workflow engine.
-pub struct EngineStarts;
+pub(crate) struct EngineStarts;
 
 impl RunStarts for EngineStarts {
     fn start(&self, request: StartRequest, cx: &mut App) -> Result<String, String> {
@@ -205,7 +207,7 @@ impl SweepPacing {
 }
 
 /// The heal wiring of this process.
-pub struct HealContext {
+pub(crate) struct HealContext {
     shared: Mutex<Shared>,
     pub(crate) queue: MainQueue,
     pub(crate) hub: Arc<HealHub>,
@@ -214,7 +216,7 @@ pub struct HealContext {
 }
 
 #[derive(Clone)]
-pub struct HealContextGlobal(pub Arc<HealContext>);
+pub(crate) struct HealContextGlobal(pub Arc<HealContext>);
 
 impl Global for HealContextGlobal {}
 
@@ -509,6 +511,7 @@ impl HealContext {
             }),
             stalls: self.stalls_of(project),
             jobs: Arc::new(self.ledger(&repo, writer)),
+            #[cfg(test)]
             definitions: Arc::new(NoDefinitionEdit),
             engine,
             copies,
@@ -873,7 +876,7 @@ impl HealContext {
 }
 
 /// The app layer of the bounds: the `supervision.heal` settings.
-pub fn app_heal(heal: &crate::HealSettings) -> AppHeal {
+pub(crate) fn app_heal(heal: &crate::supervision_settings::HealSettings) -> AppHeal {
     AppHeal {
         bounds: HealBounds {
             enabled: Some(heal.enabled),
@@ -900,7 +903,7 @@ pub fn app_heal(heal: &crate::HealSettings) -> AppHeal {
 
 /// The heal a run of the `heal` workflow started by the healer works for: the name of the working
 /// copy it runs in.
-pub fn heal_id_of(record: &RunToml) -> Option<String> {
+pub(crate) fn heal_id_of(record: &RunToml) -> Option<String> {
     if record.workflow != HEAL_WORKFLOW || record.started_by != StartedBy::Healer {
         return None;
     }
@@ -916,7 +919,7 @@ pub fn heal_id_of(record: &RunToml) -> Option<String> {
 /// each with its stream from the attempt folder, its tokens, its tier's `context_tokens` from
 /// `routing`, and the `notes_so_far` and `summary` of its result. A try counts as an agent's when
 /// its runner reported tokens or a session. `continues`: the run goes on to another step.
-pub fn try_ends(
+pub(crate) fn try_ends(
     run: &str,
     state: &RunState,
     record: &RunToml,
@@ -986,7 +989,7 @@ fn tell_try_ends(coordinator: &Coordinator, project: &str, heal_id: &str, tries:
 }
 
 /// The final text of the triage node of a heal run, once it finished.
-pub fn triage_text(state: &RunState) -> Option<String> {
+pub(crate) fn triage_text(state: &RunState) -> Option<String> {
     let finished = state
         .finished
         .iter()
@@ -1077,7 +1080,7 @@ impl HealBudgets for ContextBudgets {
 }
 
 /// Run facts read from the engine's records.
-pub struct EngineRunFacts(pub Arc<HealContext>);
+pub(crate) struct EngineRunFacts(pub Arc<HealContext>);
 
 impl RunFactsSource for EngineRunFacts {
     fn facts(&self, project: &str, run_id: &str) -> Option<RunFacts> {
@@ -1093,7 +1096,7 @@ impl RunFactsSource for EngineRunFacts {
 }
 
 /// The coordinator's facts of run `run_id`, from its record and replayed state.
-pub fn facts_of(run_id: &str, record: &RunToml, state: &RunState) -> RunFacts {
+pub(crate) fn facts_of(run_id: &str, record: &RunToml, state: &RunState) -> RunFacts {
     let status = RunStatus::of(state);
     let failure = match &state.ended {
         Some((EndState::Failed, Some(failure))) => Some(failure.clone()),
@@ -1329,7 +1332,7 @@ impl OverrunFiring for SnapshotOverrunFiring {
 }
 
 /// Whether the overrun line `key` of `run_id` fires on `snapshot` at `now`.
-pub fn overrun_fires(
+pub(crate) fn overrun_fires(
     snapshot: &Snapshot,
     thresholds: &bongos_supervision_model::pass::Thresholds,
     now: bongos_supervision_model::snapshot::Timestamp,
@@ -1624,7 +1627,7 @@ impl HealBriefs for StoreBriefs {
 struct RepoLearning(Arc<HealContext>);
 
 /// The file in a run's attempt folder the notes filed for its failure are appended to.
-pub const FAILURE_NOTES_FILE: &str = "heal-notes.md";
+pub(crate) const FAILURE_NOTES_FILE: &str = "heal-notes.md";
 
 impl HealLearning for RepoLearning {
     fn master_notes(&self, project: &str, path: &str) -> Result<Option<String>, String> {
@@ -1854,7 +1857,7 @@ impl HealLandingSeam for RepoLanding {
 /// tests, run in test mode on the copy's commit through the runner `workflow: run tests` uses
 /// ([`crate::heal::run_tests`]), live cases skipped. A workflow with no `tests/` folder, or whose cases
 /// all lack a verdict, is reported untested (and its review raised a tier).
-pub struct RepoHealCheck(pub Arc<HealContext>);
+pub(crate) struct RepoHealCheck(pub Arc<HealContext>);
 
 impl RepoHealCheck {
     fn project_of(&self, run: &str) -> Result<(String, ProjectRepo), HealError> {
@@ -2022,12 +2025,12 @@ const BENCH_TIMEOUT: Duration = Duration::from_secs(60);
 /// Installs the heal wiring: the hub's coordinator factory over the held projects, the run and
 /// landing events, and the wall-time timer. Once per process; the participant's router asks the
 /// hub (see [`crate::router::writer_wiring::init_writer`]).
-pub fn install(cx: &mut App) -> Arc<HealContext> {
+pub(crate) fn install(cx: &mut App) -> Arc<HealContext> {
     install_with(None, None, cx)
 }
 
 /// [`install`] with the run facts and the run starts given (tests); `None` takes the engine's.
-pub fn install_with(
+pub(crate) fn install_with(
     runs: Option<Arc<dyn RunFactsSource>>,
     starts: Option<Arc<dyn RunStarts>>,
     cx: &mut App,

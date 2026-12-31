@@ -28,13 +28,14 @@ use settings::{Settings as _, SettingsStore};
 
 use bongos_supervision_model::router::WakeMode;
 
+use crate::SupervisionSettings;
 use crate::router::alert_router::{Router, RouterConfig, RouterSeams, lock_router, run_pass};
 use crate::router::router_store::RouterStore;
+use crate::supervision_settings::Wake;
 use crate::watch::snapshot_writer::{
     Observed, ProgramHostSpawner, SnapshotWriter, SystemLiveness, WriterConfig, WriterIdentity,
     WriterSeams,
 };
-use crate::{SupervisionSettings, Wake};
 
 /// What the participant reads of a project in this process.
 pub trait SnapshotSource {
@@ -85,11 +86,11 @@ impl Entry {
 
 /// The state store of a project's writer, for its router; `None` when this process does not
 /// hold the project's writer.
-pub type StoreFactory = Rc<dyn Fn(&str, &App) -> Option<Arc<dyn RouterStore>>>;
+pub(crate) type StoreFactory = Rc<dyn Fn(&str, &App) -> Option<Arc<dyn RouterStore>>>;
 
 /// What installs the alert router in a participant.
 #[derive(Clone)]
-pub struct RouterWiring {
+pub(crate) struct RouterWiring {
     pub seams: RouterSeams,
     pub store_for: StoreFactory,
 }
@@ -139,7 +140,7 @@ impl SupervisionParticipant {
 
     /// Installs the alert router: from now on the projects started here route their alerts.
     /// Call before the projects start.
-    pub fn with_router(self, wiring: RouterWiring) -> Self {
+    pub(crate) fn with_router(self, wiring: RouterWiring) -> Self {
         *self.inner.router.borrow_mut() = Some(wiring);
         self
     }

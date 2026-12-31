@@ -5,11 +5,11 @@ use futures::channel::mpsc;
 use gpui::App;
 
 /// Something the main thread does with the app.
-pub type MainJob = Box<dyn FnOnce(&mut App) + Send>;
+pub(crate) type MainJob = Box<dyn FnOnce(&mut App) + Send>;
 
 /// Acts the main thread takes, queued from any thread and run in order. Nobody waits for them.
 #[derive(Clone)]
-pub struct MainQueue(mpsc::UnboundedSender<MainJob>);
+pub(crate) struct MainQueue(mpsc::UnboundedSender<MainJob>);
 
 impl MainQueue {
     /// A queue drained by a task of `cx`'s main thread.

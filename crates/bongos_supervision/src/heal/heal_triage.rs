@@ -23,7 +23,7 @@ use crate::router::router_seams::{INBOX_KIND, InboxAlert};
 
 /// What the coordinator did after a heal's triage.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TriageOutcome {
+pub(crate) enum TriageOutcome {
     /// The triage block was invalid or stated no cause; the run went to the person.
     Refused { reason: String },
     /// A definition heal: the heal run goes on to fix.

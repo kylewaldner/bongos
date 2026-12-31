@@ -21,7 +21,7 @@ use crate::core::heal_store::{HEAL_NAMESPACE, json_of, json_value};
 use crate::heal::heal_approval::Switch;
 
 /// Writes the heal log and the healer lines into a snapshot and reads them back.
-pub struct HealExporter {
+pub(crate) struct HealExporter {
     switch: Switch,
 }
 
