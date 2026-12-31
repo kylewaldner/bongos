@@ -261,6 +261,16 @@ const SETTLE_POLL: Duration = Duration::from_millis(50);
 /// Gives up after the longest the shell capture and the probes may take.
 pub fn wait_for_probe(health: &Entity<ChatHealth>, cx: &mut App) -> Task<()> {
     health.update(cx, |health, cx| health.refresh(cx));
+    wait_until_settled(health, PROBE_TIMEOUT, cx)
+}
+
+/// Resolves once the health is settled, or after the shell capture and three probes of
+/// `probe_timeout` each. Starts no round.
+pub fn wait_until_settled(
+    health: &Entity<ChatHealth>,
+    probe_timeout: Duration,
+    cx: &mut App,
+) -> Task<()> {
     if health.read(cx).is_settled() {
         return Task::ready(());
     }
@@ -268,7 +278,7 @@ pub fn wait_for_probe(health: &Entity<ChatHealth>, cx: &mut App) -> Task<()> {
     cx.spawn(async move |cx| {
         let deadline = Instant::now()
             + bongos_shell_env::CAPTURE_TIMEOUT
-            + 3 * PROBE_TIMEOUT
+            + 3 * probe_timeout
             + Duration::from_secs(1);
         while !health.read_with(cx, |health, _| health.is_settled()) && Instant::now() < deadline {
             cx.background_executor().timer(SETTLE_POLL).await;
@@ -564,6 +574,13 @@ impl ChatHealth {
 
     /// Probes again now, replacing a round that is running. Does nothing while chats are off.
     pub fn refresh_now(&mut self, cx: &mut gpui::Context<Self>) {
+        self.refresh_now_with_timeout(self.timeout, cx);
+    }
+
+    /// As [`ChatHealth::refresh_now`], with `timeout` for each probe of this round only (a caller
+    /// that retries a CLI which did not answer gives each try a longer limit). The spacing of
+    /// [`ChatHealth::refresh`] is not consulted, and the store's own timeout is unchanged.
+    pub fn refresh_now_with_timeout(&mut self, timeout: Duration, cx: &mut gpui::Context<Self>) {
         if !self.enabled {
             // Nothing probes; a wait that ended is not shown any more.
             self.show_all(cx, |agent, health| {
@@ -592,7 +609,6 @@ impl ChatHealth {
         let env = self.env.clone();
         let shell = self.shell.clone();
         let cache = self.cache.clone();
-        let timeout = self.timeout;
         let executor = cx.background_executor().clone();
         self.probing = Some(cx.spawn(async move |this, cx| {
             let probes = commands.into_iter().map(|(agent, command)| {

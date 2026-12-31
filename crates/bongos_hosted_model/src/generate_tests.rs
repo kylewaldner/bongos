@@ -2019,6 +2019,20 @@ fn generate_keyed_cache_is_never_saved_from_a_lane_or_fan_file() {
 }
 
 #[test]
+fn generate_verify_workflow_has_a_concurrency_group_in_every_variant() {
+    for golden in [GOLDEN_SOLO, GOLDEN_PRIVATE, GOLDEN_KEYED] {
+        let (_, content) = golden
+            .iter()
+            .find(|(path, _)| *path == VERIFY_FILE)
+            .expect("a verify golden");
+        assert!(
+            content.contains("concurrency:\n  group: bongos-verify\n  cancel-in-progress: false\n"),
+            "{content}"
+        );
+    }
+}
+
+#[test]
 fn generate_verify_job_times_out_after_verify_minutes() {
     for (minutes, expected) in [(None, 60), (Some(90), 90)] {
         let mut fixture = host_is_project();
