@@ -212,6 +212,57 @@ fn a_failed_runs_alert_starts_a_heal_run_in_a_new_working_copy_when_healing_is_o
     );
 }
 
+/// The settings snapshot a refresh publishes holds each field the main thread read, as the one
+/// shared record did field by field.
+#[gpui::test]
+fn the_published_settings_snapshot_holds_what_the_refresh_read(cx: &mut TestAppContext) {
+    settings(true, cx);
+    let project = open_project(cx);
+    let context = cx.update(|cx| {
+        let context = crate::heal::heal_wiring::HealContext::global(cx);
+        context.refresh(cx);
+        context
+    });
+    let read = cx.update(|cx| SupervisionSettings::get_global(cx).clone());
+    let max_fix_rounds = cx.update(|cx| {
+        bongos_workflow::WorkflowsSettings::try_get(cx)
+            .map(|settings| settings.unattended_rules.max_fix_rounds)
+    });
+    let published = context.settings();
+    assert!(published.supervision_on);
+    assert_eq!(published.supervision_on, read.enabled);
+    assert_eq!(
+        published.app_heal,
+        crate::heal::heal_wiring::app_heal(&read.heal)
+    );
+    assert_eq!(published.app_heal.bounds.enabled, Some(true));
+    assert_eq!(published.watch_interval, Some(read.watch.interval));
+    assert_eq!(
+        published.thresholds,
+        Some(read.watch.thresholds(crate::WatchContext::default()))
+    );
+    assert_eq!(
+        published.estimate_params,
+        Some(read.watch.estimate_params())
+    );
+    assert_eq!(published.roll, Some(read.roll.clone()));
+    assert_eq!(published.max_fix_rounds, max_fix_rounds);
+    let built = crate::heal::heal_wiring::settings_snapshot(Some(&read), max_fix_rounds);
+    assert_eq!(built.supervision_on, published.supervision_on);
+    assert_eq!(built.app_heal, published.app_heal);
+    assert_eq!(built.watch_interval, published.watch_interval);
+    assert_eq!(built.thresholds, published.thresholds);
+    assert_eq!(built.estimate_params, published.estimate_params);
+    assert_eq!(built.roll, published.roll);
+    assert_eq!(built.max_fix_rounds, published.max_fix_rounds);
+    let projects = context.projects();
+    assert_eq!(
+        projects.repos.keys().collect::<Vec<_>>(),
+        vec![&project.id],
+        "the held project is in the projects snapshot"
+    );
+}
+
 #[gpui::test]
 fn with_healing_off_a_failed_runs_alert_starts_nothing(cx: &mut TestAppContext) {
     settings(false, cx);
