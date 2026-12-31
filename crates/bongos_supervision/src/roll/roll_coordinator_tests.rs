@@ -3,7 +3,7 @@
 //! in a temporary directory, a fake master and an injected clock. Nothing sleeps.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -34,17 +34,18 @@ use tempfile::TempDir;
 
 use crate::core::heal_hub::HealHubGlobal;
 use crate::core::heal_store::{HealOp, HealStore, StateWriterHealStore};
+use crate::core::ports::{Landing, LandingDetails, ProjectPort as _};
 use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::core::roll_error::RollError;
 use crate::core::run_facts::RunFacts;
 use crate::core::run_facts::RunFactsSource;
 use crate::roll::roll_coordinator::{
-    HandStartedRuns, Landing, LandingDetails, PASSED_VERIFICATION_OFF, PASSED_VERIFIED, RollAlerts,
-    RollCoordinator, RollJobHook, RollLanes, RollNotices, RollPolicy, RollRepo, RollSeams,
-    VerificationLog, WriterLanes, install_roll, install_roll_seams,
+    HandStartedRuns, PASSED_VERIFICATION_OFF, PASSED_VERIFIED, RollAlerts, RollCoordinator,
+    RollJobHook, RollNotices, RollPolicy, RollSeams, install_roll, install_roll_seams,
 };
 use crate::roll::roll_rollout::Agreement;
 use crate::supervision_settings::RollSettings;
+use crate::test_support::{FakeEngine as FakeEnginePort, FakeProject};
 
 pub(crate) const PROJECT: &str = "project-1";
 pub(crate) const NOW: Timestamp = 1_000_000;
@@ -55,10 +56,11 @@ const PROFILE: &str = "profiles/desk/profile.toml";
 const ROUTING: &str = "routing/routing.toml";
 pub(crate) const LIVE_PROMPTS: &str = "live = [\"workflows/*/prompts/**\"]\n";
 
-/// Master: landings in order, each with its files before and after.
+/// Master: landings in order, each with its files before and after, kept in the shared fake of
+/// the project port.
 #[derive(Default)]
 pub(crate) struct FakeRepo {
-    landings: Mutex<Vec<(Landing, LandingDetails)>>,
+    pub(crate) project: Arc<FakeProject>,
 }
 
 impl FakeRepo {
@@ -69,72 +71,50 @@ impl FakeRepo {
         declaration: &str,
         message: &str,
     ) {
-        let mut landings = self.landings.lock().unwrap();
-        let seq = landings.len() as u64 + 1;
-        let mut before = FileSet::default();
-        let mut after = FileSet::default();
-        for tree in [&mut before, &mut after] {
-            tree.insert("supervision/compatibility.toml", declaration);
-        }
-        for (path, old, new) in files {
-            if let Some(old) = old {
-                before.insert(*path, *old);
+        self.project.set(|answers| {
+            let seq = answers.landings.len() as u64 + 1;
+            let mut before = FileSet::default();
+            let mut after = FileSet::default();
+            for tree in [&mut before, &mut after] {
+                tree.insert("supervision/compatibility.toml", declaration);
             }
-            after.insert(*path, *new);
-        }
-        landings.push((
-            Landing {
+            for (path, old, new) in files {
+                if let Some(old) = old {
+                    before.insert(*path, *old);
+                }
+                after.insert(*path, *new);
+            }
+            let landing = Landing {
                 seq,
                 commit: format!("c{seq}"),
                 change_id: format!("change-{seq}"),
                 subject: format!("change {seq}"),
-            },
-            LandingDetails {
-                message: format!("change {seq}\n\n{message}"),
-                files: files.iter().map(|(path, _, _)| path.to_string()).collect(),
-                before,
-                after,
-                landed_at: NOW + seq as Timestamp,
-            },
-        ));
-    }
-}
-
-impl RollRepo for FakeRepo {
-    fn master(&self) -> Option<String> {
-        self.landings
-            .lock()
-            .unwrap()
-            .last()
-            .map(|(landing, _)| landing.commit.clone())
+            };
+            answers
+                .master
+                .insert(PROJECT.to_string(), landing.commit.clone());
+            answers.landings.push((
+                landing,
+                LandingDetails {
+                    message: format!("change {seq}\n\n{message}"),
+                    files: files.iter().map(|(path, _, _)| path.to_string()).collect(),
+                    before,
+                    after,
+                    landed_at: NOW + seq as Timestamp,
+                },
+            ));
+        });
     }
 
-    fn landings(&self) -> Result<Vec<Landing>, RollError> {
-        Ok(self
-            .landings
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(landing, _)| landing.clone())
-            .collect())
-    }
-
-    fn details(&self, landing: &Landing) -> Result<LandingDetails, RollError> {
-        self.landings
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(each, _)| each.seq == landing.seq)
-            .map(|(_, details)| details.clone())
-            .ok_or_else(|| RollError::History(anyhow::anyhow!("no landing {}", landing.commit)))
+    /// The verified commit.
+    pub(crate) fn master(&self) -> Option<String> {
+        self.project.master(PROJECT)
     }
 }
 
 #[derive(Default)]
 pub(crate) struct FakeRuns {
     pub(crate) facts: Mutex<BTreeMap<String, RunFacts>>,
-    /// The runs whose success-end checks ran.
-    verified: Mutex<BTreeSet<String>>,
     alerts: Mutex<Vec<(String, String, String)>>,
     /// The asks a person was told of.
     pub(crate) asks: Mutex<Vec<StopRow>>,
@@ -201,12 +181,6 @@ impl RunFactsSource for FakeRuns {
     }
 }
 
-impl VerificationLog for FakeRuns {
-    fn ran(&self, _project: &str, run: &str) -> bool {
-        self.verified.lock().unwrap().contains(run)
-    }
-}
-
 impl RollAlerts for FakeRuns {
     fn healer(&self, _project: &str, run: &str, key: &str, text: &str) {
         self.alerts
@@ -216,21 +190,11 @@ impl RollAlerts for FakeRuns {
     }
 }
 
-/// Lanes with no dispatcher, for the tests of the coordinator alone.
-pub(crate) struct NoLanes(usize);
-
-impl RollLanes for NoLanes {
-    fn lane_count(&self) -> Result<usize, RollError> {
-        Ok(self.0)
-    }
-
-    fn table_commit(&self) -> Option<String> {
-        None
-    }
-
-    fn has_job(&self, _lane: &str) -> bool {
-        false
-    }
+/// The engine port over lanes with no dispatcher, for the tests of the coordinator alone.
+pub(crate) fn no_lanes(count: usize) -> Arc<FakeEnginePort> {
+    let engine = Arc::new(FakeEnginePort::default());
+    engine.set(|answers| answers.lane_count = count);
+    engine
 }
 
 pub(crate) fn writer(root: &TempDir) -> Arc<StateWriter> {
@@ -252,6 +216,7 @@ pub(crate) fn writer(root: &TempDir) -> Arc<StateWriter> {
 
 pub(crate) struct Roll {
     pub(crate) repo: Arc<FakeRepo>,
+    pub(crate) engine: Arc<FakeEnginePort>,
     pub(crate) runs: Arc<FakeRuns>,
     pub(crate) store: Arc<dyn HealStore>,
     pub(crate) coordinator: Arc<RollCoordinator>,
@@ -261,10 +226,10 @@ pub(crate) struct Roll {
 pub(crate) fn roll_over(
     store: Arc<dyn HealStore>,
     repo: Arc<FakeRepo>,
-    lanes: Arc<dyn RollLanes>,
+    engine: Arc<FakeEnginePort>,
     runs: Arc<FakeRuns>,
 ) -> Roll {
-    roll_switched(true, store, repo, lanes, runs)
+    roll_switched(true, store, repo, engine, runs)
 }
 
 /// [`roll_over`] with supervision switched on or off.
@@ -272,7 +237,7 @@ fn roll_switched(
     on: bool,
     store: Arc<dyn HealStore>,
     repo: Arc<FakeRepo>,
-    lanes: Arc<dyn RollLanes>,
+    engine: Arc<FakeEnginePort>,
     runs: Arc<FakeRuns>,
 ) -> Roll {
     let automatic = Arc::new(Mutex::new(true));
@@ -286,10 +251,9 @@ fn roll_switched(
                 canary_jobs: 1,
                 automatic: *setting.lock().unwrap(),
             }),
-            repo: repo.clone(),
-            lanes,
+            project: repo.project.clone(),
+            engine: engine.clone(),
             runs: runs.clone(),
-            verification: runs.clone(),
             alerts: runs.clone(),
             notices: runs.clone(),
             hand_started: runs.clone(),
@@ -299,6 +263,7 @@ fn roll_switched(
     ));
     Roll {
         repo,
+        engine,
         runs,
         store,
         coordinator,
@@ -312,7 +277,7 @@ pub(crate) fn bare_roll(root: &TempDir, lanes: usize) -> Roll {
     let repo = Arc::new(FakeRepo::default());
     repo.land(&[("plan.md", None, "plan")], "", "");
     let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer(root)));
-    let roll = roll_over(store, repo, Arc::new(NoLanes(lanes)), Arc::default());
+    let roll = roll_over(store, repo, no_lanes(lanes), Arc::default());
     roll.coordinator.started().unwrap();
     roll
 }
@@ -524,7 +489,7 @@ impl Bench {
         let roll = roll_over(
             Arc::new(StateWriterHealStore(writer.clone())),
             repo,
-            Arc::new(WriterLanes(writer.clone())),
+            Arc::new(FakeEnginePort::over_writer(writer.clone())),
             Arc::default(),
         );
         roll.coordinator.started().unwrap();
@@ -748,13 +713,9 @@ async fn a_marked_prompt_change_rolls_after_the_canary_passes_verification(
 ) {
     let (bench, c2) = marked_prompt_change_reaches_the_canary(cx).await;
     let (canary_run, ..) = bench.job_of("build-1");
-    bench
-        .roll
-        .runs
-        .verified
-        .lock()
-        .unwrap()
-        .insert(canary_run.clone());
+    bench.roll.engine.set(|answers| {
+        answers.verified.insert(canary_run.clone());
+    });
     cx.update(|cx| {
         VerificationEvents::emit(
             &VerificationEvent::Passed {
@@ -801,7 +762,9 @@ async fn a_succeeded_job_whose_verification_ran_does_not_pass_the_canary(cx: &mu
     let (bench, _) = marked_prompt_change_reaches_the_canary(cx).await;
     let (canary_run, ..) = bench.job_of("build-1");
     // Verification ran and did not pass: no `Passed` event.
-    bench.roll.runs.verified.lock().unwrap().insert(canary_run);
+    bench.roll.engine.set(|answers| {
+        answers.verified.insert(canary_run);
+    });
     bench.end("build-1", RunStatus::Succeeded, cx);
     let canary = bench.roll.coordinator.canary().unwrap().unwrap();
     assert_eq!((canary.state, canary.passes), (CanaryState::Probing, 0));
@@ -967,7 +930,7 @@ fn first_use_takes_master_and_a_lane_with_no_row_takes_the_fleet() {
     let repo = Arc::new(FakeRepo::default());
     repo.land(&[("plan.md", None, "plan")], "", "");
     let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer(&root)));
-    let roll = roll_over(store, repo, Arc::new(NoLanes(3)), Arc::default());
+    let roll = roll_over(store, repo, no_lanes(3), Arc::default());
     // No record at all: master, and the first start records it as the fleet commit.
     assert_eq!(
         use_of(roll.coordinator.commit_for_job(Some("build-1"), "c1")),
@@ -1009,7 +972,7 @@ fn a_crash_between_a_landing_and_its_row_is_reconciled_at_start() {
     let again = roll_over(
         roll.store.clone(),
         roll.repo.clone(),
-        Arc::new(NoLanes(3)),
+        no_lanes(3),
         Arc::default(),
     );
     assert_eq!(again.coordinator.started().unwrap(), [2]);
@@ -1105,21 +1068,12 @@ async fn a_stop_first_change_keeps_every_lane_on_the_commit_before_it(cx: &mut T
     bench.assert_nothing_stopped();
 }
 
-/// Lanes that each hold a job: every lane asks for a commit it will not use now.
-struct BusyLanes;
-
-impl RollLanes for BusyLanes {
-    fn lane_count(&self) -> Result<usize, RollError> {
-        Ok(3)
-    }
-
-    fn table_commit(&self) -> Option<String> {
-        None
-    }
-
-    fn has_job(&self, _lane: &str) -> bool {
-        true
-    }
+/// The engine port over lanes that each hold a job: every lane asks for a commit it will not use
+/// now.
+fn busy_lanes() -> Arc<FakeEnginePort> {
+    let engine = no_lanes(3);
+    engine.set(|answers| answers.busy_lanes.extend(LANES.map(String::from)));
+    engine
 }
 
 fn lane_row(roll: &Roll, lane: &str) -> LaneCommit {
@@ -1137,7 +1091,7 @@ fn a_lane_that_holds_its_job_is_answered_but_keeps_its_last_commit() {
     let repo = Arc::new(FakeRepo::default());
     repo.land(&[("plan.md", None, "plan")], "", "");
     let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer(&root)));
-    let roll = roll_over(store, repo, Arc::new(BusyLanes), Arc::default());
+    let roll = roll_over(store, repo, busy_lanes(), Arc::default());
     roll.coordinator.started().unwrap();
     roll.coordinator.job_started("build-1", "r1", "c1");
     roll.repo
@@ -1259,21 +1213,13 @@ fn an_installed_roll_answers_its_projects_lanes_and_the_hub_until_released(
     );
 }
 
-/// Lanes that cannot be counted.
-struct BrokenLanes;
-
-impl RollLanes for BrokenLanes {
-    fn lane_count(&self) -> Result<usize, RollError> {
-        Err(RollError::LaneCount(anyhow::anyhow!("state is locked")))
-    }
-
-    fn table_commit(&self) -> Option<String> {
-        None
-    }
-
-    fn has_job(&self, _lane: &str) -> bool {
-        false
-    }
+/// The engine port over lanes that cannot be counted.
+fn broken_lanes() -> Arc<FakeEnginePort> {
+    let engine = no_lanes(0);
+    engine.refuse_roll("lane_count", || {
+        RollError::LaneCount(anyhow::anyhow!("state is locked"))
+    });
+    engine
 }
 
 #[test]
@@ -1281,7 +1227,7 @@ fn a_roll_command_while_supervision_is_off_says_so() {
     let root = TempDir::new().unwrap();
     let repo = Arc::new(FakeRepo::default());
     let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer(&root)));
-    let roll = roll_switched(false, store, repo, Arc::new(NoLanes(1)), Arc::default());
+    let roll = roll_switched(false, store, repo, no_lanes(1), Arc::default());
     let refused = roll
         .coordinator
         .mark_safe(1, "kim", "why", None)
@@ -1320,7 +1266,7 @@ fn lanes_that_cannot_be_read_make_a_job_wait_with_the_same_words() {
     let repo = Arc::new(FakeRepo::default());
     repo.land(&[("plan.md", None, "plan")], "", "");
     let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer(&root)));
-    let roll = roll_over(store, repo, Arc::new(BrokenLanes), Arc::default());
+    let roll = roll_over(store, repo, broken_lanes(), Arc::default());
     roll.coordinator.started().unwrap();
     assert_eq!(
         roll.coordinator.commit_for_job(Some("build-1"), "c1"),
@@ -1328,9 +1274,9 @@ fn lanes_that_cannot_be_read_make_a_job_wait_with_the_same_words() {
     );
 }
 
-/// A git failure read through `ProjectRepoRoll` reaches the roll as git's own words, unchanged.
+/// A git failure read through the repository read reaches the roll as git's own words, unchanged.
 #[test]
-fn project_repo_roll_reports_a_failed_git_log_as_git_said_it() {
+fn the_repository_read_reports_a_failed_git_log_as_git_said_it() {
     use bongos_project_repo::{
         CreateRequest, Git, LayoutTemplates, ProjectRepo, RepositoryLocations,
     };
@@ -1351,7 +1297,6 @@ fn project_repo_roll_reports_a_failed_git_log_as_git_said_it() {
         || Git::locate().map(Git::isolated),
     ))
     .unwrap();
-    let roll = crate::roll::roll_coordinator::ProjectRepoRoll(repo);
     let landing = Landing {
         seq: 1,
         commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
@@ -1359,7 +1304,7 @@ fn project_repo_roll_reports_a_failed_git_log_as_git_said_it() {
         subject: String::new(),
     };
 
-    let error = crate::roll::roll_coordinator::RollRepo::details(&roll, &landing)
+    let error = crate::core::project_reads::details(&repo, &landing)
         .err()
         .expect("a missing commit cannot be read");
 

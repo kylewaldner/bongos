@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 
-use bongos_lanes::{DispatcherRecord, JobCommit, JobEngine as _, LaneEvent, Lanes, RecordedBound};
+use bongos_lanes::{JobCommit, JobEngine as _, LaneEvent, Lanes, RecordedBound};
 use bongos_lanes_model::{LaneState, PickBound, TaskId};
 use bongos_project_repo::{ClientKind, PeerIdentity, peer_identity};
 use bongos_supervision_model::roll::{
@@ -39,14 +39,6 @@ struct Counted {
 }
 
 impl RolloutLanes for Counted {
-    fn dispatcher(&self) -> Result<Option<DispatcherRecord>, String> {
-        self.inner.dispatcher()
-    }
-
-    fn at_rest(&self) -> Result<bool, String> {
-        self.inner.at_rest()
-    }
-
     fn stop_all(&self, by: &str, cx: &mut App) -> Result<(), String> {
         self.stops.set(self.stops.get() + 1);
         self.inner.stop_all(by, cx)
@@ -66,14 +58,6 @@ impl RolloutLanes for Counted {
 struct Idle;
 
 impl RolloutLanes for Idle {
-    fn dispatcher(&self) -> Result<Option<DispatcherRecord>, String> {
-        Ok(None)
-    }
-
-    fn at_rest(&self) -> Result<bool, String> {
-        Ok(true)
-    }
-
     fn stop_all(&self, _by: &str, _cx: &mut App) -> Result<(), String> {
         panic!("no lane runs, so nothing is stopped")
     }
