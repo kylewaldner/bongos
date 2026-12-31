@@ -20,21 +20,20 @@ use bongos_workflow::{RunTree, StartRequest};
 use bongos_workflow_model::{InputValue, NodeTier, PassLimit, UnattendedChoice, record::StartedBy};
 
 use crate::core::heal_error::HealError;
-use crate::heal::heal_coordinator::{Coordinator, Outcome};
 use crate::heal::heal_notes::{HealLearning, notes_file};
 use crate::heal::heal_seams::{HealBoundsSource, HealStart};
 
 /// The shipped workflow a heal runs.
-pub const HEAL_WORKFLOW: &str = "heal";
+pub(crate) const HEAL_WORKFLOW: &str = "heal";
 /// The workflow input that carries the failure.
-pub const FAILURE_INPUT: &str = "failure";
+pub(crate) const FAILURE_INPUT: &str = "failure";
 /// The workflow input that carries the brief ([`BRIEF_FILE`]).
-pub const BRIEF_INPUT: &str = "brief";
+pub(crate) const BRIEF_INPUT: &str = "brief";
 /// The folder of the project's workflow definitions, under `definitions/`.
-pub const WORKFLOWS_DIR: &str = "workflows";
+pub(crate) const WORKFLOWS_DIR: &str = "workflows";
 
 /// Starts a workflow run (the engine, on its own thread).
-pub trait HealEngine: Send + Sync {
+pub(crate) trait HealEngine: Send + Sync {
     /// Starts `request` in `project`; the id of the run.
     fn start(&self, project: &str, request: StartRequest) -> Result<String, String>;
     /// Cancels the heal run `run` with `reason`. Cancelling a run that has ended is not an error.
@@ -50,7 +49,7 @@ pub trait HealEngine: Send + Sync {
 }
 
 /// Makes the working copy a heal works in.
-pub trait HealWorkingCopies: Send + Sync {
+pub(crate) trait HealWorkingCopies: Send + Sync {
     /// A working copy called `name` of `project`, authored by `author`; its path.
     fn create(&self, project: &str, name: &str, author: &Author) -> Result<PathBuf, String>;
     /// Abandons the working copy `name` of `project`: its changes are dropped. A copy that is
@@ -68,7 +67,7 @@ pub trait HealWorkingCopies: Send + Sync {
 }
 
 /// The project's routing table and what its runners can do.
-pub trait HealRouting: Send + Sync {
+pub(crate) trait HealRouting: Send + Sync {
     /// The routing table; `None` when the project has none (nodes run on their own model).
     fn table(&self, project: &str) -> Option<RoutingTable>;
     /// Whether `runner` can enforce workflow policy (a runner with no hook cannot).
@@ -76,7 +75,7 @@ pub trait HealRouting: Send + Sync {
 }
 
 /// What a heal takes from the project.
-pub trait HealProject: Send + Sync {
+pub(crate) trait HealProject: Send + Sync {
     /// Whether the project runs unattended, and who decided it.
     fn unattended(&self, project: &str) -> UnattendedChoice;
     /// The app's `unattended.max_fix_rounds`, when it is known.
@@ -85,7 +84,7 @@ pub trait HealProject: Send + Sync {
 
 /// The failure a heal is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HealFailure {
+pub(crate) struct HealFailure {
     /// The failure as the triage node reads it.
     pub text: String,
     /// The failed node is a program node.
@@ -99,7 +98,7 @@ pub struct HealFailure {
 /// Copies the definition folder `from` into `workflows/<folder name>/` of the working copy
 /// `copy`, as a project override, unless the project already has that folder. The folder
 /// copied, or `None` when the project already overrides it.
-pub fn copy_as_override(from: &Path, copy: &Path) -> Result<Option<PathBuf>, String> {
+pub(crate) fn copy_as_override(from: &Path, copy: &Path) -> Result<Option<PathBuf>, String> {
     let name = from
         .file_name()
         .ok_or_else(|| format!("{} names no definition folder", from.display()))?;
@@ -128,14 +127,14 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Looks up the failure of the run a heal was admitted for.
-pub trait HealFailures: Send + Sync {
+pub(crate) trait HealFailures: Send + Sync {
     fn failure(&self, project: &str, heal: &ActiveHeal) -> HealFailure;
 }
 
 /// What a heal's brief is made of, gathered from the project (the notes file on main, the heal
 /// log, the failure record and the paths of the run's evidence, the watchers' last reports, the
 /// waiting list and the recurrence).
-pub trait HealBriefs: Send + Sync {
+pub(crate) trait HealBriefs: Send + Sync {
     fn input(&self, project: &str, heal: &ActiveHeal) -> BriefInput;
 }
 
@@ -143,7 +142,7 @@ pub trait HealBriefs: Send + Sync {
 /// `-> fix` is `review_rounds`, both lowered to `cap` (`unattended.max_fix_rounds` in an
 /// unattended heal) so the heal escalates through its own bound before the unattended stop list
 /// would block it.
-pub fn pass_limits(fix_rounds: u32, review_rounds: u32, cap: Option<u32>) -> Vec<PassLimit> {
+pub(crate) fn pass_limits(fix_rounds: u32, review_rounds: u32, cap: Option<u32>) -> Vec<PassLimit> {
     let (fix_rounds, review_rounds) = match cap {
         Some(cap) => (fix_rounds.min(cap), review_rounds.min(cap)),
         None => (fix_rounds, review_rounds),
@@ -167,7 +166,7 @@ fn refusal(tier: &str) -> String {
 
 /// The seams of a [`HealRunStarter`].
 #[derive(Clone)]
-pub struct HealRunSeams {
+pub(crate) struct HealRunSeams {
     pub engine: Arc<dyn HealEngine>,
     pub copies: Arc<dyn HealWorkingCopies>,
     pub routing: Arc<dyn HealRouting>,
@@ -178,7 +177,7 @@ pub struct HealRunSeams {
 }
 
 /// The [`HealStart`] that starts the `heal` workflow.
-pub struct HealRunStarter {
+pub(crate) struct HealRunStarter {
     seams: HealRunSeams,
     learning: Option<Arc<dyn HealLearning>>,
 }
@@ -330,18 +329,6 @@ impl HealRunStarter {
         request.pass_limits = pass_limits;
         request.node_tiers = node_tiers;
         Ok(request)
-    }
-
-    /// A heal run ended: tells the coordinator, after `fix_landed` when its fix change landed.
-    pub fn run_ended(
-        coordinator: &Coordinator,
-        heal_id: &str,
-        fix_landed: bool,
-    ) -> Result<Option<Outcome>, String> {
-        if fix_landed {
-            coordinator.fix_landed(heal_id)?;
-        }
-        coordinator.heal_ended(heal_id).map_err(String::from)
     }
 }
 

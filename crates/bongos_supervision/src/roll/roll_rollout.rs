@@ -179,7 +179,7 @@ fn restart_of(record: &DispatcherRecord, by: &str) -> Restart {
 
 /// Starts the rollout: it resumes what a crash left half done, then acts on every agreement and
 /// every lane event. Dropping the task stops it.
-pub fn install_rollout(
+pub(crate) fn install_rollout(
     coordinator: Arc<RollCoordinator>,
     lanes: Rc<dyn RolloutLanes>,
     cx: &mut App,

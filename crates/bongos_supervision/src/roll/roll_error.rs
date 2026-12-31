@@ -4,7 +4,7 @@ use crate::core::heal_error::HealError;
 
 /// Why a roll command could not run.
 #[derive(Debug, thiserror::Error)]
-pub enum RollError {
+pub(crate) enum RollError {
     /// A heal step under the roll failed.
     #[error("{0}")]
     Heal(#[from] HealError),
@@ -37,6 +37,7 @@ pub enum RollError {
     History(#[source] anyhow::Error),
     /// Agreeing to a stop needs a person at a bongos window.
     #[error("{}", crate::roll::roll_rollout::AGREE_NEEDS_A_WINDOW)]
+    #[cfg(test)]
     AgreeNeedsAWindow,
     /// A mark was asked for without a reason.
     #[error("{}", crate::roll::roll_mark::REASON_NEEDED)]

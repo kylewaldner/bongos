@@ -25,7 +25,9 @@ use bongos_supervision_model::heal::{
     ActiveHeal, HealLogRow, KEPT_PREFIX, KeptCopy, LOG_PREFIX, kept_key, queue_key,
 };
 use bongos_supervision_model::notes::{Notes, Stored};
-use bongos_workflow::{RunStatus, WorkflowEvent};
+use bongos_workflow::RunStatus;
+#[cfg(test)]
+use bongos_workflow::WorkflowEvent;
 use serde::{Deserialize, Serialize};
 
 use crate::core::heal_error::HealError;
@@ -35,33 +37,33 @@ use crate::heal::heal_landing::{ChangeNow, HealEnd};
 use crate::heal::heal_rows::{HealChangeRow, change_key};
 
 /// The outcome of a heal whose healed run was cancelled.
-pub const RUN_CANCELLED: &str = "run cancelled (adopt or person)";
+pub(crate) const RUN_CANCELLED: &str = "run cancelled (adopt or person)";
 /// Why a healer working copy found at a restart is kept.
-pub const CRASHED_COPY: &str = "kept: working copy of a crashed heal";
+pub(crate) const CRASHED_COPY: &str = "kept: working copy of a crashed heal";
 /// Why the working copy of a cancelled heal whose landing stopped is kept: it has unsaved edits.
-pub const CANCELLED_COPY: &str = "kept: working copy of a cancelled heal with unsaved edits";
+pub(crate) const CANCELLED_COPY: &str = "kept: working copy of a cancelled heal with unsaved edits";
 /// The line a cancelled heal's notes entry gets when its change lands after.
-pub const LANDED_AFTER_CANCEL: &str = "landed after the run was cancelled";
+pub(crate) const LANDED_AFTER_CANCEL: &str = "landed after the run was cancelled";
 /// The prefix of the rows of cancelled heals with something left to do.
-pub const CANCELLED_PREFIX: &str = "cancelled/";
+pub(crate) const CANCELLED_PREFIX: &str = "cancelled/";
 /// What the heal run is told when it is cancelled with the healed run.
 const CANCEL_REASON: &str = "the healed run was cancelled";
-pub use crate::core::heal_error::NO_WORKING_COPY;
+pub(crate) use crate::core::heal_error::NO_WORKING_COPY;
 
 /// Whether `error` says the working copy or change was gone already.
-pub fn copy_gone(error: &str) -> bool {
+pub(crate) fn copy_gone(error: &str) -> bool {
     error.starts_with(NO_WORKING_COPY)
 }
 
 /// The key of the row of a cancelled heal: `cancelled/<heal id>`.
-pub fn cancelled_key(heal_id: &str) -> String {
+pub(crate) fn cancelled_key(heal_id: &str) -> String {
     format!("{CANCELLED_PREFIX}{heal_id}")
 }
 
 /// What is left to do for a cancelled heal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum CancelStage {
+pub(crate) enum CancelStage {
     /// Its working copy is to be abandoned (the change was `Open`).
     Abandon,
     /// Its change keeps landing; the commit goes on the log row when it lands.
@@ -70,7 +72,7 @@ pub enum CancelStage {
 
 /// Row `cancelled/<heal id>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CancelledHeal {
+pub(crate) struct CancelledHeal {
     pub heal: ActiveHeal,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_id: Option<String>,
@@ -91,7 +93,7 @@ impl CancelledHeal {
 
 /// What happened to the change of a heal ended "run cancelled".
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CancelEnd {
+pub(crate) enum CancelEnd {
     /// The working copy was abandoned (with its change, when it had one).
     Abandoned { change_id: Option<String> },
     /// The abandon failed; a restart finishes it.
@@ -113,7 +115,7 @@ enum Stopped {
 
 /// One working copy of the healer, as the project's changes list it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HealerCopy {
+pub(crate) struct HealerCopy {
     pub change_id: String,
     /// The working copy's name.
     pub name: String,
@@ -126,7 +128,7 @@ pub struct HealerCopy {
 }
 
 /// The project's healer working copies at a restart.
-pub trait HealRecovery: Send + Sync {
+pub(crate) trait HealRecovery: Send + Sync {
     /// The open changes authored by the healer (`ProjectRepo::changes` with author kind healer and
     /// state `Open`), with whether each worktree is clean and how many commits it has beyond its
     /// base.
@@ -148,7 +150,7 @@ pub trait HealRecovery: Send + Sync {
 
 /// What a restart did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Recovered {
+pub(crate) struct Recovered {
     /// Heals in progress that go on (their heal run, landing or rerun is going).
     pub continued: Vec<String>,
     /// Heals that had ended while no writer was live, finished now.
@@ -205,6 +207,7 @@ impl Coordinator {
     }
 
     /// A lifecycle event: a run that changed to `Cancelled` ends its heal.
+    #[cfg(test)]
     pub fn on_workflow_event(
         &self,
         event: &WorkflowEvent,

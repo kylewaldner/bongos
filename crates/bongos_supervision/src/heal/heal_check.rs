@@ -31,12 +31,12 @@ use gpui::App;
 use crate::heal::heal_starter::WORKFLOWS_DIR;
 
 /// The `use` name of the built-in.
-pub const HEAL_CHECK: &str = "heal-check";
+pub(crate) const HEAL_CHECK: &str = "heal-check";
 
 /// The working copy committed: its commit, and the definitions on master and in the commit
 /// (paths relative to `definitions/`).
 #[derive(Debug, Clone, Default)]
-pub struct CheckTrees {
+pub(crate) struct CheckTrees {
     pub commit: String,
     pub master: FileSet,
     pub change: FileSet,
@@ -44,7 +44,7 @@ pub struct CheckTrees {
 
 /// What the check reads of the project for one heal run.
 #[derive(Debug, Clone)]
-pub struct CheckContext {
+pub(crate) struct CheckContext {
     /// The protected section (built in, with the project's additions).
     pub section: ProtectedSection,
     /// The folder (under `workflows/`) of the healed workflow, when it is known.
@@ -56,7 +56,7 @@ pub struct CheckContext {
 }
 
 /// What the check does in the project and the engine.
-pub trait HealCheckWork: Send + Sync {
+pub(crate) trait HealCheckWork: Send + Sync {
     /// The working copy of heal run `run` when the engine gave the try none.
     fn working_copy(&self, run: &str) -> Option<PathBuf>;
     /// What the check of `run` reads of the project.
@@ -80,7 +80,7 @@ pub trait HealCheckWork: Send + Sync {
 
 /// The errors `workflow: validate` reports for `workflows/<dir>` of the working copy `copy`,
 /// with `needs` as the rule for a node's `needs`.
-pub fn validate_in_copy(copy: &Path, dir: &str, needs: Option<NodeKeyRule>) -> Vec<String> {
+pub(crate) fn validate_in_copy(copy: &Path, dir: &str, needs: Option<NodeKeyRule>) -> Vec<String> {
     let resolved = Resolved {
         name: dir.to_string(),
         layer: Layer::Project,
@@ -143,7 +143,11 @@ fn merge(reports: Vec<TestsReport>) -> Option<TestsReport> {
 
 /// The check of heal run `run` in the working copy `copy`. An error is a failure of the try
 /// (the copy could not be committed or the project read), not a verdict.
-pub fn run_check(work: &dyn HealCheckWork, run: &str, copy: &Path) -> Result<CheckOutput, String> {
+pub(crate) fn run_check(
+    work: &dyn HealCheckWork,
+    run: &str,
+    copy: &Path,
+) -> Result<CheckOutput, String> {
     let context = work.context(run, copy)?;
     let trees = work.commit(run, copy)?;
     let paths = changed_paths(&trees.master, &trees.change);
@@ -199,7 +203,7 @@ struct Tries {
 }
 
 /// The built-in node. Each try runs on its own thread (or wherever `spawn` puts it).
-pub struct HealCheckNode {
+pub(crate) struct HealCheckNode {
     work: Arc<dyn HealCheckWork>,
     spawn: Spawn,
     tries: Arc<Mutex<Tries>>,
@@ -297,6 +301,6 @@ impl BuiltinNode for HealCheckNode {
 }
 
 /// Registers `heal-check` with `work`.
-pub fn register_heal_check(work: Arc<dyn HealCheckWork>, cx: &mut App) {
+pub(crate) fn register_heal_check(work: Arc<dyn HealCheckWork>, cx: &mut App) {
     BuiltinNodes::register(HEAL_CHECK, Arc::new(HealCheckNode::new(work)), cx);
 }

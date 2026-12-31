@@ -13,11 +13,11 @@ use bongos_supervision_model::FileSet;
 use bongos_workflow_model::{Layer, LayerDirs};
 
 /// What the command says for a heal of a project definition.
-pub const NOTHING_TO_PROMOTE: &str =
+pub(crate) const NOTHING_TO_PROMOTE: &str =
     "this heal changed a project definition; there is nothing to promote";
 
 /// What the command says for a heal that landed nothing.
-pub const NOTHING_LANDED: &str = "this heal landed no change; there is nothing to promote";
+pub(crate) const NOTHING_LANDED: &str = "this heal landed no change; there is nothing to promote";
 
 /// The question promote asks.
 pub const CHOICE_QUESTION: &str =
@@ -43,7 +43,7 @@ pub struct PromoteHeal {
 }
 
 /// What promote touches.
-pub trait PromoteSeams {
+pub(crate) trait PromoteSeams {
     /// The files of the workflow's definition in the project (after the heal).
     fn project_definition(&self, workflow: &str) -> Result<FileSet>;
     /// The files of the workflow's definition in `layer` (empty when it has none).
@@ -101,7 +101,7 @@ pub fn offered(heal: &PromoteHeal) -> Result<(), String> {
 }
 
 /// The first eight characters of a commit.
-pub fn short_commit(commit: &str) -> &str {
+pub(crate) fn short_commit(commit: &str) -> &str {
     let end = commit
         .char_indices()
         .nth(8)
@@ -110,7 +110,7 @@ pub fn short_commit(commit: &str) -> &str {
 }
 
 /// The file a patch is written to: `<data dir>/supervision/patches/<workflow>-<short commit>.patch`.
-pub fn patch_path(data_dir: &Path, workflow: &str, commit: &str) -> PathBuf {
+pub(crate) fn patch_path(data_dir: &Path, workflow: &str, commit: &str) -> PathBuf {
     data_dir
         .join("supervision")
         .join("patches")
@@ -127,7 +127,7 @@ fn plain_name(name: &str) -> bool {
 
 /// A unified-style diff from `old` to `new`: per changed file the lines between the common head
 /// and the common tail, removed then added. Empty when nothing differs.
-pub fn diff(old: &FileSet, new: &FileSet) -> String {
+pub(crate) fn diff(old: &FileSet, new: &FileSet) -> String {
     let mut paths: Vec<&str> = old.paths().chain(new.paths()).collect();
     paths.sort_unstable();
     paths.dedup();
@@ -175,7 +175,7 @@ pub fn diff(old: &FileSet, new: &FileSet) -> String {
 
 /// Runs `heal: promote` for `heal`: the user-level layer is `dirs.profile`, the data directory
 /// `data_dir`.
-pub fn promote(
+pub(crate) fn promote(
     heal: &PromoteHeal,
     dirs: &LayerDirs,
     data_dir: &Path,

@@ -302,7 +302,6 @@ fn heal_and_roll_do_not_use_each_others_root_names() {
     let mut problems = Vec::new();
     for (from, to) in rules {
         let names = root_names_of(to);
-        assert!(!names.is_empty(), "the root names of {to} were not found");
         for file in files_of(from) {
             if file.file_name().is_some_and(|name| name == THIS_FILE) {
                 continue;

@@ -153,7 +153,7 @@ fn a_declared_per_workflow_tier_passes_and_each_workflow_is_checked_alone() {
 fn the_check_is_named_and_runs_in_the_queue() {
     use bongos_project_repo::{CheckPhase, LandingCheck as _};
     let check = HealTiers::new();
-    assert_eq!(check.name(), crate::HEAL_TIERS_CHECK);
+    assert_eq!(check.name(), crate::heal::heal_tiers::HEAL_TIERS_CHECK);
     assert!(matches!(check.phase(), CheckPhase::InQueue));
 }
 
@@ -266,7 +266,10 @@ fn the_default_settings_turn_supervision_on_and_healing_off(cx: &mut TestAppCont
         assert_eq!(settings.heal.max_per_job, 3);
         assert_eq!(settings.heal.notes_path, "healing/{workflow}.md");
         assert_eq!(settings.watch.disk_floor.min_bytes, 5_368_709_120);
-        assert_eq!(settings.watch.wake, crate::Wake::Alerts);
+        assert_eq!(
+            settings.watch.wake,
+            crate::supervision_settings::Wake::Alerts
+        );
         assert_eq!(settings.roll.canary_jobs, 1);
     });
 }
@@ -333,7 +336,7 @@ fn the_rule_set_judges_the_heal_tiers_of_a_tree_as_heal_tiers_does() {
     );
     let found = on.tree_diagnostics(&files.view());
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].rule, crate::HEAL_TIERS_CHECK);
+    assert_eq!(found[0].rule, crate::heal::heal_tiers::HEAL_TIERS_CHECK);
     assert_eq!(found[0].to_problem().reason, landing[0]);
     assert!(found[0].machine.is_none());
 

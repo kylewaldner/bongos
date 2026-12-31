@@ -514,9 +514,9 @@ pub fn only_source(cx: &App) -> Option<StoreSupervision> {
 
 /// The author the project repository recorded for the landed change `seq` of the roll, from the
 /// change row of the open project `project`; `None` when the change has no change row.
-pub fn recorded_author_of(
+pub(crate) fn recorded_author_of(
     project: &str,
-    roll: &crate::RollCoordinator,
+    roll: &crate::roll::roll_coordinator::RollCoordinator,
     seq: u64,
     cx: &App,
 ) -> Result<Option<crate::roll::roll_mark::RecordedAuthor>> {

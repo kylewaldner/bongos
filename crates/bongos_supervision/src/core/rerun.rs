@@ -2,7 +2,7 @@
 
 /// The commit a lane may take now.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RerunCommit {
+pub(crate) enum RerunCommit {
     /// The lane may take this commit.
     Use(String),
     /// The lane may not take a newer commit yet; why.
@@ -10,7 +10,7 @@ pub enum RerunCommit {
 }
 
 /// The roll coordinator's answer for a rerun (see `roll_coordinator`).
-pub trait HealRoll: Send + Sync {
+pub(crate) trait HealRoll: Send + Sync {
     /// The commit the job of `lane` may be rerun on now; `None` for a hand-started run, which
     /// takes master.
     fn commit_for_rerun(&self, project: &str, lane: Option<&str>) -> RerunCommit;
