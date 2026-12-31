@@ -37,7 +37,6 @@ use crate::SupervisionSettings;
 use crate::declaration_edit::{FileEdit, write_into_copy};
 use crate::heal::hand_off::{self, HandOffInput, OpenDecision};
 use crate::heal::heal_command_engine::{HealCommand, SUPERVISION_COMMAND_NAMESPACE, roll_message};
-use crate::heal::heal_hub::HealHubGlobal;
 use crate::roll::roll_rollout::Agreement;
 use crate::sections::{DeclaredWatcher, LaneCounts, SectionsInput, SupervisionSections};
 use crate::supervision_rows::SupervisionRows;
@@ -435,7 +434,7 @@ impl SupervisionSource for StoreSupervision {
 
     fn agree(&self, mut ctx: WorkContext, cx: &mut App) -> Task<Result<String>> {
         let project = self.project();
-        let roll = HealHubGlobal::get(cx).roll(&project);
+        let roll = crate::roll::roll_hub::RollHub::global(cx).roll(&project);
         let writer = self
             .repo
             .state()

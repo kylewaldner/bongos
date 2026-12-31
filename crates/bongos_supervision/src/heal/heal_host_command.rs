@@ -12,24 +12,38 @@ use serde_json::{Value, json};
 use settings::Settings as _;
 
 use crate::SupervisionSettings;
+use crate::core::heal_hub::{HealHub, HealHubGlobal};
 use crate::heal::heal_command_engine::{
-    HealCommand, OFF_MESSAGE, SUPERVISION_COMMAND_NAMESPACE, apply_with, roll_message,
+    HealCommand, OFF_MESSAGE, SUPERVISION_COMMAND_NAMESPACE, apply_with,
 };
-use crate::heal::heal_hub::{HealHub, HealHubGlobal};
+use crate::heal::heal_coordinator::Coordinator;
 
 fn enabled(cx: &App) -> bool {
     SupervisionSettings::try_get(cx).is_some_and(|settings| settings.enabled)
 }
 
+/// Answers the commands of the roll (`roll: apply`, `roll: mark`) for a project; `None` for a
+/// command that is not the roll's.
+pub type RollCommands = Rc<
+    dyn Fn(
+        &HealCommand,
+        &str,
+        &bongos_project_repo::PeerIdentity,
+        &mut App,
+    ) -> Option<Result<Value>>,
+>;
+
 /// Serves the `supervision` healing commands of client windows, in the process that holds the
-/// writer.
-pub fn register_host_command(hub: Arc<HealHub>, cx: &mut App) {
-    let handler: HostHandler = Rc::new(move |payload, peer, cx| handle(&hub, payload, peer, cx));
+/// writer; the roll's commands go to `roll`.
+pub fn register_host_command(hub: Arc<HealHub>, roll: RollCommands, cx: &mut App) {
+    let handler: HostHandler =
+        Rc::new(move |payload, peer, cx| handle(&hub, &roll, payload, peer, cx));
     HostCommands::register(SUPERVISION_COMMAND_NAMESPACE, handler, cx);
 }
 
 fn handle(
     hub: &HealHub,
+    roll: &RollCommands,
     payload: Value,
     peer: &bongos_project_repo::PeerIdentity,
     cx: &mut App,
@@ -42,34 +56,10 @@ fn handle(
             .map_err(|error| anyhow!("reading the heal command: {error}"))?;
         let project = HostCommands::dispatching_project(cx)
             .ok_or_else(|| anyhow!("no project to serve the command for"))?;
+        if let Some(answer) = roll(&command, &project, peer, cx) {
+            return answer;
+        }
         match &command {
-            HealCommand::RollApply { person } => {
-                let roll = hub.roll(&project).ok_or_else(|| {
-                    anyhow!("this process does not hold the roll of project {project}")
-                })?;
-                let applied = roll
-                    .apply(crate::Agreement::Client { person, peer })
-                    .map_err(|error| anyhow!(error))?;
-                return Ok(json!({ "message": roll_message(&applied) }));
-            }
-            HealCommand::RollMark {
-                seq,
-                reason,
-                person,
-            } => {
-                if !peer.may_attest_person() || person.trim().is_empty() {
-                    bail!("only a person at a window marks a change");
-                }
-                let roll = hub.roll(&project).ok_or_else(|| {
-                    anyhow!("this process does not hold the roll of project {project}")
-                })?;
-                let author =
-                    crate::supervision_source::recorded_author_of(&project, &roll, *seq, cx)?;
-                let message = roll
-                    .mark_safe(*seq, person, reason, author.as_ref())
-                    .map_err(|error| anyhow!(error))?;
-                return Ok(json!({ "message": message }));
-            }
             HealCommand::HealNow(now) if !peer.may_attest_person() && now.person.is_some() => {
                 bail!("only a person at a window heals as a person");
             }
@@ -86,7 +76,7 @@ fn handle(
             _ => {}
         }
         let coordinator = hub
-            .coordinator(&project)
+            .coordinator_of::<Coordinator>(&project)
             .ok_or_else(|| anyhow!("this process does not hold the writer of project {project}"))?;
         let hand_off = hub.hand_off();
         let message = apply_with(&command, &coordinator, hand_off.as_deref())?;
@@ -96,8 +86,9 @@ fn handle(
     Task::ready(answer)
 }
 
-/// Registers the hub of this process and its host command; what [`crate::init`] calls.
-pub(crate) fn install(cx: &mut App) {
+/// Registers the hub of this process and its host command, with the roll's commands answered by
+/// `roll`; what [`crate::init`] calls.
+pub(crate) fn install(roll: RollCommands, cx: &mut App) {
     let hub = HealHubGlobal::get(cx);
-    register_host_command(hub, cx);
+    register_host_command(hub, roll, cx);
 }

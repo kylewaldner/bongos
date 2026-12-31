@@ -32,11 +32,11 @@ use bongos_workflow_model::FailureClass;
 use gpui::{App, TestAppContext};
 use tempfile::TempDir;
 
+use crate::core::heal_hub::HealHubGlobal;
 use crate::core::heal_store::{HealOp, HealStore, StateWriterHealStore};
 use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
+use crate::core::run_facts::RunFacts;
 use crate::core::run_facts::RunFactsSource;
-use crate::heal::heal_hub::HealHubGlobal;
-use crate::heal::heal_seams::RunFacts;
 use crate::roll::roll_coordinator::{
     HandStartedRuns, Landing, LandingDetails, PASSED_VERIFICATION_OFF, PASSED_VERIFIED, RollAlerts,
     RollCoordinator, RollJobHook, RollLanes, RollNotices, RollPolicy, RollRepo, RollSeams,
@@ -1225,9 +1225,10 @@ fn an_installed_roll_answers_its_projects_lanes_and_the_hub_until_released(
     roll.coordinator.verified_commit_changed().unwrap();
     let lane = LaneId::parse("build-1").unwrap();
     let hub = cx.update(HealHubGlobal::get);
+    let rolls = cx.update(crate::roll::roll_hub::RollHub::global);
     // The project's lanes are made before its roll is installed.
     let policy = cx.update(|cx| {
-        install_roll_seams(&hub, cx);
+        install_roll_seams(&rolls, cx);
         JobDefinitionPolicies::current_for(PROJECT, cx)
     });
     assert_eq!(
@@ -1235,11 +1236,11 @@ fn an_installed_roll_answers_its_projects_lanes_and_the_hub_until_released(
         JobCommit::Use("c2".into()),
         "with no roll yet, master"
     );
-    assert!(hub.roll(PROJECT).is_none());
+    assert!(rolls.roll(PROJECT).is_none());
 
     cx.update(|cx| install_roll(roll.coordinator.clone(), None, cx));
     cx.run_until_parked();
-    let installed = hub
+    let installed = rolls
         .roll(PROJECT)
         .expect("the hub answers the installed roll");
     assert!(Arc::ptr_eq(&installed, &roll.coordinator));
@@ -1251,7 +1252,7 @@ fn an_installed_roll_answers_its_projects_lanes_and_the_hub_until_released(
 
     // The writer moves away: the hub answers no roll and the lanes take master.
     hub.release(PROJECT);
-    assert!(hub.roll(PROJECT).is_none());
+    assert!(rolls.roll(PROJECT).is_none());
     assert_eq!(
         policy.commit_for_job(Some(&lane), "c2"),
         JobCommit::Use("c2".into())

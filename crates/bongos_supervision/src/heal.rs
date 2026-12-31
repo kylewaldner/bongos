@@ -8,7 +8,6 @@ pub mod heal_exporter;
 pub mod heal_guard;
 pub mod heal_handoff;
 pub mod heal_host_command;
-pub mod heal_hub;
 pub mod heal_landing;
 mod heal_landing_events;
 pub mod heal_notes;

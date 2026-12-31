@@ -57,8 +57,8 @@ use gpui::{App, AppContext as _, Global, Task};
 use crate::core::heal_store::{HealOp, HealStore, json_of};
 use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit};
 use crate::core::run_facts::RunFactsSource;
-use crate::heal::heal_hub::{HealHub, HealHubGlobal};
 use crate::roll::roll_error::RollError;
+use crate::roll::roll_hub::RollHub;
 use crate::roll::roll_mark::{RecordedAuthor, decide_landed_mark};
 use crate::roll::roll_rollout::Agreement;
 use crate::supervision_settings::RollSettings;
@@ -1426,7 +1426,7 @@ pub fn routing_table_path(cx: &App) -> String {
 /// The lanes' definition policy of one project: its roll coordinator in `hub` at each answer, or
 /// master while it has none (supervision off, or the writer not started here yet).
 pub struct HubRollPolicy {
-    pub hub: Arc<HealHub>,
+    pub hub: Arc<RollHub>,
     pub project: String,
 }
 
@@ -1442,7 +1442,7 @@ impl JobDefinitionPolicy for HubRollPolicy {
 /// The routing table's commit through the roll coordinator in `hub` of the repository's project;
 /// a project with none reads its verified commit.
 pub struct HubRollRouting {
-    pub hub: Arc<HealHub>,
+    pub hub: Arc<RollHub>,
     pub table: Rc<dyn Fn(&App) -> String>,
 }
 
@@ -1462,13 +1462,13 @@ impl RoutingSource for HubRollRouting {
 /// The job hook of every project's roll coordinator in `hub`: a job's end goes to the coordinator
 /// its start went to.
 pub struct HubRollJobHook {
-    pub hub: Arc<HealHub>,
+    pub hub: Arc<RollHub>,
     /// The roll coordinator each started job's run was told to, by run id.
     started: Mutex<BTreeMap<String, Arc<RollCoordinator>>>,
 }
 
 impl HubRollJobHook {
-    pub fn new(hub: Arc<HealHub>) -> Self {
+    pub fn new(hub: Arc<RollHub>) -> Self {
         Self {
             hub,
             started: Mutex::new(BTreeMap::new()),
@@ -1510,7 +1510,7 @@ impl JobHook for HubRollJobHook {
 /// Installs once per process what every project's roll coordinator in `hub` answers through: the
 /// lanes' definition policy of each project's lanes, the routing table's source, the canary's
 /// verification events, job hook and failed runs. Call before any lanes are made.
-pub fn install_roll_seams(hub: &Arc<HealHub>, cx: &mut App) {
+pub fn install_roll_seams(hub: &Arc<RollHub>, cx: &mut App) {
     struct Installed;
     impl Global for Installed {}
     if cx.has_global::<Installed>() {
@@ -1574,7 +1574,7 @@ pub fn install_roll_seams(hub: &Arc<HealHub>, cx: &mut App) {
 }
 
 /// The roll coordinator in `hub` of the project of run `run`.
-fn roll_of_run(hub: &HealHub, run: &str, cx: &App) -> Option<Arc<RollCoordinator>> {
+fn roll_of_run(hub: &RollHub, run: &str, cx: &App) -> Option<Arc<RollCoordinator>> {
     let project = cx.try_global::<WorkflowEngine>()?.run_project_id(run)?;
     hub.roll(&project)
 }
@@ -1588,9 +1588,9 @@ pub fn install_roll(
     events: Option<mpsc::UnboundedReceiver<RepoEvent>>,
     cx: &mut App,
 ) {
-    let hub = HealHubGlobal::get(cx);
+    let hub = RollHub::global(cx);
     install_roll_seams(&hub, cx);
-    hub.attach_roll(coordinator.clone());
+    hub.attach(coordinator.clone());
     let started = coordinator.clone();
     cx.background_spawn(async move {
         if let Err(error) = started.started() {

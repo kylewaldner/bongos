@@ -12,7 +12,8 @@ use bongos_supervision_model::roll::ROLL_NAMESPACE;
 use crate::core::heal_error::HealError;
 use crate::router::router_store::SUPERVISION_NAMESPACE;
 
-pub use crate::heal::heal_rows::HEAL_NAMESPACE;
+/// The `kv` namespace of the heal coordinator's rows.
+pub const HEAL_NAMESPACE: &str = "heal";
 
 /// One write of a [`HealStore::commit`].
 #[derive(Debug, Clone, PartialEq)]
