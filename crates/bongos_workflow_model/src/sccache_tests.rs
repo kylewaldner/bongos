@@ -29,7 +29,10 @@ fn a_wrapper_naming_sccache_sets_the_base_dirs_to_the_tree() {
 #[test]
 fn any_sccache_variable_or_the_cargo_wrapper_variable_counts() {
     assert!(uses_sccache(&env(&[("SCCACHE_DIR", "/cache")])));
-    assert!(uses_sccache(&env(&[("CARGO_BUILD_RUSTC_WRAPPER", "sccache")])));
+    assert!(uses_sccache(&env(&[(
+        "CARGO_BUILD_RUSTC_WRAPPER",
+        "sccache"
+    )])));
 }
 
 #[test]
@@ -66,8 +69,11 @@ fn without_cargo_home_the_config_is_read_from_dot_cargo_under_home() {
     let dir = tempfile::tempdir().expect("temp dir");
     let cargo = dir.path().join(".cargo");
     std::fs::create_dir(&cargo).expect("dot cargo");
-    std::fs::write(cargo.join("config.toml"), "[build]\nrustc-wrapper = \"sccache\"\n")
-        .expect("write config");
+    std::fs::write(
+        cargo.join("config.toml"),
+        "[build]\nrustc-wrapper = \"sccache\"\n",
+    )
+    .expect("write config");
     let home = dir.path().to_string_lossy().into_owned();
     assert!(uses_sccache(&env(&[("HOME", &home)])));
 }
@@ -76,5 +82,8 @@ fn without_cargo_home_the_config_is_read_from_dot_cargo_under_home() {
 fn a_missing_or_unparseable_config_is_not_sccache() {
     let (_dir, home) = with_config("config.toml", "this is [not toml");
     assert!(!uses_sccache(&env(&[("CARGO_HOME", &home)])));
-    assert!(!uses_sccache(&env(&[("CARGO_HOME", "/nonexistent-cargo-home")])));
+    assert!(!uses_sccache(&env(&[(
+        "CARGO_HOME",
+        "/nonexistent-cargo-home"
+    )])));
 }

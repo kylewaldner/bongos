@@ -23,8 +23,8 @@ pub mod layout;
 pub mod prereq;
 pub mod record;
 pub mod result;
-pub mod scheduler;
 pub mod sccache;
+pub mod scheduler;
 pub mod schema;
 pub mod source;
 pub mod state_doc;
@@ -95,9 +95,9 @@ mod result_tests;
 #[cfg(test)]
 mod routing_record_tests;
 #[cfg(test)]
-mod scheduler_tests;
-#[cfg(test)]
 mod sccache_tests;
+#[cfg(test)]
+mod scheduler_tests;
 #[cfg(test)]
 mod schema_tests;
 #[cfg(test)]

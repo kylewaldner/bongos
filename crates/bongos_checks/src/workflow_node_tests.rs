@@ -1696,7 +1696,10 @@ async fn a_local_render_and_a_detached_read_of_it_give_the_same_items(cx: &mut T
 }
 
 /// A job of no project, in `tree`, whose environment edits are `edits`.
-fn env_job(tree: &Path, edits: &[(&str, &str)]) -> bongos_workflow::builtin_nodes::DetachedBuiltinJob {
+fn env_job(
+    tree: &Path,
+    edits: &[(&str, &str)],
+) -> bongos_workflow::builtin_nodes::DetachedBuiltinJob {
     bongos_workflow::builtin_nodes::DetachedBuiltinJob {
         node: "verify".to_string(),
         label: "branch 1 of 'verify'".to_string(),
@@ -1741,7 +1744,10 @@ fn value_of(env: &[(String, String)], name: &str) -> Option<String> {
 fn a_branch_check_env_with_sccache_gets_the_branch_tree_as_its_base_dirs() {
     let job = env_job(Path::new("/branch/tree"), &[("RUSTC_WRAPPER", "sccache")]);
     let env = crate::workflow_node::branch_check_env(&job, job_base());
-    assert_eq!(value_of(&env, "SCCACHE_BASEDIRS").as_deref(), Some("/branch/tree"));
+    assert_eq!(
+        value_of(&env, "SCCACHE_BASEDIRS").as_deref(),
+        Some("/branch/tree")
+    );
 }
 
 #[test]
@@ -1773,5 +1779,8 @@ fn a_branch_check_env_finds_sccache_in_the_cargo_home_config() {
     let job = env_job(Path::new("/branch/tree"), &[("CARGO_HOME", &home_path)]);
     let env = crate::workflow_node::branch_check_env(&job, job_base());
     assert_eq!(value_of(&env, "RUSTC_WRAPPER"), None);
-    assert_eq!(value_of(&env, "SCCACHE_BASEDIRS").as_deref(), Some("/branch/tree"));
+    assert_eq!(
+        value_of(&env, "SCCACHE_BASEDIRS").as_deref(),
+        Some("/branch/tree")
+    );
 }
