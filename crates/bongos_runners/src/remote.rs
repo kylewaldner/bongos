@@ -3,11 +3,10 @@
 //! every project: it only sends the project id to the main thread, where the project's model, when
 //! it has a buffer, starts its own read. A project with no buffer reads nothing.
 
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 
 use bongos_project_repo::{
-    AfterRefresh, AfterRefreshHooks, LedgerRead, ProjectRepo, RefreshReport, SharedWrites,
-    StateError,
+    AfterRefresh, LedgerRead, ProjectRepo, RefreshReport, SharedWrites, StateError,
 };
 use bongos_project_repo_model::authority::{Provenance, UnixSeconds};
 use futures::StreamExt as _;
@@ -106,7 +105,6 @@ impl RunnersModel {
 
 /// The senders to the main thread of every app that registered the hook (one in a real process).
 static SENDERS: Mutex<Vec<mpsc::UnboundedSender<String>>> = Mutex::new(Vec::new());
-static REGISTER: Once = Once::new();
 
 /// The one hook: it sends the refreshed project's id to the main thread and does nothing more.
 struct ReadAfterRefresh;
@@ -134,11 +132,14 @@ struct RefreshReceiver(#[allow(dead_code)] Task<()>);
 
 impl Global for RefreshReceiver {}
 
-/// Registers the hook, once per process, and this app's receiver, once per app.
+/// Registers the hook in the project hooks the engine installed, and this app's receiver, once
+/// per app.
 pub(crate) fn init(cx: &mut App) {
-    REGISTER.call_once(|| AfterRefreshHooks::global().register(Arc::new(ReadAfterRefresh)));
     if cx.has_global::<RefreshReceiver>() {
         return;
+    }
+    if let Some(hooks) = bongos_project_repo::project_hooks(cx) {
+        hooks.after_refresh.push(Arc::new(ReadAfterRefresh));
     }
     let (sender, mut receiver) = mpsc::unbounded::<String>();
     if let Ok(mut senders) = SENDERS.lock() {

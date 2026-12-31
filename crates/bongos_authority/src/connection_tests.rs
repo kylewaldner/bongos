@@ -5,9 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bongos_project_repo::{
-    AUTHORITY_NAMESPACE, ActivitySource, AfterRefreshHooks, AuthoritySettings, Git, Identity,
-    Location, ProjectHooks, RefSwap, RetryWaiter, StateApplyHooks, StateError, StateStore,
-    StateWriter,
+    AUTHORITY_NAMESPACE, ActivitySource, AuthoritySettings, Git, Identity, Location, ProjectHooks,
+    RefSwap, RetryWaiter, StateApplyHooks, StateError, StateStore, StateWriter,
 };
 use bongos_project_repo_model::authority::{EngineId, RecordKey, RetryPolicy, UnixSeconds};
 use futures::FutureExt as _;
@@ -241,7 +240,6 @@ impl Fixture {
             refresh_interval_seconds: 60,
             max_writes_per_minute: 6,
         };
-        let hooks: &'static AfterRefreshHooks = Box::leak(Box::new(AfterRefreshHooks::new()));
         Cache::open(
             CacheConfig::new(
                 PROJECT,
@@ -252,8 +250,7 @@ impl Fixture {
                 cx.executor(),
             )
             .with_clock(self.clock.clone())
-            .with_exporters(Vec::new())
-            .with_hooks(hooks),
+            .with_exporters(Vec::new()),
         )
         .unwrap()
     }
