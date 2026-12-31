@@ -19,6 +19,10 @@
 //!   current version by this reader's clock, is shown as stale with its holder. It stays taken;
 //!   only a person releases it ([`RemoteQueueStore::release_by_person`]) or the engine that took
 //!   it settles it ([`RemoteQueueStore::settle`]).
+//! - An item a hosted engine takes also records the hosted run that took it. Once the
+//!   dispatcher's health pass finds that run completed while the item is still claimed under it,
+//!   it gives the item back with one try used ([`RemoteQueueStore::give_back_lost`]). An item
+//!   with no run (a person's machine took it) is never given back that way.
 //!
 //! The items are the local queues' [`Item`]s, kept whole.
 
@@ -26,6 +30,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
+use bongos_hosted_model::note::HostedRun;
 use bongos_lanes::remote_claims::release_held;
 use bongos_lanes_model::TaskId;
 use bongos_pools_model::{Claim, ClaimBy, Ended, Item, ItemScrub, ItemState, LinkKind, Stamp};
@@ -40,9 +45,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::queues::{
-    Dedupe, HealVerdict, Pushed, QueueLimits, RepairRule, end_heal_claim, heal_claimed_by,
-    holds_heal_claim, mark_repair, needs_you_text, reopen_counted_in, repair_fields,
-    requeue_subject,
+    Dedupe, HealVerdict, Pushed, QueueLimits, RepairRule, count_failure, end_heal_claim,
+    heal_claimed_by, holds_heal_claim, mark_repair, needs_you_text, reopen_counted_in,
+    repair_fields, requeue_subject,
 };
 use crate::remote_ledgers::{LedgerWatch, ledger_key};
 use crate::triggers::stamp;
@@ -113,6 +118,10 @@ pub struct RemoteItem {
     /// The engine whose claim the item is under, while it is taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<EngineId>,
+    /// The hosted run that took the item, recorded when a hosted engine takes it and cleared with
+    /// the holder; none for an item a person's machine took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<HostedRun>,
     pub item: Item,
 }
 
@@ -164,6 +173,55 @@ fn record_in(fresh: &Fresh, key: &RecordKey) -> Result<QueueRecord> {
     }
 }
 
+/// What follows in `record` for `item`, a self-healing item of the fix queue that became
+/// exhausted under `rule` in the swap at commit position `sequence` (stamped `at`): below the
+/// repair depth its repair (one deeper, linked before it) is pushed into the record; at the depth
+/// the record is marked as owing its needs-you item ([`RemoteQueueStore::deliver_needs_you`]).
+fn exhausted_under(
+    record: &mut QueueRecord,
+    item: &Item,
+    rule: &RepairRule,
+    sequence: u64,
+    at: &str,
+) {
+    if !rule.files_repair(item) {
+        if !record.needs_you.contains(&item.id) {
+            record.needs_you.push(item.id.clone());
+        }
+        return;
+    }
+    let mut repair = Item {
+        scope: None,
+        id: bongos_work_model::new_id(),
+        queue: item.queue.clone(),
+        seq: sequence,
+        fields: repair_fields(item, rule.dedupe.as_deref()),
+        state: ItemState::Open,
+        attempts: 0,
+        claim: None,
+        failures: Vec::new(),
+        pushed: Stamp {
+            by: crate::queues::REPAIR_BY.to_string(),
+            at: at.to_string(),
+        },
+        ended: None,
+        unattended: item.unattended,
+        refused: None,
+        before: Vec::new(),
+        after: Vec::new(),
+        link_notes: Vec::new(),
+        healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
+    };
+    mark_repair(&mut repair, item);
+    record.items.push(RemoteItem {
+        holder: None,
+        run: None,
+        item: repair,
+    });
+}
+
 /// The queues of one engine on a remote authority.
 pub struct RemoteQueueStore {
     engine: EngineId,
@@ -180,6 +238,9 @@ pub struct RemoteQueueStore {
     /// The scrub of an item's text on a hosted job ([`RemoteQueueStore::set_item_scrub`]); none
     /// by default, and on the desktop.
     item_scrub: Mutex<Option<Arc<dyn ItemScrub>>>,
+    /// The hosted run this engine works in ([`RemoteQueueStore::set_hosted_run`]), recorded on
+    /// each item it takes; none by default, and on the desktop.
+    hosted_run: Mutex<Option<HostedRun>>,
 }
 
 impl RemoteQueueStore {
@@ -203,7 +264,28 @@ impl RemoteQueueStore {
             ledgers: Mutex::new(BTreeMap::new()),
             repair: Mutex::new(None),
             item_scrub: Mutex::new(None),
+            hosted_run: Mutex::new(None),
         }
+    }
+
+    /// From now on each item this engine takes records `run` as the hosted run that took it, so
+    /// a pass that finds the run gone can give the item back
+    /// ([`RemoteQueueStore::give_back_lost`]). Only a hosted engine records a run: on any other
+    /// engine `run` is ignored.
+    pub fn set_hosted_run(&self, run: Option<HostedRun>) {
+        *self
+            .hosted_run
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            run.filter(|_| self.engine.is_hosted());
+    }
+
+    /// The hosted run recorded on an item this engine takes.
+    fn taking_run(&self) -> Option<HostedRun> {
+        self.hosted_run
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// From now on an item's fields are scrubbed with `scrub` before they are written (none: as
@@ -430,6 +512,7 @@ impl RemoteQueueStore {
     ) -> Result<Pushed> {
         let folds = dedupe.filter(|dedupe| dedupe.decl.dedupe.is_some());
         let at = self.now_stamp();
+        let taking_run = self.taking_run();
         self.change(queue, "pushing onto", |record| {
             let mut item = Item {
                 scope: None,
@@ -474,6 +557,7 @@ impl RemoteQueueStore {
                         == HealVerdict::Allowed
                 {
                     remote.holder = Some(self.engine.clone());
+                    remote.run = taking_run.clone();
                 }
                 remote.item = folded.clone();
                 return Ok(Some(Pushed {
@@ -484,16 +568,19 @@ impl RemoteQueueStore {
             let added = item.pushed.clone();
             link(&mut item, &items, &added)?;
             let mut holder = None;
+            let mut run = None;
             if let Some(dedupe) = folds {
                 dedupe.first_stop(&mut item);
                 if let Some(bid) = dedupe.heal
                     && bid.judge(&mut item, false, &added.at) == HealVerdict::Allowed
                 {
                     holder = Some(self.engine.clone());
+                    run = taking_run.clone();
                 }
             }
             record.items.push(RemoteItem {
                 holder,
+                run,
                 item: item.clone(),
             });
             Ok(Some(Pushed {
@@ -574,6 +661,7 @@ impl RemoteQueueStore {
         mut eligible: impl FnMut(&Item) -> bool,
     ) -> Result<Option<Item>> {
         let since = self.now_stamp();
+        let taking_run = self.taking_run();
         self.change(queue, "taking from", |record| {
             let Some(remote) = record
                 .items
@@ -586,6 +674,7 @@ impl RemoteQueueStore {
                 return Ok(None);
             };
             remote.holder = Some(self.engine.clone());
+            remote.run = taking_run.clone();
             remote.item.state = ItemState::Claimed;
             remote.item.claim = Some(Claim {
                 by: by.clone(),
@@ -611,6 +700,7 @@ impl RemoteQueueStore {
         mut choose: impl FnMut(&[Item]) -> Option<String>,
     ) -> PlannedTake {
         let since = self.now_stamp();
+        let taking_run = self.taking_run();
         let (taken, record) = self
             .change_seen(queue, "taking from", |record| {
                 let items: Vec<Item> = record
@@ -627,6 +717,7 @@ impl RemoteQueueStore {
                     return Ok(None);
                 };
                 remote.holder = Some(self.engine.clone());
+                remote.run = taking_run.clone();
                 remote.item.state = ItemState::Claimed;
                 remote.item.claim = Some(Claim {
                     by: by.clone(),
@@ -675,6 +766,7 @@ impl RemoteQueueStore {
                 let sequence = record.sequence;
                 let remote = &mut record.items[index];
                 remote.holder = None;
+                remote.run = None;
                 let read = std::mem::replace(
                     &mut remote.item,
                     Item {
@@ -702,39 +794,7 @@ impl RemoteQueueStore {
                 }
                 if let Some(rule) = rule {
                     if item.state == ItemState::Exhausted && was != ItemState::Exhausted {
-                        if rule.files_repair(item) {
-                            let mut repair = Item {
-                                scope: None,
-                                id: bongos_work_model::new_id(),
-                                queue: item.queue.clone(),
-                                seq: sequence,
-                                fields: repair_fields(item, rule.dedupe.as_deref()),
-                                state: ItemState::Open,
-                                attempts: 0,
-                                claim: None,
-                                failures: Vec::new(),
-                                pushed: Stamp {
-                                    by: crate::queues::REPAIR_BY.to_string(),
-                                    at: at.clone(),
-                                },
-                                ended: None,
-                                unattended: item.unattended,
-                                refused: None,
-                                before: Vec::new(),
-                                after: Vec::new(),
-                                link_notes: Vec::new(),
-                                healing: None,
-                                areas: Vec::new(),
-                                paths: Vec::new(),
-                            };
-                            mark_repair(&mut repair, item);
-                            record.items.push(RemoteItem {
-                                holder: None,
-                                item: repair,
-                            });
-                        } else if !record.needs_you.contains(&item.id) {
-                            record.needs_you.push(item.id.clone());
-                        }
+                        exhausted_under(record, item, rule, sequence, &at);
                     }
                     if item.state == ItemState::Done && was != ItemState::Done {
                         requeue_subject(
@@ -864,6 +924,7 @@ impl RemoteQueueStore {
                     return Ok(None);
                 };
                 remote.holder = None;
+                remote.run = None;
                 end_heal_claim(&mut remote.item, done.clone());
                 Ok(Some(remote.item.clone()))
             })
@@ -901,6 +962,7 @@ impl RemoteQueueStore {
             let mut item = remote.item.clone();
             reopen_counted_in(&mut item, why, by, limits, max_attempts, now.to_string())?;
             remote.holder = None;
+            remote.run = None;
             remote.item = item.clone();
             Ok(Some(item))
         })
@@ -939,6 +1001,73 @@ impl RemoteQueueStore {
         }
     }
 
+    /// Gives item `seq` of `queue` back after the hosted run `run_id` that held it for the engine
+    /// `holder` was lost: when the item is claimed by `holder` under that run, the lost run
+    /// counts as one failed try (`why`), the item is open again with no holder or run, or
+    /// exhausted at `max_attempts` ([`count_failure`]'s rule), in one swap. Answers whether the
+    /// item was given back; an item with another holder or run, or not claimed, is left alone.
+    ///
+    /// Under self-healing's repair rule an item of the fix queue exhausted by the give-back is
+    /// followed as [`RemoteQueueStore::settle`] follows one: its repair is filed in the same swap,
+    /// or its needs-you item is owed and written after it.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn give_back_lost(
+        &self,
+        queue: &str,
+        seq: u64,
+        holder: &str,
+        run_id: &str,
+        why: &str,
+        limits: QueueLimits,
+        max_attempts: u32,
+        now: &str,
+    ) -> Result<bool> {
+        let repair = self.repair_rule();
+        let given = self
+            .change(queue, "giving back an item of", |record| {
+                let sequence = record.sequence;
+                let Some(remote) = record.items.iter_mut().find(|remote| {
+                    remote.item.seq == seq
+                        && remote.item.state == ItemState::Claimed
+                        && remote
+                            .holder
+                            .as_ref()
+                            .is_some_and(|engine| engine.as_str() == holder)
+                        && remote.run.as_ref().is_some_and(|run| run.run_id == run_id)
+                }) else {
+                    return Ok(None);
+                };
+                remote.holder = None;
+                remote.run = None;
+                count_failure(
+                    &mut remote.item,
+                    run_id,
+                    why.to_string(),
+                    limits,
+                    max_attempts,
+                    self.engine.as_str().to_string(),
+                    now.to_string(),
+                );
+                let item = remote.item.clone();
+                if item.state == ItemState::Exhausted
+                    && let Some((rule, _)) = repair.as_ref().filter(|(rule, _)| rule.repairs(&item))
+                {
+                    exhausted_under(record, &item, rule, sequence, now);
+                }
+                Ok(Some(!record.needs_you.is_empty()))
+            })
+            .await?;
+        let Some(owes) = given else {
+            return Ok(false);
+        };
+        if owes && let Err(error) = self.deliver_needs_you(queue).await {
+            log::warn!(
+                "queues: the needs-you items of {queue} were not written ({error:#}); the next pass writes them"
+            );
+        }
+        Ok(true)
+    }
+
     /// A person releases item `seq` of `queue`, whoever holds it and stale or not: it is open
     /// again with no holder. Nothing else ever releases an item another engine took. Answers
     /// whether the item was taken to release.
@@ -953,6 +1082,7 @@ impl RemoteQueueStore {
                     return Ok(None);
                 };
                 remote.holder = None;
+                remote.run = None;
                 remote.item.state = ItemState::Open;
                 remote.item.claim = None;
                 Ok(Some(()))

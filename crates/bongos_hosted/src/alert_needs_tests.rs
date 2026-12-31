@@ -61,6 +61,7 @@ fn item(name: &str, state: FixState, depth: u32, person: bool) -> FixItem {
         stops: 2,
         run: None,
         run_name: None,
+        claimed_at: None,
     }
 }
 
@@ -444,7 +445,8 @@ fn alert_needs_unreadable_fix_record_marks_its_kinds_incomplete_and_keeps_visibl
         all_but(&[
             NeedKind::NeedsYou,
             NeedKind::RepairExhausted,
-            NeedKind::TimeLimit
+            NeedKind::TimeLimit,
+            NeedKind::StaleClaim
         ])
     );
 }
@@ -592,6 +594,66 @@ fn alert_needs_one_open_time_limit_item_is_one_need() {
         "bongos queue close fixes#1 --reason \"<what you did>\""
     );
     assert_eq!(collected.complete, all_kinds());
+}
+
+/// The age past which a claimed fix item is stale: the provider's job limit plus the grace for a
+/// run the provider does not list, in seconds.
+fn stale_claim_bound(settings: &HostedSettings) -> u64 {
+    (u64::from(settings.timing.provider_job_limit_minutes)
+        + u64::from(settings.timing.unknown_run_grace_minutes))
+        * 60
+}
+
+/// A claimed fix item taken `age` seconds before [`NOW`].
+fn claimed_for(name: &str, age: u64) -> FixItem {
+    FixItem {
+        claimed_at: Some(NOW - age),
+        ..item(name, FixState::Claimed, 1, false)
+    }
+}
+
+#[test]
+fn alert_needs_an_item_claimed_past_the_bound_is_a_stale_claim_and_a_recent_one_is_not() {
+    let records = Records::new();
+    let settings = settings(true);
+    let bound = stale_claim_bound(&settings);
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Ok(vec![
+        claimed_for("fixes#1", bound + 1),
+        claimed_for("fixes#2", bound - 60),
+        // Open, and claimed with no known time: never stale.
+        item("fixes#3", FixState::Open, 1, false),
+        item("fixes#4", FixState::Claimed, 1, false),
+    ]));
+
+    let collected = collect(&input);
+
+    assert_eq!(keys(&collected), ["stale-claim/fixes#1"]);
+    let need = &collected.needs[0];
+    assert_eq!(need.title(), "Claimed too long: fixes#1");
+    assert_eq!(
+        need.clear,
+        "bongos queue close fixes#1 --reason \"<what you did>\""
+    );
+    assert_eq!(collected.complete, all_kinds());
+}
+
+#[test]
+fn alert_needs_a_stale_claim_is_raised_once_however_often_it_is_collected_or_listed() {
+    let records = Records::new();
+    let settings = settings(true);
+    let bound = stale_claim_bound(&settings);
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Ok(vec![
+        claimed_for("fixes#1", bound + 1),
+        claimed_for("fixes#1", bound + 5),
+    ]));
+
+    let first = collect(&input);
+    let second = collect(&input);
+
+    assert_eq!(keys(&first), ["stale-claim/fixes#1"]);
+    assert_eq!(first, second, "the same need on every pass");
 }
 
 #[test]

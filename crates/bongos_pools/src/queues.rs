@@ -1160,7 +1160,7 @@ pub(crate) fn requeue_subject_in(
 /// Counts a failed attempt at `item`, as of run `run` failing with `reason`: the attempt and the
 /// failure are recorded (the oldest dropped past `failures_kept`), the claim cleared, and the
 /// item reopened, or exhausted once `max_attempts` attempts failed.
-fn count_failure(
+pub(crate) fn count_failure(
     item: &mut Item,
     run: &str,
     reason: String,
