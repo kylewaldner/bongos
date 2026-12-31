@@ -20,6 +20,9 @@ pub enum GitError {
     Spawn { args: String, message: String },
     #[error("git {args} failed: {stderr}")]
     Failed { args: String, stderr: String },
+    /// Git refused to remove a worktree that is locked; prints as `Failed` does.
+    #[error("git {args} failed: {stderr}")]
+    WorktreeLocked { args: String, stderr: String },
     /// The repository git would use in the directory was written by a sandboxed job.
     #[error("{message}")]
     Refused { message: String },
@@ -643,6 +646,9 @@ impl Git {
         self.run(repository, &["worktree", "prune"]).await?;
         match removed {
             Err(_) if !path.exists() => Ok(()),
+            Err(GitError::Failed { args, stderr }) if stderr.contains("locked working tree") => {
+                Err(GitError::WorktreeLocked { args, stderr })
+            }
             other => other.map(|_| ()),
         }
     }
