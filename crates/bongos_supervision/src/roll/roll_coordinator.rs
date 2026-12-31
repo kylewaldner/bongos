@@ -17,7 +17,7 @@
 //!   ([`HealRoll`]) walk the same rows.
 //! - Stop-first changes: each gets one ask, row `stop/<seq>`, with a notice. Nothing stops until a
 //!   person agrees ([`RollCoordinator::agree`], or [`RollCoordinator::apply`]); the rollout
-//!   ([`crate::roll_rollout`]) then stops every lane at its job boundary and restarts the
+//!   ([`crate::roll::roll_rollout`]) then stops every lane at its job boundary and restarts the
 //!   dispatcher on master.
 //!
 //! Everything does nothing (answers master) while supervision is off.
@@ -58,9 +58,9 @@ use crate::heal_hub::{HealHub, HealHubGlobal};
 use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit};
 use crate::heal_seams::RunFactsSource;
 use crate::heal_store::{HealOp, HealStore, json_of};
-use crate::roll_error::RollError;
-use crate::roll_mark::{RecordedAuthor, decide_landed_mark};
-use crate::roll_rollout::Agreement;
+use crate::roll::roll_error::RollError;
+use crate::roll::roll_mark::{RecordedAuthor, decide_landed_mark};
+use crate::roll::roll_rollout::Agreement;
 use crate::supervision_settings::RollSettings;
 
 /// The note of a canary pass counted from a job's `Succeeded` end.

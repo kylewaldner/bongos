@@ -562,7 +562,7 @@ impl HealContext {
             if !self.supervision_on() {
                 continue;
             }
-            crate::roll_wiring::start_roll(self, &project, cx);
+            crate::roll::roll_wiring::start_roll(self, &project, cx);
             if !self.shared().recovered.insert(project.clone()) {
                 continue;
             }
@@ -2115,7 +2115,7 @@ pub fn install_with(
     context.hub.set_factory(Arc::new(move |project| {
         factory_context.build_coordinator(project)
     }));
-    crate::roll_coordinator::install_roll_seams(&context.hub, cx);
+    crate::roll::roll_coordinator::install_roll_seams(&context.hub, cx);
     bongos_engine_host::WriterParticipants::register(
         std::rc::Rc::new(HealWriter(context.clone())),
         cx,
@@ -2173,7 +2173,7 @@ impl bongos_engine_host::WriterParticipant for HealWriter {
     fn drain(&self, project: &str, cx: &mut App) -> gpui::Task<()> {
         self.0.hub.release(project);
         self.0.shared().recovered.remove(project);
-        crate::roll_wiring::stop_roll(project, cx);
+        crate::roll::roll_wiring::stop_roll(project, cx);
         gpui::Task::ready(())
     }
 

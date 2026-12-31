@@ -34,7 +34,7 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{App, AsyncApp, Task};
 
-use crate::roll_coordinator::{RollCoordinator, RollNotices};
+use crate::roll::roll_coordinator::{RollCoordinator, RollNotices};
 
 /// Why an agreement from anywhere but a person at a window is refused.
 pub const AGREE_NEEDS_A_WINDOW: &str =

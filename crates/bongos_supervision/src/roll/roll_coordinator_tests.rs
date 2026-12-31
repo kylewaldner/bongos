@@ -36,13 +36,13 @@ use crate::heal_hub::HealHubGlobal;
 use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal_seams::{RunFacts, RunFactsSource};
 use crate::heal_store::{HealOp, HealStore, StateWriterHealStore};
-use crate::roll_coordinator::{
+use crate::roll::roll_coordinator::{
     HandStartedRuns, Landing, LandingDetails, PASSED_VERIFICATION_OFF, PASSED_VERIFIED, RollAlerts,
     RollCoordinator, RollJobHook, RollLanes, RollNotices, RollPolicy, RollRepo, RollSeams,
     VerificationLog, WriterLanes, install_roll, install_roll_seams,
 };
-use crate::roll_error::RollError;
-use crate::roll_rollout::Agreement;
+use crate::roll::roll_error::RollError;
+use crate::roll::roll_rollout::Agreement;
 use crate::supervision_settings::RollSettings;
 
 pub(crate) const PROJECT: &str = "project-1";
@@ -1349,7 +1349,7 @@ fn project_repo_roll_reports_a_failed_git_log_as_git_said_it() {
         || Git::locate().map(Git::isolated),
     ))
     .unwrap();
-    let roll = crate::roll_coordinator::ProjectRepoRoll(repo);
+    let roll = crate::roll::roll_coordinator::ProjectRepoRoll(repo);
     let landing = Landing {
         seq: 1,
         commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
@@ -1357,7 +1357,7 @@ fn project_repo_roll_reports_a_failed_git_log_as_git_said_it() {
         subject: String::new(),
     };
 
-    let error = crate::roll_coordinator::RollRepo::details(&roll, &landing)
+    let error = crate::roll::roll_coordinator::RollRepo::details(&roll, &landing)
         .err()
         .expect("a missing commit cannot be read");
 
