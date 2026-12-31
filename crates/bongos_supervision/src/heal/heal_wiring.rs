@@ -65,7 +65,7 @@ use crate::core::roll_starter::{RollInputs, RollStarter};
 use crate::core::run_facts::RunFactsSource;
 use crate::heal::estimate_writer::EstimateWriter;
 use crate::heal::heal_check::{CheckContext, CheckTrees, HealCheckWork};
-use crate::heal::heal_coordinator::{Coordinator, CoordinatorSeams};
+use crate::heal::heal_coordinator::{Coordinator, CoordinatorSeams, DEFAULT_OVERRUN_INTERVAL_MS};
 use crate::heal::heal_handoff::TryEnd;
 use crate::heal::heal_landing::{ChangeNow, HealChange, HealLandingSeam, HealRunRecord};
 use crate::heal::heal_notes::HealLearning;
@@ -73,10 +73,7 @@ use crate::heal::heal_recovery::{HealRecovery, HealerCopy};
 use crate::heal::heal_rows::change_digest;
 #[cfg(test)]
 use crate::heal::heal_seams::NoDefinitionEdit;
-use crate::heal::heal_seams::{
-    HealBoundsSource, HealBudgets, HealStart, JobHeals, OverrunFiring, OverrunSeams, OverrunStops,
-    QueuedStallStops, RunFacts, SharedHealBudget, StallStops,
-};
+use crate::heal::heal_seams::{JobHeals, QueuedStallStops, RunFacts, SharedHealBudget};
 use crate::heal::heal_starter::{
     HEAL_WORKFLOW, HealEngine, HealFailure, HealRunSeams, HealRunStarter, HealWorkingCopies,
 };
@@ -506,17 +503,9 @@ impl HealContext {
         let repo = self.repo(project)?;
         let writer = repo.state()?.writer()?.clone();
         let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer.clone()));
-        let runs = self.runs();
-        let bounds: Arc<dyn HealBoundsSource> = Arc::new(DefinitionBounds(self.clone()));
         let engine = Arc::new(QueuedEngine(self.clone()));
         let copies = Arc::new(RepoCopies(self.clone()));
         let learning = Arc::new(RepoLearning(self.clone()));
-        let ports = Arc::new(HealPorts::new(self.clone()));
-        let starter = HealRunStarter::new(HealRunSeams {
-            project: ports.clone(),
-            engine: ports,
-        })
-        .with_learning(learning.clone());
         let context = self.clone();
         // A heal notice reaches the alert rows, `notices.md`, the desktop when no window is
         // attached, and the inbox while it is on.
@@ -529,16 +518,11 @@ impl HealContext {
             self.desktop().clone(),
             Some(context_inbox(self)),
         );
+        let ports = Arc::new(HealPorts::new(self.clone()));
         let seams = CoordinatorSeams {
-            runs,
-            bounds,
-            project: Arc::new(HealPorts::new(self.clone())),
+            project: ports.clone(),
+            engine_port: ports,
             inbox: Arc::new(notices),
-            start: Arc::new(QueuedHealStart {
-                starter,
-                context: self.clone(),
-            }),
-            stalls: self.stalls_of(project),
             jobs: Arc::new(self.ledger(&repo, writer)),
             #[cfg(test)]
             definitions: Arc::new(NoDefinitionEdit),
@@ -547,7 +531,6 @@ impl HealContext {
             landing: Arc::new(RepoLanding(self.clone())),
             roll: Arc::new(HubRoll(self.clone())),
             rerun: Arc::new(QueuedRerun(self.clone())),
-            budgets: Arc::new(ContextBudgets(self.clone())),
             enabled: Arc::new(move || context.supervision_on()),
         };
         let coordinator = Coordinator::new(
@@ -558,24 +541,21 @@ impl HealContext {
         )
         .with_learning(learning)
         .with_recovery(Arc::new(RepoRecovery(self.clone())))
-        .with_overrun(self.overrun_seams());
+        .with_overrun_interval(self.overrun_interval_ms());
         Some(Arc::new(coordinator))
     }
 
-    /// The overrun seams: tries stopped through the engine on the main thread, the overrun tests
-    /// judged on the project's last watch snapshot, and at most one stop per watch interval.
-    fn overrun_seams(self: &Arc<Self>) -> OverrunSeams {
+    /// At most one overrun stop is made per watch interval.
+    fn overrun_interval_ms(self: &Arc<Self>) -> Arc<dyn Fn() -> i64 + Send + Sync> {
         let interval = self.clone();
-        OverrunSeams {
-            stops: Arc::new(EngineOverrunStops(self.clone())),
-            firing: Arc::new(SnapshotOverrunFiring(self.clone())),
-            interval_ms: Arc::new(move || {
-                interval
-                    .settings()
-                    .watch_interval
-                    .map_or(60_000, |interval| interval.as_millis() as i64)
-            }),
-        }
+        Arc::new(move || {
+            interval
+                .settings()
+                .watch_interval
+                .map_or(DEFAULT_OVERRUN_INTERVAL_MS, |interval| {
+                    interval.as_millis() as i64
+                })
+        })
     }
 
     /// Makes the coordinators of the held projects not made yet, recovers what a restart left
@@ -1094,19 +1074,6 @@ fn file_changes(master: &FileSet, change: &FileSet) -> Vec<(String, FileChange)>
         .collect()
 }
 
-/// The heal budgets the main thread last built.
-struct ContextBudgets(Arc<HealContext>);
-
-impl HealBudgets for ContextBudgets {
-    fn budget(&self, project: &str) -> Option<SharedHealBudget> {
-        self.0.budget(project)
-    }
-
-    fn claims(&self, project: &str) -> Option<SharedHealBudget> {
-        self.0.claims(project)
-    }
-}
-
 /// Run facts read from the engine's records.
 pub(crate) struct EngineRunFacts(pub Arc<HealContext>);
 
@@ -1207,7 +1174,7 @@ impl DefinitionBounds {
     }
 }
 
-impl HealBoundsSource for DefinitionBounds {
+impl DefinitionBounds {
     fn effective(&self, project: &str, workflow: &str) -> EffectiveHeal {
         let app = self.0.settings().app_heal.clone();
         let decls = self.project_decls(project);
@@ -1298,7 +1265,7 @@ impl HealEngine for QueuedEngine {
 /// key that names no node, is refused here; a refusal the engine gives later is logged.
 struct EngineOverrunStops(Arc<HealContext>);
 
-impl OverrunStops for EngineOverrunStops {
+impl EngineOverrunStops {
     fn stop_overrun(
         &self,
         _project: &str,
@@ -1339,7 +1306,7 @@ impl OverrunStops for EngineOverrunStops {
 /// snapshot, with the `supervision.watch` thresholds, now.
 struct SnapshotOverrunFiring(Arc<HealContext>);
 
-impl OverrunFiring for SnapshotOverrunFiring {
+impl SnapshotOverrunFiring {
     fn fires(&self, project: &str, run_id: &str, key: &str) -> bool {
         let Some(repo) = self.0.repo(project) else {
             return false;
@@ -1379,7 +1346,7 @@ struct QueuedHealStart {
     context: Arc<HealContext>,
 }
 
-impl HealStart for QueuedHealStart {
+impl QueuedHealStart {
     fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), HealError> {
         let request = self
             .starter
@@ -2086,6 +2053,14 @@ impl ProjectPort for HealPorts {
         self.fix_queue.as_ref()?.fix_queue(project)
     }
 
+    fn heal_budget(&self, project: &str) -> Option<SharedHealBudget> {
+        self.context.budget(project)
+    }
+
+    fn heal_claims(&self, project: &str) -> Option<SharedHealBudget> {
+        self.context.claims(project)
+    }
+
     fn file_stop(&self, project: &str, stop: &StopFacts) -> Result<Filed, HealError> {
         match &self.fix_queue {
             Some(fix_queue) => fix_queue.file(project, stop),
@@ -2149,6 +2124,20 @@ impl HealStore for NoHealRows {
 }
 
 impl EnginePort for HealPorts {
+    fn start_heal(&self, project: &str, heal: &ActiveHeal) -> Result<(), HealError> {
+        let ports = Arc::new(HealPorts::new(self.context.clone()));
+        let starter = HealRunStarter::new(HealRunSeams {
+            project: ports.clone(),
+            engine: ports,
+        })
+        .with_learning(Arc::new(RepoLearning(self.context.clone())));
+        QueuedHealStart {
+            starter,
+            context: self.context.clone(),
+        }
+        .start(project, heal)
+    }
+
     fn start(&self, project: &str, request: StartRequest) -> Result<String, HealError> {
         self.engine_seams().start(project, request).map_err(relayed)
     }

@@ -1,143 +1,13 @@
-//! What the heal coordinator calls out to. Each is a seam: the application installs the real
-//! one, a test a fake. All of them may be called from a background thread.
+//! What the heal coordinator calls out to besides the two ports ([`crate::core::ports`]). Each is
+//! a seam: the application installs the real one, a test a fake. All of them may be called from
+//! a background thread.
 
 use std::sync::Mutex;
 
 use crate::core::heal_error::HealError;
 
-use bongos_supervision_model::bounds::EffectiveHeal;
-use bongos_supervision_model::heal::ActiveHeal;
-
+pub(crate) use crate::core::ports::SharedHealBudget;
 pub(crate) use crate::core::run_facts::RunFacts;
-
-/// The effective `[heal]` bounds of a workflow (definition, project and app layers settled).
-pub(crate) trait HealBoundsSource: Send + Sync {
-    fn effective(&self, project: &str, workflow: &str) -> EffectiveHeal;
-}
-
-/// Starts a heal. An error is a refusal or failure to start: the coordinator logs it and does not
-/// count the heal as started.
-pub(crate) trait HealStart: Send + Sync {
-    fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), HealError>;
-}
-
-/// The default [`HealStart`]: keeps a "would heal" entry per heal.
-#[derive(Default)]
-#[cfg(test)]
-pub(crate) struct WouldHeal {
-    entries: Mutex<Vec<(String, ActiveHeal)>>,
-}
-
-#[cfg(test)]
-impl WouldHeal {
-    /// Every heal that would have started, as `(project, heal)`.
-    pub fn entries(&self) -> Vec<(String, ActiveHeal)> {
-        self.entries
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
-    }
-}
-
-#[cfg(test)]
-impl HealStart for WouldHeal {
-    fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), HealError> {
-        log::info!(
-            "supervision: would heal {} of {project} for {} ({})",
-            heal.workflow,
-            heal.key,
-            heal.heal_id
-        );
-        self.entries
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push((project.to_string(), heal.clone()));
-        Ok(())
-    }
-}
-
-/// Stops the try of a stalled node: the node's own retries follow.
-pub(crate) trait StallStops: Send + Sync {
-    /// Stops the try of `node_key` (as `work#1` reads) of `run_id` as `Stalled`.
-    fn stop_stalled(&self, project: &str, run_id: &str, node_key: &str) -> Result<(), HealError>;
-}
-
-/// Stops the try of a node whose overrun line fired.
-pub(crate) trait OverrunStops: Send + Sync {
-    /// Stops the try of `node_key` (as `work#1` reads) of `run_id` as `Overrun`, with `stop`.
-    /// An error is a refusal: the run or the try has ended, and nothing was stopped.
-    fn stop_overrun(
-        &self,
-        project: &str,
-        run_id: &str,
-        node_key: &str,
-        stop: bongos_workflow_model::StopOptions,
-    ) -> Result<(), HealError>;
-}
-
-/// Stops nothing: every stop is refused, so it is recorded as refused.
-pub(crate) struct NoOverrunStops;
-
-impl OverrunStops for NoOverrunStops {
-    fn stop_overrun(
-        &self,
-        _project: &str,
-        _run_id: &str,
-        _node_key: &str,
-        _stop: bongos_workflow_model::StopOptions,
-    ) -> Result<(), HealError> {
-        Err(HealError::NoTryStops)
-    }
-}
-
-/// Whether an overrun line's test still fires on the watch snapshot.
-pub(crate) trait OverrunFiring: Send + Sync {
-    fn fires(&self, project: &str, run_id: &str, key: &str) -> bool;
-}
-
-/// Knows of no snapshot: no test is said to fire, so nothing is restarted.
-pub(crate) struct NoOverrunFiring;
-
-impl OverrunFiring for NoOverrunFiring {
-    fn fires(&self, _project: &str, _run_id: &str, _key: &str) -> bool {
-        false
-    }
-}
-
-/// What the coordinator needs for the overrun stop and restart rules.
-#[derive(Clone)]
-pub(crate) struct OverrunSeams {
-    pub stops: std::sync::Arc<dyn OverrunStops>,
-    pub firing: std::sync::Arc<dyn OverrunFiring>,
-    /// `watch.interval_seconds`, in milliseconds: at most one stop per interval.
-    pub interval_ms: std::sync::Arc<dyn Fn() -> i64 + Send + Sync>,
-}
-
-impl Default for OverrunSeams {
-    fn default() -> Self {
-        Self {
-            stops: std::sync::Arc::new(NoOverrunStops),
-            firing: std::sync::Arc::new(NoOverrunFiring),
-            interval_ms: std::sync::Arc::new(|| 60_000),
-        }
-    }
-}
-
-/// A project's bound on the heals of a stop, shared by the passes of its coordinator.
-pub(crate) type SharedHealBudget =
-    std::sync::Arc<Mutex<Box<dyn bongos_hosted_model::healing::HealBudget + Send>>>;
-
-/// The bound on the heals of a stop kept with its fix-queue item, so every engine counts the same
-/// heals (`[self_healing]` of the project's hosted settings).
-pub(crate) trait HealBudgets: Send + Sync {
-    /// The budget heals of `project` begin through; `None` while self-healing is off or its queue
-    /// is not ready, and the coordinator then bounds heals by its own count only.
-    fn budget(&self, project: &str) -> Option<SharedHealBudget>;
-    /// The budget the claims of `project`'s heals end through and are swept with: there whenever
-    /// its queues can be reached, self-healing on or off, so a claim begun before self-healing was
-    /// turned off still ends.
-    fn claims(&self, project: &str) -> Option<SharedHealBudget>;
-}
 
 /// Sets the heal count of a job in the ledger.
 pub(crate) trait JobHeals: Send + Sync {
@@ -202,8 +72,14 @@ impl QueuedStallStops {
     }
 }
 
-impl StallStops for QueuedStallStops {
-    fn stop_stalled(&self, _project: &str, run_id: &str, node_key: &str) -> Result<(), HealError> {
+impl QueuedStallStops {
+    /// Queues the stop of the try of `node_key` (as `work#1` reads) of `run_id` as `Stalled`.
+    pub fn stop_stalled(
+        &self,
+        _project: &str,
+        run_id: &str,
+        node_key: &str,
+    ) -> Result<(), HealError> {
         self.queue
             .lock()
             .unwrap_or_else(|error| error.into_inner())

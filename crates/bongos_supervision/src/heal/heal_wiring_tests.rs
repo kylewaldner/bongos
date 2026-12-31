@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bongos_project_repo::{
     CreateRequest, Git, LayoutTemplates, LoadedProject, ProjectRepo, RepositoryLocations,
@@ -30,8 +30,9 @@ use crate::SupervisionSettings;
 use crate::core::heal_error::HealError;
 use crate::core::heal_hub::HealHubGlobal;
 use crate::core::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
+use crate::core::run_facts::RunFactsSource;
 use crate::heal::heal_coordinator::Coordinator;
-use crate::heal::heal_coordinator_tests::{Runs, alert};
+use crate::heal::heal_coordinator_tests::alert;
 use crate::heal::heal_seams::RunFacts;
 use crate::heal::heal_starter::HEAL_WORKFLOW;
 use crate::heal::heal_wiring::install_with;
@@ -97,6 +98,17 @@ fn settings(heal_enabled: bool, cx: &mut TestAppContext) {
 /// The run starts the main thread was asked for: the shared engine fake, which answers `run-1`.
 fn starts() -> Arc<FakeEngine> {
     Arc::new(FakeEngine::default())
+}
+
+/// The run facts the wiring reads, for the roll's source of them (the heal coordinator reads them
+/// through the engine port).
+#[derive(Default)]
+struct Runs(Mutex<BTreeMap<String, RunFacts>>);
+
+impl RunFactsSource for Runs {
+    fn facts(&self, _project: &str, run_id: &str) -> Option<RunFacts> {
+        self.0.lock().unwrap().get(run_id).cloned()
+    }
 }
 
 fn failed_run() -> Arc<Runs> {

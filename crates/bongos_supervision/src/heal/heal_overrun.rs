@@ -83,8 +83,8 @@ pub fn effective_overrun_cancel(
 impl Coordinator {
     fn overrun_cancel(&self, workflow: &str) -> bool {
         self.seams
-            .bounds
-            .effective(self.project(), workflow)
+            .project
+            .effective_heal(self.project(), workflow)
             .overrun_cancel
             .value
     }
@@ -184,7 +184,7 @@ impl Coordinator {
             row_done,
             progress_at: facts.progress_at,
             last_stop_at: stops.values().map(|stop| stop.at).max(),
-            interval_ms: (self.overrun.interval_ms)(),
+            interval_ms: (self.overrun_interval_ms)(),
             now,
         });
         match plan {
@@ -207,7 +207,7 @@ impl Coordinator {
                 // The row first: a restart then never gives a second uncounted stop.
                 self.store
                     .commit(&[HealOp::put_heal(overrun_key(&id), stop.to_json())])?;
-                let result = self.overrun.stops.stop_overrun(
+                let result = self.seams.engine_port.stop_overrun(
                     self.project(),
                     &input.run,
                     &node,
@@ -259,7 +259,11 @@ impl Coordinator {
                 continue;
             }
             // Alert rows never clear: only a line whose test still fires is live.
-            if !self.overrun.firing.fires(self.project(), run_id, &line.key) {
+            if !self
+                .seams
+                .engine_port
+                .overrun_fires(self.project(), run_id, &line.key)
+            {
                 continue;
             }
             if newest.as_ref().is_none_or(|(seq, _, _)| line.seq > *seq) {
@@ -280,8 +284,8 @@ impl Coordinator {
         let now = (self.clock)();
         let workflow = self
             .seams
-            .runs
-            .facts(self.project(), run_id)
+            .engine_port
+            .run_facts(self.project(), run_id)
             .map(|facts| facts.workflow)
             .unwrap_or_default();
         let dismissal = Dismissal {
@@ -340,8 +344,8 @@ impl Coordinator {
         let state = State::load(self.store.as_ref())?;
         let enabled = self
             .seams
-            .bounds
-            .effective(project, &facts.workflow)
+            .project
+            .effective_heal(project, &facts.workflow)
             .enabled
             .value;
         if !state.healing_on(&heal.run, facts, enabled) || !self.overrun_cancel(&facts.workflow) {
@@ -353,7 +357,11 @@ impl Coordinator {
         if self.seams.roll.includes(project, pin, landed) {
             return landed_only("the run's pin has the fix");
         }
-        if !self.overrun.firing.fires(project, &heal.run, &heal.key) {
+        if !self
+            .seams
+            .engine_port
+            .overrun_fires(project, &heal.run, &heal.key)
+        {
             return landed_only("the line's test no longer fires");
         }
         let commit = match self
@@ -407,7 +415,7 @@ impl Coordinator {
         if let Err(error) = self.store.commit(&ops) {
             return landed_only(&format!("the lane's commit was not recorded: {error}"));
         }
-        let stopped = self.overrun.stops.stop_overrun(
+        let stopped = self.seams.engine_port.stop_overrun(
             project,
             &heal.run,
             &node,

@@ -10,7 +10,6 @@ use bongos_workflow::{RunTree, StartRequest};
 use bongos_workflow_model::{InputValue, UnattendedChoice, UnattendedSource, record::StartedBy};
 
 use crate::core::ports::HealFailure;
-use crate::heal::heal_seams::HealStart;
 use crate::heal::heal_starter::*;
 use crate::test_support::{FakeEngine, FakeProject};
 
