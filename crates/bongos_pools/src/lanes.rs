@@ -48,12 +48,12 @@ use crate::goals::TaskGoals;
 use crate::references::LANE_TABLE_KEYS;
 
 /// Accepts this feature's lane table keys while `enabled`, refuses them again otherwise.
-pub fn sync_keys(enabled: bool) {
+pub fn sync_keys(enabled: bool, cx: &mut App) {
     for key in LANE_TABLE_KEYS {
         if enabled {
-            LaneTableFields::register(key);
+            LaneTableFields::register(key, cx);
         } else {
-            LaneTableFields::unregister(key);
+            LaneTableFields::unregister(key, cx);
         }
     }
 }

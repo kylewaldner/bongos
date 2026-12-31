@@ -291,3 +291,63 @@ fn github_settings_are_validated_by_line_and_other_files_are_not_judged() {
     assert!(problems[0].reason.starts_with("line 2: "), "{problems:?}");
     assert!(validate_github_folder(Path::new("github/notes.md"), "not = [toml").is_empty());
 }
+
+const PULLS_KIND: &str =
+    "schema = 1\n\n[[kind]]\nname = \"build\"\npulls = [{ queue = \"fixes\" }]\n";
+
+#[gpui::test]
+fn registering_a_lane_table_field_twice_keeps_it_once(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        assert!(crate::LaneTableFields::registered(cx).is_empty());
+        crate::LaneTableFields::register("kind.pulls", cx);
+        crate::LaneTableFields::register("kind.binding.pools", cx);
+        crate::LaneTableFields::register("kind.pulls", cx);
+        assert_eq!(
+            crate::LaneTableFields::registered(cx),
+            ["kind.pulls", "kind.binding.pools"]
+        );
+    });
+}
+
+#[gpui::test]
+fn unregistering_a_lane_table_field_refuses_it_again(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let path = Path::new("lanes/lanes.toml");
+        assert!(!crate::LaneTableFields::validate_folder(path, PULLS_KIND, cx).is_empty());
+        crate::LaneTableFields::register("kind.pulls", cx);
+        crate::LaneTableFields::register("kind.binding.pools", cx);
+        assert!(crate::LaneTableFields::validate_folder(path, PULLS_KIND, cx).is_empty());
+        crate::LaneTableFields::unregister("kind.pulls", cx);
+        assert_eq!(
+            crate::LaneTableFields::registered(cx),
+            ["kind.binding.pools"]
+        );
+        assert!(!crate::LaneTableFields::validate_folder(path, PULLS_KIND, cx).is_empty());
+        crate::LaneTableFields::unregister("kind.missing", cx);
+        assert_eq!(crate::LaneTableFields::registered(cx).len(), 1);
+    });
+}
+
+#[test]
+fn two_apps_do_not_share_lane_table_fields() {
+    let mut first = gpui::TestAppContext::single();
+    let mut second = gpui::TestAppContext::single();
+    first.update(|cx| crate::LaneTableFields::register("kind.pulls", cx));
+    first.update(|cx| {
+        assert_eq!(crate::LaneTableFields::registered(cx), ["kind.pulls"]);
+    });
+    second.update(|cx| {
+        assert!(crate::LaneTableFields::registered(cx).is_empty());
+        crate::LaneTableFields::register("kind.binding.hooks", cx);
+    });
+    first.update(|cx| {
+        assert_eq!(crate::LaneTableFields::registered(cx), ["kind.pulls"]);
+    });
+    second.update(|cx| {
+        assert_eq!(
+            crate::LaneTableFields::registered(cx),
+            ["kind.binding.hooks"]
+        );
+    });
+    let _ = (&mut first, &mut second);
+}
