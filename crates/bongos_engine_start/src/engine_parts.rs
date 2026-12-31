@@ -534,6 +534,8 @@ impl Bodies {
             Part::SupervisionWriter => bongos_supervision::init_writer(self.is_window(), cx),
             Part::EngineHost => bongos_engine_host::init(cx),
             Part::Authority => {
+                // The returned context is dropped on purpose: the settings observer `init`
+                // installed owns it, and nothing else needs it.
                 bongos_authority::init(self.project_hooks.clone(), cx);
             }
         }
