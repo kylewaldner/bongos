@@ -1791,3 +1791,67 @@ fn choose_width_carries_the_side_count() {
         );
     }
 }
+
+/// One agent whose result routes by `verdict` to a success end, a failure end or a give back end.
+const GIVE_BACK_TEXT: &str = r#"
+schema = 1
+name = "giveback"
+start = "work"
+
+[nodes.work]
+kind = "agent"
+output = { verdict = { type = "text" } }
+routes = [
+  { when = { verdict = "good" }, to = "done" },
+  { when = { verdict = "bad" }, to = "broken" },
+  { when = { verdict = "later" }, to = "later" },
+]
+
+[ends.done]
+kind = "success"
+
+[ends.broken]
+kind = "failure"
+reason = "it broke"
+
+[ends.later]
+kind = "give_back"
+reason = "no hosted job is free"
+"#;
+
+fn end_commands(verdict: &str) -> Vec<Command> {
+    let definition = definition(GIVE_BACK_TEXT);
+    let work = key("work", 1);
+    let events = vec![
+        Event::Created,
+        started(&work),
+        finished(&work, json!({ "verdict": verdict })),
+    ];
+    step(&definition, &replay(&events), &Limits::default(), 6)
+}
+
+#[test]
+fn reaching_a_give_back_end_gives_the_task_back() {
+    assert_eq!(
+        end_commands("later"),
+        vec![Command::GiveBack {
+            end: "later".to_string(),
+            from: key("work", 1),
+            reason: "no hosted job is free".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn success_and_failure_ends_still_end_the_run() {
+    let commands = end_commands("good");
+    let [Command::End { state, failure }] = commands.as_slice() else {
+        panic!("expected one end");
+    };
+    assert_eq!((*state, failure.is_none()), (EndState::Succeeded, true));
+    let commands = end_commands("bad");
+    let [Command::End { state, failure }] = commands.as_slice() else {
+        panic!("expected one end");
+    };
+    assert_eq!((*state, failure.is_some()), (EndState::Failed, true));
+}

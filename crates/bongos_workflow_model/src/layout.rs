@@ -52,6 +52,7 @@ pub enum BoxKind {
     Program,
     EndSuccess,
     EndFailure,
+    EndGiveBack,
 }
 
 impl BoxKind {
@@ -61,6 +62,7 @@ impl BoxKind {
             Self::Program => "program",
             Self::EndSuccess => "end (success)",
             Self::EndFailure => "end (failure)",
+            Self::EndGiveBack => "end (give back)",
         }
     }
 }
@@ -289,6 +291,7 @@ pub fn layout(definition: &Definition, state: &RunState) -> GraphLayout {
             kind: match end.kind {
                 EndKind::Success => BoxKind::EndSuccess,
                 EndKind::Failure => BoxKind::EndFailure,
+                EndKind::GiveBack => BoxKind::EndGiveBack,
             },
             column: column[name],
             lane: 0,

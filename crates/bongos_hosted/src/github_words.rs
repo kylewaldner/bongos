@@ -590,6 +590,7 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
                 "idle_exit_seconds": hosted.timing.idle_exit_seconds,
                 "unit_minutes": hosted.timing.unit_minutes,
                 "max_limit_ends": hosted.timing.max_limit_ends,
+                "max_give_backs": hosted.timing.max_give_backs,
                 "max_failed_starts": hosted.timing.max_failed_starts,
             },
             "self_healing": {

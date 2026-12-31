@@ -89,6 +89,7 @@ const TIMING_KEYS: &[&str] = &[
     "no_reset_pause_minutes",
     "max_attempts",
     "max_limit_ends",
+    "max_give_backs",
     "max_failed_starts",
     "unit_minutes",
 ];
@@ -229,6 +230,8 @@ pub struct Timing {
     /// How many job-time-limit ends that made progress a task may have in a row before it is
     /// kept halted.
     pub max_limit_ends: u32,
+    /// How many workflow give-backs in a row a task may have before it is kept halted.
+    pub max_give_backs: u32,
     /// How many runs of a kind in a row may fail before any claim before the kind is held.
     pub max_failed_starts: u32,
     /// The expected minutes one unit of work takes; 0 turns the bound off. A lane starts no
@@ -256,6 +259,7 @@ impl Default for Timing {
             no_reset_pause_minutes: 30,
             max_attempts: 3,
             max_limit_ends: 6,
+            max_give_backs: 3,
             max_failed_starts: 3,
             unit_minutes: 0,
         }
@@ -834,6 +838,7 @@ impl HostedSettings {
                 ("no_reset_pause_minutes", &mut timing.no_reset_pause_minutes),
                 ("max_attempts", &mut timing.max_attempts),
                 ("max_limit_ends", &mut timing.max_limit_ends),
+                ("max_give_backs", &mut timing.max_give_backs),
                 ("max_failed_starts", &mut timing.max_failed_starts),
                 ("unit_minutes", &mut timing.unit_minutes),
             ] {
@@ -1120,6 +1125,7 @@ impl HostedSettings {
             ("no_reset_pause_minutes", timing.no_reset_pause_minutes),
             ("max_attempts", timing.max_attempts),
             ("max_limit_ends", timing.max_limit_ends),
+            ("max_give_backs", timing.max_give_backs),
             ("max_failed_starts", timing.max_failed_starts),
         ] {
             if value == 0 {

@@ -456,6 +456,32 @@ fn no_success_end() {
     assert_error(&text, None, "start = ", "no success end");
 }
 
+const STUCK_END: &str = "kind = \"failure\"\nreason = \"merge conflict needs a hand\"";
+
+#[test]
+fn a_give_back_end_with_a_reason_passes() {
+    let text = mutate(
+        STUCK_END,
+        "kind = \"give_back\"\nreason = \"no hosted job is free\"",
+    );
+    assert_no_errors(&text);
+}
+
+#[test]
+fn a_give_back_end_without_a_reason_is_an_error() {
+    let text = mutate(STUCK_END, "kind = \"give_back\"");
+    assert_error(&text, Some("stuck"), "[ends.stuck]", "reason");
+}
+
+#[test]
+fn a_give_back_end_with_outcomes_is_an_error() {
+    let text = mutate(
+        STUCK_END,
+        "kind = \"give_back\"\nreason = \"no hosted job is free\"\noutcomes = [\"pr\"]",
+    );
+    assert_error(&text, Some("stuck"), "[ends.stuck]", "outcomes");
+}
+
 #[test]
 fn success_end_not_reachable() {
     let text = mutate(
