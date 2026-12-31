@@ -10,6 +10,7 @@ fn the_default_settings_turn_unattended_runs_on(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let store = SettingsStore::new(cx, &settings::default_settings());
         cx.set_global(store);
+        <bongos_workflow::WorkflowsSettings as settings::Settings>::register(cx);
         crate::init(cx);
         assert!(UnattendedRunsSettings::get_global(cx).enabled);
     });
@@ -22,6 +23,7 @@ fn the_recheck_interval_follows_wait_recheck_seconds(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let store = SettingsStore::new(cx, &settings::default_settings());
         cx.set_global(store);
+        <bongos_workflow::WorkflowsSettings as settings::Settings>::register(cx);
         crate::init(cx);
         assert!(bongos_pools::HookPoints::is_known(
             crate::env::CLEANUP_POINT,

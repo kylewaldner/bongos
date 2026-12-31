@@ -44,6 +44,7 @@ fn setup(on: bool, cx: &mut TestAppContext) {
     cx.update(|cx| {
         let store = SettingsStore::new(cx, &settings::default_settings());
         cx.set_global(store);
+        <bongos_workflow::WorkflowsSettings as settings::Settings>::register(cx);
         crate::init(cx);
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
