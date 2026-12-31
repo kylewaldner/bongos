@@ -40,6 +40,7 @@ fn judge_is_off_by_default_and_a_workflow_decides_when_it_says(cx: &mut TestAppC
     cx.update(|cx| {
         let store = SettingsStore::new(cx, &settings::default_settings());
         cx.set_global(store);
+        <bongos_workflow::WorkflowsSettings as settings::Settings>::register(cx);
         crate::init(cx);
         let settings = UnattendedRunsSettings::get_global(cx);
         assert!(!settings.judge);

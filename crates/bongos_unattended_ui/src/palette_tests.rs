@@ -29,6 +29,7 @@ fn the_commands_are_in_the_palette_only_while_unattended_runs_are_on(cx: &mut Te
         let store = SettingsStore::new(cx, &settings::default_settings());
         cx.set_global(store);
         command_palette_hooks::init(cx);
+        <bongos_workflow::WorkflowsSettings as settings::Settings>::register(cx);
         bongos_unattended::init(cx);
         crate::init(cx);
         crate::init_palette(cx);
