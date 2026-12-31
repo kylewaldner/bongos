@@ -809,6 +809,38 @@ fn install_steps_run_in_declared_order_under_a_temp_home() {
 }
 
 #[test]
+fn an_install_script_with_a_bash_shebang_runs_under_bash_and_its_skip_if_too() {
+    let profile = format!(
+        "{SCHEMA_LINE}[warm]\nrun = \"true\"\ninstall = [\"bashy\"]\n\
+[[install]]\nid = \"bashy\"\nrun_command = {{ script = \"bashy.sh\", skip_if = \"check.sh\" }}\n"
+    );
+    let bash = "#!/usr/bin/env bash\nset -o pipefail\n";
+    let runner = Runner::new(
+        &profile,
+        &[
+            (
+                "check.sh",
+                &format!("{bash}[[ -n x ]] && echo checked >> \"$HOME/checks\"\nexit 1\n"),
+            ),
+            (
+                "bashy.sh",
+                &format!("{bash}[[ -n x ]] && echo ran > \"$HOME/ran\"\n"),
+            ),
+        ],
+    );
+    let (code, log) = runner.run(&[]);
+    assert_eq!(code, 0, "{log}");
+    assert_eq!(
+        fs::read_to_string(runner.home.join("checks")).unwrap(),
+        "checked\n"
+    );
+    assert_eq!(
+        fs::read_to_string(runner.home.join("ran")).unwrap(),
+        "ran\n"
+    );
+}
+
+#[test]
 fn an_unknown_install_entry_fails_naming_it_and_runs_nothing() {
     let profile = format!(
         "{SCHEMA_LINE}[warm]\nrun = \"true\"\ninstall = [\"one\", \"ghost-step\"]\n\
