@@ -8,11 +8,13 @@
 
 use std::collections::BTreeMap;
 
+use bongos_engine_protocol::exit::ExitClass;
 use bongos_forge::Forge;
 use bongos_hosted_model::alerts::{ALERTS_RECORD, AlertsRecord, OpenIssue, SyncOutcome};
 use bongos_hosted_model::budget::{Derived, Source, Value, derive};
 use bongos_hosted_model::dispatch::fair_rule;
 use bongos_hosted_model::generate::{GenerateOptions, fan_file, generate, header_hash};
+use bongos_hosted_model::github_request::GithubVerb;
 use bongos_hosted_model::healing::Ending;
 use bongos_hosted_model::note::HostedNote;
 use bongos_hosted_model::plan::HostedPlan;
@@ -59,24 +61,15 @@ pub const ENVIRONMENT_NOTE: &str =
     "not checked: bongos does not read the protection rules of an environment";
 
 /// The verbs of the word.
-pub const VERBS: [&str; 16] = [
-    "requirements",
-    "status",
-    "dispatch",
-    "job",
-    "finish",
-    "prepare",
-    "verify-job",
-    "branch",
-    "cache-key",
-    "warm",
-    "cache-budget",
-    "cache-prune",
-    "cache-place",
-    "cache-fit",
-    "release",
-    "clear-pause",
-];
+pub const VERBS: [&str; 16] = {
+    let mut names = [""; 16];
+    let mut index = 0;
+    while index < names.len() {
+        names[index] = GithubVerb::LISTED[index].as_str();
+        index += 1;
+    }
+    names
+};
 
 /// A verb that did not answer: the text for standard error and the exit code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,7 +84,7 @@ pub struct Refusal {
 impl Refusal {
     fn refused(message: impl Into<String>) -> Self {
         Self {
-            code: 1,
+            code: ExitClass::Refused.code(),
             message: message.into(),
             report: false,
         }
@@ -99,7 +92,7 @@ impl Refusal {
 
     fn usage(message: impl Into<String>) -> Self {
         Self {
-            code: 2,
+            code: ExitClass::Usage.code(),
             message: message.into(),
             report: false,
         }
@@ -420,58 +413,71 @@ pub fn answer(
     if in_transaction {
         return Err(Refusal::refused(AUTHORITY_REFUSAL));
     }
-    match verb {
-        "requirements" | "status" => {
+    let Some(known) = GithubVerb::parse(verb) else {
+        return Err(not_a_verb(verb));
+    };
+    match known {
+        GithubVerb::Requirements | GithubVerb::Status => {
             let json = parse_json_flag(verb, args)?;
             let loaded = load().map_err(Refusal::refused)?;
-            if verb == "requirements" {
+            if known == GithubVerb::Requirements {
                 requirements_answer(&loaded, forge, json)
             } else {
                 Ok(status_text(&loaded, json))
             }
         }
-        "prepare" | "give-back" | "preflight" | "progress" | "evidence-write" | "cancel-check"
-        | "firing" | "planned-pick" | "release" | "clear-pause" => {
-            Err(Refusal::refused(format!("github {verb} {HOST_ONLY}")))
-        }
-        "job" => Err(Refusal::refused(format!("github job {JOB_PROCESS}"))),
-        "dispatch" => Err(Refusal::refused(format!(
+        GithubVerb::Prepare
+        | GithubVerb::GiveBack
+        | GithubVerb::Preflight
+        | GithubVerb::Progress
+        | GithubVerb::EvidenceWrite
+        | GithubVerb::CancelCheck
+        | GithubVerb::Firing
+        | GithubVerb::PlannedPick
+        | GithubVerb::Release
+        | GithubVerb::ClearPause => Err(Refusal::refused(format!("github {verb} {HOST_ONLY}"))),
+        GithubVerb::Job => Err(Refusal::refused(format!("github job {JOB_PROCESS}"))),
+        GithubVerb::Dispatch => Err(Refusal::refused(format!(
             "github dispatch {DISPATCH_PROCESS}"
         ))),
-        "verify-job" => Err(Refusal::refused(format!(
+        GithubVerb::VerifyJob => Err(Refusal::refused(format!(
             "github verify-job {VERIFY_JOB_PROCESS}"
         ))),
-        "finish" => Err(Refusal::refused(format!("github finish {FINISH_PROCESS}"))),
-        "branch" => Err(Refusal::refused(format!("github branch {BRANCH_PROCESS}"))),
-        "cache-key" => Err(Refusal::refused(format!(
+        GithubVerb::Finish => Err(Refusal::refused(format!("github finish {FINISH_PROCESS}"))),
+        GithubVerb::Branch => Err(Refusal::refused(format!("github branch {BRANCH_PROCESS}"))),
+        GithubVerb::CacheKey => Err(Refusal::refused(format!(
             "github cache-key {}",
             crate::cache_words::CACHE_KEY_PROCESS
         ))),
-        "warm" => Err(Refusal::refused(format!(
+        GithubVerb::Warm => Err(Refusal::refused(format!(
             "github warm {}",
             crate::warm_job::WARM_PROCESS
         ))),
-        "cache-budget" => Err(Refusal::refused(format!(
+        GithubVerb::CacheBudget => Err(Refusal::refused(format!(
             "github cache-budget {}",
             crate::cache_words::CACHE_BUDGET_PROCESS
         ))),
-        "cache-prune" => Err(Refusal::refused(format!(
+        GithubVerb::CachePrune => Err(Refusal::refused(format!(
             "github cache-prune {}",
             crate::cache_words::CACHE_PRUNE_PROCESS
         ))),
-        "cache-place" => Err(Refusal::refused(format!(
+        GithubVerb::CachePlace => Err(Refusal::refused(format!(
             "github cache-place {}",
             crate::cache_words::CACHE_PLACE_PROCESS
         ))),
-        "cache-fit" => Err(Refusal::refused(format!(
+        GithubVerb::CacheFit => Err(Refusal::refused(format!(
             "github cache-fit {}",
             crate::cache_words::CACHE_FIT_PROCESS
         ))),
-        other => Err(Refusal::usage(format!(
-            "github {other} is not a verb; try {}",
-            VERBS.join(", ")
-        ))),
+        GithubVerb::Evidence | GithubVerb::Healing | GithubVerb::RunLive => Err(not_a_verb(verb)),
     }
+}
+
+fn not_a_verb(verb: &str) -> Refusal {
+    Refusal::usage(format!(
+        "github {verb} is not a verb; try {}",
+        VERBS.join(", ")
+    ))
 }
 
 fn parse_json_flag(verb: &str, args: &[String]) -> Result<bool, Refusal> {
@@ -531,7 +537,7 @@ fn requirements_answer(loaded: &Loaded, forge: &dyn Forge, json: bool) -> Result
         == bongos_hosted_model::requirements::ExitClass::Fail
     {
         return Err(Refusal {
-            code: 1,
+            code: ExitClass::Refused.code(),
             message: text,
             report: true,
         });
