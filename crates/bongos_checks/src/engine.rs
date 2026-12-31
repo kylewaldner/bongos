@@ -473,14 +473,8 @@ pub struct ChecksEngine {
     pub(crate) live_rows: LiveRows,
     /// The done decider's projects and pins.
     pub(crate) decider: crate::decider::Decider,
-    /// The worktree of each task whose workflow run just completed its todo, by task id, while
-    /// the done decision taken for that completion runs ([`crate::completion`]).
-    pub(crate) completing: BTreeMap<String, TaskTree>,
-    /// The checks landings asked for that run now, by job number ([`crate::landing`]).
-    pub(crate) landing: BTreeMap<u64, crate::landing::LandingRun>,
-    pub(crate) next_landing: u64,
-    /// Receives the jobs of landing checks while the engine lives.
-    pub(crate) landing_jobs: Option<Task<()>>,
+    /// The checks landings asked for that run now, and their jobs receiver ([`crate::landing`]).
+    pub(crate) landings: crate::landing::Landings,
     /// The flaky test filer and closer, and whether the fix queue is followed.
     pub(crate) flaky: crate::flaky_registry::FlakyRegistry,
 }
@@ -510,10 +504,7 @@ impl ChecksEngine {
             table: crate::run_table::RunTable::default(),
             live_rows: LiveRows::default(),
             decider: crate::decider::Decider::default(),
-            completing: BTreeMap::new(),
-            landing: BTreeMap::new(),
-            next_landing: 0,
-            landing_jobs: None,
+            landings: crate::landing::Landings::default(),
             flaky: crate::flaky_registry::FlakyRegistry::default(),
         }
     }
@@ -544,8 +535,8 @@ impl ChecksEngine {
     /// The tree of `task`'s own repository: see [`crate::task_tree`] for the order. While the
     /// decision for a run's completion runs, it is that run's worktree.
     pub fn task_tree(&self, task: &TaskChecks, cx: &App) -> Option<TaskTree> {
-        if let Some(tree) = self.completing.get(&task.task_id) {
-            return Some(tree.clone());
+        if let Some(tree) = self.decider.completing_tree(&task.task_id) {
+            return Some(tree);
         }
         let trees = TaskTreesRegistry::get(cx);
         resolve_task_tree(
@@ -1078,11 +1069,8 @@ impl ChecksEngine {
             group.stop.cancel();
             leases.push(group.leases.clone());
         }
-        for run in self.landing.values_mut() {
-            run.moving = true;
-            run.stop.cancel();
-        }
-        let ended = if self.table.no_active() && self.landing.is_empty() {
+        self.landings.mark_moving();
+        let ended = if self.table.no_active() && self.landings.is_empty() {
             None
         } else {
             let (sender, receiver) = oneshot::channel();
@@ -1133,7 +1121,7 @@ impl ChecksEngine {
 
     /// Tells those waiting for the engine to be idle, once no run and no landing check is left.
     pub(crate) fn tell_idle(&mut self) {
-        if self.table.no_active() && self.landing.is_empty() {
+        if self.table.no_active() && self.landings.is_empty() {
             for idle in self.table.take_idle() {
                 idle.send(()).ok();
             }
