@@ -474,3 +474,28 @@ fn the_apply_output_for_each_outcome_is_frozen() {
         assert_eq!(output.code, golden.code, "exit code of {}", golden.name);
     }
 }
+
+#[test]
+fn a_default_branch_that_requires_no_check_does_not_stop_the_verify() {
+    let world = green(false);
+    world.hub.fake.set_branch_required_checks(Vec::new());
+    let output = run(
+        &world,
+        PlanVerb::SetUp,
+        true,
+        "n-nocheck",
+        &mut none,
+        &*real_writes(&world),
+    );
+    assert!(
+        !output.stdout.iter().any(|l| l.contains("NOT STARTED")),
+        "{output:?}"
+    );
+    assert!(
+        output
+            .stdout
+            .iter()
+            .any(|l| l == "verify: PENDING, dispatched with nonce n-nocheck"),
+        "{output:?}"
+    );
+}

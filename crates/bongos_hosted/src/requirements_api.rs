@@ -211,7 +211,8 @@ impl Api<'_> {
             None,
             "the default branch",
             |forge, call, slug, branch| match forge.branch_required_checks(call, slug, branch) {
-                Ok(names) if names.is_empty() => Outcome::Missing(format!(
+                // Informational: a project may merge with no check, so this does not block.
+                Ok(names) if names.is_empty() => Outcome::Ok(format!(
                     "{slug}: {branch} requires no status check; add the checks a merge needs in \
                      Settings, Branches"
                 )),
