@@ -116,6 +116,18 @@ The rule: use the shared bootstrap, the shared fake, or add a row to a keymap ta
 
 The guard `script/bongos/core-helpers-check` fails on a new copy of one of these (see its ceilings in `script/bongos/core-helpers-ceilings`). Lowering a ceiling, after a copy is removed, is done in `core-helpers-ceilings`.
 
+# Engine protocol
+
+`crates/bongos_engine_protocol` holds the wire types of the engine host's protocol, free of the host's own dependencies, and the typed client and server that speak them:
+
+* The wire messages: the `hello` and the `request`, with `GithubVerb` and `GithubRequest` for the `github` verbs.
+* `CommandOutput` (what a command prints and returns) and `ExitClass` (the exit codes of the command line).
+* The typed client (`client`, Unix only) and the host file, locations and records list the CLI and the host share.
+
+Engine hosts speak the typed protocol only. Do not hand-build `"message": "hello"` or `"message": "request"` JSON, and do not read `payload["verb"]` outside the crate. `bongos_engine_host` does not depend on `bongos_engine_cli`. Exit-code literals in the CLI crates stay under their ceilings: use `ExitClass`.
+
+The guards `script/bongos/engine-protocol-check` and `script/bongos/engine-protocol-ceilings` fail on a new copy of one of these; `script/bongos/check` runs them.
+
 # GPUI
 
 GPUI is a UI framework which also provides primitives for state and concurrency management.
