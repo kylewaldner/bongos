@@ -60,18 +60,3 @@ pub trait FixQueueFiler: Send + Sync {
         Ok(Vec::new())
     }
 }
-
-/// Self-healing is off: there is no fix queue and nothing is filed.
-#[cfg(test)]
-pub(crate) struct FixQueueOff;
-
-#[cfg(test)]
-impl FixQueueFiler for FixQueueOff {
-    fn fix_queue(&self, _project: &str) -> Option<String> {
-        None
-    }
-
-    fn file(&self, _project: &str, _stop: &StopFacts) -> Result<Filed, HealError> {
-        Err(HealError::SelfHealingOff)
-    }
-}

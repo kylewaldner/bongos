@@ -8,12 +8,12 @@
 //! [`InboxSink`] of the heal coordinator and of promotions, and for each notice it records a
 //! `Woke`/`Person` alert row (what the view lists and `notices.md` is rendered from), shows a
 //! desktop notification when no client window is attached, rewrites `notices.md`, and passes the
-//! notice on to the inbox when there is one. [`InboxOff`] is the inbox's stand-in while it is off.
+//! notice on to the inbox when there is one. An inbox that is `None` is off.
 //!
 //! # The fix queue (self-healing on)
 //!
 //! An alert the router routed to the fix queue ([`RoutedTo::FixQueue`]) is not a notice: the
-//! router hands its row to [`file_alert`], which files it through the [`FixQueueFiler`] as a
+//! router hands its row to [`file_alert`], which files it through the project port as a
 //! [`StopSource::Watcher`] stop with the alert's run and the task its key names (none otherwise:
 //! a stop with no task links nothing), and [`row_after_filing`] says what the row becomes. No
 //! person row, inbox item or desktop notice is written, unless the filed item is person-only
@@ -40,10 +40,9 @@ use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Severity, Target, To};
 
 use crate::core::heal_error::HealError;
+use crate::core::ports::ProjectPort;
 use crate::router::alert_router::notices_path;
-use crate::router::router_seams::{
-    ClientPresence, DesktopNotifier, FixQueueFiler, InboxAlert, InboxSink,
-};
+use crate::router::router_seams::{ClientPresence, DesktopNotifier, InboxAlert, InboxSink};
 use crate::router::router_store::{RouterCommit, RouterStore};
 use crate::watch::watcher_host::write_atomic;
 
@@ -71,13 +70,16 @@ pub(crate) fn promotion_notice(
     }
 }
 
-/// The inbox while it is off: every item is refused, so the callers log it and nothing else
-/// changes.
-pub struct InboxOff;
-
-impl InboxSink for InboxOff {
-    fn deliver(&self, _project: &str, _item: &InboxAlert) -> Result<(), HealError> {
-        Err(HealError::InboxOff)
+/// Delivers `item` through `inbox`; while the inbox is off (`None`) every item is refused, so the
+/// callers log it and nothing else changes.
+pub(crate) fn deliver_to_inbox(
+    inbox: Option<&dyn InboxSink>,
+    project: &str,
+    item: &InboxAlert,
+) -> Result<(), HealError> {
+    match inbox {
+        Some(inbox) => inbox.deliver(project, item),
+        None => Err(HealError::InboxOff),
     }
 }
 
@@ -266,7 +268,7 @@ pub(crate) fn alert_stop(run: Option<&str>, key: &str, watcher: &str) -> StopFac
 /// on and before the row's route is applied; what they pushed. An end that heals by itself is never
 /// a stop, so it fires nothing. A failure is logged and never fails the pass.
 pub(crate) fn fire_alert_triggers(
-    filer: &dyn FixQueueFiler,
+    filer: &dyn ProjectPort,
     project: &str,
     row: &AlertRow,
 ) -> Vec<StopFired> {
@@ -299,7 +301,7 @@ pub(crate) enum FixQueueOutcome {
 
 /// Files the fix-queue row `row` of `project` through `filer`.
 pub(crate) fn file_alert(
-    filer: &dyn FixQueueFiler,
+    filer: &dyn ProjectPort,
     project: &str,
     row: &AlertRow,
 ) -> FixQueueOutcome {
@@ -307,7 +309,7 @@ pub(crate) fn file_alert(
     if StopFacts::is_automatic(&stop.reason) {
         return FixQueueOutcome::NotAStop;
     }
-    match filer.file(project, &stop) {
+    match filer.file_stop(project, &stop) {
         Ok(filed) => FixQueueOutcome::Filed(filed),
         Err(error) => FixQueueOutcome::Owed(error.to_string()),
     }
