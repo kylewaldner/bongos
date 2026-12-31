@@ -1,5 +1,5 @@
 //! `bongos --watcher-host <project id>`: the process with no window that runs the watchers of one
-//! project over the snapshot its writer leaves (see [`bongos_supervision::watcher_host`]). It
+//! project over the snapshot its writer leaves (see [`bongos_supervision::watch::watcher_host`]). It
 //! starts only what it needs (paths, settings, the file system, the program runner), never opens
 //! the project's store for writing and never writes run state. A second watcher host of the same
 //! project exits at once. It logs to `<logs>/watcher-host-<12 hex>.log` and exits when the snapshot
@@ -22,12 +22,12 @@ use bongos_project_repo::{Git, Location};
 use bongos_supervision::bongos_supervision_model::host_exit::Decision;
 use bongos_supervision::bongos_supervision_model::pass::Inputs;
 use bongos_supervision::bongos_supervision_model::snapshot::{Snapshot, Writer};
-use bongos_supervision::watcher_folder::{shipped_layer_dir, write_shipped_layer};
-use bongos_supervision::watcher_host::{
+use bongos_supervision::watch::watcher_folder::{shipped_layer_dir, write_shipped_layer};
+use bongos_supervision::watch::watcher_host::{
     HostConfig, HostPaths, Probe, Seams, StartError, WatcherHost,
 };
-use bongos_supervision::watcher_reader::VerifiedDefinitions;
-use bongos_supervision::watcher_scripts::ProgramScripts;
+use bongos_supervision::watch::watcher_reader::VerifiedDefinitions;
+use bongos_supervision::watch::watcher_scripts::ProgramScripts;
 use bongos_supervision::{SupervisionSettings, watch_thresholds};
 use bongos_unattended::UnattendedRunsSettings;
 use bongos_unattended::mounts::{MountCheck, SystemMounts, expected_present};

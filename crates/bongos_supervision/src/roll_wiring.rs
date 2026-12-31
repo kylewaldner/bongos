@@ -68,7 +68,7 @@ pub fn build_roll(context: &Arc<HealContext>, project: &str) -> Option<Arc<RollC
         project,
         Arc::new(crate::heal_store::StateWriterHealStore(writer)),
         seams,
-        crate::supervision_participant::system_clock(),
+        crate::watch::supervision_participant::system_clock(),
     )))
 }
 
@@ -160,7 +160,7 @@ impl RollAlerts for RouterRollAlerts {
             key.to_string(),
             text.to_string(),
         );
-        let at = crate::supervision_participant::system_clock()();
+        let at = crate::watch::supervision_participant::system_clock()();
         self.0
             .queue()
             .run(move |cx| match SupervisionWriter::get(cx) {

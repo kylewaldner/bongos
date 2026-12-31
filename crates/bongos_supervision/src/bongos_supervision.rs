@@ -49,9 +49,7 @@ pub mod router_store;
 pub mod run_tests;
 pub mod sections;
 pub mod settings_rows;
-pub mod snapshot_writer;
 pub mod supervision_folders;
-pub mod supervision_participant;
 pub mod supervision_rows;
 mod supervision_settings;
 pub mod supervision_source;
@@ -61,10 +59,7 @@ pub mod test_support;
 pub mod toast_tracker;
 pub mod toast_wiring;
 pub mod unattended_protected;
-pub mod watcher_folder;
-pub mod watcher_host;
-pub mod watcher_reader;
-pub mod watcher_scripts;
+pub mod watch;
 pub mod writer_wiring;
 
 #[cfg(test)]
@@ -134,8 +129,6 @@ mod run_tests_tests;
 #[cfg(test)]
 mod sections_tests;
 #[cfg(test)]
-mod snapshot_writer_tests;
-#[cfg(test)]
 mod supervision_folders_tests;
 #[cfg(test)]
 mod test_mode_tests;
@@ -143,8 +136,6 @@ mod test_mode_tests;
 mod unattended_protected_tests;
 #[cfg(test)]
 mod wait_graph_starved_tests;
-#[cfg(test)]
-mod watcher_host_tests;
 #[cfg(test)]
 mod writer_wiring_tests;
 
@@ -190,12 +181,6 @@ pub use roll_rollout::{
     install_rollout,
 };
 pub use sections::{OpenTarget, SectionsInput, SupervisionSections};
-pub use snapshot_writer::{
-    HostSpawner, Liveness, Observed, ObservedRun, SnapshotWriter, WATCHER_HOST_FLAG,
-};
-pub use supervision_participant::{
-    RouterWiring, SnapshotSource, StoreFactory, SupervisionParticipant,
-};
 pub use supervision_rows::SupervisionRows;
 pub use supervision_settings::{
     DiskFloor, HealSettings, ReviewSettings, RollSettings, SupervisionSettings, Wake, WatchSettings,
@@ -203,6 +188,12 @@ pub use supervision_settings::{
 pub use supervision_source::{StoreSupervision, SupervisionSource};
 pub use unattended_protected::{
     UNATTENDED_PROTECTED_HOOK, UnattendedProtected, register_unattended_protected,
+};
+pub use watch::snapshot_writer::{
+    HostSpawner, Liveness, Observed, ObservedRun, SnapshotWriter, WATCHER_HOST_FLAG,
+};
+pub use watch::supervision_participant::{
+    RouterWiring, SnapshotSource, StoreFactory, SupervisionParticipant,
 };
 pub use writer_wiring::{SupervisionWriter, init_writer};
 
@@ -235,10 +226,10 @@ pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
     });
     set.add_check_name(compatibility_mark::COMPATIBILITY_MARK_CHECK);
     set.add_folder_validator(
-        watcher_folder::WATCHERS_FOLDER,
+        watch::watcher_folder::WATCHERS_FOLDER,
         FolderValidator::new(
-            std::any::type_name_of_val(&watcher_folder::validate_folder),
-            |path, text, _| watcher_folder::folder_diagnostics(path, text),
+            std::any::type_name_of_val(&watch::watcher_folder::validate_folder),
+            |path, text, _| watch::watcher_folder::folder_diagnostics(path, text),
         ),
     );
     set.add_folder_validator(
@@ -326,7 +317,7 @@ pub fn hosted_watch_rules(
 pub fn watcher_declarations(
     files: &std::collections::BTreeMap<String, String>,
 ) -> Vec<bongos_supervision_model::watchers::Declaration> {
-    let (declarations, problems) = watcher_folder::effective(files);
+    let (declarations, problems) = watch::watcher_folder::effective(files);
     for (name, problem) in problems {
         log::warn!("watchers: the declaration {name} is not used: {problem}");
     }

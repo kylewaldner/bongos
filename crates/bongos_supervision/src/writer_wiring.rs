@@ -57,8 +57,8 @@ use crate::router_seams::{
     InboxSink, LoggingHealSink,
 };
 use crate::router_store::{RouterStore, SUPERVISION_NAMESPACE, StateWriterStore};
-use crate::snapshot_writer::{Observed, ObservedRun};
-use crate::supervision_participant::{
+use crate::watch::snapshot_writer::{Observed, ObservedRun};
+use crate::watch::supervision_participant::{
     RouterWiring, SnapshotSource, SupervisionParticipant, system_clock,
 };
 

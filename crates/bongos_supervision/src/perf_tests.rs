@@ -11,8 +11,10 @@ use bongos_supervision_model::snapshot::{
 };
 use serde_json::Value;
 
-use crate::watcher_host::{DefinitionReader, HostConfig, HostPaths, Probe, Seams, WatcherHost};
-use crate::watcher_scripts::{ScriptJob, ScriptRunner};
+use crate::watch::watcher_host::{
+    DefinitionReader, HostConfig, HostPaths, Probe, Seams, WatcherHost,
+};
+use crate::watch::watcher_scripts::{ScriptJob, ScriptRunner};
 
 const T0: Timestamp = 1_800_000_000_000;
 const BUDGET: Duration = Duration::from_millis(50);

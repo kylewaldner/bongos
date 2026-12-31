@@ -63,7 +63,7 @@ pub struct EstimateWriter {
     store: Arc<dyn HealStore>,
     history: Arc<dyn JobHistory>,
     params: Arc<dyn Fn() -> EstimateParams + Send + Sync>,
-    clock: crate::supervision_participant::Clock,
+    clock: crate::watch::supervision_participant::Clock,
     enabled: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
@@ -72,7 +72,7 @@ impl EstimateWriter {
         store: Arc<dyn HealStore>,
         history: Arc<dyn JobHistory>,
         params: Arc<dyn Fn() -> EstimateParams + Send + Sync>,
-        clock: crate::supervision_participant::Clock,
+        clock: crate::watch::supervision_participant::Clock,
         enabled: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
         Self {

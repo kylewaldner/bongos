@@ -77,7 +77,9 @@ use bongos_supervision_model::snapshot::{
 use bongos_supervision_model::watchers::{Severity, Target, To};
 use bongos_workflow_model::record::RunToml;
 
-use crate::watcher_host::{HostPaths, HostRecord, PassError, append_lines, last_seq, write_atomic};
+use crate::watch::watcher_host::{
+    HostPaths, HostRecord, PassError, append_lines, last_seq, write_atomic,
+};
 
 /// The hidden flag that runs the app as a project's watcher host.
 pub const WATCHER_HOST_FLAG: &str = "--watcher-host";
@@ -560,7 +562,7 @@ impl SnapshotWriter {
     /// Appends one alert line to the person about the project to the alert log.
     fn alert(&self, key: &str, text: String, now: Timestamp) {
         let path = self.paths.alerts();
-        if let Err(error) = crate::watcher_host::trim_torn_line(&path) {
+        if let Err(error) = crate::watch::watcher_host::trim_torn_line(&path) {
             log::warn!("watchers: {error}");
         }
         let line = AlertLine {

@@ -64,7 +64,7 @@ use crate::router_seams::{
     INBOX_KIND, InboxAlert, InboxSink,
 };
 use crate::router_store::{RouterCommit, RouterRows, RouterStore, StoredOffset};
-use crate::watcher_host::{HostPaths, HostRecord, write_atomic};
+use crate::watch::watcher_host::{HostPaths, HostRecord, write_atomic};
 
 const DAY_MS: Timestamp = 86_400_000;
 /// The watcher whose report lines are the host's heartbeat.

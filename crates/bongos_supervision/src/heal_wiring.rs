@@ -527,7 +527,7 @@ impl HealContext {
             project,
             store,
             seams,
-            crate::supervision_participant::system_clock(),
+            crate::watch::supervision_participant::system_clock(),
         )
         .with_learning(learning)
         .with_recovery(Arc::new(RepoRecovery(self.clone())))
@@ -767,7 +767,7 @@ impl HealContext {
         let projects: Vec<String> = self.shared().repos.keys().cloned().collect();
         let hub = self.hub.clone();
         cx.background_spawn(async move {
-            let now = crate::supervision_participant::system_clock()();
+            let now = crate::watch::supervision_participant::system_clock()();
             for (project, heal_id, ended) in &tries {
                 if let Some(coordinator) = hub.coordinator(project) {
                     tell_try_ends(&coordinator, project, heal_id, ended);
@@ -824,7 +824,7 @@ impl HealContext {
                 cx.background_executor(),
             )),
             Arc::new(move || params.shared().estimate_params.unwrap_or_default()),
-            crate::supervision_participant::system_clock(),
+            crate::watch::supervision_participant::system_clock(),
             Arc::new(move || enabled.supervision_on()),
         );
         let run = run.to_string();
@@ -1319,14 +1319,14 @@ impl OverrunFiring for SnapshotOverrunFiring {
         let Some(thresholds) = self.0.shared().thresholds.clone() else {
             return false;
         };
-        let paths = crate::watcher_host::HostPaths::new(&repo.location().state);
+        let paths = crate::watch::watcher_host::HostPaths::new(&repo.location().state);
         let Some(snapshot) = std::fs::read_to_string(paths.snapshot())
             .ok()
             .and_then(|text| Snapshot::from_json(&text).ok())
         else {
             return false;
         };
-        let now = crate::supervision_participant::system_clock()();
+        let now = crate::watch::supervision_participant::system_clock()();
         overrun_fires(&snapshot, &thresholds, now, run_id, key)
     }
 }
