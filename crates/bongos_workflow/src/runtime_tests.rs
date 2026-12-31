@@ -1690,7 +1690,6 @@ fn a_local_run_reaching_a_give_back_end_ends_failed_with_the_given_back_note() {
     runtime.add(spec(temp.path(), 1, GIVES_BACK)).unwrap();
     runtime.tick();
     runtime.tick();
-    let state = runtime.state(&run_id(1)).unwrap();
     runtime.tick();
     let ended = runtime
         .events(&run_id(1))
@@ -1700,11 +1699,15 @@ fn a_local_run_reaching_a_give_back_end_ends_failed_with_the_given_back_note() {
         .count();
     assert_eq!(ended, 1, "the run ends once and stays ended");
     let state = runtime.state(&run_id(1)).unwrap();
-    let (end, failure) = state.ended.clone().expect("the run ended");
+    let (end, failure) = state.ended.expect("the run ended");
     assert_eq!(end, EndState::Failed);
     assert_eq!(
         failure.unwrap().detail,
         "given back (given-back): later: no hosted job is free"
     );
-    assert_eq!(runtime.given_back(&run_id(1)), None, "nothing is left to read");
+    assert_eq!(
+        runtime.given_back(&run_id(1)),
+        None,
+        "nothing is left to read"
+    );
 }
