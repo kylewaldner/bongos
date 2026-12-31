@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use bongos_approvals::keys::{ApprovalKeyStore as _, FakeKeyStore, KeyPair};
 use bongos_approvals::person_command::{AcquireSettings, NoPairing, acquire, proof_policy};
@@ -13,6 +14,7 @@ use bongos_approvals_model::{
     FixedApprovers, FixedKey, ProofMethod, ProofVerb, ProtectedChangeStatement,
     SignedProtectedChange,
 };
+use bongos_engine_protocol::command::CliCommand;
 use bongos_hosted_model::setup::ExitClass;
 use bongos_project_repo_model::checks::ApprovalPolicy;
 use chrono::{DateTime, Utc};
@@ -708,7 +710,8 @@ impl HandHost {
 struct HandSession(Rc<HandHost>);
 
 impl Session for HandSession {
-    fn request(&self, command: Value) -> Result<Value, RequestError> {
+    fn request(&self, command: &CliCommand, _timeout: Duration) -> Result<Value, RequestError> {
+        let command = serde_json::to_value(command).unwrap();
         let host = &self.0;
         host.requests.borrow_mut().push(command.clone());
         let payload = &command["extension"]["payload"];

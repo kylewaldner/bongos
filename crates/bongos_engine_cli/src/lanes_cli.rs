@@ -31,6 +31,10 @@ use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROFILES_DIR, STATE_DIR
 use clap::{CommandFactory as _, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
+pub use bongos_engine_protocol::command::CliCommand;
+use bongos_engine_protocol::command::CliWorkflowVerb;
+use bongos_engine_protocol::wire::{ANSWER_TIMEOUT, HostCtl, LanesVerb, SLOW_ANSWER_TIMEOUT};
+
 #[path = "checks_cli.rs"]
 mod checks_cli;
 #[path = "github_branch.rs"]
@@ -739,21 +743,16 @@ pub struct StartFailure {
     pub log: PathBuf,
 }
 
-/// What a request to the writer ended in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RequestError {
-    /// The writer refused, with its text.
-    Refused(String),
-    /// The protocol or the version differs, or the writer's answer cannot be read.
-    Protocol(String),
-    /// The writer cannot be reached.
-    Unreachable(String),
-}
+pub use bongos_engine_protocol::wire::RequestError;
 
 /// A connection to the writer.
 pub trait Session {
-    /// Sends the command (a `HostCommand` as JSON) and returns the writer's answer.
-    fn request(&self, command: Value) -> Result<Value, RequestError>;
+    /// Sends `command` and returns the writer's answer, waiting `timeout` for it.
+    fn request(
+        &self,
+        command: &CliCommand,
+        timeout: std::time::Duration,
+    ) -> Result<Value, RequestError>;
 }
 
 /// What the app binary printed in its read mode.
@@ -1492,7 +1491,7 @@ enum Command {
     Start(Value),
     Run(Value),
     LaneVerb {
-        verb: &'static str,
+        verb: LanesVerb,
         lane: Option<String>,
         json: bool,
         /// What a window or host is told.
@@ -1590,12 +1589,12 @@ fn command_of(word: &Word, env: &dyn Env) -> Command {
                 "unattended": unattended.map(OnOff::text),
                 "only_kind": only_kind,
             })),
-            LanesWord::Stop { lane } => lane_verb("stop", lane.clone(), false),
-            LanesWord::Pause { lane } => lane_verb("pause", Some(lane.clone()), false),
-            LanesWord::Resume { lane } => lane_verb("resume", Some(lane.clone()), false),
-            LanesWord::Status { json } => lane_verb("status", None, *json),
-            LanesWord::DryRun { json, lane } => lane_verb("dry-run", lane.clone(), *json),
-            LanesWord::Pick { lane, json } => lane_verb("pick", Some(lane.clone()), *json),
+            LanesWord::Stop { lane } => lane_verb(LanesVerb::Stop, lane.clone(), false),
+            LanesWord::Pause { lane } => lane_verb(LanesVerb::Pause, Some(lane.clone()), false),
+            LanesWord::Resume { lane } => lane_verb(LanesVerb::Resume, Some(lane.clone()), false),
+            LanesWord::Status { json } => lane_verb(LanesVerb::Status, None, *json),
+            LanesWord::DryRun { json, lane } => lane_verb(LanesVerb::DryRun, lane.clone(), *json),
+            LanesWord::Pick { lane, json } => lane_verb(LanesVerb::Pick, Some(lane.clone()), *json),
         },
         Word::Run {
             workflow,
@@ -1841,7 +1840,7 @@ impl Command {
     }
 }
 
-fn lane_verb(verb: &'static str, lane: Option<String>, json: bool) -> Command {
+fn lane_verb(verb: LanesVerb, lane: Option<String>, json: bool) -> Command {
     Command::LaneVerb {
         verb,
         payload: json!({ "lane": lane }),
@@ -1964,6 +1963,30 @@ fn select_project(named: Option<&str>, env: &dyn Env) -> Result<ProjectRef, Stri
 const NO_CHECKOUT_ENGINE: &str =
     "no engine runs for this checkout; start one with `lanes start --project <path>`";
 
+/// Whether a lanes verb with no writer runs the app's read mode.
+fn reads_lane_verb(verb: LanesVerb) -> bool {
+    matches!(
+        verb,
+        LanesVerb::Status | LanesVerb::DryRun | LanesVerb::Pick
+    )
+}
+
+/// The word a lanes verb goes by on the command line.
+fn lane_verb_name(verb: LanesVerb) -> &'static str {
+    match verb {
+        LanesVerb::Start => "start",
+        LanesVerb::Stop => "stop",
+        LanesVerb::Pause => "pause",
+        LanesVerb::Resume => "resume",
+        LanesVerb::Adopt => "adopt",
+        LanesVerb::DryRun => "dry-run",
+        LanesVerb::Pick => "pick",
+        LanesVerb::Status => "status",
+        LanesVerb::AcceptGraph => "accept-graph",
+        LanesVerb::ResolveParentChange => "resolve-parent-change",
+    }
+}
+
 /// Whether `command` with no writer would run the app's read mode.
 fn reads_without_writer(command: &Command) -> bool {
     match command {
@@ -1972,7 +1995,7 @@ fn reads_without_writer(command: &Command) -> bool {
             no_writer: NoWriter::Read(_),
             ..
         } => true,
-        Command::LaneVerb { verb, .. } => matches!(*verb, "status" | "dry-run" | "pick"),
+        Command::LaneVerb { verb, .. } => reads_lane_verb(*verb),
         _ => false,
     }
 }
@@ -2000,7 +2023,10 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
             send(
                 env,
                 &writer,
-                host_command("lanes", "start", payload),
+                CliCommand::Lanes {
+                    verb: LanesVerb::Start,
+                    payload,
+                },
                 |reply| message_of(&reply),
             )
         }
@@ -2015,7 +2041,10 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
             send(
                 env,
                 &writer,
-                host_command("workflow", "start", payload),
+                CliCommand::Workflow {
+                    verb: CliWorkflowVerb::Start,
+                    payload,
+                },
                 |reply| message_of(&reply),
             )
         }
@@ -2055,7 +2084,7 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
             let mut outcome = send(
                 env,
                 &writer,
-                json!({ "extension": { "namespace": namespace, "payload": payload } }),
+                CliCommand::extension(namespace, payload),
                 |reply| {
                     if let Some(code) = reply.get("exit").and_then(Value::as_i64) {
                         exit.set(code as i32);
@@ -2083,14 +2112,13 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
             Some(writer) => send(
                 env,
                 &writer,
-                host_command(
-                    "workflow",
-                    "cancel",
-                    match end {
+                CliCommand::Workflow {
+                    verb: CliWorkflowVerb::Cancel,
+                    payload: match end {
                         Some(end) => json!({ "run": run, "end": end }),
                         None => json!({ "run": run }),
                     },
-                ),
+                },
                 |reply| message_of(&reply),
             ),
             None => Outcome::fail(
@@ -2107,7 +2135,7 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
                 send(
                     env,
                     &writer,
-                    json!({ "extension": { "namespace": "trigger", "payload": payload } }),
+                    CliCommand::extension("trigger", payload),
                     |reply| Ok(reply.to_string()),
                 )
             }
@@ -2131,12 +2159,12 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
                 send(
                     env,
                     &writer,
-                    host_command("lanes", verb, payload),
-                    move |reply| render_lane_reply(shown_verb, reply, render_json),
+                    CliCommand::Lanes { verb, payload },
+                    move |reply| render_lane_reply(lane_verb_name(shown_verb), reply, render_json),
                 )
             }
-            None if matches!(verb, "status" | "dry-run" | "pick") => {
-                let mut args = vec![verb.to_string()];
+            None if reads_lane_verb(verb) => {
+                let mut args = vec![lane_verb_name(verb).to_string()];
                 if json {
                     args.push("--json".to_string());
                 }
@@ -2149,7 +2177,7 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
             None => Outcome::done("no lanes are running"),
         },
         Command::HostStatus => match writer {
-            Some(writer) => send(env, &writer, json!({ "host": "status" }), |reply| {
+            Some(writer) => send(env, &writer, CliCommand::Host(HostCtl::Status), |reply| {
                 render_object(&reply)
             }),
             None => Outcome::done(format!("no engine host runs for {}", project.name)),
@@ -2158,7 +2186,9 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
             Some(writer) => send(
                 env,
                 &writer,
-                json!({ "host": { "stop": { "at_job_boundary": !now } } }),
+                CliCommand::Host(HostCtl::Stop {
+                    at_job_boundary: !now,
+                }),
                 |reply| message_of(&reply),
             ),
             None => Outcome::done("no engine host is running"),
@@ -2234,31 +2264,17 @@ fn start_failed(failure: &StartFailure, env: &dyn Env) -> Outcome {
     Outcome::fail(EXIT_HOST_START, text)
 }
 
-/// `{ "<kind>": { "verb": ..., "payload": ... } }` as the wire's `HostCommand`.
-fn host_command(kind: &str, verb: &str, payload: Value) -> Value {
-    json!({ kind: { "verb": verb, "payload": payload } })
-}
-
-use bongos_engine_protocol::wire::{ANSWER_TIMEOUT, SLOW_ANSWER_TIMEOUT};
-
-/// The answer timeout of `command` (a `HostCommand` as JSON).
-#[cfg_attr(not(unix), allow(dead_code))]
-fn answer_timeout(command: &Value) -> std::time::Duration {
-    let extension = &command["extension"];
-    let slow = (extension["namespace"] == "github"
-        && matches!(
-            extension["payload"]["verb"].as_str(),
-            Some("give-back" | "prepare")
-        ))
+/// How long the writer's answer to `command` is waited for.
+fn answer_timeout(command: &CliCommand) -> std::time::Duration {
+    let CliCommand::Extension { namespace, payload } = command else {
+        return ANSWER_TIMEOUT;
+    };
+    match (namespace.as_str(), payload["verb"].as_str()) {
+        ("github", Some("branch")) => github_branch::ANSWER_TIMEOUT,
+        ("github", Some("give-back" | "prepare")) => SLOW_ANSWER_TIMEOUT,
         // A hand over plans and runs against the remote's state.
-        || extension["namespace"] == "authority-handoff";
-    let branch = extension["namespace"] == "github" && extension["payload"]["verb"] == "branch";
-    if branch {
-        github_branch::ANSWER_TIMEOUT
-    } else if slow {
-        SLOW_ANSWER_TIMEOUT
-    } else {
-        ANSWER_TIMEOUT
+        ("authority-handoff", _) => SLOW_ANSWER_TIMEOUT,
+        _ => ANSWER_TIMEOUT,
     }
 }
 
@@ -2266,7 +2282,7 @@ fn answer_timeout(command: &Value) -> std::time::Duration {
 fn send(
     env: &dyn Env,
     writer: &WriterInfo,
-    command: Value,
+    command: CliCommand,
     render: impl FnOnce(Value) -> Result<String, String>,
 ) -> Outcome {
     let Some(socket) = &writer.socket else {
@@ -2282,7 +2298,7 @@ fn send(
         Ok(session) => session,
         Err(error) => return request_failed(error),
     };
-    match session.request(command) {
+    match session.request(&command, answer_timeout(&command)) {
         Ok(reply) => match render(reply) {
             Ok(text) => Outcome::done(text),
             Err(text) => Outcome::fail(EXIT_PROTOCOL, text),
@@ -2621,24 +2637,26 @@ pub use real::RealEnv;
 
 #[cfg(unix)]
 pub(crate) mod real {
-    use std::io::{BufRead as _, BufReader, Write as _};
-    use std::os::unix::net::UnixStream;
+    use std::io::Write as _;
     use std::path::{Path, PathBuf};
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    use serde::Deserialize;
-    use serde_json::{Value, json};
+    use serde_json::Value;
 
     use bongos_hosted_model::generate::RUNNER_LABEL_ENV;
     use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROFILES_DIR};
 
+    use bongos_engine_protocol::client::BlockingClient;
+    use bongos_engine_protocol::command::CliCommand;
+    use bongos_engine_protocol::host_file::read_host_info;
+    use bongos_engine_protocol::locations::{LOCATIONS_FILE, read_entries};
+
     use crate::host_record::{HostInfo, HostMode};
 
     use super::{
-        ANSWER_TIMEOUT, CheckoutInfo, Env, GITHUB_LANES_DEFAULT, MOVING_REFUSAL, PersonProof,
-        ProjectRef, ProofFailure, ReadOutput, RequestError, Session, StartFailure, WriterInfo,
-        answer_timeout,
+        CheckoutInfo, Env, GITHUB_LANES_DEFAULT, PersonProof, ProjectRef, ProofFailure, ReadOutput,
+        RequestError, Session, StartFailure, WriterInfo,
     };
 
     const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -2655,33 +2673,9 @@ pub(crate) mod real {
         pub bongos_version: String,
     }
 
-    #[derive(Deserialize)]
-    struct Record {
-        #[serde(default, rename = "project")]
-        projects: Vec<Location>,
-    }
-
-    #[derive(Deserialize)]
-    struct Location {
-        id: String,
-        folder: PathBuf,
-        state: PathBuf,
-    }
-
-    /// The record of project locations in the state directory.
-    const LOCATIONS_FILE: &str = "project-repositories.toml";
-
     /// The projects of the record at `path`; none when it does not exist.
     fn recorded_projects(path: &Path) -> Result<Vec<ProjectRef>, String> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(format!("reading {}: {error}", path.display())),
-        };
-        let record: Record = toml::from_str(&text)
-            .map_err(|error| format!("reading {}: {error}", path.display()))?;
-        Ok(record
-            .projects
+        Ok(read_entries(path)?
             .into_iter()
             .map(|location| ProjectRef {
                 name: location.folder.file_name().map_or_else(
@@ -2745,7 +2739,7 @@ pub(crate) mod real {
     }
 
     fn host_file(project: &ProjectRef) -> Option<(HostInfo, bool)> {
-        let file = bongos_engine_protocol::host_file::read_host_info(&project.state)?;
+        let file = read_host_info(&project.state)?;
         let live = file.is_live();
         Some((file, live))
     }
@@ -2854,7 +2848,7 @@ pub(crate) mod real {
         }
 
         fn connect(&self, socket: &Path) -> Result<Box<dyn Session>, RequestError> {
-            Ok(Box::new(SocketSession::connect(
+            Ok(Box::new(BlockingClient::connect(
                 socket,
                 &self.bongos_version,
                 start_timeout(),
@@ -3158,138 +3152,9 @@ pub(crate) mod real {
         }
     }
 
-    /// A connection to the project's socket.
-    pub struct SocketSession {
-        socket: PathBuf,
-        version: String,
-        moving_timeout: Duration,
-        stream: std::sync::Mutex<(BufReader<UnixStream>, UnixStream)>,
-    }
-
-    fn open(
-        socket: &Path,
-        version: &str,
-    ) -> Result<(BufReader<UnixStream>, UnixStream), RequestError> {
-        let stream = UnixStream::connect(socket).map_err(|error| {
-            RequestError::Unreachable(format!("connecting to {}: {error}", socket.display()))
-        })?;
-        stream.set_read_timeout(Some(ANSWER_TIMEOUT)).ok();
-        let mut writer = stream
-            .try_clone()
-            .map_err(|error| RequestError::Unreachable(error.to_string()))?;
-        let hello = json!({
-            "message": "hello",
-            "protocol": bongos_version::ENGINE_HOST_PROTOCOL,
-            "bongos_version": version,
-            "client": "cli",
-        });
-        writeln!(writer, "{hello}")
-            .map_err(|error| RequestError::Unreachable(error.to_string()))?;
-        let mut reader = BufReader::new(stream);
-        let mut text = String::new();
-        reader.read_line(&mut text).map_err(|error| {
-            RequestError::Unreachable(format!("the engine host did not answer: {error}"))
-        })?;
-        let answer: Value = serde_json::from_str(&text).map_err(|error| {
-            RequestError::Protocol(format!("reading the engine host's answer: {error}"))
-        })?;
-        match answer["message"].as_str() {
-            Some("welcome") => Ok((reader, writer)),
-            Some("refused") => Err(RequestError::Protocol(
-                answer["text"]
-                    .as_str()
-                    .unwrap_or("the engine host refused")
-                    .to_string(),
-            )),
-            _ => Err(RequestError::Protocol(format!(
-                "the engine host answered {answer} to hello"
-            ))),
-        }
-    }
-
-    impl SocketSession {
-        pub fn connect(
-            socket: &Path,
-            version: &str,
-            moving_timeout: Duration,
-        ) -> Result<Self, RequestError> {
-            Ok(Self {
-                socket: socket.to_path_buf(),
-                version: version.to_string(),
-                moving_timeout,
-                stream: std::sync::Mutex::new(open(socket, version)?),
-            })
-        }
-
-        fn ask(&self, id: u64, command: &Value) -> Result<Result<Value, String>, RequestError> {
-            let mut guard = self
-                .stream
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (reader, writer) = &mut *guard;
-            reader
-                .get_ref()
-                .set_read_timeout(Some(answer_timeout(command)))
-                .ok();
-            let request = json!({ "message": "request", "id": id, "command": command });
-            writeln!(writer, "{request}")
-                .map_err(|error| RequestError::Unreachable(error.to_string()))?;
-            loop {
-                let mut text = String::new();
-                let read = reader.read_line(&mut text).map_err(|error| {
-                    RequestError::Unreachable(format!("the engine host did not answer: {error}"))
-                })?;
-                if read == 0 {
-                    return Err(RequestError::Unreachable(
-                        "the engine host closed the connection".to_string(),
-                    ));
-                }
-                let message: Value = serde_json::from_str(&text).map_err(|error| {
-                    RequestError::Protocol(format!("reading the engine host's answer: {error}"))
-                })?;
-                if message["message"] != "reply" || message["id"] != id {
-                    continue;
-                }
-                let result = &message["result"];
-                return Ok(if let Some(value) = result.get("ok") {
-                    Ok(value.clone())
-                } else if let Some(text) = result.get("refused").and_then(Value::as_str) {
-                    Err(text.to_string())
-                } else {
-                    return Err(RequestError::Protocol(format!(
-                        "unreadable reply {message}"
-                    )));
-                });
-            }
-        }
-    }
-
-    impl Session for SocketSession {
-        fn request(&self, command: Value) -> Result<Value, RequestError> {
-            let deadline = Instant::now() + self.moving_timeout;
-            let mut id = 1;
-            loop {
-                match self.ask(id, &command) {
-                    Ok(Ok(value)) => return Ok(value),
-                    Ok(Err(text)) if text == MOVING_REFUSAL && Instant::now() < deadline => {}
-                    Ok(Err(text)) => return Err(RequestError::Refused(text)),
-                    Err(error @ RequestError::Protocol(_)) => return Err(error),
-                    Err(error) => {
-                        if Instant::now() >= deadline {
-                            return Err(error);
-                        }
-                    }
-                }
-                std::thread::sleep(MOVING_RETRY);
-                // The old writer stops serving and the next binds the same path.
-                if let Ok(next) = open(&self.socket, &self.version) {
-                    *self
-                        .stream
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
-                }
-                id += 1;
-            }
+    impl Session for BlockingClient {
+        fn request(&self, command: &CliCommand, timeout: Duration) -> Result<Value, RequestError> {
+            BlockingClient::request(self, command, timeout)
         }
     }
 }
