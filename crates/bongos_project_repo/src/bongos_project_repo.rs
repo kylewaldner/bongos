@@ -183,8 +183,7 @@ pub use record_checks::{
     RECORDS_BY_APPEND_CHECK, RecordAppend,
 };
 pub use registries::{
-    ActivitySource, ActivitySources, MachineRecordSource, MachineRecordSources, StateExporter,
-    StateExporters, remove_files,
+    ActivitySource, MachineRecordSource, StateExporter, StateExporters, remove_files,
 };
 pub use remove::{
     LostItem, LostKind, Part, PartAction, PartKind, Refusal, RemovalInProgress, RemovePlan,

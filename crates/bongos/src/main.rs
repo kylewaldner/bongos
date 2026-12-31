@@ -843,14 +843,18 @@ fn main() {
                 );
                 // The per-machine records a project removal counts and forgets, beside the
                 // chats' (which `bongos_chat::init` registers).
-                bongos_approvals::project_sources::init(paths::data_dir());
+                let hooks = bongos_project_repo::project_hooks(cx)
+                    .expect("the engine installs the project hooks before its parts");
+                bongos_approvals::project_sources::init(paths::data_dir(), &hooks);
                 bongos_inbox::project_sources::init(
                     bongos_inbox::InboxDirs::new(&inbox_root),
                     bongos_work::task_of_project(cx),
+                    &hooks,
                 );
                 bongos_work::recent_records::init(
                     workspace::WorkspaceDb::global(cx),
                     bongos_work::folders_of_project(bongos_work::locations_path(cx)),
+                    &hooks,
                 );
                 bongos_prompts::init(cx);
                 bongos_builder::init(
