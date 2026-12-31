@@ -14,7 +14,7 @@ use gpui::{BorrowAppContext as _, TestAppContext};
 use settings::SettingsStore;
 use tempfile::TempDir;
 
-use crate::heal_approval::{
+use crate::heal::heal_approval::{
     HEALER_NOTES_HOOK, HEALER_PROTECTED_HOOK, HEALER_REVIEW_HOOK, Switch, heal_hooks,
 };
 use crate::heal_rows::{

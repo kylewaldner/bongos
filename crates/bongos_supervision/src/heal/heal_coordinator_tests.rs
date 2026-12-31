@@ -21,10 +21,10 @@ use bongos_workflow_model::StopOptions;
 
 use bongos_hosted_model::healing::{HealBegin, HealBudget, HealClaim, StopFacts};
 
-use crate::heal_coordinator::{BUDGET_PREFIX, Coordinator, CoordinatorSeams, Outcome};
+use crate::heal::heal_coordinator::{BUDGET_PREFIX, Coordinator, CoordinatorSeams, Outcome};
+use crate::heal::heal_landing_tests::FakeLanding;
+use crate::heal::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal_error::HealError;
-use crate::heal_landing_tests::FakeLanding;
-use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal_seams::{
     HealBoundsSource, HealBudgets, JobHeals, NoDefinitionEdit, OverrunFiring, OverrunSeams,
     OverrunStops, RunFacts, RunFactsSource, SharedHealBudget, StallStops, WouldHeal,

@@ -8,7 +8,7 @@ use bongos_supervision_model::FileSet;
 use bongos_workflow_model::{Layer, LayerDirs};
 use tempfile::TempDir;
 
-use crate::heal_promote::{
+use crate::heal::heal_promote::{
     CHOICE_QUESTION, NOTHING_TO_PROMOTE, PromoteChoice, PromoteHeal, PromoteOutcome, diff,
     patch_path, promote,
 };
@@ -35,7 +35,7 @@ impl Fake {
     }
 }
 
-impl crate::heal_promote::PromoteSeams for Fake {
+impl crate::heal::heal_promote::PromoteSeams for Fake {
     fn project_definition(&self, _: &str) -> Result<FileSet> {
         Ok(FileSet::new([(
             "workflow.toml",

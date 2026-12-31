@@ -1,7 +1,7 @@
 use bongos_supervision_model::heal::{PAUSED_KEY, RunSwitch, run_key};
 
+use crate::heal::heal_coordinator_tests::{Fixture, facts};
 use crate::heal_command_engine::{HealCommand, apply};
-use crate::heal_coordinator_tests::{Fixture, facts};
 use crate::heal_store::{HEAL_NAMESPACE, json_of};
 
 #[test]

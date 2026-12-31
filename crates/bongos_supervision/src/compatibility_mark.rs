@@ -15,7 +15,7 @@ use bongos_supervision_model::compat::{self, Declaration, Mark, classify};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 
-use crate::heal_approval::{Switch, read_files};
+use crate::heal::heal_approval::{Switch, read_files};
 
 /// The name of the landing check.
 pub const COMPATIBILITY_MARK_CHECK: &str = "compatibility-mark";

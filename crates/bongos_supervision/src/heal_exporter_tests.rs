@@ -7,7 +7,7 @@ use bongos_supervision_model::heal::{HealLine, HealLogRow, line_key, log_key};
 use tempfile::TempDir;
 use util::rel_path::RelPath;
 
-use crate::heal_approval::Switch;
+use crate::heal::heal_approval::Switch;
 use crate::heal_exporter::HealExporter;
 use crate::heal_store::{HEAL_NAMESPACE, json_value};
 

@@ -14,11 +14,11 @@ use bongos_supervision_model::watchers::To;
 use bongos_workflow_model::FailureClass;
 use tempfile::TempDir;
 
-use crate::heal_coordinator::Outcome;
-use crate::heal_coordinator_tests::{Fixture, NOW, alert, facts};
-use crate::heal_landing::HealEnd;
-use crate::heal_landing_tests::{CHANGE, KEY, event, healing, log_rows, requested, told};
-use crate::heal_rerun::{RESTART_OFFER, RerunCommit, RetryRefusal};
+use crate::heal::heal_coordinator::Outcome;
+use crate::heal::heal_coordinator_tests::{Fixture, NOW, alert, facts};
+use crate::heal::heal_landing::HealEnd;
+use crate::heal::heal_landing_tests::{CHANGE, KEY, event, healing, log_rows, requested, told};
+use crate::heal::heal_rerun::{RESTART_OFFER, RerunCommit, RetryRefusal};
 use crate::heal_seams::RunFacts;
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, StateWriterHealStore, json_of};
 

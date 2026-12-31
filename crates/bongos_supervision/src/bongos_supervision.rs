@@ -1,6 +1,6 @@
 //! Supervision for bongos: the `supervision` settings, the landing check `heal-tiers` (which
 //! refuses a change that names a healing tier the routing table does not declare), the
-//! tool-call guard of heal runs ([`heal_guard`]), the `watchers/` definition folder and the
+//! tool-call guard of heal runs ([`heal::heal_guard`]), the `watchers/` definition folder and the
 //! watcher host, which runs the watchers over the writer's snapshot in a process of its own
 //! (`bongos --watcher-host <project id>`), the writer's side of it (the snapshot writer and the
 //! [`SupervisionParticipant`] that keeps the host running), the `healing/` and `supervision/`
@@ -11,30 +11,18 @@ pub mod compatibility_mark;
 pub mod declaration_edit;
 pub mod estimate_writer;
 pub mod hand_off;
-pub mod heal_approval;
-pub mod heal_check;
+pub mod heal;
 pub mod heal_command_engine;
-pub mod heal_coordinator;
 pub mod heal_error;
 pub mod heal_exporter;
-pub mod heal_guard;
 pub mod heal_handoff;
 pub mod heal_host_command;
 pub mod heal_hub;
-pub mod heal_landing;
-mod heal_landing_events;
 pub mod heal_notes;
-pub mod heal_overrun;
-pub mod heal_promote;
-pub mod heal_promote_engine;
-pub mod heal_recovery;
-pub mod heal_rerun;
 pub mod heal_rows;
 pub mod heal_seams;
 pub mod heal_starter;
 pub mod heal_store;
-mod heal_tiers;
-pub mod heal_triage;
 pub mod heal_wiring;
 pub mod progress_input;
 pub mod roll;
@@ -65,35 +53,13 @@ mod estimate_writer_tests;
 #[cfg(test)]
 mod hand_off_tests;
 #[cfg(test)]
-mod heal_approval_tests;
-#[cfg(test)]
-mod heal_check_tests;
-#[cfg(test)]
 mod heal_command_engine_tests;
-#[cfg(test)]
-mod heal_coordinator_tests;
 #[cfg(test)]
 mod heal_exporter_tests;
 #[cfg(test)]
-mod heal_guard_tests;
-#[cfg(test)]
-mod heal_landing_tests;
-#[cfg(test)]
 mod heal_notes_tests;
 #[cfg(test)]
-mod heal_overrun_tests;
-#[cfg(test)]
-mod heal_promote_tests;
-#[cfg(test)]
-mod heal_recovery_tests;
-#[cfg(test)]
-mod heal_rerun_tests;
-#[cfg(test)]
 mod heal_starter_tests;
-#[cfg(test)]
-mod heal_tiers_tests;
-#[cfg(test)]
-mod heal_triage_tests;
 #[cfg(test)]
 mod heal_wiring_tests;
 #[cfg(test)]
@@ -128,14 +94,16 @@ pub use compatibility_mark::{
     COMPATIBILITY_MARK_CHECK, CompatibilityMarkCheck, compatibility_mark_outcome,
 };
 pub use hand_off::{HandOffInput, HandOffRun, OpenDecision};
-pub use heal_approval::{
+pub use heal::heal_approval::{
     HEALER_NOTES_HOOK, HEALER_PROTECTED_HOOK, HEALER_REVIEW_HOOK, Switch, heal_hooks,
     register_heal_hooks,
 };
+pub use heal::heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
+pub use heal::heal_guard::{HealGuard, register_heal_guard};
+pub use heal::heal_tiers::{HEAL_TIERS_CHECK, HealTiers, HealTree, heal_tier_problems};
+pub use heal::heal_triage::TriageOutcome;
 pub use heal_command_engine::{HealCommand, apply_with};
-pub use heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
 pub use heal_exporter::HealExporter;
-pub use heal_guard::{HealGuard, register_heal_guard};
 pub use heal_hub::{HealHub, HealHubGlobal};
 pub use heal_rows::{
     HEAL_NAMESPACE, HealChangeKind, HealChangeRow, HealReviewRow, HealRows, ProjectStateRows,
@@ -145,8 +113,6 @@ pub use heal_starter::{
     HEAL_WORKFLOW, HealEngine, HealFailure, HealFailures, HealProject, HealRouting, HealRunSeams,
     HealRunStarter, HealWorkingCopies,
 };
-pub use heal_tiers::{HEAL_TIERS_CHECK, HealTiers, HealTree, heal_tier_problems};
-pub use heal_triage::TriageOutcome;
 pub use roll::roll_coordinator::{
     Applied, HandStartedRuns, NoHandStartedRuns, RollCoordinator, RollJobHook, RollNotices,
     RollPolicy, RollRouting, RollSeams, install_roll,
@@ -195,10 +161,10 @@ pub const RULES: bongos_project_repo::Contributor = bongos_project_repo::Contrib
 /// unless `supervision.enabled` is on in the context's settings, and reads the routing table at
 /// `unattended_runs.routing.table`.
 pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
-    set.add_check_name(heal_tiers::HEAL_TIERS_CHECK);
-    let (table, enabled) = heal_tiers::tree_check_values(context.settings());
-    set.add_tree_rule(heal_tiers::HEAL_TIERS_CHECK, move |files, _| {
-        heal_tiers::heal_tree_diagnostics(files, &table, enabled)
+    set.add_check_name(heal::heal_tiers::HEAL_TIERS_CHECK);
+    let (table, enabled) = heal::heal_tiers::tree_check_values(context.settings());
+    set.add_tree_rule(heal::heal_tiers::HEAL_TIERS_CHECK, move |files, _| {
+        heal::heal_tiers::heal_tree_diagnostics(files, &table, enabled)
     });
     set.add_check_name(compatibility_mark::COMPATIBILITY_MARK_CHECK);
     set.add_folder_validator(
@@ -258,7 +224,7 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     // The check works in the heal run's working copy of a project this process holds the writer
     // of, read through the app's heal wiring.
     let heal = heal_wiring::HealContext::global(cx);
-    heal_check::register_heal_check(Arc::new(heal_wiring::RepoHealCheck(heal)), cx);
+    heal::heal_check::register_heal_check(Arc::new(heal_wiring::RepoHealCheck(heal)), cx);
     heal_host_command::install(cx);
     progress_input::register(cx);
     test_mode::install(cx);
