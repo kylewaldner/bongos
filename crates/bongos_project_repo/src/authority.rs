@@ -17,7 +17,6 @@ use bongos_project_repo_model::authority::{
 use bongos_project_repo_model::checks::LiveSource;
 use bongos_registry::Registry;
 use gpui::Task;
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::authority_settings::AuthoritySettings;
@@ -93,32 +92,6 @@ impl SourceFacts {
 /// Runs when a project's opened authority system is let go, so what ran for it can stop.
 pub trait AuthorityDropped: Send + Sync + 'static {
     fn authority_dropped(&self, project_id: &str);
-}
-
-/// The hooks run when an authority system is dropped.
-pub struct AuthorityDroppedHooks {
-    hooks: Mutex<Vec<Arc<dyn AuthorityDropped>>>,
-}
-
-static GLOBAL_AUTHORITY_DROPPED: AuthorityDroppedHooks = AuthorityDroppedHooks {
-    hooks: Mutex::new(Vec::new()),
-};
-
-impl AuthorityDroppedHooks {
-    pub fn global() -> &'static Self {
-        &GLOBAL_AUTHORITY_DROPPED
-    }
-
-    pub fn register(&self, hook: Arc<dyn AuthorityDropped>) {
-        self.hooks.lock().push(hook);
-    }
-
-    fn run(&self, project_id: &str) {
-        let hooks = self.hooks.lock().clone();
-        for hook in hooks {
-            hook.authority_dropped(project_id);
-        }
-    }
 }
 
 /// A system that owns a project's shared state.
@@ -687,38 +660,6 @@ pub trait AfterRefresh: Send + Sync + 'static {
     fn after_refresh(&self, project_id: &str, report: &RefreshReport);
 }
 
-pub struct AfterRefreshHooks {
-    hooks: Mutex<Vec<Arc<dyn AfterRefresh>>>,
-}
-
-static GLOBAL_AFTER_REFRESH: AfterRefreshHooks = AfterRefreshHooks::new();
-
-impl Default for AfterRefreshHooks {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AfterRefreshHooks {
-    pub const fn new() -> Self {
-        Self {
-            hooks: Mutex::new(Vec::new()),
-        }
-    }
-
-    pub fn global() -> &'static Self {
-        &GLOBAL_AFTER_REFRESH
-    }
-
-    pub fn register(&self, hook: Arc<dyn AfterRefresh>) {
-        self.hooks.lock().push(hook);
-    }
-
-    pub fn all(&self) -> Vec<Arc<dyn AfterRefresh>> {
-        self.hooks.lock().clone()
-    }
-}
-
 /// Waits between tries of [`swap_with_retry`]. Injected so tests never sleep.
 pub trait RetryWaiter: Send + Sync {
     /// A number from 0.0 to 1.0 that scales the next delay (full jitter).
@@ -970,7 +911,7 @@ impl ProjectRepo {
                 // Dropped outside the lock: a system may tell its activity sources to release.
                 if let_go.is_some() {
                     drop(let_go);
-                    AuthorityDroppedHooks::global().run(&self.location.id);
+                    self.run_authority_dropped();
                 }
                 if known.is_some() {
                     bail!(
@@ -1010,6 +951,13 @@ impl ProjectRepo {
         Ok(system)
     }
 
+    /// Runs the project's authority-dropped hooks, in registration order, holding no lock.
+    fn run_authority_dropped(&self) {
+        for hook in self.hooks().authority_dropped.snapshot().iter() {
+            hook.authority_dropped(&self.location.id);
+        }
+    }
+
     /// Makes `system` the project's opened authority system.
     pub fn use_authority(&self, system: Arc<dyn AuthoritySystem>) {
         let replaced = self.engine.authority.lock().replace(system);
@@ -1017,7 +965,7 @@ impl ProjectRepo {
         let replaced_one = replaced.is_some();
         drop(replaced);
         if replaced_one {
-            AuthorityDroppedHooks::global().run(&self.location.id);
+            self.run_authority_dropped();
         }
     }
 
