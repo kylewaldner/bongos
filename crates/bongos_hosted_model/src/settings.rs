@@ -77,6 +77,7 @@ const TIMING_KEYS: &[&str] = &[
     "provider_job_limit_minutes",
     "job_minutes",
     "verify_minutes",
+    "dispatch_job_minutes",
     "stop_new_work_minutes",
     "push_interval_minutes",
     "progress_seconds",
@@ -209,6 +210,9 @@ pub struct Timing {
     pub job_minutes: u32,
     /// The length of the verify job, within `timing.provider_job_limit_minutes`.
     pub verify_minutes: u32,
+    /// The length of the dispatcher job, within `timing.provider_job_limit_minutes`: a hung
+    /// step cuts the pass instead of blocking every later one.
+    pub dispatch_job_minutes: u32,
     pub stop_new_work_minutes: u32,
     pub push_interval_minutes: u32,
     pub progress_seconds: u32,
@@ -240,6 +244,7 @@ impl Default for Timing {
             provider_job_limit_minutes: 360,
             job_minutes: 330,
             verify_minutes: 60,
+            dispatch_job_minutes: 15,
             stop_new_work_minutes: 210,
             push_interval_minutes: 15,
             progress_seconds: 300,
@@ -814,6 +819,7 @@ impl HostedSettings {
                 ),
                 ("job_minutes", &mut timing.job_minutes),
                 ("verify_minutes", &mut timing.verify_minutes),
+                ("dispatch_job_minutes", &mut timing.dispatch_job_minutes),
                 ("stop_new_work_minutes", &mut timing.stop_new_work_minutes),
                 ("push_interval_minutes", &mut timing.push_interval_minutes),
                 ("progress_seconds", &mut timing.progress_seconds),
@@ -1099,6 +1105,7 @@ impl HostedSettings {
             ),
             ("job_minutes", timing.job_minutes),
             ("verify_minutes", timing.verify_minutes),
+            ("dispatch_job_minutes", timing.dispatch_job_minutes),
             ("stop_new_work_minutes", timing.stop_new_work_minutes),
             ("push_interval_minutes", timing.push_interval_minutes),
             ("progress_seconds", timing.progress_seconds),
@@ -1137,6 +1144,18 @@ impl HostedSettings {
                 format!(
                     "verify_minutes ({}) is above provider_job_limit_minutes ({})",
                     timing.verify_minutes, timing.provider_job_limit_minutes
+                ),
+            );
+        }
+        if timing.dispatch_job_minutes > timing.provider_job_limit_minutes {
+            problem(
+                &[
+                    "timing.dispatch_job_minutes",
+                    "timing.provider_job_limit_minutes",
+                ],
+                format!(
+                    "dispatch_job_minutes ({}) is above provider_job_limit_minutes ({})",
+                    timing.dispatch_job_minutes, timing.provider_job_limit_minutes
                 ),
             );
         }
