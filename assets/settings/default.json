@@ -2647,9 +2647,9 @@
   // repository); a write over it waits.
   "project_authority": {
     "enabled": true,
-    "retry_max": 5,
+    "retry_max": 12,
     "retry_base_delay_ms": 200,
-    "retry_max_delay_ms": 5000,
+    "retry_max_delay_ms": 20000,
     "fresh_seconds": 10,
     "refresh_interval_seconds": 60,
     "max_writes_per_minute": 6,
