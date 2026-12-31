@@ -490,21 +490,21 @@ async fn the_strip_toggles_and_the_choice_is_saved(cx: &mut TestAppContext) {
     let rig = rig(TASK, cx).await;
     assert!(
         rig.view
-            .read_with(cx, |view, _| view.artifacts_strip_shown())
+            .read_with(cx, |view, cx| view.artifacts_strip_shown(cx))
     );
 
     rig.view
         .update(cx, |view, cx| view.toggle_artifacts_strip(cx));
     assert!(
         !rig.view
-            .read_with(cx, |view, _| view.artifacts_strip_shown())
+            .read_with(cx, |view, cx| view.artifacts_strip_shown(cx))
     );
     assert!(!saved_state(&rig, cx).show_artifacts_strip);
 
     rig.view.update(cx, |view, cx| view.show_artifacts(cx));
     assert!(
         rig.view
-            .read_with(cx, |view, _| view.artifacts_strip_shown())
+            .read_with(cx, |view, cx| view.artifacts_strip_shown(cx))
     );
 }
 

@@ -1641,7 +1641,7 @@ impl ReviewView {
         if diff.update(cx, |diff, cx| diff.step_note(delta, window, cx)) {
             return;
         }
-        let Some(notes) = self.notes().cloned() else {
+        let Some(notes) = self.notes(cx) else {
             return;
         };
         let doc = notes.read(cx).doc();

@@ -448,7 +448,7 @@ pub fn open(
             workspace: cx.weak_entity(),
             task_id: view.task_id().to_string(),
             session: view.session.clone(),
-            notes: view.notes().cloned(),
+            notes: view.notes(cx),
             summary_path: view.task_dir.as_ref().map(|dir| summary_path(dir, &key)),
             clock: view.clock(),
             writes: Arc::new(bongos_workflow::task_link::StoreWrites),
