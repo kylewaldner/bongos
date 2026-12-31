@@ -175,7 +175,7 @@ text_matches = 0
 
 [crates.bongos_project_repo]
 string_results = 24
-text_matches = 1
+text_matches = 0
 
 [crates.bongos_project_repo_model]
 string_results = 18
