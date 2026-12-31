@@ -21,16 +21,17 @@ use bongos_workflow_model::StopOptions;
 
 use bongos_hosted_model::healing::{HealBegin, HealBudget, HealClaim, StopFacts};
 
+use crate::core::heal_error::HealError;
+use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
+use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
+use crate::core::run_facts::RunFactsSource;
 use crate::heal::heal_coordinator::{BUDGET_PREFIX, Coordinator, CoordinatorSeams, Outcome};
-use crate::heal::heal_error::HealError;
 use crate::heal::heal_landing_tests::FakeLanding;
-use crate::heal::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal::heal_seams::{
     HealBoundsSource, HealBudgets, JobHeals, NoDefinitionEdit, OverrunFiring, OverrunSeams,
-    OverrunStops, RunFacts, RunFactsSource, SharedHealBudget, StallStops, WouldHeal,
+    OverrunStops, RunFacts, SharedHealBudget, StallStops, WouldHeal,
 };
 use crate::heal::heal_starter::{HealEngine, HealWorkingCopies};
-use crate::heal::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
 use crate::router::router_seams::{EnvironmentSink, InboxAlert, InboxSink};
 use crate::router::router_store::SUPERVISION_NAMESPACE;
 use bongos_lanes::{LANE_PREFIX, LANES_NAMESPACE};
@@ -343,7 +344,7 @@ impl StallStops for Recorder {
         _project: &str,
         run_id: &str,
         node_key: &str,
-    ) -> Result<(), crate::heal::heal_error::HealError> {
+    ) -> Result<(), crate::core::heal_error::HealError> {
         self.stalls
             .lock()
             .unwrap()
@@ -358,7 +359,7 @@ impl JobHeals for Recorder {
         _project: &str,
         job: &str,
         heals: u32,
-    ) -> Result<(), crate::heal::heal_error::HealError> {
+    ) -> Result<(), crate::core::heal_error::HealError> {
         self.heals.lock().unwrap().push((job.to_string(), heals));
         Ok(())
     }
@@ -379,7 +380,7 @@ impl OverrunStops for FakeOverrunStops {
         run_id: &str,
         node_key: &str,
         stop: StopOptions,
-    ) -> Result<(), crate::heal::heal_error::HealError> {
+    ) -> Result<(), crate::core::heal_error::HealError> {
         let row_written = self
             .store
             .scan(HEAL_NAMESPACE, OVERRUN_PREFIX)
@@ -395,7 +396,7 @@ impl OverrunStops for FakeOverrunStops {
             row_written,
         ));
         match self.refuse.lock().unwrap().clone() {
-            Some(why) => Err(crate::heal::heal_error::HealError::Failed(anyhow::anyhow!(
+            Some(why) => Err(crate::core::heal_error::HealError::Failed(anyhow::anyhow!(
                 why
             ))),
             None => Ok(()),
@@ -1137,8 +1138,8 @@ impl crate::heal::heal_seams::HealStart for Refuses {
         &self,
         _project: &str,
         _heal: &bongos_supervision_model::heal::ActiveHeal,
-    ) -> Result<(), crate::heal::heal_error::HealError> {
-        Err(crate::heal::heal_error::HealError::StartRefused(
+    ) -> Result<(), crate::core::heal_error::HealError> {
+        Err(crate::core::heal_error::HealError::StartRefused(
             "heal tier x is not in the routing table".into(),
         ))
     }
@@ -1189,7 +1190,7 @@ fn heal_seam_errors_keep_their_text() {
         .unwrap_err();
     assert_eq!(refused.to_string(), "no engine stops tries in this process");
     let chained =
-        crate::heal::heal_error::HealError::from(anyhow::anyhow!("disk full").context("ledger"));
+        crate::core::heal_error::HealError::from(anyhow::anyhow!("disk full").context("ledger"));
     assert_eq!(String::from(chained), "ledger: disk full");
 }
 
@@ -1556,7 +1557,7 @@ impl crate::heal::heal_seams::HealStart for SeesTheCount {
         &self,
         _project: &str,
         _heal: &bongos_supervision_model::heal::ActiveHeal,
-    ) -> Result<(), crate::heal::heal_error::HealError> {
+    ) -> Result<(), crate::core::heal_error::HealError> {
         let heals = self.0.only().heals;
         self.1.lock().unwrap().push(heals);
         Ok(())

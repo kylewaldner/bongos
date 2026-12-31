@@ -8,7 +8,7 @@ use bongos_work_model::AuthorKind;
 use tempfile::TempDir;
 
 use crate::compatibility_mark::never_safe_message;
-use crate::heal::heal_store::HealOp;
+use crate::core::heal_store::HealOp;
 use crate::roll::roll_coordinator_tests::{NOW, PROMPT, bare_roll};
 use crate::roll::roll_mark::{REASON_NEEDED, RecordedAuthor, decide_open_mark};
 

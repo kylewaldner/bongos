@@ -54,10 +54,10 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{App, AppContext as _, Global, Task};
 
+use crate::core::heal_store::{HealOp, HealStore, json_of};
+use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit};
+use crate::core::run_facts::RunFactsSource;
 use crate::heal::heal_hub::{HealHub, HealHubGlobal};
-use crate::heal::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit};
-use crate::heal::heal_seams::RunFactsSource;
-use crate::heal::heal_store::{HealOp, HealStore, json_of};
 use crate::roll::roll_error::RollError;
 use crate::roll::roll_mark::{RecordedAuthor, decide_landed_mark};
 use crate::roll::roll_rollout::Agreement;

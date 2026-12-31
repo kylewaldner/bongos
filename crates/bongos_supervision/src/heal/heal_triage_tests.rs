@@ -5,10 +5,10 @@ use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::watchers::To;
 use bongos_workflow_model::FailureClass;
 
+use crate::core::heal_store::{HEAL_NAMESPACE, HealStore};
 use crate::heal::heal_coordinator::Outcome;
 use crate::heal::heal_coordinator_tests::{Fixture, PROJECT, alert, facts};
 use crate::heal::heal_seams::RunFacts;
-use crate::heal::heal_store::{HEAL_NAMESPACE, HealStore};
 use crate::heal::heal_triage::TriageOutcome;
 
 const KEY: &str = "definition:node output invalid:work";
@@ -42,7 +42,7 @@ fn rows(fixture: &Fixture) -> Vec<HealLogRow> {
         .unwrap()
         .into_iter()
         .map(|(_, value)| {
-            HealLogRow::from_json(crate::heal::heal_store::json_of(&value).unwrap()).unwrap()
+            HealLogRow::from_json(crate::core::heal_store::json_of(&value).unwrap()).unwrap()
         })
         .collect()
 }

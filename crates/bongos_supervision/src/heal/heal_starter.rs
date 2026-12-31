@@ -19,8 +19,8 @@ use bongos_work_model::Author;
 use bongos_workflow::{RunTree, StartRequest};
 use bongos_workflow_model::{InputValue, NodeTier, PassLimit, UnattendedChoice, record::StartedBy};
 
+use crate::core::heal_error::HealError;
 use crate::heal::heal_coordinator::{Coordinator, Outcome};
-use crate::heal::heal_error::HealError;
 use crate::heal::heal_notes::{HealLearning, notes_file};
 use crate::heal::heal_seams::{HealBoundsSource, HealStart};
 

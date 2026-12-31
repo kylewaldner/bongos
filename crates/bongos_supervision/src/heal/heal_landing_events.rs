@@ -6,13 +6,13 @@ use bongos_project_repo::{LandingEvent, LandingRefusal};
 use bongos_supervision_model::heal::{ActiveHeal, HealLanding, active_key};
 
 use crate::compatibility_mark::COMPATIBILITY_MARK_CHECK;
+use crate::core::heal_error::HealError;
+use crate::core::heal_store::{HEAL_NAMESPACE, HealOp};
 use crate::heal::heal_coordinator::{Coordinator, State};
-use crate::heal::heal_error::HealError;
 use crate::heal::heal_landing::{ChangeNow, HealEnd};
 use crate::heal::heal_rows::{
     HealChangeKind, HealChangeRow, HealReviewRow, SHIP, change_key, review_key,
 };
-use crate::heal::heal_store::{HEAL_NAMESPACE, HealOp};
 
 impl Coordinator {
     /// A landing event of a heal's change. `None` when no heal in progress owns the change and
