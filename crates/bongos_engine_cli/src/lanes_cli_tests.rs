@@ -2268,6 +2268,110 @@ fn the_projects_include_the_engines_started_from_a_checkout() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_good_settings_read_is_kept_for_the_process() {
+    use std::cell::Cell;
+    use std::sync::OnceLock;
+
+    let cell = OnceLock::new();
+    let reads = Cell::new(0);
+    let read = |value: Value| {
+        let reads = &reads;
+        move || {
+            reads.set(reads.get() + 1);
+            Some(value.clone())
+        }
+    };
+
+    let first =
+        crate::lanes_cli::real::cached_settings(&cell, read(json!({"lanes": {"enabled": false}})));
+    let second =
+        crate::lanes_cli::real::cached_settings(&cell, read(json!({"lanes": {"enabled": false}})));
+
+    assert_eq!(first, json!({"lanes": {"enabled": false}}));
+    assert_eq!(second, first);
+    assert_eq!(reads.get(), 1, "the second call reads nothing");
+
+    // A different file later does not replace the first.
+    let third =
+        crate::lanes_cli::real::cached_settings(&cell, read(json!({"lanes": {"enabled": true}})));
+    assert_eq!(third, first);
+    assert_eq!(reads.get(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_settings_read_is_never_kept() {
+    use std::cell::Cell;
+    use std::sync::OnceLock;
+
+    let cell = OnceLock::new();
+    let reads = Cell::new(0);
+    let answer: Cell<Option<Value>> = Cell::new(None);
+    let call = || {
+        crate::lanes_cli::real::cached_settings(&cell, || {
+            reads.set(reads.get() + 1);
+            let value = answer.take();
+            answer.set(value.clone());
+            value
+        })
+    };
+
+    // No file: Null, and the next call reads again.
+    assert_eq!(call(), Value::Null);
+    assert_eq!(call(), Value::Null);
+    assert_eq!(
+        reads.get(),
+        2,
+        "a missing or malformed file is read on each call"
+    );
+    assert!(cell.get().is_none());
+
+    // The file appears: its value, then kept.
+    answer.set(Some(json!({"work": {"enabled": false}})));
+    assert_eq!(call(), json!({"work": {"enabled": false}}));
+    assert_eq!(reads.get(), 3);
+    assert_eq!(call(), json!({"work": {"enabled": false}}));
+    assert_eq!(reads.get(), 3, "the good read is kept");
+
+    // Gone again after a good read: the kept value stays.
+    answer.set(None);
+    assert_eq!(call(), json!({"work": {"enabled": false}}));
+    assert_eq!(reads.get(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn racing_first_settings_reads_agree_on_one_value() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Barrier, OnceLock};
+
+    let cell = OnceLock::new();
+    let barrier = Barrier::new(4);
+    let reads = AtomicUsize::new(0);
+
+    let values: Vec<Value> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    crate::lanes_cli::real::cached_settings(&cell, || {
+                        // Every thread is inside its read before any sets the cell.
+                        barrier.wait();
+                        let number = reads.fetch_add(1, Ordering::SeqCst);
+                        Some(json!({"read": number}))
+                    })
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
+    assert!(values.iter().all(|value| *value == values[0]), "{values:?}");
+    assert_eq!(Some(&values[0]), cell.get());
+}
+
 fn checkout_info(path: &str, id: &str) -> CheckoutInfo {
     CheckoutInfo {
         path: PathBuf::from(path),
