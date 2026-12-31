@@ -58,12 +58,6 @@ use crate::state::StateWriter;
 /// rollback's change id. Nothing a caller supplies writes it.
 pub const MOVE_ROLLBACK_NAMESPACE: &str = "move-rollback";
 
-/// Why every approve and grant path refuses while the project's authority gives approvals
-/// elsewhere ([`crate::AuthoritySystem::approvals_here`] is false): a step that would wait for an
-/// approval halts its task for a person, who releases it at a window.
-pub const APPROVALS_DEFERRED: &str =
-    "approvals are deferred under github authority; release the task by hand at a window";
-
 /// Why [`ProjectRepo::land_handoff_as_person`] refuses a change that is not the definitions
 /// change of an authority handoff ([`ProjectRepo::is_handoff_change`]).
 pub(crate) const NOT_A_HANDOFF_CHANGE: &str =
@@ -501,7 +495,7 @@ impl ProjectRepo {
 
     /// The approval row of `grant` on `row`'s branch tip, and its stored text, without writing
     /// it: a caller adds it in its own transaction, then calls [`Self::approval_recorded`].
-    /// Refused with [`APPROVALS_DEFERRED`] while approvals are given elsewhere, unless it is the
+    /// Refused with [`RepoError::ApprovalsDeferred`] while approvals are given elsewhere, unless it is the
     /// land approval of an authority handoff's definitions change
     /// ([`Self::refuse_deferred_person_approval`]).
     pub(crate) async fn person_approval(
@@ -691,12 +685,12 @@ impl ProjectRepo {
             .is_none_or(|system| system.approvals_here())
     }
 
-    /// Refused with [`APPROVALS_DEFERRED`] while approvals are given elsewhere.
+    /// Refused with [`RepoError::ApprovalsDeferred`] while approvals are given elsewhere.
     pub fn refuse_deferred_approval(&self) -> Result<()> {
         if self.approvals_here() {
             Ok(())
         } else {
-            bail!(APPROVALS_DEFERRED)
+            bail!(RepoError::ApprovalsDeferred)
         }
     }
 
@@ -724,7 +718,7 @@ impl ProjectRepo {
                 ),
             }
         }
-        bail!(APPROVALS_DEFERRED)
+        bail!(RepoError::ApprovalsDeferred)
     }
 
     /// [`Self::refuse_deferred_person_approval`] of a person's land of `change_id`.
@@ -733,7 +727,7 @@ impl ProjectRepo {
             return Ok(());
         }
         let Some(row) = self.change(change_id)? else {
-            bail!(APPROVALS_DEFERRED)
+            bail!(RepoError::ApprovalsDeferred)
         };
         self.refuse_deferred_person_approval(&row, ApprovalBasis::PersonLand)
             .await
@@ -995,7 +989,7 @@ impl ProjectRepo {
     /// `project: approve` of `change_id` by the person whose context `ctx` is: refused unless the
     /// context still holds the attestation of a person at a window (a clone holds none). The
     /// approval is of the change as its branch is now; a landing waiting for it goes on. Refused
-    /// with [`APPROVALS_DEFERRED`] while approvals are given elsewhere.
+    /// with [`RepoError::ApprovalsDeferred`] while approvals are given elsewhere.
     pub async fn approve(
         &self,
         change_id: &str,
@@ -1104,7 +1098,7 @@ impl ProjectRepo {
     /// trusted approvers, and is dated near `now` ([`Self::peer_line`]); the row then carries it.
     /// Anything else is refused with [`RepoError::NeedsSignedApproval`], and the claim is kept as an
     /// unsigned row, which counts for nothing. While approvals are given elsewhere every claim is
-    /// refused with [`APPROVALS_DEFERRED`] and nothing is written, except the land approval of
+    /// refused with [`RepoError::ApprovalsDeferred`] and nothing is written, except the land approval of
     /// a change the host reads as an authority handoff's definitions change
     /// ([`Self::refuse_deferred_person_approval`]).
     pub(crate) async fn approve_for_peer(
@@ -1116,7 +1110,7 @@ impl ProjectRepo {
         now: DateTime<Utc>,
     ) -> Result<()> {
         if !self.approvals_here() && basis != ApprovalBasis::PersonLand {
-            bail!(APPROVALS_DEFERRED);
+            bail!(RepoError::ApprovalsDeferred);
         }
         let writer = self.writer_or_error()?;
         let row = self
@@ -1431,7 +1425,7 @@ impl ProjectRepo {
 
     /// The person approval of `project: land` (a `PersonLand` row), written only when the change
     /// is the person's own; a person landing someone else's change still needs `project: approve`.
-    /// Refused with [`APPROVALS_DEFERRED`] while approvals are given elsewhere, unless the change
+    /// Refused with [`RepoError::ApprovalsDeferred`] while approvals are given elsewhere, unless the change
     /// is an authority handoff's definitions change ([`Self::refuse_deferred_person_approval`]).
     pub(crate) async fn record_land_approval(
         &self,
@@ -1674,7 +1668,7 @@ impl ProjectRepo {
                             None => ApprovalVerdict::NeedsPerson {
                                 reasons: reasons
                                     .into_iter()
-                                    .chain([APPROVALS_DEFERRED.to_string()])
+                                    .chain([RepoError::ApprovalsDeferred.to_string()])
                                     .collect(),
                             },
                         }
