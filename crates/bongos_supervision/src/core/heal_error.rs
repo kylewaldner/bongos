@@ -37,6 +37,9 @@ pub enum HealError {
     /// Editing a workflow definition's `[heal] enabled` is not wired up.
     #[error("editing a workflow definition's [heal] enabled is not available yet")]
     DefinitionEditUnavailable,
+    /// Nothing in this process writes hand-offs for the host command.
+    #[error("nothing writes hand-offs here")]
+    NoHandOffWriter,
     /// No run of that id is known.
     #[error("no run {run}")]
     NoRun { run: String },

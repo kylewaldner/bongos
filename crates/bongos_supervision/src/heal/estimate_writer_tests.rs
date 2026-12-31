@@ -1,8 +1,8 @@
-//! The estimate writer over synthetic ledger rows and an in-memory store. Every time is an offset
-//! from an injected clock; nothing reads the system time, sleeps or touches a file.
+//! The estimate writer over synthetic ledger rows of the shared engine fake and the shared
+//! in-memory store. Every time is an offset from an injected clock; nothing reads the system
+//! time, sleeps or touches a file.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bongos_supervision_model::estimate::{
     Estimate, EstimateParams, EstimateSource, dismissed_key, estimate_key,
@@ -12,12 +12,11 @@ use bongos_unattended_model::ledger::{JobOutcome, JobRow};
 use bongos_workflow_model::record::Tokens;
 use chrono::{DateTime, SecondsFormat, TimeZone as _, Utc};
 
-use crate::core::heal_error::HealError;
 use crate::core::heal_store::{HealOp, HealStore, json_of, json_value};
-use crate::heal::estimate_writer::{
-    EstimateWriter, JobHistory, history_of, lane_kind_of, read_entries,
-};
+use crate::heal::estimate_writer::{EstimateWriter, history_of, lane_kind_of, read_entries};
+use crate::heal::heal_coordinator_tests::{FakeStore as Store, PROJECT};
 use crate::router::router_store::SUPERVISION_NAMESPACE;
+use crate::test_support::FakeEngine;
 
 /// The clock of the tests: 2030 in Unix milliseconds, never compared with the system clock.
 const NOW: Timestamp = 1_900_000_000_000;
@@ -60,54 +59,14 @@ fn row(run: &str, lane: Option<&str>, minutes: i64, ended_ago: i64) -> JobRow {
     }
 }
 
-#[derive(Default)]
-struct Store(Mutex<BTreeMap<(String, String), toml::Value>>);
-
-impl HealStore for Store {
-    fn scan(&self, namespace: &str, prefix: &str) -> Result<Vec<(String, toml::Value)>, HealError> {
-        Ok(self
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|((ns, key), _)| ns == namespace && key.starts_with(prefix))
-            .map(|((_, key), value)| (key.clone(), value.clone()))
-            .collect())
-    }
-
-    fn commit(&self, ops: &[HealOp]) -> Result<(), HealError> {
-        let mut rows = self.0.lock().unwrap();
-        for op in ops {
-            match op {
-                HealOp::Put {
-                    namespace,
-                    key,
-                    value,
-                } => {
-                    rows.insert((namespace.to_string(), key.clone()), value.clone());
-                }
-                HealOp::Delete { namespace, key } => {
-                    rows.remove(&(namespace.to_string(), key.clone()));
-                }
-                HealOp::SetJobCommit { .. } => {}
-            }
-        }
-        Ok(())
-    }
-}
-
-struct Ledger(Vec<JobRow>);
-
-impl JobHistory for Ledger {
-    fn jobs(&self) -> Result<Vec<JobRow>, String> {
-        Ok(self.0.clone())
-    }
-}
-
+/// The writer of project `PROJECT` over `store`, with the ledger's rows `rows`.
 fn writer(store: &Arc<Store>, rows: Vec<JobRow>, enabled: bool) -> EstimateWriter {
+    let engine = FakeEngine::default();
+    engine.set(|answers| answers.jobs = rows);
     EstimateWriter::new(
+        PROJECT,
         store.clone(),
-        Arc::new(Ledger(rows)),
+        Arc::new(engine),
         Arc::new(EstimateParams::default),
         Arc::new(|| NOW),
         Arc::new(move || enabled),

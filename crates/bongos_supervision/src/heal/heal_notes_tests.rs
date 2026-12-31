@@ -31,7 +31,6 @@ use crate::heal::heal_landing_tests::{
     CAUSE, CHANGE, HEAL_RUN, KEY, check, drive, ended, event, fix, healing, log_rows,
     passing_tests, review, triage,
 };
-use crate::heal::heal_notes::HealLearning;
 use crate::heal::heal_rows::{HealChangeKind, HealChangeRow, change_key};
 use crate::heal::heal_seams::RunFacts;
 use crate::heal::heal_starter::pass_limits;
@@ -48,18 +47,29 @@ pub(crate) struct Learning {
     pub(crate) attached: Mutex<Vec<(String, String)>>,
 }
 
-impl HealLearning for Learning {
-    fn master_notes(&self, _project: &str, path: &str) -> Result<Option<String>, String> {
+impl Learning {
+    fn master_notes(&self, path: &str) -> Result<Option<String>, HealError> {
         assert_eq!(path, NOTES_PATH);
         Ok(self.master.lock().unwrap().clone())
     }
 
-    fn attach_to_failure(&self, _project: &str, run: &str, text: &str) -> Result<(), String> {
+    fn attach_to_failure(&self, run: &str, text: &str) -> Result<(), HealError> {
         self.attached
             .lock()
             .unwrap()
             .push((run.to_string(), text.to_string()));
         Ok(())
+    }
+
+    /// Answers the notes on master and the attached notes of `project`.
+    pub(crate) fn hook_into(self: &Arc<Self>, project: &FakeProject) {
+        let (notes, attaches) = (self.clone(), self.clone());
+        project.hook(|hooks| {
+            hooks.master_notes = Some(Arc::new(move |path| notes.master_notes(path)));
+            hooks.attach_to_failure = Some(Arc::new(move |run, text| {
+                attaches.attach_to_failure(run, text)
+            }));
+        });
     }
 }
 
@@ -191,12 +201,13 @@ fn arm(mut fixture: Fixture) -> Armed {
         fail: Mutex::new(None),
     });
     copies.hook_into(&fixture.project);
+    learning.hook_into(&fixture.project);
     fixture.coordinator = fixture
         .coordinator_over(CoordinatorSeams {
             landing: landing.clone(),
             ..fixture.seams()
         })
-        .with_learning(learning.clone());
+        .with_learning();
     Armed {
         fixture,
         landing,
@@ -517,7 +528,8 @@ fn a_persons_landed_edit_is_in_the_next_brief_and_the_oldest_entries_are_compact
     *armed.learning.master.lock().unwrap() = Some(edited);
     let fakes = Fakes::new(Some(TABLE));
     fakes.brief(|input| input.notes = "a stale copy".into());
-    let starter = fakes.starter().with_learning(armed.learning);
+    armed.learning.hook_into(&fakes.project);
+    let starter = fakes.starter().with_learning();
     let brief = starter.brief(PROJECT, &heal());
     assert!(
         brief.contains("a person: never rename the summary field"),

@@ -497,13 +497,13 @@ impl Coordinator {
     /// Adds "landed after the run was cancelled: <commit>" to the heal's notes entry, filed as a
     /// notes change. Never fails the caller: an error is logged.
     fn file_landed_after_cancel(&self, heal: &ActiveHeal, commit: &str) {
-        let Some(learning) = self.learning.clone() else {
+        if !self.learning {
             return;
-        };
+        }
         let line = format!("- {LANDED_AFTER_CANCEL}: {commit}");
         let name = format!("{}-notes-landed", heal.heal_id);
         let heal_id = heal.heal_id.clone();
-        if let Err(error) = self.land_notes_with(&learning, heal, &name, move |notes| {
+        if let Err(error) = self.land_notes_with(heal, &name, move |notes| {
             add_to_entry(notes, &heal_id, line)
         }) {
             log::error!(

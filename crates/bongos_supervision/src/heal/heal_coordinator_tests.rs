@@ -25,7 +25,7 @@ use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_v
 use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal::heal_coordinator::{BUDGET_PREFIX, Coordinator, CoordinatorSeams, Outcome};
 use crate::heal::heal_landing_tests::FakeLanding;
-use crate::heal::heal_seams::{JobHeals, NoDefinitionEdit, RunFacts, SharedHealBudget};
+use crate::heal::heal_seams::{RunFacts, SharedHealBudget};
 use crate::router::router_seams::{InboxAlert, InboxSink};
 use crate::router::router_store::SUPERVISION_NAMESPACE;
 use crate::test_support::{FakeEngine, FakeProject};
@@ -301,9 +301,11 @@ impl Recorder {
         Ok(())
     }
 
-    /// Answers `project`'s working copies and `engine`'s cancel, retry, revise and cost.
+    /// Answers `project`'s working copies and `engine`'s cancel, retry, revise, cost and heal
+    /// counts.
     fn hook_into(self: &Arc<Self>, project: &FakeProject, engine: &FakeEngine) {
-        let (copies, cancels, retries, revises, costs) = (
+        let (copies, cancels, retries, revises, costs, heals) = (
+            self.clone(),
             self.clone(),
             self.clone(),
             self.clone(),
@@ -324,6 +326,7 @@ impl Recorder {
                 revises.revise(run, key, comment)
             }));
             hooks.cost_usd = Some(Arc::new(move |_run| costs.cost_usd()));
+            hooks.set_heals = Some(Arc::new(move |job, count| heals.set_heals(job, count)));
         });
     }
 }
@@ -346,13 +349,9 @@ impl Recorder {
     }
 }
 
-impl JobHeals for Recorder {
-    fn set_heals(
-        &self,
-        _project: &str,
-        job: &str,
-        heals: u32,
-    ) -> Result<(), crate::core::heal_error::HealError> {
+impl Recorder {
+    /// Takes a job's heal count.
+    fn set_heals(&self, job: &str, heals: u32) -> Result<(), HealError> {
         self.heals.lock().unwrap().push((job.to_string(), heals));
         Ok(())
     }
@@ -522,8 +521,6 @@ impl Fixture {
                     project: project.clone(),
                     engine: engine.clone(),
                     inbox: recorder.clone(),
-                    jobs: recorder.clone(),
-                    definitions: Arc::new(NoDefinitionEdit),
                     landing: landing.clone(),
                     roll: roll.clone(),
                     rerun: recorder.clone(),
@@ -552,8 +549,6 @@ impl Fixture {
             project: self.project.clone(),
             engine: self.engine.clone(),
             inbox: self.recorder.clone(),
-            jobs: self.recorder.clone(),
-            definitions: Arc::new(NoDefinitionEdit),
             landing: self.landing.clone(),
             roll: self.roll.clone(),
             rerun: self.recorder.clone(),

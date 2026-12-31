@@ -22,6 +22,7 @@ use bongos_supervision_model::heal::ActiveHeal;
 use bongos_supervision_model::roll::{RerunRow, StopRow};
 use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::snapshot::Timestamp;
+use bongos_unattended_model::ledger::JobRow;
 use bongos_unattended_model::routing::RoutingTable;
 use bongos_work_model::Author;
 use bongos_workflow::StartRequest;
@@ -205,6 +206,12 @@ pub trait ProjectPort: Send + Sync {
     /// Appends `text` to the failure detail of `run`.
     fn attach_to_failure(&self, project: &str, run: &str, text: &str) -> Result<(), HealError>;
 
+    // The hand-off.
+
+    /// Gathers the project's state, writes the hand-off on behalf of the `hand_off` host command
+    /// and returns its path; [`HealError::NoHandOffWriter`] where nothing writes hand-offs.
+    fn write_hand_off(&self, project: &str) -> Result<PathBuf, HealError>;
+
     // Briefs.
 
     /// What the brief of `heal` is made of.
@@ -300,6 +307,8 @@ pub trait EnginePort: Send + Sync {
     fn cost_usd(&self, project: &str, run: &str) -> f64;
     /// Sets the heal count of `job` in the ledger.
     fn set_heals(&self, project: &str, job: &str, heals: u32) -> Result<(), HealError>;
+    /// The ledger's job rows, every lane's.
+    fn job_history(&self, project: &str) -> Result<Vec<JobRow>, HealError>;
 
     // Stopping tries.
 

@@ -42,6 +42,7 @@ use bongos_supervision_model::protected::{PROJECT_ADDITIONS_FILE, ProtectedSecti
 use bongos_supervision_model::roll::{RerunRow, StopRow};
 use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::snapshot::Snapshot;
+use bongos_unattended_model::ledger::JobRow;
 use bongos_unattended_model::routing::RoutingTable;
 use bongos_work::OpenProjectRepos;
 use bongos_work_model::Author;
@@ -69,12 +70,9 @@ use crate::heal::heal_check::{CheckContext, CheckTrees, HealCheckWork};
 use crate::heal::heal_coordinator::{Coordinator, CoordinatorSeams, DEFAULT_OVERRUN_INTERVAL_MS};
 use crate::heal::heal_handoff::TryEnd;
 use crate::heal::heal_landing::{ChangeNow, HealChange, HealLandingSeam, HealRunRecord};
-use crate::heal::heal_notes::HealLearning;
 use crate::heal::heal_recovery::{HealRecovery, HealerCopy};
 use crate::heal::heal_rows::change_digest;
-#[cfg(test)]
-use crate::heal::heal_seams::NoDefinitionEdit;
-use crate::heal::heal_seams::{JobHeals, QueuedStallStops, RunFacts, SharedHealBudget};
+use crate::heal::heal_seams::{QueuedStallStops, RunFacts, SharedHealBudget};
 use crate::heal::heal_starter::{HEAL_WORKFLOW, HealFailure, HealRunSeams, HealRunStarter};
 use crate::router::notices::NoticeFanout;
 use crate::router::router_seams::FixQueueFiler;
@@ -493,7 +491,6 @@ impl HealContext {
         let repo = self.repo(project)?;
         let writer = repo.state()?.writer()?.clone();
         let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer.clone()));
-        let learning = Arc::new(RepoLearning(self.clone()));
         let context = self.clone();
         // A heal notice reaches the alert rows, `notices.md`, the desktop when no window is
         // attached, and the inbox while it is on.
@@ -511,9 +508,6 @@ impl HealContext {
             project: ports.clone(),
             engine: ports,
             inbox: Arc::new(notices),
-            jobs: Arc::new(self.ledger(&repo, writer)),
-            #[cfg(test)]
-            definitions: Arc::new(NoDefinitionEdit),
             landing: Arc::new(RepoLanding(self.clone())),
             roll: Arc::new(HubRoll(self.clone())),
             rerun: Arc::new(QueuedRerun(self.clone())),
@@ -525,7 +519,7 @@ impl HealContext {
             seams,
             crate::watch::supervision_participant::system_clock(),
         )
-        .with_learning(learning)
+        .with_learning()
         .with_recovery(Arc::new(RepoRecovery(self.clone())))
         .with_overrun_interval(self.overrun_interval_ms());
         Some(Arc::new(coordinator))
@@ -801,22 +795,19 @@ impl HealContext {
         let Some(record) = engine.lifecycle().record(run).cloned() else {
             return;
         };
-        let Some((repo, writer)) = self.repo(project).and_then(|repo| {
-            let writer = repo.state()?.writer().cloned()?;
-            Some((repo, writer))
-        }) else {
+        let Some(writer) = self
+            .repo(project)
+            .and_then(|repo| repo.state()?.writer().cloned())
+        else {
             return;
         };
-        let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer.clone()));
+        let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer));
         let params = self.clone();
         let enabled = self.clone();
         let estimates = EstimateWriter::new(
+            project,
             store.clone(),
-            Arc::new(bongos_unattended::ledger_for_repo(
-                &repo,
-                writer,
-                cx.background_executor(),
-            )),
+            Arc::new(HealPorts::new(self.clone())),
             Arc::new(move || params.settings().estimate_params.unwrap_or_default()),
             crate::watch::supervision_participant::system_clock(),
             Arc::new(move || enabled.supervision_on()),
@@ -1385,32 +1376,8 @@ fn abandon(repo: &ProjectRepo, change_id: &str) -> Result<(), HealError> {
     }
 }
 
-/// Notes on master, and the notes attached to a failed run.
-struct RepoLearning(Arc<HealContext>);
-
 /// The file in a run's attempt folder the notes filed for its failure are appended to.
 pub(crate) const FAILURE_NOTES_FILE: &str = "heal-notes.md";
-
-impl HealLearning for RepoLearning {
-    fn master_notes(&self, project: &str, path: &str) -> Result<Option<String>, String> {
-        Ok(HealPorts::new(self.0.clone()).master_notes(project, path)?)
-    }
-
-    fn attach_to_failure(&self, _project: &str, run: &str, text: &str) -> Result<(), String> {
-        let dir = self
-            .0
-            .engine()
-            .and_then(|engine| engine.lifecycle().current_attempt_dir(run))
-            .ok_or_else(|| format!("run {run} has no attempt folder here"))?;
-        use std::io::Write as _;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join(FAILURE_NOTES_FILE))
-            .and_then(|mut file| writeln!(file, "{text}"))
-            .map_err(|error| format!("attaching the notes to {run}: {error}"))
-    }
-}
 
 /// The healer's working copies at a restart.
 pub(crate) struct RepoRecovery(pub(crate) Arc<HealContext>);
@@ -1783,7 +1750,7 @@ impl ProjectPort for HealPorts {
         DefinitionBounds(self.context.clone()).effective(project, workflow)
     }
 
-    /// The app has no edit of a definition's `[heal] enabled` yet, like the coordinator's seam.
+    /// The app has no edit of a definition's `[heal] enabled` yet.
     fn toggle_heal(&self, _project: &str, _workflow: &str) -> Result<bool, HealError> {
         Err(HealError::DefinitionEditUnavailable)
     }
@@ -1855,10 +1822,25 @@ impl ProjectPort for HealPorts {
         Ok(definition_at(&repo, &commit, path))
     }
 
-    fn attach_to_failure(&self, project: &str, run: &str, text: &str) -> Result<(), HealError> {
-        RepoLearning(self.context.clone())
-            .attach_to_failure(project, run, text)
-            .map_err(relayed)
+    /// The host command writes the hand-off itself (it needs the app), so nothing here does.
+    fn write_hand_off(&self, _project: &str) -> Result<PathBuf, HealError> {
+        Err(HealError::NoHandOffWriter)
+    }
+
+    /// Appends to [`FAILURE_NOTES_FILE`] of the run's current attempt folder.
+    fn attach_to_failure(&self, _project: &str, run: &str, text: &str) -> Result<(), HealError> {
+        let dir = self
+            .context
+            .engine()
+            .and_then(|engine| engine.lifecycle().current_attempt_dir(run))
+            .ok_or_else(|| relayed(format!("run {run} has no attempt folder here")))?;
+        use std::io::Write as _;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(FAILURE_NOTES_FILE))
+            .and_then(|mut file| writeln!(file, "{text}"))
+            .map_err(|error| relayed(format!("attaching the notes to {run}: {error}")))
     }
 
     /// The brief's facts: the failure record and the paths of the run's evidence, and the heal
@@ -2049,7 +2031,7 @@ impl EnginePort for HealPorts {
             project: ports.clone(),
             engine: ports,
         })
-        .with_learning(Arc::new(RepoLearning(self.context.clone())));
+        .with_learning();
         QueuedHealStart {
             starter,
             context: self.context.clone(),
@@ -2137,7 +2119,14 @@ impl EnginePort for HealPorts {
     fn set_heals(&self, project: &str, job: &str, heals: u32) -> Result<(), HealError> {
         let repo = self.repo(project)?;
         let writer = self.writer(project)?;
-        JobHeals::set_heals(&self.context.ledger(&repo, writer), project, job, heals)
+        self.context.ledger(&repo, writer).set_heals(job, heals)?;
+        Ok(())
+    }
+
+    fn job_history(&self, project: &str) -> Result<Vec<JobRow>, HealError> {
+        let repo = self.repo(project)?;
+        let writer = self.writer(project)?;
+        Ok(self.context.ledger(&repo, writer).jobs(None)?)
     }
 
     fn stop_stalled(&self, project: &str, run_id: &str, node_key: &str) -> Result<(), HealError> {

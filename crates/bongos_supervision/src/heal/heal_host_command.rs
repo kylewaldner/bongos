@@ -14,7 +14,7 @@ use settings::Settings as _;
 use crate::SupervisionSettings;
 use crate::core::heal_hub::{HealHub, HealHubGlobal};
 use crate::heal::heal_command_engine::{
-    HealCommand, OFF_MESSAGE, SUPERVISION_COMMAND_NAMESPACE, apply_with,
+    HealCommand, OFF_MESSAGE, SUPERVISION_COMMAND_NAMESPACE, apply,
 };
 use crate::heal::heal_coordinator::Coordinator;
 
@@ -66,7 +66,9 @@ fn handle(
             HealCommand::OverrunDismiss { .. } if !peer.may_attest_person() => {
                 bail!("only a person at a window dismisses an overrun");
             }
-            HealCommand::HandOff if hub.hand_off().is_none() => {
+            // Writing the hand-off reads the app, so it is written here, not by the project
+            // port's `write_hand_off`.
+            HealCommand::HandOff => {
                 let path = crate::supervision_source::write_hand_off_of(&project, cx)?;
                 return Ok(json!({
                     "message": format!("Hand-off written to {}", path.display()),
@@ -78,8 +80,7 @@ fn handle(
         let coordinator = hub
             .coordinator_of::<Coordinator>(&project)
             .ok_or_else(|| anyhow!("this process does not hold the writer of project {project}"))?;
-        let hand_off = hub.hand_off();
-        let message = apply_with(&command, &coordinator, hand_off.as_deref())?;
+        let message = apply(&command, &coordinator)?;
         let path = message.strip_prefix("Hand-off written to ");
         Ok(json!({ "message": message, "path": path }))
     })();

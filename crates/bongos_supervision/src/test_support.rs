@@ -17,6 +17,7 @@ use bongos_supervision_model::roll::{RerunRow, StopRow};
 use bongos_supervision_model::router::{AlertRow, AlertState, RoutedTo};
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Severity, Target, To};
+use bongos_unattended_model::ledger::JobRow;
 use bongos_unattended_model::routing::RoutingTable;
 use bongos_work_model::Author;
 use bongos_workflow::StartRequest;
@@ -226,6 +227,12 @@ pub(crate) struct ProjectHooks {
     pub abandon_copy: Option<Arc<dyn Fn(&str) -> Result<(), HealError> + Send + Sync>>,
     /// `put_run_file(name, file, text)`.
     pub put_run_file: Option<Arc<dyn Fn(&str, &str, &str) -> Result<(), HealError> + Send + Sync>>,
+    /// `master_notes(path)`.
+    pub master_notes: Option<Arc<dyn Fn(&str) -> Result<Option<String>, HealError> + Send + Sync>>,
+    /// `attach_to_failure(run, text)`.
+    pub attach_to_failure: Option<Arc<dyn Fn(&str, &str) -> Result<(), HealError> + Send + Sync>>,
+    /// `write_hand_off(project)`; without it nothing writes hand-offs.
+    pub write_hand_off: Option<Arc<dyn Fn(&str) -> Result<PathBuf, HealError> + Send + Sync>>,
 }
 
 /// The shared fake of [`ProjectPort`]: records every call in order and answers from its
@@ -576,12 +583,27 @@ impl ProjectPort for FakeProject {
     fn master_notes(&self, project: &str, path: &str) -> Result<Option<String>, HealError> {
         self.calls.push("master_notes", &[project, path]);
         self.refusals.check("master_notes")?;
+        if let Some(notes) = self.hooks().master_notes {
+            return notes(path);
+        }
         Ok(self.answers().notes.get(path).cloned())
     }
 
     fn attach_to_failure(&self, project: &str, run: &str, text: &str) -> Result<(), HealError> {
         self.calls.push("attach_to_failure", &[project, run, text]);
-        self.refusals.check("attach_to_failure")
+        self.refusals.check("attach_to_failure")?;
+        match self.hooks().attach_to_failure {
+            Some(attach) => attach(run, text),
+            None => Ok(()),
+        }
+    }
+
+    fn write_hand_off(&self, project: &str) -> Result<PathBuf, HealError> {
+        self.calls.push("write_hand_off", &[project]);
+        match self.hooks().write_hand_off {
+            Some(write) => write(project),
+            None => Err(HealError::NoHandOffWriter),
+        }
     }
 
     fn brief_input(&self, project: &str, heal: &ActiveHeal) -> BriefInput {
@@ -735,6 +757,8 @@ pub(crate) struct EngineAnswers {
     pub dispatcher: Option<DispatcherRecord>,
     /// Some lane is still running; while false every lane is at rest.
     pub lanes_moving: bool,
+    /// The ledger's job rows.
+    pub jobs: Vec<JobRow>,
 }
 
 /// What a test makes a [`FakeEngine`] do in place of its table answers: each hook, when set, is
@@ -761,6 +785,8 @@ pub(crate) struct EngineHooks {
     pub revise: Option<Arc<dyn Fn(&str, &str, &str) -> Result<(), HealError> + Send + Sync>>,
     /// `cost_usd(run)`.
     pub cost_usd: Option<Arc<dyn Fn(&str) -> f64 + Send + Sync>>,
+    /// `set_heals(job, heals)`.
+    pub set_heals: Option<Arc<dyn Fn(&str, u32) -> Result<(), HealError> + Send + Sync>>,
 }
 
 /// The shared fake of [`EnginePort`]: records every call in order and answers from its
@@ -927,7 +953,16 @@ impl EnginePort for FakeEngine {
     fn set_heals(&self, project: &str, job: &str, heals: u32) -> Result<(), HealError> {
         self.calls
             .push("set_heals", &[project, job, &heals.to_string()]);
+        if let Some(set) = self.hooks().set_heals {
+            return set(job, heals);
+        }
         self.refusals.check("set_heals")
+    }
+
+    fn job_history(&self, project: &str) -> Result<Vec<JobRow>, HealError> {
+        self.calls.push("job_history", &[project]);
+        self.refusals.check("job_history")?;
+        Ok(self.answers().jobs.clone())
     }
 
     fn stop_stalled(&self, project: &str, run_id: &str, node_key: &str) -> Result<(), HealError> {

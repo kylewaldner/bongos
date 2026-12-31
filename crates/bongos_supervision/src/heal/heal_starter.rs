@@ -19,7 +19,7 @@ use bongos_workflow::{RunTree, StartRequest};
 use bongos_workflow_model::{InputValue, NodeTier, PassLimit, record::StartedBy};
 
 use crate::core::ports::{EnginePort, ProjectPort};
-use crate::heal::heal_notes::{HealLearning, notes_file};
+use crate::heal::heal_notes::notes_file;
 
 /// The shipped workflow a heal runs.
 pub(crate) const HEAL_WORKFLOW: &str = "heal";
@@ -106,20 +106,21 @@ pub(crate) struct HealRunSeams {
 /// Starts the `heal` workflow.
 pub(crate) struct HealRunStarter {
     seams: HealRunSeams,
-    learning: Option<Arc<dyn HealLearning>>,
+    /// The brief holds the notes on master, read through the project port.
+    learning: bool,
 }
 
 impl HealRunStarter {
     pub fn new(seams: HealRunSeams) -> Self {
         Self {
             seams,
-            learning: None,
+            learning: false,
         }
     }
 
     /// The brief holds the notes as master has them now (a person's landed edit included).
-    pub fn with_learning(mut self, learning: Arc<dyn HealLearning>) -> Self {
-        self.learning = Some(learning);
+    pub fn with_learning(mut self) -> Self {
+        self.learning = true;
         self
     }
 
@@ -212,10 +213,10 @@ impl HealRunStarter {
         input.class_by_person = heal.edit_by.clone();
         input.recurring = heal.recurring;
         input.overrun = crate::heal::heal_overrun::overrun_brief(heal);
-        if let Some(learning) = &self.learning {
+        if self.learning {
             let effective = self.seams.project.effective_heal(project, &heal.workflow);
             let path = notes_file(&effective, &heal.workflow);
-            match learning.master_notes(project, &path) {
+            match self.seams.project.master_notes(project, &path) {
                 Ok(text) => input.notes = text.unwrap_or_default(),
                 Err(error) => log::error!(
                     "supervision: reading the notes {path} from master for {}: {error}",

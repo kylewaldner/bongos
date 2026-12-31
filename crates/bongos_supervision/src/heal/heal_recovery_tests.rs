@@ -224,12 +224,13 @@ fn coordinator(
     repo: &Arc<Repo>,
 ) -> Coordinator {
     repo.hook_into(&fixture.project);
+    learning.hook_into(&fixture.project);
     fixture
         .coordinator_over(CoordinatorSeams {
             landing: landing.clone(),
             ..fixture.seams()
         })
-        .with_learning(learning.clone())
+        .with_learning()
         .with_recovery(repo.clone())
 }
 
