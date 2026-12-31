@@ -1,6 +1,6 @@
 //! The app's wiring of the writer side of supervision: the [`SupervisionParticipant`] over the
 //! projects open in this process ([`EngineSnapshotSource`]), with the alert router installed (its
-//! healer and healing policy the heal coordinators of [`crate::heal_wiring`]), and
+//! healer and healing policy the heal coordinators of [`crate::heal::heal_wiring`]), and
 //! the workflow-run lifecycle events that feed the router (`on_run_failed`, `on_job_ended`).
 //!
 //! [`init_writer`] is called by the window app and by the engine host, never by the watcher host.
@@ -45,11 +45,11 @@ use futures::channel::mpsc;
 use gpui::{App, Global};
 use settings::Settings as _;
 
-use crate::estimate_writer::read_entries;
-use crate::heal_error::HealError;
-use crate::heal_hub::HealHubGlobal;
-use crate::heal_store::StateWriterHealStore;
-use crate::heal_wiring::{HealContext, MainQueue};
+use crate::heal::estimate_writer::read_entries;
+use crate::heal::heal_error::HealError;
+use crate::heal::heal_hub::HealHubGlobal;
+use crate::heal::heal_store::StateWriterHealStore;
+use crate::heal::heal_wiring::{HealContext, MainQueue};
 use crate::roll::roll_rollout::INBOX_SOURCE;
 use crate::router::alert_router::RouterSeams;
 use crate::router::router_seams::{
@@ -843,8 +843,8 @@ pub fn init_writer(window: bool, cx: &mut App) {
     // their roll coordinators answer the lanes, `roll:` commands and heal reruns
     // (`crate::roll::roll_wiring`), installed before any lanes are made.
     // The window flag is set before `install`, whose background coordinator build reads it once.
-    crate::heal_wiring::HealContext::global(cx).set_window(window);
-    let context = crate::heal_wiring::install(cx);
+    crate::heal::heal_wiring::HealContext::global(cx).set_window(window);
+    let context = crate::heal::heal_wiring::install(cx);
     // The fix queue follows the hosted settings: remade each time they are read (and differ).
     let fix_queue = Arc::new(HostedFixQueue::default());
     fix_queue.refresh_open(cx);

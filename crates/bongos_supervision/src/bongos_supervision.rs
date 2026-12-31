@@ -9,25 +9,9 @@
 
 pub mod compatibility_mark;
 pub mod declaration_edit;
-pub mod estimate_writer;
-pub mod hand_off;
 pub mod heal;
-pub mod heal_command_engine;
-pub mod heal_error;
-pub mod heal_exporter;
-pub mod heal_handoff;
-pub mod heal_host_command;
-pub mod heal_hub;
-pub mod heal_notes;
-pub mod heal_rows;
-pub mod heal_seams;
-pub mod heal_starter;
-pub mod heal_store;
-pub mod heal_wiring;
-pub mod progress_input;
 pub mod roll;
 pub mod router;
-pub mod run_tests;
 pub mod sections;
 pub mod settings_rows;
 pub mod supervision_folders;
@@ -49,27 +33,9 @@ mod default_settings_tests;
 #[cfg(test)]
 mod desktop_notify_tests;
 #[cfg(test)]
-mod estimate_writer_tests;
-#[cfg(test)]
-mod hand_off_tests;
-#[cfg(test)]
-mod heal_command_engine_tests;
-#[cfg(test)]
-mod heal_exporter_tests;
-#[cfg(test)]
-mod heal_notes_tests;
-#[cfg(test)]
-mod heal_starter_tests;
-#[cfg(test)]
-mod heal_wiring_tests;
-#[cfg(test)]
 mod hosted_watch_tests;
 #[cfg(test)]
 mod perf_tests;
-#[cfg(test)]
-mod progress_input_tests;
-#[cfg(test)]
-mod run_tests_tests;
 #[cfg(test)]
 mod sections_tests;
 #[cfg(test)]
@@ -93,26 +59,26 @@ pub use bongos_supervision_model;
 pub use compatibility_mark::{
     COMPATIBILITY_MARK_CHECK, CompatibilityMarkCheck, compatibility_mark_outcome,
 };
-pub use hand_off::{HandOffInput, HandOffRun, OpenDecision};
+pub use heal::hand_off::{HandOffInput, HandOffRun, OpenDecision};
 pub use heal::heal_approval::{
     HEALER_NOTES_HOOK, HEALER_PROTECTED_HOOK, HEALER_REVIEW_HOOK, Switch, heal_hooks,
     register_heal_hooks,
 };
+pub use heal::heal_command_engine::{HealCommand, apply_with};
 pub use heal::heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
+pub use heal::heal_exporter::HealExporter;
 pub use heal::heal_guard::{HealGuard, register_heal_guard};
-pub use heal::heal_tiers::{HEAL_TIERS_CHECK, HealTiers, HealTree, heal_tier_problems};
-pub use heal::heal_triage::TriageOutcome;
-pub use heal_command_engine::{HealCommand, apply_with};
-pub use heal_exporter::HealExporter;
-pub use heal_hub::{HealHub, HealHubGlobal};
-pub use heal_rows::{
+pub use heal::heal_hub::{HealHub, HealHubGlobal};
+pub use heal::heal_rows::{
     HEAL_NAMESPACE, HealChangeKind, HealChangeRow, HealReviewRow, HealRows, ProjectStateRows,
     change_digest, change_key, review_key,
 };
-pub use heal_starter::{
+pub use heal::heal_starter::{
     HEAL_WORKFLOW, HealEngine, HealFailure, HealFailures, HealProject, HealRouting, HealRunSeams,
     HealRunStarter, HealWorkingCopies,
 };
+pub use heal::heal_tiers::{HEAL_TIERS_CHECK, HealTiers, HealTree, heal_tier_problems};
+pub use heal::heal_triage::TriageOutcome;
 pub use roll::roll_coordinator::{
     Applied, HandStartedRuns, NoHandStartedRuns, RollCoordinator, RollJobHook, RollNotices,
     RollPolicy, RollRouting, RollSeams, install_roll,
@@ -215,7 +181,7 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     bongos_lanes::github_host::set_pass_watch(std::rc::Rc::new(hosted_watch_rules), cx);
     register_heal_hooks(
         &switch,
-        Arc::new(heal_rows::ProjectStateRows::of_this_machine()),
+        Arc::new(heal::heal_rows::ProjectStateRows::of_this_machine()),
         cx,
     );
     register_unattended_protected(cx);
@@ -223,10 +189,10 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     HealExporter::register(&switch);
     // The check works in the heal run's working copy of a project this process holds the writer
     // of, read through the app's heal wiring.
-    let heal = heal_wiring::HealContext::global(cx);
-    heal::heal_check::register_heal_check(Arc::new(heal_wiring::RepoHealCheck(heal)), cx);
-    heal_host_command::install(cx);
-    progress_input::register(cx);
+    let heal = heal::heal_wiring::HealContext::global(cx);
+    heal::heal_check::register_heal_check(Arc::new(heal::heal_wiring::RepoHealCheck(heal)), cx);
+    heal::heal_host_command::install(cx);
+    heal::progress_input::register(cx);
     test_mode::install(cx);
     (check, switch)
 }

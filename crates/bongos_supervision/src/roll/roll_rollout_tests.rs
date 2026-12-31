@@ -21,8 +21,8 @@ use futures::channel::mpsc;
 use gpui::{App, Task, TestAppContext};
 use tempfile::TempDir;
 
-use crate::heal_seams::RunFacts;
-use crate::heal_store::HealOp;
+use crate::heal::heal_seams::RunFacts;
+use crate::heal::heal_store::HealOp;
 use crate::roll::roll_coordinator_tests::{
     Bench, DEFINITION, LANES, LIVE_PROMPTS, NOW, PROMPT, Roll, bare_roll, use_of,
 };

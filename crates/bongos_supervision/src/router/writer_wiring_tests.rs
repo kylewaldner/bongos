@@ -167,7 +167,7 @@ fn an_engine_host_wires_the_writer_and_serves_the_host_command_without_a_window(
 ) {
     use bongos_engine_host::HostCommands;
 
-    use crate::heal_command_engine::SUPERVISION_COMMAND_NAMESPACE;
+    use crate::heal::heal_command_engine::SUPERVISION_COMMAND_NAMESPACE;
 
     settings(false, cx);
     let project = open_project(cx);

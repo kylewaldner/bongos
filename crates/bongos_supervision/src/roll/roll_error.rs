@@ -1,6 +1,6 @@
 //! The typed error of the roll commands.
 
-use crate::heal_error::HealError;
+use crate::heal::heal_error::HealError;
 
 /// Why a roll command could not run.
 #[derive(Debug, thiserror::Error)]
@@ -80,7 +80,7 @@ mod tests {
     use bongos_supervision_model::compat::Mark;
 
     use super::RollError;
-    use crate::heal_error::HealError;
+    use crate::heal::heal_error::HealError;
 
     #[test]
     fn heal_renders_like_the_inner_error() {

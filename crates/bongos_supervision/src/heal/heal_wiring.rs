@@ -51,26 +51,26 @@ use gpui::{App, AppContext as _, Global};
 use settings::{Settings as _, SettingsStore};
 
 use crate::SupervisionSettings;
-use crate::estimate_writer::EstimateWriter;
+use crate::heal::estimate_writer::EstimateWriter;
 use crate::heal::heal_check::{CheckContext, CheckTrees, HealCheckWork};
 use crate::heal::heal_coordinator::{Coordinator, CoordinatorSeams};
+use crate::heal::heal_error::HealError;
+use crate::heal::heal_handoff::TryEnd;
+use crate::heal::heal_hub::{HealHub, HealHubGlobal};
 use crate::heal::heal_landing::{ChangeNow, HealChange, HealLandingSeam, HealRunRecord};
+use crate::heal::heal_notes::HealLearning;
 use crate::heal::heal_recovery::{HealRecovery, HealerCopy};
 use crate::heal::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
-use crate::heal_error::HealError;
-use crate::heal_handoff::TryEnd;
-use crate::heal_hub::{HealHub, HealHubGlobal};
-use crate::heal_notes::HealLearning;
-use crate::heal_rows::change_digest;
-use crate::heal_seams::{
+use crate::heal::heal_rows::change_digest;
+use crate::heal::heal_seams::{
     HealBoundsSource, HealBudgets, HealStart, NoDefinitionEdit, OverrunFiring, OverrunSeams,
     OverrunStops, QueuedStallStops, RunFacts, RunFactsSource, SharedHealBudget,
 };
-use crate::heal_starter::{
+use crate::heal::heal_starter::{
     HEAL_WORKFLOW, HealBriefs, HealEngine, HealFailure, HealFailures, HealProject, HealRouting,
     HealRunSeams, HealRunStarter, HealWorkingCopies,
 };
-use crate::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
+use crate::heal::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
 use crate::router::notices::NoticeFanout;
 use crate::router::router_store::StateWriterStore;
 use crate::router::writer_wiring::{
@@ -1918,7 +1918,7 @@ impl HealLandingSeam for RepoLanding {
 /// The `heal-check` work over the project: the heal run's working copy, the protected section
 /// and compatibility declaration of master, the commit of the copy, and the healed workflow's
 /// tests, run in test mode on the copy's commit through the runner `workflow: run tests` uses
-/// ([`crate::run_tests`]), live cases skipped. A workflow with no `tests/` folder, or whose cases
+/// ([`crate::heal::run_tests`]), live cases skipped. A workflow with no `tests/` folder, or whose cases
 /// all lack a verdict, is reported untested (and its review raised a tier).
 pub struct RepoHealCheck(pub Arc<HealContext>);
 
@@ -2034,7 +2034,7 @@ impl HealCheckWork for RepoHealCheck {
     fn tests(&self, run: &str, copy: &Path, commit: &str, dir: &str) -> TestsReport {
         let definition_dir = copy
             .join(DEFINITIONS_DIR)
-            .join(crate::heal_starter::WORKFLOWS_DIR)
+            .join(crate::heal::heal_starter::WORKFLOWS_DIR)
             .join(dir);
         if !definition_dir
             .join(bongos_workflow::workflow_tests::TESTS_DIR)
@@ -2058,14 +2058,14 @@ impl HealCheckWork for RepoHealCheck {
         let (sender, receiver) = std::sync::mpsc::channel();
         let commit = commit.to_string();
         self.0.queue().run(move |cx| {
-            let made = crate::run_tests::TestsTarget::read(
+            let made = crate::heal::run_tests::TestsTarget::read(
                 &definition_dir,
                 project,
                 Some(commit),
-                &crate::run_tests::engine_dirs(cx),
+                &crate::heal::run_tests::engine_dirs(cx),
             )
             .and_then(|target| {
-                crate::run_tests::bench_for(&target, StartedBy::Healer, cx)
+                crate::heal::run_tests::bench_for(&target, StartedBy::Healer, cx)
                     .map(|bench| (target, bench))
             });
             sender.send(made).ok();
@@ -2075,8 +2075,8 @@ impl HealCheckWork for RepoHealCheck {
             Ok(Err(why)) => return no_verdict(why),
             Err(_) => return no_verdict("the app did not make a test bench".to_string()),
         };
-        match crate::run_tests::run_all(&mut bench, &target, StartedBy::Healer, true) {
-            Ok(results) => crate::run_tests::tests_report(results.as_deref()),
+        match crate::heal::run_tests::run_all(&mut bench, &target, StartedBy::Healer, true) {
+            Ok(results) => crate::heal::run_tests::tests_report(results.as_deref()),
             Err(why) => no_verdict(why),
         }
     }

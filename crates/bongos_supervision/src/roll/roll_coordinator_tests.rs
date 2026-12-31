@@ -32,10 +32,10 @@ use bongos_workflow_model::FailureClass;
 use gpui::{App, TestAppContext};
 use tempfile::TempDir;
 
+use crate::heal::heal_hub::HealHubGlobal;
 use crate::heal::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
-use crate::heal_hub::HealHubGlobal;
-use crate::heal_seams::{RunFacts, RunFactsSource};
-use crate::heal_store::{HealOp, HealStore, StateWriterHealStore};
+use crate::heal::heal_seams::{RunFacts, RunFactsSource};
+use crate::heal::heal_store::{HealOp, HealStore, StateWriterHealStore};
 use crate::roll::roll_coordinator::{
     HandStartedRuns, Landing, LandingDetails, PASSED_VERIFICATION_OFF, PASSED_VERIFIED, RollAlerts,
     RollCoordinator, RollJobHook, RollLanes, RollNotices, RollPolicy, RollRepo, RollSeams,
@@ -1125,7 +1125,7 @@ fn lane_row(roll: &Roll, lane: &str) -> LaneCommit {
     let rows = roll.store.scan("roll", &lane_key(lane)).unwrap();
     let json = rows
         .first()
-        .and_then(|(_, value)| crate::heal_store::json_of(value))
+        .and_then(|(_, value)| crate::heal::heal_store::json_of(value))
         .unwrap();
     LaneCommit::from_json(json).unwrap()
 }

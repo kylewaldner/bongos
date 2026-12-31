@@ -13,7 +13,7 @@ use bongos_supervision_model::router::{
     AlertRow, MuteRow, WakeMode, parse_alert_key, parse_mute_key, router_offset_key, wake_key,
 };
 
-use crate::heal_error::HealError;
+use crate::heal::heal_error::HealError;
 
 /// The `kv` namespace of the router's rows.
 pub const SUPERVISION_NAMESPACE: &str = "supervision";

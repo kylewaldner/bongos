@@ -7,9 +7,9 @@ use bongos_workflow_model::FailureClass;
 
 use crate::heal::heal_coordinator::Outcome;
 use crate::heal::heal_coordinator_tests::{Fixture, PROJECT, alert, facts};
+use crate::heal::heal_seams::RunFacts;
+use crate::heal::heal_store::{HEAL_NAMESPACE, HealStore};
 use crate::heal::heal_triage::TriageOutcome;
-use crate::heal_seams::RunFacts;
-use crate::heal_store::{HEAL_NAMESPACE, HealStore};
 
 const KEY: &str = "definition:node output invalid:work";
 const HEAL_RUN: &str = "heal-run-1";
@@ -42,7 +42,7 @@ fn rows(fixture: &Fixture) -> Vec<HealLogRow> {
         .unwrap()
         .into_iter()
         .map(|(_, value)| {
-            HealLogRow::from_json(crate::heal_store::json_of(&value).unwrap()).unwrap()
+            HealLogRow::from_json(crate::heal::heal_store::json_of(&value).unwrap()).unwrap()
         })
         .collect()
 }

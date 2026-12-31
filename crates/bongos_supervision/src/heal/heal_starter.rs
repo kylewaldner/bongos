@@ -20,9 +20,9 @@ use bongos_workflow::{RunTree, StartRequest};
 use bongos_workflow_model::{InputValue, NodeTier, PassLimit, UnattendedChoice, record::StartedBy};
 
 use crate::heal::heal_coordinator::{Coordinator, Outcome};
-use crate::heal_error::HealError;
-use crate::heal_notes::{HealLearning, notes_file};
-use crate::heal_seams::{HealBoundsSource, HealStart};
+use crate::heal::heal_error::HealError;
+use crate::heal::heal_notes::{HealLearning, notes_file};
+use crate::heal::heal_seams::{HealBoundsSource, HealStart};
 
 /// The shipped workflow a heal runs.
 pub const HEAL_WORKFLOW: &str = "heal";
