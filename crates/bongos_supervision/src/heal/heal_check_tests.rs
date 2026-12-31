@@ -13,7 +13,7 @@ use bongos_workflow::builtin_nodes::{BuiltinNode, BuiltinStart};
 use bongos_workflow_model::unsandboxed::{Mode, Permit};
 use bongos_workflow_model::{FailureReason, NodeKey, RunState};
 
-use crate::heal_check::*;
+use crate::heal::heal_check::*;
 
 const WORKFLOW: &str = "workflows/build/workflow.toml";
 const DEFINITION: &str =

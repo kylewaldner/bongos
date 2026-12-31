@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use gpui::{App, Global};
 
 use crate::hand_off::HandOffRun;
-use crate::heal_coordinator::Coordinator;
+use crate::heal::heal_coordinator::Coordinator;
 use crate::roll::roll_coordinator::RollCoordinator;
 use crate::router::alert_router::RouterSeams;
 use crate::router::router_seams::{HealAlertSink, HealingPolicy};

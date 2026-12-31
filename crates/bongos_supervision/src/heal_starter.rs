@@ -19,7 +19,7 @@ use bongos_work_model::Author;
 use bongos_workflow::{RunTree, StartRequest};
 use bongos_workflow_model::{InputValue, NodeTier, PassLimit, UnattendedChoice, record::StartedBy};
 
-use crate::heal_coordinator::{Coordinator, Outcome};
+use crate::heal::heal_coordinator::{Coordinator, Outcome};
 use crate::heal_error::HealError;
 use crate::heal_notes::{HealLearning, notes_file};
 use crate::heal_seams::{HealBoundsSource, HealStart};
@@ -55,7 +55,7 @@ pub trait HealWorkingCopies: Send + Sync {
     fn create(&self, project: &str, name: &str, author: &Author) -> Result<PathBuf, String>;
     /// Abandons the working copy `name` of `project`: its changes are dropped. A copy that is
     /// gone already (abandoned before) fails with an error that starts with
-    /// [`crate::heal_recovery::NO_WORKING_COPY`]. The production adapter maps the repository's
+    /// [`crate::heal::heal_recovery::NO_WORKING_COPY`]. The production adapter maps the repository's
     /// answers to that: `ProjectRepo`'s abandon returns `Ok` for a change already `Abandoned`
     /// (done, `Ok` here too) and `AbandonRefused::Unknown` for a change or working copy it does
     /// not know, which must become an error starting with `NO_WORKING_COPY`, never another
@@ -285,7 +285,7 @@ impl HealRunStarter {
         let mut input = self.seams.briefs.input(project, heal);
         input.class_by_person = heal.edit_by.clone();
         input.recurring = heal.recurring;
-        input.overrun = crate::heal_overrun::overrun_brief(heal);
+        input.overrun = crate::heal::heal_overrun::overrun_brief(heal);
         if let Some(learning) = &self.learning {
             let effective = self.seams.bounds.effective(project, &heal.workflow);
             let path = notes_file(&effective, &heal.workflow);

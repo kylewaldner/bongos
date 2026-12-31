@@ -11,7 +11,7 @@ use bongos_project_repo_model::hosted_approvals::unattended_approvals;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, GITHUB_DIR};
 use gpui::App;
 
-use crate::heal_approval::protected_section_opinion;
+use crate::heal::heal_approval::protected_section_opinion;
 
 /// The name of the hook that keeps protected-section changes person-only under unattended
 /// approvals.

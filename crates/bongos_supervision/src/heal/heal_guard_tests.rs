@@ -18,7 +18,7 @@ use gpui::{App, TestAppContext};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::heal_guard::{
+use crate::heal::heal_guard::{
     FIX_NODE, HEALER_NO_SHELL, HEALER_OUTSIDE_COPY, HEALER_PROTECTED, HEALER_REPO_CONFIG,
     HOSTED_DECLARATIONS_MESSAGE, PROTECTED_MESSAGE, REPAIR_HOSTED_DECLARATIONS, REPAIR_PROTECTED,
     REPAIR_PROTECTED_MESSAGE, REPO_CONFIG_MESSAGE, RepairClaim, RepairClaimSource, RepairClaims,
@@ -242,7 +242,7 @@ fn the_sandbox_switches_are_refused() {
     );
     assert_eq!(
         output,
-        refused(HEALER_PROTECTED, crate::heal_guard::PROTECTED_MESSAGE)
+        refused(HEALER_PROTECTED, crate::heal::heal_guard::PROTECTED_MESSAGE)
     );
     let output = heal.hook(
         "Edit",
@@ -254,7 +254,7 @@ fn the_sandbox_switches_are_refused() {
     );
     assert_eq!(
         output,
-        refused(HEALER_PROTECTED, crate::heal_guard::PROTECTED_MESSAGE)
+        refused(HEALER_PROTECTED, crate::heal::heal_guard::PROTECTED_MESSAGE)
     );
 }
 

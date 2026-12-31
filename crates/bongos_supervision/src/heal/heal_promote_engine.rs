@@ -1,5 +1,5 @@
 //! The engine half of `heal: promote`: which landed heal is in front, where its definition came
-//! from, the files of a definition folder, and running [`crate::heal_promote::promote`] over the
+//! from, the files of a definition folder, and running [`crate::heal::heal_promote::promote`] over the
 //! file system. Names no UI crate.
 
 use std::cell::RefCell;
@@ -12,7 +12,7 @@ use bongos_supervision_model::heal::HealLogRow;
 use bongos_workflow_model::layers;
 use bongos_workflow_model::{Layer, LayerDirs};
 
-use crate::heal_promote::{
+use crate::heal::heal_promote::{
     PromoteChoice, PromoteHeal, PromoteOutcome, PromoteSeams, diff, promote, short_commit,
 };
 
@@ -58,7 +58,7 @@ pub fn promote_heal_of(row: &HealLogRow, dirs: &LayerDirs) -> (PromoteHeal, Stri
     )
 }
 
-/// What the person typed in answer to [`crate::heal_promote::CHOICE_QUESTION`].
+/// What the person typed in answer to [`crate::heal::heal_promote::CHOICE_QUESTION`].
 pub fn parse_choice(text: &str) -> Option<PromoteChoice> {
     match text.trim().to_lowercase().as_str() {
         "copy" | "c" => Some(PromoteChoice::Copy),

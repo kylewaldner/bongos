@@ -36,10 +36,10 @@ use bongos_supervision_model::watchers::Target;
 use bongos_workflow_model::{FailureClass, FailureReason, NodeKey, StopOptions};
 use serde::{Deserialize, Serialize};
 
-use crate::heal_coordinator::{Coordinator, Input, Outcome, State};
+use crate::heal::heal_coordinator::{Coordinator, Input, Outcome, State};
+use crate::heal::heal_landing::HealEnd;
+use crate::heal::heal_rerun::RerunCommit;
 use crate::heal_error::HealError;
-use crate::heal_landing::HealEnd;
-use crate::heal_rerun::RerunCommit;
 use crate::heal_seams::RunFacts;
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, json_of, json_value};
 use crate::router::router_seams::InboxAlert;

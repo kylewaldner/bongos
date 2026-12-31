@@ -26,9 +26,9 @@ use bongos_supervision_model::heal::{
 use bongos_supervision_model::roll::{LaneCommit, RerunRow, lane_key, rerun_key};
 use bongos_supervision_model::snapshot::Timestamp;
 
-use crate::heal_coordinator::{Coordinator, State};
+use crate::heal::heal_coordinator::{Coordinator, State};
+use crate::heal::heal_landing::HealEnd;
 use crate::heal_error::HealError;
-use crate::heal_landing::HealEnd;
 use crate::heal_store::HealOp;
 
 /// The commit a lane may take now.

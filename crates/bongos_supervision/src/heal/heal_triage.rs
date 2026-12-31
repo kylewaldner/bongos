@@ -6,7 +6,7 @@
 //!   to the person.
 //! - A failure of the definition class (or a heal a person's yes allowed to edit) goes on to fix:
 //!   the heal run continues and triage's cause is kept on the heal's row for the change's
-//!   subject. The heal's log row is written when the heal ends ([`crate::heal_landing`]).
+//!   subject. The heal's log row is written when the heal ends ([`crate::heal::heal_landing`]).
 //! - Any other class cancels the heal run (`task class: <action>`), abandons its working copy and
 //!   acts on triage's action: `retry`, `revise`, or a notice to the person. The healer edits
 //!   nothing, so a merge conflict never changes a definition whatever triage concluded. A run
@@ -16,7 +16,7 @@ use bongos_supervision_model::heal::{ActiveHeal, HealLanding, HealLogRow, active
 use bongos_supervision_model::triage::{Triage, TriageAction, parse_triage};
 use bongos_workflow_model::FailureClass;
 
-use crate::heal_coordinator::Coordinator;
+use crate::heal::heal_coordinator::Coordinator;
 use crate::heal_seams::RunFacts;
 use crate::heal_store::HealOp;
 use crate::router::router_seams::{INBOX_KIND, InboxAlert};
@@ -74,7 +74,7 @@ impl Coordinator {
     ) -> Result<Option<TriageOutcome>, String> {
         let outcome = {
             let _guard = self.lock();
-            let state = crate::heal_coordinator::State::load(self.store.as_ref())?;
+            let state = crate::heal::heal_coordinator::State::load(self.store.as_ref())?;
             let Some(heal) = state
                 .active
                 .values()
@@ -173,7 +173,7 @@ impl Coordinator {
         if heal.edit_by.is_none()
             && heal.overrun_line.is_some()
             && let Some((refusal, why)) =
-                crate::heal_overrun::overrun_triage(heal, &triage.evidence, &triage.layer)
+                crate::heal::heal_overrun::overrun_triage(heal, &triage.evidence, &triage.layer)
         {
             if refusal {
                 return refused(why, triage.cause);
