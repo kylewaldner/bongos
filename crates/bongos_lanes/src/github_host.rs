@@ -937,7 +937,10 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             watch_hosted_settings(&repo, cx);
         });
         let loaded = load(&repo, true, plan_settings_async(&cx)).await?;
-        cx.update(|cx| install_fan_seam(&repo, &loaded, cx));
+        cx.update(|cx| {
+            mark_give_back_consumer(cx);
+            install_fan_seam(&repo, &loaded, cx);
+        });
         // What the evidence of this job's runs is scrubbed of: the job's secrets and the
         // private repositories' names.
         set_process_scrub_source(EvidenceScrubSource::of(
@@ -1011,6 +1014,18 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             "message": format!("prepared: {} code repositories", clones.len())
         }))
     })
+}
+
+/// Tells the workflow engine of this hosted job that the job reads its runs' give-backs from the
+/// lanes' status and cancels them, so a run reaching a give-back end waits for that cancel. Set
+/// whether or not a fan placement seam is installed ([`install_fan_seam`]).
+fn mark_give_back_consumer(cx: &mut App) {
+    if let Some(engine) = bongos_workflow::WorkflowEngine::ensure(cx) {
+        engine
+            .lifecycle()
+            .runtime_mut()
+            .set_give_back_consumer(true);
+    }
 }
 
 /// The placement conditions of this engine for `repo` under `loaded`'s hosted settings.

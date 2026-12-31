@@ -1029,6 +1029,10 @@ pub struct Runtime<R: Runner> {
     /// The runs whose placement gave their task back ([`Runtime::given_back`]), until their
     /// cancel ends them as given back.
     given_back: BTreeMap<String, GivenBack>,
+    /// Whether a hosted job drives this runtime ([`Runtime::set_give_back_consumer`]): it reads
+    /// each give-back ([`Runtime::given_back`]) and cancels the run, so a give-back end waits for
+    /// that cancel. Off, a run reaching a give-back end ends itself.
+    give_back_consumer: bool,
     /// The spreads whose placement answered [`Placed::Wait`]: not offered again until the next
     /// tick, by run and fan.
     spread_waits: BTreeSet<(String, NodeKey)>,
@@ -1142,6 +1146,7 @@ impl<R: Runner> Runtime<R> {
             placement_released: BTreeSet::new(),
             to_adopt: Vec::new(),
             given_back: BTreeMap::new(),
+            give_back_consumer: false,
             spread_waits: BTreeSet::new(),
             spread_waiting: BTreeSet::new(),
             #[cfg(test)]
@@ -1284,8 +1289,19 @@ impl<R: Runner> Runtime<R> {
 
     /// Offers every spreading fan-out to `placement` before its branches start, from now on
     /// ([`crate::fan_placement`]).
+    /// A placement is only installed by a hosted job, so it also marks this runtime as driven by
+    /// one ([`Self::set_give_back_consumer`]).
     pub fn set_fan_placement(&mut self, placement: Box<dyn FanPlacement>) {
         self.fan_placement = Some(placement);
+        self.give_back_consumer = true;
+    }
+
+    /// Sets whether a hosted job drives this runtime: one reads each run's give-back
+    /// ([`Self::given_back`]) from the lanes' status and cancels the run, whose cancel ends it as
+    /// given back. A hosted job sets it whether or not a fan placement is installed; otherwise a
+    /// run reaching a give-back end ends itself, as that cancel would end it.
+    pub fn set_give_back_consumer(&mut self, on: bool) {
+        self.give_back_consumer = on;
     }
 
     /// How the gate about to open on `key` of run `index` closes (a matching rule, else the
@@ -3198,9 +3214,9 @@ impl<R: Runner> Runtime<R> {
             Command::GiveBack { end, reason, .. } => {
                 let id = self.runs[index].id.clone();
                 self.give_back(&id, "given-back".into(), format!("{end}: {reason}"));
-                // Only a hosted job (it installs a placement) reads the record and cancels the
-                // run; a run with no placement ends itself, the way that cancel would end it.
-                if self.fan_placement.is_none() {
+                // Only a hosted job ([`Self::set_give_back_consumer`]) reads the record and
+                // cancels the run; any other run ends itself, the way that cancel would end it.
+                if !self.give_back_consumer {
                     self.end_given_back(index);
                 }
             }

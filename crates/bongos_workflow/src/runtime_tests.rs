@@ -1711,3 +1711,44 @@ fn a_local_run_reaching_a_give_back_end_ends_failed_with_the_given_back_note() {
         "nothing is left to read"
     );
 }
+
+// A hosted job with no fan placement seam still reads the give-back and cancels the run: the
+// record stays and nothing ends the run until that cancel.
+#[test]
+fn a_hosted_run_without_a_placement_keeps_its_give_back_until_the_cancel() {
+    let temp = TempDir::new().unwrap();
+    let mut runner = FakeRunner::new();
+    runner.auto_finish = true;
+    runner.script("work", json!({ "summary": "done" }));
+    let mut runtime = runtime(runner);
+    runtime.set_give_back_consumer(true);
+    runtime.add(spec(temp.path(), 1, GIVES_BACK)).unwrap();
+    runtime.tick();
+    runtime.tick();
+    runtime.tick();
+    let ends = |runtime: &Runtime<FakeRunner>| {
+        runtime
+            .events(&run_id(1))
+            .unwrap()
+            .iter()
+            .filter(|event| matches!(event, Event::Ended { .. }))
+            .count()
+    };
+    assert_eq!(ends(&runtime), 0, "no end is written before the cancel");
+    assert!(!runtime.state(&run_id(1)).unwrap().is_over());
+    let given = runtime
+        .given_back(&run_id(1))
+        .cloned()
+        .expect("the record stays");
+    assert_eq!(given.class, "given-back");
+    assert_eq!(given.reason, "later: no hosted job is free");
+    runtime.cancel(&run_id(1)).unwrap();
+    assert_eq!(ends(&runtime), 1, "the cancel ends the run once");
+    let (end, failure) = runtime.state(&run_id(1)).unwrap().ended.expect("ended");
+    assert_eq!(end, EndState::Failed);
+    assert_eq!(
+        failure.unwrap().detail,
+        "given back (given-back): later: no hosted job is free"
+    );
+    assert_eq!(runtime.given_back(&run_id(1)), None);
+}
