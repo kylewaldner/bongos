@@ -1730,10 +1730,10 @@ pub struct GithubLanesSetupSettingsContent {
     ///
     /// Default: 600
     pub files_wait_seconds: Option<u32>,
-    /// Seconds the setup waits for the verification run to finish.
+    /// Seconds the setup waits for the verification run to finish. Null waits for the verify
+    /// job's own timeout (`timing.verify_minutes`) plus ten minutes.
     ///
-    /// Default: unset, which waits for the verify job's own timeout (`timing.verify_minutes`)
-    /// plus ten minutes
+    /// Default: null
     pub verify_wait_seconds: Option<u32>,
     /// Seconds between two polls while the setup waits.
     ///
