@@ -4,6 +4,7 @@
 #[cfg(unix)]
 pub mod client;
 pub mod command;
+pub mod exit;
 pub mod host_file;
 pub mod locations;
 pub mod records_list;
