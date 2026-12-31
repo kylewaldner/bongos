@@ -9,8 +9,8 @@ use bongos_supervision_model::bounds::{
     AppHeal, EffectiveHeal, HealBounds, HealLimits, ProjectHeal, effective,
 };
 use bongos_supervision_model::heal::{
-    HealLogRow, OVERRUN_PREFIX, OverrunStop, PAUSED_KEY, QueueItem, Streak, count_key, log_key,
-    queue_key, streak_key,
+    ActiveHeal, HealLogRow, OVERRUN_PREFIX, OverrunStop, PAUSED_KEY, QueueItem, Streak, count_key,
+    log_key, queue_key, streak_key,
 };
 use bongos_supervision_model::router::{AlertRow, AlertState, RoutedTo, alert_key};
 use bongos_supervision_model::snapshot::Timestamp;
@@ -24,17 +24,13 @@ use bongos_hosted_model::healing::{HealBegin, HealBudget, HealClaim, StopFacts};
 use crate::core::heal_error::HealError;
 use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
 use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
-use crate::core::run_facts::RunFactsSource;
 use crate::heal::heal_coordinator::{BUDGET_PREFIX, Coordinator, CoordinatorSeams, Outcome};
 use crate::heal::heal_landing_tests::FakeLanding;
-use crate::heal::heal_seams::{
-    HealBoundsSource, HealBudgets, JobHeals, NoDefinitionEdit, OverrunFiring, OverrunSeams,
-    OverrunStops, RunFacts, SharedHealBudget, StallStops, WouldHeal,
-};
+use crate::heal::heal_seams::{JobHeals, NoDefinitionEdit, RunFacts, SharedHealBudget};
 use crate::heal::heal_starter::{HealEngine, HealWorkingCopies};
 use crate::router::router_seams::{InboxAlert, InboxSink};
 use crate::router::router_store::SUPERVISION_NAMESPACE;
-use crate::test_support::FakeProject;
+use crate::test_support::{FakeEngine, FakeProject};
 use bongos_lanes::{LANE_PREFIX, LANES_NAMESPACE};
 use bongos_lanes_model::LaneRecord;
 
@@ -161,15 +157,6 @@ impl FakeStore {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Runs(pub(crate) Mutex<BTreeMap<String, RunFacts>>);
-
-impl RunFactsSource for Runs {
-    fn facts(&self, _project: &str, run_id: &str) -> Option<RunFacts> {
-        self.0.lock().unwrap().get(run_id).cloned()
-    }
-}
-
 pub(crate) struct Bounds {
     enabled: Mutex<bool>,
     max_per_job: Mutex<u32>,
@@ -181,8 +168,8 @@ pub(crate) struct Bounds {
     pub(crate) overrun_cancel: Mutex<bool>,
 }
 
-impl HealBoundsSource for Bounds {
-    fn effective(&self, _project: &str, workflow: &str) -> EffectiveHeal {
+impl Bounds {
+    fn effective(&self, workflow: &str) -> EffectiveHeal {
         effective(
             None,
             workflow,
@@ -332,13 +319,9 @@ impl InboxSink for Recorder {
     }
 }
 
-impl StallStops for Recorder {
-    fn stop_stalled(
-        &self,
-        _project: &str,
-        run_id: &str,
-        node_key: &str,
-    ) -> Result<(), crate::core::heal_error::HealError> {
+impl Recorder {
+    /// Takes a stalled try's stop.
+    fn stop_stalled(&self, run_id: &str, node_key: &str) -> Result<(), HealError> {
         self.stalls
             .lock()
             .unwrap()
@@ -367,10 +350,9 @@ pub(crate) struct FakeOverrunStops {
     pub(crate) refuse: Mutex<Option<String>>,
 }
 
-impl OverrunStops for FakeOverrunStops {
+impl FakeOverrunStops {
     fn stop_overrun(
         &self,
-        _project: &str,
         run_id: &str,
         node_key: &str,
         stop: StopOptions,
@@ -402,29 +384,32 @@ impl OverrunStops for FakeOverrunStops {
 #[derive(Default)]
 pub(crate) struct Firing(pub(crate) Mutex<bool>);
 
-impl OverrunFiring for Firing {
-    fn fires(&self, _project: &str, _run_id: &str, _key: &str) -> bool {
+impl Firing {
+    fn fires(&self) -> bool {
         *self.0.lock().unwrap()
     }
 }
+
+/// How a test makes the engine port start a heal, in place of recording it as started.
+pub(crate) type StartHook = Arc<dyn Fn(&str, &ActiveHeal) -> Result<(), HealError> + Send + Sync>;
 
 /// `watch.interval_seconds` of the fixture, in milliseconds.
 pub(crate) const INTERVAL_MS: i64 = 60_000;
 
 pub(crate) struct Fixture {
     pub(crate) store: Arc<FakeStore>,
-    pub(crate) runs: Arc<Runs>,
     pub(crate) bounds: Arc<Bounds>,
     pub(crate) recorder: Arc<Recorder>,
-    /// The project port the coordinator's environment alerts go to.
+    /// The project port: bounds, budgets and the coordinator's environment alerts.
     pub(crate) project: Arc<FakeProject>,
-    pub(crate) would_heal: Arc<WouldHeal>,
+    /// The engine port: run facts, heal starts, stalled and overrun stops.
+    pub(crate) engine: Arc<FakeEngine>,
+    /// The heals the engine port was told to start ([`FakeEngine::entries`]).
+    pub(crate) would_heal: Arc<FakeEngine>,
     pub(crate) landing: Arc<FakeLanding>,
     pub(crate) roll: Arc<TestRoll>,
     pub(crate) overrun_stops: Arc<FakeOverrunStops>,
     pub(crate) firing: Arc<Firing>,
-    /// The heal budget the coordinator reaches; none (self-healing off) unless a test sets one.
-    pub(crate) budgets: Arc<FakeBudgets>,
     /// The coordinator's clock.
     pub(crate) now: Arc<Mutex<Timestamp>>,
     pub(crate) coordinator: Coordinator,
@@ -474,9 +459,9 @@ impl Fixture {
         Self::with_start(None)
     }
 
-    pub(crate) fn with_start(start: Option<Arc<dyn crate::heal::heal_seams::HealStart>>) -> Self {
+    /// A fixture whose heals start through `start` instead of being recorded as started.
+    pub(crate) fn with_start(start: Option<StartHook>) -> Self {
         let store = Arc::new(FakeStore::default());
-        let runs = Arc::new(Runs::default());
         let bounds = Arc::new(Bounds {
             enabled: Mutex::new(true),
             max_per_job: Mutex::new(3),
@@ -488,7 +473,7 @@ impl Fixture {
         });
         let recorder = Arc::new(Recorder::default());
         let project = Arc::new(FakeProject::default());
-        let would_heal = Arc::new(WouldHeal::default());
+        let engine = Arc::new(FakeEngine::default());
         let landing = Arc::new(FakeLanding::default());
         let roll = Arc::new(TestRoll::default());
         let now = Arc::new(Mutex::new(NOW));
@@ -499,81 +484,85 @@ impl Fixture {
             refuse: Mutex::new(None),
         });
         let firing = Arc::new(Firing::default());
-        let budgets = Arc::new(FakeBudgets::default());
-        let coordinator = Coordinator::new(
-            PROJECT,
-            store.clone(),
-            CoordinatorSeams {
-                runs: runs.clone(),
-                bounds: bounds.clone(),
-                project: project.clone(),
-                inbox: recorder.clone(),
-                start: start.unwrap_or_else(|| would_heal.clone()),
-                stalls: recorder.clone(),
-                jobs: recorder.clone(),
-                definitions: Arc::new(NoDefinitionEdit),
-                engine: recorder.clone(),
-                copies: recorder.clone(),
-                landing: landing.clone(),
-                roll: roll.clone(),
-                rerun: recorder.clone(),
-                budgets: budgets.clone(),
-                enabled: Arc::new(|| true),
-            },
-            Arc::new(move || *clock.lock().unwrap()),
-        )
-        .with_overrun(OverrunSeams {
-            stops: overrun_stops.clone(),
-            firing: firing.clone(),
-            interval_ms: Arc::new(|| INTERVAL_MS),
+        let live_bounds = bounds.clone();
+        project.answer_bounds_with(move |_project, workflow| live_bounds.effective(workflow));
+        let stalls = recorder.clone();
+        let stops = overrun_stops.clone();
+        let lines = firing.clone();
+        engine.hook(|hooks| {
+            hooks.stop_stalled = Some(Arc::new(move |run, key| stalls.stop_stalled(run, key)));
+            hooks.stop_overrun = Some(Arc::new(move |run, key, stop| {
+                stops.stop_overrun(run, key, stop)
+            }));
+            hooks.overrun_fires = Some(Arc::new(move |_run, _key| lines.fires()));
+            hooks.start_heal = start;
         });
         Self {
+            coordinator: Coordinator::new(
+                PROJECT,
+                store.clone(),
+                CoordinatorSeams {
+                    project: project.clone(),
+                    engine_port: engine.clone(),
+                    inbox: recorder.clone(),
+                    jobs: recorder.clone(),
+                    definitions: Arc::new(NoDefinitionEdit),
+                    engine: recorder.clone(),
+                    copies: recorder.clone(),
+                    landing: landing.clone(),
+                    roll: roll.clone(),
+                    rerun: recorder.clone(),
+                    enabled: Arc::new(|| true),
+                },
+                Arc::new(move || *clock.lock().unwrap()),
+            )
+            .with_overrun_interval(Arc::new(|| INTERVAL_MS)),
             store,
-            runs,
             bounds,
             recorder,
             project,
-            would_heal,
+            would_heal: engine.clone(),
+            engine,
             landing,
             roll,
             overrun_stops,
             firing,
-            budgets,
             now,
-            coordinator,
         }
     }
 
-    /// Another coordinator of the project over the fixture's store and seams: another process's.
-    pub(crate) fn another_coordinator(&self) -> Coordinator {
+    /// The seams of the fixture's coordinator.
+    pub(crate) fn seams(&self) -> CoordinatorSeams {
+        CoordinatorSeams {
+            project: self.project.clone(),
+            engine_port: self.engine.clone(),
+            inbox: self.recorder.clone(),
+            jobs: self.recorder.clone(),
+            definitions: Arc::new(NoDefinitionEdit),
+            engine: self.recorder.clone(),
+            copies: self.recorder.clone(),
+            landing: self.landing.clone(),
+            roll: self.roll.clone(),
+            rerun: self.recorder.clone(),
+            enabled: Arc::new(|| true),
+        }
+    }
+
+    /// A coordinator of the project over the fixture's store and clock, with `seams`.
+    pub(crate) fn coordinator_over(&self, seams: CoordinatorSeams) -> Coordinator {
         let clock = self.now.clone();
         Coordinator::new(
             PROJECT,
             self.store.clone(),
-            CoordinatorSeams {
-                runs: self.runs.clone(),
-                bounds: self.bounds.clone(),
-                project: self.project.clone(),
-                inbox: self.recorder.clone(),
-                start: self.would_heal.clone(),
-                stalls: self.recorder.clone(),
-                jobs: self.recorder.clone(),
-                definitions: Arc::new(NoDefinitionEdit),
-                engine: self.recorder.clone(),
-                copies: self.recorder.clone(),
-                landing: self.landing.clone(),
-                roll: self.roll.clone(),
-                rerun: self.recorder.clone(),
-                budgets: self.budgets.clone(),
-                enabled: Arc::new(|| true),
-            },
+            seams,
             Arc::new(move || *clock.lock().unwrap()),
         )
-        .with_overrun(OverrunSeams {
-            stops: self.overrun_stops.clone(),
-            firing: self.firing.clone(),
-            interval_ms: Arc::new(|| INTERVAL_MS),
-        })
+        .with_overrun_interval(Arc::new(|| INTERVAL_MS))
+    }
+
+    /// Another coordinator of the project over the fixture's store and seams: another process's.
+    pub(crate) fn another_coordinator(&self) -> Coordinator {
+        self.coordinator_over(self.seams())
     }
 
     pub(crate) fn add_run(&self, id: &str, facts: RunFacts) {
@@ -581,7 +570,9 @@ impl Fixture {
     }
 
     pub(crate) fn run(&self, id: &str, facts: RunFacts) {
-        self.runs.0.lock().unwrap().insert(id.to_string(), facts);
+        self.engine.set(|answers| {
+            answers.facts.insert(id.to_string(), facts);
+        });
     }
 
     /// Offers `row` to the coordinator the way the router does: its row is stored first.
@@ -1100,28 +1091,10 @@ fn healing_for_an_ended_job_is_refused() {
 #[test]
 fn nothing_happens_while_supervision_is_off() {
     let fixture = Fixture::new();
-    let off = Coordinator::new(
-        PROJECT,
-        fixture.store.clone(),
-        CoordinatorSeams {
-            enabled: Arc::new(|| false),
-            runs: fixture.runs.clone(),
-            bounds: fixture.bounds.clone(),
-            project: fixture.project.clone(),
-            inbox: fixture.recorder.clone(),
-            start: fixture.would_heal.clone(),
-            stalls: fixture.recorder.clone(),
-            jobs: fixture.recorder.clone(),
-            definitions: Arc::new(NoDefinitionEdit),
-            engine: fixture.recorder.clone(),
-            copies: fixture.recorder.clone(),
-            landing: fixture.landing.clone(),
-            roll: fixture.roll.clone(),
-            rerun: fixture.recorder.clone(),
-            budgets: fixture.budgets.clone(),
-        },
-        Arc::new(|| NOW),
-    );
+    let off = fixture.coordinator_over(CoordinatorSeams {
+        enabled: Arc::new(|| false),
+        ..fixture.seams()
+    });
     fixture.run("r1", facts("build", "job1"));
     let row = alert(1, "halt", "task:a", "r1", To::Healer);
     assert_eq!(off.on_alert(&row).unwrap(), Outcome::Ignored);
@@ -1129,23 +1102,16 @@ fn nothing_happens_while_supervision_is_off() {
     assert!(fixture.would_heal.entries().is_empty());
 }
 
-struct Refuses;
-
-impl crate::heal::heal_seams::HealStart for Refuses {
-    fn start(
-        &self,
-        _project: &str,
-        _heal: &bongos_supervision_model::heal::ActiveHeal,
-    ) -> Result<(), crate::core::heal_error::HealError> {
-        Err(crate::core::heal_error::HealError::StartRefused(
-            "heal tier x is not in the routing table".into(),
-        ))
-    }
+/// A start the engine port refuses.
+fn refuses(_project: &str, _heal: &ActiveHeal) -> Result<(), HealError> {
+    Err(HealError::StartRefused(
+        "heal tier x is not in the routing table".into(),
+    ))
 }
 
 #[test]
 fn heal_coordinator_does_not_count_a_heal_whose_start_is_refused() {
-    let fixture = Fixture::with_start(Some(Arc::new(Refuses)));
+    let fixture = Fixture::with_start(Some(Arc::new(refuses)));
     fixture.run("r1", facts("build", "job1"));
     let row = alert(
         1,
@@ -1182,8 +1148,8 @@ fn toggling_a_definition_with_no_edit_keeps_its_error_text() {
 
 #[test]
 fn heal_seam_errors_keep_their_text() {
-    use crate::heal::heal_seams::{NoOverrunStops, OverrunStops as _};
-    let refused = NoOverrunStops
+    use crate::core::ports::EnginePort as _;
+    let refused = FakeEngine::default()
         .stop_overrun("p", "r1", "work#1", StopOptions::default())
         .unwrap_err();
     assert_eq!(refused.to_string(), "no engine stops tries in this process");
@@ -1310,27 +1276,6 @@ impl HealBudget for FakeBudget {
     }
 }
 
-/// The budget the coordinator reaches: none until a test sets one, and begins go through it only
-/// while self-healing is on.
-#[derive(Default)]
-pub(crate) struct FakeBudgets {
-    budget: Mutex<Option<SharedHealBudget>>,
-    off: Mutex<bool>,
-}
-
-impl HealBudgets for FakeBudgets {
-    fn budget(&self, _project: &str) -> Option<SharedHealBudget> {
-        if *self.off.lock().unwrap() {
-            return None;
-        }
-        self.budget.lock().unwrap().clone()
-    }
-
-    fn claims(&self, _project: &str) -> Option<SharedHealBudget> {
-        self.budget.lock().unwrap().clone()
-    }
-}
-
 impl Fixture {
     /// Self-healing on: heals are bounded by a budget of `max_heals` over `queue`, for `engine`.
     pub(crate) fn heal_budget(&self, queue: &Arc<FakeQueue>, engine: &str, max_heals: u32) {
@@ -1339,17 +1284,18 @@ impl Fixture {
             engine: engine.to_string(),
             max_heals,
         });
-        *self.budgets.budget.lock().unwrap() = Some(Arc::new(Mutex::new(budget)));
+        let shared: SharedHealBudget = Arc::new(Mutex::new(budget));
+        self.project.set(|answers| answers.budget = Some(shared));
     }
 
     /// No budget can be reached (the hosted settings or the queue book not read yet).
     pub(crate) fn no_budget_yet(&self) {
-        *self.budgets.budget.lock().unwrap() = None;
+        self.project.set(|answers| answers.budget = None);
     }
 
     /// Self-healing turned off: no heal begins through the budget, whose claims still end.
     pub(crate) fn self_healing_off(&self) {
-        *self.budgets.off.lock().unwrap() = true;
+        self.project.set(|answers| answers.budget_off = true);
     }
 
     /// The `budget/` rows, by key.
@@ -1508,7 +1454,7 @@ fn a_heal_whose_start_is_refused_releases_its_claim() {
 #[test]
 fn a_start_that_fails_releases_the_claim_and_keeps_the_items_count() {
     let queue = Arc::new(FakeQueue::default());
-    let fixture = Fixture::with_start(Some(Arc::new(Refuses)));
+    let fixture = Fixture::with_start(Some(Arc::new(refuses)));
     fixture.run("r1", facts("build", "job1"));
     fixture.heal_budget(&queue, "desk", 2);
 
@@ -1550,12 +1496,8 @@ fn a_failed_begin_starts_no_heal_and_files_nothing() {
 /// Records the heals the fix queue had counted when each heal was started.
 struct SeesTheCount(Arc<FakeQueue>, Mutex<Vec<u32>>);
 
-impl crate::heal::heal_seams::HealStart for SeesTheCount {
-    fn start(
-        &self,
-        _project: &str,
-        _heal: &bongos_supervision_model::heal::ActiveHeal,
-    ) -> Result<(), crate::core::heal_error::HealError> {
+impl SeesTheCount {
+    fn start(&self, _project: &str, _heal: &ActiveHeal) -> Result<(), HealError> {
         let heals = self.0.only().heals;
         self.1.lock().unwrap().push(heals);
         Ok(())
@@ -1568,7 +1510,10 @@ impl crate::heal::heal_seams::HealStart for SeesTheCount {
 fn the_count_is_bumped_before_the_heal_starts() {
     let queue = Arc::new(FakeQueue::default());
     let start = Arc::new(SeesTheCount(queue.clone(), Mutex::new(Vec::new())));
-    let fixture = Fixture::with_start(Some(start.clone()));
+    let seen = start.clone();
+    let fixture = Fixture::with_start(Some(Arc::new(move |project, heal| {
+        seen.start(project, heal)
+    })));
     fixture.run("r1", facts("build", "job1"));
     fixture.heal_budget(&queue, "desk", 2);
 

@@ -79,8 +79,8 @@ impl Coordinator {
         let percent = context_percent(peak, end.context_tokens);
         let limit = self
             .seams
-            .bounds
-            .effective(self.project(), &heal.workflow)
+            .project
+            .effective_heal(self.project(), &heal.workflow)
             .context_limit_percent
             .value;
         if !should_hand_off(percent, limit, end.continues) {

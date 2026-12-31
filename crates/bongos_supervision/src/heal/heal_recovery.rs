@@ -555,8 +555,8 @@ impl Coordinator {
             }
             let status = self
                 .seams
-                .runs
-                .facts(&project, &heal.run)
+                .engine_port
+                .run_facts(&project, &heal.run)
                 .and_then(|facts| facts.status);
             if status == Some(RunStatus::Cancelled) {
                 // The healed run was cancelled while no writer was live (its `Changed` event was

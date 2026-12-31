@@ -18,7 +18,7 @@ use tempfile::TempDir;
 
 use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of};
 use crate::heal::heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
-use crate::heal::heal_coordinator_tests::{Fixture, PROJECT, alert, facts};
+use crate::heal::heal_coordinator_tests::{Fixture, alert, facts};
 use crate::heal::heal_landing::{ChangeNow, HealEnd, HealRunRecord};
 use crate::heal::heal_landing_tests::{
     CHANGE, HEAL_RUN, KEY, healing, log_rows, requested, shipping, told,
@@ -32,7 +32,6 @@ use crate::heal::heal_rerun_tests::{
     LANDED, LANE, OTHER_KEY, job_commit, landed, landing_with_rerun, lane_record, reruns,
 };
 use crate::heal::heal_rows::change_key;
-use crate::heal::heal_seams::NoDefinitionEdit;
 use crate::heal::heal_starter::{HealWorkingCopies, pass_limits};
 
 /// One working copy of the fake project.
@@ -215,31 +214,14 @@ fn coordinator(
     learning: &Arc<Learning>,
     repo: &Arc<Repo>,
 ) -> Coordinator {
-    let now = fixture.now.clone();
-    Coordinator::new(
-        PROJECT,
-        fixture.store.clone(),
-        CoordinatorSeams {
-            runs: fixture.runs.clone(),
-            bounds: fixture.bounds.clone(),
-            project: fixture.project.clone(),
-            inbox: fixture.recorder.clone(),
-            start: fixture.would_heal.clone(),
-            stalls: fixture.recorder.clone(),
-            jobs: fixture.recorder.clone(),
-            definitions: Arc::new(NoDefinitionEdit),
-            engine: fixture.recorder.clone(),
+    fixture
+        .coordinator_over(CoordinatorSeams {
             copies: repo.clone(),
             landing: landing.clone(),
-            roll: fixture.roll.clone(),
-            rerun: fixture.recorder.clone(),
-            budgets: fixture.budgets.clone(),
-            enabled: Arc::new(|| true),
-        },
-        Arc::new(move || *now.lock().unwrap()),
-    )
-    .with_learning(learning.clone())
-    .with_recovery(repo.clone())
+            ..fixture.seams()
+        })
+        .with_learning(learning.clone())
+        .with_recovery(repo.clone())
 }
 
 fn arm(mut fixture: Fixture) -> Armed {
@@ -1008,15 +990,9 @@ fn heal_startup_ends_the_heal_of_a_run_cancelled_while_no_writer_was_live() {
         .commit(&[HealOp::put_heal(active_key("build"), heal.to_json())])
         .unwrap();
     // The run was cancelled (a person, say) while no writer was live: its event was missed.
-    armed
-        .fixture
-        .runs
-        .0
-        .lock()
-        .unwrap()
-        .get_mut("r1")
-        .unwrap()
-        .status = Some(RunStatus::Cancelled);
+    armed.fixture.engine.set(|answers| {
+        answers.facts.get_mut("r1").unwrap().status = Some(RunStatus::Cancelled);
+    });
     armed.restart();
 
     let recovered = armed.fixture.coordinator.started().unwrap();

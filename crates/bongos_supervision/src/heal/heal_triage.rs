@@ -86,8 +86,8 @@ impl Coordinator {
             let project = self.project();
             let facts = self
                 .seams
-                .runs
-                .facts(project, &heal.run)
+                .engine_port
+                .run_facts(project, &heal.run)
                 .unwrap_or_default();
             let decision = self.decide_triage(&heal, &facts, final_text);
             if decision.outcome == TriageOutcome::Fixing {

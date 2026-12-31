@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
 use bongos_lanes::DispatcherRecord;
@@ -25,7 +25,7 @@ use gpui::App;
 use crate::core::heal_error::HealError;
 use crate::core::ports::{
     ChangeNow, EnginePort, HealChange, HealFailure, HealRunRecord, HealerCopy, Landing,
-    LandingDetails, ProjectPort,
+    LandingDetails, ProjectPort, SharedHealBudget,
 };
 use crate::core::rerun::{RerunCommit, RetryRefusal};
 use crate::core::roll_error::RollError;
@@ -201,7 +201,15 @@ pub(crate) struct ProjectAnswers {
     pub flaky_queue: Option<String>,
     /// Healing is on for every run; while false it is off.
     pub healing_on: bool,
+    /// The heal budget of every project; `None` while it cannot be reached.
+    pub budget: Option<SharedHealBudget>,
+    /// Self-healing is off: no heal begins through the budget, whose claims still end.
+    pub budget_off: bool,
 }
+
+/// Answers the effective bounds of a workflow, when a test wants them live rather than from
+/// [`ProjectAnswers::effective`].
+type BoundsHook = Arc<dyn Fn(&str, &str) -> EffectiveHeal + Send + Sync>;
 
 /// The shared fake of [`ProjectPort`]: records every call in order and answers from its
 /// [`ProjectAnswers`]. A method a test refuses ([`Self::refuse`], [`Self::refuse_roll`]) fails
@@ -221,6 +229,8 @@ pub(crate) struct FakeProject {
     healer_alerts: Mutex<Vec<String>>,
     /// The key of each alert about the environment, in order.
     environment_alerts: Mutex<Vec<String>>,
+    /// Answers `effective_heal` in place of the table, when set.
+    bounds: Mutex<Option<BoundsHook>>,
 }
 
 #[cfg_attr(not(test), allow(dead_code, reason = "used by the crate's tests"))]
@@ -253,6 +263,14 @@ impl FakeProject {
     /// Changes the answers.
     pub fn set(&self, edit: impl FnOnce(&mut ProjectAnswers)) {
         edit(&mut lock(&self.answers));
+    }
+
+    /// Answers `effective_heal` (project, workflow) from `bounds` instead of the table.
+    pub fn answer_bounds_with(
+        &self,
+        bounds: impl Fn(&str, &str) -> EffectiveHeal + Send + Sync + 'static,
+    ) {
+        *lock(&self.bounds) = Some(Arc::new(bounds));
     }
 
     /// Refuses the method `method` (as the trait names it) with `error`.
@@ -429,6 +447,10 @@ impl ProjectPort for FakeProject {
 
     fn effective_heal(&self, project: &str, workflow: &str) -> EffectiveHeal {
         self.calls.push("effective_heal", &[project, workflow]);
+        let hook = lock(&self.bounds).clone();
+        if let Some(bounds) = hook {
+            return bounds(project, workflow);
+        }
         self.answers()
             .effective
             .get(workflow)
@@ -510,6 +532,20 @@ impl ProjectPort for FakeProject {
     fn fix_queue(&self, project: &str) -> Option<String> {
         self.calls.push("fix_queue", &[project]);
         self.answers().fix_queue.clone()
+    }
+
+    fn heal_budget(&self, project: &str) -> Option<SharedHealBudget> {
+        self.calls.push("heal_budget", &[project]);
+        let answers = self.answers();
+        if answers.budget_off {
+            return None;
+        }
+        answers.budget.clone()
+    }
+
+    fn heal_claims(&self, project: &str) -> Option<SharedHealBudget> {
+        self.calls.push("heal_claims", &[project]);
+        self.answers().budget.clone()
     }
 
     fn file_stop(&self, project: &str, stop: &StopFacts) -> Result<Filed, HealError> {
@@ -595,6 +631,24 @@ pub(crate) struct EngineAnswers {
     pub lanes_moving: bool,
 }
 
+/// What a test makes a [`FakeEngine`] do in place of its table answers: each hook, when set, is
+/// called with the same arguments as the port method.
+#[derive(Default, Clone)]
+#[cfg_attr(not(test), allow(dead_code, reason = "used by the crate's tests"))]
+pub(crate) struct EngineHooks {
+    /// `stop_stalled(run, node_key)`.
+    pub stop_stalled: Option<Arc<dyn Fn(&str, &str) -> Result<(), HealError> + Send + Sync>>,
+    /// `stop_overrun(run, node_key, stop)`.
+    pub stop_overrun:
+        Option<Arc<dyn Fn(&str, &str, StopOptions) -> Result<(), HealError> + Send + Sync>>,
+    /// `overrun_fires(run, key)`.
+    pub overrun_fires: Option<Arc<dyn Fn(&str, &str) -> bool + Send + Sync>>,
+    /// `start_heal(project, heal)`.
+    pub start_heal: Option<Arc<dyn Fn(&str, &ActiveHeal) -> Result<(), HealError> + Send + Sync>>,
+    /// `run_facts(run)`.
+    pub run_facts: Option<Arc<dyn Fn(&str) -> Option<RunFacts> + Send + Sync>>,
+}
+
 /// The shared fake of [`EnginePort`]: records every call in order and answers from its
 /// [`EngineAnswers`]. A start answers `run-<n>`, counting the starts from 1. A method a test
 /// refuses ([`Self::refuse`], [`Self::refuse_roll`]) fails with the error it gives.
@@ -608,10 +662,27 @@ pub(crate) struct FakeEngine {
     started: Mutex<Vec<StartRequest>>,
     refusals: Refusals<HealError>,
     roll_refusals: Refusals<RollError>,
+    hooks: Mutex<EngineHooks>,
+    /// The heals whose start was taken, as `(project, heal)`, in order.
+    heal_starts: Mutex<Vec<(String, ActiveHeal)>>,
 }
 
 #[cfg_attr(not(test), allow(dead_code, reason = "used by the crate's tests"))]
 impl FakeEngine {
+    /// Every heal the engine was told to start and took, as `(project, heal)`, in order.
+    pub fn entries(&self) -> Vec<(String, ActiveHeal)> {
+        lock(&self.heal_starts).clone()
+    }
+
+    /// Sets the hooks that replace table answers.
+    pub fn hook(&self, edit: impl FnOnce(&mut EngineHooks)) {
+        edit(&mut lock(&self.hooks));
+    }
+
+    fn hooks(&self) -> EngineHooks {
+        lock(&self.hooks).clone()
+    }
+
     /// Every call so far, in order, as `method(arg, ..)`.
     pub fn calls(&self) -> Vec<String> {
         self.calls.all()
@@ -662,6 +733,17 @@ fn workflow_of(request: &StartRequest) -> &str {
 }
 
 impl EnginePort for FakeEngine {
+    fn start_heal(&self, project: &str, heal: &ActiveHeal) -> Result<(), HealError> {
+        self.calls
+            .push("start_heal", &[project, &heal.heal_id, &heal.workflow]);
+        match self.hooks().start_heal {
+            Some(start) => start(project, heal)?,
+            None => self.refusals.check("start_heal")?,
+        }
+        lock(&self.heal_starts).push((project.to_string(), heal.clone()));
+        Ok(())
+    }
+
     fn start(&self, project: &str, request: StartRequest) -> Result<String, HealError> {
         self.calls.push("start", &[project, workflow_of(&request)]);
         lock(&self.started).push(request);
@@ -712,6 +794,9 @@ impl EnginePort for FakeEngine {
     fn stop_stalled(&self, project: &str, run_id: &str, node_key: &str) -> Result<(), HealError> {
         self.calls
             .push("stop_stalled", &[project, run_id, node_key]);
+        if let Some(stop) = self.hooks().stop_stalled {
+            return stop(run_id, node_key);
+        }
         self.refusals.check("stop_stalled")
     }
 
@@ -720,10 +805,13 @@ impl EnginePort for FakeEngine {
         project: &str,
         run_id: &str,
         node_key: &str,
-        _stop: StopOptions,
+        stop: StopOptions,
     ) -> Result<(), HealError> {
         self.calls
             .push("stop_overrun", &[project, run_id, node_key]);
+        if let Some(stop_with) = self.hooks().stop_overrun {
+            return stop_with(run_id, node_key, stop);
+        }
         self.refusals.check("stop_overrun")?;
         if self.answers().stops_overruns {
             Ok(())
@@ -734,6 +822,9 @@ impl EnginePort for FakeEngine {
 
     fn overrun_fires(&self, project: &str, run_id: &str, key: &str) -> bool {
         self.calls.push("overrun_fires", &[project, run_id, key]);
+        if let Some(fires) = self.hooks().overrun_fires {
+            return fires(run_id, key);
+        }
         self.answers()
             .firing
             .contains(&(run_id.to_string(), key.to_string()))
@@ -741,6 +832,9 @@ impl EnginePort for FakeEngine {
 
     fn run_facts(&self, project: &str, run_id: &str) -> Option<RunFacts> {
         self.calls.push("run_facts", &[project, run_id]);
+        if let Some(facts) = self.hooks().run_facts {
+            return facts(run_id);
+        }
         self.answers().facts.get(run_id).cloned()
     }
 

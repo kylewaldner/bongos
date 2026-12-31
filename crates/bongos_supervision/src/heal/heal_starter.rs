@@ -1,4 +1,4 @@
-//! The real [`HealStart`]: starts a run of the shipped `heal` workflow on the failure a heal was
+//! The heal starter: starts a run of the shipped `heal` workflow on the failure a heal was
 //! admitted for. The run is a project run started by the healer, in a working copy made for it,
 //! with the tiers and pass limits the effective healing bounds give.
 //!
@@ -18,10 +18,8 @@ use bongos_work_model::Author;
 use bongos_workflow::{RunTree, StartRequest};
 use bongos_workflow_model::{InputValue, NodeTier, PassLimit, record::StartedBy};
 
-use crate::core::heal_error::HealError;
 use crate::core::ports::{EnginePort, ProjectPort};
 use crate::heal::heal_notes::{HealLearning, notes_file};
-use crate::heal::heal_seams::HealStart;
 
 /// The shipped workflow a heal runs.
 pub(crate) const HEAL_WORKFLOW: &str = "heal";
@@ -131,10 +129,17 @@ fn refusal(tier: &str) -> String {
 #[derive(Clone)]
 pub(crate) struct HealRunSeams {
     pub project: Arc<dyn ProjectPort>,
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the coordinator's start goes through the engine port; only the tests start through here"
+        )
+    )]
     pub engine: Arc<dyn EnginePort>,
 }
 
-/// The [`HealStart`] that starts the `heal` workflow.
+/// Starts the `heal` workflow.
 pub(crate) struct HealRunStarter {
     seams: HealRunSeams,
     learning: Option<Arc<dyn HealLearning>>,
@@ -293,8 +298,15 @@ impl HealRunStarter {
     }
 }
 
-impl HealStart for HealRunStarter {
-    fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), HealError> {
+#[cfg(test)]
+impl HealRunStarter {
+    /// Starts the heal run of `heal` through the engine port.
+    pub fn start(
+        &self,
+        project: &str,
+        heal: &ActiveHeal,
+    ) -> Result<(), crate::core::heal_error::HealError> {
+        use crate::core::heal_error::HealError;
         let request = self
             .request(project, heal)
             .map_err(HealError::StartRefused)?;

@@ -10,6 +10,7 @@
 //! The values the methods carry live here too, so heal and roll both reach them through `core`.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
 use bongos_lanes::DispatcherRecord;
@@ -30,6 +31,10 @@ use crate::core::heal_error::HealError;
 use crate::core::rerun::{RerunCommit, RetryRefusal};
 use crate::core::roll_error::RollError;
 use crate::core::run_facts::RunFacts;
+
+/// A project's bound on the heals of a stop, shared by the passes of its coordinator.
+pub(crate) type SharedHealBudget =
+    Arc<Mutex<Box<dyn bongos_hosted_model::healing::HealBudget + Send>>>;
 
 /// One commit of master, in landing order (`seq` from 1).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,6 +220,15 @@ pub trait ProjectPort: Send + Sync {
 
     /// The fix queue's name while self-healing is on for `project`; `None` while it is off.
     fn fix_queue(&self, project: &str) -> Option<String>;
+    /// The bound on the heals of a stop kept with its fix-queue item, so every engine counts the
+    /// same heals (`[self_healing]` of the project's hosted settings): the budget heals of
+    /// `project` begin through; `None` while self-healing is off or its queue is not ready, and
+    /// the coordinator then bounds heals by its own count only.
+    fn heal_budget(&self, project: &str) -> Option<SharedHealBudget>;
+    /// The budget the claims of `project`'s heals end through and are swept with: there whenever
+    /// its queues can be reached, self-healing on or off, so a claim begun before self-healing
+    /// was turned off still ends.
+    fn heal_claims(&self, project: &str) -> Option<SharedHealBudget>;
     /// Files `stop`; a stop filed before with the same signature answers the same item. Blocks
     /// until filed.
     fn file_stop(&self, project: &str, stop: &StopFacts) -> Result<Filed, HealError>;
@@ -249,6 +263,10 @@ pub trait EnginePort: Send + Sync {
 
     /// Starts `request` in `project` (the engine, on its own thread); the id of the run.
     fn start(&self, project: &str, request: StartRequest) -> Result<String, HealError>;
+    /// Starts the heal run of `heal`: its request and working copy are made here, the run starts
+    /// on the main thread, and a start the engine refuses ends the heal. An error is a refusal
+    /// to start: the coordinator logs it and does not count the heal as started.
+    fn start_heal(&self, project: &str, heal: &ActiveHeal) -> Result<(), HealError>;
     /// Starts `request` on the main thread; the id of the run.
     fn start_on_main(&self, request: StartRequest, cx: &mut App) -> Result<String, HealError>;
     /// Cancels the run `run` with `reason`. Cancelling a run that has ended is not an error.

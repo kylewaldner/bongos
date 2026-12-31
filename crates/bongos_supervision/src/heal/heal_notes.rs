@@ -150,7 +150,7 @@ impl Coordinator {
     /// The notes file of `workflow`, relative to `definitions/`.
     pub(crate) fn notes_file(&self, workflow: &str) -> String {
         notes_file(
-            &self.seams.bounds.effective(self.project(), workflow),
+            &self.seams.project.effective_heal(self.project(), workflow),
             workflow,
         )
     }
@@ -158,7 +158,7 @@ impl Coordinator {
     /// Whether the key of a heal about to start recurred: healed in `recurrence_runs` distinct
     /// runs within `recurrence_days`, this run counted.
     pub(crate) fn recurs(&self, workflow: &str, run: &str, key: &str, now: Timestamp) -> bool {
-        let effective = self.seams.bounds.effective(self.project(), workflow);
+        let effective = self.seams.project.effective_heal(self.project(), workflow);
         let mut rows = self.heal_rows();
         rows.push(HealLogRow {
             at: now,
@@ -301,7 +301,7 @@ impl Coordinator {
         edit: impl FnOnce(Notes) -> Notes,
     ) -> Result<u32, String> {
         let project = self.project();
-        let effective = self.seams.bounds.effective(project, &heal.workflow);
+        let effective = self.seams.project.effective_heal(project, &heal.workflow);
         let path = notes_file(&effective, &heal.workflow);
         let master = learning.master_notes(project, &path)?;
         let notes = parse(master.as_deref().unwrap_or_default(), &heal.workflow);

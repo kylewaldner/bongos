@@ -38,16 +38,16 @@ pub(crate) const RESTART_OFFER: &str = "restart the run instead (workflow: resta
 impl Coordinator {
     fn rerun_on(&self, workflow: &str) -> bool {
         self.seams
-            .bounds
-            .effective(self.project(), workflow)
+            .project
+            .effective_heal(self.project(), workflow)
             .rerun
             .value
     }
 
     fn timeout_minutes(&self, workflow: &str) -> u32 {
         self.seams
-            .bounds
-            .effective(self.project(), workflow)
+            .project
+            .effective_heal(self.project(), workflow)
             .timeout_minutes
             .value
     }
@@ -68,7 +68,7 @@ impl Coordinator {
                 commit: landed.to_string(),
             });
         }
-        let facts = self.seams.runs.facts(project, &heal.run);
+        let facts = self.seams.engine_port.run_facts(project, &heal.run);
         let failed = facts
             .as_ref()
             .is_some_and(|facts| facts.status == Some(bongos_workflow::RunStatus::Failed));
