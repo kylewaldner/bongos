@@ -965,3 +965,122 @@ impl EnginePort for FakeEngine {
         Ok(!self.answers().lanes_moving)
     }
 }
+
+/// What [`FakeHostPort`] answers. A missing entry answers the empty or false answer.
+#[derive(Default)]
+pub struct HostAnswers {
+    /// `watcher_files()`.
+    pub watcher_files: BTreeMap<String, String>,
+    /// Fails `watcher_files()` with this when set.
+    pub watcher_files_error: Option<String>,
+    /// `writer_alive(writer)` by the writer's pid.
+    pub writer_alive: BTreeMap<u32, bool>,
+    /// `probe_inputs(snapshot)`.
+    pub inputs: bongos_supervision_model::pass::Inputs,
+    /// `run_script(job)` by `(watcher, program)`; a script with no entry fails.
+    pub scripts: BTreeMap<(String, String), Result<serde_json::Value, String>>,
+    /// Fails `spawn_host(project)` with this when set.
+    pub spawn_error: Option<String>,
+    /// `process_alive(pid, ..)` by pid.
+    pub alive: BTreeMap<u32, bool>,
+    /// `state_dir(project, ..)` by project.
+    pub state_dirs: BTreeMap<String, PathBuf>,
+    /// `observe(project, ..)` by project.
+    pub observed: BTreeMap<String, crate::watch::snapshot_writer::Observed>,
+}
+
+/// The shared fake of [`HostPort`](crate::watch::host_port::HostPort): records every call in
+/// order and answers from its [`HostAnswers`].
+#[derive(Default)]
+#[cfg_attr(not(test), allow(dead_code, reason = "used by the crate's tests"))]
+pub(crate) struct FakeHostPort {
+    calls: CallLog,
+    answers: Mutex<HostAnswers>,
+}
+
+#[cfg_attr(not(test), allow(dead_code, reason = "used by the crate's tests"))]
+impl FakeHostPort {
+    /// Every call so far, in order, as `method(arg, ..)`.
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.all()
+    }
+
+    /// Changes the answers.
+    pub fn set(&self, edit: impl FnOnce(&mut HostAnswers)) {
+        edit(&mut lock(&self.answers));
+    }
+
+    fn answers(&self) -> MutexGuard<'_, HostAnswers> {
+        lock(&self.answers)
+    }
+}
+
+impl crate::watch::host_port::HostPort for FakeHostPort {
+    fn watcher_files(&self) -> Result<BTreeMap<String, String>, String> {
+        self.calls.push("watcher_files", &[]);
+        let answers = self.answers();
+        match &answers.watcher_files_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(answers.watcher_files.clone()),
+        }
+    }
+
+    fn writer_alive(&self, writer: &bongos_supervision_model::snapshot::Writer) -> bool {
+        self.calls.push("writer_alive", &[&writer.pid.to_string()]);
+        self.answers()
+            .writer_alive
+            .get(&writer.pid)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    fn probe_inputs(
+        &self,
+        snapshot: &bongos_supervision_model::snapshot::Snapshot,
+    ) -> bongos_supervision_model::pass::Inputs {
+        self.calls
+            .push("probe_inputs", &[&snapshot.writer.pid.to_string()]);
+        self.answers().inputs.clone()
+    }
+
+    fn run_script(
+        &self,
+        job: &crate::watch::watcher_scripts::ScriptJob,
+    ) -> Result<serde_json::Value, String> {
+        self.calls.push("run_script", &[&job.watcher, &job.program]);
+        self.answers()
+            .scripts
+            .get(&(job.watcher.clone(), job.program.clone()))
+            .cloned()
+            .unwrap_or_else(|| Err(format!("no script answer for {}", job.watcher)))
+    }
+
+    fn spawn_host(&self, project_id: &str) -> Result<(), String> {
+        self.calls.push("spawn_host", &[project_id]);
+        match &self.answers().spawn_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
+    }
+
+    fn process_alive(&self, pid: u32, start_time: Option<u64>) -> bool {
+        let start = start_time.map_or_else(|| "none".to_string(), |time| time.to_string());
+        self.calls
+            .push("process_alive", &[&pid.to_string(), &start]);
+        self.answers().alive.get(&pid).copied().unwrap_or(false)
+    }
+
+    fn state_dir(&self, project: &str, _cx: &App) -> Option<PathBuf> {
+        self.calls.push("state_dir", &[project]);
+        self.answers().state_dirs.get(project).cloned()
+    }
+
+    fn observe(&self, project: &str, _cx: &App) -> crate::watch::snapshot_writer::Observed {
+        self.calls.push("observe", &[project]);
+        self.answers()
+            .observed
+            .get(project)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
