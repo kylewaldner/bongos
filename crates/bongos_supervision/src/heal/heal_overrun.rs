@@ -354,7 +354,7 @@ impl Coordinator {
         let Some(pin) = facts.definition_commit.as_deref() else {
             return landed_only("the run's pin is not known");
         };
-        if self.seams.roll.includes(project, pin, landed) {
+        if self.seams.engine.includes(project, pin, landed) {
             return landed_only("the run's pin has the fix");
         }
         if !self
@@ -366,10 +366,10 @@ impl Coordinator {
         }
         let commit = match self
             .seams
-            .roll
+            .engine
             .commit_for_rerun(project, facts.lane.as_deref())
         {
-            RerunCommit::Use(commit) if self.seams.roll.includes(project, &commit, landed) => {
+            RerunCommit::Use(commit) if self.seams.engine.includes(project, &commit, landed) => {
                 commit
             }
             RerunCommit::Use(commit) => {
@@ -455,7 +455,7 @@ impl Coordinator {
         );
         if let Err(refusal) =
             self.seams
-                .rerun
+                .engine
                 .retry_fresh_at(project, &heal.run, &failure_key, &commit)
         {
             let why = format!("escalated: the rerun was refused: {}", refusal.reason);

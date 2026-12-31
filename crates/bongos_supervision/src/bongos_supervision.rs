@@ -184,9 +184,17 @@ pub fn install_roll_wiring(cx: &mut App) {
     let rolls = roll::roll_hub::RollHub::global(cx);
     let lookup = rolls.clone();
     HealHubGlobal::get(cx).set_rolls(Arc::new(move |project| {
-        lookup
-            .roll(project)
-            .map(|roll| roll as Arc<dyn core::rerun::HealRoll>)
+        lookup.roll(project).map(|roll| {
+            let (commit, includes) = (roll.clone(), roll);
+            core::rerun::RollAnswers {
+                commit_for_rerun: Box::new(move |project, lane| {
+                    commit.commit_for_rerun(project, lane)
+                }),
+                includes: Box::new(move |project, commit, landed| {
+                    includes.includes(project, commit, landed)
+                }),
+            }
+        })
     }));
     let (stopped, seams) = (rolls.clone(), rolls);
     RollStarter {

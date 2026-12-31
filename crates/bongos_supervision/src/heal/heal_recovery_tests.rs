@@ -18,7 +18,7 @@ use tempfile::TempDir;
 
 use crate::core::heal_error::HealError;
 use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of};
-use crate::heal::heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
+use crate::heal::heal_coordinator::{Coordinator, Outcome};
 use crate::heal::heal_coordinator_tests::{Fixture, alert, facts};
 use crate::heal::heal_landing::{ChangeNow, HealEnd, HealRunRecord};
 use crate::heal::heal_landing_tests::{
@@ -26,8 +26,8 @@ use crate::heal::heal_landing_tests::{
 };
 use crate::heal::heal_notes_tests::{Landing, Learning, NOTES_CHANGE};
 use crate::heal::heal_recovery::{
-    CANCELLED_COPY, CRASHED_COPY, CancelEnd, HealRecovery, HealerCopy, LANDED_AFTER_CANCEL,
-    RUN_CANCELLED, Recovered, cancelled_key,
+    CANCELLED_COPY, CRASHED_COPY, CancelEnd, HealerCopy, LANDED_AFTER_CANCEL, RUN_CANCELLED,
+    Recovered, cancelled_key,
 };
 use crate::heal::heal_rerun_tests::{
     LANDED, LANE, OTHER_KEY, job_commit, landed, landing_with_rerun, lane_record, reruns,
@@ -127,11 +127,24 @@ impl Repo {
 
     /// Answers the working copies of `project` in place of the fixture's recorder.
     fn hook_into(self: &Arc<Self>, project: &FakeProject) {
-        let (creates, abandons) = (self.clone(), self.clone());
+        let (creates, abandons, opens, healers, changes, abandon_changes) = (
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+        );
         project.hook(|hooks| {
             hooks.create_copy = Some(Arc::new(move |name, author| creates.create(name, author)));
             hooks.abandon_copy = Some(Arc::new(move |name| abandons.abandon(name)));
             hooks.put_run_file = Some(Arc::new(|_, _, _| Ok(())));
+            hooks.open_healer_copies = Some(Arc::new(move || opens.open_healer_copies()));
+            hooks.healer_copy = Some(Arc::new(move |change_id| healers.healer_copy(change_id)));
+            hooks.change_copy = Some(Arc::new(move |change_id| changes.change_copy(change_id)));
+            hooks.abandon_change = Some(Arc::new(move |change_id| {
+                abandon_changes.abandon_change(change_id)
+            }));
         });
     }
 }
@@ -162,8 +175,8 @@ impl Repo {
     }
 }
 
-impl HealRecovery for Repo {
-    fn open_healer_copies(&self, _: &str) -> Result<Vec<HealerCopy>, String> {
+impl Repo {
+    fn open_healer_copies(&self) -> Result<Vec<HealerCopy>, HealError> {
         let listed = self.listed();
         if let Some(after) = self.after_list.lock().unwrap().take() {
             after(&mut self.copies.lock().unwrap());
@@ -171,14 +184,14 @@ impl HealRecovery for Repo {
         Ok(listed)
     }
 
-    fn healer_copy(&self, _: &str, change_id: &str) -> Result<Option<HealerCopy>, String> {
+    fn healer_copy(&self, change_id: &str) -> Result<Option<HealerCopy>, HealError> {
         Ok(self
             .listed()
             .into_iter()
             .find(|copy| copy.change_id == change_id))
     }
 
-    fn change_copy(&self, _: &str, change_id: &str) -> Result<Option<HealerCopy>, String> {
+    fn change_copy(&self, change_id: &str) -> Result<Option<HealerCopy>, HealError> {
         Ok(self
             .copies
             .lock()
@@ -194,7 +207,7 @@ impl HealRecovery for Repo {
             }))
     }
 
-    fn abandon_change(&self, _: &str, change_id: &str) -> Result<(), String> {
+    fn abandon_change(&self, change_id: &str) -> Result<(), HealError> {
         self.told
             .lock()
             .unwrap()
@@ -225,13 +238,11 @@ fn coordinator(
 ) -> Coordinator {
     repo.hook_into(&fixture.project);
     learning.hook_into(&fixture.project);
+    landing.hook_into(&fixture.project);
     fixture
-        .coordinator_over(CoordinatorSeams {
-            landing: landing.clone(),
-            ..fixture.seams()
-        })
+        .coordinator_over(fixture.seams())
         .with_learning()
-        .with_recovery(repo.clone())
+        .with_recovery()
 }
 
 fn arm(mut fixture: Fixture) -> Armed {

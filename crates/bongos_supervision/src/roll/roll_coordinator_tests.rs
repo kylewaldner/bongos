@@ -34,7 +34,7 @@ use tempfile::TempDir;
 use crate::core::heal_hub::HealHubGlobal;
 use crate::core::heal_store::{HealOp, HealStore, StateWriterHealStore};
 use crate::core::ports::{Landing, LandingDetails, ProjectPort as _};
-use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
+use crate::core::rerun::{RerunCommit, RetryRefusal};
 use crate::core::roll_error::RollError;
 use crate::core::run_facts::RunFacts;
 use crate::core::run_facts::RunFactsSource;
@@ -120,14 +120,8 @@ pub(crate) struct FakeRuns {
     pub(crate) refuse: Mutex<bool>,
 }
 
-impl HealRerunEngine for FakeRuns {
-    fn retry_fresh_at(
-        &self,
-        _project: &str,
-        run: &str,
-        _failure_key: &str,
-        commit: &str,
-    ) -> Result<(), RetryRefusal> {
+impl FakeRuns {
+    fn retry_fresh_at(&self, run: &str, commit: &str) -> Result<(), RetryRefusal> {
         if *self.refuse.lock().unwrap() {
             return Err(RetryRefusal {
                 reason: format!("{run} is refused in this test"),
@@ -139,6 +133,16 @@ impl HealRerunEngine for FakeRuns {
             .unwrap()
             .push((run.to_string(), commit.to_string()));
         Ok(())
+    }
+
+    /// Answers `engine`'s reruns of failed nodes through these runs.
+    fn hook_into(self: &Arc<Self>, engine: &FakeEnginePort) {
+        let reruns = self.clone();
+        engine.hook(|hooks| {
+            hooks.retry_fresh_at = Some(Arc::new(move |run, _failure_key, commit| {
+                reruns.retry_fresh_at(run, commit)
+            }));
+        });
     }
 }
 
@@ -200,6 +204,7 @@ fn roll_switched(
 ) -> Roll {
     let automatic = Arc::new(Mutex::new(true));
     let setting = automatic.clone();
+    runs.hook_into(&engine);
     let coordinator = Arc::new(RollCoordinator::new(
         PROJECT,
         store.clone(),
@@ -212,7 +217,6 @@ fn roll_switched(
             project: repo.project.clone(),
             engine: engine.clone(),
             runs: runs.clone(),
-            rerun: runs.clone(),
         },
         Arc::new(|| NOW),
     ));

@@ -4,7 +4,7 @@
 //!
 //! The hub names no coordinator type: a coordinator is a [`HubCoordinator`], and the heal side
 //! takes its own type back with [`HealHub::coordinator_of`]. The roll coordinators are not kept
-//! here; the hub only answers a project's [`HealRoll`] through the lookup the wiring gives it.
+//! here; the hub only answers a project's [`RollAnswers`] through the lookup the wiring gives it.
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,7 +14,7 @@ use bongos_supervision_model::router::AlertRow;
 use gpui::{App, Global};
 
 use crate::core::heal_error::HealError;
-use crate::core::rerun::HealRoll;
+use crate::core::rerun::RollAnswers;
 
 /// A project's coordinator as the hub uses it.
 pub(crate) trait HubCoordinator: Any + Send + Sync {
@@ -32,7 +32,7 @@ pub(crate) type CoordinatorFactory =
     Arc<dyn Fn(&str) -> Option<Arc<dyn HubCoordinator>> + Send + Sync>;
 
 /// The roll answer of a project, when it has one.
-pub(crate) type RollLookup = Arc<dyn Fn(&str) -> Option<Arc<dyn HealRoll>> + Send + Sync>;
+pub(crate) type RollLookup = Arc<dyn Fn(&str) -> Option<RollAnswers> + Send + Sync>;
 
 #[derive(Default)]
 struct Inner {
@@ -69,7 +69,7 @@ impl HealHub {
     }
 
     /// The roll answer of `project`, when this process holds its writer and runs its roll.
-    pub fn heal_roll(&self, project: &str) -> Option<Arc<dyn HealRoll>> {
+    pub fn heal_roll(&self, project: &str) -> Option<RollAnswers> {
         let rolls = {
             let inner = self.inner();
             if inner.released.contains(project) {

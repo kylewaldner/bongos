@@ -111,27 +111,6 @@ enum Stopped {
 
 pub(crate) use crate::core::ports::HealerCopy;
 
-/// The project's healer working copies at a restart.
-pub(crate) trait HealRecovery: Send + Sync {
-    /// The open changes authored by the healer (`ProjectRepo::changes` with author kind healer and
-    /// state `Open`), with whether each worktree is clean and how many commits it has beyond its
-    /// base.
-    fn open_healer_copies(&self, project: &str) -> Result<Vec<HealerCopy>, String>;
-    /// The open healer change `change_id` as it is now (read again, not from a listing); `None`
-    /// when it is no longer open.
-    fn healer_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, String>;
-    /// The working copy of the healer change `change_id` as it is now (read again), whatever
-    /// the change's state: a landing that was refused, in conflict or ended with no verdict
-    /// leaves the change `Requested` with its working copy. `None` once the working copy is gone.
-    fn change_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, String>;
-    /// Abandons the change `change_id` (`ProjectRepo::abandon`), which removes its working copy.
-    /// A change that is gone already fails with an error that starts with [`NO_WORKING_COPY`].
-    /// The production adapter maps the repository's answers to that: `abandon_now` returns `Ok`
-    /// for a change already `Abandoned` (done, `Ok` here too) and `AbandonRefused::Unknown` for a
-    /// change it does not know, which must become an error starting with [`NO_WORKING_COPY`].
-    fn abandon_change(&self, project: &str, change_id: &str) -> Result<(), String>;
-}
-
 /// What a restart did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Recovered {
@@ -183,10 +162,10 @@ fn add_to_entry(mut notes: Notes, heal_id: &str, line: String) -> Notes {
 }
 
 impl Coordinator {
-    /// The coordinator lists and abandons the healer's working copies at a restart through
-    /// `recovery`.
-    pub fn with_recovery(mut self, recovery: std::sync::Arc<dyn HealRecovery>) -> Self {
-        self.recovery = Some(recovery);
+    /// The coordinator lists and abandons the healer's working copies at a restart through the
+    /// project port.
+    pub fn with_recovery(mut self) -> Self {
+        self.recovery = true;
         self
     }
 
@@ -195,7 +174,7 @@ impl Coordinator {
     pub fn on_workflow_event(
         &self,
         event: &WorkflowEvent,
-    ) -> Result<Option<(String, CancelEnd)>, String> {
+    ) -> Result<Option<(String, CancelEnd)>, HealError> {
         match event {
             WorkflowEvent::Changed {
                 run,
@@ -208,7 +187,7 @@ impl Coordinator {
 
     /// The run `run_id` was cancelled. Its queued triggers go; the heal of it in progress, if
     /// any, ends "run cancelled (adopt or person)". The heal's id and what became of its change.
-    pub fn run_cancelled(&self, run_id: &str) -> Result<Option<(String, CancelEnd)>, String> {
+    pub fn run_cancelled(&self, run_id: &str) -> Result<Option<(String, CancelEnd)>, HealError> {
         if !(self.seams.enabled)() {
             return Ok(None);
         }
@@ -241,11 +220,11 @@ impl Coordinator {
         let landing = heal.landing.clone().unwrap_or_default();
         let heal_run = self
             .seams
-            .landing
+            .project
             .heal_run_of(project, &heal.heal_id)
             .or_else(|| {
                 (!landing.heal_run.is_empty()
-                    && self.seams.landing.heal_run_alive(project, &heal.heal_id))
+                    && self.seams.project.heal_run_alive(project, &heal.heal_id))
                 .then(|| landing.heal_run.clone())
             });
         if let Some(heal_run) = &heal_run
@@ -264,7 +243,7 @@ impl Coordinator {
         } else {
             match &change_id {
                 None => Some(CancelStage::Abandon),
-                Some(id) => match self.seams.landing.change_now(project, id) {
+                Some(id) => match self.seams.project.change_now(project, id) {
                     Some(ChangeNow::Landed { commit: landed }) => {
                         commit = Some(landed);
                         None
@@ -444,9 +423,12 @@ impl Coordinator {
     ) -> Result<Option<Stopped>, HealError> {
         let unsaved =
             LandingEnd::of_event(event) == Some(LandingEnd::NoVerdict(LandingWait::UnsavedEdits));
-        let copy = match &self.recovery {
-            Some(recovery) => recovery.change_copy(self.project(), change_id),
-            None => Err("the healer's working copies cannot be read".to_string()),
+        let copy = if self.recovery {
+            self.seams.project.change_copy(self.project(), change_id)
+        } else {
+            Err(HealError::Failed(anyhow::anyhow!(
+                "the healer's working copies cannot be read"
+            )))
         };
         let copy = match copy {
             Ok(copy) => copy,
@@ -514,7 +496,7 @@ impl Coordinator {
     }
 
     /// Whether a log row records the end of `heal`: it ended but the end was not finished.
-    fn ended_in_log(&self, heal: &ActiveHeal) -> Result<bool, String> {
+    fn ended_in_log(&self, heal: &ActiveHeal) -> Result<bool, HealError> {
         Ok(self
             .store
             .scan(HEAL_NAMESPACE, LOG_PREFIX)?
@@ -526,7 +508,7 @@ impl Coordinator {
     /// After a restart: finishes what cancelled heals left, reloads every heal in progress
     /// (continued, or finished from its log row or its heal run's state), and abandons or keeps
     /// the healer's open working copies that no heal in progress owns.
-    pub fn started(&self) -> Result<Recovered, String> {
+    pub fn started(&self) -> Result<Recovered, HealError> {
         let mut recovered = Recovered::default();
         if !(self.seams.enabled)() {
             return Ok(recovered);
@@ -591,14 +573,14 @@ impl Coordinator {
                 continue;
             }
             if !landing.change_id.is_empty()
-                || self.seams.landing.heal_run_alive(&project, &heal_id)
+                || self.seams.project.heal_run_alive(&project, &heal_id)
             {
                 recovered.continued.push(heal_id);
                 continue;
             }
             let heal_run = Some(landing.heal_run.clone())
                 .filter(|run| !run.is_empty())
-                .or_else(|| self.seams.landing.heal_run_of(&project, &heal_id));
+                .or_else(|| self.seams.project.heal_run_of(&project, &heal_id));
             let end = match heal_run {
                 Some(heal_run) => self.heal_run_ended(&heal_id, &heal_run)?,
                 // No heal run is known: the wall time ends it.
@@ -629,7 +611,7 @@ impl Coordinator {
 
     /// After a restart: finishes what cancelled heals left. An unfinished abandon is finished; a
     /// change left landing is decided by its state now, as its lost event would have decided it.
-    fn finish_cancelled(&self, project: &str, recovered: &mut Recovered) -> Result<(), String> {
+    fn finish_cancelled(&self, project: &str, recovered: &mut Recovered) -> Result<(), HealError> {
         for marker in self.cancelled_rows()? {
             let heal_id = marker.heal.heal_id.clone();
             match marker.stage {
@@ -649,7 +631,7 @@ impl Coordinator {
                     let stopped = || LandingEvent::Ended {
                         reason: "the change is no longer landing".into(),
                     };
-                    let event = match self.seams.landing.change_now(project, &change_id) {
+                    let event = match self.seams.project.change_now(project, &change_id) {
                         Some(ChangeNow::Landed { commit }) => LandingEvent::Landed { commit },
                         Some(ChangeNow::Abandoned) => LandingEvent::Ended {
                             reason: LANDING_ABANDONED.into(),
@@ -660,7 +642,7 @@ impl Coordinator {
                         // will report its end. The working copy decides keep or abandon.
                         Some(ChangeNow::Open) => stopped(),
                         Some(ChangeNow::Requested)
-                            if self.seams.landing.landing_stopped(project, &change_id) =>
+                            if self.seams.project.landing_stopped(project, &change_id) =>
                         {
                             stopped()
                         }
@@ -687,10 +669,11 @@ impl Coordinator {
     /// The healer's open working copies that no heal in progress or cancelled heal owns and no
     /// row lists already: a clean one with no commits beyond its base is abandoned, any other is
     /// kept and listed.
-    fn recover_copies(&self, project: &str, recovered: &mut Recovered) -> Result<(), String> {
-        let Some(recovery) = self.recovery.clone() else {
+    fn recover_copies(&self, project: &str, recovered: &mut Recovered) -> Result<(), HealError> {
+        if !self.recovery {
             return Ok(());
-        };
+        }
+        let recovery = &self.seams.project;
         // Listed under the pass lock, with the rows read under it too: no heal starts, ends or
         // files notes meanwhile, so the listing and the rows agree.
         let _guard = self.lock();
@@ -750,7 +733,7 @@ impl Coordinator {
     }
 
     /// Keeps the working copy `copy` of a crashed heal and lists it.
-    fn keep_crashed(&self, copy: &HealerCopy, recovered: &mut Recovered) -> Result<(), String> {
+    fn keep_crashed(&self, copy: &HealerCopy, recovered: &mut Recovered) -> Result<(), HealError> {
         let row: Option<HealChangeRow> = self
             .store
             .scan(HEAL_NAMESPACE, &change_key(&copy.change_id))?

@@ -235,6 +235,33 @@ pub(crate) struct ProjectHooks {
     pub attach_to_failure: Option<Arc<dyn Fn(&str, &str) -> Result<(), HealError> + Send + Sync>>,
     /// `write_hand_off(project)`; without it nothing writes hand-offs.
     pub write_hand_off: Option<Arc<dyn Fn(&str) -> Result<PathBuf, HealError> + Send + Sync>>,
+    /// `open_healer_copies()`.
+    pub open_healer_copies:
+        Option<Arc<dyn Fn() -> Result<Vec<HealerCopy>, HealError> + Send + Sync>>,
+    /// `healer_copy(change_id)`.
+    pub healer_copy:
+        Option<Arc<dyn Fn(&str) -> Result<Option<HealerCopy>, HealError> + Send + Sync>>,
+    /// `change_copy(change_id)`.
+    pub change_copy:
+        Option<Arc<dyn Fn(&str) -> Result<Option<HealerCopy>, HealError> + Send + Sync>>,
+    /// `abandon_change(change_id)`.
+    pub abandon_change: Option<Arc<dyn Fn(&str) -> Result<(), HealError> + Send + Sync>>,
+    /// `heal_run(heal_run)`.
+    pub heal_run: Option<Arc<dyn Fn(&str) -> Result<HealRunRecord, HealError> + Send + Sync>>,
+    /// `heal_change(heal_id)`.
+    pub heal_change: Option<Arc<dyn Fn(&str) -> Result<HealChange, HealError> + Send + Sync>>,
+    /// `land(change_id, meta)`.
+    pub land: Option<Arc<dyn Fn(&str, ChangeMeta) -> Result<(), HealError> + Send + Sync>>,
+    /// `change_now(change_id)`.
+    pub change_now: Option<Arc<dyn Fn(&str) -> Option<ChangeNow> + Send + Sync>>,
+    /// `landing_stopped(change_id)`.
+    pub landing_stopped: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+    /// `review_again(heal, change_id)`.
+    pub review_again: Option<Arc<dyn Fn(&ActiveHeal, &str) -> Result<(), HealError> + Send + Sync>>,
+    /// `heal_run_alive(heal_id)`.
+    pub heal_run_alive: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+    /// `heal_run_of(heal_id)`.
+    pub heal_run_of: Option<Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>,
 }
 
 /// The shared fake of [`ProjectPort`]: records every call in order and answers from its
@@ -448,29 +475,44 @@ impl ProjectPort for FakeProject {
     fn open_healer_copies(&self, project: &str) -> Result<Vec<HealerCopy>, HealError> {
         self.calls.push("open_healer_copies", &[project]);
         self.refusals.check("open_healer_copies")?;
+        if let Some(open) = self.hooks().open_healer_copies {
+            return open();
+        }
         Ok(self.answers().healer_copies.clone())
     }
 
     fn healer_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, HealError> {
         self.calls.push("healer_copy", &[project, change_id]);
         self.refusals.check("healer_copy")?;
+        if let Some(read) = self.hooks().healer_copy {
+            return read(change_id);
+        }
         Ok(self.copy_of(change_id))
     }
 
     fn change_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, HealError> {
         self.calls.push("change_copy", &[project, change_id]);
         self.refusals.check("change_copy")?;
+        if let Some(read) = self.hooks().change_copy {
+            return read(change_id);
+        }
         Ok(self.copy_of(change_id))
     }
 
     fn abandon_change(&self, project: &str, change_id: &str) -> Result<(), HealError> {
         self.calls.push("abandon_change", &[project, change_id]);
+        if let Some(abandon) = self.hooks().abandon_change {
+            return abandon(change_id);
+        }
         self.refusals.check("abandon_change")
     }
 
     fn heal_run(&self, project: &str, heal_run: &str) -> Result<HealRunRecord, HealError> {
         self.calls.push("heal_run", &[project, heal_run]);
         self.refusals.check("heal_run")?;
+        if let Some(read) = self.hooks().heal_run {
+            return read(heal_run);
+        }
         self.answers()
             .heal_runs
             .get(heal_run)
@@ -483,6 +525,9 @@ impl ProjectPort for FakeProject {
     fn heal_change(&self, project: &str, heal_id: &str) -> Result<HealChange, HealError> {
         self.calls.push("heal_change", &[project, heal_id]);
         self.refusals.check("heal_change")?;
+        if let Some(read) = self.hooks().heal_change {
+            return read(heal_id);
+        }
         self.answers()
             .heal_changes
             .get(heal_id)
@@ -495,16 +540,25 @@ impl ProjectPort for FakeProject {
     fn land(&self, project: &str, change_id: &str, meta: ChangeMeta) -> Result<(), HealError> {
         self.calls
             .push("land", &[project, change_id, &meta.subject]);
+        if let Some(land) = self.hooks().land {
+            return land(change_id, meta);
+        }
         self.refusals.check("land")
     }
 
     fn change_now(&self, project: &str, change_id: &str) -> Option<ChangeNow> {
         self.calls.push("change_now", &[project, change_id]);
+        if let Some(now) = self.hooks().change_now {
+            return now(change_id);
+        }
         self.answers().change_now.get(change_id).cloned()
     }
 
     fn landing_stopped(&self, project: &str, change_id: &str) -> bool {
         self.calls.push("landing_stopped", &[project, change_id]);
+        if let Some(stopped) = self.hooks().landing_stopped {
+            return stopped(change_id);
+        }
         self.answers().landing_stopped.contains(change_id)
     }
 
@@ -516,16 +570,25 @@ impl ProjectPort for FakeProject {
     ) -> Result<(), HealError> {
         self.calls
             .push("review_again", &[project, &heal.heal_id, change_id]);
+        if let Some(review) = self.hooks().review_again {
+            return review(heal, change_id);
+        }
         self.refusals.check("review_again")
     }
 
     fn heal_run_alive(&self, project: &str, heal_id: &str) -> bool {
         self.calls.push("heal_run_alive", &[project, heal_id]);
+        if let Some(alive) = self.hooks().heal_run_alive {
+            return alive(heal_id);
+        }
         self.answers().heal_run_of.contains_key(heal_id)
     }
 
     fn heal_run_of(&self, project: &str, heal_id: &str) -> Option<String> {
         self.calls.push("heal_run_of", &[project, heal_id]);
+        if let Some(run) = self.hooks().heal_run_of {
+            return run(heal_id);
+        }
         self.answers().heal_run_of.get(heal_id).cloned()
     }
 
@@ -804,6 +867,13 @@ pub(crate) struct EngineHooks {
     pub repair_claim: Option<Arc<dyn Fn(&str) -> RepairClaim + Send + Sync>>,
     /// `check_tests(run, copy, commit, dir)`; without it every workflow is untested.
     pub check_tests: Option<Arc<dyn Fn(&str, &Path, &str, &str) -> TestsReport + Send + Sync>>,
+    /// `retry_fresh_at(run, failure_key, commit)`.
+    pub retry_fresh_at:
+        Option<Arc<dyn Fn(&str, &str, &str) -> Result<(), RetryRefusal> + Send + Sync>>,
+    /// `commit_for_rerun(lane)`.
+    pub commit_for_rerun: Option<Arc<dyn Fn(Option<&str>) -> RerunCommit + Send + Sync>>,
+    /// `includes(commit, landed)`.
+    pub includes: Option<Arc<dyn Fn(&str, &str) -> bool + Send + Sync>>,
 }
 
 /// The shared fake of [`EnginePort`]: records every call in order and answers from its
@@ -1086,6 +1156,9 @@ impl EnginePort for FakeEngine {
     ) -> Result<(), RetryRefusal> {
         self.calls
             .push("retry_fresh_at", &[project, run, failure_key, commit]);
+        if let Some(retry) = self.hooks().retry_fresh_at {
+            return retry(run, failure_key, commit);
+        }
         match self.answers().retry_refusals.get(run) {
             Some(refusal) => Err(refusal.clone()),
             None => Ok(()),
@@ -1095,6 +1168,9 @@ impl EnginePort for FakeEngine {
     fn commit_for_rerun(&self, project: &str, lane: Option<&str>) -> RerunCommit {
         self.calls
             .push("commit_for_rerun", &[project, lane.unwrap_or_default()]);
+        if let Some(rerun) = self.hooks().commit_for_rerun {
+            return rerun(lane);
+        }
         self.answers()
             .rerun_commits
             .get(&lane.map(str::to_string))
@@ -1104,6 +1180,9 @@ impl EnginePort for FakeEngine {
 
     fn includes(&self, project: &str, commit: &str, landed: &str) -> bool {
         self.calls.push("includes", &[project, commit, landed]);
+        if let Some(includes) = self.hooks().includes {
+            return includes(commit, landed);
+        }
         commit == landed
             || self
                 .answers()

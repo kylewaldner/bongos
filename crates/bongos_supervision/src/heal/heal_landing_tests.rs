@@ -27,14 +27,14 @@ use crate::core::heal_error::HealError;
 use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of};
 use crate::heal::heal_check::{CheckContext, CheckTrees, run_check};
 use crate::heal::heal_coordinator_tests::{FakeStore, Fixture, alert, facts};
-use crate::heal::heal_landing::{ChangeNow, HealChange, HealEnd, HealLandingSeam, HealRunRecord};
+use crate::heal::heal_landing::{ChangeNow, HealChange, HealEnd, HealRunRecord};
 use crate::heal::heal_rows::{
     HealChangeKind, HealChangeRow, HealReviewRow, change_key, review_key,
 };
 use crate::heal::heal_seams::RunFacts;
 use crate::heal::heal_starter::pass_limits;
 use crate::heal::heal_triage::TriageOutcome;
-use crate::test_support::FakeEngine;
+use crate::test_support::{FakeEngine, FakeProject};
 
 pub(crate) const KEY: &str = "definition:node output invalid:work";
 pub(crate) const CAUSE: &str = "the prompt never names the output field";
@@ -61,7 +61,7 @@ pub(crate) struct FakeLanding {
     pub(crate) going: Mutex<Option<String>>,
 }
 
-impl HealLandingSeam for FakeLanding {
+impl FakeLanding {
     fn run(&self, _: &str, _: &str) -> Result<HealRunRecord, HealError> {
         self.record
             .lock()
@@ -70,7 +70,7 @@ impl HealLandingSeam for FakeLanding {
             .ok_or_else(|| HealError::Failed(anyhow::anyhow!("no run")))
     }
 
-    fn change(&self, _: &str, _: &str) -> Result<HealChange, HealError> {
+    pub(crate) fn change(&self, _: &str, _: &str) -> Result<HealChange, HealError> {
         Ok(HealChange {
             change_id: CHANGE.into(),
             files: self.files.lock().unwrap().clone(),
@@ -78,7 +78,7 @@ impl HealLandingSeam for FakeLanding {
         })
     }
 
-    fn land(&self, _: &str, change_id: &str, meta: ChangeMeta) -> Result<(), HealError> {
+    pub(crate) fn land(&self, _: &str, change_id: &str, meta: ChangeMeta) -> Result<(), HealError> {
         let row = self
             .store
             .lock()
@@ -117,6 +117,36 @@ impl HealLandingSeam for FakeLanding {
 
     fn heal_run_of(&self, _: &str, _: &str) -> Option<String> {
         self.going.lock().unwrap().clone()
+    }
+
+    /// Answers `project`'s heal runs, changes and landing through this landing.
+    pub(crate) fn hook_into(self: &Arc<Self>, project: &FakeProject) {
+        let (run, change, land, now, stopped, review, alive, going) = (
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+        );
+        project.hook(|hooks| {
+            hooks.heal_run = Some(Arc::new(move |heal_run| run.run("", heal_run)));
+            hooks.heal_change = Some(Arc::new(move |heal_id| change.change("", heal_id)));
+            hooks.land = Some(Arc::new(move |change_id, meta| {
+                land.land("", change_id, meta)
+            }));
+            hooks.change_now = Some(Arc::new(move |change_id| now.change_now("", change_id)));
+            hooks.landing_stopped = Some(Arc::new(move |change_id| {
+                stopped.landing_stopped("", change_id)
+            }));
+            hooks.review_again = Some(Arc::new(move |heal, change_id| {
+                review.review_again("", heal, change_id)
+            }));
+            hooks.heal_run_alive = Some(Arc::new(move |heal_id| alive.heal_run_alive("", heal_id)));
+            hooks.heal_run_of = Some(Arc::new(move |heal_id| going.heal_run_of("", heal_id)));
+        });
     }
 }
 
@@ -1001,27 +1031,31 @@ fn heal_review_in_a_fix_session_never_lands() {
 }
 
 #[test]
-fn no_landing_errors_keep_their_text() {
-    use crate::heal::heal_landing::NoLanding;
+fn unwired_landing_errors_keep_their_text() {
+    use crate::core::ports::ProjectPort as _;
 
-    let seam = NoLanding;
+    let project = FakeProject::default();
     let text = |error: HealError| error.to_string();
     assert_eq!(
-        text(seam.run("p", "r1").unwrap_err()),
+        text(project.heal_run("p", "r1").unwrap_err()),
         "the state of heal run r1 cannot be read"
     );
     assert_eq!(
-        text(seam.change("p", "h1").unwrap_err()),
+        text(project.heal_change("p", "h1").unwrap_err()),
         "the change of h1 cannot be read"
     );
+    project.refuse("land", || HealError::LandingUnavailable {
+        change: "c1".into(),
+    });
     assert_eq!(
         text(
-            seam.land(
-                "p",
-                "c1",
-                ChangeMeta::new("s".to_string(), bongos_work_model::Author::healer("healer"))
-            )
-            .unwrap_err()
+            project
+                .land(
+                    "p",
+                    "c1",
+                    ChangeMeta::new("s".to_string(), bongos_work_model::Author::healer("healer"))
+                )
+                .unwrap_err()
         ),
         "landing c1 is not available"
     );
