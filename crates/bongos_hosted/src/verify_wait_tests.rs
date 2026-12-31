@@ -258,6 +258,20 @@ fn a_wait_that_times_out_ends_with_the_pending_line() {
 }
 
 #[test]
+fn a_verify_that_takes_twenty_minutes_is_waited_for_with_the_default_times() {
+    let forge = forge_with_files_landed();
+    let clock = clock();
+    let landed_at = Duration::from_secs(20 * 60);
+    let mut read = || {
+        Ok((clock.now() >= landed_at).then(|| record_body("slow", true)))
+    };
+    let text = run(&forge, &mut read, &clock, "slow", false);
+    assert!(text.contains("verify: passed"), "{text}");
+    assert!(!text.contains("PENDING"), "{text}");
+    assert!(clock.now() >= landed_at);
+}
+
+#[test]
 fn a_record_that_cannot_be_read_is_retried_then_pending() {
     let forge = forge_with_files_landed();
     let clock = clock();
