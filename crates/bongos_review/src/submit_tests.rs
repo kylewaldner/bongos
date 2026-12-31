@@ -42,10 +42,10 @@ use crate::state::ViewStateStore;
 use crate::store::{PrData, PrSession, ReviewStore};
 use crate::store_tests::{TASK, pull_request};
 use crate::submit::{
-    CHECK_GITHUB, HEAD_MOVED, NEEDS_TEXT, NOT_LOADED, RowBadge, SubmitDialog, SubmitForm,
-    SubmitInput, TODO_QUESTION, compose_body, submit_prompt, submit_refusal, summary_path,
-    unposted_rows,
+    CHECK_GITHUB, HEAD_MOVED, NEEDS_TEXT, NOT_LOADED, RowBadge, SubmitForm, SubmitInput,
+    TODO_QUESTION, compose_body, submit_prompt, submit_refusal, summary_path, unposted_rows,
 };
+use crate::submit_dialog::SubmitDialog;
 use crate::view::ReviewView;
 use crate::writes::WriteOutcome;
 
@@ -422,7 +422,7 @@ fn open_form(
     };
     let form = rig.workspace.update_in(cx, |workspace, window, cx| {
         let form = cx.new(|cx| SubmitForm::new(input, window, cx));
-        crate::submit::show(workspace, form.clone(), window, cx);
+        crate::submit_dialog::show(workspace, form.clone(), window, cx);
         form
     });
     cx.run_until_parked();
