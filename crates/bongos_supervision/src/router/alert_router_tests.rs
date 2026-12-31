@@ -12,11 +12,15 @@ use bongos_supervision_model::router::{
 use bongos_supervision_model::router_delivery::{SILENCE_KEY, format_time};
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Severity, Target, To};
+use bongos_notify::Notifier;
+use gpui::TestAppContext;
 use tempfile::TempDir;
 
 use crate::core::heal_error::HealError;
 use crate::router::alert_router::{Router, RouterConfig, RouterSeams, notices_path};
-use crate::router::router_seams::{ClientPresence, DesktopNotifier, InboxAlert, InboxSink};
+use crate::desktop_notify_tests::{Recorded, inbox_on, recording, settle, setup};
+use crate::router::notices::PersonRoute;
+use crate::router::router_seams::{InboxAlert, InboxSink};
 use crate::router::router_store::{
     RouterCommit, RouterRows, RouterStore, StateWriterStore, StoredOffset,
 };
@@ -68,31 +72,20 @@ impl RouterStore for FakeStore {
 
 #[derive(Default)]
 struct Recorder {
-    desktop: Mutex<Vec<String>>,
-    /// The kind and key of each desktop notification.
-    desktop_keys: Mutex<Vec<(String, String)>>,
     inbox: Mutex<Vec<InboxAlert>>,
-    client: Mutex<bool>,
-}
-
-impl ClientPresence for Recorder {
-    fn client_attached(&self, _project: &str) -> bool {
-        *self.client.lock().unwrap()
-    }
-}
-
-impl DesktopNotifier for Recorder {
-    fn notify(&self, kind: &str, key: &str, _title: &str, body: &str) {
-        self.desktop_keys
-            .lock()
-            .unwrap()
-            .push((kind.to_string(), key.to_string()));
-        self.desktop.lock().unwrap().push(body.to_string());
-    }
+    /// Inbox deliveries to refuse before the next one succeeds.
+    refuse: Mutex<u32>,
 }
 
 impl InboxSink for Recorder {
     fn deliver(&self, _project: &str, item: &InboxAlert) -> Result<(), HealError> {
+        let mut refuse = self.refuse.lock().unwrap();
+        if *refuse > 0 {
+            *refuse -= 1;
+            return Err(HealError::InboxDelivery(std::io::Error::other(
+                "the inbox cannot be written",
+            )));
+        }
         self.inbox.lock().unwrap().push(item.clone());
         Ok(())
     }
@@ -104,10 +97,19 @@ struct Fixture {
     store: Arc<FakeStore>,
     recorder: Arc<Recorder>,
     project: Arc<FakeProject>,
+    notifier: Notifier,
+    /// What the notifier took in; empty when it delivers to a fake sink instead.
+    desktop: Recorded,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    /// A fixture whose desktop notices are recorded as they reach the notifier.
+    fn new(cx: &mut TestAppContext) -> Self {
+        let (notifier, desktop) = recording(cx);
+        Self::over(notifier, desktop)
+    }
+
+    fn over(notifier: Notifier, desktop: Recorded) -> Self {
         let root = TempDir::new().unwrap();
         let state_dir = root.path().join("state");
         std::fs::create_dir_all(HostPaths::new(&state_dir).dir).unwrap();
@@ -117,10 +119,35 @@ impl Fixture {
             store: Arc::new(FakeStore::default()),
             recorder: Arc::new(Recorder::default()),
             project: Arc::new(FakeProject::default()),
+            notifier,
+            desktop,
         }
     }
 
+    /// The body of each desktop notice sent so far.
+    fn desktop(&self, cx: &mut TestAppContext) -> Vec<String> {
+        self.desktop.bodies(cx)
+    }
+
+    /// The kind and inbox item key of each desktop notice sent so far.
+    fn desktop_keys(&self, cx: &mut TestAppContext) -> Vec<(String, String)> {
+        self.desktop
+            .events(cx)
+            .into_iter()
+            .map(|event| {
+                let key = event.key.strip_prefix("inbox:").unwrap_or(&event.key);
+                (event.kind.clone().unwrap_or_default(), key.to_string())
+            })
+            .collect()
+    }
+
+    /// The router of a process with no window.
     fn router(&self, wake: WakeMode) -> (Router, u64) {
+        self.router_in(wake, false)
+    }
+
+    /// The router of a process that is a window (`window`) or not.
+    fn router_in(&self, wake: WakeMode, window: bool) -> (Router, u64) {
         let recorder = self.recorder.clone();
         let mut router = Router::new(
             &self.state_dir,
@@ -134,9 +161,7 @@ impl Fixture {
             },
             RouterSeams {
                 project: self.project.clone(),
-                presence: recorder.clone(),
-                desktop: recorder.clone(),
-                inbox: Some(recorder),
+                person: PersonRoute::new(window, Some(recorder), self.notifier.clone()),
             },
         );
         router.set_store(Some(self.store.clone()));
@@ -207,9 +232,9 @@ fn person_line(seq: u64) -> AlertLine {
     line(seq, To::Person, Target::Project, &format!("alert {seq}"))
 }
 
-#[test]
-fn a_silent_watcher_host_raises_one_person_alert_at_the_limit() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn a_silent_watcher_host_raises_one_person_alert_at_the_limit(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     fixture.write_host_json(T0);
     let (mut router, epoch) = fixture.router(WakeMode::Alerts);
 
@@ -235,9 +260,9 @@ fn a_silent_watcher_host_raises_one_person_alert_at_the_limit() {
     assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 1);
 }
 
-#[test]
-fn no_silence_alert_without_live_work() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn no_silence_alert_without_live_work(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     fixture.write_host_json(T0);
     let (mut router, epoch) = fixture.router(WakeMode::Alerts);
     assert!(
@@ -248,9 +273,9 @@ fn no_silence_alert_without_live_work() {
     );
 }
 
-#[test]
-fn jobs_mode_sends_one_notice_per_finished_job() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn jobs_mode_sends_one_notice_per_finished_job(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     let (mut router, epoch) = fixture.router(WakeMode::Jobs);
     router.job_ended("j1", "job one finished", T0);
     router.job_ended("j2", "job two finished", T0 + 1);
@@ -265,7 +290,7 @@ fn jobs_mode_sends_one_notice_per_finished_job() {
     second.job_ended("j2", "job two finished", T0 + 1);
     second.pass(second_epoch, T0 + 3 * MINUTE, false).unwrap();
     assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 2);
-    assert_eq!(fixture.recorder.desktop.lock().unwrap().len(), 2);
+    assert_eq!(fixture.desktop(cx).len(), 2);
 
     // A window attached since before the notices toasts both.
     let rows = fixture.store.rows.lock().unwrap().alerts.clone();
@@ -275,9 +300,9 @@ fn jobs_mode_sends_one_notice_per_finished_job() {
     assert_eq!(texts, vec!["job one finished", "job two finished"]);
 }
 
-#[test]
-fn alerts_to_the_person_are_only_recorded_in_jobs_mode() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn alerts_to_the_person_are_only_recorded_in_jobs_mode(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     fixture.append(&person_line(1));
     let (mut router, epoch) = fixture.router(WakeMode::Jobs);
     router.pass(epoch, T0 + MINUTE, false).unwrap();
@@ -331,9 +356,9 @@ fn a_client_window_toasts_a_new_woke_person_row_only() {
     assert_eq!(tracker.feed(&rows).len(), 1);
 }
 
-#[test]
-fn a_failed_transaction_changes_nothing_and_the_rerun_routes_once() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn a_failed_transaction_changes_nothing_and_the_rerun_routes_once(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     fixture.append(&person_line(1));
     fixture.append(&person_line(2));
     let (mut router, epoch) = fixture.router(WakeMode::Alerts);
@@ -363,9 +388,9 @@ fn a_failed_transaction_changes_nothing_and_the_rerun_routes_once() {
     assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 2);
 }
 
-#[test]
-fn a_new_writer_continues_from_the_stored_offset() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn a_new_writer_continues_from_the_stored_offset(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     fixture.append(&person_line(1));
     let (mut first, first_epoch) = fixture.router(WakeMode::Alerts);
     first.pass(first_epoch, T0 + MINUTE, false).unwrap();
@@ -378,9 +403,9 @@ fn a_new_writer_continues_from_the_stored_offset() {
     assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 2);
 }
 
-#[test]
-fn a_pass_of_a_stopped_router_routes_nothing() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn a_pass_of_a_stopped_router_routes_nothing(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     fixture.append(&person_line(1));
     let (mut router, epoch) = fixture.router(WakeMode::Alerts);
     router.seal();
@@ -388,9 +413,9 @@ fn a_pass_of_a_stopped_router_routes_nothing() {
     assert_eq!(fixture.offset(), None);
 }
 
-#[test]
-fn a_cut_alert_log_is_read_again_without_routing_anything_twice() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn a_cut_alert_log_is_read_again_without_routing_anything_twice(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     for seq in 1..=3 {
         fixture.append(&person_line(seq));
     }
@@ -410,9 +435,9 @@ fn a_cut_alert_log_is_read_again_without_routing_anything_twice() {
     assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 4);
 }
 
-#[test]
-fn a_healer_alert_is_only_shown_when_healing_is_off() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn a_healer_alert_is_only_shown_when_healing_is_off(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     fixture.append(&line(1, To::Healer, Target::Run("r1".into()), "stalled"));
     let (mut router, epoch) = fixture.router(WakeMode::Alerts);
     router.pass(epoch, T0 + MINUTE, false).unwrap();
@@ -434,9 +459,9 @@ fn a_healer_alert_is_only_shown_when_healing_is_off() {
     );
 }
 
-#[test]
-fn an_environment_alert_never_reaches_the_healer() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn an_environment_alert_never_reaches_the_healer(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     fixture.project.set(|answers| answers.healing_on = true);
     fixture.append(&line(
         1,
@@ -453,9 +478,9 @@ fn an_environment_alert_never_reaches_the_healer() {
     assert!(fixture.project.healer_alerts().is_empty());
 }
 
-#[test]
-fn a_failed_run_makes_one_halt_alert_for_the_healer() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn a_failed_run_makes_one_halt_alert_for_the_healer(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     fixture.project.set(|answers| answers.healing_on = true);
     let (mut router, epoch) = fixture.router(WakeMode::Alerts);
     router.run_failed("r9", "build failed", "run r9 failed", T0);
@@ -466,9 +491,9 @@ fn a_failed_run_makes_one_halt_alert_for_the_healer() {
     assert_eq!(fixture.project.healer_alerts().len(), 1);
 }
 
-#[test]
-fn a_rerun_under_the_same_run_id_that_fails_again_alerts_again() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn a_rerun_under_the_same_run_id_that_fails_again_alerts_again(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     fixture.project.set(|answers| answers.healing_on = true);
     let (mut router, epoch) = fixture.router(WakeMode::Alerts);
     router.run_failed("r9", "build failed", "run r9 failed", T0);
@@ -484,9 +509,9 @@ fn a_rerun_under_the_same_run_id_that_fails_again_alerts_again() {
     assert_eq!(fixture.project.healer_alerts().len(), 2);
 }
 
-#[test]
-fn never_mode_records_person_alerts_and_makes_no_job_notices() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn never_mode_records_person_alerts_and_makes_no_job_notices(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     fixture.append(&person_line(1));
     let (mut router, epoch) = fixture.router(WakeMode::Never);
     router.job_ended("j1", "job one finished", T0);
@@ -500,9 +525,9 @@ fn never_mode_records_person_alerts_and_makes_no_job_notices() {
     );
 }
 
-#[test]
-fn a_cut_with_expired_rows_does_not_route_the_kept_last_line_again() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn a_cut_with_expired_rows_does_not_route_the_kept_last_line_again(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     for seq in 1..=3 {
         fixture.append(&person_line(seq));
     }
@@ -524,9 +549,9 @@ fn a_cut_with_expired_rows_does_not_route_the_kept_last_line_again() {
     assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 4);
 }
 
-#[test]
-fn the_seq_of_the_offset_goes_into_its_cell() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn the_seq_of_the_offset_goes_into_its_cell(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     fixture.append(&person_line(1));
     fixture.append(&person_line(2));
     let (mut router, epoch) = fixture.router(WakeMode::Alerts);
@@ -536,9 +561,9 @@ fn the_seq_of_the_offset_goes_into_its_cell() {
     assert_eq!(cell.load(std::sync::atomic::Ordering::Relaxed), 2);
 }
 
-#[test]
-fn a_muted_run_is_recorded_as_muted() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn a_muted_run_is_recorded_as_muted(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     fixture
         .store
         .rows
@@ -556,22 +581,24 @@ fn a_muted_run_is_recorded_as_muted() {
     assert!(fixture.recorder.inbox.lock().unwrap().is_empty());
 }
 
-#[test]
-fn desktop_only_when_no_client_is_attached_and_notices_are_written_whole() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn desktop_only_when_no_client_is_attached_and_notices_are_written_whole(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     fixture.append(&person_line(1));
-    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
-    *fixture.recorder.client.lock().unwrap() = true;
+    // A window process is its own client.
+    let (mut router, epoch) = fixture.router_in(WakeMode::Alerts, true);
     router.pass(epoch, T0 + MINUTE, false).unwrap();
-    assert!(fixture.recorder.desktop.lock().unwrap().is_empty());
+    assert!(fixture.desktop(cx).is_empty());
     assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 1);
     assert!(fixture.notices().contains("alert 1"));
 
-    *fixture.recorder.client.lock().unwrap() = false;
+    // The writer moves to a process with no window, which continues from the stored offset.
+    drop(router);
+    let (mut router, epoch) = fixture.router_in(WakeMode::Alerts, false);
     fixture.append(&person_line(2));
     router.pass(epoch, T0 + 2 * MINUTE, false).unwrap();
     assert_eq!(
-        *fixture.recorder.desktop.lock().unwrap(),
+        fixture.desktop(cx),
         vec!["alert 2".to_string()]
     );
     let notices = fixture.notices();
@@ -585,14 +612,14 @@ fn desktop_only_when_no_client_is_attached_and_notices_are_written_whole() {
     assert_eq!(leftovers, vec!["notices.md".to_string()]);
 }
 
-#[test]
-fn a_desktop_notification_is_keyed_like_its_inbox_item() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn a_desktop_notification_is_keyed_like_its_inbox_item(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     fixture.append(&person_line(7));
     let (mut router, epoch) = fixture.router(WakeMode::Alerts);
     router.pass(epoch, T0 + MINUTE, false).unwrap();
     assert_eq!(
-        *fixture.recorder.desktop_keys.lock().unwrap(),
+        fixture.desktop_keys(cx),
         vec![("supervision-alert".to_string(), "stall:7".to_string())]
     );
     let inbox = fixture.recorder.inbox.lock().unwrap();
@@ -601,9 +628,9 @@ fn a_desktop_notification_is_keyed_like_its_inbox_item() {
     assert!(inbox[0].body.ends_with("(stall:7)"), "{}", inbox[0].body);
 }
 
-#[test]
-fn a_line_the_host_already_notified_is_not_delivered_again() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn a_line_the_host_already_notified_is_not_delivered_again(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     let mut notified = person_line(1);
     notified.notified = true;
     fixture.append(&notified);
@@ -613,12 +640,12 @@ fn a_line_the_host_already_notified_is_not_delivered_again() {
         fixture.row(&alert_key(1)).unwrap().routed_to,
         RoutedTo::Notified
     );
-    assert!(fixture.recorder.desktop.lock().unwrap().is_empty());
+    assert!(fixture.desktop(cx).is_empty());
 }
 
-#[test]
-fn rows_older_than_the_retention_are_deleted_once_a_day() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn rows_older_than_the_retention_are_deleted_once_a_day(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     fixture.append(&person_line(1));
     let (mut router, epoch) = fixture.router(WakeMode::Alerts);
     router.pass(epoch, T0, false).unwrap();
@@ -627,9 +654,9 @@ fn rows_older_than_the_retention_are_deleted_once_a_day() {
     assert!(fixture.row(&alert_key(1)).is_none());
 }
 
-#[test]
-fn the_offset_goes_into_the_cell_the_snapshot_reads() {
-    let fixture = Fixture::new();
+#[gpui::test]
+fn the_offset_goes_into_the_cell_the_snapshot_reads(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
     fixture.append(&person_line(1));
     let (mut router, epoch) = fixture.router(WakeMode::Alerts);
     let cell = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -766,4 +793,74 @@ fn the_wake_setting_names_three_policies() {
     assert_eq!(Wake::parse(" Jobs "), Wake::Jobs);
     assert_eq!(Wake::parse("never"), Wake::Never);
     assert_eq!(Wake::parse("other"), Wake::Alerts);
+}
+
+/// One person alert routed by a process that is a window (`window`) or not, over the app's
+/// notifier with a fake sink; the fixture and what the sink was given.
+fn one_person_alert(
+    window: bool,
+    refuse_inbox: u32,
+    cx: &mut TestAppContext,
+) -> (Fixture, Vec<bongos_notify::Notification>) {
+    let (notifications, notifier) = setup(inbox_on(), cx);
+    let fixture = Fixture::over(notifier, Recorded::default());
+    *fixture.recorder.refuse.lock().unwrap() = refuse_inbox;
+    fixture.append(&person_line(1));
+    let (mut router, epoch) = fixture.router_in(WakeMode::Alerts, window);
+    router.pass(epoch, T0 + MINUTE, false).unwrap();
+    settle(&notifications, cx);
+    let delivered = notifications.sink.delivered();
+    (fixture, delivered)
+}
+
+fn person_rows(fixture: &Fixture) -> Vec<(AlertState, RoutedTo)> {
+    fixture
+        .store
+        .rows
+        .lock()
+        .unwrap()
+        .alerts
+        .iter()
+        .map(|(_, row)| (row.state.clone(), row.routed_to))
+        .collect()
+}
+
+#[gpui::test]
+fn with_no_client_window_an_alert_gives_one_row_one_inbox_item_and_one_desktop_notice(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, delivered) = one_person_alert(false, 0, cx);
+    assert_eq!(
+        person_rows(&fixture),
+        vec![(AlertState::Woke, RoutedTo::Person)]
+    );
+    let inbox = fixture.recorder.inbox.lock().unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].summary, "alert 1");
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].title(), "bongos");
+    assert_eq!(delivered[0].body(), "alert 1");
+}
+
+#[gpui::test]
+fn with_a_client_window_an_alert_gives_no_desktop_notice(cx: &mut TestAppContext) {
+    let (fixture, delivered) = one_person_alert(true, 0, cx);
+    assert_eq!(
+        person_rows(&fixture),
+        vec![(AlertState::Woke, RoutedTo::Person)]
+    );
+    assert_eq!(fixture.recorder.inbox.lock().unwrap().len(), 1);
+    assert!(delivered.is_empty(), "{delivered:?}");
+}
+
+#[gpui::test]
+fn a_failed_inbox_delivery_keeps_the_row_and_the_desktop_notice(cx: &mut TestAppContext) {
+    let (fixture, delivered) = one_person_alert(false, 1, cx);
+    assert_eq!(
+        person_rows(&fixture),
+        vec![(AlertState::Woke, RoutedTo::Person)]
+    );
+    assert!(fixture.recorder.inbox.lock().unwrap().is_empty());
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].body(), "alert 1");
 }

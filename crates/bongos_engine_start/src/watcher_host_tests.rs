@@ -1,5 +1,5 @@
-//! Tests of how the watcher host shows a notice: through `bongos_notify`, as a run event, from one
-//! task on the main thread.
+//! Tests of how the watcher host shows a notice: through the `bongos_notify` handle, as a run
+//! event, taken in on the main thread.
 
 use std::sync::Arc;
 
@@ -27,10 +27,7 @@ fn settle(notifications: &Notifications, cx: &mut TestAppContext) {
 fn setup(
     policy: Policy,
     cx: &mut TestAppContext,
-) -> (
-    Notifications,
-    futures::channel::mpsc::UnboundedSender<bongos_notify::Event>,
-) {
+) -> (Notifications, bongos_notify::Notifier) {
     let clock = FakeClock::new();
     let sink = FakeSink::new();
     let sender = cx.update(|cx| {
