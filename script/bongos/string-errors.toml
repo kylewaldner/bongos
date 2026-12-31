@@ -38,7 +38,7 @@ string_results = 8
 text_matches = 0
 
 [crates.bongos_checks]
-string_results = 81
+string_results = 40
 text_matches = 0
 
 [crates.bongos_checks_model]
@@ -154,7 +154,7 @@ string_results = 38
 text_matches = 0
 
 [crates.bongos_pools]
-string_results = 80
+string_results = 73
 text_matches = 0
 
 [crates.bongos_pools_model]

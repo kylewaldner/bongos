@@ -82,6 +82,28 @@ fn pin_checks_error_messages() {
             },
             "reading f: w",
         ),
+        (E::LandRefused(s("r")), "r"),
+        (E::NoFilingQueue, "the filing names no fix queue"),
+        (
+            E::MasterInvalid {
+                line: 4,
+                message: s("m"),
+            },
+            "flaky.toml at master is invalid: line 4: m",
+        ),
+        (
+            E::NoEvidence {
+                subject: s("add x"),
+            },
+            "no evidence is known to add x",
+        ),
+        (
+            E::WritingProof {
+                subject: s("add x"),
+                why: s("w"),
+            },
+            "writing the proof to add x: w",
+        ),
         (
             E::Failed(anyhow::anyhow!("inner").context("outer")),
             "outer: inner",

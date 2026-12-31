@@ -47,6 +47,16 @@ pub enum ChecksError {
     ReadingProofs(String),
     #[error("reading {path}: {why}")]
     ReadingRegistry { path: String, why: String },
+    #[error("no evidence is known to {subject}")]
+    NoEvidence { subject: String },
+    #[error("writing the proof to {subject}: {why}")]
+    WritingProof { subject: String, why: String },
+    #[error("the filing names no fix queue")]
+    NoFilingQueue,
+    #[error("flaky.toml at master is invalid: line {line}: {message}")]
+    MasterInvalid { line: usize, message: String },
+    #[error("{0}")]
+    LandRefused(String),
     #[error("{0:#}")]
     Failed(#[from] anyhow::Error),
 }
