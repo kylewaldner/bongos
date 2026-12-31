@@ -642,8 +642,23 @@ fn the_ports_look_the_repository_up_once_and_say_the_project_is_not_open_here(
 #[gpui::test]
 fn the_ports_file_stops_in_the_fix_queue_they_are_given(cx: &mut TestAppContext) {
     use crate::core::ports::ProjectPort as _;
+    use crate::router::router_seams::FixQueueFiler;
+    struct NoQueue;
+    impl FixQueueFiler for NoQueue {
+        fn fix_queue(&self, _project: &str) -> Option<String> {
+            None
+        }
+        fn file(
+            &self,
+            _project: &str,
+            _stop: &bongos_hosted_model::healing::StopFacts,
+        ) -> Result<bongos_hosted_model::healing::Filed, crate::core::heal_error::HealError>
+        {
+            Err(crate::core::heal_error::HealError::SelfHealingOff)
+        }
+    }
     let ports = crate::heal::heal_wiring::HealPorts::new(no_project_context(cx))
-        .with_fix_queue(Arc::new(crate::router::router_seams::FixQueueOff));
+        .with_fix_queue(Arc::new(NoQueue));
     assert_eq!(
         ports
             .file_stop(GHOST, &stop_facts())
