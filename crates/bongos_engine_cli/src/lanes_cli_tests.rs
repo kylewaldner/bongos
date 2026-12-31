@@ -824,8 +824,8 @@ fn a_real_host_that_exits_at_start_has_its_reason_in_the_error() {
 #[test]
 fn a_checkout_start_waits_for_the_hosts_probe_and_readiness_limits() {
     use crate::lanes_cli::real::{
-        CHECKOUT_OPEN_LIMIT, CHECKOUT_PROBE_LIMIT, CHECKOUT_READINESS_LIMIT,
-        DEFAULT_START_TIMEOUT, host_start_wait,
+        CHECKOUT_OPEN_LIMIT, CHECKOUT_PROBE_LIMIT, CHECKOUT_READINESS_LIMIT, DEFAULT_START_TIMEOUT,
+        host_start_wait,
     };
     use std::time::Duration;
 
@@ -839,7 +839,8 @@ fn a_checkout_start_waits_for_the_hosts_probe_and_readiness_limits() {
     assert!(host_start_wait(Some(Duration::from_secs(5)), true) > limits + Duration::from_secs(5));
     // The handover wait is added to what the host may take, not absorbed by it.
     assert_eq!(
-        host_start_wait(Some(Duration::from_secs(1000)), true) - host_start_wait(Some(Duration::from_secs(0)), true),
+        host_start_wait(Some(Duration::from_secs(1000)), true)
+            - host_start_wait(Some(Duration::from_secs(0)), true),
         Duration::from_secs(1000)
     );
 }
@@ -887,8 +888,9 @@ fn a_host_that_does_not_start_in_time_is_killed() {
     let running = || {
         std::fs::read_dir("/proc").unwrap().any(|entry| {
             let Ok(entry) = entry else { return false };
-            std::fs::read(entry.path().join("cmdline"))
-                .is_ok_and(|cmdline| String::from_utf8_lossy(&cmdline).contains(script_name.as_str()))
+            std::fs::read(entry.path().join("cmdline")).is_ok_and(|cmdline| {
+                String::from_utf8_lossy(&cmdline).contains(script_name.as_str())
+            })
         })
     };
     // A hang guard: the host should already be gone when the error returns.
