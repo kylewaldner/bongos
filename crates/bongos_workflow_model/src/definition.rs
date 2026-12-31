@@ -959,6 +959,9 @@ pub struct End {
 pub enum EndKind {
     Success,
     Failure,
+    /// The job hands itself back to the queue instead of failing.
+    #[serde(rename = "give_back")]
+    GiveBack,
 }
 
 #[derive(Deserialize)]

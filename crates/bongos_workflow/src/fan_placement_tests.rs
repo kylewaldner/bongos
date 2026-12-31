@@ -2686,3 +2686,39 @@ fn a_spread_node_naming_landed_files_is_kept_here_naming_why() {
 
 #[path = "fan_placement_files_tests.rs"]
 mod files_tests;
+
+const GIVES_BACK: &str = r#"
+schema = 1
+name = "givesback"
+start = "split"
+
+[nodes.split]
+kind = "agent"
+output = { items = { type = "list", of = "text" } }
+routes = [{ to = "later" }]
+
+[ends.done]
+kind = "success"
+
+[ends.later]
+kind = "give_back"
+reason = "no hosted job is free"
+"#;
+
+// With a placement a hosted job reads the give-back and cancels the run: the class is recorded
+// and nothing is written until that cancel.
+#[test]
+fn a_give_back_end_records_the_given_back_class_for_the_hosted_job_to_cancel() {
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), GIVES_BACK, Some(&placement));
+    settle(&mut runtime);
+    let given = runtime.given_back(RUN).cloned().unwrap();
+    assert_eq!(given.class, "given-back");
+    assert_eq!(given.reason, "later: no hosted job is free");
+    assert!(!runtime.state(RUN).unwrap().is_over());
+    runtime.cancel(RUN).unwrap();
+    let (state, note) = given_back_end(&events(&runtime)).unwrap();
+    assert_eq!(state, EndState::Failed);
+    assert!(note.starts_with("given back (given-back): "), "{note}");
+}

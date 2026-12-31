@@ -4802,9 +4802,12 @@ To regenerate, edit the source and run `script/bongos/assemble-settings` or `scr
 | Path | What |
 |---|---|
 | `crates/bongos_core/` | Helpers the bongos crates share: atomic file writes, ids, paths, cancel token, clocks and time formatters, process identity, lock files and JSON lines. |
+| `crates/bongos_engine_protocol/` | The engine host's protocol: the hello and request wire messages, command output, exit classes, and the typed client that speaks them (the `github` verb types are in `crates/bongos_hosted_model/`). |
 | `script/bongos/` | Build, test and smoke scripts, and the workspace environment. |
 | `assets/sources/` | The sources of generated files: `settings/` (sections of `default.json`) and `keymaps/` (the macOS Emacs keymap's edits). |
 | `docs/` | Generated reference pages, such as the keybindings of each profile. |
+
+Guards: `script/bongos/check` fails on a new copy of a shared helper (`core-helpers-check`) and on a hand-built engine message, a read of a request's verb outside the protocol crate, or a new exit-code literal (`engine-protocol-check`).
 
 ## References
 

@@ -11,6 +11,8 @@
 
 use std::io::{self, BufRead, Write};
 
+use bongos_engine_protocol::exit::ExitClass;
+
 /// The flag that starts this mode.
 pub const FLAG: &str = "--git-credential";
 
@@ -93,7 +95,7 @@ pub fn run_if_invoked(program: &str, args: &[String]) {
         Err(message) => {
             // The message names the flag only, never a value.
             eprintln!("{program}: {message}");
-            2
+            ExitClass::Usage.code()
         }
     };
     std::process::exit(code);

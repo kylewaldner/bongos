@@ -137,6 +137,8 @@ impl ProtectedVerb {
     }
 }
 
+use bongos_engine_protocol::exit::ExitClass as ProtocolExit;
+
 /// How the setup command ends. Code 4 is taken by the protocol exit of the lanes command line
 /// and is not used here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,22 +158,23 @@ pub enum ExitClass {
 impl ExitClass {
     pub fn code(self) -> i32 {
         match self {
-            ExitClass::Done => 0,
-            ExitClass::Refused => 1,
-            ExitClass::Usage => 2,
-            ExitClass::Host => 3,
-            ExitClass::Pending => 5,
+            ExitClass::Done => ProtocolExit::Done,
+            ExitClass::Refused => ProtocolExit::Refused,
+            ExitClass::Usage => ProtocolExit::Usage,
+            ExitClass::Host => ProtocolExit::HostStart,
+            ExitClass::Pending => ProtocolExit::Pending,
         }
+        .code()
     }
 
     pub fn from_code(code: i32) -> Option<ExitClass> {
-        match code {
-            0 => Some(ExitClass::Done),
-            1 => Some(ExitClass::Refused),
-            2 => Some(ExitClass::Usage),
-            3 => Some(ExitClass::Host),
-            5 => Some(ExitClass::Pending),
-            _ => None,
+        match ProtocolExit::from_code(code)? {
+            ProtocolExit::Done => Some(ExitClass::Done),
+            ProtocolExit::Refused => Some(ExitClass::Refused),
+            ProtocolExit::Usage => Some(ExitClass::Usage),
+            ProtocolExit::HostStart => Some(ExitClass::Host),
+            ProtocolExit::Pending => Some(ExitClass::Pending),
+            ProtocolExit::Protocol => None,
         }
     }
 }

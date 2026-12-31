@@ -582,6 +582,9 @@ pub struct ClaimClass {
     /// `timing.max_limit_ends`: a note with as many progressed time-limit ends keeps the task
     /// halted.
     pub max_limit_ends: u32,
+    /// `timing.max_give_backs`: a note with as many workflow give-backs in a row keeps the task
+    /// halted.
+    pub max_give_backs: u32,
 }
 
 impl std::fmt::Debug for ClaimClass {
@@ -590,6 +593,7 @@ impl std::fmt::Debug for ClaimClass {
             .field("end", &self.end)
             .field("max_attempts", &self.max_attempts)
             .field("max_limit_ends", &self.max_limit_ends)
+            .field("max_give_backs", &self.max_give_backs)
             .finish_non_exhaustive()
     }
 }
@@ -1914,6 +1918,7 @@ pub async fn release(
                         ending: None,
                         limit_ends: 0,
                         usage_ends: 0,
+                        give_backs: 0,
                     })
                 }
             }),
@@ -1927,6 +1932,7 @@ pub async fn release(
                 written,
                 class.max_attempts,
                 class.max_limit_ends,
+                class.max_give_backs,
             ),
             _ => false,
         };
@@ -2072,6 +2078,7 @@ pub async fn release_held(
                 attempts: 0,
                 limit_ends: 0,
                 usage_ends: 0,
+                give_backs: 0,
                 held_by: None,
                 ..note.clone()
             };
@@ -2166,6 +2173,7 @@ pub async fn hold_halted(
                     ending: None,
                     limit_ends: 0,
                     usage_ends: 0,
+                    give_backs: 0,
                 })
             };
             let next = TaskClaim {

@@ -1,8 +1,8 @@
 //! The command line of the engine, shared by `bongos` and `bongos-headless`: the lanes' words
 //! ([`lanes_cli`]) and the record of `host.json` ([`host_record`]), which the engine host writes
-//! and the command line reads. It names no UI crate, and no crate that names
-//! `bongos_engine_host`: the host takes the record from here, so the command line and the host
-//! agree on one shape.
+//! and the command line reads. The record's types live in `bongos_engine_protocol`; the command
+//! line reads them from there. It names no UI crate, and no crate that names
+//! `bongos_engine_host`.
 
 pub mod git_credential;
 pub mod host_record;

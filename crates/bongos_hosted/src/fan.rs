@@ -450,6 +450,7 @@ pub(crate) fn class_text(class: EndClass) -> &'static str {
         EndClass::RunnerLost => "runner lost",
         EndClass::UsageLimit => "usage limit",
         EndClass::FanWaited => "waited for a free hosted job",
+        EndClass::GivenBack => "given back by the workflow",
     }
 }
 
