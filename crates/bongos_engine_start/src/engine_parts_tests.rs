@@ -198,31 +198,85 @@ fn the_host_lacks_the_windows_seams() {
 }
 
 #[gpui::test]
-fn run_records_each_part_as_it_starts_and_calls_between_after_it(cx: &mut TestAppContext) {
-    let calls: RefCell<Vec<(&str, Part, usize)>> = RefCell::new(Vec::new());
+fn run_records_each_part_as_it_starts(cx: &mut TestAppContext) {
+    let calls: RefCell<Vec<(Part, usize)>> = RefCell::new(Vec::new());
     cx.update(|cx| {
         assert!(started(cx).is_empty(), "nothing started before a run");
         run(
             &[Part::Work, Part::Graph],
-            &mut |part, cx: &mut App| calls.borrow_mut().push(("start", part, started(cx).len())),
-            &mut |part, cx: &mut App| {
-                calls
-                    .borrow_mut()
-                    .push(("between", part, started(cx).len()))
-            },
+            &mut |part, cx: &mut App| calls.borrow_mut().push((part, started(cx).len())),
             cx,
         );
         assert_eq!(started(cx), &[Part::Work, Part::Graph]);
     });
     assert_eq!(
         calls.into_inner(),
-        vec![
-            ("start", Part::Work, 1),
-            ("between", Part::Work, 1),
-            ("start", Part::Graph, 2),
-            ("between", Part::Graph, 2),
-        ]
+        vec![(Part::Work, 1), (Part::Graph, 2)]
     );
+}
+
+// The window's views start after `init` returns, so a run of the window's order with stand-in
+// bodies records exactly the order the window started its parts in before the views moved.
+#[gpui::test]
+fn a_run_of_the_windows_order_starts_the_parts_in_the_windows_order(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        run(order(EngineRole::Window), &mut |_, _: &mut App| {}, cx);
+        assert_eq!(started(cx), WINDOW);
+    });
+}
+
+/// The window's view inits that document "Call after" an engine part, with the part each needs.
+const UI_INITS: &[(&str, Part)] = &[
+    ("bongos_checks_ui::init", Part::Checks),
+    ("bongos_lanes_ui::init", Part::Lanes),
+    ("bongos_graph_ui::init", Part::Graph),
+    ("bongos_pools_ui::init", Part::Pools),
+    ("bongos_project_profile_ui::init", Part::ProjectProfile),
+    ("bongos_unattended_ui::init", Part::Unattended),
+    ("bongos_notes::init", Part::Work),
+];
+
+// What each view init needs is a part of the window, and the views keep the Lanes view's section
+// order: pools before the project profile.
+#[test]
+fn every_view_init_needs_a_part_the_window_starts() {
+    for (init, part) in UI_INITS {
+        assert!(
+            order(EngineRole::Window).contains(part),
+            "{init} needs {part:?}, which the window does not start"
+        );
+    }
+    let at = |part| UI_INITS.iter().position(|(_, p)| *p == part).expect("listed");
+    assert!(at(Part::Pools) < at(Part::ProjectProfile));
+}
+
+// A view init gated by `require` runs only once its part started: here with every view init of the
+// window, before any part and after the window's whole order.
+#[gpui::test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "Pools is not started")]
+fn a_view_init_before_its_part_started_panics(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        run(&[Part::Lanes], &mut |_, _: &mut App| {}, cx);
+        for (_, part) in UI_INITS {
+            if *part != Part::Lanes {
+                require(*part, cx);
+            }
+            if *part == Part::Pools {
+                break;
+            }
+        }
+    });
+}
+
+#[gpui::test]
+fn every_view_init_passes_after_the_windows_parts_started(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        run(order(EngineRole::Window), &mut |_, _: &mut App| {}, cx);
+        for (_, part) in UI_INITS {
+            require(*part, cx);
+        }
+    });
 }
 
 // Each order starts its groups in turn: services, then engines, then the extensions that wire one
@@ -266,7 +320,6 @@ fn a_part_started_before_what_it_needs_panics_naming_it(cx: &mut TestAppContext)
         run(
             &[Part::Unattended, Part::Workflow],
             &mut |_, _: &mut App| {},
-            &mut |_, _: &mut App| {},
             cx,
         );
     });
@@ -277,7 +330,6 @@ fn a_part_started_after_what_it_needs_runs(cx: &mut TestAppContext) {
     cx.update(|cx| {
         run(
             &[Part::Workflow, Part::Unattended],
-            &mut |_, _: &mut App| {},
             &mut |_, _: &mut App| {},
             cx,
         );
@@ -290,7 +342,6 @@ fn a_requirement_outside_the_order_is_not_checked(cx: &mut TestAppContext) {
     cx.update(|cx| {
         run(
             &[Part::Unattended],
-            &mut |_, _: &mut App| {},
             &mut |_, _: &mut App| {},
             cx,
         );
@@ -310,7 +361,6 @@ fn require_passes_for_a_started_part(cx: &mut TestAppContext) {
     cx.update(|cx| {
         run(
             &[Part::Lanes],
-            &mut |_, _: &mut App| {},
             &mut |_, _: &mut App| {},
             cx,
         );

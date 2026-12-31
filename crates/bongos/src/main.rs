@@ -661,56 +661,13 @@ fn main() {
         <dyn Fs>::set_global(fs.clone(), cx);
         let work_dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
         let inbox_root = work_dirs.root.clone();
-        let mut shell_env_settled = Some(shell_env_settled);
-        let mut window_ui: Option<WindowUi> = None;
-        let window_inputs = engine_parts::WindowInputs {
-            // Person approvals are signed here, in a window process; the headless engine host
-            // registers no signer, and neither does an app started attachable, which an agent
-            // may drive.
-            attached: attach_mode == bongos_attach_model::AttachMode::On,
-            inbox_view: Box::new(bongos_inbox::init),
-            work_view: Box::new(bongos_work::init),
-            production_seams: Box::new(|cx| {
-                bongos_work::install_production_seams(
-                    Some(Arc::new(DirectGroupFinish(
-                        bongos_lanes::group_finish::DirectFinish::spawn(cx),
-                    ))),
-                    cx,
-                )
-            }),
-            records_sink: Box::new(|cx| {
-                bongos_lanes::group_jobs::set_records_sink(
-                    |records, cx| {
-                        bongos_work::GroupRecordCache::set(records, cx);
-                        bongos_work::RowChipsRegistry::changed(cx);
-                    },
-                    cx,
-                )
-            }),
-            echo: Box::new(|line, cx| {
-                let line = line.to_string();
-                if let Some(window) = cx.active_window() {
-                    window
-                        .update(cx, |_, window, cx| {
-                            bongos_minibuffer::message(window, cx, line)
-                        })
-                        .ok();
-                }
-            }),
-        };
-        let engine_inputs = engine_parts::EngineInputs {
-            fs: fs.clone(),
-            work_dirs,
-            mcp: bongos_mcp::McpDirs {
-                data_dir: paths::data_dir().clone(),
-                custom_data_dir,
-            },
-            project_hooks,
-            role: engine_parts::RoleInputs::Window(window_inputs),
-        };
-        // What the window starts between the engine's parts, after the part each follows.
-        let mut between = |part: Part, cx: &mut App| match part {
-            Part::ApprovalSigner => {
+        let window_ui: Rc<RefCell<Option<WindowUi>>> = Rc::new(RefCell::new(None));
+        let signer_setup = {
+            let fs = fs.clone();
+            let window_ui = window_ui.clone();
+            let git_hosting_provider_registry = git_hosting_provider_registry.clone();
+            let open_listener = open_listener.clone();
+            move |cx: &mut App| {
                 GitHostingProviderRegistry::set_global(git_hosting_provider_registry.clone(), cx);
                 git_hosting_providers::init(cx);
 
@@ -753,12 +710,7 @@ fn main() {
 
                 let node_runtime = NodeRuntime::new(
                     client.http_client(),
-                    Some(shell_env_loaded(
-                        shell_env_settled
-                            .take()
-                            .expect("the signer is followed once"),
-                        cx,
-                    )),
+                    Some(shell_env_loaded(shell_env_settled, cx)),
                     rx,
                 );
 
@@ -794,14 +746,17 @@ fn main() {
                     cx,
                 );
                 bongos_language_status::init(paths::logs_dir(), cx);
-                window_ui = Some(WindowUi {
+                *window_ui.borrow_mut() = Some(WindowUi {
                     client,
                     languages,
                     node_runtime,
                     extension_host_proxy,
                 });
             }
-            Part::Work => {
+        };
+        let work_setup = {
+            let fs = fs.clone();
+            move |cx: &mut App| {
                 bongos_inbox::set_work_tree(
                     |cx| {
                         bongos_work::WorkStore::global(cx)
@@ -871,52 +826,97 @@ fn main() {
                 bongos_terminal::init(cx);
                 bongos_notion::init_client(cx);
             }
-            Part::Checks => {
-                bongos_checks_ui::init(cx);
-                bongos_review::init(cx);
-                bongos_diagram::init(cx);
-                bongos_suggest::init(fs.clone(), cx);
-            }
-            Part::Notify => {
-                engine_parts::require(Part::Lanes, cx);
-                bongos_lanes_ui::init(cx);
-            }
-            Part::Authority => {
-                bongos_scratch::init(cx);
-                bongos_attach::init(cx, attach_mode);
-            }
-            Part::Mcp => {
-                bongos_notes::init(cx);
-                bongos_scratch::init_notes(
-                    bongos_scratch::ScratchDirs::new(paths::data_dir().join("scratch")),
-                    Arc::new(bongos_scratch::SystemClock),
-                    window_ui
-                        .as_ref()
-                        .expect("the languages are made after the signer")
-                        .languages
-                        .clone(),
-                    cx,
-                );
-            }
-            Part::Graph => {
-                bongos_graph_ui::init(cx);
-                bongos_markdown::init(cx);
-            }
-            Part::GroupJobs => {
-                engine_parts::require(Part::Pools, cx);
-                bongos_pools_ui::init(cx);
-            }
-            Part::ProjectProfile => bongos_project_profile_ui::init(cx),
-            Part::Unattended => bongos_unattended_ui::init(cx),
-            _ => {}
         };
-        engine_parts::init(engine_inputs, &mut between, cx);
+        let window_inputs = engine_parts::WindowInputs {
+            // Person approvals are signed here, in a window process; the headless engine host
+            // registers no signer, and neither does an app started attachable, which an agent
+            // may drive.
+            attached: attach_mode == bongos_attach_model::AttachMode::On,
+            after_signer: Box::new(signer_setup),
+            after_work: Box::new(work_setup),
+            inbox_view: Box::new(bongos_inbox::init),
+            work_view: Box::new(bongos_work::init),
+            production_seams: Box::new(|cx| {
+                bongos_work::install_production_seams(
+                    Some(Arc::new(DirectGroupFinish(
+                        bongos_lanes::group_finish::DirectFinish::spawn(cx),
+                    ))),
+                    cx,
+                )
+            }),
+            records_sink: Box::new(|cx| {
+                bongos_lanes::group_jobs::set_records_sink(
+                    |records, cx| {
+                        bongos_work::GroupRecordCache::set(records, cx);
+                        bongos_work::RowChipsRegistry::changed(cx);
+                    },
+                    cx,
+                )
+            }),
+            echo: Box::new(|line, cx| {
+                let line = line.to_string();
+                if let Some(window) = cx.active_window() {
+                    window
+                        .update(cx, |_, window, cx| {
+                            bongos_minibuffer::message(window, cx, line)
+                        })
+                        .ok();
+                }
+            }),
+        };
+        let engine_inputs = engine_parts::EngineInputs {
+            fs: fs.clone(),
+            work_dirs,
+            mcp: bongos_mcp::McpDirs {
+                data_dir: paths::data_dir().clone(),
+                custom_data_dir,
+            },
+            project_hooks,
+            role: engine_parts::RoleInputs::Window(window_inputs),
+        };
+        engine_parts::init(engine_inputs, cx);
+        // What the window starts after the engine's parts, in the order the parts follow each
+        // other. Each view's init that documents "Call after" a part requires it first.
+        engine_parts::require(Part::Checks, cx);
+        bongos_checks_ui::init(cx);
+        bongos_review::init(cx);
+        bongos_diagram::init(cx);
+        bongos_suggest::init(fs.clone(), cx);
+        engine_parts::require(Part::Lanes, cx);
+        bongos_lanes_ui::init(cx);
+        bongos_scratch::init(cx);
+        bongos_attach::init(cx, attach_mode);
+        engine_parts::require(Part::Work, cx);
+        bongos_notes::init(cx);
+        bongos_scratch::init_notes(
+            bongos_scratch::ScratchDirs::new(paths::data_dir().join("scratch")),
+            Arc::new(bongos_scratch::SystemClock),
+            window_ui
+                .borrow()
+                .as_ref()
+                .expect("the languages are made after the signer")
+                .languages
+                .clone(),
+            cx,
+        );
+        engine_parts::require(Part::Graph, cx);
+        bongos_graph_ui::init(cx);
+        bongos_markdown::init(cx);
+        engine_parts::require(Part::Pools, cx);
+        bongos_pools_ui::init(cx);
+        engine_parts::require(Part::ProjectProfile, cx);
+        bongos_project_profile_ui::init(cx);
+        engine_parts::require(Part::Unattended, cx);
+        bongos_unattended_ui::init(cx);
         let WindowUi {
             client,
             languages,
             node_runtime,
             extension_host_proxy,
-        } = window_ui.expect("the window's languages are made");
+        } = window_ui
+            .borrow_mut()
+            .take()
+            .expect("the window's languages are made");
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
 
