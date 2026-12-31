@@ -47,6 +47,7 @@ use futures::future::BoxFuture;
 use gpui::{App, Context, Entity};
 
 use crate::engine::ChecksEngine;
+use crate::error::ChecksError;
 use crate::evidence_store::EVIDENCE_NAMESPACE;
 use crate::flaky_state::{
     ChangeKind, ClosingRow, ProofRow, delete_proof, proof_key, scan_closing, scan_proof,
@@ -115,7 +116,7 @@ impl ApprovalHook for FlakyWriterScope {
             Ok((master, change)) => {
                 writer_opinion(author, &paths, master.as_deref(), change.as_deref())
             }
-            Err(error) => ApprovalOpinion::NeedsPerson(error),
+            Err(error) => ApprovalOpinion::NeedsPerson(error.to_string()),
         }
     }
 }
@@ -198,20 +199,20 @@ pub fn read_facts(read: &StateRead) -> Result<ProofFacts> {
 
 /// Where the guard reads the proofs of the project a landing is for.
 pub trait ProofSource: Send + Sync + 'static {
-    fn facts(&self, project_id: &str) -> BoxFuture<'static, Result<ProofFacts, String>>;
+    fn facts(&self, project_id: &str) -> BoxFuture<'static, Result<ProofFacts, ChecksError>>;
 }
 
 /// A question for the engine: the [`ProofFacts`] of a project's state.
 struct ProofQuery {
     project_id: String,
-    reply: oneshot::Sender<Result<ProofFacts, String>>,
+    reply: oneshot::Sender<Result<ProofFacts, ChecksError>>,
 }
 
 /// The proofs of the engine of this process, asked on its thread.
 struct EngineProofs(smol::channel::Sender<ProofQuery>);
 
 impl ProofSource for EngineProofs {
-    fn facts(&self, project_id: &str) -> BoxFuture<'static, Result<ProofFacts, String>> {
+    fn facts(&self, project_id: &str) -> BoxFuture<'static, Result<ProofFacts, ChecksError>> {
         let (reply, answer) = oneshot::channel();
         let sent = self
             .0
@@ -222,11 +223,11 @@ impl ProofSource for EngineProofs {
             .is_ok();
         async move {
             if !sent {
-                return Err("the checks engine is not running".to_string());
+                return Err(ChecksError::EngineNotRunning);
             }
             answer
                 .await
-                .unwrap_or_else(|_| Err("the checks engine stopped".to_string()))
+                .unwrap_or_else(|_| Err(ChecksError::EngineStopped))
         }
         .boxed()
     }
@@ -234,17 +235,25 @@ impl ProofSource for EngineProofs {
 
 impl ChecksEngine {
     /// The [`ProofFacts`] of the state of `project_id` as this engine holds it.
-    fn proof_facts(&self, project_id: &str, cx: &mut Context<Self>) -> Result<ProofFacts, String> {
-        let project = self
-            .source
-            .project(project_id, cx)
-            .ok_or_else(|| format!("the project {project_id} is not open here"))?;
+    fn proof_facts(
+        &self,
+        project_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<ProofFacts, ChecksError> {
+        let project =
+            self.source
+                .project(project_id, cx)
+                .ok_or_else(|| ChecksError::ProjectNotOpen {
+                    project: project_id.to_string(),
+                })?;
         let state = project
             .state()
-            .ok_or_else(|| format!("the state of the project {project_id} is not open"))?;
+            .ok_or_else(|| ChecksError::ProjectStateNotOpen {
+                project: project_id.to_string(),
+            })?;
         state
             .read(read_facts)
-            .map_err(|error| format!("reading the flaky proofs: {error:#}"))
+            .map_err(|error| ChecksError::ReadingProofs(format!("{error:#}")))
     }
 }
 
@@ -283,14 +292,17 @@ pub fn judged_kind(change_author: Option<AuthorKind>, lander: AuthorKind) -> Aut
 
 /// The registry text of the tree at `root`: `Ok(None)` when it has none; a file that is not
 /// UTF-8 reads as text that does not parse.
-fn registry_text(root: &Path) -> Result<Option<String>, String> {
+fn registry_text(root: &Path) -> Result<Option<String>, ChecksError> {
     let path = root.join(DEFINITIONS_DIR).join(flaky::REGISTRY_PATH);
     match std::fs::read(&path) {
         Ok(bytes) => Ok(Some(
             String::from_utf8(bytes).unwrap_or_else(|_| "\0 not valid UTF-8".to_string()),
         )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("reading {}: {error}", flaky::REGISTRY_PATH)),
+        Err(error) => Err(ChecksError::ReadingRegistry {
+            path: flaky::REGISTRY_PATH.to_string(),
+            why: error.to_string(),
+        }),
     }
 }
 
@@ -319,7 +331,7 @@ impl LandingCheck for FlakyRegistryGuard {
         async move {
             let (master, change) = match texts {
                 Ok(texts) => texts,
-                Err(error) => return CheckOutcome::no_verdict(error),
+                Err(error) => return CheckOutcome::no_verdict(error.to_string()),
             };
             guard(
                 GuardInput {

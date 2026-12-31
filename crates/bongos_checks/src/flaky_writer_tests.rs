@@ -60,7 +60,7 @@ fn remove(key: &str) -> RegistryChange {
 struct Proofs(Rc<RefCell<Vec<RegistryChange>>>);
 
 impl RegistryProof for Proofs {
-    fn put_proof(&self, change: &RegistryChange, _cx: &mut App) -> Result<(), String> {
+    fn put_proof(&self, change: &RegistryChange, _cx: &mut App) -> Result<(), crate::ChecksError> {
         self.0.borrow_mut().push(change.clone());
         Ok(())
     }
@@ -75,7 +75,9 @@ async fn apply(
     change: RegistryChange,
     cx: &mut TestAppContext,
 ) -> Result<Applied, String> {
-    cx.update(|cx| writer.apply("p1", change, cx)).await
+    cx.update(|cx| writer.apply("p1", change, cx))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 fn keys(text: &str) -> Vec<String> {
@@ -154,7 +156,7 @@ async fn two_writers_adding_the_same_entry_end_with_one(cx: &mut TestAppContext)
     open_gate.send(()).unwrap();
 
     // The first loses the race, reads master again and finds the entry.
-    assert_eq!(first_apply.await, Ok(Applied::Unchanged));
+    assert_eq!(first_apply.await.ok(), Some(Applied::Unchanged));
     let master = repo.master_text().unwrap();
     assert_eq!(keys(&master), ["suite::old", "suite::new"]);
     assert_eq!(
