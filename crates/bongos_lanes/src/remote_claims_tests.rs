@@ -818,6 +818,21 @@ async fn a_failed_release_leaves_both_refs(_cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_release_outlasts_the_contention_that_beats_a_claim(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    claim_on(&remote, &request(1, &["t1"])).await;
+    let lane = lane_key(&engine(), &build(1));
+
+    // Refused once more than the claim's tries allow: a claim would give up here.
+    *remote.contend.lock() = policy().max + 1;
+    let released = release_on(&remote, 1, "t1").await;
+
+    assert_eq!(released, Ok(true));
+    assert!(remote.body(&tkey("t1")).is_none());
+    assert!(remote.body(&lane).is_none());
+}
+
+#[gpui::test]
 async fn an_ended_task_is_never_adopted(_cx: &mut TestAppContext) {
     assert!(task_ended(&finished_leaf(), &task("a")));
     assert!(!task_ended(&one_leaf(), &task("a")));

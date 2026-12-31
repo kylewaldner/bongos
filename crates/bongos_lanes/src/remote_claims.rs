@@ -1866,6 +1866,8 @@ pub async fn release(
     policy: RetryPolicy,
     waiter: &dyn RetryWaiter,
 ) -> Result<bool, StateError> {
+    // Losing a release leaves the claim behind, so it retries longer than a claim does.
+    let policy = policy.for_release();
     let note = ClaimNotes::note(engine, task);
     // A class set for this release makes the note from the record's own note, read fresh in the
     // same swap; a note set outright wins over it. The tree is read once, after the push.
