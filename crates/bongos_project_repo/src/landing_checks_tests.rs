@@ -710,7 +710,9 @@ fn a_landing_refuses_a_bad_file_of_a_registered_folder_and_a_file_of_an_unregist
 fn the_file_list_form_of_the_schema_check_equals_the_tree_form() {
     let tree = rule_tree();
     let mut registry = CheckRegistry::default();
-    registry.folders.push(("notes".to_string(), refuse_bad));
+    registry
+        .folders
+        .push(("notes".to_string(), std::sync::Arc::new(refuse_bad)));
     let from_tree = schema_check(&tree, &registry);
     let from_files = schema_check_files(
         tree.paths(),

@@ -259,7 +259,7 @@ fn sync_registration(cx: &mut App) {
     } else {
         DefinitionFolders::unregister_hook(workflow_reference_diagnostics, cx);
     }
-    lanes::sync_keys(enabled);
+    lanes::sync_keys(enabled, cx);
     if enabled {
         step_push::follow_project_writes(cx);
     } else if bongos_workflow::project_writes::queue_push_sink(cx).is_some() {
