@@ -34,7 +34,6 @@ use crate::heal::heal_coordinator_tests::{Runs, alert};
 use crate::heal::heal_seams::RunFacts;
 use crate::heal::heal_starter::HEAL_WORKFLOW;
 use crate::heal::heal_wiring::{RunStarts, install_with};
-use crate::router::router_seams::{HealAlertSink as _, HealingPolicy as _};
 
 const RUN: &str = "run-1";
 const KEY: &str = "definition:program-exited-nonzero:work#1";

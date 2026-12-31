@@ -55,6 +55,7 @@ use bongos_workflow_model::FailureClass;
 
 use crate::core::heal_error::HealError;
 use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of};
+use crate::core::ports::ProjectPort;
 use crate::core::run_facts::RunFactsSource;
 #[cfg(test)]
 use crate::heal::heal_seams::DefinitionHeal;
@@ -62,7 +63,7 @@ use crate::heal::heal_seams::{
     HealBoundsSource, HealBudgets, HealStart, JobHeals, OverrunSeams, RunFacts, StallStops,
 };
 use crate::heal::heal_starter::{HealEngine, HealWorkingCopies};
-use crate::router::router_seams::{EnvironmentSink, INBOX_KIND, InboxAlert, InboxSink};
+use crate::router::router_seams::{INBOX_KIND, InboxAlert, InboxSink};
 use crate::router::router_store::SUPERVISION_NAMESPACE;
 use crate::watch::supervision_participant::Clock;
 
@@ -135,7 +136,8 @@ pub(crate) struct Input<'a> {
 pub(crate) struct CoordinatorSeams {
     pub runs: Arc<dyn RunFactsSource>,
     pub bounds: Arc<dyn HealBoundsSource>,
-    pub environment: Arc<dyn EnvironmentSink>,
+    /// Where an alert about the environment goes.
+    pub project: Arc<dyn ProjectPort>,
     pub inbox: Arc<dyn InboxSink>,
     pub start: Arc<dyn HealStart>,
     pub stalls: Arc<dyn StallStops>,
@@ -408,7 +410,7 @@ impl Coordinator {
         state.healing_on(run_id, &facts, self.workflow_enabled(&facts.workflow))
     }
 
-    /// A healer alert the router delivered (the entry point of [`crate::router::router_seams::HealAlertSink`]).
+    /// A healer alert the router delivered (the entry point of [`ProjectPort::alert_healer`]).
     pub fn on_alert(&self, row: &AlertRow) -> Result<Outcome, HealError> {
         if !self.enabled() {
             return Ok(Outcome::Ignored);
@@ -516,7 +518,7 @@ impl Coordinator {
                 || row.line.to == To::Environment
                 || input.key.starts_with(ENVIRONMENT_KEY_PREFIX);
             if environment {
-                self.seams.environment.alert(&self.project, row);
+                self.seams.project.alert_environment(&self.project, row);
                 return Ok(Outcome::Environment);
             }
         }

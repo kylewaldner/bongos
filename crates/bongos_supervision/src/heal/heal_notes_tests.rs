@@ -188,7 +188,7 @@ fn arm(mut fixture: Fixture) -> Armed {
         CoordinatorSeams {
             runs: fixture.runs.clone(),
             bounds: fixture.bounds.clone(),
-            environment: fixture.recorder.clone(),
+            project: fixture.project.clone(),
             inbox: fixture.recorder.clone(),
             start: fixture.would_heal.clone(),
             stalls: fixture.recorder.clone(),

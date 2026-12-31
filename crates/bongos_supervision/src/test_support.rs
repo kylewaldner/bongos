@@ -199,6 +199,8 @@ pub(crate) struct ProjectAnswers {
     pub fired: Vec<StopFired>,
     /// The flaky queue; `None` while there is none.
     pub flaky_queue: Option<String>,
+    /// Healing is on for every run; while false it is off.
+    pub healing_on: bool,
 }
 
 /// The shared fake of [`ProjectPort`]: records every call in order and answers from its
@@ -211,6 +213,10 @@ pub(crate) struct FakeProject {
     answers: Mutex<ProjectAnswers>,
     refusals: Refusals<HealError>,
     roll_refusals: Refusals<RollError>,
+    /// The key of each alert handed to the healer, in order.
+    healer_alerts: Mutex<Vec<String>>,
+    /// The key of each alert about the environment, in order.
+    environment_alerts: Mutex<Vec<String>>,
 }
 
 #[cfg_attr(not(test), allow(dead_code, reason = "used by the crate's tests"))]
@@ -218,6 +224,16 @@ impl FakeProject {
     /// Every call so far, in order, as `method(arg, ..)`.
     pub fn calls(&self) -> Vec<String> {
         self.calls.all()
+    }
+
+    /// The key of each alert handed to the healer so far, in order.
+    pub fn healer_alerts(&self) -> Vec<String> {
+        lock(&self.healer_alerts).clone()
+    }
+
+    /// The key of each alert about the environment so far, in order.
+    pub fn environment_alerts(&self) -> Vec<String> {
+        lock(&self.environment_alerts).clone()
     }
 
     /// Changes the answers.
@@ -499,6 +515,22 @@ impl ProjectPort for FakeProject {
     fn flaky_queue(&self, project: &str) -> Option<String> {
         self.calls.push("flaky_queue", &[project]);
         self.answers().flaky_queue.clone()
+    }
+
+    fn healing_on(&self, project: &str, run_id: &str) -> bool {
+        self.calls.push("healing_on", &[project, run_id]);
+        self.answers().healing_on
+    }
+
+    fn alert_healer(&self, project: &str, row: &AlertRow) {
+        self.calls.push("alert_healer", &[project, &row.line.key]);
+        lock(&self.healer_alerts).push(row.line.key.clone());
+    }
+
+    fn alert_environment(&self, project: &str, row: &AlertRow) {
+        self.calls
+            .push("alert_environment", &[project, &row.line.key]);
+        lock(&self.environment_alerts).push(row.line.key.clone());
     }
 }
 

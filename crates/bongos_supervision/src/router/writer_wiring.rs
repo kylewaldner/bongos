@@ -46,15 +46,14 @@ use gpui::{App, Global};
 use settings::Settings as _;
 
 use crate::core::heal_error::HealError;
-use crate::core::heal_hub::HealHubGlobal;
+use crate::core::heal_hub::{HealHub, HealHubGlobal};
 use crate::core::heal_store::StateWriterHealStore;
 use crate::heal::estimate_writer::read_entries;
-use crate::heal::heal_wiring::{HealContext, MainQueue};
+use crate::heal::heal_wiring::{HealContext, HealPorts, MainQueue};
 use crate::roll::roll_rollout::INBOX_SOURCE;
 use crate::router::alert_router::RouterSeams;
 use crate::router::router_seams::{
-    ClientPresence, DesktopNotifier, EnvironmentSink, FixQueueFiler, HealingOff, InboxAlert,
-    InboxSink, LoggingHealSink,
+    ClientPresence, DesktopNotifier, FixQueueFiler, InboxAlert, InboxSink,
 };
 use crate::router::router_store::{RouterStore, SUPERVISION_NAMESPACE, StateWriterStore};
 use crate::watch::snapshot_writer::{Observed, ObservedRun};
@@ -491,24 +490,19 @@ fn events_modified(attempt_dir: PathBuf) -> Option<Timestamp> {
     Some(modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as Timestamp)
 }
 
-/// Takes the alerts about the environment to the environment handler of unattended runs, on the
-/// main thread: a run's or a lane's wait is rechecked now, a location's mounts and floor are read
-/// now. They wake nobody; the router keeps their rows and `notices.md` either way. Without a
-/// handler (unattended runs are off here) the alert is only logged.
-pub(crate) struct HandlerEnvironmentSink(pub MainQueue);
-
-impl EnvironmentSink for HandlerEnvironmentSink {
-    fn alert(&self, project: &str, row: &AlertRow) {
-        log::info!(
-            "supervision: environment alert in {project}: {} ({})",
-            row.line.text,
-            row.line.key
-        );
-        let project = project.to_string();
-        let line = row.line.clone();
-        self.0
-            .run(move |cx| forward_environment_alert(&project, &line, cx));
-    }
+/// Takes an alert about the environment to the environment handler of unattended runs, on the
+/// main thread (through `queue`): a run's or a lane's wait is rechecked now, a location's mounts
+/// and floor are read now. They wake nobody; the router keeps their rows and `notices.md` either
+/// way. Without a handler (unattended runs are off here) the alert is only logged.
+pub(crate) fn hand_environment_alert(queue: &MainQueue, project: &str, row: &AlertRow) {
+    log::info!(
+        "supervision: environment alert in {project}: {} ({})",
+        row.line.text,
+        row.line.key
+    );
+    let project = project.to_string();
+    let line = row.line.clone();
+    queue.run(move |cx| forward_environment_alert(&project, &line, cx));
 }
 
 /// The reason an environment alert gives the handler, from the alert's key: `drive:<name>` is a
@@ -795,18 +789,17 @@ pub(crate) fn context_inbox(context: &Arc<HealContext>) -> Arc<MaildirInbox> {
     })
 }
 
-/// The router's base seams of this process, before the heal hub takes the healer and the healing
-/// policy. `window`: this process is a window (its own client); `fix_queue`: where watcher stops
-/// are filed while self-healing is on.
+/// The router's seams of this process. `window`: this process is a window (its own client);
+/// `fix_queue`: where watcher stops are filed while self-healing is on; `hub`: the heal
+/// coordinators that answer the healer's alerts and the healing policy.
 pub(crate) fn router_seams(
     window: bool,
     context: &Arc<HealContext>,
     fix_queue: Arc<dyn FixQueueFiler>,
+    hub: Arc<HealHub>,
 ) -> RouterSeams {
     RouterSeams {
-        healing: Arc::new(HealingOff),
-        healer: Arc::new(LoggingHealSink),
-        environment: Arc::new(HandlerEnvironmentSink(context.queue().clone())),
+        project: Arc::new(HealPorts::new(context.clone()).with_hub(hub)),
         presence: Arc::new(ProcessPresence { window }),
         desktop: context.desktop().clone(),
         inbox: context_inbox(context),
@@ -857,10 +850,10 @@ pub fn init_writer(window: bool, cx: &mut App) {
     // A hosted job keeps a halted lane busy while its run has a heal in flight; `github healing`
     // asks only while self-healing is on, so off nothing is read here.
     bongos_lanes::github_host::set_healing_probe(Rc::new(healing_probe), cx);
-    let wiring = HealHubGlobal::get(cx).router_wiring(RouterWiring {
-        seams: router_seams(window, &context, fix_queue),
+    let wiring = RouterWiring {
+        seams: router_seams(window, &context, fix_queue, HealHubGlobal::get(cx)),
         store_for: Rc::new(store_of),
-    });
+    };
     let participant = SupervisionParticipant::new(Rc::new(EngineSnapshotSource))
         .with_router(wiring)
         .register(cx);
