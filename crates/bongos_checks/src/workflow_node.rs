@@ -80,12 +80,13 @@ use crate::flaky_state::PendingRow;
 use crate::output_view::read_output;
 use crate::pin::{Pin, master_definitions};
 use crate::project_run;
+use crate::run_table::{Submission, SubmissionOrigin};
 use crate::settings::TaskChecksSettings;
 use crate::subject::run_subject;
 use crate::task_source::TaskChecks;
 
 /// A try of a key: `(run, key, try number)`.
-type TryId = (RunId, NodeKey, u32);
+pub(crate) type TryId = (RunId, NodeKey, u32);
 
 /// What a checks node asks for, read from its `with` when its try starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -400,6 +401,133 @@ enum Message {
         id: TryId,
         report: RunReport,
     },
+    /// The engine started the try's repeat from its queue.
+    Launched(Job),
+    /// The engine found the try cannot run, with how it ends.
+    Done {
+        job: Job,
+        outcome: Result<Value, Outcome>,
+    },
+}
+
+/// A checks node's try as it waits in the engine's queue ([`crate::run_table::SubmissionOrigin::Node`]):
+/// the try (its id, the repeat that starts next and its `rerun_by` among it), with the worker it
+/// reports to.
+pub(crate) struct NodeTry {
+    job: Job,
+    shared: Arc<Mutex<Shared>>,
+    messages: mpsc::UnboundedSender<Message>,
+}
+
+impl NodeTry {
+    /// The try: `(run, key, try number)`.
+    pub(crate) fn try_id(&self) -> TryId {
+        self.job.job.try_id()
+    }
+
+    /// Whether the try is of the worker sharing `shared`.
+    fn of(&self, shared: &Arc<Mutex<Shared>>) -> bool {
+        Arc::ptr_eq(&self.shared, shared)
+    }
+
+    /// The try as it waits in the engine's queue, on what its checks run; `None` when it cannot
+    /// run at all, and is answered so.
+    pub(crate) fn submission(mut self, engine: &ChecksEngine, cx: &App) -> Option<Submission> {
+        match self.ready(engine, cx) {
+            Err(Launch::Done(outcome)) => {
+                self.answer(outcome);
+                None
+            }
+            Ok(_) | Err(Launch::Wait) => Some(Submission {
+                task_id: self.job.task_id.clone().unwrap_or_default(),
+                origin: SubmissionOrigin::Node(self),
+            }),
+        }
+    }
+
+    /// The task the try's checks run on, once checks are on and its subject is known; `Err`
+    /// with how the try goes on otherwise.
+    fn ready(&mut self, engine: &ChecksEngine, cx: &App) -> Result<String, Launch> {
+        if !TaskChecksSettings::get_global(cx).enabled {
+            return Err(Launch::Done(Err(no_verdict("task checks are off"))));
+        }
+        if self.job.task_id.is_none() {
+            Worker::subject(&mut self.job, engine, cx)?;
+        }
+        self.job
+            .task_id
+            .clone()
+            .ok_or_else(|| Launch::Done(Err(no_verdict("the run's task is not known"))))
+    }
+
+    /// Starts the try's next repeat, or answers how it ends; `Some` when it waits on (the
+    /// engine is drained or its task has a live run). A stopped try is dropped.
+    pub(crate) fn start(
+        mut self,
+        engine: &mut ChecksEngine,
+        cx: &mut Context<ChecksEngine>,
+    ) -> Option<Self> {
+        let id = self.try_id();
+        if self
+            .shared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .stopped
+            .remove(&id)
+        {
+            return None;
+        }
+        let task_id = match self.ready(engine, cx) {
+            Ok(task_id) => task_id,
+            Err(Launch::Done(outcome)) => {
+                self.answer(outcome);
+                return None;
+            }
+            Err(Launch::Wait) => return Some(self),
+        };
+        if engine.is_drained() || engine.is_running(&task_id) {
+            return Some(self);
+        }
+        let job = &self.job;
+        let request = job.job.request(&task_id, job.repeat_index);
+        let report = match &job.prepared {
+            // A refusal of a prepared run comes in its report, which `ended` reads.
+            Some(prepared) => {
+                let mut prepared = prepared.clone();
+                prepared.rerun_by = prepared.rerun_by.or(job.rerun_by);
+                engine.run_prepared(request, prepared, cx)
+            }
+            None => match engine.start_by(request, job.rerun_by, cx) {
+                Ok(report) => report,
+                Err(refusal) => match refused(&refusal, job.job.set.as_deref()) {
+                    Launch::Done(outcome) => {
+                        self.answer(outcome);
+                        return None;
+                    }
+                    Launch::Wait => return Some(self),
+                },
+            },
+        };
+        let messages = self.messages.clone();
+        cx.spawn(async move |_, _| {
+            let report = report.await;
+            messages.unbounded_send(Message::Ended { id, report }).ok();
+        })
+        .detach();
+        self.messages
+            .unbounded_send(Message::Launched(self.job))
+            .ok();
+        None
+    }
+
+    fn answer(self, outcome: Result<Value, Outcome>) {
+        self.messages
+            .unbounded_send(Message::Done {
+                job: self.job,
+                outcome,
+            })
+            .ok();
+    }
 }
 
 /// The [`BuiltinNode`] of `use = "checks"`.
@@ -446,7 +574,6 @@ impl ChecksNode {
             engine: engine.downgrade(),
             shared: shared.clone(),
             messages: messages.clone(),
-            pending: Vec::new(),
             launched: BTreeMap::new(),
         }));
         let wake = messages.clone();
@@ -1390,10 +1517,8 @@ struct Worker {
     engine: WeakEntity<ChecksEngine>,
     shared: Arc<Mutex<Shared>>,
     messages: mpsc::UnboundedSender<Message>,
-    /// Tries waiting to start, oldest first: their task's checks are running, or the engine is
-    /// drained.
-    pending: Vec<Job>,
-    /// The tries whose checks run now, by `(run, key)`.
+    /// The tries whose checks run now, by `(run, key)`. Those waiting to start wait in the
+    /// engine's queue ([`crate::run_table::RunTable::next_ready`]).
     launched: BTreeMap<(RunId, NodeKey), Job>,
 }
 
@@ -1417,23 +1542,24 @@ impl Worker {
                         .read_with(cx, |engine, _| job.rerun_by(engine.clock.now()))
                         .ok()
                         .flatten();
-                    self.pending.push(Job {
-                        job,
-                        task_id: None,
-                        prepared: None,
-                        repeat_index: 1,
-                        results: Vec::new(),
-                        rerun_by,
-                    });
+                    self.submit(
+                        Job {
+                            job,
+                            task_id: None,
+                            prepared: None,
+                            repeat_index: 1,
+                            results: Vec::new(),
+                            rerun_by,
+                        },
+                        cx,
+                    );
                 }
-                self.pump(cx);
                 true
             }
             Message::Stop(ids) => {
                 for id in ids {
                     self.stop(&id, cx);
                 }
-                self.pump(cx);
                 true
             }
             Message::Recover { run, keys } => {
@@ -1441,24 +1567,67 @@ impl Worker {
                 false
             }
             Message::Wake { task_id } => {
-                self.pump(cx);
-                self.launched
-                    .values()
-                    .chain(&self.pending)
-                    .any(|job| task_id.is_none() || job.task_id.as_deref() == task_id.as_deref())
+                let of_task =
+                    |job: &Job| task_id.is_none() || job.task_id.as_deref() == task_id.as_deref();
+                self.launched.values().any(&of_task)
+                    || self
+                        .engine
+                        .read_with(cx, |engine, _| {
+                            engine
+                                .table
+                                .waiting_tries()
+                                .any(|node_try| node_try.of(&self.shared) && of_task(&node_try.job))
+                        })
+                        .unwrap_or(false)
             }
             Message::Ended { id, report } => {
                 self.ended(id, report, cx);
-                self.pump(cx);
+                true
+            }
+            Message::Launched(job) => {
+                let slot = (job.job.run.clone(), job.job.key.clone());
+                self.launched.insert(slot, job);
+                true
+            }
+            Message::Done { job, outcome } => {
+                self.report(&job, outcome);
                 true
             }
         }
     }
 
+    /// Hands the try to the engine's queue, which starts it once it can
+    /// ([`ChecksEngine::submit_try`]).
+    fn submit(&self, job: Job, cx: &mut AsyncApp) {
+        let mut node_try = Some(NodeTry {
+            job,
+            shared: self.shared.clone(),
+            messages: self.messages.clone(),
+        });
+        self.engine
+            .update(cx, |engine, cx| {
+                if let Some(node_try) = node_try.take() {
+                    engine.submit_try(node_try, cx);
+                }
+            })
+            .ok();
+        if let Some(node_try) = node_try {
+            self.report(&node_try.job, Err(no_verdict("the checks engine is gone")));
+        }
+    }
+
     fn stop(&mut self, id: &TryId, cx: &mut AsyncApp) {
-        let before = self.pending.len();
-        self.pending.retain(|job| job.job.try_id() != *id);
-        if self.pending.len() != before {
+        let shared = self.shared.clone();
+        let removed = self
+            .engine
+            .update(cx, |engine, _| {
+                engine.table.remove_waiting(|submission| {
+                    matches!(&submission.origin, SubmissionOrigin::Node(node_try)
+                        if node_try.of(&shared) && node_try.try_id() == *id)
+                })
+            })
+            .unwrap_or(false);
+        if removed {
             // It never started, so nothing of it will end.
             self.shared().stopped.remove(id);
             return;
@@ -1517,66 +1686,6 @@ impl Worker {
         for task in tasks {
             task.detach();
         }
-    }
-
-    /// Starts every pending try that can start now, oldest first.
-    fn pump(&mut self, cx: &mut AsyncApp) {
-        let pending = std::mem::take(&mut self.pending);
-        for mut job in pending {
-            if self.is_stopped(&job.job.try_id()) {
-                self.shared().stopped.remove(&job.job.try_id());
-                continue;
-            }
-            match self.launch(&mut job, cx) {
-                Launch::Started => {
-                    let slot = (job.job.run.clone(), job.job.key.clone());
-                    self.launched.insert(slot, job);
-                }
-                Launch::Wait => self.pending.push(job),
-                Launch::Done(outcome) => self.report(&job, outcome),
-            }
-        }
-    }
-
-    fn launch(&self, job: &mut Job, cx: &mut AsyncApp) -> Launch {
-        let messages = self.messages.clone();
-        let id = job.job.try_id();
-        let launched = self.engine.update(cx, |engine, cx| {
-            if !TaskChecksSettings::get_global(cx).enabled {
-                return Launch::Done(Err(no_verdict("task checks are off")));
-            }
-            if job.task_id.is_none()
-                && let Err(launch) = Self::subject(job, engine, cx)
-            {
-                return launch;
-            }
-            let Some(task_id) = job.task_id.clone() else {
-                return Launch::Done(Err(no_verdict("the run's task is not known")));
-            };
-            if engine.is_drained() || engine.is_running(&task_id) {
-                return Launch::Wait;
-            }
-            let request = job.job.request(&task_id, job.repeat_index);
-            let report = match &job.prepared {
-                // A refusal of a prepared run comes in its report, which `ended` reads.
-                Some(prepared) => {
-                    let mut prepared = prepared.clone();
-                    prepared.rerun_by = prepared.rerun_by.or(job.rerun_by);
-                    engine.run_prepared(request, prepared, cx)
-                }
-                None => match engine.start_by(request, job.rerun_by, cx) {
-                    Ok(report) => report,
-                    Err(refusal) => return refused(&refusal, job.job.set.as_deref()),
-                },
-            };
-            cx.spawn(async move |_, _| {
-                let report = report.await;
-                messages.unbounded_send(Message::Ended { id, report }).ok();
-            })
-            .detach();
-            Launch::Started
-        });
-        launched.unwrap_or_else(|_| Launch::Done(Err(no_verdict("the checks engine is gone"))))
     }
 
     /// Finds what the try's checks run on: the run's task, or with `task_checks.project_runs` on,
@@ -1640,7 +1749,7 @@ impl Worker {
             if drained {
                 // The drain hands the key over: nothing is reported, and the repeat starts again
                 // from its kept parts if the engine takes runs again here.
-                self.pending.push(job);
+                self.submit(job, cx);
                 return;
             }
         }
@@ -1648,15 +1757,14 @@ impl Worker {
         if let Some(refusal) = report.refusal() {
             match refused(refusal, job.job.set.as_deref()) {
                 // Another run of the subject started first: the try waits for it to end.
-                Launch::Wait => self.pending.push(job),
+                Launch::Wait => self.submit(job, cx),
                 Launch::Done(outcome) => self.report(&job, outcome),
-                Launch::Started => {}
             }
             return;
         }
         if !report.cancelled() && job.repeat_index < job.job.repeat {
             job.repeat_index += 1;
-            self.pending.push(job);
+            self.submit(job, cx);
             return;
         }
         let (records, task) = match &job.prepared {
@@ -1729,8 +1837,8 @@ impl Worker {
     }
 }
 
+/// How a try goes on when it does not start now.
 enum Launch {
-    Started,
     Wait,
     Done(Result<Value, Outcome>),
 }
@@ -2148,10 +2256,11 @@ impl NodeStatusSource for ChecksNodeStatus {
             return Some(NodeStatus { line, detail: None });
         }
         let worker = self.worker.try_borrow().ok()?;
-        let waiting = worker
-            .pending
-            .iter()
-            .any(|job| job.job.run == run_id && job.job.key == *key);
+        let waiting = engine.table.waiting_tries().any(|node_try| {
+            node_try.of(&worker.shared)
+                && node_try.job.job.run == run_id
+                && node_try.job.job.key == *key
+        });
         waiting.then(|| NodeStatus {
             line: if engine.is_drained() {
                 "waiting: checks are moving to another process".to_string()
