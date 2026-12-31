@@ -1,0 +1,27 @@
+# Ceilings for script/bongos/supervision-seams-check. A count above its ceiling fails; a count below
+# it passes with a hint to lower the ceiling here. Ceilings only go down.
+
+[traits]
+# Traits declared in crates/bongos_supervision/src, counted by declaration (comments and string
+# literals ignored; test_support and test files count too). `pub trait` and `pub(crate) trait` are
+# counted separately; the sum is what the target of at most 9 refers to, so both ceilings must stay low.
+pub = 9
+pub_crate = 3
+# Target: pub + pub_crate at most 9. Not yet met; lower the ceilings as seams collapse.
+target_total = 9
+# The one allowed seam that is not a port (a pub(crate) test seam, not a boundary to another subsystem).
+allowed_non_port = ["PromoteSeams"]
+
+[desktop_notifier]
+# `DesktopNotifier` may not appear anywhere in the Rust tree (target/ and script/bongos/ excluded).
+ceiling = 0
+
+[notify]
+# Direct uses of bongos_notify::notify outside crates/bongos_notify, counted per crate directory
+# under crates/. A use is a line with `bongos_notify::notify` (call or import, including
+# `use bongos_notify::{notify, ...}`; the import is counted so bare `notify(` calls cannot escape).
+# Doc comments and test files (*_tests.rs, tests.rs, tests/) are not counted.
+# A crate not listed has a ceiling of 0 (this covers bongos_supervision and the engine start crates).
+[notify.crates]
+bongos_lanes = 3
+bongos_inbox = 1
