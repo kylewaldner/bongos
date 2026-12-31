@@ -8,10 +8,9 @@ use std::path::Path;
 
 use bongos_diagram_model::HunkRef;
 use bongos_diagram_model::draft::{PrFiles, parse_draft};
-use bongos_review::strip::{DIAGRAM, kind_of_output};
-use bongos_review::{
-    ArtifactProvenance, ReviewArtifactKinds, ReviewEvent, ReviewSettings, ReviewSurface, ReviewView,
-};
+use bongos_review::{ArtifactProvenance, ReviewSettings};
+use bongos_review_ui::strip::{DIAGRAM, kind_of_output};
+use bongos_review_ui::{ReviewArtifactKinds, ReviewEvent, ReviewSurface, ReviewView};
 use bongos_workflow::{RunStatus, WorkflowEngine, WorkflowEvent};
 use gpui::{App, Entity};
 use settings::Settings as _;

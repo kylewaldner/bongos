@@ -825,7 +825,7 @@ fn main() {
         bongos_workflow::init(cx);
         bongos_checks::init(cx);
         bongos_checks_ui::init(cx);
-        bongos_review::init(cx);
+        bongos_review_ui::init(cx);
         bongos_diagram::init(cx);
         bongos_suggest::init(fs.clone(), cx);
         bongos_lanes::init(cx);

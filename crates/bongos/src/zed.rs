@@ -768,7 +768,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_notion::register(workspace);
         bongos_workflow_ui::register(workspace);
         bongos_checks_ui::register(workspace);
-        bongos_review::register(workspace);
+        bongos_review_ui::register(workspace);
         bongos_diagram::register(workspace);
         bongos_lanes_ui::register(workspace);
         bongos_hosted_ui::register(workspace);

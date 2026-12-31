@@ -13,11 +13,11 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{Entity, TestAppContext};
 
-use crate::objects_tests::{Fixture, pr};
+use crate::objects_fixture::{Fixture, pr};
 use crate::snapshots::{SnapshotWriter, atomic_writer};
 use crate::store::ReviewStoreEvent;
-use crate::store_tests::work::{seed, wait_for_status, work_store, write};
-use crate::store_tests::{Setup, TASK, fresh, pull_request, refresh, simple_pr, thread};
+use crate::store_fixture::work::{seed, wait_for_status, work_store, write};
+use crate::store_fixture::{Setup, TASK, fresh, pull_request, refresh, simple_pr, thread};
 
 const NOTE_TEXT: &str = "PRIVATE: the rounding is wrong, ask alice before posting.";
 
