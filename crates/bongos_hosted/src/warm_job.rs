@@ -707,8 +707,8 @@ async fn run_script(
     };
     let mut command = if has_shebang {
         use std::os::unix::fs::PermissionsExt;
-        let metadata = std::fs::metadata(script)
-            .map_err(|error| format!("cannot read {script}: {error}"))?;
+        let metadata =
+            std::fs::metadata(script).map_err(|error| format!("cannot read {script}: {error}"))?;
         let mut permissions = metadata.permissions();
         permissions.set_mode(permissions.mode() | 0o100);
         std::fs::set_permissions(script, permissions)
