@@ -506,14 +506,28 @@ pub struct RetryPolicy {
 impl Default for RetryPolicy {
     fn default() -> Self {
         RetryPolicy {
-            max: 5,
+            max: 12,
             base_delay: Duration::from_millis(200),
-            max_delay: Duration::from_secs(5),
+            max_delay: Duration::from_secs(20),
         }
     }
 }
 
 impl RetryPolicy {
+    /// The most a swap waits in all: the sum of every retry's ceiling.
+    pub fn total_delay(&self) -> Duration {
+        (0..self.max).map(|attempt| self.delay(attempt, 1.0)).sum()
+    }
+
+    /// The policy for a release (a give-back): twice the retries, since losing one leaves a
+    /// claim behind. The delays are the same.
+    pub fn for_release(&self) -> RetryPolicy {
+        RetryPolicy {
+            max: self.max.saturating_mul(2),
+            ..*self
+        }
+    }
+
     /// The wait before retry number `attempt` (0 is the first retry), with full jitter: the
     /// ceiling is `base_delay * 2^attempt` capped at `max_delay`, and the result is that
     /// ceiling times `jitter`. `jitter` is supplied by the caller (0.0 to 1.0; anything else is
