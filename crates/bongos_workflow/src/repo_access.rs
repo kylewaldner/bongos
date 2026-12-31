@@ -1,6 +1,6 @@
 //! What a node may use to reach its task's code repository: the repository's declared URL and the
 //! name of the secret that holds its token. The declared repositories with a token are kept here
-//! by [`set_declared`] (the app updates them with the settings); a node whose profile binds a
+//! by [`EngineWiring::set_declared`] (the app updates them with the settings); a node whose profile binds a
 //! variable to that secret gets git's `remote.origin.url` and a `credential.helper` naming the
 //! variable, through the environment alone, so no file, URL or argument holds the token. The
 //! `wait` built-in takes the same repository's token for `gh`.
@@ -13,6 +13,7 @@ use std::sync::{Arc, RwLock};
 
 use bongos_workflow_model::EnvEdit;
 
+use crate::extensions::EngineWiring;
 use crate::runner_program::add_git_config;
 
 /// One declared code repository that has a token.
@@ -36,34 +37,106 @@ pub struct GitCredential {
     pub origin_configured: bool,
 }
 
-static DECLARED: RwLock<Vec<RepoAccess>> = RwLock::new(Vec::new());
-
-/// What the open projects declare now, read at each [`declared`].
+/// What the open projects declare now, read at each [`EngineWiring::declared`].
 type OpenDeclared = Arc<dyn Fn() -> Vec<RepoAccess> + Send + Sync>;
 
-static OPEN_DECLARED: RwLock<Option<OpenDeclared>> = RwLock::new(None);
+/// Whether merging a pull request ships its task, by repository name.
+type Ships = Vec<(String, bool)>;
 
-/// Replaces the declared repositories that have a token, as the settings had them.
-pub fn set_declared(declared: Vec<RepoAccess>) {
-    *DECLARED.write().unwrap_or_else(|e| e.into_inner()) = declared;
+type OpenShips = Arc<dyn Fn() -> Ships + Send + Sync>;
+
+/// The repository access the settings and the open projects give, held by the engine's wiring.
+#[derive(Default)]
+pub struct RepoAccessState {
+    declared: RwLock<Vec<RepoAccess>>,
+    open_declared: RwLock<Option<OpenDeclared>>,
+    ships: RwLock<Ships>,
+    open_ships: RwLock<Option<OpenShips>>,
 }
 
-/// Sets where [`declared`] reads the repositories the open projects declare. A project opens (or
-/// its verified definitions change) after the settings were last read, as in an engine host that
-/// opens its project once at start, so a snapshot taken with the settings would miss them.
-pub fn set_open_declared(read: impl Fn() -> Vec<RepoAccess> + Send + Sync + 'static) {
-    *OPEN_DECLARED.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(read));
-}
+impl EngineWiring {
+    /// Replaces the declared repositories that have a token, as the settings had them.
+    pub fn set_declared(&self, declared: Vec<RepoAccess>) {
+        *self
+            .repo_access
+            .declared
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = declared;
+    }
 
-/// The declared repositories that have a token: those the open projects declare now, then those
-/// of the settings with another name.
-pub fn declared() -> Vec<RepoAccess> {
-    let open = OPEN_DECLARED
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let snapshot = DECLARED.read().unwrap_or_else(|e| e.into_inner()).clone();
-    merge_declared(open.map(|read| read()).unwrap_or_default(), snapshot)
+    /// Sets where [`Self::declared`] reads the repositories the open projects declare. A project
+    /// opens (or its verified definitions change) after the settings were last read, as in an
+    /// engine host that opens its project once at start, so a snapshot taken with the settings
+    /// would miss them.
+    pub fn set_open_declared(&self, read: impl Fn() -> Vec<RepoAccess> + Send + Sync + 'static) {
+        *self
+            .repo_access
+            .open_declared
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(read));
+    }
+
+    /// The declared repositories that have a token: those the open projects declare now, then
+    /// those of the settings with another name. The callback runs with no lock held.
+    pub fn declared(&self) -> Vec<RepoAccess> {
+        let open = self
+            .repo_access
+            .open_declared
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let snapshot = self
+            .repo_access
+            .declared
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        merge_declared(open.map(|read| read()).unwrap_or_default(), snapshot)
+    }
+
+    /// Replaces each repository's `merge_is_ship` as the settings have it.
+    pub fn set_ships(&self, ships: Ships) {
+        *self
+            .repo_access
+            .ships
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = ships;
+    }
+
+    /// Sets where [`Self::merge_is_ship`] reads the `merge_is_ship` the open projects declare,
+    /// read at each call for the reason [`Self::set_open_declared`] gives.
+    pub fn set_open_ships(&self, read: impl Fn() -> Ships + Send + Sync + 'static) {
+        *self
+            .repo_access
+            .open_ships
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(read));
+    }
+
+    /// Whether merging the pull request of a task whose repositories are `repositories` ships
+    /// it: `own` (the task's own `merge_is_ship`) when set, else its repository's, as the open
+    /// projects declare it or else the settings have it.
+    pub fn merge_is_ship(&self, repositories: &[String], own: Option<bool>) -> bool {
+        let open = self
+            .repo_access
+            .open_ships
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut known = open.map(|read| read()).unwrap_or_default();
+        let snapshot = self
+            .repo_access
+            .ships
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for entry in snapshot {
+            if !known.iter().any(|(name, _)| *name == entry.0) {
+                known.push(entry);
+            }
+        }
+        ships_on_merge(&known, repositories, own)
+    }
 }
 
 /// `open` with every entry of `snapshot` whose name it does not have: a project's declaration
@@ -78,39 +151,7 @@ pub(crate) fn merge_declared(open: Vec<RepoAccess>, snapshot: Vec<RepoAccess>) -
     merged
 }
 
-/// Whether merging a pull request ships its task, by repository name.
-type Ships = Vec<(String, bool)>;
-
-static SHIPS: RwLock<Ships> = RwLock::new(Vec::new());
-
-static OPEN_SHIPS: RwLock<Option<Arc<dyn Fn() -> Ships + Send + Sync>>> = RwLock::new(None);
-
-/// Replaces each repository's `merge_is_ship` as the settings have it.
-pub fn set_ships(ships: Ships) {
-    *SHIPS.write().unwrap_or_else(|e| e.into_inner()) = ships;
-}
-
-/// Sets where [`merge_is_ship`] reads the `merge_is_ship` the open projects declare, read at each
-/// call for the reason [`set_open_declared`] gives.
-pub fn set_open_ships(read: impl Fn() -> Ships + Send + Sync + 'static) {
-    *OPEN_SHIPS.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(read));
-}
-
-/// Whether merging the pull request of a task whose repositories are `repositories` ships it:
-/// `own` (the task's own `merge_is_ship`) when set, else its repository's, as the open projects
-/// declare it or else the settings have it.
-pub fn merge_is_ship(repositories: &[String], own: Option<bool>) -> bool {
-    let open = OPEN_SHIPS.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let mut known = open.map(|read| read()).unwrap_or_default();
-    for entry in SHIPS.read().unwrap_or_else(|e| e.into_inner()).iter() {
-        if !known.iter().any(|(name, _)| *name == entry.0) {
-            known.push(entry.clone());
-        }
-    }
-    ships_on_merge(&known, repositories, own)
-}
-
-/// [`merge_is_ship`] over `known`: the task's repository is the first of `repositories`, else the
+/// [`EngineWiring::merge_is_ship`] over `known`: the task's repository is the first of `repositories`, else the
 /// only one known; one that is not known ships on merge, the repositories' default.
 pub(crate) fn ships_on_merge(
     known: &[(String, bool)],
@@ -203,12 +244,13 @@ pub fn add_credential_config(env: &mut BTreeMap<String, String>, credential: &Gi
 /// repositories, with the engine's own executable answering git. `origin_configured` tells
 /// whether the task repository configures `remote.origin.url` itself.
 pub fn credential_for(
+    declared: &[RepoAccess],
     repositories: &[String],
     edits: &[EnvEdit],
     remote: &dyn Fn() -> Option<String>,
     origin_configured: &dyn Fn() -> bool,
 ) -> Option<GitCredential> {
-    let access = task_access(&declared(), repositories, remote)?;
+    let access = task_access(declared, repositories, remote)?;
     let headless = std::env::current_exe().ok()?;
     let credential = git_credential(&access, edits, &headless)?;
     Some(GitCredential {

@@ -18,6 +18,7 @@ use crate::lifecycle::{NewDecision, WorkflowEvent};
 use crate::model_routing::LandedRouting;
 use crate::node_status::NodeStatusSource;
 use crate::remote::{JudgePass, WorkflowRemote};
+use crate::repo_access::RepoAccessState;
 use crate::run_end_checks::{RunEndCheck, RunJudge, RunRef};
 use crate::run_sections::RunSectionSource;
 use crate::start_preflight::StartPreflight;
@@ -29,7 +30,9 @@ use crate::view_hooks::ViewHooks;
 /// The workflow engine's values read off the main thread, where no `App` is at hand: the engine
 /// and its runners hold a clone of the `Arc` taken at construction.
 #[derive(Default)]
-pub struct EngineWiring {}
+pub struct EngineWiring {
+    pub(crate) repo_access: RepoAccessState,
+}
 
 impl EngineWiring {
     pub fn new() -> Self {

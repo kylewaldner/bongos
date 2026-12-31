@@ -121,15 +121,25 @@ pub(crate) struct ProgramNodes {
     /// A clock and a sandbox probe for the runner, in place of the system's; tests set them.
     clock: Option<Arc<dyn Clock>>,
     probe: Option<SandboxProbe>,
+    /// Where the declared repositories are read from.
+    wiring: Arc<crate::extensions::EngineWiring>,
 }
 
 impl ProgramNodes {
+    pub(crate) fn with_wiring(wiring: Arc<crate::extensions::EngineWiring>) -> Self {
+        Self {
+            wiring,
+            ..Self::default()
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn with_clock_and_probe(clock: Arc<dyn Clock>, probe: SandboxProbe) -> Self {
         Self {
             runner: None,
             clock: Some(clock),
             probe: Some(probe),
+            wiring: Arc::default(),
         }
     }
 
@@ -210,10 +220,8 @@ impl NodeKind for ProgramNodes {
         {
             let hosts = match inputs.remote_hosts.get(node.run) {
                 Some(hosts) => hosts.clone(),
-                None => {
-                    task_remote_hosts(&Git::new("git"), binding, &crate::repo_access::declared())
-                        .map_err(|detail| fail(FailureReason::PermissionDenied, detail))?
-                }
+                None => task_remote_hosts(&Git::new("git"), binding, &self.wiring.declared())
+                    .map_err(|detail| fail(FailureReason::PermissionDenied, detail))?,
             };
             permissions.network = expand_remote(&permissions.network, &hosts);
         }
@@ -330,6 +338,7 @@ impl NodeKind for ProgramNodes {
             task_dir: binding.task_dir.clone(),
             trees,
             git_credential: crate::repo_access::credential_for(
+                &self.wiring.declared(),
                 &binding.setup.repositories,
                 &binding.setup.env,
                 &|| task_remote_url(&Git::new("git"), binding),
