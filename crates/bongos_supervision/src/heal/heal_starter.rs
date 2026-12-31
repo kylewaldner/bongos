@@ -30,42 +30,6 @@ pub(crate) const BRIEF_INPUT: &str = "brief";
 /// The folder of the project's workflow definitions, under `definitions/`.
 pub(crate) const WORKFLOWS_DIR: &str = "workflows";
 
-/// What the coordinator's seams still take of the engine (it moves onto [`EnginePort`] in a
-/// later change).
-pub(crate) trait HealEngine: Send + Sync {
-    /// Starts `request` in `project`; the id of the run.
-    fn start(&self, project: &str, request: StartRequest) -> Result<String, String>;
-    /// Cancels the heal run `run` with `reason`. Cancelling a run that has ended is not an error.
-    fn cancel(&self, project: &str, run: &str, reason: &str) -> Result<(), String>;
-    /// Retries the failed node of `run` at `key` (`fresh_session` starts it without the session
-    /// of the failed try).
-    fn retry(&self, project: &str, run: &str, key: &str, fresh_session: bool)
-    -> Result<(), String>;
-    /// Revises the person's last answer of `run` at `key` with `comment`.
-    fn revise(&self, project: &str, run: &str, key: &str, comment: &str) -> Result<(), String>;
-    /// What the ledger records the run `run` cost, in US dollars.
-    fn cost_usd(&self, project: &str, run: &str) -> f64;
-}
-
-/// What the coordinator's seams still take of the working copies (they move onto
-/// [`ProjectPort`] in a later change).
-pub(crate) trait HealWorkingCopies: Send + Sync {
-    /// A working copy called `name` of `project`, authored by `author`; its path.
-    fn create(&self, project: &str, name: &str, author: &Author) -> Result<PathBuf, String>;
-    /// Abandons the working copy `name` of `project`: its changes are dropped. A copy that is
-    /// gone already (abandoned before) fails with an error that starts with
-    /// [`crate::heal::heal_recovery::NO_WORKING_COPY`]. The production adapter maps the repository's
-    /// answers to that: `ProjectRepo`'s abandon returns `Ok` for a change already `Abandoned`
-    /// (done, `Ok` here too) and `AbandonRefused::Unknown` for a change or working copy it does
-    /// not know, which must become an error starting with `NO_WORKING_COPY`, never another
-    /// error, or a restart retries the abandon of a missing copy forever.
-    fn abandon(&self, project: &str, name: &str) -> Result<(), String>;
-    /// Writes `file` (`heal-brief.md`, say) into the files of the heal run made for the copy
-    /// `name`; the file is the run's, never part of the working copy's changes.
-    fn put_run_file(&self, project: &str, name: &str, file: &str, text: &str)
-    -> Result<(), String>;
-}
-
 pub(crate) use crate::core::ports::HealFailure;
 
 /// Copies the definition folder `from` into `workflows/<folder name>/` of the working copy

@@ -16,7 +16,6 @@ use bongos_supervision_model::router::{AlertRow, AlertState, RoutedTo, alert_key
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Severity, Target, To};
 use bongos_work_model::Author;
-use bongos_workflow::StartRequest;
 use bongos_workflow_model::StopOptions;
 
 use bongos_hosted_model::healing::{HealBegin, HealBudget, HealClaim, StopFacts};
@@ -27,7 +26,6 @@ use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal::heal_coordinator::{BUDGET_PREFIX, Coordinator, CoordinatorSeams, Outcome};
 use crate::heal::heal_landing_tests::FakeLanding;
 use crate::heal::heal_seams::{JobHeals, NoDefinitionEdit, RunFacts, SharedHealBudget};
-use crate::heal::heal_starter::{HealEngine, HealWorkingCopies};
 use crate::router::router_seams::{InboxAlert, InboxSink};
 use crate::router::router_store::SUPERVISION_NAMESPACE;
 use crate::test_support::{FakeEngine, FakeProject};
@@ -260,12 +258,10 @@ impl HealRoll for TestRoll {
     }
 }
 
-impl HealEngine for Recorder {
-    fn start(&self, _project: &str, _request: StartRequest) -> Result<String, String> {
-        Err("the recorder starts nothing".into())
-    }
-
-    fn cancel(&self, _project: &str, run: &str, reason: &str) -> Result<(), String> {
+/// What the engine port and the working copies of the project port are told, through the shared
+/// fakes' hooks ([`Recorder::hook_into`]).
+impl Recorder {
+    fn cancel(&self, run: &str, reason: &str) -> Result<(), HealError> {
         self.told
             .lock()
             .unwrap()
@@ -273,18 +269,18 @@ impl HealEngine for Recorder {
         Ok(())
     }
 
-    fn retry(&self, _project: &str, run: &str, key: &str, fresh: bool) -> Result<(), String> {
+    fn retry(&self, run: &str, key: &str, fresh: bool) -> Result<(), HealError> {
         self.told
             .lock()
             .unwrap()
             .push(format!("retry {run} {key} {fresh}"));
         match self.refuse_retry.lock().unwrap().clone() {
-            Some(reason) => Err(reason),
+            Some(reason) => Err(HealError::Failed(anyhow::anyhow!(reason))),
             None => Ok(()),
         }
     }
 
-    fn revise(&self, _project: &str, run: &str, key: &str, comment: &str) -> Result<(), String> {
+    fn revise(&self, run: &str, key: &str, comment: &str) -> Result<(), HealError> {
         self.told
             .lock()
             .unwrap()
@@ -292,23 +288,43 @@ impl HealEngine for Recorder {
         Ok(())
     }
 
-    fn cost_usd(&self, _project: &str, _run: &str) -> f64 {
+    fn cost_usd(&self) -> f64 {
         *self.cost.lock().unwrap()
     }
-}
 
-impl HealWorkingCopies for Recorder {
-    fn create(&self, _project: &str, name: &str, _author: &Author) -> Result<PathBuf, String> {
+    fn create_copy(name: &str, _author: &Author) -> Result<PathBuf, HealError> {
         Ok(PathBuf::from(format!("/copies/{name}")))
     }
 
-    fn abandon(&self, _project: &str, name: &str) -> Result<(), String> {
+    fn abandon_copy(&self, name: &str) -> Result<(), HealError> {
         self.told.lock().unwrap().push(format!("abandon {name}"));
         Ok(())
     }
 
-    fn put_run_file(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
-        Ok(())
+    /// Answers `project`'s working copies and `engine`'s cancel, retry, revise and cost.
+    fn hook_into(self: &Arc<Self>, project: &FakeProject, engine: &FakeEngine) {
+        let (copies, cancels, retries, revises, costs) = (
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+        );
+        project.hook(|hooks| {
+            hooks.create_copy = Some(Arc::new(Recorder::create_copy));
+            hooks.abandon_copy = Some(Arc::new(move |name| copies.abandon_copy(name)));
+            hooks.put_run_file = Some(Arc::new(|_, _, _| Ok(())));
+        });
+        engine.hook(|hooks| {
+            hooks.cancel = Some(Arc::new(move |run, reason| cancels.cancel(run, reason)));
+            hooks.retry = Some(Arc::new(move |run, key, fresh| {
+                retries.retry(run, key, fresh)
+            }));
+            hooks.revise = Some(Arc::new(move |run, key, comment| {
+                revises.revise(run, key, comment)
+            }));
+            hooks.cost_usd = Some(Arc::new(move |_run| costs.cost_usd()));
+        });
     }
 }
 
@@ -497,6 +513,7 @@ impl Fixture {
             hooks.overrun_fires = Some(Arc::new(move |_run, _key| lines.fires()));
             hooks.start_heal = start;
         });
+        recorder.hook_into(&project, &engine);
         Self {
             coordinator: Coordinator::new(
                 PROJECT,
@@ -507,8 +524,6 @@ impl Fixture {
                     inbox: recorder.clone(),
                     jobs: recorder.clone(),
                     definitions: Arc::new(NoDefinitionEdit),
-                    engine: recorder.clone(),
-                    copies: recorder.clone(),
                     landing: landing.clone(),
                     roll: roll.clone(),
                     rerun: recorder.clone(),
@@ -539,8 +554,6 @@ impl Fixture {
             inbox: self.recorder.clone(),
             jobs: self.recorder.clone(),
             definitions: Arc::new(NoDefinitionEdit),
-            engine: self.recorder.clone(),
-            copies: self.recorder.clone(),
             landing: self.landing.clone(),
             roll: self.roll.clone(),
             rerun: self.recorder.clone(),

@@ -310,7 +310,7 @@ impl Coordinator {
         let text = render(&notes);
         let mut author = Author::healer("healer");
         author.run = Some(heal.run.clone());
-        let copy = self.seams.copies.create(project, name, &author)?;
+        let copy = self.seams.project.create_copy(project, name, &author)?;
         let landed = self.write_and_land(heal, name, &copy, &path, &text, &author);
         if let Err(error) = &landed {
             self.keep_copy(heal, name, error);

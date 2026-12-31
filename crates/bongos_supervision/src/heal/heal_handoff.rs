@@ -125,7 +125,7 @@ impl Coordinator {
             .commit(&[HealOp::put_heal(line_key(&heal.workflow), next.to_json())])?;
         if let Err(error) =
             self.seams
-                .copies
+                .project
                 .put_run_file(self.project(), &heal.heal_id, HANDOFF_FILE, &text)
         {
             log::error!(

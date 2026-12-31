@@ -59,7 +59,6 @@ use crate::core::ports::{EnginePort, ProjectPort};
 #[cfg(test)]
 use crate::heal::heal_seams::DefinitionHeal;
 use crate::heal::heal_seams::{JobHeals, RunFacts};
-use crate::heal::heal_starter::{HealEngine, HealWorkingCopies};
 use crate::router::router_seams::{INBOX_KIND, InboxAlert, InboxSink};
 use crate::router::router_store::SUPERVISION_NAMESPACE;
 use crate::watch::supervision_participant::Clock;
@@ -133,19 +132,16 @@ pub(crate) struct Input<'a> {
 /// What the coordinator calls out to, and its clock.
 #[derive(Clone)]
 pub(crate) struct CoordinatorSeams {
-    /// What the coordinator asks of the project: the effective bounds, the heal budgets and where
-    /// an alert about the environment goes.
+    /// What the coordinator asks of the project: the effective bounds, the heal budgets, where an
+    /// alert about the environment goes, and the heals' working copies.
     pub project: Arc<dyn ProjectPort>,
-    /// What the coordinator asks of the engine: run facts, starting a heal, stopping tries and the
-    /// overrun lines. (Named `engine_port` while [`HealEngine`] still holds the name.)
+    /// What the coordinator asks of the engine: run facts, starting, cancelling, retrying and
+    /// revising runs, their cost, stopping tries and the overrun lines.
     pub engine_port: Arc<dyn EnginePort>,
     pub inbox: Arc<dyn InboxSink>,
     pub jobs: Arc<dyn JobHeals>,
     #[cfg(test)]
     pub definitions: Arc<dyn DefinitionHeal>,
-    /// What a heal run and its working copy are told after triage.
-    pub engine: Arc<dyn HealEngine>,
-    pub copies: Arc<dyn HealWorkingCopies>,
     /// What a heal run did, its change and the change's landing, once triage sent it to fix.
     pub landing: Arc<dyn crate::heal::heal_landing::HealLandingSeam>,
     /// Which commit a healed run's lane may take now.
@@ -883,8 +879,8 @@ impl Coordinator {
                 );
             }
         }
-        if let Err(error) = self.seams.copies.abandon(&self.project, heal_id)
-            && !crate::heal::heal_recovery::copy_gone(&error)
+        if let Err(error) = self.seams.project.abandon_copy(&self.project, heal_id)
+            && !matches!(error, HealError::NoWorkingCopy(_))
         {
             log::error!("supervision: abandoning the working copy of {heal_id}: {error}");
         }

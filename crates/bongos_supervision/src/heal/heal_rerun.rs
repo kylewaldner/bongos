@@ -330,7 +330,7 @@ impl Coordinator {
             .filter(|run| !run.is_empty())
             .or_else(|| self.seams.landing.heal_run_of(project, &heal.heal_id));
         if let Some(heal_run) = &heal_run
-            && let Err(error) = self.seams.engine.cancel(
+            && let Err(error) = self.seams.engine_port.cancel(
                 project,
                 heal_run,
                 &format!("the heal ran past its wall time of {minutes} minutes"),

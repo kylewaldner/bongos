@@ -36,6 +36,7 @@ use crate::heal::heal_rows::{HealChangeKind, HealChangeRow, change_key};
 use crate::heal::heal_seams::RunFacts;
 use crate::heal::heal_starter::pass_limits;
 use crate::heal::heal_starter_tests::{Fakes, TABLE, heal};
+use crate::test_support::FakeProject;
 
 pub(crate) const NOTES_PATH: &str = "healing/build.md";
 const DAY: i64 = 86_400_000;
@@ -68,23 +69,31 @@ struct Copies {
     files: Mutex<Vec<(String, String, String)>>,
 }
 
-impl crate::heal::heal_starter::HealWorkingCopies for Copies {
-    fn create(&self, _: &str, name: &str, _: &Author) -> Result<PathBuf, String> {
+impl Copies {
+    fn create(&self, name: &str) -> Result<PathBuf, HealError> {
         let path = self.root.join(name);
-        std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(&path)?;
         Ok(path)
     }
 
-    fn abandon(&self, _: &str, _: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn put_run_file(&self, _: &str, name: &str, file: &str, text: &str) -> Result<(), String> {
+    fn put_run_file(&self, name: &str, file: &str, text: &str) -> Result<(), HealError> {
         self.files
             .lock()
             .unwrap()
             .push((name.into(), file.into(), text.into()));
         Ok(())
+    }
+
+    /// Answers the working copies of `project` in place of the fixture's recorder.
+    fn hook_into(self: &Arc<Self>, project: &FakeProject) {
+        let (creates, puts) = (self.clone(), self.clone());
+        project.hook(|hooks| {
+            hooks.create_copy = Some(Arc::new(move |name, _: &Author| creates.create(name)));
+            hooks.abandon_copy = Some(Arc::new(|_| Ok(())));
+            hooks.put_run_file = Some(Arc::new(move |name, file, text| {
+                puts.put_run_file(name, file, text)
+            }));
+        });
     }
 }
 
@@ -181,9 +190,9 @@ fn arm(mut fixture: Fixture) -> Armed {
         notes_lands: Mutex::new(Vec::new()),
         fail: Mutex::new(None),
     });
+    copies.hook_into(&fixture.project);
     fixture.coordinator = fixture
         .coordinator_over(CoordinatorSeams {
-            copies: copies.clone(),
             landing: landing.clone(),
             ..fixture.seams()
         })

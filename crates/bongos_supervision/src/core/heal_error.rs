@@ -1,6 +1,6 @@
 //! The typed error of the heal commands.
 
-/// The start of the error of an abandon (`HealWorkingCopies::abandon`,
+/// The start of the error of an abandon (`ProjectPort::abandon_copy`,
 /// `HealRecovery::abandon_change`) of a working copy or change that is gone already.
 pub(crate) const NO_WORKING_COPY: &str = "no such working copy";
 

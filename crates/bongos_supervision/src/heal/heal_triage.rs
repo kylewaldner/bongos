@@ -117,7 +117,7 @@ impl Coordinator {
                 action: decision.action.clone(),
                 class: class_label(&heal),
                 cause: decision.cause.clone(),
-                cost_usd: self.seams.engine.cost_usd(project, heal_run),
+                cost_usd: self.seams.engine_port.cost_usd(project, heal_run),
                 heal_id: Some(heal.heal_id.clone()),
                 ..HealLogRow::default()
             };
@@ -257,10 +257,10 @@ impl Coordinator {
 
     fn cancel_and_abandon(&self, heal: &ActiveHeal, heal_run: &str, reason: &str) {
         let project = self.project();
-        if let Err(error) = self.seams.engine.cancel(project, heal_run, reason) {
+        if let Err(error) = self.seams.engine_port.cancel(project, heal_run, reason) {
             log::error!("supervision: cancelling heal run {heal_run}: {error}");
         }
-        if let Err(error) = self.seams.copies.abandon(project, &heal.heal_id) {
+        if let Err(error) = self.seams.project.abandon_copy(project, &heal.heal_id) {
             log::error!(
                 "supervision: abandoning the working copy of {}: {error}",
                 heal.heal_id
@@ -276,11 +276,11 @@ impl Coordinator {
             Todo::Nothing => return decision,
             Todo::Retry => self
                 .seams
-                .engine
+                .engine_port
                 .retry(project, &heal.run, &heal.key, false),
             Todo::Revise(comment) => self
                 .seams
-                .engine
+                .engine_port
                 .revise(project, &heal.run, &heal.key, comment),
         };
         if let Err(error) = result {

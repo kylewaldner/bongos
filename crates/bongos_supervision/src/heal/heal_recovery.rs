@@ -48,12 +48,8 @@ pub(crate) const LANDED_AFTER_CANCEL: &str = "landed after the run was cancelled
 pub(crate) const CANCELLED_PREFIX: &str = "cancelled/";
 /// What the heal run is told when it is cancelled with the healed run.
 const CANCEL_REASON: &str = "the healed run was cancelled";
-pub(crate) use crate::core::heal_error::NO_WORKING_COPY;
-
-/// Whether `error` says the working copy or change was gone already.
-pub(crate) fn copy_gone(error: &str) -> bool {
-    error.starts_with(NO_WORKING_COPY)
-}
+#[cfg(doc)]
+use crate::core::heal_error::NO_WORKING_COPY;
 
 /// The key of the row of a cancelled heal: `cancelled/<heal id>`.
 pub(crate) fn cancelled_key(heal_id: &str) -> String {
@@ -253,7 +249,10 @@ impl Coordinator {
                 .then(|| landing.heal_run.clone())
             });
         if let Some(heal_run) = &heal_run
-            && let Err(error) = self.seams.engine.cancel(project, heal_run, CANCEL_REASON)
+            && let Err(error) = self
+                .seams
+                .engine_port
+                .cancel(project, heal_run, CANCEL_REASON)
         {
             log::error!(
                 "supervision: cancelling heal run {heal_run} of {}: {error}",
@@ -336,21 +335,21 @@ impl Coordinator {
 
     /// Abandons the working copy of the cancelled heal `marker`, then deletes its change row and
     /// the marker. Called with the pass lock held.
-    fn finish_abandon(&self, marker: &CancelledHeal) -> Result<(), String> {
+    fn finish_abandon(&self, marker: &CancelledHeal) -> Result<(), HealError> {
         match self
             .seams
-            .copies
-            .abandon(self.project(), &marker.heal.heal_id)
+            .project
+            .abandon_copy(self.project(), &marker.heal.heal_id)
         {
             // Gone already: the writer abandoned it and died before the rows below.
-            Err(error) if !copy_gone(&error) => return Err(error),
-            _ => {}
+            Ok(()) | Err(HealError::NoWorkingCopy(_)) => {}
+            Err(error) => return Err(error),
         }
         let mut ops = vec![HealOp::delete_heal(cancelled_key(&marker.heal.heal_id))];
         if let Some(change_id) = &marker.change_id {
             ops.push(HealOp::delete_heal(change_key(change_id)));
         }
-        Ok(self.store.commit(&ops)?)
+        self.store.commit(&ops)
     }
 
     fn cancelled_rows(&self) -> Result<Vec<CancelledHeal>, HealError> {
