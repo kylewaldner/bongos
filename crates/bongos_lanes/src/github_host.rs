@@ -3483,6 +3483,7 @@ pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs:
             let item = entry.item;
             let healing = item.healing.clone().unwrap_or_default();
             FixItem {
+                claimed_at: None,
                 name: bongos_pools_model::links::item_name(&item),
                 state: match item.state {
                     ItemState::Open => FixState::Open,

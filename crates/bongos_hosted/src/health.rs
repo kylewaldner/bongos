@@ -150,6 +150,20 @@ pub trait HealthSeams {
     fn release_held(&mut self, _task: &str, _item: &str) -> Result<bool, String> {
         Err("no release".to_string())
     }
+    /// Gives item `seq` of the fix queue `queue` back after the hosted run `run_id` of `holder`
+    /// was lost (`why`): one try used, the item open again or exhausted, in one swap; `Ok(false)`
+    /// when the item is no longer claimed by `holder` under `run_id` (another pass came first).
+    /// By default there is no queue to write.
+    fn give_back_item(
+        &mut self,
+        _queue: &str,
+        _seq: u64,
+        _holder: &str,
+        _run_id: &str,
+        _why: &str,
+    ) -> Result<bool, String> {
+        Err("no queue writer".to_string())
+    }
     /// Fires the project's halt and alert triggers for the stop `facts`, whether or not
     /// self-healing is on; what they pushed. Never called for an automatic end. By default no
     /// trigger is known.

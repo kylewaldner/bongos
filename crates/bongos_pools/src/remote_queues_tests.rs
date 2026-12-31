@@ -316,7 +316,11 @@ fn a_record_round_trips_an_item_with_links() {
     item.push_note("linked", "2026-03-02T09:00:00Z");
     let record = QueueRecord {
         sequence: 2,
-        items: vec![RemoteItem { holder: None, item }],
+        items: vec![RemoteItem {
+            holder: None,
+            run: None,
+            item,
+        }],
         ..QueueRecord::default()
     };
     let body = toml::to_string(&record).unwrap();
@@ -516,6 +520,7 @@ fn a_record_round_trips_an_item_with_healing() {
         sequence: 1,
         items: vec![RemoteItem {
             holder: None,
+            run: None,
             item: item.clone(),
         }],
         ..QueueRecord::default()
@@ -537,7 +542,11 @@ fn a_record_round_trips_an_item_with_healing() {
     });
     let record = QueueRecord {
         sequence: 2,
-        items: vec![RemoteItem { holder: None, item }],
+        items: vec![RemoteItem {
+            holder: None,
+            run: None,
+            item,
+        }],
         ..QueueRecord::default()
     };
     let body = toml::to_string(&record).unwrap();
@@ -1310,6 +1319,7 @@ async fn a_settle_swap_lost_to_another_engine_reads_again_and_files_one_repair(
         pushed.healing = None;
         record.items.push(RemoteItem {
             holder: None,
+            run: None,
             item: pushed,
         });
         other.put(key, &toml::to_string(&record).unwrap());
@@ -1651,4 +1661,126 @@ async fn two_remote_reopens_of_one_done_item_count_one_attempt(cx: &mut TestAppC
     let record = record(&remote).unwrap();
     assert_eq!(record.items[0].item, reopened);
     assert_eq!(record.items[0].item.failures.len(), 1);
+}
+
+const LOST_HOLDER: &str = "hosted-build-1";
+const LOST_RUN: &str = "6502";
+
+fn hosted_run(id: &str) -> bongos_hosted_model::note::HostedRun {
+    bongos_hosted_model::note::HostedRun {
+        run_id: id.to_string(),
+        attempt: 1,
+        url: format!("https://example.invalid/runs/{id}"),
+    }
+}
+
+/// Item 1 of the queue, taken by the hosted engine [`LOST_HOLDER`] in run `run`, with `attempts`
+/// tries used already.
+async fn taken_by_hosted(remote: &Arc<FakeRemote>, run: &str, attempts: u32) {
+    let hosted = store(remote, LOST_HOLDER, &Clock::new());
+    hosted
+        .enqueue(QUEUE, "id-1", fields("one"), "kim")
+        .await
+        .unwrap();
+    hosted
+        .take(QUEUE, ClaimBy::Lane("build-1".to_string()), run)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut changed = record(remote).unwrap();
+    changed.items[0].run = Some(hosted_run(run));
+    changed.items[0].item.attempts = attempts;
+    remote.put(
+        queue_key(QUEUE).unwrap(),
+        &toml::to_string(&changed).unwrap(),
+    );
+}
+
+async fn give_back(remote: &Arc<FakeRemote>, holder: &str, run: &str, max_attempts: u32) -> bool {
+    store(remote, "dispatcher", &Clock::new())
+        .give_back_lost(
+            QUEUE,
+            1,
+            holder,
+            run,
+            "runner-lost",
+            crate::queues::QueueLimits::default(),
+            max_attempts,
+            REOPENED_AT,
+        )
+        .await
+        .unwrap()
+}
+
+// A claimed item held by a hosted engine whose run was lost is open again, one try used.
+#[gpui::test]
+async fn give_back_lost_opens_a_claimed_item_of_a_lost_hosted_run_with_one_try_used(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    taken_by_hosted(&remote, LOST_RUN, 0).await;
+    let swaps = remote.swaps();
+
+    assert!(give_back(&remote, LOST_HOLDER, LOST_RUN, 3).await);
+
+    assert_eq!(remote.swaps(), swaps + 1, "one swap");
+    let remote_item = &record(&remote).unwrap().items[0];
+    assert_eq!(remote_item.holder, None);
+    assert_eq!(remote_item.run, None);
+    let item = &remote_item.item;
+    assert_eq!((item.state, item.attempts), (ItemState::Open, 1));
+    assert!(item.claim.is_none());
+    assert_eq!(item.failures.len(), 1);
+    assert_eq!(item.failures[0].run, LOST_RUN);
+    assert!(item.failures[0].reason.contains("runner-lost"));
+    // Given back already: a second give back finds nothing taken.
+    assert!(!give_back(&remote, LOST_HOLDER, LOST_RUN, 3).await);
+}
+
+#[gpui::test]
+async fn give_back_lost_on_the_last_attempt_exhausts_the_item(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    taken_by_hosted(&remote, LOST_RUN, 2).await;
+
+    assert!(give_back(&remote, LOST_HOLDER, LOST_RUN, 3).await);
+
+    let remote_item = &record(&remote).unwrap().items[0];
+    assert_eq!(remote_item.holder, None);
+    assert_eq!(
+        (remote_item.item.state, remote_item.item.attempts),
+        (ItemState::Exhausted, 3)
+    );
+}
+
+#[gpui::test]
+async fn give_back_lost_leaves_an_item_of_another_holder_or_run_alone(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    taken_by_hosted(&remote, LOST_RUN, 0).await;
+    let before = record(&remote).unwrap();
+    let swaps = remote.swaps();
+
+    assert!(!give_back(&remote, "hosted-build-2", LOST_RUN, 3).await);
+    assert!(!give_back(&remote, LOST_HOLDER, "7000", 3).await);
+
+    assert_eq!(record(&remote).unwrap(), before, "nothing changed");
+    assert_eq!(remote.swaps(), swaps, "nothing written");
+}
+
+#[gpui::test]
+async fn release_by_person_still_releases_an_item_held_with_a_run(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    taken_by_hosted(&remote, LOST_RUN, 1).await;
+
+    let person = store(&remote, "laptop", &Clock::new());
+    assert!(person.release_by_person(QUEUE, 1).await.unwrap());
+    assert!(!person.release_by_person(QUEUE, 1).await.unwrap());
+
+    let remote_item = &record(&remote).unwrap().items[0];
+    assert_eq!(remote_item.holder, None);
+    assert_eq!(remote_item.run, None, "the run is cleared with the holder");
+    assert_eq!(
+        (remote_item.item.state, remote_item.item.attempts),
+        (ItemState::Open, 1),
+        "a person's release uses no try"
+    );
 }

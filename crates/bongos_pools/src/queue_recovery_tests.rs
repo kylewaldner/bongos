@@ -727,6 +727,7 @@ async fn import_reads_a_queue_record_as_the_remote_keeps_it(_cx: &mut TestAppCon
             .iter()
             .map(|item| crate::remote_queues::RemoteItem {
                 holder: None,
+                run: None,
                 item: item.clone(),
             })
             .collect(),

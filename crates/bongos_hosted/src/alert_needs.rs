@@ -116,6 +116,8 @@ pub struct FixItem {
     pub run: Option<String>,
     /// The name of that run, when the item names it.
     pub run_name: Option<String>,
+    /// When the item was claimed, in unix seconds, while it is claimed and the time is known.
+    pub claimed_at: Option<u64>,
 }
 
 /// One line a watcher said this pass.

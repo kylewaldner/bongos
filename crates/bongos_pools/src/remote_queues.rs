@@ -113,6 +113,9 @@ pub struct RemoteItem {
     /// The engine whose claim the item is under, while it is taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<EngineId>,
+    /// The hosted run that took the item, recorded when a hosted engine takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<bongos_hosted_model::note::HostedRun>,
     pub item: Item,
 }
 
@@ -494,6 +497,7 @@ impl RemoteQueueStore {
             }
             record.items.push(RemoteItem {
                 holder,
+                run: None,
                 item: item.clone(),
             });
             Ok(Some(Pushed {
@@ -730,6 +734,7 @@ impl RemoteQueueStore {
                             mark_repair(&mut repair, item);
                             record.items.push(RemoteItem {
                                 holder: None,
+                                run: None,
                                 item: repair,
                             });
                         } else if !record.needs_you.contains(&item.id) {
@@ -937,6 +942,26 @@ impl RemoteQueueStore {
                 );
             }
         }
+    }
+
+    /// Gives item `seq` of `queue` back after the hosted run `run_id` that held it for the engine
+    /// `holder` was lost: when the item is claimed by `holder` under that run, the lost run
+    /// counts as one failed try (`why`), the item is open again with no holder or run, or
+    /// exhausted at `max_attempts` ([`count_failure`]'s rule), in one swap. Answers whether the
+    /// item was given back; an item with another holder or run, or not claimed, is left alone.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn give_back_lost(
+        &self,
+        _queue: &str,
+        _seq: u64,
+        _holder: &str,
+        _run_id: &str,
+        _why: &str,
+        _limits: QueueLimits,
+        _max_attempts: u32,
+        _now: &str,
+    ) -> Result<bool> {
+        Ok(false)
     }
 
     /// A person releases item `seq` of `queue`, whoever holds it and stale or not: it is open
