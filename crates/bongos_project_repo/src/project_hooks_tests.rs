@@ -164,7 +164,7 @@ fn a_backup_on_a_background_thread_sees_a_source_registered_after_its_service_wa
     let hooks = Arc::new(ProjectHooks::new());
     repo.use_hooks(hooks.clone());
     let (registered, wait_registered) = std::sync::mpsc::channel::<()>();
-    let service = repo.clone();
+    let service = repo;
     let backup = std::thread::spawn(move || {
         wait_registered
             .recv_timeout(std::time::Duration::from_secs(60))
