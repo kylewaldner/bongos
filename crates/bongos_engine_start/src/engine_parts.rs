@@ -32,6 +32,23 @@ pub enum PartRole {
     Host,
 }
 
+/// The stage of an engine's start a part belongs to. Each order starts its groups in this order:
+/// every part of a group before any part of a later one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PartGroup {
+    /// The process's database, settings, shell environment, network and [`Fs`]. Each binary sets
+    /// these up before [`init`]; no [`Part`] is in this group.
+    Core,
+    /// What starts before work: the approvals, the window's hosting and the inbox's engine.
+    Services,
+    /// The engines themselves.
+    Engines,
+    /// The wiring of one engine into another, after every engine has started.
+    Extensions,
+    /// The window's views, started by the app between parts; no [`Part`] is in this group.
+    Ui,
+}
+
 /// One part of the engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Part {
@@ -111,6 +128,81 @@ impl Part {
             | Part::Authority => PartRole::Both,
         }
     }
+
+    /// The stage of the start this part belongs to.
+    pub fn group(self) -> PartGroup {
+        match self {
+            Part::ApprovalsWatch
+            | Part::ApprovalSigner
+            | Part::WindowHosting
+            | Part::InboxEngine => PartGroup::Services,
+            Part::WorkSeams
+            | Part::LandingGroup
+            | Part::RecordsSink
+            | Part::NotifyHost
+            | Part::CacheFacts => PartGroup::Extensions,
+            Part::Work
+            | Part::Workflow
+            | Part::Mcp
+            | Part::Checks
+            | Part::Lanes
+            | Part::Notify
+            | Part::HostedSetup
+            | Part::Graph
+            | Part::Pools
+            | Part::GroupJobs
+            | Part::ProjectProfile
+            | Part::ProjectCheck
+            | Part::Unattended
+            | Part::Supervision
+            | Part::SupervisionWriter
+            | Part::EngineHost
+            | Part::Authority => PartGroup::Engines,
+        }
+    }
+
+    /// The parts this one needs started before it, in every order that holds both.
+    pub fn requires(self) -> &'static [Part] {
+        match self {
+            // The inbox's start reads the work directories that work's start takes.
+            Part::Work => &[Part::InboxEngine],
+            // Unattended asserts the workflows' settings are registered.
+            Part::Unattended => &[Part::Workflow],
+            // The graph follows the lanes' setting from its start.
+            Part::Graph => &[Part::Lanes],
+            Part::NotifyHost => &[Part::Notify],
+            Part::WorkSeams => &[Part::Work],
+            Part::LandingGroup => &[Part::Checks],
+            Part::RecordsSink => &[Part::GroupJobs],
+            _ => &[],
+        }
+    }
+}
+
+/// What a start says when `part` starts before `missing`, which it needs.
+pub(crate) fn requirement_error(part: Part, missing: Part) -> String {
+    format!("{part:?} needs {missing:?} started first")
+}
+
+/// Panics with `message` in a debug build; a release build logs it and goes on.
+fn report(message: String) {
+    if cfg!(debug_assertions) {
+        panic!("{message}");
+    }
+    log::error!("{message}");
+}
+
+/// What a UI init says when it runs before `part`.
+pub(crate) fn not_started_error(part: Part) -> String {
+    format!("{part:?} is not started: call this after its part starts")
+}
+
+/// For a UI init whose documentation says "Call after" an engine part: reports (see [`report`]) if
+/// `part` has not started.
+pub fn require(part: Part, cx: &App) {
+    if !started(cx).contains(&part) {
+        report(not_started_error(part));
+    }
 }
 
 const WINDOW_ORDER: &[Part] = &[
@@ -128,15 +220,15 @@ const WINDOW_ORDER: &[Part] = &[
     Part::Graph,
     Part::Pools,
     Part::GroupJobs,
-    Part::WorkSeams,
-    Part::LandingGroup,
-    Part::RecordsSink,
     Part::ProjectProfile,
     Part::ProjectCheck,
     Part::Unattended,
     Part::Supervision,
     Part::SupervisionWriter,
     Part::EngineHost,
+    Part::WorkSeams,
+    Part::LandingGroup,
+    Part::RecordsSink,
 ];
 
 const HOST_ORDER: &[Part] = &[
@@ -149,18 +241,18 @@ const HOST_ORDER: &[Part] = &[
     Part::Notify,
     Part::Authority,
     Part::Mcp,
-    Part::NotifyHost,
     Part::HostedSetup,
     Part::Graph,
     Part::Pools,
     Part::GroupJobs,
     Part::ProjectProfile,
-    Part::CacheFacts,
     Part::ProjectCheck,
     Part::Unattended,
     Part::Supervision,
     Part::SupervisionWriter,
     Part::EngineHost,
+    Part::NotifyHost,
+    Part::CacheFacts,
 ];
 
 /// The parts `role` starts, in order.
@@ -251,6 +343,11 @@ pub(crate) fn run(
     cx: &mut App,
 ) {
     for &part in parts {
+        for &needed in part.requires() {
+            if parts.contains(&needed) && !started(cx).contains(&needed) {
+                report(requirement_error(part, needed));
+            }
+        }
         cx.default_global::<StartedParts>().0.push(part);
         start(part, cx);
         between(part, cx);
