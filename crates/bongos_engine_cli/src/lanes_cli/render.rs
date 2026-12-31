@@ -227,3 +227,70 @@ pub fn render_triggers(doc: &Value) -> String {
     }
     out.trim_end().to_string()
 }
+
+/// The plain-text status of a `lanes-status 1` document.
+pub fn render_status(doc: &Value) -> String {
+    let mut out = String::new();
+    let header = &doc["header"];
+    let count = |key: &str| header[key].as_u64().unwrap_or(0);
+    writeln!(
+        out,
+        "lanes: {} (dispatcher {}): {} running, {} idle, {} waiting, {} paused, {} stopped, {} halted",
+        count("lanes"),
+        header["dispatcher"].as_str().unwrap_or("unknown"),
+        count("running"),
+        count("idle"),
+        count("waiting"),
+        count("paused"),
+        count("stopped"),
+        count("halted"),
+    )
+    .ok();
+    if let Some(split) = doc.get("master_split") {
+        let _ = split;
+        writeln!(
+            out,
+            "master is split: every landing waits until a person runs project: resolve split"
+        )
+        .ok();
+    }
+    for lane in doc["lanes"].as_array().into_iter().flatten() {
+        let text = |key: &str| lane[key].as_str();
+        let mut row = format!(
+            "{}  {}",
+            text("id").unwrap_or("?"),
+            text("state").unwrap_or("?")
+        );
+        if let Some(task) = text("task") {
+            write!(row, "  {task}").ok();
+            if let Some(goal) = text("goal") {
+                write!(row, " ({goal})").ok();
+            }
+        }
+        if let Some(run) = text("run") {
+            write!(row, "  run {run}").ok();
+            if let Some(workflow) = text("workflow") {
+                write!(row, " of {workflow}").ok();
+            }
+            if let Some(lifecycle) = text("run_lifecycle") {
+                write!(row, " ({lifecycle})").ok();
+            }
+        }
+        if let Some(reason) = text("reason") {
+            write!(row, "  {reason}").ok();
+        }
+        write!(
+            row,
+            "  {} jobs done",
+            lane["jobs_done"].as_u64().unwrap_or(0)
+        )
+        .ok();
+        writeln!(out, "{row}").ok();
+    }
+    for wait in doc["fix_waits"].as_array().into_iter().flatten() {
+        if let Some(wait) = wait.as_str() {
+            writeln!(out, "fix {wait}").ok();
+        }
+    }
+    out.trim_end().to_string()
+}

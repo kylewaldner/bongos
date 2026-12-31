@@ -241,16 +241,16 @@ fn github_request_give_back_keeps_each_senders_key_order() {
             ),
             r#"{"kind":"build","caller":"start","outcome":"deferred","until":null,"verb":"give-back"}"#,
         ),
-        // A job's `mark_end`.
+        // A job's `mark_end` with no pause: it names `until`, null.
         (
             give_back(
                 Some("build"),
                 "mark-end",
                 "job-time-limit",
-                None,
+                Some(None),
                 GiveBackOrder::Job,
             ),
-            r#"{"kind":"build","caller":"mark-end","outcome":"job-time-limit","verb":"give-back"}"#,
+            r#"{"kind":"build","caller":"mark-end","outcome":"job-time-limit","until":null,"verb":"give-back"}"#,
         ),
     ];
     for (request, wire) in &rows {
