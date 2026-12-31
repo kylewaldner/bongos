@@ -2,52 +2,12 @@
 //! test a fake. All of them may be called from a background thread.
 
 use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
-use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::snapshot::Timestamp;
 
 use crate::core::heal_error::HealError;
 
 /// The inbox item kind of an alert for the person.
 pub(crate) const INBOX_KIND: &str = "supervision-alert";
-
-/// Takes an alert the router handed to the healer (healing is on for the run).
-pub trait HealAlertSink: Send + Sync {
-    fn alert(&self, project: &str, row: &AlertRow);
-}
-
-/// A sink that only logs, until a healer takes the alerts.
-pub(crate) struct LoggingHealSink;
-
-impl HealAlertSink for LoggingHealSink {
-    fn alert(&self, project: &str, row: &AlertRow) {
-        log::info!(
-            "supervision: alert for the healer in {project}: {} ({})",
-            row.line.text,
-            row.line.key
-        );
-    }
-}
-
-/// Takes an alert about the environment: it waits for the environment and wakes nobody. Never
-/// the healer.
-pub(crate) trait EnvironmentSink: Send + Sync {
-    fn alert(&self, project: &str, row: &AlertRow);
-}
-
-/// Whether healing is on for a run: the effective `[heal] enabled` of the run's workflow. A run
-/// whose workflow cannot be resolved is off.
-pub trait HealingPolicy: Send + Sync {
-    fn healing_on(&self, project: &str, run_id: &str) -> bool;
-}
-
-/// Healing is off for every run.
-pub(crate) struct HealingOff;
-
-impl HealingPolicy for HealingOff {
-    fn healing_on(&self, _project: &str, _run_id: &str) -> bool {
-        false
-    }
-}
 
 /// Whether a client window of the project is attached (and so shows toasts).
 pub trait ClientPresence: Send + Sync {

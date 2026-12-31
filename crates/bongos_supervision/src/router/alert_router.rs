@@ -58,10 +58,10 @@ use bongos_supervision_model::router_delivery::{
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::Target;
 
+use crate::core::ports::ProjectPort;
 use crate::router::notices::{FixQueueOutcome, file_alert, fire_alert_triggers, row_after_filing};
 use crate::router::router_seams::{
-    ClientPresence, DesktopNotifier, EnvironmentSink, FixQueueFiler, HealAlertSink, HealingPolicy,
-    INBOX_KIND, InboxAlert, InboxSink,
+    ClientPresence, DesktopNotifier, FixQueueFiler, INBOX_KIND, InboxAlert, InboxSink,
 };
 use crate::router::router_store::{RouterCommit, RouterRows, RouterStore, StoredOffset};
 use crate::watch::watcher_host::{HostPaths, HostRecord, write_atomic};
@@ -86,9 +86,9 @@ pub struct RouterConfig {
 /// What the router calls out to.
 #[derive(Clone)]
 pub(crate) struct RouterSeams {
-    pub healing: Arc<dyn HealingPolicy>,
-    pub healer: Arc<dyn HealAlertSink>,
-    pub environment: Arc<dyn EnvironmentSink>,
+    /// Whether healing is on for a run, and where the alerts for the healer and about the
+    /// environment go.
+    pub project: Arc<dyn ProjectPort>,
     pub presence: Arc<dyn ClientPresence>,
     pub desktop: Arc<dyn DesktopNotifier>,
     pub inbox: Arc<dyn InboxSink>,
@@ -336,7 +336,7 @@ impl Router {
 
         let wake = rows.wake.unwrap_or(self.config.initial_wake);
         let project = self.config.project.clone();
-        let healing = |run: &str| self.seams.healing.healing_on(&project, run);
+        let healing = |run: &str| self.seams.project.healing_on(&project, run);
         let fix_queue = self.seams.fix_queue.fix_queue(&project);
         let mut routed = route(&RouteInput {
             lines: &incoming,
@@ -528,8 +528,8 @@ impl Router {
         let project = &self.config.project;
         for delivery in &item.deliveries {
             match delivery {
-                Delivery::Healer => self.seams.healer.alert(project, &item.row),
-                Delivery::Environment => self.seams.environment.alert(project, &item.row),
+                Delivery::Healer => self.seams.project.alert_healer(project, &item.row),
+                Delivery::Environment => self.seams.project.alert_environment(project, &item.row),
                 Delivery::Person => self.deliver_person(&item.row.line, now),
                 // Filed after the commit, by `file_owed`.
                 Delivery::FixQueue => {}
