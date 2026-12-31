@@ -334,7 +334,10 @@ impl HealContext {
             self.clone(),
             self.clone(),
         );
+        let ports = Arc::new(HealPorts::new(self.clone()));
         RollInputs {
+            project: ports.clone(),
+            engine_port: ports,
             repo: Arc::new(move |project| repo.repo(project)),
             enabled: Arc::new(move || enabled.supervision_on()),
             settings: Arc::new(move || settings.roll_settings()),

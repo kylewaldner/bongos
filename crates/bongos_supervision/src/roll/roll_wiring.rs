@@ -6,8 +6,8 @@
 //!
 //! - Made when this process becomes the writer and supervision is on (and again on every look of
 //!   the heal wiring until it is made); dropped when the writer moves away.
-//! - The seams are real: master and its landings from the repository, the lanes from the state
-//!   writer, run facts and the `Verifying` markers from the engine's records, the canary's alert
+//! - The seams are real: master, its landings, the lanes and the `Verifying` markers through the
+//!   project and engine ports, run facts from the engine's records, the canary's alert
 //!   through the alert router as a halt alert for the healer, the asks to the inbox, the
 //!   hand-started runs from the engine, and reruns through the heal wiring's engine queue.
 //! - The rollout drives the lanes this process holds ([`bongos_lanes::ensure_window_lanes`]); a
@@ -24,8 +24,7 @@ use gpui::{App, Global, Task};
 use crate::core::project_reads;
 use crate::core::roll_starter::RollInputs;
 use crate::roll::roll_coordinator::{
-    HandStartedRuns, ProjectRepoRoll, RollAlerts, RollCoordinator, RollSeams, VerificationLog,
-    WriterLanes, install_roll,
+    HandStartedRuns, RollAlerts, RollCoordinator, RollSeams, install_roll,
 };
 use crate::roll::roll_hub::RollHub;
 use crate::roll::roll_rollout::{InboxNotices, LanesRollout, install_rollout};
@@ -45,10 +44,9 @@ pub(crate) fn build_roll(inputs: &RollInputs, project: &str) -> Option<Arc<RollC
     let seams = RollSeams {
         enabled: inputs.enabled.clone(),
         settings: inputs.settings.clone(),
-        repo: Arc::new(ProjectRepoRoll(repo)),
-        lanes: Arc::new(WriterLanes(writer.clone())),
+        project: inputs.project.clone(),
+        engine: inputs.engine_port.clone(),
         runs: inputs.runs.clone(),
-        verification: Arc::new(EngineVerificationLog(inputs.clone())),
         alerts: Arc::new(RouterRollAlerts(inputs.clone())),
         notices: Arc::new(InboxNotices {
             writer: writer.clone(),
@@ -106,16 +104,6 @@ pub(crate) fn start_roll(inputs: &RollInputs, project: &str, cx: &mut App) {
 pub(crate) fn stop_roll(project: &str, cx: &mut App) {
     if cx.has_global::<Rollouts>() {
         cx.global_mut::<Rollouts>().0.remove(project);
-    }
-}
-
-/// Whether the success-end checks ran for a run: its current attempt's log has a `Verifying`
-/// event.
-pub(crate) struct EngineVerificationLog(pub RollInputs);
-
-impl VerificationLog for EngineVerificationLog {
-    fn ran(&self, _project: &str, run: &str) -> bool {
-        project_reads::verification_ran((self.0.engine)().as_ref(), run)
     }
 }
 
