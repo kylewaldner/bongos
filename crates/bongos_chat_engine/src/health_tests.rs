@@ -674,7 +674,8 @@ async fn test_a_slow_first_help_is_read_again(cx: &mut TestAppContext) {
     // The first `--help` is running and its timer is set: move the clock past that limit only.
     pump_until(cx, "the first --help", || marker.exists());
     cx.run_until_parked();
-    cx.executor().advance_clock(SHORT_TIMEOUT + SHORT_TIMEOUT / 2);
+    cx.executor()
+        .advance_clock(SHORT_TIMEOUT + SHORT_TIMEOUT / 2);
     wait_round(cx, &setup.health, 1).await;
 
     let claude = health_of(cx, &setup.health, Agent::Claude);
@@ -696,7 +697,10 @@ async fn test_a_help_without_print_is_still_read_as_lacking_it(cx: &mut TestAppC
     wait_round(cx, &setup.health, 1).await;
 
     let claude = health_of(cx, &setup.health, Agent::Claude);
-    assert!(matches!(claude.state, HealthState::Ready { .. }), "{claude:?}");
+    assert!(
+        matches!(claude.state, HealthState::Ready { .. }),
+        "{claude:?}"
+    );
     let caps = claude.caps.expect("capabilities read from the fake help");
     assert!(caps.has_flag("--session-id"));
     assert!(!caps.has_flag("--print"));
