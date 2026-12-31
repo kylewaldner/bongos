@@ -14,7 +14,7 @@
 //!
 //! # The fix queue
 //!
-//! With self-healing on (the [`FixQueueFiler`] names a fix queue for the project), the router
+//! With self-healing on (the project port names a fix queue for the project), the router
 //! routes the person alerts of the six watchers of D13 and untaken halts to the fix queue (see
 //! [`route`]). Such a row commits owed (`Shown`, `FixQueue`) with the rest; after the commit the
 //! pass files it ([`file_alert`]) and only then marks it filed in a second transaction, so a crash
@@ -59,9 +59,11 @@ use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::Target;
 
 use crate::core::ports::ProjectPort;
-use crate::router::notices::{FixQueueOutcome, file_alert, fire_alert_triggers, row_after_filing};
+use crate::router::notices::{
+    FixQueueOutcome, deliver_to_inbox, file_alert, fire_alert_triggers, row_after_filing,
+};
 use crate::router::router_seams::{
-    ClientPresence, DesktopNotifier, FixQueueFiler, INBOX_KIND, InboxAlert, InboxSink,
+    ClientPresence, DesktopNotifier, INBOX_KIND, InboxAlert, InboxSink,
 };
 use crate::router::router_store::{RouterCommit, RouterRows, RouterStore, StoredOffset};
 use crate::watch::watcher_host::{HostPaths, HostRecord, write_atomic};
@@ -86,15 +88,13 @@ pub struct RouterConfig {
 /// What the router calls out to.
 #[derive(Clone)]
 pub(crate) struct RouterSeams {
-    /// Whether healing is on for a run, and where the alerts for the healer and about the
-    /// environment go.
+    /// Whether healing is on for a run, where the alerts for the healer and about the environment
+    /// go, and the fix queue watcher stops are filed in while self-healing is on.
     pub project: Arc<dyn ProjectPort>,
     pub presence: Arc<dyn ClientPresence>,
     pub desktop: Arc<dyn DesktopNotifier>,
-    pub inbox: Arc<dyn InboxSink>,
-    /// The fix queue watcher stops are filed in; [`crate::router::router_seams::FixQueueOff`] while
-    /// self-healing is off.
-    pub fix_queue: Arc<dyn FixQueueFiler>,
+    /// Where inbox items go; `None` while the inbox is off.
+    pub inbox: Option<Arc<dyn InboxSink>>,
 }
 
 struct PendingHalt {
@@ -337,7 +337,7 @@ impl Router {
         let wake = rows.wake.unwrap_or(self.config.initial_wake);
         let project = self.config.project.clone();
         let healing = |run: &str| self.seams.project.healing_on(&project, run);
-        let fix_queue = self.seams.fix_queue.fix_queue(&project);
+        let fix_queue = self.seams.project.fix_queue(&project);
         let mut routed = route(&RouteInput {
             lines: &incoming,
             now,
@@ -432,7 +432,7 @@ impl Router {
             project,
             wake,
             now,
-            filer: self.seams.fix_queue.clone(),
+            filer: self.seams.project.clone(),
             to_file,
             routed,
         };
@@ -557,7 +557,7 @@ impl Router {
             body: format!("{} ({})", line.text, line.key),
             at: now,
         };
-        if let Err(error) = self.seams.inbox.deliver(project, &inbox) {
+        if let Err(error) = deliver_to_inbox(self.seams.inbox.as_deref(), project, &inbox) {
             log::error!("supervision: inbox item for {project}: {error}");
         }
     }
@@ -612,7 +612,7 @@ pub struct PendingFilings {
     project: String,
     wake: WakeMode,
     now: Timestamp,
-    filer: Arc<dyn FixQueueFiler>,
+    filer: Arc<dyn ProjectPort>,
     /// This pass's fix-queue rows and the owed rows of earlier passes, each key once.
     to_file: Vec<(String, AlertRow)>,
     routed: Vec<Routed>,

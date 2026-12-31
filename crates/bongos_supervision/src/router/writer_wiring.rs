@@ -799,11 +799,14 @@ pub(crate) fn router_seams(
     hub: Arc<HealHub>,
 ) -> RouterSeams {
     RouterSeams {
-        project: Arc::new(HealPorts::new(context.clone()).with_hub(hub)),
+        project: Arc::new(
+            HealPorts::new(context.clone())
+                .with_hub(hub)
+                .with_fix_queue(fix_queue),
+        ),
         presence: Arc::new(ProcessPresence { window }),
         desktop: context.desktop().clone(),
-        inbox: context_inbox(context),
-        fix_queue,
+        inbox: Some(context_inbox(context)),
     }
 }
 

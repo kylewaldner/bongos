@@ -16,9 +16,9 @@ use crate::core::heal_error::HealError;
 use crate::router::alert_router::{
     PassStep, Router, RouterConfig, RouterSeams, notices_path, run_pass,
 };
-use crate::router::notices::{InboxOff, NoticeFanout, promotion_notice};
+use crate::router::notices::{NoticeFanout, deliver_to_inbox, promotion_notice};
 use crate::router::router_seams::{
-    ClientPresence, DesktopNotifier, FixQueueFiler, FixQueueOff, INBOX_KIND, InboxAlert, InboxSink,
+    ClientPresence, DesktopNotifier, FixQueueFiler, INBOX_KIND, InboxAlert, InboxSink,
 };
 use crate::router::router_store::{RouterCommit, RouterRows, RouterStore};
 use crate::sections::{SectionsInput, SupervisionSections};
@@ -92,9 +92,8 @@ fn without_the_inbox_a_heal_notice_a_promotion_and_an_alert_still_reach_the_pers
         None,
     );
 
-    // The inbox is off: the fan-out has none, and the router's inbox refuses every item.
-    let off: Arc<dyn InboxSink> = Arc::new(InboxOff);
-    assert!(off.deliver("p1", &heal_notice()).is_err());
+    // The inbox is off: the fan-out has none, and the router has none to deliver to.
+    assert!(deliver_to_inbox(None, "p1", &heal_notice()).is_err());
 
     fanout.deliver("p1", &heal_notice()).unwrap();
     fanout
@@ -123,8 +122,7 @@ fn without_the_inbox_a_heal_notice_a_promotion_and_an_alert_still_reach_the_pers
             project: Arc::new(FakeProject::default()),
             presence: seams.clone(),
             desktop: seams.clone(),
-            inbox: off,
-            fix_queue: Arc::new(FixQueueOff),
+            inbox: None,
         },
     );
     router.set_store(Some(store.clone()));
@@ -331,12 +329,14 @@ impl Engine {
         let root = TempDir::new().unwrap();
         let state_dir = root.path().join("state");
         std::fs::create_dir_all(HostPaths::new(&state_dir).dir).unwrap();
+        let project = Arc::new(FakeProject::default());
+        project.file_through(queue.clone());
         Self {
             _root: root,
             state_dir,
             store: Arc::new(FlakyStore::default()),
             people: Arc::new(People::default()),
-            project: Arc::new(FakeProject::default()),
+            project,
             queue,
         }
     }
@@ -357,8 +357,7 @@ impl Engine {
                 project: self.project.clone(),
                 presence: people.clone(),
                 desktop: people.clone(),
-                inbox: people,
-                fix_queue: self.queue.clone(),
+                inbox: Some(people),
             },
         );
         router.set_store(Some(self.store.clone()));
@@ -678,8 +677,7 @@ fn self_healing_off_matches_the_router_without_a_fix_queue_seam() {
             project,
             presence: people.clone(),
             desktop: people.clone(),
-            inbox: people.clone(),
-            fix_queue: Arc::new(FixQueueOff),
+            inbox: Some(people.clone()),
         },
     );
     plain.set_store(Some(store.clone()));
@@ -830,6 +828,7 @@ fn an_owed_row_waits_while_self_healing_is_off() {
         queue: Arc::new(FakeQueue::default()),
         ..engine
     };
+    off.project.file_through(off.queue.clone());
     let (mut router, epoch) = off.router(WakeMode::Alerts);
     router.pass(epoch, T0 + 2000, false).unwrap();
     assert_eq!(off.queue.calls(), 0);
@@ -1026,7 +1025,9 @@ fn a_halt_alert_files_the_stop_the_give_back_files_for_the_same_run() {
     assert_eq!(crate::router::notices::watcher_stop(&row), give_back);
 
     let queue = FakeQueue::on();
-    crate::router::notices::file_alert(&*queue, "p", &row);
+    let project = FakeProject::default();
+    project.file_through(queue.clone());
+    crate::router::notices::file_alert(&project, "p", &row);
     queue.file("p", &give_back).unwrap();
     let items = queue.items();
     assert_eq!(items.len(), 1, "{items:?}");
@@ -1044,7 +1045,7 @@ fn a_halt_alert_files_the_stop_the_give_back_files_for_the_same_run() {
 
 #[test]
 fn the_off_inbox_refuses_with_its_text() {
-    let error = InboxOff.deliver("p1", &heal_notice()).unwrap_err();
+    let error = deliver_to_inbox(None, "p1", &heal_notice()).unwrap_err();
     assert_eq!(error.to_string(), "the inbox is off");
     assert_eq!(String::from(error), "the inbox is off");
 }
@@ -1059,14 +1060,16 @@ fn a_failed_filing_is_owed_with_the_filers_text() {
     };
     let queue = FakeQueue::on();
     *queue.fail.lock().unwrap() = 1;
+    let project = FakeProject::default();
+    project.file_through(queue);
     assert_eq!(
-        crate::router::notices::file_alert(&*queue, "p", &row),
+        crate::router::notices::file_alert(&project, "p", &row),
         crate::router::notices::FixQueueOutcome::Owed(
             "the fix queue cannot be reached".to_string()
         )
     );
     assert_eq!(
-        crate::router::notices::file_alert(&FixQueueOff, "p", &row),
-        crate::router::notices::FixQueueOutcome::Owed("self-healing is off".to_string())
+        crate::router::notices::file_alert(&FakeProject::default(), "p", &row),
+        crate::router::notices::FixQueueOutcome::Owed("self-healing is off for p".to_string())
     );
 }
