@@ -17,7 +17,7 @@ use tempfile::TempDir;
 
 use crate::evidence_store::store_record;
 use crate::flaky_close::{
-    CANNOT_VERIFY, Closer, Closing, NO_EVIDENCE, RepeatError, Repeats, Sighting as Sighted, Target,
+    CANNOT_VERIFY, Closer, Closing, LatestSighting, NO_EVIDENCE, RepeatError, Repeats, Target,
     latest_sighting, passed_in_project_runs,
 };
 use crate::flaky_file::Filer;
@@ -884,11 +884,11 @@ fn the_latest_sighting_is_a_project_run_only_when_the_setting_is_on() {
         .unwrap();
     assert_eq!(
         latest_sighting(&state, &entry, false),
-        Some(Sighted::Task(TASK.to_string()))
+        Some(LatestSighting::Task(TASK.to_string()))
     );
     assert_eq!(
         latest_sighting(&state, &entry, true),
-        Some(Sighted::ProjectRun {
+        Some(LatestSighting::ProjectRun {
             check: CHECK.to_string(),
             slice: Some(SliceOf {
                 fan: "review#1".to_string(),
