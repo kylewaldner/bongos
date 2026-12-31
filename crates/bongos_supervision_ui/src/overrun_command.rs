@@ -56,7 +56,9 @@ pub fn register(workspace: &mut Workspace) {
 
 fn thresholds(cx: &gpui::App) -> bongos_supervision_model::pass::Thresholds {
     let settings = SupervisionSettings::get_global(cx);
-    bongos_supervision::watch_thresholds(&settings.watch, 0, 0)
+    settings
+        .watch
+        .thresholds(bongos_supervision::WatchContext::default())
 }
 
 fn explain_action(
