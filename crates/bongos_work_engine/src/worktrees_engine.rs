@@ -104,6 +104,10 @@ pub struct Request {
     /// ([`branch_sync::BaseSource::RemoteOnly`]) and records it as its base. `None` cuts it as
     /// before.
     group_branch: Option<String>,
+    /// Whether a group branch the remote does not have is made there first, from the default
+    /// branch ([`branch_sync::ensure_group_branch`]): a start on a runner, where nobody else makes
+    /// it. Off, such a start is refused with [`FailureReason::GroupBranchMissing`].
+    ensure_group_branch: bool,
     /// The parent task the leaf is worked ahead of, when a lane works it ahead; `None` for every
     /// other start. Carried along, not read yet.
     work_ahead_parent: Option<bongos_work_model::TaskId>,
@@ -199,6 +203,14 @@ impl Request {
     #[doc(hidden)]
     pub fn with_group_branch(mut self, group_branch: Option<String>) -> Self {
         self.group_branch = group_branch;
+        self
+    }
+
+    /// The request with a missing group branch made on the remote before its branch is cut
+    /// (`on`), as a start on a runner does, or refused as missing.
+    #[doc(hidden)]
+    pub fn ensuring_group_branch(mut self, on: bool) -> Self {
+        self.ensure_group_branch = on;
         self
     }
 
@@ -441,6 +453,7 @@ fn plan_for(
         layout: layout.clone(),
         sync: None,
         group_branch: None,
+        ensure_group_branch: false,
         work_ahead_parent: None,
     };
     if file.kind == Kind::Review {
@@ -1110,7 +1123,8 @@ pub fn start_task_headless<T: 'static>(
     };
     let project = project_of(&tree, id, cx);
     let runner = RepositorySource::runner_label(cx).is_some();
-    let started = start_planned(request, project, ctx, cx);
+    // On a runner nobody makes a group branch by hand, so a leaf's start makes a missing one.
+    let started = start_planned(request.ensuring_group_branch(runner), project, ctx, cx);
     cx.spawn(async move |_, cx| {
         let Recorded { mut record, hooks } = started.await?;
         record.after_start = hooks.await;
@@ -1727,6 +1741,9 @@ async fn synced_cut(
         request.repository.default_branch.as_deref(),
     )
     .await;
+    if let (Some(group), true) = (&request.group_branch, request.ensure_group_branch) {
+        branch_sync::ensure_group_branch(target, group, &default).await?;
+    }
     let cut = branch_sync::prepare_start(target, branch, &default, parent, source).await?;
     // A branch made here from `origin/<branch>` starts at the task's pushed snapshot when it
     // descends from that tip: the work an earlier job left there is continued.
