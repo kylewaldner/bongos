@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 
+use bongos_registry::LocalRegistry;
 use bongos_work_model::TodoState;
 use bongos_work_model::Visibility;
 use bongos_work_model::artifacts::task_artifacts;
@@ -23,6 +24,7 @@ use workspace::Workspace;
 use workspace::item::{Item, ItemEvent};
 
 use crate::actions::{task, task_detail};
+use crate::registry::WorkViewExtensions;
 use crate::commands::{ready, show_toast, task_choices};
 use crate::{WorkStore, WorkStoreEvent, modals, task_at_point};
 
@@ -70,10 +72,15 @@ pub trait TaskSectionSource: 'static {
     }
 }
 
-#[derive(Default)]
-struct TaskSectionSources(Vec<(String, i32, Rc<dyn TaskSectionSource>)>);
+/// One registered section source: its name, sort key and the source.
+pub(crate) struct TaskSectionEntry {
+    name: String,
+    order: i32,
+    source: Rc<dyn TaskSectionSource>,
+}
 
-impl Global for TaskSectionSources {}
+/// The sources of task sections, in the order they were added; reads sort them by (order, name).
+pub(crate) type TaskSectionSources = LocalRegistry<TaskSectionEntry>;
 
 /// The sources of task sections. A namespace for the global registry.
 pub struct TaskSectionsRegistry;
@@ -82,18 +89,24 @@ impl TaskSectionsRegistry {
     /// Adds the source `name` with sort key `order`, replacing one of the same name, and
     /// notifies the store.
     pub fn add_source(name: &str, order: i32, source: Rc<dyn TaskSectionSource>, cx: &mut App) {
-        let sources = cx.default_global::<TaskSectionSources>();
-        sources.0.retain(|(existing, ..)| existing != name);
-        sources.0.push((name.to_string(), order, source));
-        sources.0.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+        let sources = &cx.default_global::<WorkViewExtensions>().task_sections;
+        sources.remove(name);
+        sources.insert(
+            name,
+            Rc::new(TaskSectionEntry {
+                name: name.to_string(),
+                order,
+                source,
+            }),
+        );
         Self::changed(cx);
     }
 
     /// Removes the source `name` and notifies the store.
     pub fn remove_source(name: &str, cx: &mut App) {
-        cx.default_global::<TaskSectionSources>()
-            .0
-            .retain(|(existing, ..)| existing != name);
+        cx.default_global::<WorkViewExtensions>()
+            .task_sections
+            .remove(name);
         Self::changed(cx);
     }
 
@@ -105,15 +118,15 @@ impl TaskSectionsRegistry {
     }
 
     fn sources(cx: &App) -> Vec<(String, Rc<dyn TaskSectionSource>)> {
-        cx.try_global::<TaskSectionSources>()
-            .map(|sources| {
-                sources
-                    .0
-                    .iter()
-                    .map(|(name, _, source)| (name.clone(), source.clone()))
-                    .collect()
-            })
-            .unwrap_or_default()
+        let mut entries: Vec<_> = cx
+            .try_global::<WorkViewExtensions>()
+            .map(|extensions| extensions.task_sections.snapshot().to_vec())
+            .unwrap_or_default();
+        entries.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
+        entries
+            .into_iter()
+            .map(|entry| (entry.name.clone(), entry.source.clone()))
+            .collect()
     }
 
     /// The sections of `task_id` with the name of the source of each, ordered by (order, name).

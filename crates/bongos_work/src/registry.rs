@@ -18,11 +18,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_project_repo::{LoadedProject, StateEvent};
+use bongos_registry::LocalRegistry;
 use bongos_work_model::groups::GroupRecord;
 use gpui::{App, Context, Global, SharedString, Task, Window};
 use workspace::Workspace;
 
 use crate::WorkStore;
+use crate::detail::TaskSectionSources;
 pub(crate) use crate::registry_engine::view_opened;
 pub use crate::registry_engine::{
     ActiveRun, DoneHoldRefresher, DoneHoldSource, DoneHolds, LiveModes, LiveModesRegistry,
@@ -39,10 +41,27 @@ pub trait RowChipsSource: 'static {
     }
 }
 
-#[derive(Default)]
-struct RowChipsSources(Vec<(String, Rc<dyn RowChipsSource>)>);
+/// The sources of row chips, in the order they were added.
+pub(crate) type RowChipsSources = LocalRegistry<dyn RowChipsSource>;
 
-impl Global for RowChipsSources {}
+/// The hooks run when a chat is shown, in the order they were added.
+pub(crate) type ChatStartHookList = LocalRegistry<dyn Fn(
+    &ChatStarted,
+    &mut Workspace,
+    &mut Window,
+    &mut Context<Workspace>,
+)>;
+
+/// The registries the Work views read, kept in one global: the row chip sources, the chat start
+/// hooks and the task section sources.
+#[derive(Default)]
+pub(crate) struct WorkViewExtensions {
+    pub(crate) row_chips: RowChipsSources,
+    pub(crate) chat_start_hooks: ChatStartHookList,
+    pub(crate) task_sections: TaskSectionSources,
+}
+
+impl Global for WorkViewExtensions {}
 
 /// The sources of row chips. A namespace for the global registry.
 pub struct RowChipsRegistry;
@@ -50,17 +69,17 @@ pub struct RowChipsRegistry;
 impl RowChipsRegistry {
     /// Adds the source `name`, replacing one of the same name, and notifies the store.
     pub fn add_source(name: &str, source: Rc<dyn RowChipsSource>, cx: &mut App) {
-        let sources = cx.default_global::<RowChipsSources>();
-        sources.0.retain(|(existing, _)| existing != name);
-        sources.0.push((name.to_string(), source));
+        let sources = &cx.default_global::<WorkViewExtensions>().row_chips;
+        sources.remove(name);
+        sources.insert(name, source);
         Self::changed(cx);
     }
 
     /// Removes the source `name` and notifies the store.
     pub fn remove_source(name: &str, cx: &mut App) {
-        cx.default_global::<RowChipsSources>()
-            .0
-            .retain(|(existing, _)| existing != name);
+        cx.default_global::<WorkViewExtensions>()
+            .row_chips
+            .remove(name);
         Self::changed(cx);
     }
 
@@ -69,26 +88,24 @@ impl RowChipsRegistry {
         crate::registry_engine::row_chips_changed(cx);
     }
 
+    fn sources(cx: &App) -> Rc<[Rc<dyn RowChipsSource>]> {
+        cx.try_global::<WorkViewExtensions>()
+            .map(|extensions| extensions.row_chips.snapshot())
+            .unwrap_or_else(|| Rc::from(Vec::new()))
+    }
+
     /// The chips of `task_id` across all sources, in the order the sources were added.
     pub fn chips(task_id: &str, cx: &App) -> Vec<SharedString> {
-        let sources: Vec<_> = cx
-            .try_global::<RowChipsSources>()
-            .map(|sources| sources.0.iter().map(|(_, source)| source.clone()).collect())
-            .unwrap_or_default();
-        sources
-            .into_iter()
+        Self::sources(cx)
+            .iter()
             .flat_map(|source| source.chips(task_id, cx))
             .collect()
     }
 
     /// The badges of `task_id` across all sources, in the order the sources were added.
     pub fn badges(task_id: &str, cx: &App) -> Vec<ui::Badge> {
-        let sources: Vec<_> = cx
-            .try_global::<RowChipsSources>()
-            .map(|sources| sources.0.iter().map(|(_, source)| source.clone()).collect())
-            .unwrap_or_default();
-        sources
-            .into_iter()
+        Self::sources(cx)
+            .iter()
             .flat_map(|source| source.badges(task_id, cx))
             .collect()
     }
@@ -139,11 +156,6 @@ pub struct ChatStarted {
 pub type ChatStartHook =
     Rc<dyn Fn(&ChatStarted, &mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
-#[derive(Default)]
-struct ChatStartHookList(Vec<(String, ChatStartHook)>);
-
-impl Global for ChatStartHookList {}
-
 /// The hooks run when a chat is started or resumed and shown. Revealing a chat that already runs
 /// does not run them. A namespace for the global registry.
 pub struct ChatStartHooks;
@@ -151,16 +163,16 @@ pub struct ChatStartHooks;
 impl ChatStartHooks {
     /// Adds the hook `name`, replacing one of the same name.
     pub fn add(name: &str, hook: ChatStartHook, cx: &mut App) {
-        let hooks = cx.default_global::<ChatStartHookList>();
-        hooks.0.retain(|(existing, _)| existing != name);
-        hooks.0.push((name.to_string(), hook));
+        let hooks = &cx.default_global::<WorkViewExtensions>().chat_start_hooks;
+        hooks.remove(name);
+        hooks.insert(name, hook);
     }
 
     /// Removes the hook `name`.
     pub fn remove(name: &str, cx: &mut App) {
-        cx.default_global::<ChatStartHookList>()
-            .0
-            .retain(|(existing, _)| existing != name);
+        cx.default_global::<WorkViewExtensions>()
+            .chat_start_hooks
+            .remove(name);
     }
 
     /// Runs every hook, in the order they were added.
@@ -170,11 +182,11 @@ impl ChatStartHooks {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
-        let hooks: Vec<_> = cx
-            .try_global::<ChatStartHookList>()
-            .map(|hooks| hooks.0.iter().map(|(_, hook)| hook.clone()).collect())
-            .unwrap_or_default();
-        for hook in hooks {
+        let hooks = cx
+            .try_global::<WorkViewExtensions>()
+            .map(|extensions| extensions.chat_start_hooks.snapshot())
+            .unwrap_or_else(|| Rc::from(Vec::new()));
+        for hook in hooks.iter() {
             hook(started, workspace, window, cx);
         }
     }
