@@ -263,6 +263,10 @@ impl JobHost for CliJobHost<'_> {
         Self::json(&text)
     }
 
+    fn host_serving(&mut self) -> bool {
+        self.env.writer(&self.project).is_some()
+    }
+
     fn stop_lanes(&mut self) -> Result<String, String> {
         self.run(lane_verb(LanesVerb::Stop, None, false))
     }
