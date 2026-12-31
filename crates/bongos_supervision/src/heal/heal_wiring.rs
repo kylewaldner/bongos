@@ -77,8 +77,7 @@ use crate::heal::heal_seams::{
     QueuedStallStops, RunFacts, SharedHealBudget, StallStops,
 };
 use crate::heal::heal_starter::{
-    HEAL_WORKFLOW, HealBriefs, HealEngine, HealFailure, HealFailures, HealProject, HealRouting,
-    HealRunSeams, HealRunStarter, HealWorkingCopies,
+    HEAL_WORKFLOW, HealEngine, HealFailure, HealRunSeams, HealRunStarter, HealWorkingCopies,
 };
 use crate::router::notices::NoticeFanout;
 use crate::router::router_seams::FixQueueFiler;
@@ -94,26 +93,6 @@ pub(crate) const HEAL_RUN_FILES: &str = "heal";
 const TIMER_MAX: Duration = Duration::from_secs(60);
 
 pub(crate) use crate::core::main_queue::MainQueue;
-
-/// Starts a workflow run on the main thread; the run's id.
-pub(crate) trait RunStarts: Send + Sync {
-    fn start(&self, request: StartRequest, cx: &mut App) -> Result<String, String>;
-}
-
-/// Starts runs through the app's workflow engine.
-pub(crate) struct EngineStarts;
-
-impl RunStarts for EngineStarts {
-    fn start(&self, request: StartRequest, cx: &mut App) -> Result<String, String> {
-        let engine = cx
-            .try_global::<WorkflowEngine>()
-            .cloned()
-            .ok_or_else(|| "no workflow engine runs in this process".to_string())?;
-        engine
-            .start(request, cx)
-            .map_err(|refusal| refusal.to_string())
-    }
-}
 
 /// What the main thread last read of the app's projects for the seams, which run on other
 /// threads; published whole by [`HealContext::refresh`].
@@ -188,7 +167,9 @@ struct HealBook {
     /// the commit they were read at (a cache the bounds fill off the main thread).
     decls: BTreeMap<String, (String, ProjectDecls)>,
     runs: Option<Arc<dyn RunFactsSource>>,
-    starts: Option<Arc<dyn RunStarts>>,
+    /// The port runs are started on the main thread through, when a test gives one; the
+    /// engine's otherwise.
+    starts: Option<Arc<dyn EnginePort>>,
     /// This process is a window (its own client), not an engine host.
     window: bool,
     /// The app's background executor, which a ledger's remote rows are sent on.
@@ -374,11 +355,20 @@ impl HealContext {
         }
     }
 
-    fn starts(&self) -> Arc<dyn RunStarts> {
-        self.book()
-            .starts
-            .clone()
-            .unwrap_or_else(|| Arc::new(EngineStarts))
+    /// Starts `request` on the main thread (through the port a test gave, else through the app's
+    /// workflow engine); the run's id.
+    fn start_on_main(&self, request: StartRequest, cx: &mut App) -> Result<String, HealError> {
+        let starts = self.book().starts.clone();
+        if let Some(starts) = starts {
+            return starts.start_on_main(request, cx);
+        }
+        let engine = cx
+            .try_global::<WorkflowEngine>()
+            .cloned()
+            .ok_or(HealError::NoEngine)?;
+        engine
+            .start(request, cx)
+            .map_err(|refusal| relayed(refusal.to_string()))
     }
 
     /// The heal run started for heal `heal_id` here, if any.
@@ -516,19 +506,11 @@ impl HealContext {
         let bounds: Arc<dyn HealBoundsSource> = Arc::new(DefinitionBounds(self.clone()));
         let engine = Arc::new(QueuedEngine(self.clone()));
         let copies = Arc::new(RepoCopies(self.clone()));
-        let project_seams = Arc::new(ContextProject(self.clone()));
         let learning = Arc::new(RepoLearning(self.clone()));
+        let ports = Arc::new(HealPorts::new(self.clone()));
         let starter = HealRunStarter::new(HealRunSeams {
-            engine: engine.clone(),
-            copies: copies.clone(),
-            routing: project_seams.clone(),
-            project: project_seams,
-            failures: Arc::new(EngineFailures(self.clone())),
-            briefs: Arc::new(StoreBriefs {
-                context: self.clone(),
-                store: store.clone(),
-            }),
-            bounds: bounds.clone(),
+            project: ports.clone(),
+            engine: ports,
         })
         .with_learning(learning.clone());
         let context = self.clone();
@@ -1242,9 +1224,9 @@ fn node_key(key: &str) -> Result<NodeKey, HealError> {
 
 impl HealEngine for QueuedEngine {
     fn start(&self, _project: &str, request: StartRequest) -> Result<String, String> {
-        let starts = self.0.starts();
+        let context = self.0.clone();
         self.0.queue.run(move |cx| {
-            if let Err(error) = starts.start(request, cx) {
+            if let Err(error) = context.start_on_main(request, cx) {
                 log::error!("supervision: starting a heal run: {error}");
             }
         });
@@ -1404,7 +1386,7 @@ impl HealStart for QueuedHealStart {
         let heal_id = heal.heal_id.clone();
         self.context
             .queue
-            .run(move |cx| match context.starts().start(request, cx) {
+            .run(move |cx| match context.start_on_main(request, cx) {
                 Ok(run) => {
                     context.book().heal_runs.insert(heal_id, run);
                 }
@@ -1414,7 +1396,8 @@ impl HealStart for QueuedHealStart {
                         let Some(coordinator) = hub.coordinator_of::<Coordinator>(&project) else {
                             return;
                         };
-                        if let Err(error) = coordinator.start_refused(&heal_id, &error) {
+                        if let Err(error) = coordinator.start_refused(&heal_id, &error.to_string())
+                        {
                             log::error!("supervision: ending {heal_id} of {project}: {error}");
                         }
                     })
@@ -1547,141 +1530,6 @@ impl HealWorkingCopies for RepoCopies {
         text: &str,
     ) -> Result<(), String> {
         Ok(put_run_file(&self.repo(project)?, name, file, text)?)
-    }
-}
-
-/// The project's routing table, runner policy and unattended choice, as the main thread read them.
-struct ContextProject(Arc<HealContext>);
-
-impl HealRouting for ContextProject {
-    fn table(&self, project: &str) -> Option<RoutingTable> {
-        self.0.projects().routing.get(project).cloned().flatten()
-    }
-
-    fn runner_enforces_policy(&self, _project: &str, runner: &str) -> bool {
-        // No runner declares whether it has a policy hook yet: every named runner is taken to.
-        !runner.trim().is_empty()
-    }
-}
-
-impl HealProject for ContextProject {
-    fn unattended(&self, project: &str) -> UnattendedChoice {
-        self.0
-            .projects()
-            .unattended
-            .get(project)
-            .cloned()
-            .unwrap_or(bongos_workflow::ProjectUnattended::FALLBACK)
-    }
-
-    fn max_fix_rounds(&self, _project: &str) -> Option<u32> {
-        self.0.settings().max_fix_rounds
-    }
-}
-
-/// The failure of the healed run, from its replayed state.
-struct EngineFailures(Arc<HealContext>);
-
-impl HealFailures for EngineFailures {
-    fn failure(&self, _project: &str, heal: &ActiveHeal) -> HealFailure {
-        let read = self.0.engine().and_then(|engine| {
-            let lifecycle = engine.lifecycle();
-            let record = lifecycle.record(&heal.run)?.clone();
-            let state = lifecycle.state(&heal.run)?;
-            Some((record, state))
-        });
-        let failure = read.as_ref().and_then(|(_, state)| match &state.ended {
-            Some((EndState::Failed, Some(failure))) => Some(failure.clone()),
-            _ => None,
-        });
-        let text = match &failure {
-            Some(failure) => format!(
-                "{}: {}: {}\nkey: {}\nnode: {}",
-                failure.class.label(),
-                failure.reason.label(),
-                failure.detail,
-                failure.key,
-                failure
-                    .node
-                    .as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_default()
-            ),
-            None => match &heal.overrun_line {
-                Some(line) => format!("overrun: {line}\nkey: {}", heal.key),
-                None => format!("key: {}", heal.key),
-            },
-        };
-        let program_node = failure
-            .as_ref()
-            .is_some_and(|failure| failure.reason == FailureReason::ProgramExitedNonzero);
-        let override_from = read
-            .as_ref()
-            .filter(|(record, _)| record.layer != "project")
-            .and_then(|(record, _)| {
-                let dirs = bongos_workflow::landing::resolver_dirs()?;
-                crate::heal::heal_promote_engine::origin_of(&record.workflow, &dirs)
-                    .map(|(_, dir)| dir)
-            });
-        HealFailure {
-            text,
-            program_node,
-            override_from,
-        }
-    }
-}
-
-/// The brief's facts: the failure record and the paths of the run's evidence, and the heal log
-/// rows of the workflow.
-struct StoreBriefs {
-    context: Arc<HealContext>,
-    store: Arc<dyn HealStore>,
-}
-
-impl HealBriefs for StoreBriefs {
-    fn input(&self, _project: &str, heal: &ActiveHeal) -> BriefInput {
-        let mut input = BriefInput::default();
-        if let Some(engine) = self.context.engine() {
-            let lifecycle = engine.lifecycle();
-            if let Some((EndState::Failed, Some(failure))) =
-                lifecycle.state(&heal.run).and_then(|state| state.ended)
-            {
-                input.failure = BriefFailure {
-                    class: failure.class.label().to_string(),
-                    reason: failure.reason.label().to_string(),
-                    key: failure.key.clone(),
-                    detail: failure.detail.clone(),
-                    node: failure
-                        .node
-                        .as_ref()
-                        .map(ToString::to_string)
-                        .unwrap_or_default(),
-                };
-            }
-            if let Some(dir) = lifecycle.current_attempt_dir(&heal.run) {
-                input.evidence = BriefEvidence {
-                    stream: dir.join("stream.jsonl").to_string_lossy().into_owned(),
-                    policy: dir.join("policy.jsonl").to_string_lossy().into_owned(),
-                };
-            }
-        }
-        if input.failure.key.is_empty() {
-            input.failure.key = heal.key.clone();
-        }
-        let mut rows: Vec<(u64, HealLogRow)> = self
-            .store
-            .scan(HEAL_NAMESPACE, LOG_PREFIX)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(key, value)| {
-                let n = key.rsplit('/').next()?.parse::<u64>().ok()?;
-                let row = HealLogRow::from_json(json_of(&value)?).ok()?;
-                (row.workflow == heal.workflow).then_some((n, row))
-            })
-            .collect();
-        rows.sort_by_key(|(n, _)| *n);
-        input.log_rows = rows.into_iter().map(|(_, row)| row).collect();
-        input
     }
 }
 
@@ -1921,8 +1769,8 @@ impl HealLandingSeam for RepoLanding {
 
 /// The project and engine ports over this process's wiring: each method answers through the
 /// adapter or the shared read the coordinators' seams use today, with the one repository lookup
-/// [`HealPorts::repo`]. The coordinators are pointed at these methods in later changes; until then
-/// the adapters reach them for the lookup.
+/// [`HealPorts::repo`]. The heal starter takes these ports; the coordinators are pointed at them
+/// in later changes, and until then their adapters reach them for the lookup.
 pub(crate) struct HealPorts {
     context: Arc<HealContext>,
     /// The fix queue the router files stops in; without one self-healing is off.
@@ -1975,10 +1823,6 @@ impl HealPorts {
         RepoLanding(self.context.clone())
     }
 
-    fn project_seams(&self) -> ContextProject {
-        ContextProject(self.context.clone())
-    }
-
     fn engine_seams(&self) -> QueuedEngine {
         QueuedEngine(self.context.clone())
     }
@@ -2006,6 +1850,10 @@ impl ProjectPort for HealPorts {
         create_copy(&self.repo(project)?, name, author)
     }
 
+    /// A copy that is gone already fails with [`HealError::NoWorkingCopy`] (text starting with
+    /// `NO_WORKING_COPY`), never another error, or a restart retries the abandon of a missing
+    /// copy forever: `ProjectRepo`'s abandon returns `Ok` for a change already `Abandoned` and
+    /// `AbandonRefused::Unknown` for a change or working copy it does not know.
     fn abandon_copy(&self, project: &str, name: &str) -> Result<(), HealError> {
         abandon_copy(&self.repo(project)?, name)
     }
@@ -2082,16 +1930,65 @@ impl ProjectPort for HealPorts {
         Err(HealError::DefinitionEditUnavailable)
     }
 
-    fn failure(&self, project: &str, heal: &ActiveHeal) -> HealFailure {
-        EngineFailures(self.context.clone()).failure(project, heal)
+    /// The failure of the healed run, from its replayed state.
+    fn failure(&self, _project: &str, heal: &ActiveHeal) -> HealFailure {
+        let read = self.context.engine().and_then(|engine| {
+            let lifecycle = engine.lifecycle();
+            let record = lifecycle.record(&heal.run)?.clone();
+            let state = lifecycle.state(&heal.run)?;
+            Some((record, state))
+        });
+        let failure = read.as_ref().and_then(|(_, state)| match &state.ended {
+            Some((EndState::Failed, Some(failure))) => Some(failure.clone()),
+            _ => None,
+        });
+        let text = match &failure {
+            Some(failure) => format!(
+                "{}: {}: {}\nkey: {}\nnode: {}",
+                failure.class.label(),
+                failure.reason.label(),
+                failure.detail,
+                failure.key,
+                failure
+                    .node
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default()
+            ),
+            None => match &heal.overrun_line {
+                Some(line) => format!("overrun: {line}\nkey: {}", heal.key),
+                None => format!("key: {}", heal.key),
+            },
+        };
+        let program_node = failure
+            .as_ref()
+            .is_some_and(|failure| failure.reason == FailureReason::ProgramExitedNonzero);
+        let override_from = read
+            .as_ref()
+            .filter(|(record, _)| record.layer != "project")
+            .and_then(|(record, _)| {
+                let dirs = bongos_workflow::landing::resolver_dirs()?;
+                crate::heal::heal_promote_engine::origin_of(&record.workflow, &dirs)
+                    .map(|(_, dir)| dir)
+            });
+        HealFailure {
+            text,
+            program_node,
+            override_from,
+        }
     }
 
     fn unattended(&self, project: &str) -> UnattendedChoice {
-        self.project_seams().unattended(project)
+        self.context
+            .projects()
+            .unattended
+            .get(project)
+            .cloned()
+            .unwrap_or(bongos_workflow::ProjectUnattended::FALLBACK)
     }
 
-    fn max_fix_rounds(&self, project: &str) -> Option<u32> {
-        self.project_seams().max_fix_rounds(project)
+    fn max_fix_rounds(&self, _project: &str) -> Option<u32> {
+        self.context.settings().max_fix_rounds
     }
 
     fn master_notes(&self, project: &str, path: &str) -> Result<Option<String>, HealError> {
@@ -2106,25 +2003,69 @@ impl ProjectPort for HealPorts {
             .map_err(relayed)
     }
 
-    /// Without the project's writer there are no heal log rows to read, only the run's facts.
+    /// The brief's facts: the failure record and the paths of the run's evidence, and the heal
+    /// log rows of the workflow. Without the project's writer there are no heal log rows to
+    /// read, only the run's facts.
     fn brief_input(&self, project: &str, heal: &ActiveHeal) -> BriefInput {
         let store: Arc<dyn HealStore> = match self.writer(project) {
             Ok(writer) => Arc::new(StateWriterHealStore(writer)),
             Err(_) => Arc::new(NoHealRows),
         };
-        StoreBriefs {
-            context: self.context.clone(),
-            store,
+        let mut input = BriefInput::default();
+        if let Some(engine) = self.context.engine() {
+            let lifecycle = engine.lifecycle();
+            if let Some((EndState::Failed, Some(failure))) =
+                lifecycle.state(&heal.run).and_then(|state| state.ended)
+            {
+                input.failure = BriefFailure {
+                    class: failure.class.label().to_string(),
+                    reason: failure.reason.label().to_string(),
+                    key: failure.key.clone(),
+                    detail: failure.detail.clone(),
+                    node: failure
+                        .node
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_default(),
+                };
+            }
+            if let Some(dir) = lifecycle.current_attempt_dir(&heal.run) {
+                input.evidence = BriefEvidence {
+                    stream: dir.join("stream.jsonl").to_string_lossy().into_owned(),
+                    policy: dir.join("policy.jsonl").to_string_lossy().into_owned(),
+                };
+            }
         }
-        .input(project, heal)
+        if input.failure.key.is_empty() {
+            input.failure.key = heal.key.clone();
+        }
+        let mut rows: Vec<(u64, HealLogRow)> = store
+            .scan(HEAL_NAMESPACE, LOG_PREFIX)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(key, value)| {
+                let n = key.rsplit('/').next()?.parse::<u64>().ok()?;
+                let row = HealLogRow::from_json(json_of(&value)?).ok()?;
+                (row.workflow == heal.workflow).then_some((n, row))
+            })
+            .collect();
+        rows.sort_by_key(|(n, _)| *n);
+        input.log_rows = rows.into_iter().map(|(_, row)| row).collect();
+        input
     }
 
     fn routing_table(&self, project: &str) -> Option<RoutingTable> {
-        self.project_seams().table(project)
+        self.context
+            .projects()
+            .routing
+            .get(project)
+            .cloned()
+            .flatten()
     }
 
-    fn runner_enforces_policy(&self, project: &str, runner: &str) -> bool {
-        self.project_seams().runner_enforces_policy(project, runner)
+    fn runner_enforces_policy(&self, _project: &str, runner: &str) -> bool {
+        // No runner declares whether it has a policy hook yet: every named runner is taken to.
+        !runner.trim().is_empty()
     }
 
     fn fix_queue(&self, project: &str) -> Option<String> {
@@ -2178,7 +2119,7 @@ impl EnginePort for HealPorts {
     }
 
     fn start_on_main(&self, request: StartRequest, cx: &mut App) -> Result<String, HealError> {
-        self.context.starts().start(request, cx).map_err(relayed)
+        self.context.start_on_main(request, cx)
     }
 
     fn cancel(&self, project: &str, run: &str, reason: &str) -> Result<(), HealError> {
@@ -2472,7 +2413,7 @@ pub(crate) fn install(cx: &mut App) -> Arc<HealContext> {
 /// [`install`] with the run facts and the run starts given (tests); `None` takes the engine's.
 pub(crate) fn install_with(
     runs: Option<Arc<dyn RunFactsSource>>,
-    starts: Option<Arc<dyn RunStarts>>,
+    starts: Option<Arc<dyn EnginePort>>,
     cx: &mut App,
 ) -> Arc<HealContext> {
     let context = HealContext::global(cx);
