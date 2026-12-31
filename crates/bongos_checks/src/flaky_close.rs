@@ -946,13 +946,13 @@ impl Repeats for EngineRepeats {
 impl ChecksEngine {
     /// The engine's closer, made at its first use.
     fn flaky_closer(&mut self, cx: &mut Context<Self>) -> Rc<Closer> {
-        if let Some(closer) = &self.flaky_closer {
-            return closer.clone();
+        if let Some(closer) = self.flaky.closer() {
+            return closer;
         }
         let filer = self.flaky_filer(cx);
         let repeats = Rc::new(EngineRepeats(cx.entity().downgrade()));
         let closer = Rc::new(Closer::new(filer, repeats));
-        self.flaky_closer = Some(closer.clone());
+        self.flaky.set_closer(closer.clone());
         closer
     }
 
@@ -1022,7 +1022,7 @@ impl ChecksEngine {
 
     /// After the run of `task_id` ended: the closings that found it busy are tried again.
     pub(crate) fn flaky_close_after_run(&mut self, task_id: &str, cx: &mut Context<Self>) {
-        let Some(closer) = self.flaky_closer.clone() else {
+        let Some(closer) = self.flaky.closer() else {
             return;
         };
         for project in closer.run_ended(task_id) {

@@ -496,13 +496,8 @@ pub struct ChecksEngine {
     /// over this engine: whether their checks run, or they wait (for the next repeat, behind
     /// another run of the task, or for the drain to end). A drain names them all.
     pub(crate) node_tries: Vec<NodeTries>,
-    /// Files flaky tests and retries what they owe ([`crate::flaky_file`]), made at first use.
-    pub(crate) flaky_filer: Option<Rc<crate::flaky_file::Filer>>,
-    /// Whether the engine follows the changes of the fix queue.
-    pub(crate) flaky_watching: bool,
-    /// Closes the fix items of flaky tests after repeat runs ([`crate::flaky_close`]), made at
-    /// first use.
-    pub(crate) flaky_closer: Option<Rc<crate::flaky_close::Closer>>,
+    /// The flaky test filer and closer, and whether the fix queue is followed.
+    pub(crate) flaky: crate::flaky_registry::FlakyRegistry,
 }
 
 /// Reads the `(run, key)` of a checks node's tries in flight.
@@ -540,9 +535,7 @@ impl ChecksEngine {
             next_landing: 0,
             landing_jobs: None,
             node_tries: Vec::new(),
-            flaky_filer: None,
-            flaky_watching: false,
-            flaky_closer: None,
+            flaky: crate::flaky_registry::FlakyRegistry::default(),
         }
     }
 
