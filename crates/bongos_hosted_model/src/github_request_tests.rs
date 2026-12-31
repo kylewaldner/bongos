@@ -363,7 +363,10 @@ fn github_request_answer_timeout_by_verb() {
         assert_eq!(request.answer_timeout(), expected, "{request:?}");
     }
     assert_eq!(GithubRequest::Prepare.answer_timeout(), SLOW_ANSWER_TIMEOUT);
-    assert_eq!(GithubRequest::Preflight.answer_timeout(), BRANCH_ANSWER_TIMEOUT);
+    assert_eq!(
+        GithubRequest::Preflight.answer_timeout(),
+        BRANCH_ANSWER_TIMEOUT
+    );
     assert_eq!(
         GithubRequest::Status { json: false }.answer_timeout(),
         ANSWER_TIMEOUT

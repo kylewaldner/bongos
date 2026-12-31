@@ -3733,10 +3733,7 @@ fn the_github_verbs_that_do_real_work_wait_past_the_short_timeout() {
         "release",
         "clear-pause",
     ] {
-        assert!(
-            github_verb(verb) > ANSWER_TIMEOUT,
-            "{verb}"
-        );
+        assert!(github_verb(verb) > ANSWER_TIMEOUT, "{verb}");
     }
 }
 
