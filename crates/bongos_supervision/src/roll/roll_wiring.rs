@@ -18,17 +18,12 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_project_repo::StateWriter;
 use gpui::{App, Global, Task};
 
-use crate::core::project_reads;
 use crate::core::roll_starter::RollInputs;
-use crate::roll::roll_coordinator::{
-    HandStartedRuns, RollAlerts, RollCoordinator, RollSeams, install_roll,
-};
+use crate::roll::roll_coordinator::{RollCoordinator, RollSeams, install_roll};
 use crate::roll::roll_hub::RollHub;
-use crate::roll::roll_rollout::{InboxNotices, LanesRollout, install_rollout};
-use crate::router::writer_wiring::SupervisionWriter;
+use crate::roll::roll_rollout::{LanesRollout, install_rollout};
 
 /// The rollouts this process runs, by project; dropping one stops it.
 #[derive(Default)]
@@ -47,15 +42,6 @@ pub(crate) fn build_roll(inputs: &RollInputs, project: &str) -> Option<Arc<RollC
         project: inputs.project.clone(),
         engine: inputs.engine_port.clone(),
         runs: inputs.runs.clone(),
-        alerts: Arc::new(RouterRollAlerts(inputs.clone())),
-        notices: Arc::new(InboxNotices {
-            writer: writer.clone(),
-            root: inputs.inbox_root.clone(),
-        }),
-        hand_started: Arc::new(EngineHandStarted {
-            inputs: inputs.clone(),
-            writer: writer.clone(),
-        }),
         rerun: inputs.rerun.clone(),
     };
     Some(Arc::new(RollCoordinator::new(
@@ -104,40 +90,5 @@ pub(crate) fn start_roll(inputs: &RollInputs, project: &str, cx: &mut App) {
 pub(crate) fn stop_roll(project: &str, cx: &mut App) {
     if cx.has_global::<Rollouts>() {
         cx.global_mut::<Rollouts>().0.remove(project);
-    }
-}
-
-/// Raises the canary's alert for the healer as a halt alert of the run through the alert router,
-/// on the main thread.
-pub(crate) struct RouterRollAlerts(pub RollInputs);
-
-impl RollAlerts for RouterRollAlerts {
-    fn healer(&self, project: &str, run: &str, key: &str, text: &str) {
-        let (project, run, key, text) = (
-            project.to_string(),
-            run.to_string(),
-            key.to_string(),
-            text.to_string(),
-        );
-        let at = crate::watch::supervision_participant::system_clock()();
-        self.0
-            .queue
-            .run(move |cx| match SupervisionWriter::get(cx) {
-                Some(participant) => participant.on_run_failed(&project, &run, &key, &text, at, cx),
-                None => log::warn!("supervision: no alert router for the canary alert {key}"),
-            });
-    }
-}
-
-/// The live runs of a project no lane, landing check or healer started, and not the lanes'
-/// dispatcher run.
-pub(crate) struct EngineHandStarted {
-    pub inputs: RollInputs,
-    pub writer: Arc<StateWriter>,
-}
-
-impl HandStartedRuns for EngineHandStarted {
-    fn live(&self, project: &str) -> Vec<String> {
-        project_reads::live_hand_started((self.inputs.engine)().as_ref(), &self.writer, project)
     }
 }

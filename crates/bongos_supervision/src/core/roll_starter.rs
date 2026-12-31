@@ -2,15 +2,12 @@
 //! roll coordinator, and the [`RollStarter`] the top-level wiring installs, through which the heal
 //! wiring starts, stops and installs the roll without naming it.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_project_repo::ProjectRepo;
-use bongos_workflow::WorkflowEngine;
 use gpui::{App, Global};
 
-use crate::core::main_queue::MainQueue;
 use crate::core::ports::{EnginePort, ProjectPort};
 use crate::core::rerun::HealRerunEngine;
 use crate::core::run_facts::RunFactsSource;
@@ -29,15 +26,9 @@ pub(crate) struct RollInputs {
     pub project: Arc<dyn ProjectPort>,
     /// What the roll reads of the lanes and of the engine's run logs.
     pub engine_port: Arc<dyn EnginePort>,
-    /// The app's workflow engine, when one runs.
-    pub engine: Arc<dyn Fn() -> Option<WorkflowEngine> + Send + Sync>,
-    /// The inbox's root while it is on.
-    pub inbox_root: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>,
     pub runs: Arc<dyn RunFactsSource>,
     /// Reruns of failed nodes, on the main thread.
     pub rerun: Arc<dyn HealRerunEngine>,
-    /// The main thread's queue.
-    pub queue: MainQueue,
 }
 
 /// Starts, stops and installs the roll for the heal wiring.

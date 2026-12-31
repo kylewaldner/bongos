@@ -72,36 +72,6 @@ const COMPATIBILITY_TRAILER: &str = "Bongos-Compatibility";
 
 pub(crate) use crate::core::ports::{Landing, LandingDetails};
 
-/// Raises an alert for the healer about a run.
-pub trait RollAlerts: Send + Sync {
-    fn healer(&self, project: &str, run: &str, key: &str, text: &str);
-}
-
-/// What a person is told of the stop-first rollout.
-pub trait RollNotices: Send + Sync {
-    /// A stop-first change asks a person to stop every lane; called once per change.
-    fn ask(&self, project: &str, row: &StopRow);
-    /// The rollout handled the rerun row `row` of a heal: `note` is
-    /// "rerun after rollout: <outcome>".
-    fn rerun_note(&self, project: &str, row: &RerunRow, note: &str);
-    /// The rollout of the agreed ask `row` waits: its `note` says why. Called once per wait.
-    fn waiting(&self, project: &str, row: &StopRow);
-}
-
-/// The live runs of a project no lane started, which a stop of every lane does not touch.
-pub trait HandStartedRuns: Send + Sync {
-    fn live(&self, project: &str) -> Vec<String>;
-}
-
-/// No hand-started run is known.
-pub struct NoHandStartedRuns;
-
-impl HandStartedRuns for NoHandStartedRuns {
-    fn live(&self, _project: &str) -> Vec<String> {
-        Vec::new()
-    }
-}
-
 /// What the roll coordinator calls out to.
 #[derive(Clone)]
 pub(crate) struct RollSeams {
@@ -114,9 +84,6 @@ pub(crate) struct RollSeams {
     /// What the roll reads of the lanes and of the engine's run logs.
     pub engine: Arc<dyn EnginePort>,
     pub runs: Arc<dyn RunFactsSource>,
-    pub alerts: Arc<dyn RollAlerts>,
-    pub notices: Arc<dyn RollNotices>,
-    pub hand_started: Arc<dyn HandStartedRuns>,
     /// Reruns a healed run's failed node once the rollout applied its fix.
     pub rerun: Arc<dyn HealRerunEngine>,
 }
@@ -381,7 +348,7 @@ impl RollCoordinator {
                 && !rows.stops.contains_key(&change.seq)
         }) {
             let hand_started = hand_started
-                .get_or_insert_with(|| self.seams.hand_started.live(&self.project))
+                .get_or_insert_with(|| self.seams.engine.live_hand_started(&self.project))
                 .clone();
             let row = StopRow {
                 seq: change.seq,
@@ -394,7 +361,7 @@ impl RollCoordinator {
                 note: String::new(),
             };
             self.store.commit(&[put(stop_key(row.seq), &row)])?;
-            self.seams.notices.ask(&self.project, &row);
+            self.seams.project.roll_ask(&self.project, &row);
         }
         Ok(())
     }
@@ -630,7 +597,7 @@ impl RollCoordinator {
             self.store.commit(&[put(stop_key(seq), &row)])?;
             row
         };
-        self.seams.notices.waiting(&self.project, &row);
+        self.seams.project.roll_waiting(&self.project, &row);
         Ok(())
     }
 
@@ -712,7 +679,7 @@ impl RollCoordinator {
                         }
                         Err(refusal) => {
                             // Kept: the next rollout tries it again.
-                            self.seams.notices.rerun_note(
+                            self.seams.project.roll_rerun_note(
                                 &self.project,
                                 &row,
                                 &format!(
@@ -740,7 +707,7 @@ impl RollCoordinator {
             };
             self.store
                 .commit(&[HealOp::delete_roll(rerun_key(&row.run))])?;
-            self.seams.notices.rerun_note(
+            self.seams.project.roll_rerun_note(
                 &self.project,
                 &row,
                 &format!("rerun after rollout: {outcome}"),
@@ -940,7 +907,9 @@ impl RollCoordinator {
              passed commit",
             held.seq, held.commit
         );
-        self.seams.alerts.healer(&self.project, run, &key, &text);
+        self.seams
+            .project
+            .roll_alert(&self.project, run, &key, &text);
         Ok(())
     }
 

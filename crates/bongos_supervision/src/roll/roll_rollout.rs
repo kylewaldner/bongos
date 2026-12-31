@@ -15,18 +15,16 @@
 //! without a second stop or start.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_inbox_model::format::{Item, SUPPORTED_VERSION};
 use bongos_lanes::{
     Dispatcher, DispatcherRecord, LaneEvent, LaneTarget, Lanes, RecordedBound, StartLanes,
 };
 use bongos_lanes_model::{Author as LaneAuthor, PickBound, TaskId};
-use bongos_project_repo::{PeerIdentity, StateWriter};
+use bongos_project_repo::PeerIdentity;
 use bongos_supervision_model::roll::{
-    NO_LANE_RUNNING, RerunRow, Restart, RestartBound, StopRow, WAITING_FOR_A_HELD_JOB,
+    NO_LANE_RUNNING, Restart, RestartBound, WAITING_FOR_A_HELD_JOB,
 };
 use bongos_work_model::AuthorKind;
 use bongos_work_model::commands::Context as WorkContext;
@@ -35,7 +33,7 @@ use futures::channel::mpsc;
 use gpui::{App, AsyncApp, Task};
 
 use crate::core::roll_error::AGREE_NEEDS_A_WINDOW;
-use crate::roll::roll_coordinator::{RollCoordinator, RollNotices};
+use crate::roll::roll_coordinator::RollCoordinator;
 
 /// Who agrees to a stop.
 pub enum Agreement<'a> {
@@ -302,116 +300,5 @@ async fn step(
                 }
             },
         }
-    }
-}
-
-/// Logs each ask and rerun note.
-pub struct LogNotices;
-
-impl RollNotices for LogNotices {
-    fn ask(&self, project: &str, row: &StopRow) {
-        log::info!("supervision: {}", ask_summary(project, row));
-    }
-
-    fn rerun_note(&self, project: &str, row: &RerunRow, note: &str) {
-        log::info!(
-            "supervision: {project}: {} ({}): {note}",
-            row.run,
-            row.heal_id
-        );
-    }
-
-    fn waiting(&self, project: &str, row: &StopRow) {
-        log::info!(
-            "supervision: {project}: the stop for change {} waits: {}",
-            row.seq,
-            row.note
-        );
-    }
-}
-
-/// The inbox's source and kind of an ask.
-pub const INBOX_SOURCE: &str = "supervision";
-pub(crate) const INBOX_KIND_STOP: &str = "roll-stop-first";
-
-fn ask_summary(project: &str, row: &StopRow) -> String {
-    format!(
-        "{project}: change {} ({}) needs every lane stopped: {}",
-        row.seq, row.commit, row.reason
-    )
-}
-
-/// The inbox item of the ask `row` of `project`.
-pub(crate) fn ask_item(project: &str, row: &StopRow) -> Item {
-    let mut body = format!(
-        "Change {} ({}) needs every lane stopped before it applies: {}\n\
-         Until a person agrees every lane keeps taking jobs on the commit before it.\n\
-         A stop lets each running lane finish its job; no job is killed.\n\
-         A person agrees to the stop from a bongos window.\n",
-        row.seq, row.commit, row.reason
-    );
-    if !row.hand_started.is_empty() {
-        body.push_str(&format!(
-            "Hand-started runs the stop does not touch: {}\n",
-            row.hand_started.join(", ")
-        ));
-    }
-    Item {
-        version: SUPPORTED_VERSION,
-        kind: INBOX_KIND_STOP.to_string(),
-        created: chrono::DateTime::from_timestamp_millis(row.asked_at).unwrap_or_default(),
-        source: INBOX_SOURCE.to_string(),
-        group: Some(format!("roll:{project}")),
-        target: None,
-        summary: ask_summary(project, row),
-        actions: Vec::new(),
-        extra: vec![
-            ("project".to_string(), project.to_string()),
-            ("change".to_string(), row.seq.to_string()),
-        ],
-        body,
-        body_loaded: true,
-    }
-}
-
-/// Posts each ask to the inbox once (when it is on), and logs each rerun note.
-pub struct InboxNotices {
-    pub writer: Arc<StateWriter>,
-    /// The inbox's root while it is on.
-    pub root: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>,
-}
-
-impl RollNotices for InboxNotices {
-    fn ask(&self, project: &str, row: &StopRow) {
-        LogNotices.ask(project, row);
-        let Some(root) = (self.root)() else {
-            return;
-        };
-        let mark = format!(
-            "{}roll-stop/{project}/{}",
-            bongos_unattended::inbox_bridge::POSTED_PREFIX,
-            row.seq
-        );
-        let since = row.asked_at.to_string();
-        if let Err(error) = bongos_unattended::inbox_bridge::post_once(
-            &self.writer,
-            &mark,
-            &since,
-            &root,
-            &ask_item(project, row),
-        ) {
-            log::error!(
-                "supervision: posting the ask of change {} to the inbox: {error:#}",
-                row.seq
-            );
-        }
-    }
-
-    fn rerun_note(&self, project: &str, row: &RerunRow, note: &str) {
-        LogNotices.rerun_note(project, row, note);
-    }
-
-    fn waiting(&self, project: &str, row: &StopRow) {
-        LogNotices.waiting(project, row);
     }
 }

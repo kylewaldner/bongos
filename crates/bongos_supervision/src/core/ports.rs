@@ -19,6 +19,7 @@ use bongos_supervision_model::FileSet;
 use bongos_supervision_model::bounds::EffectiveHeal;
 use bongos_supervision_model::brief::BriefInput;
 use bongos_supervision_model::heal::ActiveHeal;
+use bongos_supervision_model::roll::{RerunRow, StopRow};
 use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_unattended_model::routing::RoutingTable;
@@ -253,6 +254,19 @@ pub trait ProjectPort: Send + Sync {
     /// Takes an alert about the environment: it waits for the environment and wakes nobody. Never
     /// the healer. May be called from a background thread.
     fn alert_environment(&self, project: &str, row: &AlertRow);
+
+    // What the roll tells the healer and a person.
+
+    /// Raises an alert for the healer about `run`: the canary's definition failure, keyed `key`,
+    /// with `text`.
+    fn roll_alert(&self, project: &str, run: &str, key: &str, text: &str);
+    /// A stop-first change asks a person to stop every lane; called once per change.
+    fn roll_ask(&self, project: &str, row: &StopRow);
+    /// The rollout handled the rerun row `row` of a heal: `note` is
+    /// "rerun after rollout: <outcome>".
+    fn roll_rerun_note(&self, project: &str, row: &RerunRow, note: &str);
+    /// The rollout of the agreed ask `row` waits: its `note` says why. Called once per wait.
+    fn roll_waiting(&self, project: &str, row: &StopRow);
 }
 
 /// What heal and roll ask of the workflow engine and the lanes, called from any thread unless a

@@ -13,6 +13,7 @@ use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
 use bongos_supervision_model::bounds::{AppHeal, EffectiveHeal, ProjectHeal, effective};
 use bongos_supervision_model::brief::BriefInput;
 use bongos_supervision_model::heal::{ActiveHeal, Trigger};
+use bongos_supervision_model::roll::{RerunRow, StopRow};
 use bongos_supervision_model::router::{AlertRow, AlertState, RoutedTo};
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Severity, Target, To};
@@ -232,6 +233,14 @@ pub(crate) struct FakeProject {
     healer_alerts: Mutex<Vec<String>>,
     /// The key of each alert about the environment, in order.
     environment_alerts: Mutex<Vec<String>>,
+    /// The roll's alerts for the healer, as `(run, key, text)`, in order.
+    roll_alerts: Mutex<Vec<(String, String, String)>>,
+    /// The asks the roll told a person of, in order.
+    roll_asks: Mutex<Vec<StopRow>>,
+    /// The waits of agreed asks the roll told a person of, in order.
+    roll_waits: Mutex<Vec<StopRow>>,
+    /// The rerun notes of the rollout, as `(run, note)`, in order.
+    roll_notes: Mutex<Vec<(String, String)>>,
     /// Files, names the queue of and fires the triggers for stops in place of the table, when set.
     filer: Mutex<Option<Arc<dyn FixQueueFiler>>>,
     /// Answers `effective_heal` in place of the table, when set.
@@ -263,6 +272,26 @@ impl FakeProject {
     /// The key of each alert about the environment so far, in order.
     pub fn environment_alerts(&self) -> Vec<String> {
         lock(&self.environment_alerts).clone()
+    }
+
+    /// The roll's alerts for the healer so far, as `(run, key, text)`, in order.
+    pub fn roll_alerts(&self) -> Vec<(String, String, String)> {
+        lock(&self.roll_alerts).clone()
+    }
+
+    /// The asks the roll told a person of so far, in order.
+    pub fn roll_asks(&self) -> Vec<StopRow> {
+        lock(&self.roll_asks).clone()
+    }
+
+    /// The waits of agreed asks the roll told a person of so far, in order.
+    pub fn roll_waits(&self) -> Vec<StopRow> {
+        lock(&self.roll_waits).clone()
+    }
+
+    /// The rerun notes of the rollout so far, as `(run, note)`, in order.
+    pub fn roll_notes(&self) -> Vec<(String, String)> {
+        lock(&self.roll_notes).clone()
     }
 
     /// Hands the fix queue, filing and triggers to `filer` in place of the answers table.
@@ -607,6 +636,28 @@ impl ProjectPort for FakeProject {
         self.calls
             .push("alert_environment", &[project, &row.line.key]);
         lock(&self.environment_alerts).push(row.line.key.clone());
+    }
+
+    fn roll_alert(&self, project: &str, run: &str, key: &str, text: &str) {
+        self.calls.push("roll_alert", &[project, run, key]);
+        lock(&self.roll_alerts).push((run.to_string(), key.to_string(), text.to_string()));
+    }
+
+    fn roll_ask(&self, project: &str, row: &StopRow) {
+        self.calls
+            .push("roll_ask", &[project, &row.seq.to_string()]);
+        lock(&self.roll_asks).push(row.clone());
+    }
+
+    fn roll_rerun_note(&self, project: &str, row: &RerunRow, note: &str) {
+        self.calls.push("roll_rerun_note", &[project, &row.run]);
+        lock(&self.roll_notes).push((row.run.clone(), note.to_string()));
+    }
+
+    fn roll_waiting(&self, project: &str, row: &StopRow) {
+        self.calls
+            .push("roll_waiting", &[project, &row.seq.to_string()]);
+        lock(&self.roll_waits).push(row.clone());
     }
 }
 

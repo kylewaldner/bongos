@@ -48,9 +48,9 @@ use settings::Settings as _;
 use crate::core::heal_error::HealError;
 use crate::core::heal_hub::{HealHub, HealHubGlobal};
 use crate::core::heal_store::StateWriterHealStore;
+use crate::core::roll_notices::INBOX_SOURCE;
 use crate::heal::estimate_writer::read_entries;
 use crate::heal::heal_wiring::{HealContext, HealPorts, MainQueue};
-use crate::roll::roll_rollout::INBOX_SOURCE;
 use crate::router::alert_router::RouterSeams;
 use crate::router::router_seams::{
     ClientPresence, DesktopNotifier, FixQueueFiler, InboxAlert, InboxSink,

@@ -39,6 +39,7 @@ use bongos_supervision_model::brief::{BriefEvidence, BriefFailure, BriefInput};
 use bongos_supervision_model::heal::{ActiveHeal, HealLogRow, LOG_PREFIX};
 use bongos_supervision_model::heal_run::{TRIAGE_NODE, TestsReport, changed_paths};
 use bongos_supervision_model::protected::{PROJECT_ADDITIONS_FILE, ProtectedSection};
+use bongos_supervision_model::roll::{RerunRow, StopRow};
 use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::snapshot::Snapshot;
 use bongos_unattended_model::routing::RoutingTable;
@@ -305,13 +306,7 @@ impl HealContext {
 
     /// What a roll coordinator is built over, read of this wiring.
     pub(crate) fn roll_inputs(self: &Arc<Self>) -> RollInputs {
-        let (repo, enabled, settings, engine, root) = (
-            self.clone(),
-            self.clone(),
-            self.clone(),
-            self.clone(),
-            self.clone(),
-        );
+        let (repo, enabled, settings) = (self.clone(), self.clone(), self.clone());
         let ports = Arc::new(HealPorts::new(self.clone()));
         RollInputs {
             project: ports.clone(),
@@ -319,11 +314,8 @@ impl HealContext {
             repo: Arc::new(move |project| repo.repo(project)),
             enabled: Arc::new(move || enabled.supervision_on()),
             settings: Arc::new(move || settings.roll_settings()),
-            engine: Arc::new(move || engine.engine()),
-            inbox_root: Arc::new(move || root.inbox_root()),
             runs: self.runs(),
             rerun: Arc::new(QueuedRerun(self.clone())),
-            queue: self.queue.clone(),
         }
     }
 
@@ -2101,6 +2093,48 @@ impl ProjectPort for HealPorts {
 
     fn alert_environment(&self, project: &str, row: &AlertRow) {
         hand_environment_alert(self.context.queue(), project, row);
+    }
+
+    /// The canary's alert for the healer, raised as a halt alert of the run through the alert
+    /// router, on the main thread.
+    fn roll_alert(&self, project: &str, run: &str, key: &str, text: &str) {
+        let (project, run, key, text) = (
+            project.to_string(),
+            run.to_string(),
+            key.to_string(),
+            text.to_string(),
+        );
+        let at = crate::watch::supervision_participant::system_clock()();
+        self.context.queue().run(move |cx| {
+            match crate::router::writer_wiring::SupervisionWriter::get(cx) {
+                Some(participant) => participant.on_run_failed(&project, &run, &key, &text, at, cx),
+                None => log::warn!("supervision: no alert router for the canary alert {key}"),
+            }
+        });
+    }
+
+    /// Logs the ask, and posts it to the inbox once while the inbox is on and this process holds
+    /// the project's writer.
+    fn roll_ask(&self, project: &str, row: &StopRow) {
+        match self.writer(project) {
+            Ok(writer) => {
+                crate::core::roll_notices::post_ask(
+                    &writer,
+                    self.context.inbox_root(),
+                    project,
+                    row,
+                );
+            }
+            Err(_) => crate::core::roll_notices::log_ask(project, row),
+        }
+    }
+
+    fn roll_rerun_note(&self, project: &str, row: &RerunRow, note: &str) {
+        crate::core::roll_notices::log_rerun_note(project, row, note);
+    }
+
+    fn roll_waiting(&self, project: &str, row: &StopRow) {
+        crate::core::roll_notices::log_waiting(project, row);
     }
 }
 

@@ -20,8 +20,7 @@ use bongos_project_repo_model::{DefinitionTree, RelPath};
 use bongos_supervision_model::FileSet;
 use bongos_supervision_model::compat::{Kind, Mark};
 use bongos_supervision_model::roll::{
-    CanaryState, JsonRow, LaneCommit, MarkRow, RerunRow, Restart, SetBy, StopRow, lane_key,
-    mark_key,
+    CanaryState, JsonRow, LaneCommit, MarkRow, Restart, SetBy, lane_key, mark_key,
 };
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_unattended::{VerificationEvent, VerificationEvents};
@@ -40,8 +39,8 @@ use crate::core::roll_error::RollError;
 use crate::core::run_facts::RunFacts;
 use crate::core::run_facts::RunFactsSource;
 use crate::roll::roll_coordinator::{
-    HandStartedRuns, PASSED_VERIFICATION_OFF, PASSED_VERIFIED, RollAlerts, RollCoordinator,
-    RollJobHook, RollNotices, RollPolicy, RollSeams, install_roll, install_roll_seams,
+    PASSED_VERIFICATION_OFF, PASSED_VERIFIED, RollCoordinator, RollJobHook, RollPolicy, RollSeams,
+    install_roll, install_roll_seams,
 };
 use crate::roll::roll_rollout::Agreement;
 use crate::supervision_settings::RollSettings;
@@ -115,42 +114,10 @@ impl FakeRepo {
 #[derive(Default)]
 pub(crate) struct FakeRuns {
     pub(crate) facts: Mutex<BTreeMap<String, RunFacts>>,
-    alerts: Mutex<Vec<(String, String, String)>>,
-    /// The asks a person was told of.
-    pub(crate) asks: Mutex<Vec<StopRow>>,
-    /// The waits of agreed asks a person was told of.
-    pub(crate) waits: Mutex<Vec<StopRow>>,
-    /// The rerun notes: (run, note).
-    pub(crate) notes: Mutex<Vec<(String, String)>>,
     /// The reruns: (run, commit).
     pub(crate) reruns: Mutex<Vec<(String, String)>>,
     /// Every rerun is refused while set.
     pub(crate) refuse: Mutex<bool>,
-    /// The live hand-started runs.
-    pub(crate) hand_started: Mutex<Vec<String>>,
-}
-
-impl RollNotices for FakeRuns {
-    fn ask(&self, _project: &str, row: &StopRow) {
-        self.asks.lock().unwrap().push(row.clone());
-    }
-
-    fn rerun_note(&self, _project: &str, row: &RerunRow, note: &str) {
-        self.notes
-            .lock()
-            .unwrap()
-            .push((row.run.clone(), note.to_string()));
-    }
-
-    fn waiting(&self, _project: &str, row: &StopRow) {
-        self.waits.lock().unwrap().push(row.clone());
-    }
-}
-
-impl HandStartedRuns for FakeRuns {
-    fn live(&self, _project: &str) -> Vec<String> {
-        self.hand_started.lock().unwrap().clone()
-    }
 }
 
 impl HealRerunEngine for FakeRuns {
@@ -178,15 +145,6 @@ impl HealRerunEngine for FakeRuns {
 impl RunFactsSource for FakeRuns {
     fn facts(&self, _project: &str, run_id: &str) -> Option<RunFacts> {
         self.facts.lock().unwrap().get(run_id).cloned()
-    }
-}
-
-impl RollAlerts for FakeRuns {
-    fn healer(&self, _project: &str, run: &str, key: &str, text: &str) {
-        self.alerts
-            .lock()
-            .unwrap()
-            .push((run.to_string(), key.to_string(), text.to_string()));
     }
 }
 
@@ -254,9 +212,6 @@ fn roll_switched(
             project: repo.project.clone(),
             engine: engine.clone(),
             runs: runs.clone(),
-            alerts: runs.clone(),
-            notices: runs.clone(),
-            hand_started: runs.clone(),
             rerun: runs.clone(),
         },
         Arc::new(|| NOW),
@@ -796,7 +751,7 @@ async fn a_canary_definition_failure_holds_the_change_and_alerts_the_healer(
         "c1",
         "the fleet stays on the last passed commit"
     );
-    let alerts = bench.roll.runs.alerts.lock().unwrap().clone();
+    let alerts = bench.roll.repo.project.roll_alerts();
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].0, canary_run);
     assert_eq!(alerts[0].1, "canary:w:definition:bad prompt");
