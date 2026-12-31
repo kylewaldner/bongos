@@ -3,8 +3,8 @@
 //! today, and its `Display` is that text byte for byte. `Debug` writes the quoted text, so a
 //! `NoVerdict { reason }` or `Refused { reasons }` that holds one prints as it always did.
 //!
-//! Nothing in the landing builds these yet; the decoders turn the text of a result or an event
-//! back into a variant.
+//! The landing builds these where it decides an outcome; the decoders turn the text of a stored
+//! result or an event back into a variant.
 
 use std::fmt;
 

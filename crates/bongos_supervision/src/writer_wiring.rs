@@ -722,12 +722,12 @@ impl FixQueueFiler for HostedFixQueue {
             sinks.get(project).map(|sink| sink.sink.clone())
         };
         let Some(sink) = sink else {
-            return Err(HealError::Refused(format!(
-                "self-healing is off for {project}"
-            )));
+            return Err(HealError::SelfHealingOffFor {
+                project: project.to_string(),
+            });
         };
         let mut sink = sink.lock().unwrap_or_else(|error| error.into_inner());
-        sink.file(stop).map_err(HealError::Refused)
+        sink.file(stop).map_err(HealError::StopRefused)
     }
 
     fn fire_triggers(&self, project: &str, stop: &StopFacts) -> Result<Vec<StopFired>, HealError> {
@@ -742,7 +742,7 @@ impl FixQueueFiler for HostedFixQueue {
             return Ok(Vec::new());
         };
         let mut triggers = triggers.lock().unwrap_or_else(|error| error.into_inner());
-        triggers.fire(stop).map_err(HealError::Refused)
+        triggers.fire(stop).map_err(HealError::StopRefused)
     }
 }
 
@@ -783,7 +783,7 @@ impl InboxSink for MaildirInbox {
         maildir::ensure_layout(&root)
             .and_then(|()| maildir::deliver(&root, &inbox_item(project, item)))
             .map(|_| ())
-            .map_err(|error| HealError::Refused(format!("delivering to the inbox: {error}")))
+            .map_err(HealError::InboxDelivery)
     }
 }
 

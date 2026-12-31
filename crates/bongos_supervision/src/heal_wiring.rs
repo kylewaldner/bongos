@@ -1283,12 +1283,16 @@ impl OverrunStops for EngineOverrunStops {
         match engine.lifecycle().status(run_id) {
             Some(status) if status.is_active() => {}
             Some(status) => {
-                return Err(HealError::Refused(format!(
-                    "run {run_id} is {}",
-                    status.label()
-                )));
+                return Err(HealError::RunNotActive {
+                    run: run_id.to_string(),
+                    status: status.label().to_string(),
+                });
             }
-            None => return Err(HealError::Refused(format!("there is no run {run_id}"))),
+            None => {
+                return Err(HealError::NoRunToStop {
+                    run: run_id.to_string(),
+                });
+            }
         }
         let run = run_id.to_string();
         self.0.queue.run(move |cx| {
@@ -1352,7 +1356,7 @@ impl HealStart for QueuedHealStart {
         let request = self
             .starter
             .request(project, heal)
-            .map_err(HealError::Refused)?;
+            .map_err(HealError::StartRefused)?;
         let context = self.context.clone();
         let project = project.to_string();
         let heal_id = heal.heal_id.clone();

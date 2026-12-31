@@ -259,6 +259,7 @@ Other entities can then register a callback to handle these events by doing `cx.
 - A function that can fail for a reason a caller might act on returns a typed error (a `thiserror` enum in a library crate), never `Result<_, String>`.
 - Never decide an outcome by comparing or searching message text: match a variant. Where text crosses a stored or wire boundary, decode it once, beside its encoder.
 - Every variant's `Display` text is pinned by a test.
+- One error enum per area, each variant carrying the data its message needs, never a preformatted sentence or a `Message(String)` catch-all. The `anyhow` rule below describes the target; `script/bongos/string-errors-check` ratchets the existing uses down.
 - Add context with `.context(..)` or `with_context`. Find a typed error you need to match with `downcast_ref` only in-process, never after `format!`, `{e:#}` or the socket.
 - `anyhow` is allowed only in the binaries and handlers `bongos`, `bongos_headless`, `bongos_engine_cli` and `bongos_engine_start`; never in `_model` crates or in seam (trait) signatures.
 - Anything with a location (a file, a line, a definition) reports it as a `Diagnostic` (`bongos_project_repo_model`, re-exported by `bongos_definitions_check_model`), not a second diagnostic type.

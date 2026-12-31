@@ -125,7 +125,7 @@ impl RollRepo for FakeRepo {
             .iter()
             .find(|(each, _)| each.seq == landing.seq)
             .map(|(_, details)| details.clone())
-            .ok_or_else(|| RollError::Git(format!("no landing {}", landing.commit)))
+            .ok_or_else(|| RollError::History(anyhow::anyhow!("no landing {}", landing.commit)))
     }
 }
 
@@ -1262,7 +1262,7 @@ struct BrokenLanes;
 
 impl RollLanes for BrokenLanes {
     fn lane_count(&self) -> Result<usize, RollError> {
-        Err(RollError::LaneCount("state is locked".to_string()))
+        Err(RollError::LaneCount(anyhow::anyhow!("state is locked")))
     }
 
     fn table_commit(&self) -> Option<String> {

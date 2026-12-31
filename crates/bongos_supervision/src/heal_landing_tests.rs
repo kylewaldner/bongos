@@ -64,7 +64,7 @@ impl HealLandingSeam for FakeLanding {
             .lock()
             .unwrap()
             .clone()
-            .ok_or_else(|| HealError::Refused("no run".into()))
+            .ok_or_else(|| HealError::Failed(anyhow::anyhow!("no run")))
     }
 
     fn change(&self, _: &str, _: &str) -> Result<HealChange, HealError> {

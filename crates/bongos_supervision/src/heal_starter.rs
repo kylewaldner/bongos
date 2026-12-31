@@ -347,11 +347,13 @@ impl HealRunStarter {
 
 impl HealStart for HealRunStarter {
     fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), HealError> {
-        let request = self.request(project, heal).map_err(HealError::Refused)?;
+        let request = self
+            .request(project, heal)
+            .map_err(HealError::StartRefused)?;
         self.seams
             .engine
             .start(project, request)
             .map(|_| ())
-            .map_err(HealError::Refused)
+            .map_err(HealError::StartRefused)
     }
 }
