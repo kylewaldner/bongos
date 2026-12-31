@@ -2,7 +2,7 @@
 //! (see [`crate::heal_landing`]), and the restart that resumes from that row and the change's
 //! state.
 
-use bongos_project_repo::LandingEvent;
+use bongos_project_repo::{LandingEvent, LandingRefusal};
 use bongos_supervision_model::heal::{ActiveHeal, HealLanding, active_key};
 
 use crate::compatibility_mark::COMPATIBILITY_MARK_CHECK;
@@ -77,9 +77,12 @@ impl Coordinator {
             LandingEvent::Refused { reasons }
                 if landing.mark_safe == Some(true)
                     && !landing.mark_dropped
-                    && reasons
-                        .iter()
-                        .any(|reason| reason.contains(COMPATIBILITY_MARK_CHECK)) =>
+                    && reasons.iter().any(|reason| {
+                        matches!(
+                            LandingRefusal::relayed(reason.clone()),
+                            LandingRefusal::Check { check, .. } if check == COMPATIBILITY_MARK_CHECK
+                        )
+                    }) =>
             {
                 landing.mark_dropped = true;
                 landing.mark_safe = None;

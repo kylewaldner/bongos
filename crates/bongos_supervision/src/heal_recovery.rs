@@ -20,7 +20,7 @@
 //!   commits beyond their base, any other is kept and listed as "kept: working copy of a crashed
 //!   heal". Nothing with unsaved work is removed.
 
-use bongos_project_repo::{LANDING_ABANDONED, LandingEvent, UNSAVED_EDITS};
+use bongos_project_repo::{LANDING_ABANDONED, LandingEnd, LandingEvent, LandingWait};
 use bongos_supervision_model::heal::{
     ActiveHeal, HealLogRow, KEPT_PREFIX, KeptCopy, LOG_PREFIX, kept_key, queue_key,
 };
@@ -422,7 +422,9 @@ impl Coordinator {
                     commit: commit.clone(),
                 }
             }
-            LandingEvent::Ended { reason } if reason == LANDING_ABANDONED => {
+            LandingEvent::Ended { .. }
+                if LandingEnd::of_event(event) == Some(LandingEnd::Abandoned) =>
+            {
                 // The change and its working copy are gone: so go its rows.
                 self.store
                     .commit(&[done, HealOp::delete_heal(change_key(change_id))])?;
@@ -454,7 +456,8 @@ impl Coordinator {
         change_id: &str,
         event: &LandingEvent,
     ) -> Result<Option<Stopped>, String> {
-        let unsaved = matches!(event, LandingEvent::Ended { reason } if reason == UNSAVED_EDITS);
+        let unsaved =
+            LandingEnd::of_event(event) == Some(LandingEnd::NoVerdict(LandingWait::UnsavedEdits));
         let copy = match &self.recovery {
             Some(recovery) => recovery.change_copy(self.project(), change_id),
             None => Err("the healer's working copies cannot be read".to_string()),
