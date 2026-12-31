@@ -44,6 +44,7 @@ fn node(session: Session, root: &Path) -> ClaudeNode {
     let definition = parse(NODE).unwrap();
     let declared = definition.node("work").unwrap();
     ClaudeNode {
+        git_credential: None,
         caps: NodeCaps::resolve(&definition, declared, &AgentDefaults::default()),
         output: declared.output.clone(),
         schema: declared.schema.clone(),

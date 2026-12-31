@@ -149,6 +149,7 @@ fn node(definition: &Definition, name: &str, root: &Path, try_number: u32) -> Cl
     std::fs::create_dir_all(&worktree).unwrap();
     let try_dir = root.join(format!("record/nodes/{name}/1-{try_number}"));
     ClaudeNode {
+        git_credential: None,
         caps: NodeCaps::resolve(definition, declared, &AgentDefaults::default()),
         output: declared.output.clone(),
         schema: declared.schema.clone(),
@@ -761,6 +762,58 @@ fn the_environment_holds_only_the_named_variables() {
         .collect();
     let expected: BTreeSet<String> = expected.iter().map(|name| name.to_string()).collect();
     assert_eq!(seen, expected);
+}
+
+#[test]
+fn an_agent_node_with_a_bound_token_gets_the_git_credential_config_and_no_other_secret() {
+    let root = TempDir::new().unwrap();
+    let mut node = node(&definition(), "triage", root.path(), 1);
+    let access = crate::repo_access::RepoAccess {
+        name: "app".to_string(),
+        url: "https://example.test/app.git".to_string(),
+        token: "APP_TOKEN".to_string(),
+        other_tokens: Vec::new(),
+    };
+    node.env = vec![EnvEdit::secret(
+        "REPO_PAT".to_string(),
+        "APP_TOKEN".to_string(),
+        "the-token-value".to_string(),
+    )];
+    node.git_credential = crate::repo_access::git_credential(
+        &access,
+        &node.env,
+        Path::new("/opt/bongos/bongos-headless"),
+    );
+    assert!(node.git_credential.is_some());
+    let mut base = base_env(root.path());
+    base.insert("SECRET_TOKEN".to_string(), "host-secret".to_string());
+    base.insert("ANTHROPIC_API_KEY".to_string(), "host-key".to_string());
+    let env = launch_env(&base, "run-1", &key("triage"), &node);
+
+    assert_eq!(env["REPO_PAT"], "the-token-value");
+    assert!(!env.contains_key("SECRET_TOKEN"));
+    assert!(!env.contains_key("ANTHROPIC_API_KEY"));
+    let count: usize = env["GIT_CONFIG_COUNT"].parse().unwrap();
+    let values: Vec<&String> = (0..count)
+        .map(|n| &env[&format!("GIT_CONFIG_VALUE_{n}")])
+        .collect();
+    assert!(values.iter().any(|value| value.contains("'REPO_PAT'")));
+    assert!(!values.iter().any(|value| value.contains("the-token-value")));
+    assert!(!env.values().any(|value| value == "host-secret"));
+}
+
+#[test]
+fn an_agent_node_with_no_bound_token_gets_no_git_config() {
+    let root = TempDir::new().unwrap();
+    let mut node = node(&definition(), "triage", root.path(), 1);
+    node.env = vec![EnvEdit::secret(
+        "OTHER_PAT".to_string(),
+        "OTHER_TOKEN".to_string(),
+        "other-value".to_string(),
+    )];
+    node.git_credential = None;
+    let env = launch_env(&base_env(root.path()), "run-1", &key("triage"), &node);
+    assert!(!env.keys().any(|name| name.starts_with("GIT_CONFIG")));
 }
 
 #[test]
