@@ -18,8 +18,10 @@ use std::rc::Rc;
 use bongos_workflow_model::definition::{FieldType, GraphEditsDecl, LandAt, Scope};
 use bongos_workflow_model::{Definition, NodeKey, RunState};
 use futures::channel::oneshot;
-use gpui::{App, Global, Task};
+use gpui::{App, Task};
 use serde_json::Value;
+
+use crate::extensions::EngineExtensions;
 
 /// Why a node returning a `graph_edits` field fails while no sink is set.
 pub const GRAPH_EDITS_OFF: &str = "graph edits are off (graph_edits.enabled)";
@@ -350,27 +352,25 @@ pub fn run_end_line<R: crate::runtime::Runner>(
         .filter(|line| line.starts_with("landing:"))
 }
 
-/// The sink graph edits land through, set by `bongos_graph` while `graph_edits.enabled` is true.
-#[derive(Default)]
-pub struct GraphEditSinks(Option<Rc<dyn GraphEditSink>>);
-
-impl Global for GraphEditSinks {}
+/// The sink graph edits land through, set by `bongos_graph` while `graph_edits.enabled` is true,
+/// held by [`EngineExtensions::graph_edit_sinks`].
+pub struct GraphEditSinks;
 
 impl GraphEditSinks {
     /// Lands graph edits through `sink` from now on.
     pub fn set(sink: Rc<dyn GraphEditSink>, cx: &mut App) {
-        cx.default_global::<Self>().0 = Some(sink);
+        EngineExtensions::update(cx, |extensions| extensions.graph_edit_sinks.set(sink));
     }
 
     /// No sink: a node returning a `graph_edits` field fails [`GRAPH_EDITS_OFF`].
     pub fn clear(cx: &mut App) {
-        if cx.has_global::<Self>() {
-            cx.global_mut::<Self>().0 = None;
+        if cx.has_global::<EngineExtensions>() {
+            EngineExtensions::update(cx, |extensions| extensions.graph_edit_sinks.take());
         }
     }
 
     pub fn get(cx: &App) -> Option<Rc<dyn GraphEditSink>> {
-        cx.try_global::<Self>().and_then(|sinks| sinks.0.clone())
+        EngineExtensions::try_read(cx).and_then(|extensions| extensions.graph_edit_sinks.get())
     }
 
     pub fn is_set(cx: &App) -> bool {

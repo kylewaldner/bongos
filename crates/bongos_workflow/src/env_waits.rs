@@ -21,9 +21,10 @@ use bongos_workflow_model::definition::Node;
 use bongos_workflow_model::{
     ClearedBy, EnvWait, Failure, FailureWait, NodeKey, RunState, WaitAction, WaitKey,
 };
-use gpui::{App, AppContext as _, Global, Task};
+use gpui::{App, AppContext as _, Task};
 
 use crate::WorkflowEngine;
+use crate::extensions::EngineExtensions;
 use crate::lifecycle::{Refusal, RefusalKind, RunId};
 
 /// A start gate's answer for one key.
@@ -78,20 +79,18 @@ pub trait EnvironmentProbe {
     fn recheck(&self, run: &str, key: &WaitKey, wait: &EnvWait, cx: &mut App) -> Task<Recheck>;
 }
 
-/// The environment probe of the app, set by the crate that reads the environment.
-#[derive(Default)]
-pub struct EnvironmentProbes(Option<Rc<dyn EnvironmentProbe>>);
-
-impl Global for EnvironmentProbes {}
+/// The environment probe of the app, set by the crate that reads the environment, held by
+/// [`EngineExtensions::environment_probes`].
+pub struct EnvironmentProbes;
 
 impl EnvironmentProbes {
     /// Probes the environment with `probe` from now on; a later one replaces it.
     pub fn set(probe: Rc<dyn EnvironmentProbe>, cx: &mut App) {
-        cx.set_global(Self(Some(probe)));
+        EngineExtensions::update(cx, |extensions| extensions.environment_probes.set(probe));
     }
 
     pub fn get(cx: &App) -> Option<Rc<dyn EnvironmentProbe>> {
-        cx.try_global::<Self>().and_then(|probes| probes.0.clone())
+        EngineExtensions::try_read(cx).and_then(|extensions| extensions.environment_probes.get())
     }
 
     /// The probe's action for `failure`; `Ask` with no probe set.
@@ -107,25 +106,23 @@ pub trait NodeStartGate {
 
 /// The start gates of the app, asked in registration order before every start of a key while
 /// environment waits are on. The first `Wait` decides; the key starts once every gate said `Go`.
-#[derive(Default)]
-pub struct NodeStartGates(Vec<Rc<dyn NodeStartGate>>);
-
-impl Global for NodeStartGates {}
+/// Held by [`EngineExtensions::node_start_gates`].
+pub struct NodeStartGates;
 
 impl NodeStartGates {
     pub fn register(gate: Rc<dyn NodeStartGate>, cx: &mut App) {
-        cx.default_global::<Self>().0.push(gate);
+        EngineExtensions::update(cx, |extensions| extensions.node_start_gates.push(gate));
     }
 
     /// Whether any gate is registered.
     pub fn any(cx: &App) -> bool {
-        cx.try_global::<Self>()
-            .is_some_and(|gates| !gates.0.is_empty())
+        EngineExtensions::try_read(cx)
+            .is_some_and(|extensions| !extensions.node_start_gates.is_empty())
     }
 
     fn all(cx: &App) -> Vec<Rc<dyn NodeStartGate>> {
-        cx.try_global::<Self>()
-            .map(|gates| gates.0.clone())
+        EngineExtensions::try_read(cx)
+            .map(|extensions| extensions.node_start_gates.snapshot().to_vec())
             .unwrap_or_default()
     }
 }
