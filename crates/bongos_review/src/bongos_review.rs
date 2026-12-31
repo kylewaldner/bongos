@@ -28,6 +28,7 @@ pub mod state;
 pub mod store;
 pub mod strip;
 pub mod submit;
+pub mod submit_dialog;
 pub mod surface;
 pub mod thread_blocks;
 pub mod threads_list;
