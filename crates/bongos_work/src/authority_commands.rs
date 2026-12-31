@@ -317,6 +317,7 @@ fn hand_over_authority(
                         vec![direction.target_system().to_string()],
                         0,
                         Box::new(move |_, _, window, cx| {
+                            repo.use_installed_hooks(cx);
                             let config =
                                 HandoffConfig::new(repo, engine, remote, executor, settings);
                             let person = PersonAtKeyboard::from_action(window, cx);

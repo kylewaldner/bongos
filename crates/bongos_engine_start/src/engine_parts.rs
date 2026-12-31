@@ -533,7 +533,9 @@ impl Bodies {
             Part::Supervision => bongos_supervision::init(cx),
             Part::SupervisionWriter => bongos_supervision::init_writer(self.is_window(), cx),
             Part::EngineHost => bongos_engine_host::init(cx),
-            Part::Authority => bongos_authority::init(cx),
+            Part::Authority => {
+                bongos_authority::init(self.project_hooks.clone(), cx);
+            }
         }
     }
 }
