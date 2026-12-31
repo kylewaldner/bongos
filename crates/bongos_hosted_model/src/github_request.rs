@@ -39,7 +39,7 @@ macro_rules! github_verbs {
             /// only a hosted job's process sends.
             pub const NAMES: [GithubVerb; 26] = [$(GithubVerb::$variant,)*];
 
-            pub fn as_str(self) -> &'static str {
+            pub const fn as_str(self) -> &'static str {
                 match self {
                     $(GithubVerb::$variant => $name,)*
                 }

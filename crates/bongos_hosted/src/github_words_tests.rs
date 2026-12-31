@@ -1401,3 +1401,168 @@ mod held_and_pause {
         assert_eq!(new["released"], serde_json::json!([]));
     }
 }
+
+/// What `answer` says for every name of the word, with one unknown argument (which the two read
+/// verbs refuse and the rest never look at): the exit code and the text, as they are today.
+#[test]
+fn every_github_verb_name_gets_its_pinned_refusal() {
+    let forge = FakeForge::new();
+    let pinned: [(&str, i32, &str); 26] = [
+        (
+            "requirements",
+            2,
+            "github requirements: unknown argument --nope",
+        ),
+        ("status", 2, "github status: unknown argument --nope"),
+        (
+            "dispatch",
+            1,
+            "github dispatch runs as bongos-headless github dispatch --project <checkout> [--report]",
+        ),
+        (
+            "job",
+            1,
+            "github job runs as bongos-headless github job --project <checkout> --kind <kind>",
+        ),
+        (
+            "finish",
+            1,
+            "github finish runs as bongos-headless github finish --project <checkout> [--kind <kind>] [--class <class>]",
+        ),
+        (
+            "prepare",
+            1,
+            "github prepare runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "verify-job",
+            1,
+            "github verify-job runs as bongos-headless github verify-job --project <checkout> --nonce <nonce>",
+        ),
+        (
+            "branch",
+            1,
+            "github branch runs as bongos-headless github branch --project <checkout> --request <id> --round <round> --index <index>",
+        ),
+        (
+            "cache-key",
+            1,
+            "github cache-key runs as bongos-headless github cache-key --project <checkout> --profile <profile>",
+        ),
+        (
+            "warm",
+            1,
+            "github warm runs as bongos-headless github warm --project <checkout> --profile <profile> --phase checkout|install|build",
+        ),
+        (
+            "cache-budget",
+            1,
+            "github cache-budget runs as bongos-headless github cache-budget --project <checkout> --profile <profile>",
+        ),
+        (
+            "cache-prune",
+            1,
+            "github cache-prune runs as bongos-headless github cache-prune --project <checkout> --profile <profile>",
+        ),
+        (
+            "cache-place",
+            1,
+            "github cache-place runs as bongos-headless github cache-place --project <checkout> --profile <profile> --index <n>",
+        ),
+        (
+            "cache-fit",
+            1,
+            "github cache-fit runs as bongos-headless github cache-fit --project <checkout> --profile <profile> --index <n>",
+        ),
+        (
+            "release",
+            1,
+            "github release runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "clear-pause",
+            1,
+            "github clear-pause runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "evidence",
+            2,
+            "github evidence is not a verb; try requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget, cache-prune, cache-place, cache-fit, release, clear-pause",
+        ),
+        (
+            "give-back",
+            1,
+            "github give-back runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "preflight",
+            1,
+            "github preflight runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "progress",
+            1,
+            "github progress runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "evidence-write",
+            1,
+            "github evidence-write runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "healing",
+            2,
+            "github healing is not a verb; try requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget, cache-prune, cache-place, cache-fit, release, clear-pause",
+        ),
+        (
+            "cancel-check",
+            1,
+            "github cancel-check runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "run-live",
+            2,
+            "github run-live is not a verb; try requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget, cache-prune, cache-place, cache-fit, release, clear-pause",
+        ),
+        (
+            "firing",
+            1,
+            "github firing runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+        (
+            "planned-pick",
+            1,
+            "github planned-pick runs inside the project's engine host; start one with lanes start --project <checkout>",
+        ),
+    ];
+    let names: Vec<&str> = bongos_hosted_model::github_request::GithubVerb::NAMES
+        .iter()
+        .map(|verb| verb.as_str())
+        .collect();
+    let pinned_names: Vec<&str> = pinned.iter().map(|row| row.0).collect();
+    assert_eq!(names, pinned_names);
+    for (verb, code, message) in pinned {
+        let refusal = answer(
+            verb,
+            &["--nope".to_string()],
+            false,
+            || Ok(loaded()),
+            forge.as_ref(),
+        )
+        .unwrap_err();
+        assert_eq!(refusal.code, code, "{verb}");
+        assert_eq!(refusal.message, message, "{verb}");
+        assert!(!refusal.report, "{verb}");
+    }
+}
+
+#[test]
+fn an_unknown_verb_lists_the_verbs_of_the_word() {
+    let forge = FakeForge::new();
+    let refusal = answer("bogus", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
+    assert_eq!(refusal.code, 2);
+    assert_eq!(
+        refusal.message,
+        "github bogus is not a verb; try requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget, cache-prune, cache-place, cache-fit, release, clear-pause"
+    );
+}

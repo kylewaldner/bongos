@@ -32,6 +32,7 @@
 
 use std::collections::BTreeSet;
 
+use bongos_engine_protocol::exit::ExitClass;
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::fan::{
     self, BranchKind, Failure, FanRequest, FanResult, FileReport, IndexState, branch_ref,
@@ -54,9 +55,9 @@ use bongos_workflow_model::branch_files::{sha256_text, size_text};
 pub const UNSCRUBBED: &str = "evidence cannot be scrubbed";
 
 /// The job ran its node and wrote its result, or had nothing to do.
-pub const EXIT_DONE: i32 = 0;
+pub const EXIT_DONE: i32 = ExitClass::Done.code();
 /// The job wrote no result: a read, fetch, push or write failed, or the request was refused.
-pub const EXIT_FAILED: i32 = 1;
+pub const EXIT_FAILED: i32 = ExitClass::Refused.code();
 
 /// Which branch of which request this job runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
