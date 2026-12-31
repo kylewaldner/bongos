@@ -21,6 +21,14 @@
 //! same way (a plain swap, with no cede). A give-back of a task claim touches no `workahead/`
 //! record.
 //!
+//! A queue item (in a `queue/<name>` record of the read) claimed by a `hosted-` engine names the
+//! hosted run that took it. Once `run_view` says that run, at that attempt (or a later one), is
+//! `completed` while the item is still claimed under it, the item is given back with one try
+//! used, open again or exhausted at its queue's `max_attempts`, in one swap of the queue's record
+//! ([`HealthSeams::give_back_item`]); the failure's reason is the class word below. A live run or
+//! an unknown answer leaves the item, and an item held by a PC's engine, or with no run, is never
+//! judged (its run is never viewed).
+//!
 //! A claim held by a PC's engine is never touched. The note's class is `Cancelled` when a
 //! `hosted/cancel-<run id>` record exists, `JobTimeLimit` when the run's conclusion is
 //! `timed_out`, else `RunnerLost`; its tree is the tree of the task's pushed work
@@ -734,7 +742,7 @@ fn released_work_ahead(claim: &HostedClaim) -> Option<String> {
     toml::to_string(&table).ok()
 }
 
-/// What the give-back of work-ahead records shares with the rest of the step.
+/// What the give-backs of work-ahead records and queue items share with the rest of the step.
 struct AheadPass<'a> {
     view: &'a mut dyn FnMut(u64, &mut bool) -> RunAnswer,
     rate_limited: &'a mut bool,
@@ -906,6 +914,149 @@ fn give_back_work_ahead(
         }
     }
     false
+}
+
+/// A fix-queue item of the read claimed by a hosted engine under a recorded run.
+struct HostedItem {
+    queue: String,
+    seq: u64,
+    holder: EngineId,
+    run: HostedRun,
+}
+
+/// The items of every queue record of the read (`queue/<name>`) that are claimed, held by a
+/// `hosted-` engine and name the hosted run that took them, by queue then `seq`. An item held by
+/// a person's machine, or with no run, is never one; a record that does not parse has none.
+fn hosted_items(records: &Records) -> Vec<HostedItem> {
+    let mut items = Vec::new();
+    for (key, stored) in records {
+        let RecordKey::Queue(queue) = key else {
+            continue;
+        };
+        let Ok(table) = stored.body.parse::<toml::Table>() else {
+            continue;
+        };
+        let Some(entries) = table.get("items").and_then(|items| items.as_array()) else {
+            continue;
+        };
+        for entry in entries.iter().filter_map(|entry| entry.as_table()) {
+            let Some(holder) = str_field(entry, "holder").and_then(|id| EngineId::new(id).ok())
+            else {
+                continue;
+            };
+            if !holder.is_hosted() {
+                continue;
+            }
+            let Some(run) = entry
+                .get("run")
+                .cloned()
+                .and_then(|run| run.try_into::<HostedRun>().ok())
+            else {
+                continue;
+            };
+            let Some(item) = entry.get("item").and_then(|item| item.as_table()) else {
+                continue;
+            };
+            if str_field(item, "state") != Some("claimed") {
+                continue;
+            }
+            let Some(seq) = item
+                .get("seq")
+                .and_then(|seq| seq.as_integer())
+                .and_then(|seq| u64::try_from(seq).ok())
+            else {
+                continue;
+            };
+            items.push(HostedItem {
+                queue: queue.clone(),
+                seq,
+                holder,
+                run,
+            });
+        }
+    }
+    items.sort_by(|a, b| (&a.queue, a.seq).cmp(&(&b.queue, b.seq)));
+    items
+}
+
+/// Gives back each queue item claimed by a dead hosted job: an item whose recorded run
+/// `run_view` says completed (at its attempt or a later one) is given back with one try used
+/// ([`HealthSeams::give_back_item`]), its class word (`cancelled` with a cancel record of the
+/// run, `job-time-limit` when the run timed out, else `runner-lost`) as the failure's reason. A
+/// live run, an unknown answer or an earlier attempt leaves the item; an item held by a person's
+/// machine, or with no run, is never judged. A give-back the queue refuses is noted and the rest
+/// wait for the next pass. Answers nothing: a queue writer that fails ends only this part.
+fn give_back_items(
+    seams: &mut dyn HealthSeams,
+    input: &SeamInput,
+    pass: &mut AheadPass,
+    report: &mut SeamReport,
+) {
+    for item in hosted_items(input.records) {
+        let run = &item.run;
+        let answer = match run.run_id.parse::<u64>() {
+            Ok(id) => (pass.view)(id, pass.rate_limited),
+            Err(_) => RunAnswer::Unknown(format!("{} is not a run id", run.run_id)),
+        };
+        let timed_out = match answer {
+            RunAnswer::Completed { attempt, timed_out } if attempt >= run.attempt => timed_out,
+            RunAnswer::Live => {
+                pass.live_engines.insert(item.holder.to_string());
+                pass.held_runs.insert(run.run_id.clone());
+                continue;
+            }
+            RunAnswer::Completed { .. } | RunAnswer::NotFound(_) | RunAnswer::Unknown(_) => {
+                pass.held_runs.insert(run.run_id.clone());
+                continue;
+            }
+        };
+        let class = if input
+            .records
+            .contains_key(&RecordKey::Hosted(format!("{CANCEL_PREFIX}{}", run.run_id)))
+        {
+            EndClass::Cancelled
+        } else if timed_out {
+            EndClass::JobTimeLimit
+        } else {
+            EndClass::RunnerLost
+        };
+        let word = class_word(class);
+        let line = format!(
+            "fix item {}#{} of {} (run {} attempt {}): {word}, one try used",
+            item.queue, item.seq, item.holder, run.run_id, run.attempt
+        );
+        if !pass.acting {
+            report
+                .notes
+                .push(format!("health: would give back {line} ({})", pass.why_not));
+            continue;
+        }
+        let why = format!(
+            "{word}: hosted run {} ended with the item still claimed",
+            run.run_id
+        );
+        match seams.give_back_item(
+            &item.queue,
+            item.seq,
+            item.holder.as_str(),
+            &run.run_id,
+            &why,
+        ) {
+            Ok(true) => report.gave_back.push(line),
+            Ok(false) => report.notes.push(format!(
+                "health: fix item {}#{} changed since it was read: left for the next pass",
+                item.queue, item.seq
+            )),
+            Err(error) => {
+                pass.held_runs.insert(run.run_id.clone());
+                report.notes.push(format!(
+                    "health: fix item {}#{} could not be given back ({error}); every item still claimed stays for the next pass",
+                    item.queue, item.seq
+                ));
+                return;
+            }
+        }
+    }
 }
 
 /// The health step (see the module documentation).
@@ -1241,6 +1392,10 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
             why_not,
         };
         remote_error = give_back_work_ahead(seams, input, &mut ahead, &mut report);
+        // The queue items of dead hosted jobs: each is given back with one try used.
+        if !remote_error {
+            give_back_items(seams, input, &mut ahead, &mut report);
+        }
     }
 
     // The needs-you items, after the cedes: of the tasks halted now and of every kept halted
