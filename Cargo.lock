@@ -2185,6 +2185,7 @@ dependencies = [
  "bongos_confine",
  "bongos_core",
  "bongos_git",
+ "bongos_pools_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_test_support",

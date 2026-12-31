@@ -1,12 +1,11 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use bongos_pools_model::ItemState;
 use gpui::TestAppContext;
 
 use crate::ChecksError;
-use crate::flaky_seams::{
-    FlakyItemState, FlakyQueueRegistry, HostedRunner, ItemRef, NO_QUEUE, Sighting,
-};
+use crate::flaky_seams::{FlakyQueueRegistry, HostedRunner, ItemRef, NO_QUEUE, Sighting};
 use crate::test_support::fakes::FakeQueue;
 
 fn sighting() -> Sighting {
@@ -27,7 +26,7 @@ fn item() -> ItemRef {
     ItemRef {
         queue: "flaky".to_string(),
         id: "flaky#1".to_string(),
-        state: FlakyItemState::Open,
+        state: Some(ItemState::Open),
         attempts: 0,
         sightings: 1,
     }
@@ -36,12 +35,12 @@ fn item() -> ItemRef {
 #[test]
 fn an_item_ref_is_written_with_the_name_of_its_state() {
     let cases = [
-        (FlakyItemState::Open, "Open"),
-        (FlakyItemState::Claimed, "Claimed"),
-        (FlakyItemState::Done, "Done"),
-        (FlakyItemState::Exhausted, "Exhausted"),
-        (FlakyItemState::Closed, "Closed"),
-        (FlakyItemState::Missing, "Missing"),
+        (Some(ItemState::Open), "Open"),
+        (Some(ItemState::Claimed), "Claimed"),
+        (Some(ItemState::Done), "Done"),
+        (Some(ItemState::Exhausted), "Exhausted"),
+        (Some(ItemState::Closed), "Closed"),
+        (None, "Missing"),
     ];
     for (state, name) in cases {
         let written = serde_json::to_string(&ItemRef { state, ..item() }).unwrap();

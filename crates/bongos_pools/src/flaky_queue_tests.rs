@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_checks::flaky_seams::{FlakyItemState, FlakyQueue, ItemRef, Sighting};
+use bongos_checks::flaky_seams::{FlakyQueue, ItemRef, Sighting};
 use bongos_pools_model::scope::ScopeSource;
 use bongos_pools_model::{ItemState, QUEUES_NAMESPACE, seq_key};
 use bongos_project_repo::StateWriter;
@@ -114,7 +114,7 @@ fn open_ref(id: &str, sightings: u32) -> ItemRef {
     ItemRef {
         queue: "fixes".to_string(),
         id: id.to_string(),
-        state: FlakyItemState::Open,
+        state: Some(ItemState::Open),
         attempts: 0,
         sightings,
     }
@@ -481,7 +481,7 @@ async fn a_remote_close_and_note_write_the_remote_item(cx: &mut TestAppContext) 
         .note("fixes", "fixes#1", "waiting on the repeat runs")
         .await
         .unwrap();
-    assert_eq!(noted.state, FlakyItemState::Open);
+    assert_eq!(noted.state, Some(ItemState::Open));
     assert_eq!(
         record(&remote).items[0]
             .item
@@ -513,7 +513,7 @@ async fn a_remote_close_and_note_write_the_remote_item(cx: &mut TestAppContext) 
         .close("fixes", "fixes#1", "every repeat passed")
         .await
         .unwrap();
-    assert_eq!(closed.state, FlakyItemState::Closed);
+    assert_eq!(closed.state, Some(ItemState::Closed));
     assert_eq!(record(&remote).items[0].item.state, ItemState::Closed);
     assert!(items(&bench.writer).is_empty(), "nothing went local");
 
@@ -648,12 +648,12 @@ async fn item_and_done_items_map_the_states(cx: &mut TestAppContext) {
     set_state(&bench.writer, 4, ItemState::Closed, 2);
 
     let expected = [
-        ("fixes#1", FlakyItemState::Done, 1, 2),
-        ("fixes#2", FlakyItemState::Claimed, 0, 1),
-        ("fixes#3", FlakyItemState::Exhausted, 3, 1),
-        ("fixes#4", FlakyItemState::Closed, 2, 1),
-        ("fixes#5", FlakyItemState::Open, 0, 1),
-        ("fixes#9", FlakyItemState::Missing, 0, 0),
+        ("fixes#1", Some(ItemState::Done), 1, 2),
+        ("fixes#2", Some(ItemState::Claimed), 0, 1),
+        ("fixes#3", Some(ItemState::Exhausted), 3, 1),
+        ("fixes#4", Some(ItemState::Closed), 2, 1),
+        ("fixes#5", Some(ItemState::Open), 0, 1),
+        ("fixes#9", None, 0, 0),
     ];
     for (id, state, attempts, sightings) in expected {
         assert_eq!(
@@ -673,7 +673,7 @@ async fn item_and_done_items_map_the_states(cx: &mut TestAppContext) {
     let done = queue.done_items("fixes").await.unwrap();
     assert_eq!(done.len(), 1);
     assert_eq!(done[0].0.id, "fixes#1");
-    assert_eq!(done[0].0.state, FlakyItemState::Done);
+    assert_eq!(done[0].0.state, Some(ItemState::Done));
     assert_eq!(done[0].1, "sig-1");
 }
 
@@ -705,7 +705,7 @@ async fn close_closes_a_done_item_and_refuses_one_that_is_not_done(cx: &mut Test
         .await
         .unwrap();
 
-    assert_eq!(closed.state, FlakyItemState::Closed);
+    assert_eq!(closed.state, Some(ItemState::Closed));
     assert_eq!(calls.get(), 3);
     let stored = items(&bench.writer);
     assert_eq!(stored[0].state, ItemState::Closed);
@@ -746,7 +746,7 @@ async fn note_writes_the_text_on_a_done_item_and_keeps_its_state(cx: &mut TestAp
         .await
         .unwrap();
 
-    assert_eq!(noted.state, FlakyItemState::Done);
+    assert_eq!(noted.state, Some(ItemState::Done));
     assert_eq!(calls.get(), 2);
     let stored = items(&bench.writer);
     assert_eq!(stored[0].state, ItemState::Done);
