@@ -806,8 +806,8 @@ impl ChecksEngine {
     /// The engine's filer, made at its first use.
     pub(crate) fn flaky_filer(&mut self, cx: &App) -> Rc<Filer> {
         use ::settings::Settings as _;
-        if let Some(filer) = &self.flaky_filer {
-            return filer.clone();
+        if let Some(filer) = self.flaky.filer() {
+            return filer;
         }
         let retries = TaskChecksSettings::get_global(cx).flaky_land_retries;
         let repo = Rc::new(ProjectRegistryRepo::new(
@@ -815,7 +815,7 @@ impl ChecksEngine {
             self.now.clone(),
         ));
         let filer = Rc::new(Filer::new(repo, retries, self.now.clone()));
-        self.flaky_filer = Some(filer.clone());
+        self.flaky.set_filer(filer.clone());
         filer
     }
 
@@ -904,8 +904,7 @@ impl ChecksEngine {
         if !TaskChecksSettings::flaky(cx) {
             return;
         }
-        if !self.flaky_watching {
-            self.flaky_watching = true;
+        if self.flaky.start_watching() {
             let engine = cx.entity().downgrade();
             FlakyQueueRegistry::get(cx).changed(Box::new(move |cx| {
                 engine

@@ -30,6 +30,7 @@ mod flaky_close;
 mod flaky_file;
 pub mod flaky_guard;
 mod flaky_history;
+mod flaky_registry;
 mod flaky_repo;
 mod flaky_run;
 pub mod flaky_seams;
