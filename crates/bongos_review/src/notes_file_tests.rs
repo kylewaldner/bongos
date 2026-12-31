@@ -605,3 +605,50 @@ async fn a_stray_temp_file_from_a_crash_is_ignored(cx: &mut TestAppContext) {
     assert!(!is_notes_temp_file("notes.md"));
     assert!(!is_notes_temp_file(".notes.md"));
 }
+
+const EXPECTED: &str = "\
+# Review notes: acme/billing#418
+
+## First
+file: pr
+id: n1 · by: kyle
+About First.
+
+## Second
+file: pr
+id: n2 · by: kyle
+About Second.
+
+## Third
+file: pr
+id: n3 · by: kyle
+About Third.
+";
+
+#[gpui::test]
+async fn the_notes_file_bytes_survive_a_reload_and_a_further_write(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    let file = open(&fs, cx);
+    for heading in ["First", "Second", "Third"] {
+        let written = file.update(cx, |file, cx| file.apply(add(heading), cx));
+        written.await.unwrap();
+    }
+    let text = read(&fs).await;
+    assert_eq!(text, EXPECTED);
+
+    let two_notes = {
+        let fs = FakeFs::new(cx.executor());
+        let file = open(&fs, cx);
+        for heading in ["First", "Second"] {
+            let written = file.update(cx, |file, cx| file.apply(add(heading), cx));
+            written.await.unwrap();
+        }
+        read(&fs).await
+    };
+    let reloaded_fs = fake_fs(Some(&two_notes), cx).await;
+    let reloaded = open(&reloaded_fs, cx);
+    assert_eq!(headings(&doc(&reloaded, cx)), ["First", "Second"]);
+    let written = reloaded.update(cx, |file, cx| file.apply(add("Third"), cx));
+    written.await.unwrap();
+    assert_eq!(read(&reloaded_fs).await, EXPECTED);
+}
