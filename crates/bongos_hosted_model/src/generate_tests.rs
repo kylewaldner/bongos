@@ -2323,9 +2323,14 @@ fn generate_warm_job_host_calling_steps_hold_the_project_token() {
         let line = format!("{project}: ${{{{ secrets.{project} }}}}");
         let mut seen = 0;
         for block in step_blocks(warm) {
-            if ["github warm", "github cache-fit", "github cache-budget", "github cache-prune"]
-                .iter()
-                .any(|word| block.contains(word))
+            if [
+                "github warm",
+                "github cache-fit",
+                "github cache-budget",
+                "github cache-prune",
+            ]
+            .iter()
+            .any(|word| block.contains(word))
             {
                 seen += 1;
                 assert!(block.contains(&line), "{block}");
