@@ -23,8 +23,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use bongos_project_repo::{
-    AfterRefresh, AfterRefreshHooks, AuthoritySettings, ProjectHooks, RefreshReport, StateExporter,
-    StateExporters, StateWriter, Versioned, extend_unique,
+    AfterRefresh, AuthoritySettings, ProjectHooks, RefreshReport, StateExporter, StateExporters,
+    StateWriter, Versioned, extend_unique,
 };
 use bongos_project_repo_model::authority::{Provenance, RecordKey, UnixSeconds};
 use gpui::{BackgroundExecutor, Task};
@@ -206,7 +206,7 @@ pub struct CacheConfig {
 
 impl CacheConfig {
     /// A cache of `store` in `writer`'s store with the timings of `settings`, the wall clock,
-    /// the [`KindRoute`], and the exporters and hooks registered globally then those of `hooks`
+    /// the [`KindRoute`], and the after-refresh hooks and the exporters of `hooks`
     /// (read at each refresh, so ones registered later are used).
     pub fn new(
         project_id: impl Into<String>,
@@ -232,11 +232,7 @@ impl CacheConfig {
                 extend_unique(&mut all, &exporter_hooks.state_exporters.snapshot());
                 all
             }),
-            hooks: Arc::new(move || {
-                let mut all = AfterRefreshHooks::global().all();
-                extend_unique(&mut all, &hooks.after_refresh.snapshot());
-                all
-            }),
+            hooks: Arc::new(move || hooks.after_refresh.snapshot().to_vec()),
             project_hooks,
         }
     }
@@ -269,12 +265,6 @@ impl CacheConfig {
         source: impl Fn() -> Vec<Arc<dyn StateExporter>> + Send + Sync + 'static,
     ) -> Self {
         self.exporters = Arc::new(source);
-        self
-    }
-
-    /// Runs the hooks of `hooks` instead of the global registry's.
-    pub fn with_hooks(mut self, hooks: &'static AfterRefreshHooks) -> Self {
-        self.hooks = Arc::new(move || hooks.all());
         self
     }
 

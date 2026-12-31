@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use bongos_project_repo::{
-    AUTHORITY_NAMESPACE, AfterRefresh, AfterRefreshHooks, AuthoritySettings, Git, Identity,
-    Location, ProjectHooks, RefSwap, RefreshReport, RetryWaiter, StateApplyHooks, StateError,
-    StateExporter, StateRead, StateStore, StateTx, StateWriter,
+    AUTHORITY_NAMESPACE, AfterRefresh, AuthoritySettings, Git, Identity, Location, ProjectHooks,
+    RefSwap, RefreshReport, RetryWaiter, StateApplyHooks, StateError, StateExporter, StateRead,
+    StateStore, StateTx, StateWriter,
 };
 use bongos_project_repo_model::authority::{
     EngineId, Provenance, RecordKey, RetryPolicy, UnixSeconds,
@@ -156,7 +156,7 @@ struct Fixture {
     writer: Arc<StateWriter>,
     clock: Arc<FakeClock>,
     hook: Arc<RecordingHook>,
-    hooks: &'static AfterRefreshHooks,
+    hooks: Arc<ProjectHooks>,
     reports: mpsc::UnboundedReceiver<RefreshReport>,
     queues: Arc<RecordingExporter>,
     triggers: Arc<RecordingExporter>,
@@ -195,8 +195,8 @@ impl Fixture {
             runs: Mutex::new(Vec::new()),
             sender,
         });
-        let hooks: &'static AfterRefreshHooks = Box::leak(Box::new(AfterRefreshHooks::new()));
-        hooks.register(hook.clone());
+        let hooks = Arc::new(ProjectHooks::new());
+        hooks.after_refresh.push(hook.clone());
         Fixture {
             root,
             git,
@@ -250,12 +250,11 @@ impl Fixture {
             self.store(cx, handoff),
             self.writer.clone(),
             &settings(),
-            Arc::new(ProjectHooks::new()),
+            self.hooks.clone(),
             cx.executor(),
         )
         .with_clock(self.clock.clone())
         .with_exporters(exporters)
-        .with_hooks(self.hooks)
     }
 
     fn cache(&self, cx: &TestAppContext) -> Cache {
@@ -383,6 +382,45 @@ async fn a_refresh_uses_what_the_hooks_handle_gained_after_the_config_was_made(
     assert_eq!(fixture.kv("queues", "queues/q1.toml"), text("first"));
     assert_eq!(fixture.hook_runs(), 1);
     assert_eq!(fixture.reports.next().await.unwrap(), refreshed.report());
+}
+
+/// Reports the thread each run happened on.
+struct ThreadHook {
+    sender: mpsc::UnboundedSender<std::thread::ThreadId>,
+}
+
+impl AfterRefresh for ThreadHook {
+    fn name(&self) -> &str {
+        "thread"
+    }
+
+    fn after_refresh(&self, _project_id: &str, _report: &RefreshReport) {
+        self.sender
+            .unbounded_send(std::thread::current().id())
+            .ok();
+    }
+}
+
+#[gpui::test]
+async fn a_hook_added_late_runs_on_the_next_refresh_off_the_main_thread(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put(&RecordKey::Meta, "meta");
+    fixture.put(&queue("q1"), "first");
+    let cache = fixture.cache(cx);
+    let (sender, mut threads) = mpsc::unbounded();
+    // Added after the cache was made and opened.
+    fixture
+        .hooks
+        .after_refresh
+        .push(Arc::new(ThreadHook { sender }));
+
+    cache.refresh().await.unwrap();
+    let thread = threads.next().await.unwrap();
+    assert_ne!(thread, std::thread::current().id());
+    assert!(threads.try_next().is_err(), "the hook ran once");
 }
 
 #[gpui::test]

@@ -498,7 +498,6 @@ async fn a_cache_refresh_publishes_on_its_first_success_only(cx: &mut TestAppCon
         cx.executor(),
     );
     let inbox = Arc::new(machine.inbox("pc-a", 1, &state, cx));
-    let hooks: &'static AfterRefreshHooks = Box::leak(Box::new(AfterRefreshHooks::new()));
     let settings = AuthoritySettings {
         enabled: true,
         retry_default: RetryPolicy::default(),
@@ -515,7 +514,6 @@ async fn a_cache_refresh_publishes_on_its_first_success_only(cx: &mut TestAppCon
         cx.executor(),
     )
     .with_exporters(Vec::new())
-    .with_hooks(hooks)
     .with_added_hook(inbox.clone());
     let cache = Cache::open(config).unwrap();
 
