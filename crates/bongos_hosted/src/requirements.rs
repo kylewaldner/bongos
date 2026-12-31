@@ -275,7 +275,8 @@ impl<'a> Checker<'a> {
             }
             Ok(_) => {}
         }
-        let switched_by_dispatch = requirement.name == DISPATCH_FILE || requirement.name == TIMER_FILE;
+        let switched_by_dispatch =
+            requirement.name == DISPATCH_FILE || requirement.name == TIMER_FILE;
         let workflow: Result<WorkflowInfo, ForgeError> = self.forge.workflow_view(
             call,
             &slug,
