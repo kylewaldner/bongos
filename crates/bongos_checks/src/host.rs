@@ -214,17 +214,15 @@ pub fn flaky_listing(project: Option<&str>, cx: &mut App) -> Task<Result<FlakyLi
                 items.insert(signature, status_of(item.state));
             }
         }
-        let signatures: Vec<String> = registry
+        let ids: Vec<FlakeId> = registry
             .tests
             .iter()
-            .map(|entry| {
-                Registry::signature(&FlakeId::new(&entry.check, &entry.key), Platform::default())
-            })
+            .map(|entry| FlakeId::new(&entry.check, &entry.key))
             .collect();
         // Through the handle's read, so a window that only reads the state (the writer held by
         // another process, or released) shows what the command line shows.
         let histories = match repo.state() {
-            Some(state) => history_of(state, signatures.iter().map(String::as_str)),
+            Some(state) => history_of(state, &ids),
             None => Default::default(),
         };
         let evidence = registry

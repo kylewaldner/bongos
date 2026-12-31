@@ -490,6 +490,7 @@ async fn an_item_left_without_its_entry_by_a_crash_is_found_again_and_the_entry_
         evidence: FAILED_ID.to_string(),
         first_time: true,
         note: None,
+        platform: bongos_checks_model::flaky::Platform::default(),
     };
     fixture.queue.file(QUEUE, &sighting).await.unwrap();
     drop(crashed);

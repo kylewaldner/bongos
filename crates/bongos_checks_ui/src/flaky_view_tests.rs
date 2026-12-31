@@ -66,10 +66,11 @@ fn listing() -> FlakyListing {
         ],
     };
     let slow = Registry::signature(&FlakeId::new("unit", "crate::a::slow"), Platform::default());
-    let items = BTreeMap::from([(slow.clone(), ItemStatus::Claimed)]);
+    let items = BTreeMap::from([(slow, ItemStatus::Claimed)]);
     let mut outcomes = vec![false; 16];
     outcomes.extend([true; 4]);
-    let histories: FlakeHistory = BTreeMap::from([(slow, outcomes)]);
+    let histories: FlakeHistory =
+        BTreeMap::from([(FlakeId::new("unit", "crate::a::slow"), outcomes)]);
     let evidence = registry
         .tests
         .iter()
