@@ -496,7 +496,7 @@ impl HealContext {
         // attached, and the inbox while it is on.
         let notices = NoticeFanout::new(
             &repo.location().state,
-            Arc::new(StateWriterStore(writer.clone())),
+            Arc::new(StateWriterStore(writer)),
             Arc::new(ProcessPresence {
                 window: self.book().window,
             }),
