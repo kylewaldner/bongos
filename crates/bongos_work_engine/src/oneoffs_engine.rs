@@ -28,7 +28,7 @@ use crate::project_repos::{
     forget_open_repo, open_repos, register_project_repo_following, seam_name, serve_now,
 };
 use crate::projects_engine::{create_request, locations_path};
-use crate::seams::{DefinitionWriters, ProjectSources};
+use crate::registry_engine::{DefinitionWriters, ProjectSources};
 
 /// Held while the one-offs project is looked up or made, so two one-offs asked for at once make
 /// one project.

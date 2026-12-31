@@ -55,7 +55,7 @@ use std::sync::Arc;
 pub(crate) use bongos_work_engine::{
     changes_engine, engine, move_commands_engine, oneoffs_engine, opening, overview, project_repos,
     projects_engine, rebase_engine, ref_watch, registry_engine, repositories_engine, root_engine,
-    root_resolvers, seams, settings, start_hooks, store, wait_arrival, worktrees_engine,
+    seam_types, settings, store, wait_arrival, worktrees_engine,
 };
 
 pub use bongos_work_model as model;
@@ -138,14 +138,14 @@ pub use repositories::{
 #[cfg(test)]
 pub(crate) use root_engine::GlobalWorkStore;
 pub use root_engine::{WorkDirs, central_worktrees_dir};
-pub use root_resolvers::{WorktreeRootResolver, WorktreeRootResolvers};
-pub use seams::{
-    ChangeId, DefinitionWriter, DefinitionWriters, ProjectSource, ProjectSources, WriteOutcome,
+pub use bongos_work_engine::{
+    DefinitionWriters, ProjectSources, TaskStartHooks, WorktreeRootResolvers,
+};
+pub use seam_types::{
+    ChangeId, DefinitionWriter, ProjectSource, StartHookFailure, TaskStartHook, TaskStarted,
+    WorktreeRootResolver, WriteOutcome, failure_message,
 };
 pub use settings::{DEFAULT_BRANCH_TEMPLATE, Repository, WorkSettings};
-pub use start_hooks::{
-    StartHookFailure, TaskStartHook, TaskStartHooks, TaskStarted, failure_message,
-};
 pub use status::{FocusStatus, SourceNoteStatus, breadcrumb};
 pub use store::{
     CONVERSION_EXPLANATION, CONVERSION_NOTICE_KEY, ConversionNotice, ConvertedOld, ECHO_TTL,

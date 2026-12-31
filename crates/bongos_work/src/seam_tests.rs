@@ -256,6 +256,111 @@ async fn a_source_is_merged_and_an_owning_writer_gets_the_change(cx: &mut TestAp
     .await;
 }
 
+/// Serves the memory project and counts how often the store reads it.
+struct ProbeSource {
+    files: PathBuf,
+    reads: AtomicUsize,
+}
+
+impl ProjectSource for ProbeSource {
+    fn name(&self) -> &str {
+        "probe"
+    }
+
+    fn projects(&self) -> Vec<Project> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        vec![memory_project(&self.files)]
+    }
+}
+
+/// Serves nothing.
+struct EmptySource;
+
+impl ProjectSource for EmptySource {
+    fn name(&self) -> &str {
+        "empty"
+    }
+
+    fn projects(&self) -> Vec<Project> {
+        Vec::new()
+    }
+}
+
+/// Owns every new-format task and writes nothing.
+struct NamedWriter(&'static str);
+
+impl DefinitionWriter for NamedWriter {
+    fn name(&self) -> &str {
+        self.0
+    }
+
+    fn owns(&self, tree: &WorkTree, change: &Change) -> bool {
+        tree.task_by_dir(&change.dir)
+            .is_some_and(|task| task.definition.is_some())
+    }
+
+    fn write(
+        &self,
+        _tree: &WorkTree,
+        _ctx: &Context,
+        _attestation: Option<PersonAtKeyboard>,
+        change: Change,
+    ) -> Result<WriteOutcome, WriteError> {
+        Ok(WriteOutcome::Applied(change))
+    }
+}
+
+#[gpui::test]
+async fn removing_a_source_refreshes_the_store_and_removing_a_writer_does_not(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let root = canonical(&temp).join("work");
+    seed(&root);
+    let store = new_store(cx, &root);
+    wait_until(cx, &store, "the first load", |_| true).await;
+    let probe = Arc::new(ProbeSource {
+        files: canonical(&temp).join("files"),
+        reads: AtomicUsize::new(0),
+    });
+    cx.update(|cx| ProjectSources::register(probe.clone(), cx));
+    wait_until(cx, &store, "the probe's project", |tree| {
+        tree.task_by_id("m2").is_some()
+    })
+    .await;
+    cx.update(|cx| {
+        DefinitionWriters::register(Arc::new(NamedWriter("first")), cx);
+        DefinitionWriters::register(Arc::new(NamedWriter("second")), cx);
+    });
+
+    // A write is a barrier: the store's session handles its requests in order, so every refresh
+    // asked for before it is done when it answers.
+    async fn barrier(cx: &mut TestAppContext, store: &Entity<WorkStore>, probe: &ProbeSource) -> usize {
+        store
+            .update(cx, |store, cx| store.write(ctx(), close("m2"), cx))
+            .await
+            .unwrap();
+        probe.reads.load(Ordering::SeqCst)
+    }
+    let before = barrier(cx, &store, &probe).await;
+    let after = barrier(cx, &store, &probe).await;
+    let per_write = after - before;
+
+    cx.update(|cx| DefinitionWriters::remove("first", cx));
+    let removed_writer = barrier(cx, &store, &probe).await;
+    assert_eq!(removed_writer - after, per_write, "no refresh for a writer");
+
+    cx.update(|cx| ProjectSources::register(Arc::new(EmptySource), cx));
+    let added = barrier(cx, &store, &probe).await;
+    cx.update(|cx| ProjectSources::remove("empty", cx));
+    let removed_source = barrier(cx, &store, &probe).await;
+    assert_eq!(
+        removed_source - added,
+        per_write + 1,
+        "one refresh for a source"
+    );
+}
+
 #[gpui::test]
 async fn a_new_format_change_no_writer_owns_is_refused(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();

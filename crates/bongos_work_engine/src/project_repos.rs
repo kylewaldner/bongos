@@ -24,7 +24,8 @@ use settings::Settings as _;
 use util::ResultExt as _;
 
 use crate::ref_watch::{REF_WATCH_LATENCY, RefDirs};
-use crate::seams::{DefinitionWriter, DefinitionWriters, ProjectSource, ProjectSources};
+use crate::registry_engine::{DefinitionWriters, ProjectSources};
+use crate::seam_types::{DefinitionWriter, ProjectSource};
 use crate::{WorkStore, WriteError, WriteOutcome};
 
 /// The project repositories open in this process, which the commands on working copies, the

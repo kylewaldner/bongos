@@ -247,7 +247,7 @@ pub fn init(cx: &mut App) {
         cx,
     );
     cx.set_global(runs.clone());
-    bongos_work_engine::root_resolvers::WorktreeRootResolvers::register(
+    bongos_work_engine::WorktreeRootResolvers::register(
         Arc::new(LaneRootResolver),
         cx,
     );
