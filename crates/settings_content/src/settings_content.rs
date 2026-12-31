@@ -1640,7 +1640,7 @@ pub struct ProjectAuthoritySettingsContent {
     pub enabled: Option<bool>,
     /// How many times a refused write is retried; a project's `state.retry_max` wins.
     ///
-    /// Default: 5
+    /// Default: 12
     pub retry_max: Option<u32>,
     /// The ceiling of the first wait before a retry, in milliseconds; it doubles for each
     /// further retry. A project's `state.retry_base_delay_ms` wins.
@@ -1649,7 +1649,7 @@ pub struct ProjectAuthoritySettingsContent {
     pub retry_base_delay_ms: Option<u32>,
     /// The ceiling no wait exceeds, in milliseconds. A project's `state.retry_max_delay_ms` wins.
     ///
-    /// Default: 5000
+    /// Default: 20000
     pub retry_max_delay_ms: Option<u32>,
     /// How many seconds after a fetch of the remote state a value still counts as read from the
     /// remote; older values are shown as read from the cache.
