@@ -23,6 +23,7 @@ use fs::Fs;
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedSender;
 use futures::channel::oneshot;
+use futures::future::{self, Either};
 use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task, actions};
 use settings::{Settings as _, update_settings_file_with_completion};
 
@@ -107,7 +108,9 @@ impl Notifier {
         if !sent && !self.drop_logged.swap(true, Ordering::SeqCst) {
             #[cfg(test)]
             self.drop_log_lines.fetch_add(1, Ordering::SeqCst);
-            log::warn!("notifications: the notifier is not running; dropping events from this handle");
+            log::warn!(
+                "notifications: the notifier is not running; dropping events from this handle"
+            );
         }
     }
 
@@ -138,14 +141,10 @@ fn notifier_channel(cx: &mut App) -> NotifierChannel {
     let (sender, mut receiver) = futures::channel::mpsc::unbounded::<Delivery>();
     let (stop_sender, mut stop) = oneshot::channel::<()>();
     cx.spawn(async move |cx| {
-        loop {
-            let delivery = futures::select_biased! {
-                _ = stop => None,
-                delivery = receiver.next() => delivery,
-            };
-            let Some(delivery) = delivery else {
-                break;
-            };
+        // The stop signal is polled first, so no event reaches an app that is gone.
+        while let Either::Right((Some(delivery), _)) =
+            future::select(&mut stop, receiver.next()).await
+        {
             cx.update(|cx| notify(delivery.event, cx));
         }
     })

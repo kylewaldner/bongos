@@ -229,10 +229,7 @@ fn keyed(source: Source, key: &str, body: &str) -> Event {
 fn record_forwarded(cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
     let forwarded = Rc::new(RefCell::new(Vec::new()));
     cx.update(|cx| {
-        set_presence_provider(
-            cx,
-            Box::new(|_| Presence::Host { window_clients: 1 }),
-        );
+        set_presence_provider(cx, Box::new(|_| Presence::Host { window_clients: 1 }));
         let forwarded = forwarded.clone();
         set_forwarder(
             cx,
@@ -242,31 +239,49 @@ fn record_forwarded(cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
     forwarded
 }
 
+fn keys(prefix: &str) -> Vec<String> {
+    (0..20).map(|n| format!("{prefix}{n}")).collect()
+}
+
+fn lane_events(prefix: &str) -> Vec<Event> {
+    keys(prefix)
+        .iter()
+        .map(|key| event(Source::LaneGates, key))
+        .collect()
+}
+
+#[test]
+fn the_handle_is_shareable_across_threads() {
+    fn shareable<T: Clone + Send + Sync + 'static>() {}
+    shareable::<Notifier>();
+}
+
+// The test scheduler rejects a wake from a foreign thread, so in these tests every thread's sends
+// finish before the main thread first runs the draining task.
+
 #[gpui::test]
 fn sends_from_threads_arrive_in_send_order(cx: &mut TestAppContext) {
     let _harness = setup(Some(on()), cx);
     let forwarded = record_forwarded(cx);
     let notifier = cx.update(|cx| Notifier::from_app(cx));
-    let keys = |prefix: &str| -> Vec<String> { (0..20).map(|n| format!("{prefix}{n}")).collect() };
-    let events = |prefix: &str| -> Vec<Event> {
-        keys(prefix)
-            .iter()
-            .map(|key| event(Source::LaneGates, key))
-            .collect()
-    };
 
     // Thread B starts once thread A's sends are done, so the whole order is fixed.
-    send_on_thread(&notifier, events("a")).join().unwrap();
-    send_on_thread(&notifier, events("b")).join().unwrap();
+    send_on_thread(&notifier, lane_events("a")).join().unwrap();
+    send_on_thread(&notifier, lane_events("b")).join().unwrap();
     cx.run_until_parked();
     let mut expected = keys("a");
     expected.extend(keys("b"));
     assert_eq!(*forwarded.borrow(), expected);
+}
 
-    // Interleaved, each thread's own events still arrive in its order.
-    forwarded.borrow_mut().clear();
-    let first = send_on_thread(&notifier, events("p"));
-    let second = send_on_thread(&notifier, events("q"));
+#[gpui::test]
+fn interleaved_sends_keep_each_threads_order(cx: &mut TestAppContext) {
+    let _harness = setup(Some(on()), cx);
+    let forwarded = record_forwarded(cx);
+    let notifier = cx.update(|cx| Notifier::from_app(cx));
+
+    let first = send_on_thread(&notifier, lane_events("p"));
+    let second = send_on_thread(&notifier, lane_events("q"));
     first.join().unwrap();
     second.join().unwrap();
     cx.run_until_parked();
@@ -311,9 +326,9 @@ fn sends_from_threads_go_through_dedupe_and_bursts_like_notify(cx: &mut TestAppC
         }
     });
 
-    advance(&harness, BURST_WINDOW, cx);
+    // Both fake clocks move before the shared executor fires the burst timers.
     direct.clock.advance(BURST_WINDOW);
-    direct_cx.run_until_parked();
+    advance(&harness, BURST_WINDOW, cx);
 
     let sorted = |harness: &Harness| {
         let mut bodies = bodies(harness);
@@ -348,7 +363,9 @@ fn dropping_the_app_ends_the_task(cx: &mut TestAppContext) {
     assert!(!notifier.is_closed());
 
     // The handle outlives the app, yet the task stops and lets go of its receiver.
+    let app = Rc::downgrade(&app_cx.app);
     drop(app_cx);
+    assert!(app.upgrade().is_none(), "the app is still alive");
     cx.run_until_parked();
     assert!(notifier.is_closed());
     notifier.send(event(Source::LaneGates, "b"));
