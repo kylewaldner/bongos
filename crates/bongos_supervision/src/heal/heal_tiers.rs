@@ -31,18 +31,12 @@ pub(crate) const HEAL_TIERS_CHECK: &str = "heal-tiers";
 /// The routing table's path when no setting is read yet (`unattended_runs.routing.table`).
 const DEFAULT_TABLE: &str = "routing/routing.toml";
 
-/// The files of a change's tree, with paths relative to `definitions/`.
-pub(crate) trait HealTree {
+/// The files of a change's tree a tree check or a landing check holds, with paths relative to
+/// `definitions/`.
+pub(crate) struct FilesTree<'a>(pub(crate) &'a TreeFiles<'a>);
+
+impl FilesTree<'_> {
     /// The text of the file at `path`; `None` when there is none.
-    fn read(&self, path: &str) -> Option<String>;
-    /// The folders directly under `workflows/`.
-    fn workflow_dirs(&self) -> Vec<String>;
-}
-
-/// The files of a tree a tree check or a landing check holds, as [`HealTree`] reads them.
-struct FilesTree<'a>(&'a TreeFiles<'a>);
-
-impl HealTree for FilesTree<'_> {
     fn read(&self, path: &str) -> Option<String> {
         let relative = Path::new(path);
         if !relative
@@ -58,6 +52,7 @@ impl HealTree for FilesTree<'_> {
         self.0.text(&normal.join("/"))
     }
 
+    /// The folders directly under `workflows/`.
     fn workflow_dirs(&self) -> Vec<String> {
         let rooted = format!("{DEFINITIONS_DIR}/{WORKFLOWS_DIR}/");
         let dirs: BTreeSet<String> = self
@@ -223,7 +218,7 @@ fn relevant_files<'a>(files: &'a [(String, FileChange)], table: &str) -> Vec<&'a
 /// not declare. A change to the table or to `project.toml` checks every definition and the project
 /// file. Nothing is refused while `enabled` is false or when the tree has no sound table there.
 pub(crate) fn heal_tier_problems(
-    tree: &dyn HealTree,
+    tree: &FilesTree,
     files: &[(String, FileChange)],
     table: &str,
     enabled: bool,

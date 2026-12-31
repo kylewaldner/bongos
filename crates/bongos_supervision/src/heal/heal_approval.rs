@@ -29,7 +29,7 @@ use bongos_supervision_model::protected::{self, ProtectedSection, violations};
 use gpui::App;
 
 use crate::heal::heal_rows::{
-    HealChangeKind, HealRows, SHIP, change_digest, has_symlink, safe_relative,
+    HealChangeKind, ProjectStateRows, SHIP, change_digest, has_symlink, safe_relative,
 };
 
 /// The name of the hook that holds a healer's protected change for a person.
@@ -59,14 +59,17 @@ impl Switch {
 }
 
 /// Registers the three hooks over `rows`, judging while `switch` is on.
-pub(crate) fn register_heal_hooks(switch: &Switch, rows: Arc<dyn HealRows>, cx: &mut App) {
+pub(crate) fn register_heal_hooks(switch: &Switch, rows: Arc<ProjectStateRows>, cx: &mut App) {
     for hook in heal_hooks(switch, rows) {
         ApprovalHooks::register(hook, cx);
     }
 }
 
 /// The three hooks over `rows`, judging while `switch` is on.
-pub(crate) fn heal_hooks(switch: &Switch, rows: Arc<dyn HealRows>) -> Vec<Arc<dyn ApprovalHook>> {
+pub(crate) fn heal_hooks(
+    switch: &Switch,
+    rows: Arc<ProjectStateRows>,
+) -> Vec<Arc<dyn ApprovalHook>> {
     vec![
         Arc::new(HealerProtected {
             switch: switch.clone(),
@@ -171,7 +174,7 @@ pub(crate) fn protected_section_opinion(input: &ApprovalInput) -> ApprovalOpinio
 /// session none of the heal's fix tries ran in, and the change's files are the ones reviewed.
 pub(crate) struct HealerReview {
     switch: Switch,
-    rows: Arc<dyn HealRows>,
+    rows: Arc<ProjectStateRows>,
 }
 
 impl ApprovalHook for HealerReview {
@@ -227,7 +230,7 @@ impl ApprovalHook for HealerReview {
 /// nothing else.
 pub(crate) struct HealerNotes {
     switch: Switch,
-    rows: Arc<dyn HealRows>,
+    rows: Arc<ProjectStateRows>,
 }
 
 impl ApprovalHook for HealerNotes {

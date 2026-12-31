@@ -8,41 +8,8 @@ use bongos_project_repo_model::{CompatibilityMark, author_kind_word};
 use bongos_supervision_model::compat::{Mark, kind_of};
 use bongos_supervision_model::roll::{ChangeRow, MarkRow, SetBy};
 use bongos_supervision_model::snapshot::Timestamp;
-use bongos_work_model::AuthorKind;
 
-use crate::roll::roll_error::RollError;
-
-/// The author of a change as the project repository recorded it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecordedAuthor {
-    pub kind: AuthorKind,
-    pub name: String,
-}
-
-impl RecordedAuthor {
-    // A row read back from storage is always PersonClaimed, so it is accepted here. The caller
-    // only compares it to a person name the host already attested (may_attest_person).
-    fn is_person(&self, person: &str) -> bool {
-        matches!(self.kind, AuthorKind::Person | AuthorKind::PersonClaimed)
-            && !person.trim().is_empty()
-            && self.name == person
-    }
-}
-
-/// What the commands say when the reason is missing.
-pub(crate) const REASON_NEEDED: &str = "say why the change is safe to run beside the old version";
-
-/// What a mark of a change someone else wrote says.
-pub(crate) fn not_the_author(author: Option<&RecordedAuthor>) -> String {
-    let who = match author {
-        Some(author) => format!("{} {}", author_kind_word(author.kind), author.name),
-        None => "nobody".to_string(),
-    };
-    format!(
-        "this change was written by {who}; its author sets the mark. It needs every lane \
-         stopped, or land a revert"
-    )
-}
+use crate::core::roll_error::{REASON_NEEDED, RecordedAuthor, RollError};
 
 /// The mark `roll: mark safe` puts on the person's open working copy when it lands, or why not:
 /// the working copy must be open and written by `person`.

@@ -44,6 +44,8 @@ mod supervision_folders_tests;
 #[cfg(test)]
 mod test_mode_tests;
 #[cfg(test)]
+mod test_support_tests;
+#[cfg(test)]
 mod unattended_protected_tests;
 #[cfg(test)]
 mod wait_graph_starved_tests;
@@ -70,6 +72,7 @@ use supervision_settings::WatchSettings;
 use unattended_protected::register_unattended_protected;
 
 pub use bongos_supervision_model;
+pub use core::roll_error::RecordedAuthor;
 pub use router::writer_wiring::init_writer;
 pub use supervision_settings::SupervisionSettings;
 

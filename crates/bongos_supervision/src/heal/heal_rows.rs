@@ -192,27 +192,8 @@ pub(crate) fn safe_relative(path: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-/// Reads the `heal` rows of a project by id.
-pub(crate) trait HealRows: Send + Sync + 'static {
-    /// The row at `key` of the `heal` namespace of project `project_id`; `None` when there is
-    /// none or it cannot be read.
-    fn get(&self, project_id: &str, key: &str) -> Option<toml::Value>;
-
-    fn change(&self, project_id: &str, change_id: &str) -> Option<HealChangeRow> {
-        self.get(project_id, &change_key(change_id))?
-            .try_into()
-            .ok()
-    }
-
-    fn review(&self, project_id: &str, change_id: &str) -> Option<HealReviewRow> {
-        self.get(project_id, &review_key(change_id))?
-            .try_into()
-            .ok()
-    }
-}
-
-/// The rows of the projects this machine records, read from each project's state store with a
-/// reader (which never writes and never takes the writer's lock).
+/// The `heal` rows of the projects this machine records, by project id, read from each project's
+/// state store with a reader (which never writes and never takes the writer's lock).
 pub(crate) struct ProjectStateRows {
     locations_file: std::path::PathBuf,
 }
@@ -230,15 +211,8 @@ impl ProjectStateRows {
         Self::new(RepositoryLocations::default_path())
     }
 
-    fn location(&self, project_id: &str) -> Option<Location> {
-        RepositoryLocations::load(&self.locations_file)
-            .ok()?
-            .location(project_id)
-            .cloned()
-    }
-}
-
-impl HealRows for ProjectStateRows {
+    /// The row at `key` of the `heal` namespace of project `project_id`; `None` when there is
+    /// none or it cannot be read.
     fn get(&self, project_id: &str, key: &str) -> Option<toml::Value> {
         let location = self.location(project_id)?;
         let reader = StateStore::open_reader(&location).ok()?;
@@ -249,5 +223,26 @@ impl HealRows for ProjectStateRows {
                 None
             }
         }
+    }
+
+    /// The row `changes/<change id>` of project `project_id`.
+    pub fn change(&self, project_id: &str, change_id: &str) -> Option<HealChangeRow> {
+        self.get(project_id, &change_key(change_id))?
+            .try_into()
+            .ok()
+    }
+
+    /// The row `review/<change id>` of project `project_id`.
+    pub fn review(&self, project_id: &str, change_id: &str) -> Option<HealReviewRow> {
+        self.get(project_id, &review_key(change_id))?
+            .try_into()
+            .ok()
+    }
+
+    fn location(&self, project_id: &str) -> Option<Location> {
+        RepositoryLocations::load(&self.locations_file)
+            .ok()?
+            .location(project_id)
+            .cloned()
     }
 }
