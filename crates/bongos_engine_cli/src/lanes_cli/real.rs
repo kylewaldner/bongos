@@ -17,8 +17,8 @@ use bongos_engine_protocol::locations::{LOCATIONS_FILE, read_entries};
 use crate::host_record::{HostInfo, HostMode};
 
 use super::{
-    CheckoutInfo, Env, GITHUB_LANES_DEFAULT, PersonProof, ProjectRef, ProofFailure, ReadOutput,
-    RequestError, Session, StartFailure, WriterInfo,
+    CheckoutInfo, GITHUB_LANES_DEFAULT, Machine, PersonProof, ProjectRef, ProofFailure, ReadOutput,
+    RequestError, Session, StartFailure, Writer, WriterInfo,
 };
 
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -131,7 +131,7 @@ fn writer_of(file: &HostInfo) -> WriterInfo {
     }
 }
 
-impl Env for RealEnv {
+impl Machine for RealEnv {
     fn lanes_enabled(&self) -> bool {
         user_settings()["lanes"]["enabled"]
             .as_bool()
@@ -197,6 +197,50 @@ impl Env for RealEnv {
         machine_projects(paths::state_dir())
     }
 
+    fn state_dir(&self) -> PathBuf {
+        paths::state_dir().to_path_buf()
+    }
+
+    fn checkout(&self, dir: &Path) -> Option<CheckoutInfo> {
+        checkout_info(dir)
+    }
+
+    fn current_dir(&self) -> PathBuf {
+        std::env::current_dir().unwrap_or_default()
+    }
+
+    fn github_setup_headless(&self) -> bool {
+        user_settings()["github_lanes"]["setup"]["headless"]
+            .as_bool()
+            .unwrap_or(super::hosted_setup_cli::HEADLESS_DEFAULT)
+    }
+
+    fn github_job_budget(&self) -> bool {
+        user_settings()["github_lanes"]["job_budget"]
+            .as_bool()
+            .unwrap_or(super::JOB_BUDGET_DEFAULT)
+    }
+
+    fn show(&self, text: &str) -> bool {
+        let mut stdout = std::io::stdout().lock();
+        stdout
+            .write_all(text.as_bytes())
+            .and_then(|()| stdout.flush())
+            .is_ok()
+    }
+
+    fn ask(&self, question: &str) -> Option<String> {
+        eprint!("{question}");
+        std::io::stderr().flush().ok();
+        let mut answer = String::new();
+        match std::io::stdin().read_line(&mut answer) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(answer),
+        }
+    }
+}
+
+impl Writer for RealEnv {
     fn wait_writer_gone(&self, project: &ProjectRef, limit: std::time::Duration) -> bool {
         let deadline = std::time::Instant::now() + limit;
         loop {
@@ -208,18 +252,6 @@ impl Env for RealEnv {
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-    }
-
-    fn state_dir(&self) -> PathBuf {
-        paths::state_dir().to_path_buf()
-    }
-
-    fn checkout(&self, dir: &Path) -> Option<CheckoutInfo> {
-        checkout_info(dir)
-    }
-
-    fn current_dir(&self) -> PathBuf {
-        std::env::current_dir().unwrap_or_default()
     }
 
     fn writer(&self, project: &ProjectRef) -> Option<WriterInfo> {
@@ -271,36 +303,6 @@ impl Env for RealEnv {
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
-    }
-
-    fn github_setup_headless(&self) -> bool {
-        user_settings()["github_lanes"]["setup"]["headless"]
-            .as_bool()
-            .unwrap_or(super::hosted_setup_cli::HEADLESS_DEFAULT)
-    }
-
-    fn github_job_budget(&self) -> bool {
-        user_settings()["github_lanes"]["job_budget"]
-            .as_bool()
-            .unwrap_or(super::JOB_BUDGET_DEFAULT)
-    }
-
-    fn show(&self, text: &str) -> bool {
-        let mut stdout = std::io::stdout().lock();
-        stdout
-            .write_all(text.as_bytes())
-            .and_then(|()| stdout.flush())
-            .is_ok()
-    }
-
-    fn ask(&self, question: &str) -> Option<String> {
-        eprint!("{question}");
-        std::io::stderr().flush().ok();
-        let mut answer = String::new();
-        match std::io::stdin().read_line(&mut answer) {
-            Ok(0) | Err(_) => None,
-            Ok(_) => Some(answer),
-        }
     }
 
     // As `read_mode`, with the proof line on the mode's standard input, never an argument.

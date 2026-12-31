@@ -146,7 +146,7 @@ impl Fake {
     }
 }
 
-impl Env for Fake {
+impl Machine for Fake {
     fn run_id(&self) -> Option<String> {
         self.run_id.clone()
     }
@@ -173,44 +173,6 @@ impl Env for Fake {
 
     fn current_dir(&self) -> PathBuf {
         self.cwd.clone()
-    }
-
-    fn writer(&self, _project: &ProjectRef) -> Option<WriterInfo> {
-        self.writer.clone()
-    }
-
-    fn connect(&self, socket: &Path) -> Result<Box<dyn Session>, RequestError> {
-        self.log
-            .borrow_mut()
-            .push(format!("connect {}", socket.display()));
-        if let Some(error) = &self.connect_error {
-            return Err(error.clone());
-        }
-        Ok(Box::new(FakeSession {
-            sent: self.sent.clone(),
-            timeouts: self.timeouts.clone(),
-            replies: self.replies.clone(),
-        }))
-    }
-
-    fn start_host(
-        &self,
-        project: &ProjectRef,
-        reason: &str,
-        hand_over: bool,
-    ) -> Result<WriterInfo, StartFailure> {
-        self.log.borrow_mut().push(format!(
-            "start_host {} {reason} hand_over={hand_over}",
-            project.id
-        ));
-        self.start.clone()
-    }
-
-    fn read_mode(&self, project: &ProjectRef, args: &[String]) -> Result<ReadOutput, String> {
-        self.log
-            .borrow_mut()
-            .push(format!("read_mode {} {}", project.id, args.join(" ")));
-        self.read.clone()
     }
 
     fn work_enabled(&self) -> bool {
@@ -254,6 +216,81 @@ impl Env for Fake {
             Some(forge) => forge.clone(),
             None => std::sync::Arc::new(bongos_forge::FakeForge::default()),
         }
+    }
+
+fn ask(&self, _question: &str) -> Option<String> {
+        None
+    }
+
+fn show(&self, _text: &str) -> bool {
+        false
+    }
+
+fn github_setup_headless(&self) -> bool {
+        true
+    }
+
+fn github_job_budget(&self) -> bool {
+        true
+    }
+}
+
+impl Writer for Fake {
+    fn writer(&self, _project: &ProjectRef) -> Option<WriterInfo> {
+        self.writer.clone()
+    }
+
+    fn connect(&self, socket: &Path) -> Result<Box<dyn Session>, RequestError> {
+        self.log
+            .borrow_mut()
+            .push(format!("connect {}", socket.display()));
+        if let Some(error) = &self.connect_error {
+            return Err(error.clone());
+        }
+        Ok(Box::new(FakeSession {
+            sent: self.sent.clone(),
+            timeouts: self.timeouts.clone(),
+            replies: self.replies.clone(),
+        }))
+    }
+
+    fn start_host(
+        &self,
+        project: &ProjectRef,
+        reason: &str,
+        hand_over: bool,
+    ) -> Result<WriterInfo, StartFailure> {
+        self.log.borrow_mut().push(format!(
+            "start_host {} {reason} hand_over={hand_over}",
+            project.id
+        ));
+        self.start.clone()
+    }
+
+    fn read_mode(&self, project: &ProjectRef, args: &[String]) -> Result<ReadOutput, String> {
+        self.log
+            .borrow_mut()
+            .push(format!("read_mode {} {}", project.id, args.join(" ")));
+        self.read.clone()
+    }
+
+fn read_mode_input(
+        &self,
+        _project: &ProjectRef,
+        _args: &[String],
+        _input: &str,
+    ) -> Result<ReadOutput, String> {
+        Err("this program cannot hand a proof line to the read mode".to_string())
+    }
+
+fn person_proof(
+        &self,
+        _project: &ProjectRef,
+        _plan: &Value,
+    ) -> Result<PersonProof, ProofFailure> {
+        Err(ProofFailure::Refused(
+            "Refused: no proof of a person (this program cannot acquire one).".to_string(),
+        ))
     }
 }
 
@@ -316,6 +353,138 @@ fn lanes_start_with_no_writer_starts_a_host_then_sends_start() {
     assert_eq!(sent[0]["lanes"]["verb"], "start");
     assert_eq!(sent[0]["lanes"]["payload"]["max_jobs"], 3);
     assert_eq!(sent[0]["lanes"]["payload"]["unattended"], "on");
+}
+
+/// A machine that implements only the two halves of [`Env`], never `Env` itself.
+struct Halves {
+    sent: Rc<RefCell<Vec<Value>>>,
+}
+
+impl Machine for Halves {
+    fn lanes_enabled(&self) -> bool {
+        true
+    }
+
+    fn pools_enabled(&self) -> bool {
+        true
+    }
+
+    fn projects(&self) -> Result<Vec<ProjectRef>, String> {
+        Ok(vec![project("p1", "/work/one")])
+    }
+
+    fn state_dir(&self) -> PathBuf {
+        PathBuf::from("/state")
+    }
+
+    fn checkout(&self, _dir: &Path) -> Option<CheckoutInfo> {
+        None
+    }
+
+    fn current_dir(&self) -> PathBuf {
+        PathBuf::from("/elsewhere")
+    }
+
+    fn work_enabled(&self) -> bool {
+        true
+    }
+
+    fn project_repository_enabled(&self) -> bool {
+        true
+    }
+
+    fn github_lanes_enabled(&self) -> bool {
+        true
+    }
+
+    fn github_setup_headless(&self) -> bool {
+        true
+    }
+
+    fn github_job_budget(&self) -> bool {
+        true
+    }
+
+    fn runner_settings(&self, _project: &ProjectRef) -> Option<Value> {
+        None
+    }
+
+    fn checkout_under_github(&self, _project: &ProjectRef) -> Option<bool> {
+        None
+    }
+
+    fn now(&self) -> String {
+        NOW.to_string()
+    }
+
+    fn record_miss(&self, _line: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn ask(&self, _question: &str) -> Option<String> {
+        None
+    }
+
+    fn show(&self, _text: &str) -> bool {
+        false
+    }
+}
+
+impl Writer for Halves {
+    fn writer(&self, _project: &ProjectRef) -> Option<WriterInfo> {
+        Some(host_writer())
+    }
+
+    fn connect(&self, _socket: &Path) -> Result<Box<dyn Session>, RequestError> {
+        Ok(Box::new(FakeSession {
+            sent: self.sent.clone(),
+            timeouts: Rc::default(),
+            replies: Rc::new(|command| Ok(json!({ "message": format!("ok {command}") }))),
+        }))
+    }
+
+    fn start_host(
+        &self,
+        _project: &ProjectRef,
+        _reason: &str,
+        _hand_over: bool,
+    ) -> Result<WriterInfo, StartFailure> {
+        Ok(host_writer())
+    }
+
+    fn read_mode(&self, _project: &ProjectRef, _args: &[String]) -> Result<ReadOutput, String> {
+        Err("no read mode".to_string())
+    }
+
+    fn read_mode_input(
+        &self,
+        _project: &ProjectRef,
+        _args: &[String],
+        _input: &str,
+    ) -> Result<ReadOutput, String> {
+        Err("no read mode".to_string())
+    }
+
+    fn person_proof(
+        &self,
+        _project: &ProjectRef,
+        _plan: &Value,
+    ) -> Result<PersonProof, ProofFailure> {
+        Err(ProofFailure::Refused("no proof".to_string()))
+    }
+}
+
+#[test]
+fn a_machine_and_a_writer_without_env_run_a_command_through_dyn_env() {
+    let halves = Halves {
+        sent: Rc::default(),
+    };
+    let env: &dyn Env = &halves;
+    let args = vec!["lanes".to_string(), "start".to_string()];
+    let outcome = execute(&args, env);
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    assert_eq!(halves.sent.borrow().len(), 1);
+    assert_eq!(halves.sent.borrow()[0]["lanes"]["verb"], "start");
 }
 
 #[test]
@@ -1799,7 +1968,7 @@ mod socket {
     }
 
     #[cfg(target_os = "linux")]
-    impl Env for TimerEnv {
+    impl Machine for TimerEnv {
         fn lanes_enabled(&self) -> bool {
             true
         }
@@ -1858,6 +2027,61 @@ mod socket {
         }
         fn record_miss(&self, _: &str) -> Result<(), String> {
             panic!("no miss")
+        }
+
+    fn checkout(&self, _dir: &Path) -> Option<CheckoutInfo> {
+            None
+        }
+
+    fn runner_settings(&self, _project: &ProjectRef) -> Option<Value> {
+            None
+        }
+
+    fn checkout_under_github(&self, _project: &ProjectRef) -> Option<bool> {
+            None
+        }
+
+    fn ask(&self, _question: &str) -> Option<String> {
+            None
+        }
+
+    fn show(&self, _text: &str) -> bool {
+            false
+        }
+
+    fn github_lanes_enabled(&self) -> bool {
+            true
+        }
+
+    fn github_setup_headless(&self) -> bool {
+            true
+        }
+
+    fn github_job_budget(&self) -> bool {
+            true
+        }
+    }
+
+    impl Writer for TimerEnv {
+
+
+    fn read_mode_input(
+            &self,
+            _project: &ProjectRef,
+            _args: &[String],
+            _input: &str,
+        ) -> Result<ReadOutput, String> {
+            Err("this program cannot hand a proof line to the read mode".to_string())
+        }
+
+    fn person_proof(
+            &self,
+            _project: &ProjectRef,
+            _plan: &Value,
+        ) -> Result<PersonProof, ProofFailure> {
+            Err(ProofFailure::Refused(
+                "Refused: no proof of a person (this program cannot acquire one).".to_string(),
+            ))
         }
     }
 
@@ -1948,7 +2172,7 @@ fi
         socket: PathBuf,
     }
 
-    impl Env for FakeSocketEnv {
+    impl Machine for FakeSocketEnv {
         fn lanes_enabled(&self) -> bool {
             true
         }
@@ -1995,6 +2219,61 @@ fi
         }
         fn record_miss(&self, _: &str) -> Result<(), String> {
             panic!("no miss")
+        }
+
+    fn checkout(&self, _dir: &Path) -> Option<CheckoutInfo> {
+            None
+        }
+
+    fn runner_settings(&self, _project: &ProjectRef) -> Option<Value> {
+            None
+        }
+
+    fn checkout_under_github(&self, _project: &ProjectRef) -> Option<bool> {
+            None
+        }
+
+    fn ask(&self, _question: &str) -> Option<String> {
+            None
+        }
+
+    fn show(&self, _text: &str) -> bool {
+            false
+        }
+
+    fn github_lanes_enabled(&self) -> bool {
+            true
+        }
+
+    fn github_setup_headless(&self) -> bool {
+            true
+        }
+
+    fn github_job_budget(&self) -> bool {
+            true
+        }
+    }
+
+    impl Writer for FakeSocketEnv {
+
+
+    fn read_mode_input(
+            &self,
+            _project: &ProjectRef,
+            _args: &[String],
+            _input: &str,
+        ) -> Result<ReadOutput, String> {
+            Err("this program cannot hand a proof line to the read mode".to_string())
+        }
+
+    fn person_proof(
+            &self,
+            _project: &ProjectRef,
+            _plan: &Value,
+        ) -> Result<PersonProof, ProofFailure> {
+            Err(ProofFailure::Refused(
+                "Refused: no proof of a person (this program cannot acquire one).".to_string(),
+            ))
         }
     }
 }
