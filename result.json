@@ -1,0 +1,191 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [
+   {
+    "base": "e3f95e168ff5e439ffaf909ef0e948710b083241",
+    "binary": "bongos_graph",
+    "cause": "",
+    "head": "fab7b448f74e1f894dca80abbe5fbb60bdb22be4",
+    "job": "FX-fan-branch-checks-get-no-sccache-base-dir-fix",
+    "test": "edits_tests::two_fan_out_branches_of_a_node_land_their_own_changes"
+   }
+  ],
+  "lines": [
+   "flaky-cleared: edits_tests::two_fan_out_branches_of_a_node_land_their_own_changes (passes alone 2/2 at tip fab7b448f7 and 2/2 at base e3f95e168f, first-time flake: add its FLAKY-TESTS entry)",
+   "flaky-draft: /mnt/bongos-workspace/scratch/logs/flaky-draft-edits_tests_two_fan_out_branches_of_a_node_land_their_own_changes-fab7b448f7.md"
+  ],
+  "ok": true,
+  "rows": [
+   {
+    "at": 1798725284,
+    "base": "e3f95e168ff5e439ffaf909ef0e948710b083241",
+    "base_runs": [
+     "pass",
+     "pass"
+    ],
+    "binary": "bongos_graph",
+    "failure_excerpt": "FAIL [   0.617s] ( 442/2791) bongos_graph edits_tests::two_fan_out_branches_of_a_node_land_their_own_changes\nFAIL [   0.617s] ( 442/2791) bongos_graph edits_tests::two_fan_out_branches_of_a_node_land_their_own_changes",
+    "gate": "test-all",
+    "head": "fab7b448f74e1f894dca80abbe5fbb60bdb22be4",
+    "key": "fab7b448f74e1f894dca80abbe5fbb60bdb22be4+24fa020df21f3d34",
+    "lane": "shard7",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 4.81,
+     "load1": 3.2,
+     "load15": 2.9,
+     "load5": 4.25,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798724554.552,
+     "t": 1798724933.838
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 4.13,
+      "load1": 3.2,
+      "load15": 2.9,
+      "load5": 4.25,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798724936.882
+     },
+     {
+      "cpu_psi_some_avg10": 3.38,
+      "load1": 3.02,
+      "load15": 2.89,
+      "load5": 4.19,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798724939.808
+     }
+    ],
+    "t": 1798725284.9874613,
+    "test": "edits_tests::two_fan_out_branches_of_a_node_land_their_own_changes",
+    "tip": [
+     "pass",
+     "pass"
+    ],
+    "v": 1,
+    "verdict": "flaky-first-time"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "bongos_approvals",
+  "bongos_buffer_list_model",
+  "bongos_builder_model",
+  "bongos_core",
+  "bongos_git",
+  "bongos_graph",
+  "bongos_inbox",
+  "bongos_inbox_engine",
+  "bongos_isearch",
+  "bongos_isearch_model",
+  "bongos_java",
+  "bongos_keymap_tests",
+  "bongos_markdown_model",
+  "bongos_mcp_ui",
+  "bongos_net",
+  "bongos_pools_ui",
+  "bongos_project_repo",
+  "bongos_search_backend",
+  "bongos_setup",
+  "bongos_setup_model",
+  "bongos_test_support",
+  "bongos_wait_graph",
+  "bongos_wait_graph_model",
+  "bongos_work",
+  "bongos_workflow_ui",
+  "codestral",
+  "csv_preview",
+  "debugger_ui",
+  "deepseek",
+  "feature_flags",
+  "file_icons",
+  "gpui_wgpu",
+  "input_latency_ui",
+  "language_model",
+  "language_model_core",
+  "markdown",
+  "miniprofiler_ui",
+  "outline_panel",
+  "picker",
+  "platform_title_bar",
+  "settings_json",
+  "system_specs",
+  "theme",
+  "ui_prompt",
+  "zed_extension_api"
+ ],
+ "excerpts": {
+  "edits_tests::two_fan_out_branches_of_a_node_land_their_own_changes": "        FAIL [   0.617s] ( 442/2791) bongos_graph edits_tests::two_fan_out_branches_of_a_node_land_their_own_changes\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test edits_tests::two_fan_out_branches_of_a_node_land_their_own_changes ... FAILED\n\n    failures:\n\n    failures:\n        edits_tests::two_fan_out_branches_of_a_node_land_their_own_changes\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 177 filtered out; finished in 0.60s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'edits_tests::two_fan_out_branches_of_a_node_land_their_own_changes' (17897) panicked at crates/bongos_graph/src/edits_tests.rs:885:18:\n    landed: Refused { change: None, cause: \"making the working copy: git worktree add -q -b work/run-00000001-plan-fan-0 /mnt/bongos-workspace/scratch/tmp/.tmpuTNYar/project/working-copies/run-00000001-plan-fan-0 d0d2f5aae8edd07cc5511025e190ca77b2bfa773 failed: fatal: failed to read .git/worktrees/run-00000001-plan-fan-1/commondir: Success\" }\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [ 371.140s] 2791 tests run: 2790 passed, 1 failed, 6 skipped\n        FAIL [   0.617s] ( 442/2791) bongos_graph edits_tests::two_fan_out_branches_of_a_node_land_their_own_changes\nerror: test run failed\ntest-all: FAIL 379s exit=100 passed=2790 failed=1 skipped=6 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261231-134234.log"
+ },
+ "failed": 1,
+ "failed_tests": [
+  [
+   "bongos_graph",
+   "edits_tests::two_fan_out_branches_of_a_node_land_their_own_changes"
+  ]
+ ],
+ "flaky_blob": "8fb793a7958861d8912cfaba9685f34cc45d444a",
+ "flaky_tests": [],
+ "head": "fab7b448f74e1f894dca80abbe5fbb60bdb22be4",
+ "line": "test-all: FAIL failed=1 passed=2790 617s",
+ "passed": 2790,
+ "per_crate_secs": {
+  "bongos_approvals": 13.327,
+  "bongos_buffer_list_model": 0.11,
+  "bongos_builder_model": 11.776,
+  "bongos_core": 0.893,
+  "bongos_git": 0.478,
+  "bongos_graph": 111.085,
+  "bongos_inbox": 29.548,
+  "bongos_inbox_engine": 3.925,
+  "bongos_isearch": 95.613,
+  "bongos_isearch_model": 0.711,
+  "bongos_java": 0.586,
+  "bongos_keymap_tests": 394.897,
+  "bongos_markdown_model": 0.619,
+  "bongos_mcp_ui": 0.646,
+  "bongos_net": 0.007,
+  "bongos_pools_ui": 2.594,
+  "bongos_project_repo": 191.066,
+  "bongos_search_backend": 0.361,
+  "bongos_setup": 6.765,
+  "bongos_setup_model": 0.151,
+  "bongos_test_support": 0.377,
+  "bongos_wait_graph": 0.428,
+  "bongos_wait_graph_model": 0.3,
+  "bongos_work": 383.039,
+  "bongos_workflow_ui": 21.017,
+  "csv_preview": 0.053,
+  "debugger_ui": 47.438,
+  "feature_flags": 0.248,
+  "gpui_wgpu": 4.496,
+  "language_model": 41.453,
+  "language_model_core": 0.157,
+  "markdown": 2.905,
+  "outline_panel": 60.701,
+  "picker": 6.625,
+  "settings_json": 0.048,
+  "theme": 0.04
+ },
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "52973779508",
+ "secs": {
+  "classify": 351,
+  "compile": 237,
+  "setup": 0,
+  "test": 379
+ },
+ "shard": "7/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "24fa020df21f3d341dff3e292a9e22e927a4a068",
+ "v": 1,
+ "whole_run": false
+}
