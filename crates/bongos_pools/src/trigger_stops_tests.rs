@@ -300,6 +300,24 @@ async fn a_repeat_failure_of_the_same_cause_folds(_cx: &mut TestAppContext) {
     assert_eq!(stored[0].healing.as_ref().unwrap().count, 2);
 }
 
+// Two different triggers failing for the same reason are two items, each carrying its trigger.
+#[gpui::test]
+async fn two_triggers_failing_the_same_way_stay_two_items(_cx: &mut TestAppContext) {
+    let bench = queue_bench();
+    let mut sink = PoolsStopSink::new(local_queues(&bench.writer, FIXES), "fixes", 20);
+    let mut facts = Vec::new();
+    for (run, trigger) in [("run-1", "nightly"), ("run-2", "weekly")] {
+        let mut one = failed(run, "step failed: exit 1");
+        one.trigger = trigger.to_string();
+        let one = stop_facts(&one).unwrap();
+        assert_eq!(one.extra.run_name.as_deref(), Some(trigger));
+        sink.file(&one).expect("filed");
+        facts.push(one);
+    }
+    assert_ne!(facts[0].signature(), facts[1].signature());
+    assert_eq!(items(&bench.writer).len(), 2);
+}
+
 // Two failures of one cause filed through two sinks over one local store land as one item. The
 // local push is sequential, so this does not race; the remote race, where the loser of the swap
 // re-reads and folds, is `two_filers_of_one_signature_fold_into_one_item` in `self_healing_tests`.
@@ -572,7 +590,7 @@ fn run_reporting_off_adds_no_test_field(cx: &mut TestAppContext) {
     let filed = failed_with_tests(names(3), false, false, cx);
     assert_eq!(filed.len(), 1);
     assert!(filed[0].extra.tests.is_empty());
-    assert!(filed[0].extra.is_empty());
+    assert_eq!(filed[0].extra.tests_more, 0);
 }
 
 /// A bench whose triggers run under a hosted job (`role`) of the hosted run 77, with the gate's
