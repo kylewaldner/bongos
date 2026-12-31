@@ -50,12 +50,19 @@ pub struct RemoveFacts {
     /// Files of the project with unsaved changes in a buffer of this process, each refusing the
     /// remove until it is saved or closed (a discard goes ahead and loses the changes).
     pub unsaved: Vec<PathBuf>,
+    /// The project hooks, whose activity and record sources are asked besides the two lists
+    /// above, at each use.
+    pub hooks: Arc<crate::ProjectHooks>,
 }
 
 impl RemoveFacts {
     /// The facts of this machine: the registered activity and record sources, and the home,
     /// data and state folders protected.
-    pub fn machine(locations: RepositoryLocations, git: Git) -> Self {
+    pub fn machine(
+        locations: RepositoryLocations,
+        git: Git,
+        hooks: Arc<crate::ProjectHooks>,
+    ) -> Self {
         let protected = Guards::machine(locations.path().to_path_buf(), Vec::new()).protected;
         Self {
             locations,
@@ -66,7 +73,22 @@ impl RemoveFacts {
             protected,
             oneoffs: false,
             unsaved: Vec::new(),
+            hooks,
         }
+    }
+
+    /// The activity sources asked: `activity`, then those of the hooks now.
+    pub fn activity_sources(&self) -> Vec<Arc<dyn ActivitySource>> {
+        let mut sources = self.activity.clone();
+        crate::extend_unique(&mut sources, &self.hooks.activity_sources.snapshot());
+        sources
+    }
+
+    /// The record sources asked: `records`, then those of the hooks now.
+    pub fn record_sources(&self) -> Vec<Arc<dyn MachineRecordSource>> {
+        let mut sources = self.records.clone();
+        crate::extend_unique(&mut sources, &self.hooks.machine_record_sources.snapshot());
+        sources
     }
 }
 
@@ -261,7 +283,7 @@ fn parts_of(location: &Location, request: &RemoveRequest, facts: &RemoveFacts) -
     if request.delete_repository && request.delete_files {
         parts.push(part(PartKind::Folder, &location.folder, PartAction::Delete));
     }
-    for source in &facts.records {
+    for source in facts.record_sources() {
         for path in source.paths(&location.id) {
             parts.push(part(
                 PartKind::Record(source.name().to_string()),
@@ -308,7 +330,7 @@ fn tree_size(path: &Path) -> Option<u64> {
 
 fn check_running(location: &Location, facts: &RemoveFacts, draft: &mut Draft) {
     let lines: Vec<String> = facts
-        .activity
+        .activity_sources()
         .iter()
         .flat_map(|source| source.activity(&location.id))
         .collect();

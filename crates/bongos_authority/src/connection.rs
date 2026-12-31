@@ -45,7 +45,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use bongos_project_repo::{
-    ActivitySource, ActivitySources, DEFAULT_MAX_WRITES_PER_MINUTE, StateError, StateWriter,
+    ActivitySource, ActivitySources, DEFAULT_MAX_WRITES_PER_MINUTE, ProjectHooks, StateError,
+    StateWriter,
 };
 use bongos_project_repo_model::authority::UnixSeconds;
 use futures::channel::oneshot;
@@ -107,6 +108,8 @@ pub struct ConnectionConfig {
     pub writer: Arc<StateWriter>,
     /// The sources whose new work is held while the remote cannot be used.
     pub sources: Vec<Arc<dyn ActivitySource>>,
+    /// The project hooks whose activity sources are held too, read when a hold starts.
+    pub hooks: Arc<ProjectHooks>,
     pub clock: Arc<dyn CacheClock>,
     pub waiter: Arc<dyn BudgetWaiter>,
     /// How many remote writes may start in any sliding minute; 0 counts as 1.
@@ -120,6 +123,7 @@ impl ConnectionConfig {
         project_id: impl Into<String>,
         handoff: u64,
         writer: Arc<StateWriter>,
+        hooks: Arc<ProjectHooks>,
         executor: BackgroundExecutor,
     ) -> Self {
         ConnectionConfig {
@@ -127,6 +131,7 @@ impl ConnectionConfig {
             handoff,
             writer,
             sources: ActivitySources::global().all(),
+            hooks,
             clock: Arc::new(SystemCacheClock),
             waiter: Arc::new(ExecutorTimer(executor)),
             max_writes_per_minute: DEFAULT_MAX_WRITES_PER_MINUTE,
@@ -159,6 +164,8 @@ struct Inner {
     reserving: futures::lock::Mutex<()>,
     /// How many remote writes may start in any sliding minute now; at least 1.
     budget: AtomicU32,
+    /// The sources the current hold went to, so the release reaches the same ones.
+    held_sources: parking_lot::Mutex<Vec<Arc<dyn ActivitySource>>>,
 }
 
 struct State {
@@ -240,6 +247,11 @@ fn age(at: UnixSeconds, now: UnixSeconds) -> String {
 }
 
 impl ConnectionControl {
+    #[cfg(test)]
+    pub(crate) fn config(&self) -> &ConnectionConfig {
+        &self.inner.config
+    }
+
     /// Starts the controller: `Stopped` when a marker of this engine's handoff number is
     /// stored, otherwise `Unreachable` until a refresh succeeds. Either way new work is held in
     /// every source from here. A marker of another handoff number is a leftover and is deleted.
@@ -287,6 +299,7 @@ impl ConnectionControl {
                 }),
                 refreshing: futures::lock::Mutex::new(()),
                 reserving: futures::lock::Mutex::new(()),
+                held_sources: parking_lot::Mutex::new(Vec::new()),
             }),
         };
         control.inner.settle(&mut control.inner.state.lock());
@@ -673,8 +686,25 @@ impl Inner {
     /// Adds this controller's hold to (or takes it from) the count of each source; see
     /// [`count_hold`].
     fn apply_hold(&self, hold: bool) {
-        count_hold(&self.config.project_id, &self.config.sources, hold);
+        let mut held = self.held_sources.lock();
+        if hold {
+            *held = sources_with_hooks(&self.config.sources, &self.config.hooks);
+            count_hold(&self.config.project_id, &held, true);
+        } else {
+            let sources = std::mem::take(&mut *held);
+            count_hold(&self.config.project_id, &sources, false);
+        }
     }
+}
+
+/// `sources` followed by the activity sources of `hooks` now that are not among them.
+pub fn sources_with_hooks(
+    sources: &[Arc<dyn ActivitySource>],
+    hooks: &ProjectHooks,
+) -> Vec<Arc<dyn ActivitySource>> {
+    let mut all = sources.to_vec();
+    bongos_project_repo::extend_unique(&mut all, &hooks.activity_sources.snapshot());
+    all
 }
 
 /// New work held in some activity sources of a project by [`hold_new_work`]; dropping it ends

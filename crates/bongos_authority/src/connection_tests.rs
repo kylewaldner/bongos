@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use bongos_project_repo::{
     AUTHORITY_NAMESPACE, ActivitySource, AfterRefreshHooks, AuthoritySettings, Git, Identity,
-    Location, RefSwap, RetryWaiter, StateApplyHooks, StateError, StateStore, StateWriter,
+    Location, ProjectHooks, RefSwap, RetryWaiter, StateApplyHooks, StateError, StateStore,
+    StateWriter,
 };
 use bongos_project_repo_model::authority::{EngineId, RecordKey, RetryPolicy, UnixSeconds};
 use futures::FutureExt as _;
@@ -247,6 +248,7 @@ impl Fixture {
                 store,
                 self.writer.clone(),
                 &settings,
+                Arc::new(ProjectHooks::new()),
                 cx.executor(),
             )
             .with_clock(self.clock.clone())
@@ -261,7 +263,13 @@ impl Fixture {
         cx: &TestAppContext,
         sources: Vec<Arc<dyn ActivitySource>>,
     ) -> ConnectionConfig {
-        let mut config = ConnectionConfig::new(PROJECT, 1, self.writer.clone(), cx.executor());
+        let mut config = ConnectionConfig::new(
+            PROJECT,
+            1,
+            self.writer.clone(),
+            Arc::new(ProjectHooks::new()),
+            cx.executor(),
+        );
         config.sources = sources;
         config.clock = self.clock.clone();
         config.waiter = self.waiter.clone();
@@ -337,6 +345,23 @@ async fn first_use_starts_unreachable_holds_once_and_fails_writes_fast(cx: &mut 
     );
     assert!(calls.lock().is_empty());
     assert_eq!(fixture.source.counts(), (1, 0));
+}
+
+#[gpui::test]
+async fn a_source_registered_in_the_handle_after_the_config_is_held_and_released(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new(cx);
+    let config = fixture.config(cx, Vec::new());
+    config.hooks.activity_sources.push(fixture.source.clone());
+    let hooks = config.hooks.clone();
+    let control = ConnectionControl::open(config).unwrap();
+    assert_eq!(fixture.source.counts(), (1, 0));
+    // A source registered while the hold lasts is not asked to release what it never held.
+    hooks.activity_sources.push(Arc::new(PanickingSource));
+    drop(control);
+    assert_eq!(fixture.source.counts(), (1, 1));
 }
 
 #[gpui::test]
