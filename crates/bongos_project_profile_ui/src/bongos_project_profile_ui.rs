@@ -19,7 +19,7 @@ pub use actions::{
 
 /// Registers the windows' side of the project profiles: the prefix argument of `install`, the
 /// notices of refused runs and missed timers in each window, and the Lanes view section. Call
-/// after [`bongos_project_profile::init`].
+/// after `Part::ProjectProfile` started by `engine_parts::init` ([`bongos_project_profile::init`]).
 pub fn init(cx: &mut App) {
     actions::init(cx);
     view::init(cx);

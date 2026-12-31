@@ -20,7 +20,7 @@ pub use lanes_sections::{FactsSection, register_sections, target_command};
 
 /// Registers the views' side of the pools: the way a trigger starts lanes, and, once
 /// `pools.enabled` has registered the pools, the Lanes view's sections and their actions. Call
-/// after [`bongos_pools::init`].
+/// after `Part::Pools` started by `engine_parts::init` ([`bongos_pools::init`]).
 pub fn init(cx: &mut App) {
     LanesStarter::install(
         |project, unattended, cx| bongos_lanes_ui::start_lanes_headless(project, unattended, cx),
