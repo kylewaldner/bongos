@@ -10,8 +10,8 @@ use tempfile::TempDir;
 
 use crate::test_support::{location, task_with_todos, todo, writer};
 use crate::{
-    LocalSink, StateApplyChange, StateApplyHook, StateApplyHooks, StateEvent, StateOp, StateSink,
-    StateStore, StateTx,
+    LocalSink, StateApplyChange, StateApplyHook, StateApplyHooks, StateApplyHooksExt as _,
+    StateEvent, StateOp, StateSink, StateStore, StateTx,
 };
 
 /// What a hook saw of one touched task.
@@ -205,7 +205,7 @@ fn a_hook_namespace_is_in_the_one_event_with_one_generation_bump() {
 }
 
 #[test]
-#[should_panic(expected = "registered after a project was opened")]
+#[should_panic(expected = "cannot register late after the registry was sealed")]
 fn register_after_the_first_writer_is_refused() {
     let root = TempDir::new().unwrap();
     let hooks = StateApplyHooks::new();
@@ -480,4 +480,98 @@ fn hooks_see_the_definitions_and_a_verified_commit_change() {
         writer.read(|read| read.verified_commit()).unwrap(),
         Some("abc123".to_string())
     );
+}
+
+/// A hook that records its own name when it runs.
+struct Named(&'static str, Arc<Mutex<Vec<&'static str>>>);
+
+impl StateApplyHook for Named {
+    fn name(&self) -> &str {
+        self.0
+    }
+
+    fn apply(&self, _tx: &mut StateTx, _change: &StateApplyChange) -> Result<()> {
+        self.1.lock().push(self.0);
+        Ok(())
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(
+    expected = "cannot register late-hook after the registry was sealed by a project state writer opening"
+)]
+fn a_hook_registered_after_the_seal_panics_naming_it() {
+    let hooks = crate::ProjectHooks::new();
+    let root = TempDir::new().unwrap();
+    let _writer = writer(&location(&root), &hooks.state_apply_hooks);
+    hooks
+        .state_apply_hooks
+        .register(Arc::new(Named("late-hook", Arc::default())));
+}
+
+#[test]
+fn insert_before_puts_the_hook_ahead_of_the_named_one_in_the_snapshot() {
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let hooks = crate::ProjectHooks::new();
+    let registry = &hooks.state_apply_hooks;
+    for name in ["first", "second"] {
+        registry.register(Arc::new(Named(name, order.clone())));
+    }
+    registry.insert_before(
+        "second",
+        "snapshot",
+        Arc::new(Named("snapshot", order.clone())),
+    );
+    let names: Vec<_> = registry
+        .snapshot()
+        .iter()
+        .map(|hook| hook.name().to_string())
+        .collect();
+    assert_eq!(names, ["first", "snapshot", "second"]);
+}
+
+#[test]
+fn two_contexts_seal_apart() {
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let sealed = crate::ProjectHooks::new();
+    let other = crate::ProjectHooks::new();
+    sealed
+        .state_apply_hooks
+        .register(Arc::new(Named("one", order.clone())));
+    let root = TempDir::new().unwrap();
+    let _writer = writer(&location(&root), &sealed.state_apply_hooks);
+    // The other context still takes registrations, and a writer over it runs them.
+    other
+        .state_apply_hooks
+        .register(Arc::new(Named("two", order.clone())));
+    assert_eq!(sealed.state_apply_hooks.len(), 1);
+    assert_eq!(other.state_apply_hooks.len(), 1);
+    let second_root = TempDir::new().unwrap();
+    let second = writer(&location(&second_root), &other.state_apply_hooks);
+    second
+        .transact(|tx| tx.set_task("a", TaskStateRecord::default()))
+        .unwrap();
+    assert_eq!(*order.lock(), ["two"]);
+}
+
+#[test]
+fn two_writers_over_one_context_run_one_sealed_set() {
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let hooks = crate::ProjectHooks::new();
+    hooks
+        .state_apply_hooks
+        .register(Arc::new(Named("shared", order.clone())));
+    let (first_root, second_root) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let first = writer(&location(&first_root), &hooks.state_apply_hooks);
+    let second = writer(&location(&second_root), &hooks.state_apply_hooks);
+    for each in [&first, &second] {
+        each.transact(|tx| tx.set_task("a", TaskStateRecord::default()))
+            .unwrap();
+    }
+    assert_eq!(*order.lock(), ["shared", "shared"]);
+    assert!(Arc::ptr_eq(
+        &hooks.state_apply_hooks.seal("again"),
+        &hooks.state_apply_hooks.snapshot()
+    ));
 }

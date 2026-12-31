@@ -164,7 +164,9 @@ pub use move_coordinator::{MoveCoordinator, MoveOutcome};
 pub use moves::{MOVE_CLAIMS_NAMESPACE, MOVES_NAMESPACE, MovePhase, MoveRecord, MoveRole};
 pub use peer::{ClientKind, PeerIdentity, peer_identity};
 pub use pins::PinGuard;
-pub use project_hooks::{ProjectHooks, extend_unique, project_hooks, set_project_hooks};
+pub use project_hooks::{
+    ProjectHooks, extend_unique, project_hooks, project_hooks_or_install, set_project_hooks,
+};
 pub use project_values::{
     OVERRIDABLE_PROJECT_KEYS, ProjectValue, ProjectValueOverride, ProjectValueOverrides,
     SNAPSHOT_INTERVAL_KEY, STATE_RETRY_BASE_DELAY_KEY, STATE_RETRY_MAX_DELAY_KEY,
@@ -208,7 +210,9 @@ pub use state::{
     StateRead, StateReader, StateStore, StateTx, StateWriter, VERIFIED_COMMIT_KEY,
 };
 pub use state_branch::{SNAPSHOT_INDEX_FILE, state_ref};
-pub use state_hooks::{StateApplyChange, StateApplyHook, StateApplyHooks, TaskTouch};
+pub use state_hooks::{
+    StateApplyChange, StateApplyHook, StateApplyHooks, StateApplyHooksExt, TaskTouch,
+};
 pub use state_ops::{SETTABLE_FIELDS, StateOp};
 pub use tree_checks::{
     OwnedTreeFiles, TreeCheck, TreeCheckFn, TreeFiles, TreeProblem, contribute_builtins,

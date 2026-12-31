@@ -555,6 +555,7 @@ impl crate::StateApplyHook for ForgesDocumentWrites {
 fn only_the_engine_writes_the_document_writes_and_never_from_a_hook() {
     use crate::test_support::{location, writer};
     let root = TempDir::new().unwrap();
+    use crate::StateApplyHooksExt as _;
     let hooks = crate::StateApplyHooks::new();
     hooks.register(Arc::new(ForgesDocumentWrites));
     let hooked = writer(&location(&root), &hooks);

@@ -23,8 +23,8 @@ use crate::test_support::{fixture_project_with_hooks, task_with_todos, todo};
 use crate::{
     ActivitySource, HostBoundary, ProjectRepo, ProjectValueOverrides, REPLACED_DIR,
     RUN_RECORD_MISSING, RepoCommand, RepoReply, RestoreOutcome, RestoreSource, SourceKind,
-    StateApplyChange, StateApplyHook, StateApplyHooks, StateExporter, StateRead, StateTx,
-    WITHHELD_SECRET, WORKTREE_MISSING,
+    StateApplyChange, StateApplyHook, StateApplyHooks, StateApplyHooksExt as _, StateExporter,
+    StateRead, StateTx, WITHHELD_SECRET, WORKTREE_MISSING,
 };
 
 const STATE_REF: &str = "refs/heads/bongos/state";

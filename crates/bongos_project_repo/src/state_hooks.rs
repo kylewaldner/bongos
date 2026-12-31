@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bongos_project_repo_model::{Author, DefinitionTree, TaskDefinition, TaskStateRecord};
+use bongos_registry::Registry;
 use bongos_work_model::TaskId;
-use parking_lot::Mutex;
 
 use crate::state::StateTx;
 use crate::state_ops::StateOp;
@@ -54,82 +54,33 @@ pub trait StateApplyHook: Send + Sync + 'static {
     fn apply(&self, tx: &mut StateTx, change: &StateApplyChange) -> Result<()>;
 }
 
-/// The registered hooks, run in registration order. Sealed when the first writer opens; a later
-/// registration is a bug.
-pub struct StateApplyHooks {
-    inner: Mutex<HooksInner>,
-}
+/// The registered hooks, run in registration order, each under its [`StateApplyHook::name`]: a
+/// hook registered under a name already taken replaces it in its position. A project's
+/// [`ProjectHooks`](crate::ProjectHooks) holds one; the first writer opened over it seals it
+/// (see [`StateApplyHooksExt`] for the registering calls), and a later registration is a bug.
+pub type StateApplyHooks = Registry<dyn StateApplyHook>;
 
-struct HooksInner {
-    hooks: Vec<Arc<dyn StateApplyHook>>,
-    sealed: bool,
-}
+/// What names a [`StateApplyHooks`]'s sealer in the message of a late registration.
+pub(crate) const SEALED_BY: &str = "a project state writer opening";
 
-static GLOBAL_HOOKS: StateApplyHooks = StateApplyHooks::new();
-
-impl Default for StateApplyHooks {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl StateApplyHooks {
-    pub const fn new() -> Self {
-        Self {
-            inner: Mutex::new(HooksInner {
-                hooks: Vec::new(),
-                sealed: false,
-            }),
-        }
-    }
-
-    /// The hooks every project's writer runs. Features register here from their `init`.
-    pub fn global() -> &'static Self {
-        &GLOBAL_HOOKS
-    }
-
+/// Registers a hook under its own name.
+pub trait StateApplyHooksExt {
     /// Adds `hook`. After the first writer opened, this panics in debug builds and is logged and
     /// ignored in release builds.
-    pub fn register(&self, hook: Arc<dyn StateApplyHook>) {
-        let mut inner = self.inner.lock();
-        if inner.sealed {
-            drop(inner);
-            if cfg!(debug_assertions) {
-                panic!(
-                    "state hook {} registered after a project was opened",
-                    hook.name()
-                );
-            }
-            log::error!(
-                "state hook {} registered after a project was opened; ignored",
-                hook.name()
-            );
-            return;
-        }
-        inner.hooks.push(hook);
-    }
+    fn register(&self, hook: Arc<dyn StateApplyHook>);
 
     /// Adds `hook` just before the hook named `before`, so it sees each transaction before that
     /// one writes (appended when no such hook is registered). Refused after the first writer
-    /// opened, as [`StateApplyHooks::register`] is.
-    pub fn register_before(&self, before: &str, hook: Arc<dyn StateApplyHook>) {
-        let mut inner = self.inner.lock();
-        if inner.sealed {
-            drop(inner);
-            self.register(hook);
-            return;
-        }
-        let at = inner
-            .hooks
-            .iter()
-            .position(|registered| registered.name() == before)
-            .unwrap_or(inner.hooks.len());
-        inner.hooks.insert(at, hook);
+    /// opened, as [`StateApplyHooksExt::register`] is.
+    fn register_before(&self, before: &str, hook: Arc<dyn StateApplyHook>);
+}
+
+impl StateApplyHooksExt for StateApplyHooks {
+    fn register(&self, hook: Arc<dyn StateApplyHook>) {
+        self.insert(hook.name().to_string(), hook);
     }
 
-    pub(crate) fn seal(&self) -> Arc<[Arc<dyn StateApplyHook>]> {
-        let mut inner = self.inner.lock();
-        inner.sealed = true;
-        inner.hooks.iter().cloned().collect()
+    fn register_before(&self, before: &str, hook: Arc<dyn StateApplyHook>) {
+        self.insert_before(before, hook.name().to_string(), hook);
     }
 }

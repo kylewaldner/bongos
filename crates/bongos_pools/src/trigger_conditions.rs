@@ -34,7 +34,9 @@ use anyhow::Result;
 use bongos_checks::{CHECKS_OWED_HOOK, DONE_NAMESPACE, DoneRecord, OWED_NAMESPACE, done_looking};
 use bongos_pools_model::condition::{Edge, TaskFacts, evaluate, observe};
 use bongos_pools_model::{AllDone, On, TriggerDecl};
-use bongos_project_repo::{StateApplyChange, StateApplyHook, StateApplyHooks, StateTx};
+use bongos_project_repo::{
+    StateApplyChange, StateApplyHook, StateApplyHooks, StateApplyHooksExt, StateTx,
+};
 use bongos_project_repo_model::{DefinitionNode, DefinitionTree, TaskStateRecord};
 use bongos_work_model::Status;
 use gpui::App;
@@ -110,15 +112,22 @@ pub fn is_condition(on: &On) -> bool {
     matches!(on, On::AllDone(_) | On::TaskDone(_))
 }
 
-/// Registers the two hooks on the registry every writer runs, once per process: the one that
-/// reads the before-images just before `checks-owed`, the one that finds the edges last. Must run
-/// before the first project opens.
-pub fn register_hooks(decls: ConditionDecls) {
-    static REGISTERED: OnceLock<()> = OnceLock::new();
-    REGISTERED.get_or_init(|| register_hooks_on(StateApplyHooks::global(), decls));
+/// Registers the two hooks on the state apply hooks of the project hooks of `cx`, unless an
+/// earlier call already did. Must run before the first project opens.
+pub fn register_hooks(decls: ConditionDecls, cx: &mut App) {
+    let hooks = bongos_project_repo::project_hooks_or_install(cx);
+    if hooks
+        .state_apply_hooks
+        .get(TRIGGER_CONDITIONS_HOOK)
+        .is_none()
+    {
+        register_hooks_on(&hooks.state_apply_hooks, decls);
+    }
 }
 
-/// [`register_hooks`] on `hooks`.
+/// Registers the two hooks on `hooks`, the registry every writer of a context runs: the one that
+/// reads the before-images just before `checks-owed`, the one that finds the edges last. A
+/// registration again replaces the hooks in place. Must run before the first project opens.
 pub fn register_hooks_on(hooks: &StateApplyHooks, decls: ConditionDecls) {
     hooks.register_before(
         CHECKS_OWED_HOOK,
