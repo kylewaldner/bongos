@@ -82,6 +82,12 @@ impl NoVerdictReason {
     }
 }
 
+impl std::fmt::Display for NoVerdictReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text())
+    }
+}
+
 /// The result file a check writes (`BONGOS_CHECK_RESULT`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
