@@ -382,7 +382,7 @@ pub trait ItemGiveBack: Send {
         holder: &str,
         run_id: &str,
         why: &str,
-    ) -> Result<bool, String>;
+    ) -> Result<bool, bongos_hosted::health::WriteError>;
 }
 
 /// Builds the queue-item give-back of the dispatcher pass; `None` leaves the health step with no
@@ -3732,10 +3732,10 @@ impl HealthSeams for HostHealth {
         holder: &str,
         run_id: &str,
         why: &str,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, WriteError> {
         match self.item_give_back.as_mut() {
             Some(give_back) => give_back.give_back(queue, seq, holder, run_id, why),
-            None => Err("no queue writer".to_string()),
+            None => Err(WriteError::Remote("no queue writer".to_string())),
         }
     }
 

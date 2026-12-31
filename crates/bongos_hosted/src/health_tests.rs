@@ -446,7 +446,7 @@ impl HealthSeams for Fake {
         holder: &str,
         run_id: &str,
         why: &str,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, WriteError> {
         self.log.push(format!("give back {queue}#{seq}"));
         self.items_given_back.push((
             queue.to_string(),
