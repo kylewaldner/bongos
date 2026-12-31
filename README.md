@@ -2172,8 +2172,8 @@ it is off nothing here is used and the four commands refuse.
 - **Keys.** Under Emacs: `C-c w g p` authority, `C-c w g H` hand over, `C-c w g f` refresh from
   remote, `C-c w g u` break lock. The vim and VS Code profiles derive the same chords
   (`space w g p`, `ctrl-k b w g p`, and so on); see `docs/keybindings.md`.
-- **Settings.** User level `project_authority`: `enabled` true; `retry_max` 5, `retry_base_delay_ms`
-  200 and `retry_max_delay_ms` 5000 (a refused write is retried this way; a project's
+- **Settings.** User level `project_authority`: `enabled` true; `retry_max` 12, `retry_base_delay_ms`
+  200 and `retry_max_delay_ms` 20000 (a refused write is retried this way; a project's
   `state.retry_max`, `state.retry_base_delay_ms` and `state.retry_max_delay_ms` win);
   `fresh_seconds` 10 (a value fetched within this is shown as remote, an older one as cache);
   `refresh_interval_seconds` 60 (how often the cache is refreshed from the remote);
