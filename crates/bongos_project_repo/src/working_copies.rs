@@ -273,7 +273,9 @@ impl ProjectRepo {
         loop {
             match self.git.worktree_remove(repository, &path).await {
                 Ok(()) => break,
-                Err(error) if waited < 100 && error.to_string().contains("locked") => {
+                Err(error) if waited < 100
+                    && matches!(error, crate::git::GitError::WorktreeLocked { .. }) =>
+                {
                     waited += 1;
                     crate::landing::backoff(std::time::Duration::from_millis(50)).await;
                 }

@@ -214,3 +214,55 @@ fn generated_names_are_adjective_noun_and_four_hex_digits() {
     }
     assert_ne!(generated_name(1), generated_name(2));
 }
+
+fn git_in(repository: &std::path::Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+#[test]
+fn removing_a_locked_worktree_is_worktree_locked_until_it_is_unlocked() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let repository = repo.location().repository.clone();
+    let copy = create(&repo, "amber-otter-0001", start());
+    let path = copy.path.to_str().unwrap().to_string();
+    git_in(&repository, &["worktree", "lock", &path]);
+
+    let error = block_on(repo.git().worktree_remove(&repository, &copy.path)).unwrap_err();
+    let crate::git::GitError::WorktreeLocked { args, stderr } = &error else {
+        panic!("expected WorktreeLocked, got {error:?}");
+    };
+    let as_failed = crate::git::GitError::Failed {
+        args: args.clone(),
+        stderr: stderr.clone(),
+    };
+    assert_eq!(error.to_string(), as_failed.to_string());
+    assert!(copy.path.is_dir());
+
+    git_in(&repository, &["worktree", "unlock", &path]);
+    block_on(repo.git().worktree_remove(&repository, &copy.path)).unwrap();
+    assert!(!copy.path.exists());
+    // Already gone is still fine.
+    block_on(repo.git().worktree_remove(&repository, &copy.path)).unwrap();
+}
+
+#[test]
+fn a_path_named_locked_that_fails_for_another_reason_is_failed() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let repository = repo.location().repository.clone();
+    let plain = root.path().join("locked-but-not-a-worktree");
+    std::fs::create_dir(&plain).unwrap();
+
+    let error = block_on(repo.git().worktree_remove(&repository, &plain)).unwrap_err();
+    assert!(
+        matches!(error, crate::git::GitError::Failed { .. }),
+        "expected Failed, got {error:?}"
+    );
+}
