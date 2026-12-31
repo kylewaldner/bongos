@@ -58,10 +58,6 @@ use crate::state::StateWriter;
 /// rollback's change id. Nothing a caller supplies writes it.
 pub const MOVE_ROLLBACK_NAMESPACE: &str = "move-rollback";
 
-/// Why the host refuses a window's approval that carries no signed approval it takes.
-pub const NEEDS_A_SIGNED_APPROVAL: &str =
-    "approving over the host socket needs a person's signed approval (approval integrity)";
-
 /// Why every approve and grant path refuses while the project's authority gives approvals
 /// elsewhere ([`crate::AuthoritySystem::approvals_here`] is false): a step that would wait for an
 /// approval halts its task for a person, who releases it at a window.
@@ -1106,7 +1102,7 @@ impl ProjectRepo {
     /// A line is taken only when it reads, states the approval the host computes now (project,
     /// change, author part, amendments, branch tip, basis and approver), verifies against the
     /// trusted approvers, and is dated near `now` ([`Self::peer_line`]); the row then carries it.
-    /// Anything else is refused with [`NEEDS_A_SIGNED_APPROVAL`], and the claim is kept as an
+    /// Anything else is refused with [`RepoError::NeedsSignedApproval`], and the claim is kept as an
     /// unsigned row, which counts for nothing. While approvals are given elsewhere every claim is
     /// refused with [`APPROVALS_DEFERRED`] and nothing is written, except the land approval of
     /// a change the host reads as an authority handoff's definitions change
@@ -1156,7 +1152,7 @@ impl ProjectRepo {
             now,
         )
         .await?;
-        bail!(NEEDS_A_SIGNED_APPROVAL)
+        Err(RepoError::NeedsSignedApproval.into())
     }
 
     async fn record_peer_approval(
