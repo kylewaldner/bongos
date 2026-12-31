@@ -29,9 +29,18 @@ use bongos_workflow_model::definition::{AgentKind, OutputField, ResultMode};
 #[derive(Default)]
 pub(crate) struct AgentNodes {
     runner: Option<ClaudeRunner>,
+    /// Where the launch seam is read from.
+    wiring: std::sync::Arc<crate::extensions::EngineWiring>,
 }
 
 impl AgentNodes {
+    pub(crate) fn with_wiring(wiring: std::sync::Arc<crate::extensions::EngineWiring>) -> Self {
+        Self {
+            runner: None,
+            wiring,
+        }
+    }
+
     /// The runner for `cli`; a runner with tries in flight is kept, since dropping it would lose
     /// them, and replaced once it is idle and the CLI changed.
     fn runner_for(&mut self, cli: ClaudeCli, snapshot: &RunnerSnapshot) -> &mut ClaudeRunner {
@@ -40,7 +49,9 @@ impl AgentNodes {
             .as_ref()
             .is_none_or(|runner| runner.cli() != &cli && runner.in_flight().is_empty());
         if stale {
-            self.runner = Some(ClaudeRunner::new(cli, snapshot.base_env.clone()));
+            self.runner = Some(
+                ClaudeRunner::new(cli, snapshot.base_env.clone()).with_wiring(self.wiring.clone()),
+            );
         }
         self.runner.get_or_insert_with(|| unreachable!())
     }

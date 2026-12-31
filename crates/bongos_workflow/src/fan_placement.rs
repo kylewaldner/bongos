@@ -31,7 +31,6 @@
 //! ([`FanSpec::nodes`]); each distinct node is checked and one kept node keeps the whole fan.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::RwLock;
 
 use bongos_workflow_model::branch_files::BranchRole;
 use bongos_workflow_model::definition::{Definition, Node, NodeKind};
@@ -48,24 +47,6 @@ use crate::dispatch_agent::object_result;
 use crate::lifecycle::{RUN_FILE, definition_copy_dir};
 use crate::reports::QUESTION_FIELD;
 use crate::runtime::RunBinding;
-
-static SPREAD_LIMIT: RwLock<Option<SpreadLimit>> = RwLock::new(None);
-
-/// Sets the widest spread fan-out a definition may declare; `None` lifts the limit.
-pub fn set_spread_limit(limit: Option<SpreadLimit>) {
-    let mut held = SPREAD_LIMIT
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *held = limit;
-}
-
-/// The widest spread fan-out a definition may declare, when there is a limit.
-pub fn spread_limit() -> Option<SpreadLimit> {
-    SPREAD_LIMIT
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-}
 
 /// Everything a placement needs to run the branches of one spreading fan-out instance without
 /// the run's state.

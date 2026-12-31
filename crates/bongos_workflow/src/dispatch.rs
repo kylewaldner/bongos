@@ -238,7 +238,9 @@ impl AppRunner {
             inputs,
             ..Self::default()
         };
-        runner.kinds.set_agent(Box::new(AgentNodes::default()));
+        runner
+            .kinds
+            .set_agent(Box::new(AgentNodes::with_wiring(wiring.clone())));
         runner
             .kinds
             .set_program(Box::new(ProgramNodes::with_wiring(wiring)));

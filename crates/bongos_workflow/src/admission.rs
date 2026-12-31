@@ -11,14 +11,13 @@
 //!   validate`, the landing check, the start path) reports every node that has `needs` as not
 //!   available.
 
-use std::sync::Mutex;
-
 use bongos_workflow_model::definition::Node;
 use bongos_workflow_model::{Definition, Diagnostic, NodeKey, Severity};
 use gpui::App;
 
 use crate::WorkflowEngine;
 use crate::extensions::EngineExtensions;
+use crate::extensions::EngineWiring;
 use crate::process::ProcessRecord;
 
 /// Why a key does not start yet: what the run view and the stall watcher show.
@@ -70,8 +69,6 @@ pub trait NodeAdmission: Send {
 
 pub use bongos_workflow_model::NeedsValidator;
 
-static NEEDS_VALIDATOR: Mutex<Option<NeedsValidator>> = Mutex::new(None);
-
 /// The message for a node with `needs` while nothing reads it.
 pub const NEEDS_NOT_AVAILABLE: &str = "`needs` is not available (pools are off: pools.enabled)";
 
@@ -79,11 +76,9 @@ pub const NEEDS_NOT_AVAILABLE: &str = "`needs` is not available (pools are off: 
 pub struct NodeNeeds;
 
 impl NodeNeeds {
-    /// Judges every node's `needs` with `validator` from now on.
-    pub fn set(validator: NeedsValidator) {
-        *NEEDS_VALIDATOR
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(validator);
+    /// Judges every node's `needs` with `validator` from now on, in `wiring`'s engine.
+    pub fn set(wiring: &EngineWiring, validator: NeedsValidator) {
+        wiring.set_needs_validator(validator);
     }
 
     /// The error that refuses `node`'s `needs` while nothing reads it.
@@ -97,17 +92,14 @@ impl NodeNeeds {
         })
     }
 
-    /// The diagnostics of every node of `definition` that has `needs`: the validator's, or "not
-    /// available" when none is set.
-    pub fn check(definition: &Definition) -> Vec<Diagnostic> {
-        let validator = *NEEDS_VALIDATOR
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Self::check_with(definition, validator)
+    /// The diagnostics of every node of `definition` that has `needs`: the validator `wiring`
+    /// has, or "not available" when none is set.
+    pub fn check(wiring: &EngineWiring, definition: &Definition) -> Vec<Diagnostic> {
+        Self::check_with(definition, wiring.needs_validator())
     }
 
-    /// [`NodeNeeds::check`] with `validator` instead of the one set in this process: "not
-    /// available" when it is `None`.
+    /// [`NodeNeeds::check`] with `validator` instead of the one a wiring has: "not available"
+    /// when it is `None`.
     pub fn check_with(
         definition: &Definition,
         validator: Option<NeedsValidator>,

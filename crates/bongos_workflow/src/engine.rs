@@ -529,11 +529,12 @@ impl WorkflowEngine {
     /// [`Self::new`] whose runners read `wiring`.
     pub fn with_wiring(dirs: LayerDirs, wiring: Arc<crate::extensions::EngineWiring>) -> Self {
         let inputs = RunnerInputs::default();
-        let lifecycle = Lifecycle::new(
+        let mut lifecycle = Lifecycle::new(
             Box::new(AppRunner::with_wiring(inputs.clone(), wiring.clone())) as EngineRunner,
             Box::new(GitWorktrees::system()),
             WorkflowsSettings::default(),
         );
+        lifecycle.set_wiring(wiring.clone());
         let mut engine = Self::with_lifecycle(dirs, lifecycle);
         engine.inputs = inputs;
         engine.wiring = wiring;
@@ -1643,9 +1644,14 @@ impl WorkflowEngine {
         }))
     }
 
+    /// Who judges the nodes' `needs` in this engine.
+    pub fn needs_judge(&self) -> crate::definitions::NeedsJudge {
+        self.wiring.needs_judge()
+    }
+
     /// Checks the definition `name`, or every definition with no name.
     pub fn validate(&self, name: Option<&str>) -> Result<Report, DefinitionError> {
-        definitions::validate_definitions(&self.dirs, name)
+        definitions::validate_definitions(&self.dirs, name, self.wiring.needs_judge())
     }
 
     /// [`Self::validate`] over `dirs`, such as the layers [`Self::dirs_for`] built, under
@@ -1657,7 +1663,7 @@ impl WorkflowEngine {
         context: &ValidationContext,
         rules: &bongos_project_repo::DefinitionRuleSet,
     ) -> Result<Report, DefinitionError> {
-        definitions::validate_definitions_in(dirs, name, context, rules)
+        definitions::validate_definitions_in(dirs, name, context, rules, self.wiring.needs_judge())
     }
 
     /// Creates a definition in the profile layer from the minimal template, or with `template`
@@ -4193,6 +4199,8 @@ pub(crate) struct AppChecks {
     mcp_exclude: Vec<String>,
     /// `work.repositories` and the project's declarations, for `task.merge_method`.
     repositories: Vec<bongos_work::settings::Repository>,
+    /// Who judges the nodes' `needs`: the engine wiring's validator when the checks were read.
+    needs: crate::definitions::NeedsJudge,
 }
 
 impl AppChecks {
@@ -4220,6 +4228,7 @@ impl AppChecks {
             mcp,
             mcp_exclude,
             repositories: Vec::new(),
+            needs: crate::definitions::NeedsJudge::Exactly(None),
         }
     }
 
@@ -4239,13 +4248,19 @@ impl AppChecks {
         let repositories = known_repositories(cx);
         let settings = WorkflowsSettings::get_global(cx);
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        let wiring = EngineExtensions::try_read(cx).map(|extensions| extensions.wiring.clone());
         Self {
             agents,
             python: settings.programs.python.clone(),
             env,
             repositories,
+            needs: wiring
+                .as_ref()
+                .map_or(crate::definitions::NeedsJudge::Exactly(None), |wiring| {
+                    wiring.needs_judge()
+                }),
             ..Self::from_cache(
-                settings.validation_context(),
+                settings.validation_context_with(wiring.and_then(|wiring| wiring.spread_limit())),
                 cache,
                 &cwd,
                 Instant::now(),
@@ -4276,6 +4291,10 @@ impl StartChecks for AppChecks {
 
     fn validation(&self) -> ValidationContext {
         self.validation.clone()
+    }
+
+    fn needs_judge(&self) -> crate::definitions::NeedsJudge {
+        self.needs
     }
 
     fn merge_method(&self, tree: &WorkTree, task_id: &str) -> Option<String> {

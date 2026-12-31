@@ -16,7 +16,7 @@ use crate::definitions::{
     DEFAULT_NAME, DefinitionError, ShippedFile, definition_path, materialize, new_definition,
     next_free_name, profile_dir, profile_layer_dir, project_layer_dir, shipped_dir,
     validate_definitions, validate_definitions_from, validate_definitions_in,
-    validate_project_definitions_from,
+    validate_project_definitions_judging,
 };
 
 /// A definition whose only node routes to a node that does not exist, so validate reports an
@@ -113,7 +113,12 @@ fn materializing_writes_missing_files_and_never_overwrites() {
 fn validate_lists_the_errors_of_a_fixture_with_node_and_line() {
     let temp = TempDir::new().unwrap();
     write_definition(temp.path(), "broken", BROKEN);
-    let report = validate_definitions(&profile_only(temp.path()), None).unwrap();
+    let report = validate_definitions(
+        &profile_only(temp.path()),
+        None,
+        crate::definitions::NeedsJudge::Exactly(None),
+    )
+    .unwrap();
 
     assert_eq!(report.definitions.len(), 1);
     let definition = &report.definitions[0];
@@ -159,7 +164,12 @@ fn validate_reports_a_file_that_does_not_parse_and_duplicate_names() {
     );
     write_definition(temp.path(), "one", BROKEN);
     write_definition(temp.path(), "two", BROKEN);
-    let report = validate_definitions(&profile_only(temp.path()), None).unwrap();
+    let report = validate_definitions(
+        &profile_only(temp.path()),
+        None,
+        crate::definitions::NeedsJudge::Exactly(None),
+    )
+    .unwrap();
     let text = report.render();
     assert!(
         report
@@ -184,10 +194,19 @@ fn validate_one_by_name_and_unknown_names() {
     let temp = TempDir::new().unwrap();
     write_definition(temp.path(), "broken", BROKEN);
     let dirs = profile_only(temp.path());
-    let report = validate_definitions(&dirs, Some("broken")).unwrap();
+    let report = validate_definitions(
+        &dirs,
+        Some("broken"),
+        crate::definitions::NeedsJudge::Exactly(None),
+    )
+    .unwrap();
     assert_eq!(report.definitions.len(), 1);
     assert!(matches!(
-        validate_definitions(&dirs, Some("missing")),
+        validate_definitions(
+            &dirs,
+            Some("missing"),
+            crate::definitions::NeedsJudge::Exactly(None)
+        ),
         Err(DefinitionError::NotFound(_))
     ));
 }
@@ -195,7 +214,12 @@ fn validate_one_by_name_and_unknown_names() {
 #[test]
 fn no_definitions_render_a_plain_line() {
     let temp = TempDir::new().unwrap();
-    let report = validate_definitions(&profile_only(temp.path()), None).unwrap();
+    let report = validate_definitions(
+        &profile_only(temp.path()),
+        None,
+        crate::definitions::NeedsJudge::Exactly(None),
+    )
+    .unwrap();
     assert_eq!(report.render(), "No workflow definitions found.\n");
     assert_eq!(report.error_count(), 0);
 }
@@ -210,7 +234,12 @@ fn new_writes_the_minimal_template_and_it_validates_clean() {
     assert_eq!(created.file, created.dir.join(DEFINITION_FILE));
     assert!(created.file.is_file());
 
-    let report = validate_definitions(&profile_only(&profile), None).unwrap();
+    let report = validate_definitions(
+        &profile_only(&profile),
+        None,
+        crate::definitions::NeedsJudge::Exactly(None),
+    )
+    .unwrap();
     assert_eq!(report.definitions.len(), 1);
     assert_eq!(report.definitions[0].name, "Ship the thing");
     assert_eq!(report.error_count(), 0, "{}", report.render());
@@ -280,8 +309,12 @@ fn new_refuses_bad_names_existing_names_and_directories_and_never_overwrites() {
 
     // A name that needs quoting still yields a definition that parses back to the same name.
     let quoted = new_definition(Some(&profile), Some("say \"hi\" \\ there")).unwrap();
-    let report =
-        validate_definitions(&profile_only(&profile), Some("say \"hi\" \\ there")).unwrap();
+    let report = validate_definitions(
+        &profile_only(&profile),
+        Some("say \"hi\" \\ there"),
+        crate::definitions::NeedsJudge::Exactly(None),
+    )
+    .unwrap();
     assert_eq!(report.error_count(), 0, "{}", report.render());
     assert_eq!(quoted.name, "say \"hi\" \\ there");
 }
@@ -351,6 +384,7 @@ fn a_lowered_ceiling_setting_changes_the_verdict() {
         None,
         &default,
         &bongos_project_repo::DefinitionRuleSet::new(),
+        crate::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     assert_eq!(report.error_count(), 0, "{}", report.render());
@@ -367,6 +401,7 @@ fn a_lowered_ceiling_setting_changes_the_verdict() {
         None,
         &lowered,
         &bongos_project_repo::DefinitionRuleSet::new(),
+        crate::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     assert_eq!(report.error_count(), 1, "{}", report.render());
@@ -385,7 +420,12 @@ fn a_project_definition_overrides_a_shipped_one_of_the_same_name() {
         project: Some(project.clone()),
         ..LayerDirs::default()
     };
-    let report = validate_definitions(&dirs, Some("turns")).unwrap();
+    let report = validate_definitions(
+        &dirs,
+        Some("turns"),
+        crate::definitions::NeedsJudge::Exactly(None),
+    )
+    .unwrap();
     assert_eq!(report.definitions[0].layer, Layer::Project);
     assert_eq!(report.definitions[0].dir, project.join("turns"));
 }
@@ -437,6 +477,7 @@ fn validation_hooks_add_their_diagnostics_to_workflow_validate() {
         None,
         &ValidationContext::default(),
         &rules,
+        crate::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     let hooked = report
@@ -487,8 +528,14 @@ fn two_loads_of_one_definition_give_equal_nodes_with_the_schema_stored() {
         dir,
         overrides: Vec::new(),
     };
-    let load =
-        || crate::definitions::check_parsed_in(&resolved, ValidationContext::default(), |_, _| {});
+    let load = || {
+        crate::definitions::check_parsed_in(
+            &resolved,
+            ValidationContext::default(),
+            crate::definitions::NeedsJudge::Exactly(None),
+            |_, _| {},
+        )
+    };
     let (first_report, first) = load();
     let (_, second) = load();
     assert!(first_report.load_error.is_none());
@@ -568,6 +615,7 @@ fn a_filesystem_source_and_a_memory_source_give_equal_reports() {
         None,
         &context,
         &bongos_project_repo::DefinitionRuleSet::new(),
+        crate::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     let from_memory = validate_definitions_from(
@@ -575,6 +623,7 @@ fn a_filesystem_source_and_a_memory_source_give_equal_reports() {
         None,
         &context,
         &bongos_project_repo::DefinitionRuleSet::new(),
+        crate::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     assert_eq!(from_disk, from_memory);
@@ -591,6 +640,7 @@ fn an_output_schema_document_that_exists_only_in_memory_validates() {
         Some("triage"),
         &context,
         &bongos_project_repo::DefinitionRuleSet::new(),
+        crate::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     assert_eq!(report.error_count(), 0, "{}", report.render());
@@ -611,11 +661,12 @@ fn a_project_definition_naming_the_retired_agent_is_one_error_on_its_node() {
         RESULT_SCHEMA.to_string(),
     );
     let context = ValidationContext::default().with_machine(github_installed());
-    let report = validate_project_definitions_from(
+    let report = validate_project_definitions_judging(
         &crate::memory_source::MemorySource::new(&files),
         None,
         &context,
         &bongos_project_repo::DefinitionRuleSet::new(),
+        crate::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     assert_eq!(report.definitions.len(), 1, "{}", report.render());
@@ -638,6 +689,7 @@ fn a_missing_prompt_file_is_reported_with_its_line() {
         None,
         &context,
         &bongos_project_repo::DefinitionRuleSet::new(),
+        crate::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     let diagnostics = &report.definitions[0].diagnostics;
@@ -658,6 +710,7 @@ fn an_mcp_server_problem_follows_the_machine_part() {
             None,
             context,
             &bongos_project_repo::DefinitionRuleSet::new(),
+            crate::definitions::NeedsJudge::Exactly(None),
         )
         .unwrap()
         .render()
@@ -684,6 +737,7 @@ fn no_file_is_read_twice_in_one_validation() {
         None,
         &context,
         &bongos_project_repo::DefinitionRuleSet::new(),
+        crate::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     assert!(files.reads() > 0);
@@ -747,6 +801,7 @@ fn source_hooks_see_the_workflows_folder_but_not_the_lane_table() {
         Some("triage"),
         &ValidationContext::default().with_machine(github_installed()),
         &rules,
+        crate::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     let messages: Vec<&str> = report.definitions[0]
@@ -778,6 +833,7 @@ fn a_refusal_text_is_the_same_through_the_source_path() {
         Some("broken"),
         &ValidationContext::default(),
         &bongos_project_repo::DefinitionRuleSet::new(),
+        crate::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     let from_source = validate_definitions_from(
@@ -785,6 +841,7 @@ fn a_refusal_text_is_the_same_through_the_source_path() {
         Some("broken"),
         &ValidationContext::default(),
         &bongos_project_repo::DefinitionRuleSet::new(),
+        crate::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     assert_eq!(
@@ -797,6 +854,7 @@ fn a_refusal_text_is_the_same_through_the_source_path() {
         Some("nope"),
         &ValidationContext::default(),
         &bongos_project_repo::DefinitionRuleSet::new(),
+        crate::definitions::NeedsJudge::Exactly(None),
     );
     assert!(matches!(missing, Err(DefinitionError::NotFound(_))));
 }
@@ -821,7 +879,12 @@ fn check_parsed_in_reports_one_rule_for_one_files_mistake() {
         branch_files: true,
         ..ValidationContext::default()
     };
-    let (report, definition) = crate::definitions::check_parsed_in(&resolved, base, |_, _| {});
+    let (report, definition) = crate::definitions::check_parsed_in(
+        &resolved,
+        base,
+        crate::definitions::NeedsJudge::Exactly(None),
+        |_, _| {},
+    );
     assert!(definition.is_some());
     assert!(report.load_error.is_none());
     assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);

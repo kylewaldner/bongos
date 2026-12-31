@@ -1927,6 +1927,14 @@ impl HealCheckWork for RepoHealCheck {
         }
     }
 
+    fn validate(&self, copy: &Path, dir: &str) -> Vec<String> {
+        let needs = self.0.engine().map_or(
+            bongos_workflow::definitions::NeedsJudge::Exactly(None),
+            |engine| engine.needs_judge(),
+        );
+        crate::heal_check::validate_in_copy(copy, dir, needs)
+    }
+
     fn context(&self, run: &str, copy: &Path) -> Result<CheckContext, String> {
         let (project, repo) = self.project_of(run)?;
         let commit = shown_commit(&repo)?;

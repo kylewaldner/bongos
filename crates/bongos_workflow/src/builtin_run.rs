@@ -27,7 +27,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bongos_workflow_model::unsandboxed;
@@ -76,26 +76,10 @@ const ENGINE_ONLY_FALLBACK: &[&str] = &[
     "ACTIONS_RESULTS_URL",
 ];
 
-/// The engine-only secrets the open project declares (its project, wake and Actions token
-/// names), kept current by the crate that reads the hosted settings
-/// ([`set_engine_only_secrets`]).
-static ENGINE_ONLY: RwLock<BTreeSet<String>> = RwLock::new(BTreeSet::new());
-
-/// Sets the declared engine-only secrets a `wait` node refuses in `with.env`, besides the fixed
-/// ones; an empty name is ignored. A later call replaces the earlier names.
-pub fn set_engine_only_secrets(names: impl IntoIterator<Item = String>) {
-    *ENGINE_ONLY.write().unwrap_or_else(PoisonError::into_inner) =
-        names.into_iter().filter(|name| !name.is_empty()).collect();
-}
-
-/// Whether `name` is a variable only the engine may hold: a declared engine-only secret or one
-/// of the fixed names.
-pub fn is_engine_only_secret(name: &str) -> bool {
+/// Whether `name` is one of the fixed variables only the engine may hold; the declared ones are
+/// the wiring's ([`crate::extensions::EngineWiring::is_engine_only_secret`]).
+pub(crate) fn is_fixed_engine_only(name: &str) -> bool {
     ENGINE_ONLY_FALLBACK.contains(&name)
-        || ENGINE_ONLY
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(name)
 }
 
 /// The refusal when a `gh` condition has no host to reach.
@@ -705,7 +689,7 @@ pub struct WaitNode {
     /// says otherwise.
     sandbox_wrap: SandboxWrap,
     /// The declared engine-only secrets `with.env` refuses besides the fixed ones; `None` reads
-    /// the process's set ([`set_engine_only_secrets`]).
+    /// the wiring's set ([`crate::extensions::EngineWiring::set_engine_only_secrets`]).
     engine_only: Option<BTreeSet<String>>,
     /// Where the declared repositories and each repository's `merge_is_ship` are read from.
     wiring: Arc<crate::extensions::EngineWiring>,
@@ -732,7 +716,7 @@ impl WaitNode {
         self
     }
 
-    /// Refuses `names` in `with.env` (besides the fixed names) instead of the process's set.
+    /// Refuses `names` in `with.env` (besides the fixed names) instead of the wiring's set.
     pub fn with_engine_only_secrets(mut self, names: impl IntoIterator<Item = String>) -> Self {
         self.engine_only = Some(names.into_iter().filter(|name| !name.is_empty()).collect());
         self
@@ -741,7 +725,7 @@ impl WaitNode {
     fn refuses_in_env(&self, name: &str) -> bool {
         match &self.engine_only {
             Some(declared) => ENGINE_ONLY_FALLBACK.contains(&name) || declared.contains(name),
-            None => is_engine_only_secret(name),
+            None => self.wiring.is_engine_only_secret(name),
         }
     }
 

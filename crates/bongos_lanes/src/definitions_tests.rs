@@ -148,6 +148,7 @@ fn lanes_a_prompt_naming_a_lane_instance_is_refused_by_line() {
         None,
         &bongos_workflow_model::ValidationContext::default(),
         &rules(),
+        bongos_workflow::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     let errors: Vec<_> = report.definitions[0]
@@ -168,6 +169,7 @@ fn lanes_a_landing_whose_prompt_names_a_lane_instance_is_refused_by_line() {
         &definitions.join("workflows"),
         &["implement".to_string()],
         &[prompt_lane_diagnostics],
+        bongos_workflow::definitions::NeedsJudge::Exactly(None),
     );
     assert_eq!(
         refusals,
@@ -260,6 +262,7 @@ fn lanes_validate_prints_the_hosted_count_warning_and_still_succeeds() {
         None,
         &bongos_workflow_model::ValidationContext::default(),
         &rules(),
+        bongos_workflow::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     assert!(

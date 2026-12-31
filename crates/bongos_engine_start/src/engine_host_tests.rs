@@ -363,7 +363,7 @@ fn the_host_mcp_options_name_a_socket_after_the_host_process() {
         data_dir: temp.path().to_path_buf(),
         custom_data_dir: true,
     };
-    let options = ServerOptions::from_env(dirs.clone(), true);
+    let options = ServerOptions::from_env(dirs.clone(), true, Default::default());
     assert!(options.socket.host);
     assert_eq!(options.socket.pid, std::process::id());
     assert!(!options.chat_seam);
@@ -375,7 +375,7 @@ fn the_host_mcp_options_name_a_socket_after_the_host_process() {
         host_socket_file_name(std::process::id())
     );
     // A window's options are not the host's.
-    let window = ServerOptions::from_env(dirs, false);
+    let window = ServerOptions::from_env(dirs, false, Default::default());
     assert!(!window.socket.host);
     assert!(window.chat_seam);
 }
