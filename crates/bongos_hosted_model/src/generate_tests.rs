@@ -2316,15 +2316,29 @@ fn generate_warm_file_only_with_a_warm_profile() {
 
 #[test]
 fn generate_warm_job_host_calling_steps_hold_the_project_token() {
-    for (plan, files) in [keyed(), keyed_two()] {
+    let (limited_plan, _) = keyed();
+    let limited = generate(&limited_plan.clone().with_cache_limits(true), &options());
+    for (plan, files, places) in [
+        {
+            let (plan, files) = keyed();
+            (plan, files, false)
+        },
+        {
+            let (plan, files) = keyed_two();
+            (plan, files, false)
+        },
+        (limited_plan, limited, true),
+    ] {
         let project = plan.tokens.project.clone().unwrap();
         let warm = &get(&files, WARM_FILE).content;
         assert!(!job_env(warm).contains(&project), "{warm}");
         let line = format!("{project}: ${{{{ secrets.{project} }}}}");
         let mut seen = 0;
+        let mut placed = 0;
         for block in step_blocks(warm) {
             if [
                 "github warm",
+                "github cache-place",
                 "github cache-fit",
                 "github cache-budget",
                 "github cache-prune",
@@ -2333,10 +2347,12 @@ fn generate_warm_job_host_calling_steps_hold_the_project_token() {
             .any(|word| block.contains(word))
             {
                 seen += 1;
+                placed += usize::from(block.contains("github cache-place"));
                 assert!(block.contains(&line), "{block}");
             }
         }
         assert!(seen >= 4, "{seen}");
+        assert!(!places || placed >= 1, "{placed}");
     }
 }
 

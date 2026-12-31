@@ -122,12 +122,12 @@ pub(super) fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
         let place_id = format!("bongos-cache-place-{}", index + 1);
         let places = claims_paths(plan, cache);
         if places {
-            steps.push(cache_place_step(
+            steps.push(host_step(cache_place_step(
                 cache,
                 keyed_index(plan, cache),
                 &place_id,
                 None,
-            ));
+            )));
         }
         steps.extend(keyed_restore_steps(
             cache,
