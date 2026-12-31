@@ -2079,7 +2079,18 @@ impl<R: Runner> Runtime<R> {
         self.release_placed(id);
         self.drop_landings(index);
         self.spread_waiting.retain(|(run, _)| run != id);
-        if let Some(given) = self.given_back.remove(id)
+        self.end_given_back(index);
+        self.runs[index].append(Event::Cancelled);
+        self.hold(index);
+        self.notify_drained();
+        Ok(())
+    }
+
+    /// Takes the give-back of run `index` and, when the run is not over, ends it Failed with the
+    /// give-back's text as failure and note.
+    fn end_given_back(&mut self, index: usize) {
+        let id = self.runs[index].id.clone();
+        if let Some(given) = self.given_back.remove(&id)
             && !self.runs[index].state().is_over()
         {
             let text = given.text();
@@ -2093,10 +2104,6 @@ impl<R: Runner> Runtime<R> {
                 note: Some(text),
             });
         }
-        self.runs[index].append(Event::Cancelled);
-        self.hold(index);
-        self.notify_drained();
-        Ok(())
     }
 
     /// Tells the placement once to give up what of run `id` is placed.
@@ -3191,6 +3198,11 @@ impl<R: Runner> Runtime<R> {
             Command::GiveBack { end, reason, .. } => {
                 let id = self.runs[index].id.clone();
                 self.give_back(&id, "given-back".into(), format!("{end}: {reason}"));
+                // Only a hosted job (it installs a placement) reads the record and cancels the
+                // run; a run with no placement ends itself, the way that cancel would end it.
+                if self.fan_placement.is_none() {
+                    self.end_given_back(index);
+                }
             }
             Command::Spread { fan, keys } => {
                 return (true, self.spread(index, fan, keys, freeze));

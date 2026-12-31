@@ -1632,3 +1632,10 @@ fn changed_with_nothing_pushed_no_record_is_asked_for() {
     assert_eq!(done, GaveBack::default());
     assert!(!fake.calls.iter().any(|call| call.starts_with("changed")));
 }
+
+#[test]
+fn finish_the_given_back_word_round_trips() {
+    let word = crate::finish::class_word(EndClass::GivenBack);
+    assert_eq!(word, "given-back");
+    assert_eq!(crate::finish::parse_class(word), Some(EndClass::GivenBack));
+}

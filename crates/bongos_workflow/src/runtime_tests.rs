@@ -1660,3 +1660,51 @@ fn no_prereq_wait_names_the_run_and_the_key() {
         "run r has no environment wait at review[split=2]#1"
     );
 }
+
+const GIVES_BACK: &str = r#"
+schema = 1
+name = "givesback"
+start = "work"
+
+[nodes.work]
+kind = "agent"
+output = { summary = { type = "text" } }
+routes = [{ to = "later" }]
+
+[ends.done]
+kind = "success"
+
+[ends.later]
+kind = "give_back"
+reason = "no hosted job is free"
+"#;
+
+// A run outside a hosted job has no placement to cancel it, so reaching a give back end ends it.
+#[test]
+fn a_local_run_reaching_a_give_back_end_ends_failed_with_the_given_back_note() {
+    let temp = TempDir::new().unwrap();
+    let mut runner = FakeRunner::new();
+    runner.auto_finish = true;
+    runner.script("work", json!({ "summary": "done" }));
+    let mut runtime = runtime(runner);
+    runtime.add(spec(temp.path(), 1, GIVES_BACK)).unwrap();
+    runtime.tick();
+    runtime.tick();
+    let state = runtime.state(&run_id(1)).unwrap();
+    runtime.tick();
+    let ended = runtime
+        .events(&run_id(1))
+        .unwrap()
+        .iter()
+        .filter(|event| matches!(event, Event::Ended { .. }))
+        .count();
+    assert_eq!(ended, 1, "the run ends once and stays ended");
+    let state = runtime.state(&run_id(1)).unwrap();
+    let (end, failure) = state.ended.clone().expect("the run ended");
+    assert_eq!(end, EndState::Failed);
+    assert_eq!(
+        failure.unwrap().detail,
+        "given back (given-back): later: no hosted job is free"
+    );
+    assert_eq!(runtime.given_back(&run_id(1)), None, "nothing is left to read");
+}
