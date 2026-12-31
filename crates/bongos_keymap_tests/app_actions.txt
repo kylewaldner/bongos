@@ -1,6 +1,10 @@
 bongos::Hide
 bongos::HideOthers
 bongos::Minimize
+bongos::OpenDefaultSettings
+bongos::OpenProjectSettingsFile
+bongos::ShowAll
+bongos::Zoom
 bongos::ToggleFullScreen
 project_tree::Show
 outline::ShowOutline

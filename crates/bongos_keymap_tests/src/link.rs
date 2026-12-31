@@ -139,6 +139,14 @@ stand_ins! {
         HideOthers,
         /// Stands in for the app's action that minimizes the current window.
         Minimize,
+        /// Stands in for the app's action that opens the default settings.
+        OpenDefaultSettings,
+        /// Stands in for the app's action that opens the project settings file.
+        OpenProjectSettingsFile,
+        /// Stands in for the app's action that shows all application windows.
+        ShowAll,
+        /// Stands in for the app's action that zooms the current window.
+        Zoom,
         /// Stands in for the app's action that toggles fullscreen mode.
         ToggleFullScreen,
     ],
@@ -171,6 +179,9 @@ mod tests {
     use super::STAND_INS;
 
     const APP_ACTIONS: &str = include_str!("../app_actions.txt");
+    /// Every action the app menus name, kept equal to the menus by the app's
+    /// `app_menu_actions_txt_is_current`.
+    const APP_MENU_ACTIONS: &str = include_str!("../app_menu_actions.txt");
 
     /// Combinations that fail to load on main today, each with its reason. The list may only
     /// shrink: an entry that loads fails the test until it is removed.
@@ -250,6 +261,17 @@ mod tests {
                 failures.insert(format!("file {path}"), format!("{error:#}"));
             }
         }
+        cx.update(|cx| {
+            for name in APP_MENU_ACTIONS
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+            {
+                if let Err(error) = cx.build_action(name, None) {
+                    failures.insert(format!("app menu action {name}"), format!("{error:#}"));
+                }
+            }
+        });
         let mut problems = Vec::new();
         for (label, reason) in &failures {
             if !EXCEPTIONS.iter().any(|(exception, _)| exception == label) {

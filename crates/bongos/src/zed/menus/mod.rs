@@ -22,6 +22,8 @@ mod notes;
 mod notes_tests;
 #[cfg(test)]
 mod parity_tests;
+#[cfg(test)]
+mod registration_tests;
 mod view;
 mod window;
 mod work;
