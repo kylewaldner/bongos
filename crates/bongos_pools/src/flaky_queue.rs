@@ -20,7 +20,7 @@ use std::future::Future;
 use std::rc::Rc;
 
 use bongos_checks::ChecksError;
-use bongos_checks::flaky_seams::{FlakyItemState, FlakyQueue, ItemRef, Sighting};
+use bongos_checks::flaky_seams::{FlakyQueue, ItemRef, Sighting};
 use bongos_pools_model::{Item, ItemState};
 use gpui::{App, AsyncApp, Global, Task};
 use settings::Settings as _;
@@ -145,7 +145,7 @@ impl FlakyQueue for PoolsFlakyQueue {
                 .unwrap_or_else(|| ItemRef {
                     queue: queue.clone(),
                     id: id.clone(),
-                    state: FlakyItemState::Missing,
+                    state: None,
                     attempts: 0,
                     sightings: 0,
                 }))
@@ -325,22 +325,12 @@ fn seq_of(queue: &str, id: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("{id} is not an item of {queue}"))
 }
 
-pub fn flaky_state(state: ItemState) -> FlakyItemState {
-    match state {
-        ItemState::Open => FlakyItemState::Open,
-        ItemState::Claimed => FlakyItemState::Claimed,
-        ItemState::Done => FlakyItemState::Done,
-        ItemState::Exhausted => FlakyItemState::Exhausted,
-        ItemState::Closed => FlakyItemState::Closed,
-    }
-}
-
 /// `item` as the registry names it.
 pub fn item_ref(item: &Item) -> ItemRef {
     ItemRef {
         queue: item.queue.clone(),
         id: format!("{}#{}", item.queue, item.seq),
-        state: flaky_state(item.state),
+        state: Some(item.state),
         attempts: item.attempts,
         sightings: item.healing.as_ref().map_or(0, |healing| healing.count),
     }

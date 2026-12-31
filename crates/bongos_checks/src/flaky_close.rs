@@ -65,7 +65,7 @@ use gpui::{App, AsyncApp, Context, Task, WeakEntity};
 use crate::engine::{ChecksEngine, Refusal, RunChecksRequest, base_text, tip_trees_of};
 use crate::evidence_store::{scan_records, task_prefix};
 use crate::flaky_file::Filer;
-use crate::flaky_seams::{FlakyItemState, FlakyQueue, FlakyQueueRegistry, ItemRef};
+use crate::flaky_seams::{FlakyQueue, FlakyQueueRegistry, ItemRef};
 use crate::flaky_state::{
     ClosingRow, ClosingSource, SliceOf, WatchRow, delete_closing, delete_watch, get_closing,
     get_watch, put_closing, put_watch, scan_watch, scan_watch_in,
@@ -75,6 +75,7 @@ use crate::settings::TaskChecksSettings;
 use crate::subject::run_of_subject;
 use crate::task_git::TaskGit;
 use crate::trees::TaskTreesRegistry;
+use bongos_pools_model::ItemState;
 
 /// The note of an item whose test cannot be run any more.
 pub const CANNOT_VERIFY: &str =
@@ -257,7 +258,7 @@ impl Closer {
         // The signatures of the `Done` items with an entry: only their watch rows stay.
         let mut watched = BTreeSet::new();
         for (item, signature) in items {
-            if item.state != FlakyItemState::Done {
+            if item.state != Some(ItemState::Done) {
                 continue;
             }
             let entry = master.tests.iter().find(|entry| {
@@ -685,7 +686,7 @@ impl Closer {
         queue: &dyn FlakyQueue,
     ) -> Option<Closing> {
         match queue.item(queue_name, &item.id).await {
-            Ok(now) if now.state == FlakyItemState::Done && now.attempts == row.attempts => None,
+            Ok(now) if now.state == Some(ItemState::Done) && now.attempts == row.attempts => None,
             Ok(_) => {
                 self.drop_closing(state, signature);
                 Some(Closing::Changed)
