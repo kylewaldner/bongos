@@ -637,6 +637,79 @@ fn a_denial_fails_naming_the_tool() {
     assert_eq!(says(denied), "permission denied: Bash");
 }
 
+/// The recorded success stream with its result event changed by `edit`.
+fn success_with(edit: impl Fn(&mut Value)) -> String {
+    fixture("claude-success.jsonl")
+        .lines()
+        .map(|line| match serde_json::from_str::<Value>(line) {
+            Ok(mut event) if event["type"] == "result" => {
+                edit(&mut event);
+                event.to_string()
+            }
+            _ => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn denied_bash(result: &mut Value) {
+    result["permission_denials"] = json!([{ "tool_name": "Bash", "tool_use_id": "toolu_1" }]);
+}
+
+fn classify_stream(stream: &str) -> crate::runner_claude::Outcome {
+    let root = TempDir::new().unwrap();
+    let node = node(&definition(), "triage", root.path(), 1);
+    classify(
+        &key("triage"),
+        &node,
+        "claude",
+        true,
+        stream,
+        "",
+        Exit::Code(0),
+    )
+}
+
+#[test]
+fn a_denial_the_agent_recovered_from_keeps_its_valid_result() {
+    let outcome = classify_stream(&success_with(denied_bash));
+    assert_eq!(
+        outcome.outcome.unwrap(),
+        json!({ "mode": "one-shot", "why": "trivial" })
+    );
+    assert_eq!(outcome.recovered_denials, vec!["Bash".to_string()]);
+
+    // A result with no denial records none.
+    let clean = classify_stream(&fixture("claude-success.jsonl"));
+    assert!(clean.outcome.is_ok());
+    assert!(clean.recovered_denials.is_empty());
+}
+
+#[test]
+fn a_denial_still_fails_a_try_without_a_valid_result() {
+    let streams = [
+        success_with(|result| {
+            denied_bash(result);
+            result["is_error"] = json!(true);
+        }),
+        success_with(|result| {
+            denied_bash(result);
+            result["subtype"] = json!("error_max_turns");
+        }),
+        success_with(|result| {
+            denied_bash(result);
+            result["structured_output"] = json!({ "mode": "unknown" });
+        }),
+    ];
+    for stream in streams {
+        let outcome = classify_stream(&stream);
+        let failure = outcome.outcome.unwrap_err();
+        assert_eq!(failure.reason, FailureReason::PermissionDenied);
+        assert_eq!(failure.detail, "Bash");
+        assert!(outcome.recovered_denials.is_empty());
+    }
+}
+
 #[test]
 fn an_allowed_mcp_server_that_failed_at_init_fails_the_node() {
     // The recorded init event reports the server `broken` as failed.

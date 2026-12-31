@@ -636,7 +636,13 @@ pub struct Outcome {
     pub limit: Option<LimitStop>,
     /// The session the try resumed could not be found or loaded, with what the CLI said.
     pub session_lost: Option<String>,
+    /// The tools the agent was refused in a try that still ended with a valid result: recorded,
+    /// not failed. Empty for any other try.
+    pub recovered_denials: Vec<String>,
 }
+
+/// How a recovered denial is recorded among a finish's refusals, before the tool's name.
+pub const RECOVERED_DENIAL: &str = "permission denied, recovered: ";
 
 /// The runner name a Claude usage limit is recorded under.
 pub const RUNNER_NAME: &str = "claude";
@@ -716,6 +722,7 @@ pub fn classify(
         tokens,
         limit: None,
         session_lost: None,
+        recovered_denials: Vec::new(),
     };
     let fail = |reason: FailureReason, detail: String| {
         done(Err(Failure::new(reason, Some(key.clone()), detail)))
@@ -791,10 +798,13 @@ pub fn classify(
             fix_logged_out(Agent::Claude, command),
         );
     }
-    if let Some(tool) = result
+    // A denial fails a try that ends without a valid result, ahead of the reason it would
+    // otherwise fail with; a valid result the agent reached anyway is kept, with the denials.
+    let denied: Vec<String> = result
         .get("permission_denials")
         .and_then(Value::as_array)
-        .and_then(|denials| denials.first())
+        .into_iter()
+        .flatten()
         .map(|denial| {
             denial
                 .get("tool_name")
@@ -802,9 +812,15 @@ pub fn classify(
                 .unwrap_or("unknown tool")
                 .to_string()
         })
-    {
-        return fail(FailureReason::PermissionDenied, tool);
-    }
+        .collect();
+    let fail = |reason: FailureReason, detail: String| match denied.first() {
+        Some(tool) => fail(FailureReason::PermissionDenied, tool.clone()),
+        None => fail(reason, detail),
+    };
+    let done = |value: Value| Outcome {
+        recovered_denials: denied.clone(),
+        ..done(Ok(value))
+    };
     let subtype = result.get("subtype").and_then(Value::as_str).unwrap_or("");
     let terminal = result
         .get("terminal_reason")
@@ -872,7 +888,7 @@ pub fn classify(
             .into_iter()
             .filter(|(_, value)| !value.is_null())
             .collect();
-        return done(Ok(Value::Object(kept)));
+        return done(Value::Object(kept));
     }
     let (engine, declared): (Map<String, Value>, Map<String, Value>) = value
         .as_object()
@@ -886,7 +902,7 @@ pub fn classify(
             if let Value::Object(fields) = &mut merged {
                 fields.extend(engine.into_iter().filter(|(_, value)| !value.is_null()));
             }
-            done(Ok(merged))
+            done(merged)
         }
         Err(problems) => fail(FailureReason::NodeOutputInvalid, problems),
     }
@@ -1444,7 +1460,18 @@ impl ClaudeRunner {
             session_id: classified
                 .session_id
                 .or_else(|| Some(entry.node.session.id().to_string())),
-            confinement_refusals: settled.refusals,
+            // The tools refused in a try that still ended well are recorded beside the
+            // sandbox's refusals, so the run's log names them.
+            confinement_refusals: settled
+                .refusals
+                .into_iter()
+                .chain(
+                    classified
+                        .recovered_denials
+                        .iter()
+                        .map(|tool| format!("{RECOVERED_DENIAL}{tool}")),
+                )
+                .collect(),
             agent: AgentEnd {
                 tokens: classified.tokens,
                 limit: classified.limit,

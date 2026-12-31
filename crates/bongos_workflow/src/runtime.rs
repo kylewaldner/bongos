@@ -151,8 +151,9 @@ pub struct Finish {
     pub turns: Option<u32>,
     pub elapsed_ms: u64,
     pub session_id: Option<String>,
-    /// The writes the confinement refused, each as the annotation naming the rule; empty for an
-    /// unconfined try.
+    /// The writes the confinement refused, each as the annotation naming the rule, then the tool
+    /// calls an agent was refused in a try that still ended with a valid result; empty for an
+    /// unconfined try with none.
     pub confinement_refusals: Vec<String>,
     /// What an agent's try said beyond its outcome; empty for any other try.
     pub agent: AgentEnd,
