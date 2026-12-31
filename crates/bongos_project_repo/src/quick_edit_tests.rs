@@ -28,8 +28,8 @@ use crate::test_support::{
 };
 use crate::{
     CheckOutcome, LANDING_MARK, LandingEvent, LandingResult, LoadedProject, MasterStatus,
-    NOT_LANDED_MARK, ProjectRepo, QuickEdit, QuickEditStarted, Recovery, STALE_SNAPSHOT, StateOp,
-    check_fresh, written_tasks,
+    NOT_LANDED_MARK, ProjectRepo, QuickEdit, QuickEditStarted, Recovery, StateOp, check_fresh,
+    written_tasks,
 };
 
 pub(crate) type Landing = Fuse<BoxFuture<'static, anyhow::Result<LandingResult>>>;
@@ -580,7 +580,15 @@ fn a_write_through_a_stale_snapshot_is_refused() {
 
     let change = rename("l1", "Something else")(&stale, &keyboard()).unwrap();
     let error = check_fresh(&stale, &change, &loaded.definitions()).unwrap_err();
-    assert!(error.ends_with(STALE_SNAPSHOT), "{error}");
+    assert!(
+        matches!(error, crate::RepoError::StaleSnapshot { .. }),
+        "{error:?}"
+    );
+    let goal = stale.task_by_id("l1").unwrap().named_goal();
+    assert_eq!(
+        error.to_string(),
+        format!("{goal} changed since it was read; try again")
+    );
     // A task the newer commit did not change is still writable from that snapshot.
     let change = rename("l2", "Monthly")(&stale, &keyboard()).unwrap();
     check_fresh(&stale, &change, &loaded.definitions()).unwrap();
@@ -990,7 +998,14 @@ fn a_project_write_through_a_stale_snapshot_is_refused() {
     // the archive.
     let change = archive(&stale, &keyboard()).unwrap();
     let error = check_fresh(&stale, &change, &loaded.definitions()).unwrap_err();
-    assert_eq!(error, format!("the project {STALE_SNAPSHOT}"));
+    assert!(
+        matches!(error, crate::RepoError::StaleSnapshot { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "the project changed since it was read; try again"
+    );
     // From the fresh snapshot the project file is writable.
     let fresh = loaded.work_tree().unwrap();
     let change = commands::project_unarchive(&fresh, &keyboard(), &slug).unwrap();

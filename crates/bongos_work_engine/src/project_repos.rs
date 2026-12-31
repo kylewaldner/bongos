@@ -440,7 +440,8 @@ impl DefinitionWriter for RepoWriter {
                         "the project is still loading; try again".to_string(),
                     ));
                 };
-                check_fresh(tree, &change, &definitions).map_err(WriteError::Refused)?;
+                check_fresh(tree, &change, &definitions)
+                    .map_err(|error| WriteError::Refused(error.to_string()))?;
                 // A proposal's working copy is named for it, and nobody's marker approves it:
                 // the person approves it afterwards with `project: approve`, an agent's waits
                 // for the approval hooks.
