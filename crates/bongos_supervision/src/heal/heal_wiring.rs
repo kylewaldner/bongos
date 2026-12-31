@@ -385,7 +385,7 @@ impl HealContext {
             .map(|settings| settings.watch.estimate_params());
         shared.thresholds = settings
             .as_ref()
-            .map(|settings| crate::watch_thresholds(&settings.watch, 0, 0));
+            .map(|settings| settings.watch.thresholds(crate::WatchContext::default()));
         shared.app_heal = settings
             .as_ref()
             .map(|settings| app_heal(&settings.heal))

@@ -28,7 +28,7 @@ use bongos_supervision::watch::watcher_host::{
 };
 use bongos_supervision::watch::watcher_reader::VerifiedDefinitions;
 use bongos_supervision::watch::watcher_scripts::ProgramScripts;
-use bongos_supervision::{SupervisionSettings, watch_thresholds};
+use bongos_supervision::{SupervisionSettings, WatchContext};
 use bongos_unattended::UnattendedRunsSettings;
 use bongos_unattended::mounts::{MountCheck, SystemMounts, expected_present};
 use bongos_workflow::process::{ProcessRecord, record_alive};
@@ -220,11 +220,6 @@ pub fn run(project_id: String) -> ! {
         let lanes = LanesSettings::get_global(cx).host.clone();
         init_log(&project_id, lanes.log_max_bytes);
         UnattendedRunsSettings::register(cx);
-        let long_hours = UnattendedRunsSettings::get_global(cx)
-            .waits
-            .long
-            .num_hours()
-            .max(0) as u64;
         let dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
         let location = match find_location(&project_id, dirs.locations.as_deref()) {
             Ok(location) => location,
@@ -239,11 +234,7 @@ pub fn run(project_id: String) -> ! {
         let started = Started {
             location,
             config: HostConfig {
-                thresholds: watch_thresholds(
-                    &supervision.watch,
-                    lanes.handover_timeout.as_secs(),
-                    long_hours,
-                ),
+                thresholds: supervision.watch.thresholds(WatchContext::from_app(cx)),
                 script_timeout: supervision.watch.script,
                 pid,
                 start_time: bongos_workflow::process::start_time(pid).unwrap_or(0),
