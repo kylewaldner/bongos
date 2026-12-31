@@ -30,7 +30,7 @@ VERB_ALLOWED = {
 }
 
 # The crates of the exit-code table: lanes, hosted setup, engine command line, engine start,
-# authority command line and the engine host. crates/cli is excluded.
+# authority command line, the engine host, and the hosted and headless crates. crates/cli is excluded.
 EXIT_CRATES = (
     "bongos_lanes",
     "bongos_hosted_setup",
@@ -38,6 +38,8 @@ EXIT_CRATES = (
     "bongos_engine_start",
     "bongos_authority",
     "bongos_engine_host",
+    "bongos_hosted",
+    "bongos_headless",
 )
 EXIT_LITERAL = re.compile(
     r"\bcode\s*:\s*\d+\b"
@@ -71,7 +73,8 @@ def production_files(root):
                 yield rel, drop_inline_tests("".join(strip_comment(l) for l in handle))
 
 
-INLINE_TESTS = re.compile(r"^#\[cfg\(test\)\]\n(?:mod \w+ \{\n.*?\n\}\n)", re.M | re.S)
+# The block ends at the first column-0 `}` after the `mod x {` line (an empty block included).
+INLINE_TESTS = re.compile(r"^#\[cfg\(test\)\]\nmod \w+ \{\n(?:.*?\n)??\}\n", re.M | re.S)
 
 
 def drop_inline_tests(text):
@@ -94,9 +97,9 @@ def host_manifest_hits(root):
             line = strip_comment(raw.replace("#", "//", 1) if "#" in raw else raw).strip()
             if line.startswith("["):
                 table = line
-            elif "dependencies" in table and re.match(r"bongos_engine_cli\b", line):
-                hits.append((HOST_MANIFEST, number))
-            elif re.match(r"\[.*dependencies\.bongos_engine_cli\]", line):
+                if re.match(r"\[.*dependencies\.\s*\"?bongos_engine_cli\"?\s*\]", line):
+                    hits.append((HOST_MANIFEST, number))
+            elif "dependencies" in table and re.match(r"\"?bongos_engine_cli\b", line):
                 hits.append((HOST_MANIFEST, number))
     return hits
 

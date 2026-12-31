@@ -1,5 +1,5 @@
 # Ceilings of script/bongos/engine-protocol-check, lines `<rule> <max>: <reason>`. A count above its ceiling fails; a count below
 # it passes and prints the number to record here, so a ceiling only goes down.
 # exit_literal counts exit-code literals in the crates bongos_lanes, bongos_hosted_setup, bongos_engine_cli, bongos_engine_start,
-# bongos_authority and bongos_engine_host (crates/cli is excluded).
+# bongos_authority, bongos_engine_host, bongos_hosted and bongos_headless (crates/cli is excluded).
 exit_literal 4: the github read words in crates/bongos_lanes/src/github_host.rs still end through ReadExit::message(1, ..), ReadExit::message(2, ..) and two `code: 1` results instead of ExitClass

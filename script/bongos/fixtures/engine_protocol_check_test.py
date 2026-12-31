@@ -65,6 +65,20 @@ class EngineProtocolCheckTest(unittest.TestCase):
         self.write({"crates/bongos_engine_host/Cargo.toml": "[dependencies]\nbongos_engine_cli = { path = \"../x\" }\n"})
         self.assert_fails("host_dependency")
 
+    def test_the_command_line_as_a_dependency_table_fails(self):
+        for header in ("[dependencies.bongos_engine_cli]", "[target.'cfg(unix)'.dependencies.bongos_engine_cli]"):
+            with self.subTest(header=header):
+                self.write({"crates/bongos_engine_host/Cargo.toml": f'{header}\npath = "../x"\n'})
+                self.assert_fails("host_dependency")
+
+    def test_the_command_line_in_a_target_dependencies_table_fails(self):
+        self.write({"crates/bongos_engine_host/Cargo.toml": "[target.'cfg(unix)'.dependencies]\nbongos_engine_cli.workspace = true\n"})
+        self.assert_fails("host_dependency")
+
+    def test_an_empty_inline_test_module_does_not_hide_production_code(self):
+        self.write({"crates/bongos_engine_host/src/q.rs": "#[cfg(test)]\nmod tests {\n}\nfn m() { fail(8); }\n"})
+        self.assert_fails("exit_literal")
+
     def test_a_hand_built_hello_or_request_fails(self):
         for word in ("hello", "request"):
             with self.subTest(word=word):

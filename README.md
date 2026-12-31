@@ -4715,7 +4715,7 @@ Run them with `BONGOS_TEST_FILTER=row_guard script/bongos/test settings_ui`.
 | Path | What |
 |---|---|
 | `crates/bongos_core/` | Helpers the bongos crates share: atomic file writes, ids, paths, cancel token, clocks and time formatters, process identity, lock files and JSON lines. |
-| `crates/bongos_engine_protocol/` | The engine host's protocol: the hello and request messages, the `github` verbs, command output, exit classes, and the typed client and server that speak them. |
+| `crates/bongos_engine_protocol/` | The engine host's protocol: the hello and request wire messages, command output, exit classes, and the typed client that speaks them (the `github` verb types are in `crates/bongos_hosted_model/`). |
 | `script/bongos/` | Build, test and smoke scripts, and the workspace environment. |
 | `assets/sources/` | The sources of generated files: `settings/` (sections of `default.json`) and `keymaps/` (the macOS Emacs keymap's edits). |
 | `docs/` | Generated reference pages, such as the keybindings of each profile. |

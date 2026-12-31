@@ -118,13 +118,13 @@ The guard `script/bongos/core-helpers-check` fails on a new copy of one of these
 
 # Engine protocol
 
-`crates/bongos_engine_protocol` holds the wire types of the engine host's protocol, free of the host's own dependencies, and the typed client and server that speak them:
+`crates/bongos_engine_protocol` holds the wire types of the engine host's protocol, free of the host's own dependencies, and the typed client that speaks them:
 
-* The wire messages: the `hello` and the `request`, with `GithubVerb` and `GithubRequest` for the `github` verbs.
+* The wire messages: the `hello` and the `request` (`ServerMessage` and the rest of `wire`). The `github` verb types, `GithubVerb` and `GithubRequest`, live in `crates/bongos_hosted_model/src/github_request.rs`.
 * `CommandOutput` (what a command prints and returns) and `ExitClass` (the exit codes of the command line).
 * The typed client (`client`, Unix only) and the host file, locations and records list the CLI and the host share.
 
-Engine hosts speak the typed protocol only. Do not hand-build `"message": "hello"` or `"message": "request"` JSON, and do not read `payload["verb"]` outside the crate. `bongos_engine_host` does not depend on `bongos_engine_cli`. Exit-code literals in the CLI crates stay under their ceilings: use `ExitClass`.
+Engine hosts speak the typed protocol only. Do not hand-build `"message": "hello"` or `"message": "request"` JSON, and do not read `payload["verb"]` (with `.as_str`, `==` or `!=`) outside the crate, except in the spots the guard allowlists. `bongos_engine_host` does not depend on `bongos_engine_cli`. Exit-code literals in the CLI crates stay under their ceilings: use `ExitClass`.
 
 The guards `script/bongos/engine-protocol-check` and `script/bongos/engine-protocol-ceilings` fail on a new copy of one of these; `script/bongos/check` runs them.
 
