@@ -2662,17 +2662,25 @@ pub(crate) mod real {
     /// How long a host started from a checkout may wait for the checkout to be ready before
     /// naming itself: `READINESS_TIMEOUT` in `bongos_engine_host::checkout` (kept equal by hand).
     pub(crate) const CHECKOUT_READINESS_LIMIT: Duration = Duration::from_secs(120);
-    /// What a checkout start waits beyond the host's own limits, for its process start and the
-    /// rest of its start.
-    const CHECKOUT_START_MARGIN: Duration = Duration::from_secs(30);
+    /// How long the host may take to open the project once the checkout is ready:
+    /// `OPEN_TIMEOUT` in `bongos_engine_start::engine_host`. It must be kept equal to that by
+    /// hand, as this crate does not depend on it.
+    pub(crate) const CHECKOUT_OPEN_LIMIT: Duration = Duration::from_secs(120);
+    /// What a checkout start waits beyond the host's own limits, for its process start, git
+    /// time and the rest of its start.
+    const CHECKOUT_START_MARGIN: Duration = Duration::from_secs(60);
 
     /// How long a start waits for the host to become the live writer: the setting (or
-    /// [`DEFAULT_START_TIMEOUT`]); for a host started from a checkout, at least what that host
-    /// may take before naming itself, its probe and readiness limits and a margin.
+    /// [`DEFAULT_START_TIMEOUT`], the handover wait); for a host started from a checkout, that
+    /// wait plus what the host may take before naming itself: its probe, readiness and project
+    /// open limits, and a margin.
     pub(crate) fn host_start_wait(setting: Option<Duration>, checkout: bool) -> Duration {
         let wait = setting.unwrap_or(DEFAULT_START_TIMEOUT);
         if checkout {
-            wait.max(CHECKOUT_PROBE_LIMIT + CHECKOUT_READINESS_LIMIT + CHECKOUT_START_MARGIN)
+            wait + CHECKOUT_PROBE_LIMIT
+                + CHECKOUT_OPEN_LIMIT
+                + CHECKOUT_READINESS_LIMIT
+                + CHECKOUT_START_MARGIN
         } else {
             wait
         }
@@ -3181,6 +3189,13 @@ pub(crate) mod real {
                 }
             }
             if Instant::now() >= deadline {
+                // The host may have named itself since the last check.
+                if let Some((file, true)) = host_file(project)
+                    && file.moving.is_none()
+                    && (!hand_over || file.mode == HostMode::Host)
+                {
+                    return Ok(writer_of(&file));
+                }
                 // A host left running would contend with the next start for the writer.
                 stop_host(&mut child);
                 return Err(failure(format!(

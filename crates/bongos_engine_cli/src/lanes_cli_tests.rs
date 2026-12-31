@@ -824,20 +824,22 @@ fn a_real_host_that_exits_at_start_has_its_reason_in_the_error() {
 #[test]
 fn a_checkout_start_waits_for_the_hosts_probe_and_readiness_limits() {
     use crate::lanes_cli::real::{
-        CHECKOUT_PROBE_LIMIT, CHECKOUT_READINESS_LIMIT, DEFAULT_START_TIMEOUT, host_start_wait,
+        CHECKOUT_OPEN_LIMIT, CHECKOUT_PROBE_LIMIT, CHECKOUT_READINESS_LIMIT,
+        DEFAULT_START_TIMEOUT, host_start_wait,
     };
     use std::time::Duration;
 
-    let limits = CHECKOUT_PROBE_LIMIT + CHECKOUT_READINESS_LIMIT;
+    let limits = CHECKOUT_PROBE_LIMIT + CHECKOUT_OPEN_LIMIT + CHECKOUT_READINESS_LIMIT;
     assert_eq!(host_start_wait(None, false), DEFAULT_START_TIMEOUT);
     assert_eq!(
         host_start_wait(Some(Duration::from_secs(5)), false),
         Duration::from_secs(5)
     );
-    assert!(host_start_wait(None, true) > limits);
-    assert!(host_start_wait(Some(Duration::from_secs(5)), true) > limits);
+    assert!(host_start_wait(None, true) > limits + DEFAULT_START_TIMEOUT);
+    assert!(host_start_wait(Some(Duration::from_secs(5)), true) > limits + Duration::from_secs(5));
+    // The handover wait is added to what the host may take, not absorbed by it.
     assert_eq!(
-        host_start_wait(Some(Duration::from_secs(1000)), true),
+        host_start_wait(Some(Duration::from_secs(1000)), true) - host_start_wait(Some(Duration::from_secs(0)), true),
         Duration::from_secs(1000)
     );
 }
@@ -880,19 +882,14 @@ fn a_host_that_does_not_start_in_time_is_killed() {
         failure.message
     );
     let script_name = script.to_string_lossy().into_owned();
-    let pid = std::fs::read_to_string(root.join("pid")).ok();
+    // A process whose command line names the script (a reaped or zombie process has none, and
+    // a reused pid does not run the script).
     let running = || {
-        // A process that still runs the script, or the script's pid not yet reaped.
-        let pid_present = pid
-            .as_ref()
-            .is_some_and(|pid| Path::new(&format!("/proc/{}", pid.trim())).exists());
-        pid_present
-            || std::fs::read_dir("/proc").unwrap().any(|entry| {
-                let Ok(entry) = entry else { return false };
-                std::fs::read(entry.path().join("cmdline")).is_ok_and(|cmdline| {
-                    String::from_utf8_lossy(&cmdline).contains(script_name.as_str())
-                })
-            })
+        std::fs::read_dir("/proc").unwrap().any(|entry| {
+            let Ok(entry) = entry else { return false };
+            std::fs::read(entry.path().join("cmdline"))
+                .is_ok_and(|cmdline| String::from_utf8_lossy(&cmdline).contains(script_name.as_str()))
+        })
     };
     // A hang guard: the host should already be gone when the error returns.
     let bound = std::time::Instant::now() + std::time::Duration::from_secs(10);
