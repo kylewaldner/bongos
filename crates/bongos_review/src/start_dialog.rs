@@ -35,7 +35,7 @@ use workspace::{ModalView, Workspace};
 
 use crate::settings::ReviewSettings;
 use crate::store::PrData;
-use crate::submit::outline_button;
+use crate::submit_dialog::outline_button;
 use crate::view::{ReviewView, base_label, stacked_parent};
 
 /// The label of the row that starts no workflow.
@@ -311,7 +311,7 @@ pub struct StartDialog {
 
 impl ModalView for StartDialog {
     fn scrim(&self) -> Option<gpui::Hsla> {
-        Some(gpui::black().opacity(crate::submit::DIALOG_SCRIM_OPACITY))
+        Some(gpui::black().opacity(crate::submit_dialog::DIALOG_SCRIM_OPACITY))
     }
 }
 
