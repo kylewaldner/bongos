@@ -5,132 +5,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bongos_git::testing::{hostile_child, in_hostile_child, passed};
-use bongos_review_model::{FileStatus, PrKey, parse_pr_ref};
+use bongos_review_model::FileStatus;
 use bongos_test_support::git::{Isolation, TempRepo};
 
 use crate::objects::{
     Blob, DiffBase, FetchRequest, ObjectStore, ObjectsError, ReviewRef, Store, review_ref,
 };
 
-pub(crate) const PR: u64 = 2;
-
-pub(crate) struct Fixture {
-    repo: TempRepo,
-}
-
-impl Fixture {
-    pub(crate) fn new() -> Self {
-        // The repository's work tree is the seed; the bare remote and mirrors sit beside it.
-        let fixture = Self {
-            repo: TempRepo::new(),
-        };
-        std::fs::create_dir_all(fixture.remote().parent().unwrap()).unwrap();
-        fixture.git(
-            fixture.root(),
-            &[
-                "init",
-                "--bare",
-                "-b",
-                "main",
-                fixture.remote().to_str().unwrap(),
-            ],
-        );
-        for (key, value) in [
-            ("uploadpack.allowFilter", "true"),
-            ("uploadpack.allowAnySHA1InWant", "true"),
-        ] {
-            fixture.git(&fixture.remote(), &["config", key, value]);
-        }
-        fixture
-    }
-
-    fn root(&self) -> &Path {
-        self.repo.path().parent().unwrap()
-    }
-
-    pub(crate) fn envs(&self) -> Vec<(&'static str, String)> {
-        let mut envs: Vec<(&'static str, String)> = self
-            .repo
-            .env()
-            .into_iter()
-            .map(|(key, value)| (key, value.to_string_lossy().into_owned()))
-            .collect();
-        envs.push(("GIT_TERMINAL_PROMPT", "0".into()));
-        envs
-    }
-
-    /// The "GitHub": `<base>/acme/widgets.git`.
-    pub(crate) fn base(&self) -> PathBuf {
-        self.root().join("github")
-    }
-
-    pub(crate) fn remote(&self) -> PathBuf {
-        self.base().join("acme").join("widgets.git")
-    }
-
-    /// A clone the commits are made in, pushed to the remote.
-    pub(crate) fn seed(&self) -> PathBuf {
-        self.repo.path().to_path_buf()
-    }
-
-    pub(crate) fn mirrors(&self) -> PathBuf {
-        self.root().join("mirrors")
-    }
-
-    pub(crate) fn git(&self, dir: &Path, args: &[&str]) -> String {
-        self.repo.git_in(dir, args)
-    }
-
-    pub(crate) fn commit(&self, files: &[(&str, &[u8])], message: &str) -> String {
-        for (path, content) in files {
-            let full = self.seed().join(path);
-            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-            std::fs::write(full, content).unwrap();
-        }
-        self.git(&self.seed(), &["add", "--all"]);
-        self.git(&self.seed(), &["commit", "-m", message]);
-        self.git(&self.seed(), &["rev-parse", "HEAD"])
-    }
-
-    pub(crate) fn push(&self, commit: &str, reference: &str) {
-        let spec = format!("+{commit}:{reference}");
-        self.git(
-            &self.seed(),
-            &["push", self.remote().to_str().unwrap(), &spec],
-        );
-    }
-
-    /// `main` with `base.txt`, `parent` adding `parent.txt`, and pull request 2 on `parent`
-    /// adding `child.txt`. Returns the head of the pull request.
-    pub(crate) fn stack(&self) -> String {
-        let main = self.commit(&[("base.txt", b"base\n")], "base");
-        self.push(&main, "refs/heads/main");
-        self.git(&self.seed(), &["checkout", "-b", "parent"]);
-        let parent = self.commit(&[("parent.txt", b"parent\n")], "parent");
-        self.push(&parent, "refs/heads/parent");
-        self.git(&self.seed(), &["checkout", "-b", "child"]);
-        let child = self.commit(&[("child.txt", b"child\n")], "child");
-        self.push(&child, &format!("refs/pull/{PR}/head"));
-        child
-    }
-
-    pub(crate) fn store(&self) -> ObjectStore {
-        let mut store = ObjectStore::new("git", self.mirrors())
-            .with_clone_base(format!("file://{}", self.base().display()));
-        for (key, value) in self.envs() {
-            store = store.with_env(key, value);
-        }
-        store
-    }
-
-    pub(crate) fn mirror_path(&self) -> PathBuf {
-        self.mirrors().join("acme").join("widgets.git")
-    }
-}
-
-pub(crate) fn pr() -> PrKey {
-    parse_pr_ref(&format!("acme/widgets#{PR}")).unwrap()
-}
+use crate::objects_fixture::*;
 
 fn request<'a>(base: &'a str, trunk: Option<&'a str>, head: &'a str) -> FetchRequest<'a> {
     FetchRequest {

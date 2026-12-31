@@ -10,10 +10,10 @@ use std::time::Duration;
 use bongos_diagram_model::{BindingState, Diagram, HunkBinding, Node, NodeMeta, NodeType, render};
 use bongos_review::objects::ObjectStore;
 use bongos_review::{
-    ArtifactProvenance, HeadMoved, PrSession, PrSessionEvent, ReviewArtifactKinds, ReviewStore,
-    ReviewView, ViewStateStore,
+    ArtifactProvenance, HeadMoved, PrSession, PrSessionEvent, ReviewStore, ViewStateStore,
 };
 use bongos_review_model::{FakeClock, PrKey, parse_pr_ref};
+use bongos_review_ui::{ReviewArtifactKinds, ReviewView};
 use fs::FakeFs;
 use gpui::{AppContext as _, BorrowAppContext as _, Entity, TestAppContext, VisualTestContext};
 use settings::SettingsStore;
@@ -323,7 +323,7 @@ async fn run_review(
         ),
     );
     cx.update(|cx| {
-        bongos_review::strip::init(cx);
+        bongos_review_ui::strip::init(cx);
         WorkSettings::register(cx);
         ReviewSettings::register(cx);
         cx.update_global::<SettingsStore, _>(|store, cx| {
