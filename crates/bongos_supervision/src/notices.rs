@@ -68,7 +68,7 @@ pub struct InboxOff;
 
 impl InboxSink for InboxOff {
     fn deliver(&self, _project: &str, _item: &InboxAlert) -> Result<(), HealError> {
-        Err(HealError::Refused("the inbox is off".to_string()))
+        Err(HealError::InboxOff)
     }
 }
 

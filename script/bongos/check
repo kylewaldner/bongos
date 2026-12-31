@@ -158,7 +158,7 @@ string_errors() {
 }
 run_check "string errors" string_errors
 
-run_check "shared files self-test"python3 "$here/fixtures/shared_files_check_test.py"
+run_check "shared files self-test" python3 "$here/fixtures/shared_files_check_test.py"
 
 # One owner for each shared file: no palette sync copies, the importer's literal tail, the workspace glob.
 shared_files() {

@@ -456,7 +456,7 @@ impl RollCoordinator {
         if !self.enabled() {
             return Err(RollError::SupervisionOff);
         }
-        let by = via.person().map_err(RollError::Refused)?;
+        let by = via.person().map_err(|_| RollError::AgreeNeedsAWindow)?;
         let row = {
             let _guard = self.guard();
             let rows = Rows::load(self.store.as_ref())?;
@@ -1109,8 +1109,7 @@ impl RollCoordinator {
                 person,
                 reason,
                 (self.clock)(),
-            )
-            .map_err(RollError::Refused)?;
+            )?;
             self.store.commit(&[put(mark_key(seq), &mark)])?;
         }
         self.reconcile()?;
@@ -1633,7 +1632,7 @@ impl RollLanes for WriterLanes {
         self.0
             .read(bongos_lanes::read_state)
             .map(|state| state.lanes.len())
-            .map_err(|error| RollError::LaneCount(format!("{error:#}")))
+            .map_err(RollError::LaneCount)
     }
 
     fn table_commit(&self) -> Option<String> {
@@ -1662,8 +1661,7 @@ pub struct ProjectRepoRoll(pub ProjectRepo);
 impl ProjectRepoRoll {
     fn git(&self, args: &[&str]) -> Result<String, RollError> {
         let repository = &self.0.location().repository;
-        bongos_git::run_blocking(self.0.git().run(repository, args))
-            .map_err(|error| RollError::Git(error.to_string()))
+        bongos_git::run_blocking(self.0.git().run(repository, args)).map_err(RollError::Git)
     }
 
     /// The definitions-relative contents of `paths` and every workflow definition at `rev`.
@@ -1703,10 +1701,7 @@ impl RollRepo for ProjectRepoRoll {
     }
 
     fn landings(&self) -> Result<Vec<Landing>, RollError> {
-        let history = self
-            .0
-            .history()
-            .map_err(|error| RollError::History(format!("{error:#}")))?;
+        let history = self.0.history().map_err(RollError::History)?;
         Ok(history
             .into_iter()
             .rev()

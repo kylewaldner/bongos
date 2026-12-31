@@ -27,6 +27,7 @@ use bongos_supervision_model::roll::{LaneCommit, RerunRow, lane_key, rerun_key};
 use bongos_supervision_model::snapshot::Timestamp;
 
 use crate::heal_coordinator::{Coordinator, State};
+use crate::heal_error::HealError;
 use crate::heal_landing::HealEnd;
 use crate::heal_store::HealOp;
 
@@ -110,7 +111,7 @@ impl Coordinator {
         heal: &ActiveHeal,
         change_id: &str,
         landed: &str,
-    ) -> Result<HealEnd, String> {
+    ) -> Result<HealEnd, HealError> {
         let project = self.project();
         if !self.rerun_on(&heal.workflow) {
             self.end_row(heal, "landed", Some(change_id), Some(landed.to_string()))?;
@@ -199,7 +200,7 @@ impl Coordinator {
         }
         if let Err(error) = self.store.commit(&ops) {
             let Some(lane) = lane else {
-                return Err(error.to_string());
+                return Err(error);
             };
             // The lane's record refused the commit (its job is another run): neither lane row
             // is written; the rerun goes on and is verified.
@@ -234,7 +235,7 @@ impl Coordinator {
         change_id: &str,
         landed: &str,
         why: &str,
-    ) -> Result<HealEnd, String> {
+    ) -> Result<HealEnd, HealError> {
         let outcome = format!("awaiting rollout: {why}");
         let (op, _) = self.end_row_op(heal, &outcome, Some(change_id), Some(landed.to_string()));
         let row = RerunRow {

@@ -64,7 +64,7 @@ impl HealStore for FakeStore {
     fn commit(&self, ops: &[HealOp]) -> Result<(), HealError> {
         *self.commits.lock().unwrap() += 1;
         if let Some(text) = self.fail_commits.lock().unwrap().clone() {
-            return Err(HealError::Refused(text));
+            return Err(HealError::Failed(anyhow::anyhow!(text)));
         }
         let mut rows = self.rows.lock().unwrap();
         let mut next = rows.clone();
@@ -85,15 +85,16 @@ impl HealStore for FakeStore {
                     let mut record: LaneRecord = next
                         .get(&at)
                         .cloned()
-                        .ok_or_else(|| HealError::Refused(format!("lane {lane} has no record")))?
+                        .ok_or_else(|| {
+                            HealError::Failed(anyhow::anyhow!("lane {lane} has no record"))
+                        })?
                         .try_into()
-                        .map_err(|error| HealError::Refused(format!("{error}")))?;
-                    let job = record
-                        .job
-                        .as_mut()
-                        .ok_or_else(|| HealError::Refused(format!("lane {lane} runs no job")))?;
+                        .map_err(|error| HealError::Failed(anyhow::anyhow!("{error}")))?;
+                    let job = record.job.as_mut().ok_or_else(|| {
+                        HealError::Failed(anyhow::anyhow!("lane {lane} runs no job"))
+                    })?;
                     if job.run_id != *run {
-                        return Err(HealError::Refused(format!(
+                        return Err(HealError::Failed(anyhow::anyhow!(
                             "lane {lane} runs the job of run {}, not of run {run}",
                             job.run_id
                         )));
@@ -394,7 +395,7 @@ impl OverrunStops for FakeOverrunStops {
             row_written,
         ));
         match self.refuse.lock().unwrap().clone() {
-            Some(why) => Err(crate::heal_error::HealError::Refused(why)),
+            Some(why) => Err(crate::heal_error::HealError::Failed(anyhow::anyhow!(why))),
             None => Ok(()),
         }
     }
@@ -1135,7 +1136,7 @@ impl crate::heal_seams::HealStart for Refuses {
         _project: &str,
         _heal: &bongos_supervision_model::heal::ActiveHeal,
     ) -> Result<(), crate::heal_error::HealError> {
-        Err(crate::heal_error::HealError::Refused(
+        Err(crate::heal_error::HealError::StartRefused(
             "heal tier x is not in the routing table".into(),
         ))
     }

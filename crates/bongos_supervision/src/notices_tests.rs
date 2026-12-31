@@ -29,11 +29,11 @@ use crate::watcher_host::HostPaths;
 struct MemoryStore(Mutex<RouterRows>);
 
 impl RouterStore for MemoryStore {
-    fn load(&self) -> Result<RouterRows, String> {
+    fn load(&self) -> Result<RouterRows, HealError> {
         Ok(self.0.lock().unwrap().clone())
     }
 
-    fn commit(&self, commit: &RouterCommit) -> Result<(), String> {
+    fn commit(&self, commit: &RouterCommit) -> Result<(), HealError> {
         let mut rows = self.0.lock().unwrap();
         for (key, row) in &commit.puts {
             rows.alerts.retain(|(existing, _)| existing != key);
@@ -252,7 +252,9 @@ impl FixQueueFiler for FakeQueue {
         let mut fail = self.fail.lock().unwrap();
         if *fail > 0 {
             *fail -= 1;
-            return Err(HealError::Refused("the fix queue cannot be reached".into()));
+            return Err(HealError::StopRefused(
+                "the fix queue cannot be reached".into(),
+            ));
         }
         let mut items = self.items.lock().unwrap();
         let signature = stop.signature();
@@ -288,15 +290,15 @@ struct FlakyStore {
 }
 
 impl RouterStore for FlakyStore {
-    fn load(&self) -> Result<RouterRows, String> {
+    fn load(&self) -> Result<RouterRows, HealError> {
         self.inner.load()
     }
 
-    fn commit(&self, commit: &RouterCommit) -> Result<(), String> {
+    fn commit(&self, commit: &RouterCommit) -> Result<(), HealError> {
         let mut commits = self.commits.lock().unwrap();
         *commits += 1;
         if *self.fail_at.lock().unwrap() == Some(*commits) {
-            return Err("the transaction failed".into());
+            return Err(HealError::Failed(anyhow::anyhow!("the transaction failed")));
         }
         self.inner.commit(commit)
     }

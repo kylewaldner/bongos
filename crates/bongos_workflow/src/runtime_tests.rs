@@ -1652,3 +1652,11 @@ fn wait_errors_name_the_key_or_the_run() {
         );
     }
 }
+
+#[test]
+fn no_prereq_wait_names_the_run_and_the_key() {
+    assert_eq!(
+        RuntimeError::NoPrereqWait("r".to_string(), item("review", 2)).to_string(),
+        "run r has no environment wait at review[split=2]#1"
+    );
+}

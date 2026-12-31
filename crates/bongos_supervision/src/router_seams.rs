@@ -110,6 +110,6 @@ impl FixQueueFiler for FixQueueOff {
     }
 
     fn file(&self, _project: &str, _stop: &StopFacts) -> Result<Filed, HealError> {
-        Err(HealError::Refused("self-healing is off".to_string()))
+        Err(HealError::SelfHealingOff)
     }
 }

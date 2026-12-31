@@ -29,6 +29,7 @@ use bongos_workflow::{RunStatus, WorkflowEvent};
 use serde::{Deserialize, Serialize};
 
 use crate::heal_coordinator::{Coordinator, State};
+use crate::heal_error::HealError;
 use crate::heal_landing::{ChangeNow, HealEnd};
 use crate::heal_rows::{HealChangeRow, change_key};
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, json_of};
@@ -363,7 +364,7 @@ impl Coordinator {
         Ok(self.store.commit(&ops)?)
     }
 
-    fn cancelled_rows(&self) -> Result<Vec<CancelledHeal>, String> {
+    fn cancelled_rows(&self) -> Result<Vec<CancelledHeal>, HealError> {
         Ok(self
             .store
             .scan(HEAL_NAMESPACE, CANCELLED_PREFIX)?
@@ -378,7 +379,7 @@ impl Coordinator {
         &self,
         change_id: &str,
         event: &LandingEvent,
-    ) -> Result<Option<HealEnd>, String> {
+    ) -> Result<Option<HealEnd>, HealError> {
         let Some(marker) = self.landing_marker(change_id)? else {
             return Ok(None);
         };
@@ -386,7 +387,7 @@ impl Coordinator {
     }
 
     /// The row of the cancelled heal that left `change_id` landing.
-    fn landing_marker(&self, change_id: &str) -> Result<Option<CancelledHeal>, String> {
+    fn landing_marker(&self, change_id: &str) -> Result<Option<CancelledHeal>, HealError> {
         Ok(self.cancelled_rows()?.into_iter().find(|marker| {
             marker.stage == CancelStage::Landing && marker.change_id.as_deref() == Some(change_id)
         }))
@@ -400,7 +401,7 @@ impl Coordinator {
         marker: CancelledHeal,
         change_id: &str,
         event: &LandingEvent,
-    ) -> Result<(HealEnd, Option<Stopped>), String> {
+    ) -> Result<(HealEnd, Option<Stopped>), HealError> {
         let done = HealOp::delete_heal(cancelled_key(&marker.heal.heal_id));
         let end = match event {
             LandingEvent::Landed { commit } => {
@@ -455,7 +456,7 @@ impl Coordinator {
         marker: CancelledHeal,
         change_id: &str,
         event: &LandingEvent,
-    ) -> Result<Option<Stopped>, String> {
+    ) -> Result<Option<Stopped>, HealError> {
         let unsaved =
             LandingEnd::of_event(event) == Some(LandingEnd::NoVerdict(LandingWait::UnsavedEdits));
         let copy = match &self.recovery {

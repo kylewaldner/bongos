@@ -25,7 +25,7 @@ impl Coordinator {
         let (heal_id, end) = {
             let _guard = self.lock();
             let Some(heal) = self.heal_by_change(change_id)? else {
-                return Ok(self.cancelled_landing_event(change_id, event)?);
+                return self.cancelled_landing_event(change_id, event);
             };
             let end = self.decide_landing(&heal, change_id, event)?;
             (heal.heal_id, end)
@@ -73,7 +73,7 @@ impl Coordinator {
                 record(&mut active, &mut landing, format!("landed {commit}"))?;
                 // Counted before anything reruns, so the rerun's failure meets the streak.
                 self.fix_landed_locked(&active.heal_id)?;
-                Ok(self.rerun_landed(&active, change_id, commit)?)
+                self.rerun_landed(&active, change_id, commit)
             }
             LandingEvent::Refused { reasons }
                 if landing.mark_safe == Some(true)

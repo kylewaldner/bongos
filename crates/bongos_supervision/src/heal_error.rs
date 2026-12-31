@@ -62,9 +62,30 @@ pub enum HealError {
         "the heal workflow has no review-only start, so the rebased change {change} is not reviewed again"
     )]
     NoReviewOnlyStart { change: String },
-    /// A refusal that carries its own text (a lower layer still gives it as a string).
+    /// Self-healing is off, so no fix queue takes the stop.
+    #[error("self-healing is off")]
+    SelfHealingOff,
+    /// Self-healing is off for the project, so no fix queue takes the stop.
+    #[error("self-healing is off for {project}")]
+    SelfHealingOffFor { project: String },
+    /// The inbox is off, so the item is not delivered.
+    #[error("the inbox is off")]
+    InboxOff,
+    /// Writing the item into the inbox failed.
+    #[error("delivering to the inbox: {0}")]
+    InboxDelivery(#[source] std::io::Error),
+    /// The run is not active, so its try is not stopped.
+    #[error("run {run} is {status}")]
+    RunNotActive { run: String, status: String },
+    /// No run of that id is known to the engine, so no try is stopped.
+    #[error("there is no run {run}")]
+    NoRunToStop { run: String },
+    /// The heal start seams refused the start; their text is relayed as they gave it.
     #[error("{0}")]
-    Refused(String),
+    StartRefused(String),
+    /// The project's stop sink or triggers refused the stop; their text is relayed as they gave it.
+    #[error("{0}")]
+    StopRefused(String),
     /// Anything else that went wrong, with its context chain.
     #[error("{0:#}")]
     Failed(#[from] anyhow::Error),
@@ -77,13 +98,6 @@ pub enum HealError {
 impl From<HealError> for String {
     fn from(error: HealError) -> Self {
         error.to_string()
-    }
-}
-
-/// Bridge for `?` over a lower layer that still gives its refusal as a string.
-impl From<String> for HealError {
-    fn from(text: String) -> Self {
-        HealError::Refused(text)
     }
 }
 
@@ -208,6 +222,43 @@ mod tests {
             }
             .to_string(),
             "the heal workflow has no review-only start, so the rebased change c1 is not reviewed again"
+        );
+    }
+
+    #[test]
+    fn refusal_variants_keep_their_text() {
+        assert_eq!(HealError::SelfHealingOff.to_string(), "self-healing is off");
+        assert_eq!(
+            HealError::SelfHealingOffFor {
+                project: "alpha".into()
+            }
+            .to_string(),
+            "self-healing is off for alpha"
+        );
+        assert_eq!(HealError::InboxOff.to_string(), "the inbox is off");
+        assert_eq!(
+            HealError::InboxDelivery(std::io::Error::other("disk gone")).to_string(),
+            "delivering to the inbox: disk gone"
+        );
+        assert_eq!(
+            HealError::RunNotActive {
+                run: "r1".into(),
+                status: "paused".into()
+            }
+            .to_string(),
+            "run r1 is paused"
+        );
+        assert_eq!(
+            HealError::NoRunToStop { run: "r1".into() }.to_string(),
+            "there is no run r1"
+        );
+        assert_eq!(
+            HealError::StartRefused("no tier".into()).to_string(),
+            "no tier"
+        );
+        assert_eq!(
+            HealError::StopRefused("queue full".into()).to_string(),
+            "queue full"
         );
     }
 

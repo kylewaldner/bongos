@@ -39,13 +39,13 @@ struct FakeStore {
 }
 
 impl RouterStore for FakeStore {
-    fn load(&self) -> Result<RouterRows, String> {
+    fn load(&self) -> Result<RouterRows, HealError> {
         Ok(self.rows.lock().unwrap().clone())
     }
 
-    fn commit(&self, commit: &RouterCommit) -> Result<(), String> {
+    fn commit(&self, commit: &RouterCommit) -> Result<(), HealError> {
         if std::mem::take(&mut *self.fail_next.lock().unwrap()) {
-            return Err("the transaction failed".into());
+            return Err(HealError::Failed(anyhow::anyhow!("the transaction failed")));
         }
         *self.commits.lock().unwrap() += 1;
         let mut rows = self.rows.lock().unwrap();

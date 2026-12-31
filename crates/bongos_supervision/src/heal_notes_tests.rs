@@ -121,7 +121,7 @@ impl HealLandingSeam for Landing {
             return self.inner.land(project, change_id, meta);
         };
         if let Some(error) = self.fail.lock().unwrap().clone() {
-            return Err(HealError::Refused(error));
+            return Err(HealError::Failed(anyhow::anyhow!(error)));
         }
         let file = self.root.join(name).join("definitions").join(NOTES_PATH);
         *self.learning.master.lock().unwrap() = Some(std::fs::read_to_string(file).unwrap());
