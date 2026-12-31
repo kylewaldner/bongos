@@ -5,7 +5,10 @@ use std::cell::RefCell;
 
 use gpui::{App, TestAppContext};
 
-use crate::engine_parts::{EngineRole, Part, PartRole, order, run, started};
+use crate::engine_parts::{
+    EngineRole, Part, PartGroup, PartRole, not_started_error, order, requirement_error, require,
+    run, started,
+};
 
 /// The order a window starts its parts in, written out.
 const WINDOW: &[Part] = &[
@@ -23,15 +26,15 @@ const WINDOW: &[Part] = &[
     Part::Graph,
     Part::Pools,
     Part::GroupJobs,
-    Part::WorkSeams,
-    Part::LandingGroup,
-    Part::RecordsSink,
     Part::ProjectProfile,
     Part::ProjectCheck,
     Part::Unattended,
     Part::Supervision,
     Part::SupervisionWriter,
     Part::EngineHost,
+    Part::WorkSeams,
+    Part::LandingGroup,
+    Part::RecordsSink,
 ];
 
 /// The order an engine host starts its parts in, written out.
@@ -45,18 +48,18 @@ const HOST: &[Part] = &[
     Part::Notify,
     Part::Authority,
     Part::Mcp,
-    Part::NotifyHost,
     Part::HostedSetup,
     Part::Graph,
     Part::Pools,
     Part::GroupJobs,
     Part::ProjectProfile,
-    Part::CacheFacts,
     Part::ProjectCheck,
     Part::Unattended,
     Part::Supervision,
     Part::SupervisionWriter,
     Part::EngineHost,
+    Part::NotifyHost,
+    Part::CacheFacts,
 ];
 
 /// Every part, once.
@@ -220,6 +223,107 @@ fn run_records_each_part_as_it_starts_and_calls_between_after_it(cx: &mut TestAp
             ("between", Part::Graph, 2),
         ]
     );
+}
+
+// Each order starts its groups in turn: services, then engines, then the extensions that wire one
+// engine into another.
+#[test]
+fn each_order_is_monotone_by_group() {
+    for role in [EngineRole::Window, EngineRole::Host] {
+        let groups: Vec<PartGroup> = order(role).iter().map(|part| part.group()).collect();
+        assert!(groups.is_sorted(), "{role:?}: {groups:?}");
+        assert!(
+            groups
+                .iter()
+                .all(|group| !matches!(group, PartGroup::Core | PartGroup::Ui)),
+            "{role:?} starts no core or UI part"
+        );
+    }
+}
+
+#[test]
+fn every_requirement_starts_earlier_in_each_order_holding_the_part() {
+    for &part in ALL {
+        for &needed in part.requires() {
+            assert_ne!(part, needed, "{part:?} requires itself");
+            for role in [EngineRole::Window, EngineRole::Host] {
+                let parts = order(role);
+                let Some(at) = parts.iter().position(|p| *p == part) else {
+                    continue;
+                };
+                let earlier = parts[..at].contains(&needed);
+                assert!(earlier, "{role:?}: {part:?} needs {needed:?} earlier");
+            }
+        }
+    }
+}
+
+#[gpui::test]
+#[should_panic(expected = "Unattended needs Workflow started first")]
+fn a_part_started_before_what_it_needs_panics_naming_it(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        run(
+            &[Part::Unattended, Part::Workflow],
+            &mut |_, _: &mut App| {},
+            &mut |_, _: &mut App| {},
+            cx,
+        );
+    });
+}
+
+#[gpui::test]
+fn a_part_started_after_what_it_needs_runs(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        run(
+            &[Part::Workflow, Part::Unattended],
+            &mut |_, _: &mut App| {},
+            &mut |_, _: &mut App| {},
+            cx,
+        );
+        assert_eq!(started(cx), &[Part::Workflow, Part::Unattended]);
+    });
+}
+
+#[gpui::test]
+fn a_requirement_outside_the_order_is_not_checked(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        run(
+            &[Part::Unattended],
+            &mut |_, _: &mut App| {},
+            &mut |_, _: &mut App| {},
+            cx,
+        );
+        assert_eq!(started(cx), &[Part::Unattended]);
+    });
+}
+
+#[gpui::test]
+#[should_panic(expected = "Lanes is not started")]
+fn require_panics_naming_a_part_not_started(cx: &mut TestAppContext) {
+    cx.update(|cx| require(Part::Lanes, cx));
+}
+
+#[gpui::test]
+fn require_passes_for_a_started_part(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        run(
+            &[Part::Lanes],
+            &mut |_, _: &mut App| {},
+            &mut |_, _: &mut App| {},
+            cx,
+        );
+        require(Part::Lanes, cx);
+    });
+}
+
+// The message a release build logs instead of panicking.
+#[test]
+fn the_errors_name_the_parts() {
+    assert_eq!(
+        requirement_error(Part::Unattended, Part::Workflow),
+        "Unattended needs Workflow started first"
+    );
+    assert!(not_started_error(Part::Lanes).starts_with("Lanes is not started"));
 }
 
 /// The starts that make a binary call a part's crate.
