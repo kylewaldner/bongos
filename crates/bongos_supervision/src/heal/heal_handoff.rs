@@ -13,9 +13,9 @@ use bongos_supervision_model::notes::{NotesEntry, TriedRound, entry_text};
 use bongos_supervision_model::router_delivery::format_time;
 use bongos_workflow_model::Tokens;
 
+use crate::core::heal_store::HealOp;
 use crate::heal::heal_coordinator::Coordinator;
 use crate::heal::heal_coordinator::State;
-use crate::heal::heal_store::HealOp;
 
 /// The file of the heal run's files that carries the interim entry to the next step.
 pub const HANDOFF_FILE: &str = "heal-handoff.md";

@@ -5,7 +5,7 @@ use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
 use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::snapshot::Timestamp;
 
-use crate::heal::heal_error::HealError;
+use crate::core::heal_error::HealError;
 
 /// The inbox item kind of an alert for the person.
 pub const INBOX_KIND: &str = "supervision-alert";

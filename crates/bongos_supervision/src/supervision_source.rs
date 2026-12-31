@@ -531,7 +531,7 @@ pub fn recorded_author_of(
         .into_iter()
         .map(|loaded| loaded.repo().clone())
         .find(|repo| repo.location().id == project)
-        .ok_or_else(|| crate::heal::heal_error::HealError::NotOpenHere {
+        .ok_or_else(|| crate::core::heal_error::HealError::NotOpenHere {
             project: project.to_string(),
         })?;
     Ok(repo
@@ -589,7 +589,7 @@ pub fn write_hand_off_of(project: &str, cx: &App) -> Result<PathBuf> {
         .into_iter()
         .map(|loaded| loaded.repo().clone())
         .find(|repo| repo.location().id == project)
-        .ok_or_else(|| crate::heal::heal_error::HealError::NotOpenHere {
+        .ok_or_else(|| crate::core::heal_error::HealError::NotOpenHere {
             project: project.to_string(),
         })?;
     write_hand_off(

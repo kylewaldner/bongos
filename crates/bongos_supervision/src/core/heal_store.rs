@@ -9,7 +9,7 @@ use bongos_lanes_model::LaneId;
 use bongos_project_repo::StateWriter;
 use bongos_supervision_model::roll::ROLL_NAMESPACE;
 
-use crate::heal::heal_error::HealError;
+use crate::core::heal_error::HealError;
 use crate::router::router_store::SUPERVISION_NAMESPACE;
 
 pub use crate::heal::heal_rows::HEAL_NAMESPACE;

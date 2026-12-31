@@ -38,7 +38,7 @@ use bongos_supervision_model::router_delivery::render_notices;
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Severity, Target, To};
 
-use crate::heal::heal_error::HealError;
+use crate::core::heal_error::HealError;
 use crate::router::alert_router::notices_path;
 use crate::router::router_seams::{
     ClientPresence, DesktopNotifier, FixQueueFiler, InboxAlert, InboxSink,

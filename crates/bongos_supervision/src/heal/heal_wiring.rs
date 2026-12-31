@@ -51,26 +51,27 @@ use gpui::{App, AppContext as _, Global};
 use settings::{Settings as _, SettingsStore};
 
 use crate::SupervisionSettings;
+use crate::core::heal_error::HealError;
+use crate::core::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
+use crate::core::rerun::{HealRoll, QueuedRerun, RerunCommit};
+use crate::core::run_facts::RunFactsSource;
 use crate::heal::estimate_writer::EstimateWriter;
 use crate::heal::heal_check::{CheckContext, CheckTrees, HealCheckWork};
 use crate::heal::heal_coordinator::{Coordinator, CoordinatorSeams};
-use crate::heal::heal_error::HealError;
 use crate::heal::heal_handoff::TryEnd;
 use crate::heal::heal_hub::{HealHub, HealHubGlobal};
 use crate::heal::heal_landing::{ChangeNow, HealChange, HealLandingSeam, HealRunRecord};
 use crate::heal::heal_notes::HealLearning;
 use crate::heal::heal_recovery::{HealRecovery, HealerCopy};
-use crate::heal::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal::heal_rows::change_digest;
 use crate::heal::heal_seams::{
     HealBoundsSource, HealBudgets, HealStart, NoDefinitionEdit, OverrunFiring, OverrunSeams,
-    OverrunStops, QueuedStallStops, RunFacts, RunFactsSource, SharedHealBudget,
+    OverrunStops, QueuedStallStops, RunFacts, SharedHealBudget,
 };
 use crate::heal::heal_starter::{
     HEAL_WORKFLOW, HealBriefs, HealEngine, HealFailure, HealFailures, HealProject, HealRouting,
     HealRunSeams, HealRunStarter, HealWorkingCopies,
 };
-use crate::heal::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
 use crate::router::notices::NoticeFanout;
 use crate::router::router_store::StateWriterStore;
 use crate::router::writer_wiring::{
@@ -231,8 +232,8 @@ impl SweepPacing {
 /// The heal wiring of this process.
 pub struct HealContext {
     shared: Mutex<Shared>,
-    queue: MainQueue,
-    hub: Arc<HealHub>,
+    pub(crate) queue: MainQueue,
+    pub(crate) hub: Arc<HealHub>,
     /// The desktop notifications of alerts; its one task takes them to the main thread.
     desktop: Arc<SystemDesktop>,
 }
@@ -1381,67 +1382,6 @@ impl HealStart for QueuedHealStart {
                     .detach();
                 }
             });
-        Ok(())
-    }
-}
-
-/// Reruns a healed run's failed node on the main thread; a refusal the engine gives there ends
-/// the heal.
-pub(crate) struct QueuedRerun(pub(crate) Arc<HealContext>);
-
-impl HealRerunEngine for QueuedRerun {
-    fn retry_fresh_at(
-        &self,
-        project: &str,
-        run: &str,
-        failure_key: &str,
-        commit: &str,
-    ) -> Result<(), RetryRefusal> {
-        let refused = |reason: String| RetryRefusal {
-            reason,
-            restart: false,
-        };
-        let engine = self
-            .0
-            .engine()
-            .ok_or_else(|| refused("no workflow engine runs in this process".into()))?;
-        let state = engine
-            .lifecycle()
-            .state(run)
-            .ok_or_else(|| refused(format!("there is no run {run}")))?;
-        let Some((EndState::Failed, Some(failure))) = &state.ended else {
-            return Err(refused(format!("run {run} is not failed")));
-        };
-        if !failure_key.is_empty() && failure.key != failure_key {
-            log::info!(
-                "supervision: run {run} failed with {} now, not {failure_key}; its failed node reruns",
-                failure.key
-            );
-        }
-        let key = failure
-            .node
-            .clone()
-            .ok_or_else(|| refused(format!("the failure of run {run} names no node")))?;
-        let hub = self.0.hub.clone();
-        let (project, run, commit) = (project.to_string(), run.to_string(), commit.to_string());
-        self.0.queue.run(move |cx| {
-            let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
-                return;
-            };
-            if let Err(refusal) = engine.retry_fresh_at(&run, &key, &commit, cx) {
-                let restart = !refusal.offers.is_empty();
-                let reason = refusal.to_string();
-                cx.background_spawn(async move {
-                    let Some(coordinator) = hub.coordinator(&project) else {
-                        return;
-                    };
-                    if let Err(error) = coordinator.rerun_refused(&run, &reason, restart) {
-                        log::error!("supervision: the refused rerun of {run}: {error}");
-                    }
-                })
-                .detach();
-            }
-        });
         Ok(())
     }
 }

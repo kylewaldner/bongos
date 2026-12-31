@@ -20,16 +20,16 @@ use bongos_supervision_model::watchers::To;
 use bongos_workflow::RunStatus;
 use bongos_workflow_model::{FailureClass, FailureReason, NodeKey, StopOptions, same_failure_key};
 
+use crate::core::heal_store::{HEAL_NAMESPACE, HealStore, json_of};
+use crate::core::rerun::RerunCommit;
 use crate::heal::heal_coordinator::Outcome;
 use crate::heal::heal_coordinator_tests::{Fixture, INTERVAL_MS, NOW, PROJECT, alert, facts};
 use crate::heal::heal_hub::HealHub;
 use crate::heal::heal_landing::HealEnd;
 use crate::heal::heal_landing_tests::{HEAL_RUN, ended, event, shipping, told};
-use crate::heal::heal_rerun::RerunCommit;
 use crate::heal::heal_rerun_tests::{LANDED, LANE, job_commit, lane_record, reruns};
 use crate::heal::heal_seams::RunFacts;
 use crate::heal::heal_starter::pass_limits;
-use crate::heal::heal_store::{HEAL_NAMESPACE, HealStore, json_of};
 use crate::heal::heal_triage::TriageOutcome;
 use crate::router::router_seams::HealAlertSink;
 use crate::router::router_store::SUPERVISION_NAMESPACE;
@@ -284,7 +284,7 @@ fn a_restart_between_the_stop_row_and_the_stop_never_gives_a_second_uncounted_st
     };
     fixture
         .store
-        .commit(&[crate::heal::heal_store::HealOp::put_heal(
+        .commit(&[crate::core::heal_store::HealOp::put_heal(
             overrun_key("t-r1"),
             row.to_json(),
         )])

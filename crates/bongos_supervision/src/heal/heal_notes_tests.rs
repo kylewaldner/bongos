@@ -21,9 +21,10 @@ use bongos_workflow_model::fake::Scripted;
 use serde_json::json;
 use tempfile::TempDir;
 
+use crate::core::heal_error::HealError;
+use crate::core::heal_store::{HEAL_NAMESPACE, HealOp, HealStore};
 use crate::heal::heal_coordinator::{Coordinator, CoordinatorSeams};
 use crate::heal::heal_coordinator_tests::{Fixture, NOW, PROJECT, alert, facts};
-use crate::heal::heal_error::HealError;
 use crate::heal::heal_handoff::{HANDOFF_FILE, TryEnd};
 use crate::heal::heal_landing::{ChangeNow, HealChange, HealEnd, HealLandingSeam, HealRunRecord};
 use crate::heal::heal_landing_tests::{
@@ -35,7 +36,6 @@ use crate::heal::heal_rows::{HealChangeKind, HealChangeRow, change_key};
 use crate::heal::heal_seams::{NoDefinitionEdit, RunFacts};
 use crate::heal::heal_starter::pass_limits;
 use crate::heal::heal_starter_tests::{Fakes, TABLE, heal};
-use crate::heal::heal_store::{HEAL_NAMESPACE, HealOp, HealStore};
 
 pub(crate) const NOTES_PATH: &str = "healing/build.md";
 const DAY: i64 = 86_400_000;

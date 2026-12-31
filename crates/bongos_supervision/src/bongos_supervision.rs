@@ -8,6 +8,7 @@
 //! changes.
 
 pub mod compatibility_mark;
+pub mod core;
 pub mod declaration_edit;
 pub mod heal;
 pub mod roll;
