@@ -10,8 +10,8 @@ use std::any::Any;
 use std::ops::Range;
 
 use bongos_diagram_model::{Diagram, Node};
-use bongos_review::{NodeChip, RevealTarget, ReviewSurface, ReviewView};
 use bongos_review_model::Side;
+use bongos_review_ui::{NodeChip, RevealTarget, ReviewSurface, ReviewView};
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
 use settings::{DiagramReviewClickMode as ClickMode, Settings as _};
 use workspace::Workspace;

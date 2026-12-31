@@ -158,7 +158,7 @@ pub struct ObjectStore {
     clone_base: String,
     env: Vec<(OsString, OsString)>,
     shared: Arc<Shared>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     before_fetch: Option<Arc<dyn Fn(usize) + Send + Sync>>,
 }
 
@@ -198,7 +198,7 @@ impl ObjectStore {
             clone_base: GITHUB_BASE.to_string(),
             env: Vec::new(),
             shared: Arc::default(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             before_fetch: None,
         }
     }
@@ -377,7 +377,7 @@ impl ObjectStore {
 
         let mut actual = String::new();
         for attempt in 0..2usize {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(hook) = &self.before_fetch {
                 hook(attempt);
             }
@@ -1027,13 +1027,10 @@ impl BlobReader {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl ObjectStore {
     /// Calls `hook` with the attempt number (0 or 1) before every fetch of a pull request.
-    pub(crate) fn with_before_fetch(
-        mut self,
-        hook: impl Fn(usize) + Send + Sync + 'static,
-    ) -> Self {
+    pub fn with_before_fetch(mut self, hook: impl Fn(usize) + Send + Sync + 'static) -> Self {
         self.before_fetch = Some(Arc::new(hook));
         self
     }

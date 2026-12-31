@@ -46,10 +46,10 @@ const ALLOWED: &[&str] = &[
     // `notes: move to project` and `notes: move to task` move the note as the person who chose it.
     "bongos_notes/src/move_commands.rs",
     // Enter on Start of the review start dialog skips `prepare` as the person who pressed it.
-    "bongos_review/src/start_dialog.rs",
+    "bongos_review_ui/src/start_dialog.rs",
     // `y` to the question after `review: submit` marks the review todo done as the person who
     // answered it.
-    "bongos_review/src/submit.rs",
+    "bongos_review_ui/src/submit.rs",
     // The note edit actions write the note as the person who pressed the key.
     "bongos_notes/src/edit_commands.rs",
     // The Notion pull, push and new page commands write the note as the person who ran them.

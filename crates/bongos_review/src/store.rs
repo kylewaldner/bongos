@@ -299,8 +299,8 @@ impl PrSession {
     }
 
     /// Replaces the copy, for tests of the views.
-    #[cfg(test)]
-    pub(crate) fn set_data_for_test(&mut self, data: PrData, cx: &mut Context<Self>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_data_for_test(&mut self, data: PrData, cx: &mut Context<Self>) {
         self.data = Some(Arc::new(data));
         cx.emit(PrSessionEvent::Updated);
         cx.notify();
@@ -334,16 +334,16 @@ impl PrSession {
     }
 
     /// Replaces the copy, as a refresh would.
-    #[cfg(test)]
-    pub(crate) fn set_data(&mut self, data: PrData, cx: &mut Context<Self>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_data(&mut self, data: PrData, cx: &mut Context<Self>) {
         self.data = Some(Arc::new(data));
         cx.emit(PrSessionEvent::Updated);
         cx.notify();
     }
 
     /// Replaces the copy and sends the events of a refresh that read GitHub.
-    #[cfg(test)]
-    pub(crate) fn set_fetched_for_test(&mut self, data: PrData, cx: &mut Context<Self>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_fetched_for_test(&mut self, data: PrData, cx: &mut Context<Self>) {
         self.data = Some(Arc::new(data));
         cx.emit(PrSessionEvent::Updated);
         cx.emit(PrSessionEvent::Fetched);
@@ -351,8 +351,8 @@ impl PrSession {
     }
 
     /// Replaces the copy and sends the events of a refresh that found the head moved.
-    #[cfg(test)]
-    pub(crate) fn set_head_moved_for_test(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_head_moved_for_test(
         &mut self,
         data: PrData,
         moved: HeadMoved,
@@ -366,8 +366,8 @@ impl PrSession {
     }
 
     /// Records a refresh that gave no new copy, for tests of the views.
-    #[cfg(test)]
-    pub(crate) fn set_problem_for_test(&mut self, problem: RefreshProblem, cx: &mut Context<Self>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_problem_for_test(&mut self, problem: RefreshProblem, cx: &mut Context<Self>) {
         self.problem = Some(problem);
         cx.emit(PrSessionEvent::RefreshFailed);
         cx.notify();
@@ -882,7 +882,7 @@ pub struct ReviewStore {
 
 impl EventEmitter<ReviewStoreEvent> for ReviewStore {}
 
-pub(crate) struct GlobalReviewStore(pub(crate) Entity<ReviewStore>);
+pub struct GlobalReviewStore(pub Entity<ReviewStore>);
 
 impl Global for GlobalReviewStore {}
 
@@ -985,8 +985,8 @@ impl ReviewStore {
     }
 
     /// Replaces how snapshot files are written, so a test can make a write fail.
-    #[cfg(test)]
-    pub(crate) fn set_snapshot_writer(&mut self, writer: SnapshotWriter) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_snapshot_writer(&mut self, writer: SnapshotWriter) {
         self.snapshot_writer = writer;
     }
 

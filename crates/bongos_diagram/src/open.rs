@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bongos_review::thread_blocks::parse_rfc3339;
+use bongos_review_ui::thread_blocks::parse_rfc3339;
 use bongos_work::WorkStore;
 use gpui::{App, Context, Window};
 use serde_json::{Value, json};
