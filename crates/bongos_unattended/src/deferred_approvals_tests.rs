@@ -20,12 +20,13 @@ use bongos_workflow_model::{Attention, NodeKey, RunState, StopItem};
 use chrono::{DateTime, Utc};
 use futures::channel::oneshot;
 use gpui::{BackgroundExecutor, Task, TestAppContext};
+use bongos_project_repo::RepoError;
 use tempfile::TempDir;
 
 use crate::deferred_approvals::{
-    APPROVALS_DEFERRED, DeferredLog, LogEntry, NOT_HALTED, RELEASE_NEEDS_A_PERSON,
+    DeferredLog, LogEntry, NOT_HALTED, RELEASE_NEEDS_A_PERSON,
     RELEASE_NOT_IN_ATTACHABLE_APP, RELEASED_ELSEWHERE, RELEASES_KEY, Releaser, Restored, RunHalts,
-    TASK_REF_MISSING, TaskRef, attention, defer_run, deferred, halted_for_approval, on_change,
+    TASK_REF_MISSING, TaskRef, attention, defer_run, deferred, halt_text, halted_for_approval, on_change,
     peer_releaser, refusal, release, restore, window_release_refusal,
 };
 
@@ -205,7 +206,7 @@ fn a_project_switched_to_github_shows_each_pending_approval_as_needs_you() {
         first.contains("stop list, secret: DEPLOY_TOKEN is not set"),
         "{first}"
     );
-    assert!(first.contains(APPROVALS_DEFERRED), "{first}");
+    assert!(first.contains(&RepoError::ApprovalsDeferred.to_string()), "{first}");
 
     let second = defer_run(
         &github,
@@ -376,7 +377,7 @@ fn a_halted_task_is_released_from_a_verified_window_only() {
                 halts.resume(run)
             }))
             .unwrap_err();
-        assert_eq!(refused.to_string(), APPROVALS_DEFERRED);
+        assert_eq!(refused.to_string(), RepoError::ApprovalsDeferred.to_string());
         assert!(halts.is_halted("r1"));
         assert!(log.open_halt().unwrap().is_some());
     }
@@ -462,7 +463,7 @@ fn a_release_sent_by_a_peer_window_releases_through_the_hosts_releaser() {
                 halts.resume(run)
             }))
             .unwrap_err();
-        assert_eq!(refused.to_string(), APPROVALS_DEFERRED);
+        assert_eq!(refused.to_string(), RepoError::ApprovalsDeferred.to_string());
         assert!(halts.is_halted("r1"));
     }
 
@@ -720,7 +721,7 @@ fn a_gate_or_stop_list_hit_under_deferred_approvals_halts_the_run_and_shows_need
     let shown =
         needs_you(on_change(&github, "r1", &gate, &gate_state(), &[], &mut halts, at()).unwrap());
     assert!(shown.contains("gate at review: Ship it?"), "{shown}");
-    assert!(shown.contains(APPROVALS_DEFERRED), "{shown}");
+    assert!(shown.contains(&RepoError::ApprovalsDeferred.to_string()), "{shown}");
     let shown = needs_you(
         on_change(
             &github,
@@ -740,7 +741,7 @@ fn a_gate_or_stop_list_hit_under_deferred_approvals_halts_the_run_and_shows_need
         assert!(halted_for_approval(&github, log));
         assert_eq!(
             refusal(&github, log, run, at()).as_deref(),
-            Some(APPROVALS_DEFERRED)
+            Some(RepoError::ApprovalsDeferred.to_string().as_str())
         );
     }
 
@@ -785,7 +786,7 @@ fn a_release_from_a_verified_window_lets_the_halted_run_go_on() {
             halts.resume(run)
         }))
         .unwrap_err();
-    assert_eq!(refused.to_string(), APPROVALS_DEFERRED);
+    assert_eq!(refused.to_string(), RepoError::ApprovalsDeferred.to_string());
     assert!(halts.is_halted("r1"));
 
     futures::executor::block_on(release(window("ana"), None, &log, "r1", at(), |run| {
@@ -849,13 +850,13 @@ fn the_engine_hook_refuses_only_a_run_halted_for_a_deferred_approval(cx: &mut Te
         );
 
         DeferredApprovalHook::set(
-            |run, _, _| (run == "r1").then(|| APPROVALS_DEFERRED.to_string()),
+            |run, _, _| (run == "r1").then(|| RepoError::ApprovalsDeferred.to_string()),
             |_, _, _| None,
             cx,
         );
         let refused = DeferredApprovalHook::refuse("r1", Some(dir.path()), cx).unwrap_err();
         assert!(
-            refused.to_string().contains(APPROVALS_DEFERRED),
+            refused.to_string().contains(&RepoError::ApprovalsDeferred.to_string()),
             "{refused}"
         );
         assert!(DeferredApprovalHook::refuse("r2", Some(dir.path()), cx).is_ok());
@@ -936,4 +937,12 @@ fn a_gate_closed_by_project_policy_does_not_halt_and_an_open_one_does() {
     let shown = needs_you(on_change(&github, "r2", &asked, &state, &[], &mut halts, at()).unwrap());
     assert!(shown.contains("gate at review: Ship it?"), "{shown}");
     assert_eq!(halts.halts, ["r2"]);
+}
+
+#[test]
+fn halt_text_is_pinned() {
+    assert_eq!(
+        halt_text("stop list, secret: DEPLOY_TOKEN is not set"),
+        "Waiting on you: stop list, secret: DEPLOY_TOKEN is not set; approvals are deferred under github authority; release the task by hand at a window"
+    );
 }

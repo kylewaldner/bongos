@@ -1447,7 +1447,7 @@ fn a_person_quick_edit_writes_no_approval_while_approvals_are_deferred() {
     let change = rename("l1", "Backfill events")(&tree, &ctx).unwrap();
     let edit = quick_edit_of(&loaded, &tree, &change, &ctx.author);
     let error = block_on(repo.quick_edit(edit.clone(), marker, start())).unwrap_err();
-    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert_eq!(error.to_string(), crate::RepoError::ApprovalsDeferred.to_string());
     assert_eq!(
         repo.read_state(|read| read.changes()).unwrap().len(),
         rows_before
@@ -1464,6 +1464,6 @@ fn a_person_quick_edit_writes_no_approval_while_approvals_are_deferred() {
         start(),
     ))
     .unwrap_err();
-    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert_eq!(error.to_string(), crate::RepoError::ApprovalsDeferred.to_string());
     assert!(repo.approvals(&started.change_id).unwrap().is_empty());
 }

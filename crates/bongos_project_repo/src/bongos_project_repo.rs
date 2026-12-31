@@ -69,7 +69,7 @@ pub use add_existing::{AddExistingRequest, AddExistingSource, AddedProject};
 pub use adoption::{ADOPTED_APPROVALS_NAMESPACE, AdoptionRow};
 pub use amending::KEEPS_AMENDING;
 pub use approval::{
-    APPROVALS_DEFERRED, ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalRow, ChatTaskLookup,
+    ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalRow, ChatTaskLookup,
     MOVE_NEEDS_A_SIGNATURE, MOVE_ROLLBACK_NAMESPACE, OwnSubtreeHook, PresignedRefused,
 };
 pub use approval_audit::{

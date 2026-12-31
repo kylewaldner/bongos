@@ -389,7 +389,7 @@ fn the_host_refuses_a_window_land_approval_of_an_ordinary_change_while_deferred(
     ))
     .unwrap_err();
     assert!(
-        format!("{error:#}").contains(crate::APPROVALS_DEFERRED),
+        format!("{error:#}").contains(&crate::RepoError::ApprovalsDeferred.to_string()),
         "{error:#}"
     );
     assert!(host.approvals(&copy.change_id).unwrap().is_empty());
@@ -409,7 +409,7 @@ fn the_host_refuses_a_window_land_approval_of_an_ordinary_change_while_deferred(
         ))
         .unwrap_err();
         assert!(
-            format!("{error:#}").contains(crate::APPROVALS_DEFERRED),
+            format!("{error:#}").contains(&crate::RepoError::ApprovalsDeferred.to_string()),
             "{basis:?}: {error:#}"
         );
     }
