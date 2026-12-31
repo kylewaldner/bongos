@@ -664,7 +664,7 @@ async fn completion_hook_makes_the_task_done_when_its_checks_pass_on_the_run_wor
     assert!(
         world
             .engine
-            .read_with(cx, |engine, _| engine.completing.is_empty()),
+            .read_with(cx, |engine, _| engine.decider.completing.is_empty()),
         "the run's worktree is forgotten once decided"
     );
 }
@@ -717,7 +717,7 @@ async fn completion_hook_does_nothing_while_task_checks_is_off(cx: &mut TestAppC
     assert!(
         world
             .engine
-            .read_with(cx, |engine, _| engine.completing.is_empty()),
+            .read_with(cx, |engine, _| engine.decider.completing.is_empty()),
         "nothing was kept"
     );
 }
@@ -734,7 +734,7 @@ async fn completion_pin_goes_when_the_run_end_drops_the_hook(cx: &mut TestAppCon
     assert!(
         world
             .engine
-            .read_with(cx, |engine, _| engine.completing.contains_key(TASK)),
+            .read_with(cx, |engine, _| engine.decider.completing.contains_key(TASK)),
         "the run's worktree is pinned while the decision runs"
     );
 
@@ -744,7 +744,7 @@ async fn completion_pin_goes_when_the_run_end_drops_the_hook(cx: &mut TestAppCon
     assert!(
         world
             .engine
-            .read_with(cx, |engine, _| engine.completing.is_empty()),
+            .read_with(cx, |engine, _| engine.decider.completing.is_empty()),
         "the pin went with the hook"
     );
 }
