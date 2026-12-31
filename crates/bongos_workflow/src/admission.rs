@@ -15,9 +15,10 @@ use std::sync::Mutex;
 
 use bongos_workflow_model::definition::Node;
 use bongos_workflow_model::{Definition, Diagnostic, NodeKey, Severity};
-use gpui::{App, Global};
+use gpui::App;
 
 use crate::WorkflowEngine;
+use crate::extensions::EngineExtensions;
 use crate::process::ProcessRecord;
 
 /// Why a key does not start yet: what the run view and the stall watcher show.
@@ -123,30 +124,27 @@ impl NodeNeeds {
     }
 }
 
-/// An admission registered before the engine was made, set on its runtime when it is.
-#[derive(Default)]
-struct PendingAdmission(Option<Box<dyn NodeAdmission>>);
-
-impl Global for PendingAdmission {}
-
 /// Sets `admission` on the app's engine's runtime, now when the engine exists, else when it is
 /// made ([`WorkflowEngine::ensure`]). A later registration replaces an earlier one.
 pub fn register_admission(admission: Box<dyn NodeAdmission>, cx: &mut App) {
     match cx.try_global::<WorkflowEngine>().cloned() {
         Some(engine) => engine.lifecycle().runtime_mut().set_admission(admission),
-        None => cx.set_global(PendingAdmission(Some(admission))),
+        None => EngineExtensions::update(cx, |extensions| {
+            extensions.pending_admission = Some(admission);
+        }),
     }
 }
 
 /// Sets the admission registered before `engine` was made on its runtime.
 pub(crate) fn use_registered(engine: &WorkflowEngine, cx: &mut App) {
-    let pending = cx
-        .try_global::<PendingAdmission>()
-        .is_some_and(|pending| pending.0.is_some());
+    let pending = EngineExtensions::try_read(cx)
+        .is_some_and(|extensions| extensions.pending_admission.is_some());
     if !pending {
         return;
     }
-    if let Some(admission) = cx.default_global::<PendingAdmission>().0.take() {
+    if let Some(admission) =
+        EngineExtensions::update(cx, |extensions| extensions.pending_admission.take())
+    {
         engine.lifecycle().runtime_mut().set_admission(admission);
     }
 }

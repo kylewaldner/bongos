@@ -55,6 +55,7 @@ use crate::definitions::{
     profile_layer_dir, project_layer_dir, project_layer_in, shipped_dir,
 };
 use crate::dispatch::{AppRunner, RunnerInputs, RunnerSnapshot};
+use crate::extensions::EngineExtensions;
 use crate::graph_edits::{GRAPH_EDITS_OFF, GraphEditReceipt, GraphEditRequest, GraphEditSinks};
 use crate::landing::{ChangeRun, LandingRunEnd, LandingRunReport, LandingRuns, set_landing_runs};
 use crate::lifecycle::{
@@ -328,23 +329,24 @@ impl Global for EngineRoots {}
 /// Where the runner snapshot gets the texts that explain the engine-owned result fields; the app
 /// sets it, and with none set the texts stay empty.
 pub struct UnattendedTextsSource {
-    shipped: Rc<dyn Fn(&App) -> crate::dispatch::UnattendedTexts>,
+    pub(crate) shipped: Rc<dyn Fn(&App) -> crate::dispatch::UnattendedTexts>,
     /// The texts of a project that replaces the shipped ones; `None` keeps them.
-    project: Option<ProjectTexts>,
+    pub(crate) project: Option<ProjectTexts>,
 }
 
 type ProjectTexts = Rc<dyn Fn(&ProjectRepo, &App) -> Option<crate::dispatch::UnattendedTexts>>;
 
-impl Global for UnattendedTextsSource {}
-
 impl UnattendedTextsSource {
     pub fn set(source: impl Fn(&App) -> crate::dispatch::UnattendedTexts + 'static, cx: &mut App) {
-        let project = cx
-            .try_global::<Self>()
-            .and_then(|source| source.project.clone());
-        cx.set_global(Self {
-            shipped: Rc::new(source),
-            project,
+        EngineExtensions::update(cx, |extensions| {
+            let project = extensions
+                .unattended_texts
+                .get()
+                .and_then(|source| source.project.clone());
+            extensions.unattended_texts.set(Rc::new(Self {
+                shipped: Rc::new(source),
+                project,
+            }));
         });
     }
 
@@ -354,9 +356,14 @@ impl UnattendedTextsSource {
         read: impl Fn(&ProjectRepo, &App) -> Option<crate::dispatch::UnattendedTexts> + 'static,
         cx: &mut App,
     ) {
-        if cx.has_global::<Self>() {
-            cx.global_mut::<Self>().project = Some(Rc::new(read));
-        }
+        EngineExtensions::update(cx, |extensions| {
+            if let Some(source) = extensions.unattended_texts.get() {
+                extensions.unattended_texts.set(Rc::new(Self {
+                    shipped: source.shipped.clone(),
+                    project: Some(Rc::new(read)),
+                }));
+            }
+        });
     }
 }
 
@@ -489,17 +496,6 @@ impl SnapshotBuilder {
         next
     }
 }
-
-/// Observers of the engine's events.
-#[derive(Default)]
-struct Observers(Vec<Rc<dyn Fn(&WorkflowEvent, &mut App)>>);
-
-impl Global for Observers {}
-
-#[derive(Default)]
-struct DecisionObservers(Vec<Rc<dyn Fn(&crate::NewDecision, &mut App)>>);
-
-impl Global for DecisionObservers {}
 
 /// `work.repositories` with their expanded checkout paths, as the lifecycle binds a run with no
 /// task to its declared repository ([`Lifecycle::set_checkouts`]).
@@ -707,7 +703,9 @@ impl WorkflowEngine {
             .refresh(&previous, reading);
         next.refusing_runs = self.refusing_runs(cx);
         next.prerequisite = prerequisite;
-        if let Some(source) = cx.try_global::<UnattendedTextsSource>() {
+        if let Some(source) =
+            EngineExtensions::try_read(cx).and_then(|extensions| extensions.unattended_texts.get())
+        {
             next.unattended_texts = (source.shipped)(cx);
             next.run_texts = match &source.project {
                 Some(read) => self
@@ -1694,13 +1692,15 @@ impl WorkflowEngine {
 
     /// Calls `f` with every event of the engine, for the life of the app.
     pub fn observe(cx: &mut App, f: impl Fn(&WorkflowEvent, &mut App) + 'static) {
-        cx.default_global::<Observers>().0.push(Rc::new(f));
+        EngineExtensions::update(cx, |extensions| extensions.observers.push(Rc::new(f)));
     }
 
     /// Calls `f` with every decision a run records, for the life of the app. A reload hands the
     /// decisions of each loaded run on again ([`crate::NewDecision`]).
     pub fn observe_decisions(cx: &mut App, f: impl Fn(&crate::NewDecision, &mut App) + 'static) {
-        cx.default_global::<DecisionObservers>().0.push(Rc::new(f));
+        EngineExtensions::update(cx, |extensions| {
+            extensions.decision_observers.push(Rc::new(f))
+        });
     }
 
     /// The active run of `task_id` as the `workflows` source reports it.
@@ -2793,9 +2793,8 @@ impl WorkflowEngine {
             self.settle_run(run, cx);
         }
         if !decisions.is_empty() {
-            let observers: Vec<_> = cx
-                .try_global::<DecisionObservers>()
-                .map(|observers| observers.0.clone())
+            let observers: Vec<_> = EngineExtensions::try_read(cx)
+                .map(|extensions| extensions.decision_observers.snapshot().to_vec())
                 .unwrap_or_default();
             for decision in &decisions {
                 for observer in &observers {
@@ -2844,9 +2843,8 @@ impl WorkflowEngine {
         }
         LiveModesRegistry::changed(cx);
         NeedsYouRegistry::changed(cx);
-        let observers: Vec<_> = cx
-            .try_global::<Observers>()
-            .map(|observers| observers.0.clone())
+        let observers: Vec<_> = EngineExtensions::try_read(cx)
+            .map(|extensions| extensions.observers.snapshot().to_vec())
             .unwrap_or_default();
         for event in &events {
             for observer in &observers {
