@@ -53,6 +53,7 @@ mod retained;
 mod retention;
 pub mod run;
 pub mod run_section;
+mod run_table;
 pub mod settings;
 pub mod subject;
 pub mod task_git;
