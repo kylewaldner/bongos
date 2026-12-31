@@ -6,7 +6,8 @@
 use serde_json::json;
 
 use super::{
-    Command, EXIT_USAGE, Env, NoWriter, Outcome, ProjectRef, extension, run_command, start_failed,
+    Command, EXIT_DONE, Env, ExitClass, NoWriter, Outcome, ProjectRef, extension, run_command,
+    start_failed,
 };
 
 /// How long a command waits for the host it started to exit.
@@ -20,7 +21,7 @@ pub(super) fn run(project: &ProjectRef, args: &[String], env: &dyn Env) -> Outco
             "--report" => report = true,
             other => {
                 return Outcome::fail(
-                    EXIT_USAGE,
+                    ExitClass::Usage,
                     format!("github dispatch: unknown argument {other}; try --report"),
                 );
             }
@@ -47,7 +48,10 @@ pub(super) fn finish(project: &ProjectRef, args: &[String], env: &dyn Env) -> Ou
     while let Some(arg) = args.next() {
         let value = |name: &str, value: Option<&String>| {
             value.cloned().ok_or_else(|| {
-                Outcome::fail(EXIT_USAGE, format!("github finish: {name} needs a value"))
+                Outcome::fail(
+                    ExitClass::Usage,
+                    format!("github finish: {name} needs a value"),
+                )
             })
         };
         match arg.as_str() {
@@ -61,7 +65,7 @@ pub(super) fn finish(project: &ProjectRef, args: &[String], env: &dyn Env) -> Ou
                 }
                 Ok(class) => {
                     return Outcome::fail(
-                        EXIT_USAGE,
+                        ExitClass::Usage,
                         format!(
                             "github finish: {class} is not an end class; try job-time-limit, \
                              cancelled, runner-lost or usage-limit"
@@ -73,7 +77,7 @@ pub(super) fn finish(project: &ProjectRef, args: &[String], env: &dyn Env) -> Ou
             "--until" => match value("--until", args.next()).and_then(|until| {
                 until.parse::<u64>().map_err(|_| {
                     Outcome::fail(
-                        EXIT_USAGE,
+                        ExitClass::Usage,
                         format!("github finish: --until {until} is not unix seconds"),
                     )
                 })
@@ -83,7 +87,7 @@ pub(super) fn finish(project: &ProjectRef, args: &[String], env: &dyn Env) -> Ou
             },
             other => {
                 return Outcome::fail(
-                    EXIT_USAGE,
+                    ExitClass::Usage,
                     format!(
                         "github finish: unknown argument {other}; try --kind, --class or --until"
                     ),
@@ -225,12 +229,12 @@ fn cache_word(
         verb,
         json!({ "profile": profile }),
     );
-    if answered.code != 0 {
+    if answered.code != EXIT_DONE {
         return answered;
     }
     let Ok(answer) = serde_json::from_str::<serde_json::Value>(answered.stdout.trim()) else {
         return Outcome::fail(
-            super::EXIT_PROTOCOL,
+            ExitClass::Protocol,
             format!(
                 "github {verb}: the engine host's answer is not JSON; use the same bongos version as the host"
             ),
@@ -278,19 +282,22 @@ pub(super) fn warm(
         "warm",
         json!({ "profile": profile }),
     );
-    if answered.code != 0 {
+    if answered.code != EXIT_DONE {
         return answered;
     }
     let Ok(answer) = serde_json::from_str::<serde_json::Value>(answered.stdout.trim()) else {
         return Outcome::fail(
-            super::EXIT_PROTOCOL,
+            ExitClass::Protocol,
             "github warm: the engine host's answer is not JSON; use the same bongos version as the host",
         );
     };
     let headless = match std::env::current_exe() {
         Ok(headless) => headless,
         Err(error) => {
-            return Outcome::fail(1, format!("github warm: finding this executable: {error}"));
+            return Outcome::fail(
+                ExitClass::Refused,
+                format!("github warm: finding this executable: {error}"),
+            );
         }
     };
     let mut lines: Vec<String> = Vec::new();
@@ -307,7 +314,7 @@ pub(super) fn warm(
     if !text.is_empty() {
         text.push('\n');
     }
-    let (stdout, stderr) = if code == 0 {
+    let (stdout, stderr) = if code == EXIT_DONE {
         (text, answered.stderr)
     } else {
         (String::new(), format!("{}{text}", answered.stderr))
@@ -345,7 +352,7 @@ pub(super) fn in_host_steps(
         Err(outcome) => return outcome,
     };
     let mut outcome = Outcome {
-        code: 0,
+        code: ExitClass::Done.code(),
         stdout: String::new(),
         stderr: String::new(),
     };
@@ -355,7 +362,7 @@ pub(super) fn in_host_steps(
             *no_writer = NoWriter::Refuse;
         }
         outcome = run_command(project, command, env);
-        if outcome.code != 0 {
+        if outcome.code != EXIT_DONE {
             break;
         }
     }
@@ -393,10 +400,14 @@ pub(super) fn release_host(
 ) -> Outcome {
     if started {
         let stopped = run_command(project, Command::HostStop { now: false }, env);
-        let gone = stopped.code == 0 && env.wait_writer_gone(project, HOST_EXIT_WAIT);
-        if !gone && outcome.code == 0 {
+        let gone = stopped.code == EXIT_DONE && env.wait_writer_gone(project, HOST_EXIT_WAIT);
+        if !gone && outcome.code == EXIT_DONE {
             return Outcome {
-                code: if stopped.code == 0 { 1 } else { stopped.code },
+                code: if stopped.code == EXIT_DONE {
+                    ExitClass::Refused.code()
+                } else {
+                    stopped.code
+                },
                 stdout: outcome.stdout,
                 stderr: format!(
                     "{}: the engine host could not be stopped: {}",
