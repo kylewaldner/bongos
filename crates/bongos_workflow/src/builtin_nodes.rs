@@ -12,13 +12,15 @@
 //! `use`, its nodes go to the runner as before.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
+use bongos_registry::Registry;
 use bongos_workflow_model::definition::NodeKind;
 use bongos_workflow_model::unsandboxed::{Mode, Permit};
 use bongos_workflow_model::{Definition, Event, Failure, NodeKey, RunState};
-use gpui::{App, Global};
+use gpui::App;
 
+use crate::extensions::EngineExtensions;
 use crate::runtime::{Finish, RunBinding, RunFacts};
 
 /// What a built-in is told when one of its keys starts.
@@ -118,35 +120,36 @@ pub trait BuiltinNode: Send + Sync + 'static {
     fn recover(&self, _run: &str, _keys: &[NodeKey]) {}
 }
 
-/// The registered built-ins, by the `use` name of their program nodes.
+/// The registered built-ins, by the `use` name of their program nodes: a shared handle on
+/// [`EngineExtensions::builtin_nodes`], so a clone is read off the main thread, where no `App` is
+/// at hand, and sees a later registration. `default()` is a handle on a registry of its own.
 #[derive(Clone, Default)]
-pub struct BuiltinNodes(Arc<Mutex<BTreeMap<String, Arc<dyn BuiltinNode>>>>);
-
-impl Global for BuiltinNodes {}
+pub struct BuiltinNodes(Arc<Registry<dyn BuiltinNode>>);
 
 impl std::fmt::Debug for BuiltinNodes {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_list().entries(self.lock().keys()).finish()
+        formatter.debug_list().entries(self.names()).finish()
     }
 }
 
 impl BuiltinNodes {
-    /// Registers `node` for program nodes with `use = name` in the global registry.
+    /// Registers `node` for program nodes with `use = name` in the global registry; one
+    /// registered again under the same name is replaced.
     pub fn register(name: impl Into<String>, node: Arc<dyn BuiltinNode>, cx: &mut App) {
-        cx.default_global::<Self>().insert(name, node);
+        Self::global(cx).insert(name, node);
     }
 
     /// The global registry (shared: a later registration is seen through it).
     pub fn global(cx: &mut App) -> Self {
-        cx.default_global::<Self>().clone()
+        EngineExtensions::update(cx, |extensions| Self(extensions.builtin_nodes.clone()))
     }
 
     pub fn insert(&self, name: impl Into<String>, node: Arc<dyn BuiltinNode>) {
-        self.lock().insert(name.into(), node);
+        self.0.insert(Arc::<str>::from(name.into()), node);
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn BuiltinNode>> {
-        self.lock().get(name).cloned()
+        self.0.get(name)
     }
 
     /// The built-in that runs `key` of `definition`: a program node whose `use` is registered.
@@ -160,11 +163,16 @@ impl BuiltinNodes {
 
     /// Every registered built-in, in name order.
     pub fn all(&self) -> Vec<Arc<dyn BuiltinNode>> {
-        self.lock().values().cloned().collect()
+        let mut names = self.names();
+        names.sort();
+        names
+            .into_iter()
+            .filter_map(|name| self.0.get(&name))
+            .collect()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<dyn BuiltinNode>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn names(&self) -> Vec<Arc<str>> {
+        self.0.names()
     }
 }
 
@@ -275,53 +283,39 @@ pub trait DetachedBuiltin: Send + Sync + 'static {
     ) -> gpui::Task<Result<serde_json::Value, String>>;
 }
 
-/// The registered detached built-ins, by the `use` name of their program nodes.
+/// The registered detached built-ins, by the `use` name of their program nodes: a shared handle
+/// on [`EngineExtensions::detached_builtins`], read off the main thread like [`BuiltinNodes`].
 #[derive(Clone, Default)]
-pub struct DetachedBuiltins(Arc<Mutex<BTreeMap<String, Arc<dyn DetachedBuiltin>>>>);
-
-impl Global for DetachedBuiltins {}
+pub struct DetachedBuiltins(Arc<Registry<dyn DetachedBuiltin>>);
 
 impl DetachedBuiltins {
     /// The global registry (shared: a later registration is seen through it).
     pub fn global(cx: &mut App) -> Self {
-        cx.default_global::<Self>().clone()
+        EngineExtensions::update(cx, |extensions| Self(extensions.detached_builtins.clone()))
     }
 
     pub fn insert(&self, name: impl Into<String>, node: Arc<dyn DetachedBuiltin>) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(name.into(), node);
+        self.0.insert(Arc::<str>::from(name.into()), node);
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn DetachedBuiltin>> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(name)
-            .cloned()
+        self.0.get(name)
     }
 
     /// The `use` names of the registered detached built-ins.
     pub fn names(&self) -> std::collections::BTreeSet<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .keys()
-            .cloned()
-            .collect()
+        self.0.names().iter().map(|name| name.to_string()).collect()
     }
 }
 
 impl BuiltinNodes {
     /// Registers `node` to run the program nodes with `use = program` as detached branches, in
-    /// the global [`DetachedBuiltins`].
+    /// the global [`DetachedBuiltins`]; one registered again for the same program is replaced.
     pub fn register_detached(
         program: impl Into<String>,
         node: Arc<dyn DetachedBuiltin>,
         cx: &mut App,
     ) {
-        cx.default_global::<DetachedBuiltins>()
-            .insert(program, node);
+        DetachedBuiltins::global(cx).insert(program, node);
     }
 }

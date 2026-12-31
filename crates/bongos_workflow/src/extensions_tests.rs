@@ -7,11 +7,18 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_workflow_model::{NodeKey, RunState, VerifyPhase};
+use bongos_workflow_model::{
+    EnvWait, Failure, NodeKey, RunState, VerifyPhase, WaitAction, WaitKey,
+};
 use gpui::{App, Task, TestAppContext};
 
+use crate::builtin_nodes::{
+    BuiltinNode, BuiltinNodes, BuiltinStart, DetachedBuiltin, DetachedBuiltinJob,
+    DetachedBuiltinOutcome, DetachedBuiltins, NodeSubject,
+};
 use crate::completion::{CompletionHook, CompletionHooks};
 use crate::deferred_approval::DeferredApprovalHook;
+use crate::env_waits::{EnvironmentProbe, EnvironmentProbes, Recheck};
 use crate::extensions::EngineExtensions;
 use crate::lifecycle::RunId;
 use crate::model_routing::RoutingSeam;
@@ -20,6 +27,7 @@ use crate::prereq_waits::PrereqGoals;
 use crate::project_unattended::ProjectUnattended;
 use crate::run_end_checks::{JudgeStep, RunEndCheck, RunEndChecks, RunJudge, RunRef, VerifyStep};
 use crate::run_sections::{RunSection, RunSectionSource, RunSections};
+use crate::runtime::Finish;
 use crate::start_preflight::{ProjectId, StartPreflight, StartPreflights};
 use crate::start_refusal::{OnRefusal, StartRefusalPolicy};
 use crate::tool_policy::{
@@ -91,12 +99,11 @@ fn points_names_every_field_in_order_and_a_fresh_one_is_empty(cx: &mut TestAppCo
 
     cx.update(|cx| {
         init_workflows(cx);
-        assert!(
-            EngineExtensions::read(cx)
-                .points()
-                .iter()
-                .all(|(_, len)| *len == 0)
-        );
+        // Init registers the shipped built-in nodes and nothing else.
+        let points = EngineExtensions::read(cx).points();
+        for (name, len) in &points {
+            assert_eq!(*len > 0, *name == "builtin_nodes", "{name}: {points:?}");
+        }
     });
 }
 
@@ -620,5 +627,169 @@ fn the_extra_policy_rules_of_every_source_apply_in_registration_order(cx: &mut T
             .collect();
         assert_eq!(ids, ["one", "two", "three"]);
         assert_eq!(extra.nodes.len(), 1);
+    });
+}
+
+/// A built-in that starts nothing; the field tells two of them apart.
+struct Builtin(#[allow(dead_code)] &'static str);
+
+impl BuiltinNode for Builtin {
+    fn start(&self, _start: BuiltinStart<'_>) -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn poll(&self) -> Vec<Finish> {
+        Vec::new()
+    }
+
+    fn stop(&self, _tries: &[(String, NodeKey)]) {}
+}
+
+/// Whether `left` and `right` are the same allocation, whatever their vtables.
+fn same_arc<T: ?Sized, U: ?Sized>(left: &Arc<T>, right: &Arc<U>) -> bool {
+    std::ptr::addr_eq(Arc::as_ptr(left), Arc::as_ptr(right))
+}
+
+#[gpui::test]
+fn a_builtin_registered_twice_for_a_program_is_replaced_in_place(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let builtins = BuiltinNodes::global(cx);
+        let first: Arc<dyn BuiltinNode> = Arc::new(Builtin("first"));
+        let other: Arc<dyn BuiltinNode> = Arc::new(Builtin("other"));
+        let second: Arc<dyn BuiltinNode> = Arc::new(Builtin("second"));
+        BuiltinNodes::register("alpha", first.clone(), cx);
+        BuiltinNodes::register("beta", other.clone(), cx);
+        assert_eq!(len_of("builtin_nodes", cx), 2);
+        assert!(
+            builtins
+                .get("alpha")
+                .is_some_and(|got| same_arc(&got, &first))
+        );
+
+        BuiltinNodes::register("alpha", second.clone(), cx);
+        assert_eq!(len_of("builtin_nodes", cx), 2);
+        // The handle taken before the registrations sees the replacement, and no other entry.
+        assert!(
+            builtins
+                .get("alpha")
+                .is_some_and(|got| same_arc(&got, &second))
+        );
+        assert!(
+            builtins
+                .get("beta")
+                .is_some_and(|got| same_arc(&got, &other))
+        );
+        assert!(builtins.get("gamma").is_none());
+        let names: Vec<String> = EngineExtensions::read(cx)
+            .builtin_nodes
+            .names()
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        assert_eq!(names, ["alpha", "beta"]);
+        let all = builtins.all();
+        assert_eq!(all.len(), 2);
+        assert!(same_arc(&all[0], &second) && same_arc(&all[1], &other));
+    });
+}
+
+/// A detached built-in that runs nothing.
+struct Detached(#[allow(dead_code)] &'static str);
+
+impl DetachedBuiltin for Detached {
+    fn run(&self, _job: DetachedBuiltinJob, _cx: &mut App) -> Task<DetachedBuiltinOutcome> {
+        Task::ready(DetachedBuiltinOutcome::default())
+    }
+
+    fn freeze(
+        &self,
+        _subject: &NodeSubject,
+        _node: &str,
+        _with: &toml::Table,
+        _cx: &mut App,
+    ) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn adopt(
+        &self,
+        _key: &NodeKey,
+        _subject: &NodeSubject,
+        _bundle: &str,
+        _cx: &mut App,
+    ) -> Task<Result<serde_json::Value, String>> {
+        Task::ready(Ok(serde_json::Value::Null))
+    }
+}
+
+#[gpui::test]
+fn detached_builtins_are_looked_up_by_program_name(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let builtins = DetachedBuiltins::global(cx);
+        assert!(builtins.get("shard").is_none());
+        assert!(builtins.names().is_empty());
+
+        let shard: Arc<dyn DetachedBuiltin> = Arc::new(Detached("shard"));
+        let merge: Arc<dyn DetachedBuiltin> = Arc::new(Detached("merge"));
+        BuiltinNodes::register_detached("shard", shard.clone(), cx);
+        BuiltinNodes::register_detached("merge", merge.clone(), cx);
+        assert_eq!(len_of("detached_builtins", cx), 2);
+
+        // A handle taken before the registrations sees them, as the engine's runners do.
+        assert!(
+            builtins
+                .get("shard")
+                .is_some_and(|got| same_arc(&got, &shard))
+        );
+        assert!(
+            builtins
+                .get("merge")
+                .is_some_and(|got| same_arc(&got, &merge))
+        );
+        assert!(builtins.get("missing").is_none());
+        assert_eq!(
+            builtins.names().into_iter().collect::<Vec<_>>(),
+            ["merge", "shard"]
+        );
+        assert!(DetachedBuiltins::global(cx).get("shard").is_some());
+
+        let replacement: Arc<dyn DetachedBuiltin> = Arc::new(Detached("replacement"));
+        BuiltinNodes::register_detached("shard", replacement.clone(), cx);
+        assert_eq!(len_of("detached_builtins", cx), 2);
+        assert!(
+            builtins
+                .get("shard")
+                .is_some_and(|got| same_arc(&got, &replacement))
+        );
+    });
+}
+
+/// A probe that answers one fixed action.
+struct Probe(WaitAction);
+
+impl EnvironmentProbe for Probe {
+    fn action_for(&self, _failure: &Failure) -> WaitAction {
+        self.0
+    }
+
+    fn recheck(&self, _run: &str, _key: &WaitKey, _wait: &EnvWait, _cx: &mut App) -> Task<Recheck> {
+        Task::ready(Recheck::Clear)
+    }
+}
+
+#[gpui::test]
+fn a_second_environment_probe_replaces_the_first(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        assert!(EnvironmentProbes::get(cx).is_none());
+        let first: Rc<dyn EnvironmentProbe> = Rc::new(Probe(WaitAction::Wait));
+        let second: Rc<dyn EnvironmentProbe> = Rc::new(Probe(WaitAction::Ask));
+        EnvironmentProbes::set(first.clone(), cx);
+        assert_eq!(len_of("environment_probes", cx), 1);
+        assert!(EnvironmentProbes::get(cx).is_some_and(|probe| same(&probe, &first)));
+
+        EnvironmentProbes::set(second.clone(), cx);
+        assert_eq!(len_of("environment_probes", cx), 1);
+        assert!(EnvironmentProbes::get(cx).is_some_and(|probe| same(&probe, &second)));
+        assert!(!EnvironmentProbes::get(cx).is_some_and(|probe| same(&probe, &first)));
     });
 }

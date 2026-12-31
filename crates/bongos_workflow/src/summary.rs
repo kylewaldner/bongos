@@ -14,8 +14,9 @@ use bongos_work_model::commands::Context as WorkContext;
 use bongos_workflow_model::Layer;
 use bongos_workflow_model::definition::{AgentKind, Definition, Node, NodeKind, Target};
 use bongos_workflow_model::inputs::Input;
-use gpui::{App, Global};
+use gpui::App;
 
+use crate::extensions::EngineExtensions;
 use crate::lifecycle::{StartRequest, agent_of};
 use crate::runner_claude::{AgentDefaults, NodeCaps};
 use crate::runner_program::{ProgramCaps, ProgramSettings};
@@ -105,23 +106,19 @@ pub trait SummaryLine: 'static {
     }
 }
 
-/// The registered summary lines, in the order they were registered.
-#[derive(Default, Clone)]
-pub struct SummaryLines {
-    lines: Vec<Arc<dyn SummaryLine>>,
-}
-
-impl Global for SummaryLines {}
+/// The registered summary lines, in the order they were registered, held by
+/// [`EngineExtensions::summary_lines`].
+pub struct SummaryLines;
 
 impl SummaryLines {
     pub fn register(line: Arc<dyn SummaryLine>, cx: &mut App) {
-        cx.default_global::<Self>().lines.push(line);
+        EngineExtensions::update(cx, |extensions| extensions.summary_lines.push(line));
     }
 
     /// Every registered source of lines.
     pub fn all(cx: &App) -> Vec<Arc<dyn SummaryLine>> {
-        cx.try_global::<Self>()
-            .map(|lines| lines.lines.clone())
+        EngineExtensions::try_read(cx)
+            .map(|extensions| extensions.summary_lines.snapshot().to_vec())
             .unwrap_or_default()
     }
 
@@ -166,19 +163,33 @@ pub type ChoiceReader = fn(&StartPreview, &App) -> Option<StartChoice>;
 /// Writes a choice's value into the request that starts the run.
 pub type ChoiceWriter = fn(&mut StartRequest, bool);
 
-/// The registered choices of the summary, by name, in the order they were registered.
-#[derive(Default, Clone)]
-pub struct SummaryChoices {
-    choices: Vec<(String, ChoiceReader, ChoiceWriter)>,
-}
-
-impl Global for SummaryChoices {}
+/// The registered choices of the summary, by name, in the order they were registered, held by
+/// [`EngineExtensions::summary_choices`].
+pub struct SummaryChoices;
 
 impl SummaryChoices {
+    /// Registers a choice; one registered again under the same name is removed first, so the new
+    /// one goes last.
     pub fn register(name: &str, read: ChoiceReader, write: ChoiceWriter, cx: &mut App) {
-        let choices = &mut cx.default_global::<Self>().choices;
-        choices.retain(|(known, ..)| known != name);
-        choices.push((name.to_string(), read, write));
+        EngineExtensions::update(cx, |extensions| {
+            extensions.summary_choices.remove(name);
+            extensions
+                .summary_choices
+                .insert(name, Arc::new((read, write)));
+        });
+    }
+
+    /// The registered choices, in registration order, with their names.
+    fn all(cx: &App) -> Vec<(Arc<str>, Arc<(ChoiceReader, ChoiceWriter)>)> {
+        let Some(extensions) = EngineExtensions::try_read(cx) else {
+            return Vec::new();
+        };
+        let choices = &extensions.summary_choices;
+        choices
+            .names()
+            .into_iter()
+            .filter_map(|name| choices.get(&name).map(|choice| (name, choice)))
+            .collect()
     }
 
     /// Each registered choice that shows, with its name; `toggled` holds the values the person
@@ -188,18 +199,14 @@ impl SummaryChoices {
         toggled: &std::collections::BTreeMap<String, bool>,
         cx: &App,
     ) -> Vec<(String, StartChoice)> {
-        let Some(registered) = cx.try_global::<Self>() else {
-            return Vec::new();
-        };
-        registered
-            .choices
+        Self::all(cx)
             .iter()
-            .filter_map(|(name, read, _)| {
+            .filter_map(|(name, choice)| {
                 let preview = StartPreview {
                     project_id: project_id.map(str::to_string),
-                    toggled: toggled.get(name).copied(),
+                    toggled: toggled.get(&**name).copied(),
                 };
-                Some((name.clone(), read(&preview, cx)?))
+                Some((name.to_string(), (choice.0)(&preview, cx)?))
             })
             .collect()
     }
@@ -210,12 +217,9 @@ impl SummaryChoices {
         request: &mut StartRequest,
         cx: &App,
     ) {
-        let Some(registered) = cx.try_global::<Self>() else {
-            return;
-        };
-        for (name, _, write) in &registered.choices {
-            if let Some(value) = toggled.get(name) {
-                write(request, *value);
+        for (name, choice) in Self::all(cx) {
+            if let Some(value) = toggled.get(&*name) {
+                (choice.1)(request, *value);
             }
         }
     }
