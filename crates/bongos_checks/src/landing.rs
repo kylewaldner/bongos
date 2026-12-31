@@ -473,9 +473,9 @@ impl ChecksEngine {
         cx.spawn(async move |this, cx| {
             let outcome = run_landing(plan, &this, cx).await;
             let outcome = this
-                .update(cx, |engine, _| {
+                .update(cx, |engine, cx| {
                     let moving = engine.landings.finish(id);
-                    engine.tell_idle();
+                    engine.tell_idle(cx);
                     if moving {
                         CheckOutcome::NoVerdict {
                             reason: MOVING_TO_HOST.to_string(),

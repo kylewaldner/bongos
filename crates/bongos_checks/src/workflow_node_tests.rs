@@ -1694,3 +1694,175 @@ async fn a_local_render_and_a_detached_read_of_it_give_the_same_items(cx: &mut T
     assert_eq!(detached.items, local.items);
     assert_eq!(local.items, Some(vec!["a billing".to_string()]));
 }
+
+/// Limits taking `runs` workflow runs at once.
+fn runs_at_once(runs: u32) -> Limits {
+    Limits {
+        max_concurrent_runs: runs,
+        ..limits(4)
+    }
+}
+
+/// Starts a person's run of `suite` and waits until its first part blocks; every later part 1
+/// of `suite` blocks too, until `block-at` is forgotten.
+fn block_the_task(world: &World, cx: &mut TestAppContext) -> gpui::Task<crate::engine::RunReport> {
+    world.write("block-at", "1\n");
+    let run = world.run(cx, world.only(&["suite"]));
+    crate::engine_tests::settle_until(cx, "part 1 blocks", || {
+        world.tree.join("blocked-1").exists()
+    });
+    run
+}
+
+/// Hands the runtime's starts and stops to the checks node and lets its worker take them.
+fn take_messages(cx: &mut TestAppContext, runtime: &mut Runtime<Agents>) {
+    runtime.tick();
+    cx.run_until_parked();
+}
+
+/// How many workflow node tries wait in the engine's queue.
+fn waiting_tries(world: &World, cx: &mut TestAppContext) -> usize {
+    world
+        .engine
+        .read_with(cx, |engine, _| engine.table.waiting_tries().count())
+}
+
+/// The workflow node whose checks run on the task now.
+fn running_node(world: &World, cx: &mut TestAppContext) -> Option<(String, NodeKey)> {
+    world.engine.read_with(cx, |engine, _| {
+        engine.node_of(crate::engine_tests::TASK).cloned()
+    })
+}
+
+/// Stops the task's blocked run; the next run of the task then starts and blocks at part 1.
+fn end_the_blocked_run(world: &World, cx: &mut TestAppContext) {
+    world.forget("blocked-1");
+    assert!(
+        world
+            .engine
+            .update(cx, |engine, _| engine.cancel(crate::engine_tests::TASK))
+    );
+}
+
+#[gpui::test]
+async fn tries_behind_a_running_task_start_when_it_ends_oldest_first(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::with_checks(cx, true, FakeClock::automatic(), DRAIN_CHECKS);
+    no_reruns(cx);
+    let (mut runtime, logs) = runtime(&world, cx, runs_at_once(2));
+    let person = block_the_task(&world, cx);
+    runtime.add(spec(logs.path(), 1, VERIFY)).unwrap();
+    take_messages(cx, &mut runtime);
+    assert_eq!(waiting_tries(&world, cx), 1);
+    runtime.add(spec(logs.path(), 2, VERIFY)).unwrap();
+    take_messages(cx, &mut runtime);
+    assert_eq!(waiting_tries(&world, cx), 2);
+    assert_eq!(world.lines("runs"), ["1"], "only the person's part ran");
+
+    // The person's run ends: the oldest try starts at once, the other waits behind it.
+    end_the_blocked_run(&world, cx);
+    finish(cx, person);
+    drive(cx, &mut runtime, |_| world.tree.join("blocked-1").exists());
+    assert_eq!(running_node(&world, cx), Some((run_id(1), verify_key())));
+    assert_eq!(waiting_tries(&world, cx), 1);
+
+    // Its run ends in turn: the second try starts.
+    end_the_blocked_run(&world, cx);
+    drive(cx, &mut runtime, |_| world.tree.join("blocked-1").exists());
+    assert_eq!(running_node(&world, cx), Some((run_id(2), verify_key())));
+    assert_eq!(waiting_tries(&world, cx), 0);
+
+    world.forget("block-at");
+    end_the_blocked_run(&world, cx);
+    wait_idle(&world, cx);
+    runtime.quit();
+}
+
+#[gpui::test]
+async fn a_try_submitted_while_drained_starts_on_undrain(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::with_checks(cx, true, FakeClock::automatic(), DRAIN_CHECKS);
+    let (mut runtime, logs) = runtime(&world, cx, limits(4));
+    let drain = world.engine.update(cx, |engine, cx| engine.drain(cx));
+    assert_eq!(finish(cx, drain), []);
+
+    runtime.add(spec(logs.path(), 1, VERIFY)).unwrap();
+    take_messages(cx, &mut runtime);
+    assert_eq!(waiting_tries(&world, cx), 1);
+    // While drained the try waits: nothing of it runs.
+    assert!(engine_idle(&world, cx));
+    assert!(world.lines("runs").is_empty());
+
+    world.engine.update(cx, |engine, cx| engine.undrain(cx));
+    assert_eq!(running_node(&world, cx), Some((run_id(1), verify_key())));
+    assert_eq!(waiting_tries(&world, cx), 0);
+    drive(cx, &mut runtime, |runtime| {
+        state(runtime, 1).ended.is_some()
+    });
+    assert_eq!(state(&runtime, 1).ended, Some((EndState::Succeeded, None)));
+    assert_eq!(world.lines("runs"), ["1", "2", "3", "4"]);
+}
+
+#[gpui::test]
+async fn a_stopped_waiting_try_never_starts(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::with_checks(cx, true, FakeClock::automatic(), DRAIN_CHECKS);
+    let (mut runtime, logs) = runtime(&world, cx, limits(4));
+    let person = block_the_task(&world, cx);
+    runtime.add(spec(logs.path(), 1, VERIFY)).unwrap();
+    take_messages(cx, &mut runtime);
+    assert_eq!(waiting_tries(&world, cx), 1);
+
+    // The run is cancelled while its try waits: the try leaves the queue.
+    runtime.cancel(&run_id(1)).unwrap();
+    take_messages(cx, &mut runtime);
+    assert_eq!(waiting_tries(&world, cx), 0);
+
+    // The task's run ends and nothing starts after it.
+    world.forget("block-at");
+    end_the_blocked_run(&world, cx);
+    finish(cx, person);
+    assert!(engine_idle(&world, cx));
+    assert_eq!(running_node(&world, cx), None);
+    assert_eq!(world.lines("runs"), ["1"], "only the person's part ran");
+    assert_eq!(state(&runtime, 1).finished, []);
+}
+
+#[gpui::test]
+async fn a_direct_run_and_a_node_try_waiting_on_one_task_start_in_submission_order(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let world = World::with_checks(cx, true, FakeClock::automatic(), DRAIN_CHECKS);
+    no_reruns(cx);
+    let (mut runtime, logs) = runtime(&world, cx, limits(4));
+    let person = block_the_task(&world, cx);
+    // A direct run is submitted first, then the node's try: both wait.
+    let direct = world
+        .engine
+        .update(cx, |engine, cx| engine.submit(world.only(&["suite"]), cx));
+    runtime.add(spec(logs.path(), 1, VERIFY)).unwrap();
+    take_messages(cx, &mut runtime);
+    assert_eq!(waiting_tries(&world, cx), 1);
+    assert_eq!(world.lines("runs"), ["1"], "only the person's part ran");
+
+    // The person's run ends: the direct run starts first.
+    end_the_blocked_run(&world, cx);
+    finish(cx, person);
+    drive(cx, &mut runtime, |_| world.tree.join("blocked-1").exists());
+    assert!(!engine_idle(&world, cx));
+    assert_eq!(running_node(&world, cx), None, "the direct run is running");
+    assert_eq!(waiting_tries(&world, cx), 1);
+
+    // Then the node's try.
+    end_the_blocked_run(&world, cx);
+    assert!(finish(cx, direct).cancelled());
+    drive(cx, &mut runtime, |_| world.tree.join("blocked-1").exists());
+    assert_eq!(running_node(&world, cx), Some((run_id(1), verify_key())));
+    assert_eq!(waiting_tries(&world, cx), 0);
+
+    world.forget("block-at");
+    end_the_blocked_run(&world, cx);
+    wait_idle(&world, cx);
+    runtime.quit();
+}
