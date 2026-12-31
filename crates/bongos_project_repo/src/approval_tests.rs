@@ -1458,7 +1458,10 @@ fn approving_here_is_refused_while_approvals_are_deferred() {
     assert!(!repo.approvals_here());
 
     let error = block_on(repo.approve(&copy.change_id, keyboard(), start())).unwrap_err();
-    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert_eq!(
+        error.to_string(),
+        crate::RepoError::ApprovalsDeferred.to_string()
+    );
 
     let window = PeerIdentity::for_test(4242, ClientKind::Window, true);
     assert!(window.may_attest_person());
@@ -1476,7 +1479,7 @@ fn approving_here_is_refused_while_approvals_are_deferred() {
     ))
     .unwrap_err();
     assert!(
-        format!("{error:#}").contains(crate::APPROVALS_DEFERRED),
+        format!("{error:#}").contains(&crate::RepoError::ApprovalsDeferred.to_string()),
         "{error:#}"
     );
     assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
@@ -1506,7 +1509,10 @@ fn project_land_writes_no_approval_while_approvals_are_deferred() {
         start(),
     ))
     .unwrap_err();
-    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert_eq!(
+        error.to_string(),
+        crate::RepoError::ApprovalsDeferred.to_string()
+    );
     assert!(repo.approvals(&own.change_id).unwrap().is_empty());
     assert_eq!(main_commit(&repo), before);
     assert_eq!(repo.change(&own.change_id).unwrap().unwrap().state, state);
@@ -1520,7 +1526,10 @@ fn project_land_writes_no_approval_while_approvals_are_deferred() {
         start(),
     ))
     .unwrap_err();
-    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert_eq!(
+        error.to_string(),
+        crate::RepoError::ApprovalsDeferred.to_string()
+    );
     assert!(repo.approvals(&own.change_id).unwrap().is_empty());
 
     // The definitions change of a handoff back to this engine is the one land whose approval is
@@ -1834,7 +1843,7 @@ fn the_change_turning_unattended_approvals_on_is_judged_by_masters_value() {
     add_task(&copy, "alpha", "a1");
     let outcome = approval_check(&repo, &copy.change_id, &workflow);
     assert!(
-        matches!(&outcome, crate::CheckOutcome::NoVerdict { reason, .. } if reason.contains(crate::APPROVALS_DEFERRED)),
+        matches!(&outcome, crate::CheckOutcome::NoVerdict { reason, .. } if reason.contains(&crate::RepoError::ApprovalsDeferred.to_string())),
         "{outcome:?}"
     );
 
@@ -1882,7 +1891,10 @@ fn unattended_approvals_leave_held_refused_and_non_job_changes_waiting() {
         reason.contains("outside the run's declared scope"),
         "{reason}"
     );
-    assert!(reason.contains(crate::APPROVALS_DEFERRED), "{reason}");
+    assert!(
+        reason.contains(&crate::RepoError::ApprovalsDeferred.to_string()),
+        "{reason}"
+    );
 
     let unattributed = Author::unattributed("script");
     let copy = new_copy(&repo, "dry-finch-0003", &unattributed);
@@ -1892,7 +1904,10 @@ fn unattended_approvals_leave_held_refused_and_non_job_changes_waiting() {
         &copy.change_id,
         engine_request("script", &unattributed),
     );
-    assert!(reason.contains(crate::APPROVALS_DEFERRED), "{reason}");
+    assert!(
+        reason.contains(&crate::RepoError::ApprovalsDeferred.to_string()),
+        "{reason}"
+    );
 
     let claimed: Author = toml::from_str(&format!(
         "kind = \"person\"\nname = \"{}\"\n",
@@ -1906,7 +1921,10 @@ fn unattended_approvals_leave_held_refused_and_non_job_changes_waiting() {
     let copy = new_copy(&repo, "eager-gull-0004", &claimed);
     add_task(&copy, "delta", "d1");
     let reason = waits_for_a_person(&repo, &copy.change_id, engine_request("claimed", &claimed));
-    assert!(reason.contains(crate::APPROVALS_DEFERRED), "{reason}");
+    assert!(
+        reason.contains(&crate::RepoError::ApprovalsDeferred.to_string()),
+        "{reason}"
+    );
 
     // The protected-section hook holds a healer's change.
     repo.add_approval_hook(Arc::new(DeferredHold));
@@ -1949,7 +1967,7 @@ fn with_unattended_approvals_off_or_unreadable_a_jobs_change_waits_as_deferred()
             waits_for_a_person(&repo, &copy.change_id, engine_request("agent", &agent)),
             format!(
                 "waiting for approval: no own-subtree rule approved it; {}; run project: approve",
-                crate::APPROVALS_DEFERRED
+                crate::RepoError::ApprovalsDeferred
             ),
             "{index}"
         );
