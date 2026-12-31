@@ -61,7 +61,7 @@ use crate::core::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, j
 use crate::core::ports::{EnginePort, Landing, LandingDetails, ProjectPort, RepairClaim};
 use crate::core::project_reads;
 use crate::core::published::Published;
-use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
+use crate::core::rerun::{RerunCommit, RetryRefusal};
 use crate::core::roll_error::RollError;
 use crate::core::roll_starter::{RollInputs, RollStarter};
 use crate::core::run_facts::RunFactsSource;
@@ -69,8 +69,8 @@ use crate::heal::estimate_writer::EstimateWriter;
 use crate::heal::heal_check::{CheckContext, CheckTrees, validate_in_copy};
 use crate::heal::heal_coordinator::{Coordinator, CoordinatorSeams, DEFAULT_OVERRUN_INTERVAL_MS};
 use crate::heal::heal_handoff::TryEnd;
-use crate::heal::heal_landing::{ChangeNow, HealChange, HealLandingSeam, HealRunRecord};
-use crate::heal::heal_recovery::{HealRecovery, HealerCopy};
+use crate::heal::heal_landing::{ChangeNow, HealChange, HealRunRecord};
+use crate::heal::heal_recovery::HealerCopy;
 use crate::heal::heal_rows::change_digest;
 use crate::heal::heal_seams::{QueuedStallStops, RunFacts, SharedHealBudget};
 use crate::heal::heal_starter::{HEAL_WORKFLOW, HealFailure, HealRunSeams, HealRunStarter};
@@ -311,7 +311,6 @@ impl HealContext {
             enabled: Arc::new(move || enabled.supervision_on()),
             settings: Arc::new(move || settings.roll_settings()),
             runs: self.runs(),
-            rerun: Arc::new(QueuedRerun(self.clone())),
         }
     }
 
@@ -508,9 +507,6 @@ impl HealContext {
             project: ports.clone(),
             engine: ports,
             inbox: Arc::new(notices),
-            landing: Arc::new(RepoLanding(self.clone())),
-            roll: Arc::new(HubRoll(self.clone())),
-            rerun: Arc::new(QueuedRerun(self.clone())),
             enabled: Arc::new(move || context.supervision_on()),
         };
         let coordinator = Coordinator::new(
@@ -520,7 +516,7 @@ impl HealContext {
             crate::watch::supervision_participant::system_clock(),
         )
         .with_learning()
-        .with_recovery(Arc::new(RepoRecovery(self.clone())))
+        .with_recovery()
         .with_overrun_interval(self.overrun_interval_ms());
         Some(Arc::new(coordinator))
     }
@@ -703,7 +699,10 @@ impl HealContext {
                 }
                 None => match status {
                     RunStatus::Succeeded => coordinator.run_succeeded(&run).map(|_| ()),
-                    RunStatus::Cancelled => coordinator.run_cancelled(&run).map(|_| ()),
+                    RunStatus::Cancelled => coordinator
+                        .run_cancelled(&run)
+                        .map(|_| ())
+                        .map_err(String::from),
                     _ => Ok(()),
                 },
             };
@@ -1285,50 +1284,6 @@ impl QueuedHealStart {
     }
 }
 
-/// The roll coordinator's answer when the project has one; without one a hand-started run takes
-/// master and a lane's job waits for its next job.
-struct HubRoll(Arc<HealContext>);
-
-impl HealRoll for HubRoll {
-    fn commit_for_rerun(&self, project: &str, lane: Option<&str>) -> RerunCommit {
-        if let Some(roll) = self.0.hub.heal_roll(project) {
-            return roll.commit_for_rerun(project, lane);
-        }
-        if lane.is_some() {
-            return RerunCommit::Wait(
-                "no roll coordinator runs for the project; the lane takes the fix at its next job"
-                    .into(),
-            );
-        }
-        match self.0.repo(project).map(|repo| shown_commit(&repo)) {
-            Some(Ok(commit)) => RerunCommit::Use(commit),
-            Some(Err(error)) => RerunCommit::Wait(error.to_string()),
-            None => RerunCommit::Wait(
-                HealError::NotOpenHere {
-                    project: project.to_string(),
-                }
-                .to_string(),
-            ),
-        }
-    }
-
-    fn includes(&self, project: &str, commit: &str, landed: &str) -> bool {
-        if let Some(roll) = self.0.hub.heal_roll(project) {
-            return roll.includes(project, commit, landed);
-        }
-        let Some(repo) = self.0.repo(project) else {
-            return false;
-        };
-        commit == landed
-            || git(
-                &repo,
-                &repo.location().repository,
-                &["merge-base", "--is-ancestor", landed, commit],
-            )
-            .is_ok()
-    }
-}
-
 /// A working copy called `name` of `repo`, authored by `author`; its path.
 fn create_copy(repo: &ProjectRepo, name: &str, author: &Author) -> Result<PathBuf, HealError> {
     let prefix = repo.land_options().branch_prefix;
@@ -1378,16 +1333,6 @@ fn abandon(repo: &ProjectRepo, change_id: &str) -> Result<(), HealError> {
 
 /// The file in a run's attempt folder the notes filed for its failure are appended to.
 pub(crate) const FAILURE_NOTES_FILE: &str = "heal-notes.md";
-
-/// The healer's working copies at a restart.
-pub(crate) struct RepoRecovery(pub(crate) Arc<HealContext>);
-
-impl RepoRecovery {
-    /// [`HealPorts::repo`], as it says it.
-    fn repo(&self, project: &str) -> Result<ProjectRepo, HealError> {
-        HealPorts::new(self.0.clone()).repo(project)
-    }
-}
 
 /// The healer copy of the change `row` of `repo` as it is now.
 fn copy_of(repo: &ProjectRepo, row: &bongos_project_repo::ChangeRow) -> HealerCopy {
@@ -1444,146 +1389,6 @@ fn change_copy(repo: &ProjectRepo, change_id: &str) -> Result<Option<HealerCopy>
     Ok(row
         .filter(|row| repo.working_copy_path(&row.name).exists())
         .map(|row| copy_of(repo, &row)))
-}
-
-impl HealRecovery for RepoRecovery {
-    fn open_healer_copies(&self, project: &str) -> Result<Vec<HealerCopy>, String> {
-        Ok(open_healer_copies(&self.repo(project)?)?)
-    }
-
-    fn healer_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, String> {
-        Ok(healer_copy(&self.repo(project)?, change_id)?)
-    }
-
-    fn change_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, String> {
-        Ok(change_copy(&self.repo(project)?, change_id)?)
-    }
-
-    fn abandon_change(&self, project: &str, change_id: &str) -> Result<(), String> {
-        Ok(abandon(&self.repo(project)?, change_id)?)
-    }
-}
-
-/// The heal run's state from the engine, the heal's change from its working copy, and landing
-/// through the repository.
-pub(crate) struct RepoLanding(pub(crate) Arc<HealContext>);
-
-impl RepoLanding {
-    /// [`HealPorts::repo`], as it says it.
-    fn repo(&self, project: &str) -> Result<ProjectRepo, HealError> {
-        HealPorts::new(self.0.clone()).repo(project)
-    }
-}
-
-impl HealLandingSeam for RepoLanding {
-    fn run(&self, _project: &str, heal_run: &str) -> Result<HealRunRecord, HealError> {
-        let engine = self.0.engine().ok_or(HealError::NoEngine)?;
-        let lifecycle = engine.lifecycle();
-        let record = lifecycle
-            .record(heal_run)
-            .ok_or_else(|| HealError::RunHasNoRecord {
-                run: heal_run.to_string(),
-            })?;
-        let state = lifecycle
-            .state(heal_run)
-            .ok_or_else(|| HealError::RunStateUnreadable {
-                run: heal_run.to_string(),
-            })?;
-        Ok(HealRunRecord {
-            state,
-            pass_limits: record.pass_limits.clone(),
-        })
-    }
-
-    fn change(&self, project: &str, heal_id: &str) -> Result<HealChange, HealError> {
-        let repo = self.repo(project)?;
-        let row = healer_change(&repo, heal_id).ok_or_else(|| HealError::NoOpenChange {
-            heal: heal_id.to_string(),
-        })?;
-        let copy = repo.working_copy_path(&row.name);
-        let master = definitions_at(&repo, &shown_commit(&repo)?);
-        let files = file_changes(&master, &definitions_in(&copy));
-        Ok(HealChange {
-            change_id: row.change_id,
-            digest: change_digest(&copy, &files),
-            files: files.into_iter().map(|(path, _)| path).collect(),
-        })
-    }
-
-    fn land(&self, project: &str, change_id: &str, meta: ChangeMeta) -> Result<(), HealError> {
-        let repo = self.repo(project)?;
-        let change_id = change_id.to_string();
-        self.0.queue.run(move |cx| {
-            let landing = repo.land(
-                &change_id,
-                LandRequest {
-                    meta,
-                    mode: LandMode::Land,
-                },
-                cx,
-            );
-            cx.background_spawn(async move {
-                if let Err(error) = landing.await {
-                    log::error!("supervision: landing the heal change {change_id}: {error:#}");
-                }
-            })
-            .detach();
-        });
-        Ok(())
-    }
-
-    fn change_now(&self, project: &str, change_id: &str) -> Option<ChangeNow> {
-        let row = self.repo(project).ok()?.change(change_id).ok()??;
-        Some(match row.state {
-            ChangeState::Open => ChangeNow::Open,
-            ChangeState::Requested => ChangeNow::Requested,
-            ChangeState::Landed => ChangeNow::Landed {
-                commit: row.commit.unwrap_or_default(),
-            },
-            ChangeState::Abandoned => ChangeNow::Abandoned,
-        })
-    }
-
-    fn landing_stopped(&self, project: &str, change_id: &str) -> bool {
-        self.repo(project)
-            .is_ok_and(|repo| !repo.landing_in_process(change_id))
-    }
-
-    fn review_again(&self, _: &str, _: &ActiveHeal, change_id: &str) -> Result<(), HealError> {
-        Err(HealError::NoReviewOnlyStart {
-            change: change_id.to_string(),
-        })
-    }
-
-    fn heal_run_alive(&self, project: &str, heal_id: &str) -> bool {
-        let Some(run) = self.heal_run_of(project, heal_id) else {
-            return false;
-        };
-        self.0
-            .engine()
-            .and_then(|engine| engine.lifecycle().status(&run))
-            .is_some_and(|status| status.is_active())
-    }
-
-    fn heal_run_of(&self, project: &str, heal_id: &str) -> Option<String> {
-        let engine = self.0.engine()?;
-        if let Some(run) = self.0.heal_run(heal_id)
-            && engine
-                .lifecycle()
-                .status(&run)
-                .is_some_and(|status| status.is_active())
-        {
-            return Some(run);
-        }
-        let lifecycle = engine.lifecycle();
-        lifecycle.active_runs().into_iter().rev().find(|run| {
-            lifecycle
-                .record(run)
-                .and_then(heal_id_of)
-                .is_some_and(|id| id == heal_id)
-                && engine.run_project_id(run).as_deref() == Some(project)
-        })
-    }
 }
 
 /// The project and engine ports over this process's wiring: each method answers through the
@@ -1647,10 +1452,6 @@ impl HealPorts {
                 project: project.to_string(),
             })
     }
-
-    fn landing(&self) -> RepoLanding {
-        RepoLanding(self.context.clone())
-    }
 }
 
 impl ProjectPort for HealPorts {
@@ -1709,41 +1510,118 @@ impl ProjectPort for HealPorts {
         abandon(&self.repo(project)?, change_id)
     }
 
-    fn heal_run(&self, project: &str, heal_run: &str) -> Result<HealRunRecord, HealError> {
-        self.landing().run(project, heal_run)
+    fn heal_run(&self, _project: &str, heal_run: &str) -> Result<HealRunRecord, HealError> {
+        let engine = self.context.engine().ok_or(HealError::NoEngine)?;
+        let lifecycle = engine.lifecycle();
+        let record = lifecycle
+            .record(heal_run)
+            .ok_or_else(|| HealError::RunHasNoRecord {
+                run: heal_run.to_string(),
+            })?;
+        let state = lifecycle
+            .state(heal_run)
+            .ok_or_else(|| HealError::RunStateUnreadable {
+                run: heal_run.to_string(),
+            })?;
+        Ok(HealRunRecord {
+            state,
+            pass_limits: record.pass_limits.clone(),
+        })
     }
 
     fn heal_change(&self, project: &str, heal_id: &str) -> Result<HealChange, HealError> {
-        self.landing().change(project, heal_id)
+        let repo = self.repo(project)?;
+        let row = healer_change(&repo, heal_id).ok_or_else(|| HealError::NoOpenChange {
+            heal: heal_id.to_string(),
+        })?;
+        let copy = repo.working_copy_path(&row.name);
+        let master = definitions_at(&repo, &shown_commit(&repo)?);
+        let files = file_changes(&master, &definitions_in(&copy));
+        Ok(HealChange {
+            change_id: row.change_id,
+            digest: change_digest(&copy, &files),
+            files: files.into_iter().map(|(path, _)| path).collect(),
+        })
     }
 
     fn land(&self, project: &str, change_id: &str, meta: ChangeMeta) -> Result<(), HealError> {
-        self.landing().land(project, change_id, meta)
+        let repo = self.repo(project)?;
+        let change_id = change_id.to_string();
+        self.context.queue.run(move |cx| {
+            let landing = repo.land(
+                &change_id,
+                LandRequest {
+                    meta,
+                    mode: LandMode::Land,
+                },
+                cx,
+            );
+            cx.background_spawn(async move {
+                if let Err(error) = landing.await {
+                    log::error!("supervision: landing the heal change {change_id}: {error:#}");
+                }
+            })
+            .detach();
+        });
+        Ok(())
     }
 
     fn change_now(&self, project: &str, change_id: &str) -> Option<ChangeNow> {
-        self.landing().change_now(project, change_id)
+        let row = self.repo(project).ok()?.change(change_id).ok()??;
+        Some(match row.state {
+            ChangeState::Open => ChangeNow::Open,
+            ChangeState::Requested => ChangeNow::Requested,
+            ChangeState::Landed => ChangeNow::Landed {
+                commit: row.commit.unwrap_or_default(),
+            },
+            ChangeState::Abandoned => ChangeNow::Abandoned,
+        })
     }
 
     fn landing_stopped(&self, project: &str, change_id: &str) -> bool {
-        self.landing().landing_stopped(project, change_id)
+        self.repo(project)
+            .is_ok_and(|repo| !repo.landing_in_process(change_id))
     }
 
     fn review_again(
         &self,
-        project: &str,
-        heal: &ActiveHeal,
+        _project: &str,
+        _heal: &ActiveHeal,
         change_id: &str,
     ) -> Result<(), HealError> {
-        self.landing().review_again(project, heal, change_id)
+        Err(HealError::NoReviewOnlyStart {
+            change: change_id.to_string(),
+        })
     }
 
     fn heal_run_alive(&self, project: &str, heal_id: &str) -> bool {
-        self.landing().heal_run_alive(project, heal_id)
+        let Some(run) = self.heal_run_of(project, heal_id) else {
+            return false;
+        };
+        self.context
+            .engine()
+            .and_then(|engine| engine.lifecycle().status(&run))
+            .is_some_and(|status| status.is_active())
     }
 
     fn heal_run_of(&self, project: &str, heal_id: &str) -> Option<String> {
-        self.landing().heal_run_of(project, heal_id)
+        let engine = self.context.engine()?;
+        if let Some(run) = self.context.heal_run(heal_id)
+            && engine
+                .lifecycle()
+                .status(&run)
+                .is_some_and(|status| status.is_active())
+        {
+            return Some(run);
+        }
+        let lifecycle = engine.lifecycle();
+        lifecycle.active_runs().into_iter().rev().find(|run| {
+            lifecycle
+                .record(run)
+                .and_then(heal_id_of)
+                .is_some_and(|id| id == heal_id)
+                && engine.run_project_id(run).as_deref() == Some(project)
+        })
     }
 
     fn effective_heal(&self, project: &str, workflow: &str) -> EffectiveHeal {
@@ -2153,6 +2031,8 @@ impl EnginePort for HealPorts {
         self.context.runs().facts(project, run_id)
     }
 
+    /// Reruns a healed run's failed node on the main thread; a refusal the engine gives there ends
+    /// the heal.
     fn retry_fresh_at(
         &self,
         project: &str,
@@ -2160,15 +2040,92 @@ impl EnginePort for HealPorts {
         failure_key: &str,
         commit: &str,
     ) -> Result<(), RetryRefusal> {
-        QueuedRerun(self.context.clone()).retry_fresh_at(project, run, failure_key, commit)
+        let refused = |reason: String| RetryRefusal {
+            reason,
+            restart: false,
+        };
+        let engine = self
+            .context
+            .engine()
+            .ok_or_else(|| refused("no workflow engine runs in this process".into()))?;
+        let state = engine
+            .lifecycle()
+            .state(run)
+            .ok_or_else(|| refused(format!("there is no run {run}")))?;
+        let Some((EndState::Failed, Some(failure))) = &state.ended else {
+            return Err(refused(format!("run {run} is not failed")));
+        };
+        if !failure_key.is_empty() && failure.key != failure_key {
+            log::info!(
+                "supervision: run {run} failed with {} now, not {failure_key}; its failed node reruns",
+                failure.key
+            );
+        }
+        let key = failure
+            .node
+            .clone()
+            .ok_or_else(|| refused(format!("the failure of run {run} names no node")))?;
+        let hub = self.context.hub.clone();
+        let (project, run, commit) = (project.to_string(), run.to_string(), commit.to_string());
+        self.context.queue.run(move |cx| {
+            let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
+                return;
+            };
+            if let Err(refusal) = engine.retry_fresh_at(&run, &key, &commit, cx) {
+                let restart = !refusal.offers.is_empty();
+                let reason = refusal.to_string();
+                cx.background_spawn(async move {
+                    let Some(coordinator) = hub.coordinator_of::<Coordinator>(&project) else {
+                        return;
+                    };
+                    if let Err(error) = coordinator.rerun_refused(&run, &reason, restart) {
+                        log::error!("supervision: the refused rerun of {run}: {error}");
+                    }
+                })
+                .detach();
+            }
+        });
+        Ok(())
     }
 
+    /// The roll coordinator's answer when the project has one; without one a hand-started run
+    /// takes master and a lane's job waits for its next job.
     fn commit_for_rerun(&self, project: &str, lane: Option<&str>) -> RerunCommit {
-        HubRoll(self.context.clone()).commit_for_rerun(project, lane)
+        if let Some(roll) = self.context.hub.heal_roll(project) {
+            return (roll.commit_for_rerun)(project, lane);
+        }
+        if lane.is_some() {
+            return RerunCommit::Wait(
+                "no roll coordinator runs for the project; the lane takes the fix at its next job"
+                    .into(),
+            );
+        }
+        match self.context.repo(project).map(|repo| shown_commit(&repo)) {
+            Some(Ok(commit)) => RerunCommit::Use(commit),
+            Some(Err(error)) => RerunCommit::Wait(error.to_string()),
+            None => RerunCommit::Wait(
+                HealError::NotOpenHere {
+                    project: project.to_string(),
+                }
+                .to_string(),
+            ),
+        }
     }
 
     fn includes(&self, project: &str, commit: &str, landed: &str) -> bool {
-        HubRoll(self.context.clone()).includes(project, commit, landed)
+        if let Some(roll) = self.context.hub.heal_roll(project) {
+            return (roll.includes)(project, commit, landed);
+        }
+        let Some(repo) = self.context.repo(project) else {
+            return false;
+        };
+        commit == landed
+            || git(
+                &repo,
+                &repo.location().repository,
+                &["merge-base", "--is-ancestor", landed, commit],
+            )
+            .is_ok()
     }
 
     fn live_hand_started(&self, project: &str) -> Vec<String> {
@@ -2503,67 +2460,6 @@ impl bongos_engine_host::WriterParticipant for HealWriter {
 
     fn undrain(&self, project: &str, cx: &mut App) -> anyhow::Result<()> {
         self.started(project, cx);
-        Ok(())
-    }
-}
-
-/// Reruns a healed run's failed node on the main thread; a refusal the engine gives there ends
-/// the heal.
-pub(crate) struct QueuedRerun(pub(crate) Arc<HealContext>);
-
-impl HealRerunEngine for QueuedRerun {
-    fn retry_fresh_at(
-        &self,
-        project: &str,
-        run: &str,
-        failure_key: &str,
-        commit: &str,
-    ) -> Result<(), RetryRefusal> {
-        let refused = |reason: String| RetryRefusal {
-            reason,
-            restart: false,
-        };
-        let engine = self
-            .0
-            .engine()
-            .ok_or_else(|| refused("no workflow engine runs in this process".into()))?;
-        let state = engine
-            .lifecycle()
-            .state(run)
-            .ok_or_else(|| refused(format!("there is no run {run}")))?;
-        let Some((EndState::Failed, Some(failure))) = &state.ended else {
-            return Err(refused(format!("run {run} is not failed")));
-        };
-        if !failure_key.is_empty() && failure.key != failure_key {
-            log::info!(
-                "supervision: run {run} failed with {} now, not {failure_key}; its failed node reruns",
-                failure.key
-            );
-        }
-        let key = failure
-            .node
-            .clone()
-            .ok_or_else(|| refused(format!("the failure of run {run} names no node")))?;
-        let hub = self.0.hub.clone();
-        let (project, run, commit) = (project.to_string(), run.to_string(), commit.to_string());
-        self.0.queue.run(move |cx| {
-            let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
-                return;
-            };
-            if let Err(refusal) = engine.retry_fresh_at(&run, &key, &commit, cx) {
-                let restart = !refusal.offers.is_empty();
-                let reason = refusal.to_string();
-                cx.background_spawn(async move {
-                    let Some(coordinator) = hub.coordinator_of::<Coordinator>(&project) else {
-                        return;
-                    };
-                    if let Err(error) = coordinator.rerun_refused(&run, &reason, restart) {
-                        log::error!("supervision: the refused rerun of {run}: {error}");
-                    }
-                })
-                .detach();
-            }
-        });
         Ok(())
     }
 }

@@ -40,83 +40,6 @@ use crate::router::router_seams::{INBOX_KIND, InboxAlert};
 
 pub(crate) use crate::core::ports::{ChangeNow, HealChange, HealRunRecord};
 
-/// What the coordinator asks of the engine and landing at the end of a heal run.
-pub(crate) trait HealLandingSeam: Send + Sync {
-    /// The replayed state of the heal run `heal_run`.
-    fn run(&self, project: &str, heal_run: &str) -> Result<HealRunRecord, HealError>;
-    /// The change of heal `heal_id`'s working copy.
-    fn change(&self, project: &str, heal_id: &str) -> Result<HealChange, HealError>;
-    /// Requests landing of `change_id` (`ProjectRepo::land` with mode `Land`).
-    fn land(&self, project: &str, change_id: &str, meta: ChangeMeta) -> Result<(), HealError>;
-    /// The change's state now; `None` when it is unknown.
-    fn change_now(&self, project: &str, change_id: &str) -> Option<ChangeNow>;
-    /// Whether the landing of the `Requested` change `change_id` has stopped: no landing of it
-    /// runs in this process or will at once (`!ProjectRepo::landing_in_process`). The repository
-    /// leaves the change `Requested` when its landing is refused, in conflict or ends with no
-    /// verdict, as it does one an earlier process was landing, so its state alone cannot tell
-    /// a stopped landing from a queued one. `false` when unknown: the change is taken as still
-    /// landing.
-    fn landing_stopped(&self, project: &str, change_id: &str) -> bool;
-    /// Starts a heal run that reviews the rebased change `change_id` of `heal`.
-    fn review_again(
-        &self,
-        project: &str,
-        heal: &ActiveHeal,
-        change_id: &str,
-    ) -> Result<(), HealError>;
-    /// Whether a heal run of heal `heal_id` is going.
-    fn heal_run_alive(&self, project: &str, heal_id: &str) -> bool;
-    /// The heal run of heal `heal_id` that is going, if any (the one a wall-time end cancels).
-    fn heal_run_of(&self, project: &str, heal_id: &str) -> Option<String>;
-}
-
-/// Landing is not wired: every call fails, so a heal that reaches it escalates.
-#[cfg(test)]
-pub(crate) struct NoLanding;
-
-#[cfg(test)]
-impl HealLandingSeam for NoLanding {
-    fn run(&self, _: &str, heal_run: &str) -> Result<HealRunRecord, HealError> {
-        Err(HealError::RunStateUnreadable {
-            run: heal_run.to_string(),
-        })
-    }
-
-    fn change(&self, _: &str, heal_id: &str) -> Result<HealChange, HealError> {
-        Err(HealError::ChangeUnreadable {
-            heal: heal_id.to_string(),
-        })
-    }
-
-    fn land(&self, _: &str, change_id: &str, _: ChangeMeta) -> Result<(), HealError> {
-        Err(HealError::LandingUnavailable {
-            change: change_id.to_string(),
-        })
-    }
-
-    fn change_now(&self, _: &str, _: &str) -> Option<ChangeNow> {
-        None
-    }
-
-    fn landing_stopped(&self, _: &str, _: &str) -> bool {
-        false
-    }
-
-    fn review_again(&self, _: &str, _: &ActiveHeal, change_id: &str) -> Result<(), HealError> {
-        Err(HealError::ReviewAgainUnavailable {
-            change: change_id.to_string(),
-        })
-    }
-
-    fn heal_run_alive(&self, _: &str, _: &str) -> bool {
-        false
-    }
-
-    fn heal_run_of(&self, _: &str, _: &str) -> Option<String> {
-        None
-    }
-}
-
 /// How a heal went past triage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HealEnd {
@@ -278,7 +201,7 @@ impl Coordinator {
             let Some(heal) = self.heal_by_id(heal_id)? else {
                 return Ok(None);
             };
-            match self.seams.landing.run(self.project(), heal_run) {
+            match self.seams.project.heal_run(self.project(), heal_run) {
                 Err(error) => {
                     let why = format!("escalated: {error}");
                     self.finish(&heal, heal_run, None, why, None, None, true)?
@@ -384,7 +307,11 @@ impl Coordinator {
                 true,
             );
         };
-        let change = match self.seams.landing.change(self.project(), &heal.heal_id) {
+        let change = match self
+            .seams
+            .project
+            .heal_change(self.project(), &heal.heal_id)
+        {
             Ok(change) => change,
             Err(error) => {
                 let why = format!("escalated: {error}");
@@ -455,7 +382,7 @@ impl Coordinator {
     ) -> Result<HealEnd, HealError> {
         let mut landing = active.landing.clone().unwrap_or_default();
         let meta = Self::meta(active, &landing);
-        if let Err(error) = self.seams.landing.land(self.project(), change_id, meta) {
+        if let Err(error) = self.seams.project.land(self.project(), change_id, meta) {
             let why = format!("escalated: {failed}: {error}");
             return self.leave_proposal(active, why, Some(change_id), false);
         }
@@ -509,7 +436,7 @@ impl Coordinator {
         let project = self.project();
         let mut change_id = None;
         if propose
-            && let Ok(change) = self.seams.landing.change(project, &heal.heal_id)
+            && let Ok(change) = self.seams.project.heal_change(project, &heal.heal_id)
             && !change.files.is_empty()
         {
             change_id = Some(change.change_id);
@@ -587,7 +514,7 @@ impl Coordinator {
         if request {
             match self
                 .seams
-                .landing
+                .project
                 .land(self.project(), change_id, Self::meta(&active, &landing))
             {
                 Ok(()) => requested = true,

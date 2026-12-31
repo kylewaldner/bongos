@@ -14,7 +14,7 @@
 //!   verification did not run for it, ends `Succeeded`). Then the fleet commit advances. A
 //!   definition failure of the canary's job holds the change and raises a healer alert.
 //! - The routing table's commit ([`RollCoordinator::routing_commit`]) and a heal's rerun
-//!   ([`HealRoll`]) walk the same rows.
+//!   (the heal hub's roll answers) walk the same rows.
 //! - Stop-first changes: each gets one ask, row `stop/<seq>`, with a notice. Nothing stops until a
 //!   person agrees ([`RollCoordinator::agree`], or [`RollCoordinator::apply`]); the rollout
 //!   ([`crate::roll::roll_rollout`]) then stops every lane at its job boundary and restarts the
@@ -55,7 +55,7 @@ use gpui::{App, AppContext as _, Global, Task};
 
 use crate::core::heal_store::{HealOp, HealStore, json_of};
 use crate::core::ports::{EnginePort, ProjectPort};
-use crate::core::rerun::{HealRerunEngine, HealRoll, RerunCommit};
+use crate::core::rerun::RerunCommit;
 use crate::core::roll_error::{RecordedAuthor, RollError};
 use crate::core::run_facts::RunFactsSource;
 use crate::roll::roll_hub::RollHub;
@@ -84,8 +84,6 @@ pub(crate) struct RollSeams {
     /// What the roll reads of the lanes and of the engine's run logs.
     pub engine: Arc<dyn EnginePort>,
     pub runs: Arc<dyn RunFactsSource>,
-    /// Reruns a healed run's failed node once the rollout applied its fix.
-    pub rerun: Arc<dyn HealRerunEngine>,
 }
 
 /// How a lane's job ended, as the canary counts it.
@@ -658,7 +656,7 @@ impl RollCoordinator {
             };
             let outcome = match decision {
                 RerunCommit::Use(commit) if includes(&commit) => {
-                    match self.seams.rerun.retry_fresh_at(
+                    match self.seams.engine.retry_fresh_at(
                         &self.project,
                         &row.run,
                         &row.key,
@@ -1078,10 +1076,10 @@ impl RollCoordinator {
     }
 }
 
-impl HealRoll for RollCoordinator {
+impl RollCoordinator {
     /// The same walk as a job's, with the lane allowed to be the canary; the heal records the
     /// lane's new commit itself. A hand-started run takes master.
-    fn commit_for_rerun(&self, _project: &str, lane: Option<&str>) -> RerunCommit {
+    pub(crate) fn commit_for_rerun(&self, _project: &str, lane: Option<&str>) -> RerunCommit {
         let Some(master) = self.seams.project.master(&self.project) else {
             return RerunCommit::Wait("the project's master commit cannot be read".into());
         };
@@ -1096,7 +1094,7 @@ impl HealRoll for RollCoordinator {
         self.rerun_commit_locked(lane, &master)
     }
 
-    fn includes(&self, _project: &str, commit: &str, landed: &str) -> bool {
+    pub(crate) fn includes(&self, _project: &str, commit: &str, landed: &str) -> bool {
         if let Some(includes) = Rows::load(self.store.as_ref())
             .ok()
             .and_then(|rows| includes_in(&rows, commit, landed))
@@ -1127,7 +1125,7 @@ fn includes_in(rows: &Rows, commit: &str, landed: &str) -> Option<bool> {
 }
 
 impl RollCoordinator {
-    /// [`HealRoll::commit_for_rerun`] of `lane` with `master` classified, under the guard.
+    /// [`RollCoordinator::commit_for_rerun`] of `lane` with `master` classified, under the guard.
     fn rerun_commit_locked(&self, lane: &str, master: &str) -> RerunCommit {
         let rows = match Rows::load(self.store.as_ref()) {
             Ok(rows) => rows,

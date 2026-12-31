@@ -533,21 +533,36 @@ fn the_ports_working_copies_say_the_project_is_not_open_here(cx: &mut TestAppCon
 
 #[gpui::test]
 fn the_recovery_says_the_project_is_not_open_here(cx: &mut TestAppContext) {
-    use crate::heal::heal_recovery::HealRecovery as _;
-    let recovery = crate::heal::heal_wiring::RepoRecovery(no_project_context(cx));
+    use crate::core::ports::ProjectPort as _;
+    let recovery = crate::heal::heal_wiring::HealPorts::new(no_project_context(cx));
     let text = "project ghost is not open here";
-    assert_eq!(recovery.open_healer_copies(GHOST).unwrap_err(), text);
-    assert_eq!(recovery.healer_copy(GHOST, "c1").unwrap_err(), text);
-    assert_eq!(recovery.change_copy(GHOST, "c1").unwrap_err(), text);
-    assert_eq!(recovery.abandon_change(GHOST, "c1").unwrap_err(), text);
+    assert_eq!(
+        recovery.open_healer_copies(GHOST).unwrap_err().to_string(),
+        text
+    );
+    assert_eq!(
+        recovery.healer_copy(GHOST, "c1").unwrap_err().to_string(),
+        text
+    );
+    assert_eq!(
+        recovery.change_copy(GHOST, "c1").unwrap_err().to_string(),
+        text
+    );
+    assert_eq!(
+        recovery
+            .abandon_change(GHOST, "c1")
+            .unwrap_err()
+            .to_string(),
+        text
+    );
 }
 
 #[gpui::test]
 fn the_landing_says_the_project_is_not_open_here(cx: &mut TestAppContext) {
-    use crate::heal::heal_landing::HealLandingSeam as _;
-    let landing = crate::heal::heal_wiring::RepoLanding(no_project_context(cx));
+    use crate::core::ports::ProjectPort as _;
+    let landing = crate::heal::heal_wiring::HealPorts::new(no_project_context(cx));
     let text = "project ghost is not open here";
-    let change = landing.change(GHOST, "heal-1").unwrap_err();
+    let change = landing.heal_change(GHOST, "heal-1").unwrap_err();
     assert!(
         matches!(&change, crate::core::heal_error::HealError::NotOpenHere { project } if project == GHOST),
         "{change:?}"
