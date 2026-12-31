@@ -71,12 +71,14 @@ use crate::live::{Flush, LiveRow, LiveRows};
 use crate::pin::{Pin, master_definitions};
 use crate::pools::{CheckClock, CheckPoolsRegistry, ExecutorClock};
 use crate::run::{CheckRun, LiveState, Now, RunTree};
+use crate::run_table::{Submission, SubmissionOrigin};
 use crate::settings::TaskChecksSettings;
 use crate::task_git::TaskGit;
 use crate::task_source::{TREE_KEYS_FOLDER, TaskChecks, TaskSource, WorkTaskSource};
 use crate::task_tree::{RunWorktrees, TaskTree, WorkflowRunWorktrees, resolve_task_tree};
 use crate::tree_key::{key_inputs_digest, trees_key};
 use crate::trees::{EnvBase, SecondTree, SecondTreeLease, TaskTreesRegistry};
+use crate::workflow_node::NodeTry;
 use bongos_core::cancel::CancelToken;
 
 /// What a run of checks is asked for.
@@ -994,7 +996,7 @@ impl ChecksEngine {
                     engine.refresh_current(&id, cx).detach();
                 }
                 engine.live_rows.release(&id);
-                engine.tell_idle();
+                engine.tell_idle(cx);
                 // A closing the task's run kept waiting is tried again now that it ended.
                 engine.flaky_close_after_run(&id, cx);
                 cx.emit(ChecksEvent::Changed {
@@ -1119,8 +1121,102 @@ impl ChecksEngine {
         })
     }
 
-    /// Tells those waiting for the engine to be idle, once no run and no landing check is left.
-    pub(crate) fn tell_idle(&mut self) {
+    /// Runs the checks of the request once the engine takes runs and the task has no live run,
+    /// after every run submitted before it ([`Self::start`] refuses one then). The returned task
+    /// resolves with the report, a refusal of another kind included; the run goes on if it is
+    /// dropped.
+    pub fn submit(&mut self, request: RunChecksRequest, cx: &mut Context<Self>) -> Task<RunReport> {
+        let (reply, report) = oneshot::channel();
+        let task_id = request.task_id.clone();
+        self.table.push_waiting(Submission {
+            task_id: task_id.clone(),
+            origin: SubmissionOrigin::Direct { request, reply },
+        });
+        self.start_ready(cx);
+        cx.background_spawn(async move {
+            report.await.unwrap_or(RunReport {
+                task_id,
+                outcome: RunOutcome::Ran {
+                    results: Vec::new(),
+                    cancelled: true,
+                },
+            })
+        })
+    }
+
+    /// Queues a workflow checks node's try behind the runs submitted before it, and starts what
+    /// can start. A try that cannot run at all is answered at once.
+    pub(crate) fn submit_try(&mut self, node_try: NodeTry, cx: &mut Context<Self>) {
+        if let Some(submission) = node_try.submission(self, cx) {
+            self.table.push_waiting(submission);
+            self.start_ready(cx);
+        }
+    }
+
+    /// Starts the waiting submissions that can start now, oldest first
+    /// ([`RunTable::next_ready`]): when a submission arrives, a run ends or the engine
+    /// undrains. A submission that fails to start is answered and the next one is considered.
+    /// With task checks off, every waiting node try is answered so.
+    ///
+    /// [`RunTable::next_ready`]: crate::run_table::RunTable::next_ready
+    pub(crate) fn start_ready(&mut self, cx: &mut Context<Self>) {
+        if !TaskChecksSettings::get_global(cx).enabled {
+            for submission in self.table.take_waiting_tries() {
+                if let Some(back) = self.start_submission(submission, cx) {
+                    self.table.push_waiting(back);
+                }
+            }
+        }
+        let mut from = 0;
+        while let Some((index, submission)) = self.table.next_ready(from) {
+            match self.start_submission(submission, cx) {
+                Some(back) => {
+                    self.table.put_back(index, back);
+                    from = index + 1;
+                }
+                None => from = index,
+            }
+        }
+    }
+
+    /// Starts one submission; `Some` when it waits on after all.
+    fn start_submission(
+        &mut self,
+        submission: Submission,
+        cx: &mut Context<Self>,
+    ) -> Option<Submission> {
+        let Submission { task_id, origin } = submission;
+        match origin {
+            SubmissionOrigin::Node(node_try) => {
+                node_try.start(self, cx).map(|node_try| Submission {
+                    task_id,
+                    origin: SubmissionOrigin::Node(node_try),
+                })
+            }
+            SubmissionOrigin::Direct { request, reply } => match self.start(request.clone(), cx) {
+                Ok(report) => {
+                    cx.background_spawn(async move {
+                        reply.send(report.await).ok();
+                    })
+                    .detach();
+                    None
+                }
+                Err(Refusal::Running { .. } | Refusal::Draining { .. }) => Some(Submission {
+                    task_id,
+                    origin: SubmissionOrigin::Direct { request, reply },
+                }),
+                Err(refusal) => {
+                    reply.send(RunReport::refused(&task_id, refusal)).ok();
+                    None
+                }
+            },
+        }
+    }
+
+    /// Starts the waiting submissions that can start now ([`Self::start_ready`]), then tells
+    /// those waiting for the engine to be idle, once no run and no landing check is left.
+    pub(crate) fn tell_idle(&mut self, cx: &mut Context<Self>) {
+        self.start_ready(cx);
         if self.table.no_active() && self.landings.is_empty() {
             for idle in self.table.take_idle() {
                 idle.send(()).ok();
@@ -1135,6 +1231,7 @@ impl ChecksEngine {
         self.table.set_drained(false);
         // The drain cleared the hold rows: the decider writes them again.
         self.decider.poke_all();
+        self.start_ready(cx);
         cx.emit(ChecksEvent::Undrained);
     }
 
