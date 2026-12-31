@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bongos_inbox_model::maildir::{self, ScanOptions};
-use bongos_project_repo::{MachineRecordSource, MachineRecordSources, remove_files};
+use bongos_project_repo::{MachineRecordSource, ProjectHooks, remove_files};
 
 use crate::InboxDirs;
 use crate::targets::TASK_SCHEME;
@@ -81,7 +81,9 @@ impl MachineRecordSource for InboxRecords {
     }
 }
 
-/// Registers the inbox source with the project repository registry.
-pub fn init(dirs: InboxDirs, task_of_project: TaskOfProject) {
-    MachineRecordSources::global().register(Arc::new(InboxRecords::new(dirs, task_of_project)));
+/// Registers the inbox source in `hooks`.
+pub fn init(dirs: InboxDirs, task_of_project: TaskOfProject, hooks: &ProjectHooks) {
+    hooks
+        .machine_record_sources
+        .push(Arc::new(InboxRecords::new(dirs, task_of_project)));
 }

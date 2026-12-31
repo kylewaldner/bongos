@@ -17,9 +17,7 @@ use crate::changes::{ChangeRow, ChangeState};
 use crate::git::{Git, GitError};
 use crate::landing::MAIN_REF;
 use crate::locations::{Location, RepositoryLocations};
-use crate::registries::{
-    ActivitySource, ActivitySources, MachineRecordSource, MachineRecordSources,
-};
+use crate::registries::{ActivitySource, MachineRecordSource};
 use crate::remove::{
     LostItem, LostKind, Part, PartAction, PartKind, Refusal, RemovePlan, RemoveRequest, fingerprint,
 };
@@ -56,7 +54,7 @@ pub struct RemoveFacts {
 }
 
 impl RemoveFacts {
-    /// The facts of this machine: the registered activity and record sources, and the home,
+    /// The facts of this machine: the home,
     /// data and state folders protected.
     pub fn machine(
         locations: RepositoryLocations,
@@ -68,8 +66,8 @@ impl RemoveFacts {
             locations,
             git,
             writer: None,
-            activity: ActivitySources::global().all(),
-            records: MachineRecordSources::global().all(),
+            activity: Vec::new(),
+            records: Vec::new(),
             protected,
             oneoffs: false,
             unsaved: Vec::new(),
@@ -156,7 +154,7 @@ pub async fn plan_removal(
         Vec::new()
     };
     let counts = facts
-        .records
+        .record_sources()
         .iter()
         .flat_map(|source| source.count(&location.id))
         .collect();

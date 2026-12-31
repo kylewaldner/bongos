@@ -12,9 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::Result;
-use bongos_project_repo::{
-    ActivitySource, ActivitySources, MachineRecordSource, MachineRecordSources,
-};
+use bongos_project_repo::{ActivitySource, MachineRecordSource, project_hooks};
 use bongos_work::WorkStore;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -240,15 +238,19 @@ fn build(
     )
 }
 
-/// Registers the sources of `runtime` with the project repository registries.
+/// Registers the sources of `runtime` in the project hooks the engine installed. Nothing is
+/// registered when none were installed (a process that never started the engine).
 pub(crate) fn init(runtime: &Entity<ChatRuntime>, cx: &mut App) {
     let (activity, records) = build(
         runtime,
         Arc::new(|task_id, cx| project_of_task(task_id, cx)),
         cx,
     );
-    ActivitySources::global().register(activity);
-    MachineRecordSources::global().register(records);
+    let Some(hooks) = project_hooks(cx) else {
+        return;
+    };
+    hooks.activity_sources.push(activity);
+    hooks.machine_record_sources.push(records);
 }
 
 #[cfg(all(test, unix))]
