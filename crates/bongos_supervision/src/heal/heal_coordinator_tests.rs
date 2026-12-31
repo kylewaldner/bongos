@@ -32,8 +32,9 @@ use crate::heal::heal_seams::{
     OverrunStops, RunFacts, SharedHealBudget, StallStops, WouldHeal,
 };
 use crate::heal::heal_starter::{HealEngine, HealWorkingCopies};
-use crate::router::router_seams::{EnvironmentSink, InboxAlert, InboxSink};
+use crate::router::router_seams::{InboxAlert, InboxSink};
 use crate::router::router_store::SUPERVISION_NAMESPACE;
+use crate::test_support::FakeProject;
 use bongos_lanes::{LANE_PREFIX, LANES_NAMESPACE};
 use bongos_lanes_model::LaneRecord;
 
@@ -207,7 +208,6 @@ impl HealBoundsSource for Bounds {
 
 #[derive(Default)]
 pub(crate) struct Recorder {
-    environment: Mutex<Vec<String>>,
     pub(crate) inbox: Mutex<Vec<InboxAlert>>,
     stalls: Mutex<Vec<(String, String)>>,
     heals: Mutex<Vec<(String, u32)>>,
@@ -325,12 +325,6 @@ impl HealWorkingCopies for Recorder {
     }
 }
 
-impl EnvironmentSink for Recorder {
-    fn alert(&self, _project: &str, row: &AlertRow) {
-        self.environment.lock().unwrap().push(row.line.key.clone());
-    }
-}
-
 impl InboxSink for Recorder {
     fn deliver(&self, _project: &str, item: &InboxAlert) -> Result<(), HealError> {
         self.inbox.lock().unwrap().push(item.clone());
@@ -422,6 +416,8 @@ pub(crate) struct Fixture {
     pub(crate) runs: Arc<Runs>,
     pub(crate) bounds: Arc<Bounds>,
     pub(crate) recorder: Arc<Recorder>,
+    /// The project port the coordinator's environment alerts go to.
+    pub(crate) project: Arc<FakeProject>,
     pub(crate) would_heal: Arc<WouldHeal>,
     pub(crate) landing: Arc<FakeLanding>,
     pub(crate) roll: Arc<TestRoll>,
@@ -491,6 +487,7 @@ impl Fixture {
             overrun_cancel: Mutex::new(false),
         });
         let recorder = Arc::new(Recorder::default());
+        let project = Arc::new(FakeProject::default());
         let would_heal = Arc::new(WouldHeal::default());
         let landing = Arc::new(FakeLanding::default());
         let roll = Arc::new(TestRoll::default());
@@ -509,7 +506,7 @@ impl Fixture {
             CoordinatorSeams {
                 runs: runs.clone(),
                 bounds: bounds.clone(),
-                environment: recorder.clone(),
+                project: project.clone(),
                 inbox: recorder.clone(),
                 start: start.unwrap_or_else(|| would_heal.clone()),
                 stalls: recorder.clone(),
@@ -535,6 +532,7 @@ impl Fixture {
             runs,
             bounds,
             recorder,
+            project,
             would_heal,
             landing,
             roll,
@@ -555,7 +553,7 @@ impl Fixture {
             CoordinatorSeams {
                 runs: self.runs.clone(),
                 bounds: self.bounds.clone(),
-                environment: self.recorder.clone(),
+                project: self.project.clone(),
                 inbox: self.recorder.clone(),
                 start: self.would_heal.clone(),
                 stalls: self.recorder.clone(),
@@ -609,7 +607,7 @@ fn a_missing_drive_alert_reaches_the_environment_handler_and_no_heal_is_counted(
     assert_eq!(fixture.offer(&drive), Outcome::Environment);
 
     assert_eq!(
-        *fixture.recorder.environment.lock().unwrap(),
+        fixture.project.environment_alerts(),
         vec!["drive:backup".to_string()]
     );
     assert_eq!(fixture.store.count("job1"), None);
@@ -1109,7 +1107,7 @@ fn nothing_happens_while_supervision_is_off() {
             enabled: Arc::new(|| false),
             runs: fixture.runs.clone(),
             bounds: fixture.bounds.clone(),
-            environment: fixture.recorder.clone(),
+            project: fixture.project.clone(),
             inbox: fixture.recorder.clone(),
             start: fixture.would_heal.clone(),
             stalls: fixture.recorder.clone(),

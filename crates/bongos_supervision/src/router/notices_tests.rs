@@ -18,13 +18,13 @@ use crate::router::alert_router::{
 };
 use crate::router::notices::{InboxOff, NoticeFanout, promotion_notice};
 use crate::router::router_seams::{
-    ClientPresence, DesktopNotifier, EnvironmentSink, FixQueueFiler, FixQueueOff, HealAlertSink,
-    HealingPolicy, INBOX_KIND, InboxAlert, InboxSink,
+    ClientPresence, DesktopNotifier, FixQueueFiler, FixQueueOff, INBOX_KIND, InboxAlert, InboxSink,
 };
 use crate::router::router_store::{RouterCommit, RouterRows, RouterStore};
 use crate::sections::{SectionsInput, SupervisionSections};
 use crate::sections_tests::T0;
 use crate::supervision_rows::SupervisionRows;
+use crate::test_support::FakeProject;
 use crate::watch::watcher_host::HostPaths;
 
 #[derive(Default)]
@@ -56,17 +56,6 @@ struct Seams {
     desktop: Mutex<Vec<String>>,
 }
 
-impl HealAlertSink for Seams {
-    fn alert(&self, _: &str, _: &AlertRow) {}
-}
-impl EnvironmentSink for Seams {
-    fn alert(&self, _: &str, _: &AlertRow) {}
-}
-impl HealingPolicy for Seams {
-    fn healing_on(&self, _: &str, _: &str) -> bool {
-        false
-    }
-}
 impl ClientPresence for Seams {
     fn client_attached(&self, _: &str) -> bool {
         false
@@ -131,9 +120,7 @@ fn without_the_inbox_a_heal_notice_a_promotion_and_an_alert_still_reach_the_pers
             initial_wake: WakeMode::Alerts,
         },
         RouterSeams {
-            healing: seams.clone(),
-            healer: seams.clone(),
-            environment: seams.clone(),
+            project: Arc::new(FakeProject::default()),
             presence: seams.clone(),
             desktop: seams.clone(),
             inbox: off,
@@ -311,26 +298,8 @@ impl RouterStore for FlakyStore {
 struct People {
     desktop: Mutex<Vec<String>>,
     inbox: Mutex<Vec<String>>,
-    healer: Mutex<Vec<String>>,
-    environment: Mutex<Vec<String>>,
-    healing_on: Mutex<bool>,
 }
 
-impl HealAlertSink for People {
-    fn alert(&self, _: &str, row: &AlertRow) {
-        self.healer.lock().unwrap().push(row.line.key.clone());
-    }
-}
-impl EnvironmentSink for People {
-    fn alert(&self, _: &str, row: &AlertRow) {
-        self.environment.lock().unwrap().push(row.line.key.clone());
-    }
-}
-impl HealingPolicy for People {
-    fn healing_on(&self, _: &str, _: &str) -> bool {
-        *self.healing_on.lock().unwrap()
-    }
-}
 impl ClientPresence for People {
     fn client_attached(&self, _: &str) -> bool {
         false
@@ -353,6 +322,7 @@ struct Engine {
     state_dir: PathBuf,
     store: Arc<FlakyStore>,
     people: Arc<People>,
+    project: Arc<FakeProject>,
     queue: Arc<FakeQueue>,
 }
 
@@ -366,6 +336,7 @@ impl Engine {
             state_dir,
             store: Arc::new(FlakyStore::default()),
             people: Arc::new(People::default()),
+            project: Arc::new(FakeProject::default()),
             queue,
         }
     }
@@ -383,9 +354,7 @@ impl Engine {
                 initial_wake: wake,
             },
             RouterSeams {
-                healing: people.clone(),
-                healer: people.clone(),
-                environment: people.clone(),
+                project: self.project.clone(),
                 presence: people.clone(),
                 desktop: people.clone(),
                 inbox: people,
@@ -608,7 +577,7 @@ fn the_fix_queues_own_exhaustion_is_not_filed() {
 #[test]
 fn healer_environment_stall_and_overrun_routes_are_unchanged() {
     let engine = Engine::new(FakeQueue::on());
-    *engine.people.healing_on.lock().unwrap() = true;
+    engine.project.set(|answers| answers.healing_on = true);
     let lines = vec![
         AlertLine {
             to: To::Healer,
@@ -638,9 +607,9 @@ fn healer_environment_stall_and_overrun_routes_are_unchanged() {
             RoutedTo::Person
         ]
     );
-    assert_eq!(*engine.people.healer.lock().unwrap(), vec!["stall:r1"]);
+    assert_eq!(engine.project.healer_alerts(), vec!["stall:r1"]);
     assert_eq!(
-        *engine.people.environment.lock().unwrap(),
+        engine.project.environment_alerts(),
         vec!["waiting:network:r1"]
     );
     assert_eq!(engine.told(), (2, 2));
@@ -694,6 +663,7 @@ fn self_healing_off_matches_the_router_without_a_fix_queue_seam() {
     std::fs::create_dir_all(HostPaths::new(&state_dir).dir).unwrap();
     let store = Arc::new(MemoryStore::default());
     let people = Arc::new(People::default());
+    let project = Arc::new(FakeProject::default());
     let mut plain = Router::new(
         &state_dir,
         RouterConfig {
@@ -705,9 +675,7 @@ fn self_healing_off_matches_the_router_without_a_fix_queue_seam() {
             initial_wake: WakeMode::Alerts,
         },
         RouterSeams {
-            healing: people.clone(),
-            healer: people.clone(),
-            environment: people.clone(),
+            project,
             presence: people.clone(),
             desktop: people.clone(),
             inbox: people.clone(),
@@ -746,14 +714,14 @@ fn an_untaken_halt_is_filed_and_a_taken_halt_stays_with_the_healer() {
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].2[0].source, StopSource::Watcher("halt".into()));
     assert_eq!(items[0].2[0].run.as_deref(), Some("r9"));
-    assert!(engine.people.healer.lock().unwrap().is_empty());
+    assert!(engine.project.healer_alerts().is_empty());
 
-    *engine.people.healing_on.lock().unwrap() = true;
+    engine.project.set(|answers| answers.healing_on = true);
     router.run_failed("r10", "tests failed", "the run failed", T0 + 2000);
     router.pass(epoch, T0 + 3000, false).unwrap();
     let taken = engine.row(&synthetic_alert_key(2));
     assert_eq!(taken.routed_to, RoutedTo::Healer);
-    assert_eq!(engine.people.healer.lock().unwrap().len(), 1);
+    assert_eq!(engine.project.healer_alerts().len(), 1);
     assert_eq!(engine.queue.items().len(), 1);
     assert_eq!(engine.told(), (0, 0));
 }

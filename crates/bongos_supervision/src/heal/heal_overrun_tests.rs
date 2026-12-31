@@ -31,7 +31,6 @@ use crate::heal::heal_rerun_tests::{LANDED, LANE, job_commit, lane_record, rerun
 use crate::heal::heal_seams::RunFacts;
 use crate::heal::heal_starter::pass_limits;
 use crate::heal::heal_triage::TriageOutcome;
-use crate::router::router_seams::HealAlertSink;
 use crate::router::router_store::SUPERVISION_NAMESPACE;
 
 const MIN: i64 = 60_000;
@@ -802,7 +801,7 @@ fn only_the_writers_coordinator_stops_a_try_during_a_handover() {
         None
     }));
     old.release(PROJECT);
-    HealAlertSink::alert(old.as_ref(), PROJECT, &row);
+    old.alert(PROJECT, &row);
     assert!(
         stops(&fixture).is_empty(),
         "the draining writer stops nothing"
@@ -813,11 +812,11 @@ fn only_the_writers_coordinator_stops_a_try_during_a_handover() {
     // The new writer's coordinator stops the try, once.
     let new = HealHub::new();
     new.attach(Arc::new(fixture.another_coordinator()));
-    HealAlertSink::alert(new.as_ref(), PROJECT, &row);
+    new.alert(PROJECT, &row);
     let stopped = stops(&fixture);
     assert_eq!(stopped.len(), 1, "{stopped:?}");
     assert_eq!((stopped[0].0.as_str(), stopped[0].1.as_str()), ("r1", NODE));
-    HealAlertSink::alert(old.as_ref(), PROJECT, &row);
+    old.alert(PROJECT, &row);
     assert_eq!(stops(&fixture).len(), 1);
 
     // A take-back makes the old process's coordinators again.

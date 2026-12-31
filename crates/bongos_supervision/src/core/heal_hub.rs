@@ -1,6 +1,6 @@
 //! The heal coordinators of the projects this process holds the writer of, behind the two seams
-//! the alert router asks (step 10's hand-off): [`HealAlertSink`], whose alerts go to the
-//! project's coordinator, and [`HealingPolicy`], answered from the coordinator's rows.
+//! the alert router asks (step 10's hand-off): [`HealHub::alert`], whose alerts go to the
+//! project's coordinator, and [`HealHub::healing_on`], answered from the coordinator's rows.
 //!
 //! The hub names no coordinator type: a coordinator is a [`HubCoordinator`], and the heal side
 //! takes its own type back with [`HealHub::coordinator_of`]. The roll coordinators are not kept
@@ -16,9 +16,6 @@ use gpui::{App, Global};
 
 use crate::core::heal_error::HealError;
 use crate::core::rerun::HealRoll;
-use crate::router::alert_router::RouterSeams;
-use crate::router::router_seams::{HealAlertSink, HealingPolicy};
-use crate::watch::supervision_participant::RouterWiring;
 
 /// A project's coordinator as the hub uses it.
 pub(crate) trait HubCoordinator: Any + Send + Sync {
@@ -154,26 +151,8 @@ impl HealHub {
         coordinator.downcast::<C>().ok()
     }
 
-    /// The router's seams with the healer and the healing policy of this hub.
-    pub fn router_seams(self: &Arc<Self>, base: RouterSeams) -> RouterSeams {
-        RouterSeams {
-            healing: self.clone(),
-            healer: self.clone(),
-            ..base
-        }
-    }
-
-    /// `wiring` with the router's healer and healing policy replaced by this hub's.
-    pub fn router_wiring(self: &Arc<Self>, wiring: RouterWiring) -> RouterWiring {
-        RouterWiring {
-            seams: self.router_seams(wiring.seams),
-            ..wiring
-        }
-    }
-}
-
-impl HealAlertSink for HealHub {
-    fn alert(&self, project: &str, row: &AlertRow) {
+    /// Takes an alert the router handed to the healer: it goes to the project's coordinator.
+    pub fn alert(&self, project: &str, row: &AlertRow) {
         let Some(coordinator) = self.coordinator(project) else {
             log::info!("supervision: no heal coordinator for {project}; alert not handled");
             return;
@@ -182,10 +161,10 @@ impl HealAlertSink for HealHub {
             log::error!("supervision: the heal coordinator of {project}: {error}");
         }
     }
-}
 
-impl HealingPolicy for HealHub {
-    fn healing_on(&self, project: &str, run_id: &str) -> bool {
+    /// Whether healing is on for the run `run_id` of `project`: the effective `[heal] enabled` of
+    /// the run's workflow. A run whose workflow cannot be resolved is off.
+    pub fn healing_on(&self, project: &str, run_id: &str) -> bool {
         self.coordinator(project)
             .is_some_and(|coordinator| coordinator.healing_on(run_id))
     }
