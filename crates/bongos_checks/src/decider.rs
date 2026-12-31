@@ -62,6 +62,8 @@ use crate::pin::Pin;
 use crate::settings::TaskChecksSettings;
 use crate::task_git::TaskGit;
 use crate::task_source::TaskChecks;
+use bongos_workflow::RunId;
+
 use crate::task_tree::TaskTree;
 use crate::tree_key::{TreeKey, combine_trees, key_inputs_digest, tree_key};
 use crate::trees::{TaskTrees, TaskTreesRegistry};
@@ -109,11 +111,42 @@ fn checks_word(count: usize) -> &'static str {
     if count == 1 { "check" } else { "checks" }
 }
 
+impl Decider {
+    /// Pins `worktree` as the tree of `task_id` while the decision for `run`'s completion runs.
+    pub(crate) fn pin_completing(&mut self, task_id: &str, run: &RunId, worktree: PathBuf) {
+        self.completing.insert(
+            task_id.to_string(),
+            TaskTree {
+                path: worktree,
+                run: Some(run.clone()),
+            },
+        );
+    }
+
+    /// Forgets the worktree `run` pinned for `task_id`, unless another run pinned it since.
+    pub(crate) fn unpin_completing(&mut self, task_id: &str, run: &RunId) {
+        if self
+            .completing
+            .get(task_id)
+            .is_some_and(|tree| tree.run.as_ref() == Some(run))
+        {
+            self.completing.remove(task_id);
+        }
+    }
+
+    /// The worktree pinned for `task_id`, while a decision for a run's completion runs.
+    pub(crate) fn completing_tree(&self, task_id: &str) -> Option<TaskTree> {
+        self.completing.get(task_id).cloned()
+    }
+}
+
 /// What the decider keeps: the projects it follows and the pinned definitions it judges by.
 #[derive(Default)]
 pub(crate) struct Decider {
     projects: BTreeMap<String, Followed>,
     pins: BTreeMap<String, Arc<Pinned>>,
+    /// The worktree of the run whose completion is being decided, by task id.
+    pub(crate) completing: BTreeMap<String, TaskTree>,
     /// Projects whose last decision met a task the task source did not know yet; decided again
     /// when the Work tree changes.
     pub(crate) waiting: BTreeSet<String>,
