@@ -792,12 +792,6 @@ impl Filer {
     }
 }
 
-/// Whether `task_checks.flaky_registry` is on.
-fn flaky_on(cx: &App) -> bool {
-    use ::settings::Settings as _;
-    TaskChecksSettings::try_get(cx).is_some_and(|settings| settings.flaky_registry)
-}
-
 impl ChecksEngine {
     /// The engine's filer, made at its first use.
     pub(crate) fn flaky_filer(&mut self, cx: &App) -> Rc<Filer> {
@@ -875,7 +869,7 @@ impl ChecksEngine {
         state: &Arc<StateWriter>,
         cx: &mut Context<Self>,
     ) {
-        if !flaky_on(cx) {
+        if !TaskChecksSettings::flaky(cx) {
             return;
         }
         let filer = self.flaky_filer(cx);
@@ -897,7 +891,7 @@ impl ChecksEngine {
         state: &Arc<StateWriter>,
         cx: &mut Context<Self>,
     ) {
-        if !flaky_on(cx) {
+        if !TaskChecksSettings::flaky(cx) {
             return;
         }
         if !self.flaky_watching {

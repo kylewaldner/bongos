@@ -69,6 +69,7 @@ use crate::flaky_state::{
     get_watch, put_closing, put_watch, scan_watch, scan_watch_in,
 };
 use crate::flaky_writer::{Applied, RegistryChange};
+use crate::settings::TaskChecksSettings;
 use crate::subject::run_of_subject;
 use crate::task_git::TaskGit;
 use crate::trees::TaskTreesRegistry;
@@ -338,7 +339,7 @@ impl Closer {
             }
             ended.push((item.id.clone(), closed));
         }
-        if cx.update(|cx| flaky_project_close_on(cx)) {
+        if cx.update(|cx| TaskChecksSettings::flaky_project_close(cx)) {
             drop_unwatched(state, &watched);
         }
         ended
@@ -378,10 +379,10 @@ impl Closer {
         queue: &dyn FlakyQueue,
         cx: &mut AsyncApp,
     ) -> Closing {
-        let project_runs = cx.update(|cx| flaky_project_close_on(cx));
+        let project_runs = cx.update(|cx| TaskChecksSettings::flaky_project_close(cx));
         let task = match latest_sighting(state, entry, project_runs) {
-            Some(Sighting::Task(task)) => task,
-            Some(Sighting::ProjectRun { check, slice }) => {
+            Some(LatestSighting::Task(task)) => task,
+            Some(LatestSighting::ProjectRun { check, slice }) => {
                 return self
                     .watch(
                         project, state, signature, queue_name, item, entry, check, slice, queue, cx,
@@ -721,7 +722,7 @@ fn drop_unwatched(state: &Arc<StateWriter>, watched: &BTreeSet<String>) {
 
 /// Where the latest sighting of a test was seen.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Sighting {
+pub enum LatestSighting {
     /// A task's record, by task id.
     Task(String),
     /// A project run's record: its check and, for a run of one slice of a fan, the slice.
@@ -735,7 +736,11 @@ pub enum Sighting {
 /// flaky outcome names the test as a flake. A project run's record counts only when
 /// `project_runs` (the setting `flaky_project_close`) is on; otherwise it is skipped, its subject
 /// having no task or base branch to run the repeats on. `None` when there is none.
-pub fn latest_sighting(state: &StateWriter, entry: &Entry, project_runs: bool) -> Option<Sighting> {
+pub fn latest_sighting(
+    state: &StateWriter,
+    entry: &Entry,
+    project_runs: bool,
+) -> Option<LatestSighting> {
     let records = match state.read(|read| scan_records(read, "")) {
         Ok(records) => records,
         Err(error) => {
@@ -763,7 +768,7 @@ pub fn latest_sighting(state: &StateWriter, entry: &Entry, project_runs: bool) -
         })
         .max_by(|a, b| a.id.cmp(&b.id))?;
     if record.project_run.is_none() {
-        return Some(Sighting::Task(record.task_id));
+        return Some(LatestSighting::Task(record.task_id));
     }
     let slice = match &record.started_by {
         StartedBy::Run { node_key, .. } => {
@@ -775,7 +780,7 @@ pub fn latest_sighting(state: &StateWriter, entry: &Entry, project_runs: bool) -
         }
         _ => None,
     };
-    Some(Sighting::ProjectRun {
+    Some(LatestSighting::ProjectRun {
         check: record.check,
         slice,
     })
@@ -935,19 +940,6 @@ impl Repeats for EngineRepeats {
     }
 }
 
-/// Whether `task_checks.flaky_registry` is on.
-fn flaky_on(cx: &App) -> bool {
-    use ::settings::Settings as _;
-    crate::settings::TaskChecksSettings::try_get(cx).is_some_and(|settings| settings.flaky_registry)
-}
-
-/// Whether `task_checks.flaky_project_close` is on.
-fn flaky_project_close_on(cx: &App) -> bool {
-    use ::settings::Settings as _;
-    crate::settings::TaskChecksSettings::try_get(cx)
-        .is_some_and(|settings| settings.flaky_project_close)
-}
-
 impl ChecksEngine {
     /// The engine's closer, made at its first use.
     fn flaky_closer(&mut self, cx: &mut Context<Self>) -> Rc<Closer> {
@@ -968,7 +960,7 @@ impl ChecksEngine {
         state: &Arc<StateWriter>,
         cx: &mut Context<Self>,
     ) {
-        if !flaky_on(cx) {
+        if !TaskChecksSettings::flaky(cx) {
             return;
         }
         let closer = self.flaky_closer(cx);
@@ -999,7 +991,10 @@ impl ChecksEngine {
         writer: Option<Arc<StateWriter>>,
         cx: &mut Context<Self>,
     ) {
-        if run_of_subject(task_id).is_none() || !flaky_on(cx) || !flaky_project_close_on(cx) {
+        if run_of_subject(task_id).is_none()
+            || !TaskChecksSettings::flaky(cx)
+            || !TaskChecksSettings::flaky_project_close(cx)
+        {
             return;
         }
         let Some(writer) = writer else {
