@@ -30,7 +30,8 @@ pub use surfaces::{
 };
 
 /// Registers `lanes-mode`, the major mode of the lanes view, and the opener of lane gate
-/// notifications. Call after `bongos_lanes::init`.
+/// notifications. Call after `Part::Lanes` started by
+/// `engine_parts::init` (`bongos_lanes::init`).
 pub fn init(cx: &mut gpui::App) {
     lanes_view::register_mode(cx);
     bongos_notify::TargetOpeners::register(actions::open_gate_notification, cx);

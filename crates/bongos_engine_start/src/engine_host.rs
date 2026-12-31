@@ -360,7 +360,6 @@ fn init_engine(
             project_hooks,
             role: RoleInputs::Host(HostInputs),
         },
-        &mut |_, _| {},
         cx,
     );
 }

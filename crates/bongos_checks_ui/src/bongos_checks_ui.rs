@@ -14,7 +14,7 @@ pub use actions::{
 pub use holds::ChecksChips;
 
 /// The views' init: registers the Checks section source and the chip of held tasks. Call after
-/// `bongos_checks::init`, which creates the engine and the holds they read, and before
+/// `Part::Checks` started by `engine_parts::init` (`bongos_checks::init`), which creates the engine and the holds they read, and before
 /// [`init_palette`].
 pub fn init(cx: &mut gpui::App) {
     if let Some(engine) = bongos_checks::ChecksEngine::global(cx) {
