@@ -33,6 +33,29 @@ fn item() -> ItemRef {
     }
 }
 
+#[test]
+fn an_item_ref_is_written_with_the_name_of_its_state() {
+    let cases = [
+        (FlakyItemState::Open, "Open"),
+        (FlakyItemState::Claimed, "Claimed"),
+        (FlakyItemState::Done, "Done"),
+        (FlakyItemState::Exhausted, "Exhausted"),
+        (FlakyItemState::Closed, "Closed"),
+        (FlakyItemState::Missing, "Missing"),
+    ];
+    for (state, name) in cases {
+        let written = serde_json::to_string(&ItemRef { state, ..item() }).unwrap();
+        assert_eq!(
+            written,
+            format!(
+                r#"{{"queue":"flaky","id":"flaky#1","state":"{name}","attempts":0,"sightings":1}}"#
+            )
+        );
+        let read: ItemRef = serde_json::from_str(&written).unwrap();
+        assert_eq!(read.state, state);
+    }
+}
+
 #[gpui::test]
 async fn the_default_queue_refuses_every_call(cx: &mut TestAppContext) {
     let queue = cx.update(|cx| FlakyQueueRegistry::get(cx));
