@@ -72,12 +72,9 @@ impl Agreement<'_> {
     }
 }
 
-/// What the rollout drives of the lanes. Main thread.
+/// What the rollout drives of the lanes (what it reads of them comes through the engine port).
+/// Main thread.
 pub trait RolloutLanes {
-    /// The dispatcher record; `None` when no dispatcher was ever started.
-    fn dispatcher(&self) -> Result<Option<DispatcherRecord>, String>;
-    /// Whether every lane is stopped, halted or paused.
-    fn at_rest(&self) -> Result<bool, String>;
     /// Asks every lane to stop at its job boundary, as `by`.
     fn stop_all(&self, by: &str, cx: &mut App) -> Result<(), String>;
     /// Starts the dispatcher again with `restart`'s values, as its person.
@@ -108,19 +105,6 @@ impl LanesRollout {
 }
 
 impl RolloutLanes for LanesRollout {
-    fn dispatcher(&self) -> Result<Option<DispatcherRecord>, String> {
-        self.lanes
-            .parts
-            .writer
-            .transact(bongos_lanes::dispatcher_record)
-            .map_err(|error| format!("{error:#}"))
-    }
-
-    fn at_rest(&self) -> Result<bool, String> {
-        let status = self.lanes.status().map_err(|error| format!("{error:#}"))?;
-        Ok(crate::core::project_reads::at_rest(&status))
-    }
-
     fn stop_all(&self, by: &str, cx: &mut App) -> Result<(), String> {
         self.lanes
             .stop(LaneTarget::All, LaneAuthor::Person(by.to_string()), cx)
@@ -167,6 +151,22 @@ fn restart_of(record: &DispatcherRecord, by: &str) -> Restart {
         unattended: record.unattended.map(|choice| choice.value),
         restarted: false,
     }
+}
+
+/// The dispatcher record of the coordinator's project, through the engine port.
+fn dispatcher(coordinator: &RollCoordinator) -> Result<Option<DispatcherRecord>, String> {
+    coordinator
+        .engine()
+        .dispatcher(coordinator.project())
+        .map_err(|error| error.to_string())
+}
+
+/// Whether every lane of the coordinator's project is stopped, halted or paused.
+fn at_rest(coordinator: &RollCoordinator) -> Result<bool, String> {
+    coordinator
+        .engine()
+        .lanes_at_rest(coordinator.project())
+        .map_err(|error| error.to_string())
 }
 
 /// Starts the rollout: it resumes what a crash left half done, then acts on every agreement and
@@ -229,7 +229,7 @@ async fn step(
             .map_err(|error| error.to_string())?
         {
             let restart = row.restart.clone().unwrap_or_default();
-            let record = lanes.dispatcher()?;
+            let record = dispatcher(coordinator)?;
             let ours = record
                 .as_ref()
                 .is_some_and(|record| record.run_id == restart.stopped_run);
@@ -251,7 +251,7 @@ async fn step(
             return Ok(rolled);
         };
         let by = row.agreed_by().unwrap_or_default().to_string();
-        let record = lanes.dispatcher()?;
+        let record = dispatcher(coordinator)?;
         match &row.restart {
             None => match record.filter(|record| record.ended.is_none()) {
                 None => {
@@ -274,7 +274,7 @@ async fn step(
                         cx.update(|cx| lanes.stop_all(&by, cx))?;
                         continue;
                     }
-                    if lanes.at_rest()? {
+                    if at_rest(coordinator)? {
                         coordinator
                             .waiting(row.seq, WAITING_FOR_A_HELD_JOB)
                             .map_err(|error| error.to_string())?;
@@ -282,7 +282,7 @@ async fn step(
                     return Ok(rolled);
                 }
                 Some(_) => {
-                    if !lanes.at_rest()? {
+                    if !at_rest(coordinator)? {
                         return Ok(rolled);
                     }
                     coordinator

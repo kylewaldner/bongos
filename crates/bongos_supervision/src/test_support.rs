@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
 use bongos_lanes::DispatcherRecord;
+use bongos_project_repo::StateWriter;
 use bongos_project_repo_model::ChangeMeta;
 use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
 use bongos_supervision_model::bounds::{AppHeal, EffectiveHeal, ProjectHeal, effective};
@@ -27,6 +28,7 @@ use crate::core::ports::{
     ChangeNow, EnginePort, HealChange, HealFailure, HealRunRecord, HealerCopy, Landing,
     LandingDetails, ProjectPort, SharedHealBudget,
 };
+use crate::core::project_reads;
 use crate::core::rerun::{RerunCommit, RetryRefusal};
 use crate::core::roll_error::RollError;
 use crate::core::run_facts::RunFacts;
@@ -665,6 +667,9 @@ pub(crate) struct FakeEngine {
     hooks: Mutex<EngineHooks>,
     /// The heals whose start was taken, as `(project, heal)`, in order.
     heal_starts: Mutex<Vec<(String, ActiveHeal)>>,
+    /// The state writer the lane reads go to instead of the answers, when the fake is made over
+    /// one ([`Self::over_writer`]).
+    writer: Option<Arc<StateWriter>>,
 }
 
 #[cfg_attr(not(test), allow(dead_code, reason = "used by the crate's tests"))]
@@ -681,6 +686,16 @@ impl FakeEngine {
 
     fn hooks(&self) -> EngineHooks {
         lock(&self.hooks).clone()
+    }
+
+    /// A fake whose lane reads (`lane_count`, `table_commit`, `has_job`, `dispatcher` and
+    /// `lanes_at_rest`) read the lanes `writer` records, as production does; every other method
+    /// answers from the answers.
+    pub fn over_writer(writer: Arc<StateWriter>) -> Self {
+        Self {
+            writer: Some(writer),
+            ..Self::default()
+        }
     }
 
     /// Every call so far, in order, as `method(arg, ..)`.
@@ -889,28 +904,43 @@ impl EnginePort for FakeEngine {
     fn lane_count(&self, project: &str) -> Result<usize, RollError> {
         self.calls.push("lane_count", &[project]);
         self.roll_refusals.check("lane_count")?;
+        if let Some(writer) = &self.writer {
+            return project_reads::lane_count(writer);
+        }
         Ok(self.answers().lane_count)
     }
 
     fn table_commit(&self, project: &str) -> Option<String> {
         self.calls.push("table_commit", &[project]);
+        if let Some(writer) = &self.writer {
+            return project_reads::table_commit(writer);
+        }
         self.answers().table_commit.clone()
     }
 
     fn has_job(&self, project: &str, lane: &str) -> bool {
         self.calls.push("has_job", &[project, lane]);
+        if let Some(writer) = &self.writer {
+            return project_reads::has_job(writer, lane);
+        }
         self.answers().busy_lanes.contains(lane)
     }
 
     fn dispatcher(&self, project: &str) -> Result<Option<DispatcherRecord>, RollError> {
         self.calls.push("dispatcher", &[project]);
         self.roll_refusals.check("dispatcher")?;
+        if let Some(writer) = &self.writer {
+            return project_reads::dispatcher(writer);
+        }
         Ok(self.answers().dispatcher.clone())
     }
 
     fn lanes_at_rest(&self, project: &str) -> Result<bool, RollError> {
         self.calls.push("lanes_at_rest", &[project]);
         self.roll_refusals.check("lanes_at_rest")?;
+        if let Some(writer) = &self.writer {
+            return project_reads::lanes_at_rest(writer);
+        }
         Ok(!self.answers().lanes_moving)
     }
 }
