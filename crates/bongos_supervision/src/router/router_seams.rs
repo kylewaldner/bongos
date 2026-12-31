@@ -9,17 +9,6 @@ use crate::core::heal_error::HealError;
 /// The inbox item kind of an alert for the person.
 pub(crate) const INBOX_KIND: &str = "supervision-alert";
 
-/// Whether a client window of the project is attached (and so shows toasts).
-pub trait ClientPresence: Send + Sync {
-    fn client_attached(&self, project: &str) -> bool;
-}
-
-/// Shows one desktop notification for an alert for the person. `kind` is the alert's inbox item
-/// kind and `key` the key of its inbox item (the alert's key), which the notifier dedupes by.
-pub trait DesktopNotifier: Send + Sync {
-    fn notify(&self, kind: &str, key: &str, title: &str, body: &str);
-}
-
 /// One inbox item for the person.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboxAlert {

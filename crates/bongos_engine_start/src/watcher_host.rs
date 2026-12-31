@@ -17,7 +17,7 @@ use std::time::Duration;
 use bongos_core::time::{Clock as _, SystemClock};
 use bongos_engine_host::project_hex;
 use bongos_lanes::LanesSettings;
-use bongos_notify::{Event, Presence, Source};
+use bongos_notify::{Event, Notifier, Presence, Source};
 use bongos_project_repo::{Git, Location};
 use bongos_supervision::bongos_supervision_model::host_exit::Decision;
 use bongos_supervision::watch::host_port::RealHostPort;
@@ -30,8 +30,6 @@ use bongos_supervision::watch::watcher_scripts::ProgramScripts;
 use bongos_supervision::{SupervisionSettings, WatchContext};
 use bongos_unattended::UnattendedRunsSettings;
 use fs::{Fs, RealFs};
-use futures::StreamExt as _;
-use futures::channel::mpsc;
 use gpui::App;
 use settings::Settings;
 use util::rotating_log::RotatingLogFile;
@@ -81,7 +79,7 @@ struct Started {
     location: Location,
     config: HostConfig,
     /// Where the pass thread's notices go to be sent on the main thread.
-    notices: mpsc::UnboundedSender<Event>,
+    notices: Notifier,
 }
 
 /// The notification event of a watcher notice: a run event, keyed by its text.
@@ -106,26 +104,15 @@ fn set_presence(cx: &mut App) {
     bongos_notify::set_presence_provider(cx, Box::new(|_| Presence::Detached));
 }
 
-/// Starts the one foreground task that sends what the pass thread hands over; the sender of
-/// those events.
-fn start_notices(cx: &mut App) -> mpsc::UnboundedSender<Event> {
-    let (sender, mut receiver) = mpsc::unbounded::<Event>();
-    cx.spawn(async move |cx| {
-        while let Some(event) = receiver.next().await {
-            cx.update(|cx| bongos_notify::notify(event, cx));
-        }
-    })
-    .detach();
-    sender
+/// The notifier's handle the pass thread sends its notices through, taken once after the
+/// notifier is set up; the main thread takes them in the order they arrive.
+fn start_notices(cx: &mut App) -> Notifier {
+    Notifier::from_app(cx)
 }
 
-/// The watcher host's way to show a notice: hands it to the foreground task.
-fn notice_sender(notices: mpsc::UnboundedSender<Event>) -> Box<dyn FnMut(&str, &str)> {
-    Box::new(move |title, body| {
-        if notices.unbounded_send(notice_event(title, body)).is_err() {
-            log::warn!("watchers: the main thread stopped taking notifications: {title}");
-        }
-    })
+/// The watcher host's way to show a notice: hands it to the main thread through `notices`.
+fn notice_sender(notices: Notifier) -> Box<dyn FnMut(&str, &str)> {
+    Box::new(move |title, body| notices.send(notice_event(title, body)))
 }
 
 /// Runs the watcher host of `project_id` and never returns.
