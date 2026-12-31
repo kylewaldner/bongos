@@ -2661,7 +2661,6 @@ pub(crate) mod real {
 
     const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
     const POLL: Duration = Duration::from_millis(25);
-    use bongos_engine_protocol::wire::MOVING_RETRY;
     /// How long a caller waits for the writer that refused a started host to announce itself.
     const EXITED_GRACE: Duration = Duration::from_secs(2);
 
