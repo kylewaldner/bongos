@@ -784,8 +784,7 @@ impl HealContext {
         }
         let mut tries: Vec<(String, String, Vec<TryEnd>)> = Vec::new();
         if let Some(engine) = self.engine() {
-            let stalls: Vec<Arc<QueuedStallStops>> =
-                self.book().stalls.values().cloned().collect();
+            let stalls: Vec<Arc<QueuedStallStops>> = self.book().stalls.values().cloned().collect();
             for stops in stalls {
                 stops.apply(&engine, cx);
             }

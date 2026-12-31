@@ -13,11 +13,11 @@ use super::*;
 /// The settings snapshot of generation `n`: every field is derived from `n`.
 fn settings_of(n: u32) -> SettingsSnapshot {
     SettingsSnapshot {
-        supervision_on: n % 2 == 0,
+        supervision_on: n.is_multiple_of(2),
         watch_interval: Some(Duration::from_secs(u64::from(n))),
         roll: Some(crate::supervision_settings::RollSettings {
             canary_jobs: n,
-            automatic: n % 2 == 0,
+            automatic: n.is_multiple_of(2),
         }),
         max_fix_rounds: Some(n),
         ..SettingsSnapshot::default()
@@ -40,10 +40,10 @@ fn settings_generation(seen: &SettingsSnapshot) -> u32 {
         assert!(seen.watch_interval.is_none() && seen.roll.is_none() && !seen.supervision_on);
         return 0;
     };
-    assert_eq!(seen.supervision_on, n % 2 == 0);
+    assert_eq!(seen.supervision_on, n.is_multiple_of(2));
     assert_eq!(seen.watch_interval, Some(Duration::from_secs(u64::from(n))));
     let roll = seen.roll.as_ref().expect("a published roll");
-    assert_eq!((roll.canary_jobs, roll.automatic), (n, n % 2 == 0));
+    assert_eq!((roll.canary_jobs, roll.automatic), (n, n.is_multiple_of(2)));
     n
 }
 
@@ -135,7 +135,12 @@ fn before_the_first_publish_the_seams_answer_as_an_empty_read(cx: &mut TestAppCo
         bongos_workflow::ProjectUnattended::FALLBACK
     );
     assert_eq!(project.max_fix_rounds("ghost"), None);
-    let bounds = DefinitionBounds(context.clone());
-    let expected = bounds::effective(None, "no-such-workflow", &ProjectHeal::default(), &AppHeal::default());
+    let bounds = DefinitionBounds(context);
+    let expected = bounds::effective(
+        None,
+        "no-such-workflow",
+        &ProjectHeal::default(),
+        &AppHeal::default(),
+    );
     assert_eq!(bounds.effective("ghost", "no-such-workflow"), expected);
 }

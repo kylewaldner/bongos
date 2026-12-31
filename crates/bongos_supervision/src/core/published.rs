@@ -19,10 +19,7 @@ impl<T> Published<T> {
     /// Replaces the value whole; readers holding the old one keep it.
     pub(crate) fn publish(&self, value: T) {
         let value = Arc::new(value);
-        *self
-            .current
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = value;
+        *self.current.write().unwrap_or_else(PoisonError::into_inner) = value;
     }
 
     /// The value last published (or the initial one).
