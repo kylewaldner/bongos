@@ -873,7 +873,10 @@ fn main() {
                 bongos_diagram::init(cx);
                 bongos_suggest::init(fs.clone(), cx);
             }
-            Part::Notify => bongos_lanes_ui::init(cx),
+            Part::Notify => {
+                engine_parts::require(Part::Lanes, cx);
+                bongos_lanes_ui::init(cx);
+            }
             Part::Authority => {
                 bongos_scratch::init(cx);
                 bongos_attach::init(cx, attach_mode);
@@ -895,7 +898,10 @@ fn main() {
                 bongos_graph_ui::init(cx);
                 bongos_markdown::init(cx);
             }
-            Part::RecordsSink => bongos_pools_ui::init(cx),
+            Part::GroupJobs => {
+                engine_parts::require(Part::Pools, cx);
+                bongos_pools_ui::init(cx);
+            }
             Part::ProjectProfile => bongos_project_profile_ui::init(cx),
             Part::Unattended => bongos_unattended_ui::init(cx),
             _ => {}
