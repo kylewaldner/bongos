@@ -855,6 +855,25 @@ fn job_with_unit_minutes_stops_new_work_earlier() {
 }
 
 #[test]
+fn job_unit_minutes_by_kind_takes_a_short_unit_late_and_skips_a_long_one() {
+    // The deadline is 310 minutes. A 45 minute step may start until 265; a 190 minute finish
+    // only until 120; a kind with no entry uses the global unit_minutes (here 60, so 250).
+    let doc = json!({ "timing": {
+        "job_minutes": 330, "stop_new_work_minutes": 300, "unit_minutes": 60,
+        "unit_minutes_by_kind": { "step": 45, "finish": 190 }
+    } });
+    let stop = |kind: &str| JobTiming::from_status_of_kind(&doc, kind).stop_new_work;
+    assert_eq!(stop("step"), Duration::from_secs(265 * 60));
+    assert_eq!(stop("finish"), Duration::from_secs(120 * 60));
+    assert_eq!(stop("other"), Duration::from_secs(250 * 60));
+    // Without the table the global number is unchanged.
+    assert_eq!(
+        JobTiming::from_status(&doc).stop_new_work,
+        Duration::from_secs(250 * 60)
+    );
+}
+
+#[test]
 fn job_timing_reads_the_status_document_with_defaults() {
     let timing = JobTiming::from_status(&json!({
         "timing": { "idle_exit_seconds": 5, "stop_new_work_minutes": 2 }
