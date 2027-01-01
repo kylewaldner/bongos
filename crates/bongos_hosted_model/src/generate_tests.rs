@@ -306,10 +306,19 @@ fn assert_last_step_uploads_logs(job: &str, artifact: &str, what: &str) {
         last.contains("        if: failure() || cancelled()\n"),
         "{what}"
     );
-    assert!(last.contains("        uses: actions/upload-artifact@"), "{what}");
+    assert!(
+        last.contains("        uses: actions/upload-artifact@"),
+        "{what}"
+    );
     assert!(last.contains("          retention-days: 3\n"), "{what}");
-    assert!(last.contains("          if-no-files-found: ignore\n"), "{what}");
-    assert!(last.contains(&format!("          name: {artifact}")), "{what}");
+    assert!(
+        last.contains("          if-no-files-found: ignore\n"),
+        "{what}"
+    );
+    assert!(
+        last.contains(&format!("          name: {artifact}")),
+        "{what}"
+    );
     assert!(last.contains("github.run_attempt"), "{what}");
     // Only named log folders, never the whole temp dir or a bare root.
     assert!(
