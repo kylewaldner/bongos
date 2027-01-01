@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use bongos_lanes::LaneProfileSource;
 use bongos_lanes_model::{EnvEdit, LaneId};
 use bongos_pools::{PoolsProfileSource, PoolsProfiles};
 use bongos_pools_model::{GuardFigure, ProfileSchedule, schedule::parse_timer};
@@ -84,10 +85,13 @@ impl PoolsProfileSource for ProfilePools {
         }
     }
 
-    /// The variables installed for the timer, with its secrets resolved now. A timer's variables
-    /// are never live and never reach a lane job.
+    /// The variables of a trigger run: the project's `all` variables, then the variables
+    /// installed for the timer, with its secrets resolved now, which win on a shared name. A
+    /// timer's variables are never live and never reach a lane job.
     fn trigger_env(&self, project: &str, trigger: &str) -> Vec<EnvEdit> {
-        self.0.timer_env(project, trigger)
+        let mut edits = LaneProfileSource::project_env(&self.0, project);
+        edits.extend(self.0.timer_env(project, trigger));
+        edits
     }
 }
 
