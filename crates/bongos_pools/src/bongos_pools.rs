@@ -38,6 +38,7 @@ pub mod hooks;
 mod hooks_system;
 pub mod host_commands;
 pub mod hosted_pass;
+mod hosted_retries;
 pub mod lanes;
 pub mod lanes_sections;
 mod machine_store;
@@ -759,6 +760,8 @@ mod host_notice_tests;
 mod hosted_holds_tests;
 #[cfg(test)]
 mod hosted_pass_tests;
+#[cfg(test)]
+mod hosted_retries_tests;
 #[cfg(test)]
 mod item_scrub_tests;
 #[cfg(test)]
