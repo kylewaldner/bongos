@@ -468,4 +468,385 @@ impl<R: Runner> Runtime<R> {
         };
         self.finish_try(index, finish);
     }
+
+    /// Starts a try of `key`. The process is spawned before its `NodeStarted` is appended, since
+    /// the event records the pid: a crash between the two leaves a process no log names, which
+    /// the next load cannot find (an orphan until it exits), and the key is not marked
+    /// interrupted. The window is one `fork`/`exec` and one fsynced line; closing it would take a
+    /// record written before the spawn (an intent line) and is not done in v1.
+    ///
+    /// A key of a registered built-in is started through it, with no process of its own: it is
+    /// recorded with pid 0. When the built-in asks a question first ([`BuiltinNode::start_gate`]),
+    /// the key starts only once a person approved exactly that question since its last start;
+    /// otherwise a `person_only` gate with the question is opened and the key waits on it (what
+    /// the admission let go is given back). A failed write of that gate still holds the key, so it
+    /// never starts without the approval.
+    ///
+    /// The admission is asked first: a key it makes wait appends nothing and is kept in
+    /// `pool_waiting` (`forced` for a resume or a retry step, which the scheduler does not offer
+    /// again); a refused one fails like a start failure, `pool request refused`. Whether anything
+    /// was appended.
+    pub(super) fn start(&mut self, index: usize, key: NodeKey, forced: bool) -> bool {
+        if self.env_waits && self.run_unattended(index) {
+            let run = &self.runs[index];
+            if let Some(stop) =
+                reports::fix_round_stop(&run.definition, &run.state(), &key, &self.rules)
+            {
+                log::info!("workflows: run {} stops before {key}: fix rounds", run.id);
+                let run = &mut self.runs[index];
+                run.pool_waiting.remove(&key);
+                run.append(stop);
+                self.hold(index);
+                return true;
+            }
+        }
+        if self.env_waits && self.gated {
+            let id = self.runs[index].id.clone();
+            match self.start_gates.ask(&id, &key) {
+                None => {
+                    // Asked; nothing is appended until every gate answers. A resume's or a
+                    // retry step's key is kept, since the scheduler does not offer it again.
+                    if forced || self.runs[index].forced(&key) {
+                        self.runs[index].pool_waiting.insert(
+                            key,
+                            PoolWait {
+                                wait: NodeWait {
+                                    text: GATE_PENDING_TEXT.to_string(),
+                                },
+                                forced: true,
+                            },
+                        );
+                    }
+                    return false;
+                }
+                Some(NodeGo::Go) => {}
+                Some(NodeGo::Wait(failure)) => {
+                    // No session: the key waits on the environment from here, once its wait is
+                    // appended ([`Runtime::record_env_waits`]); until then the run is held.
+                    let run = &mut self.runs[index];
+                    run.pool_waiting.remove(&key);
+                    run.gate_waits.insert(key, failure);
+                    self.hold(index);
+                    return true;
+                }
+            }
+        }
+        match self.admit(index, &key) {
+            Admission::Go => {
+                self.runs[index].pool_waiting.remove(&key);
+                if self.finish_without_process(index, &key) {
+                    return true;
+                }
+            }
+            Admission::Wait(wait) => {
+                let run = &mut self.runs[index];
+                let forced = forced || run.forced(&key);
+                run.pool_waiting.insert(key, PoolWait { wait, forced });
+                return false;
+            }
+            Admission::Refused(text) => {
+                let run = &mut self.runs[index];
+                run.pool_waiting.remove(&key);
+                let try_number = run.next_try(&key);
+                let failure = Failure::new(FailureReason::PoolRefused, Some(key.clone()), text);
+                run.append(Event::NodeStarted {
+                    key: key.clone(),
+                    try_number,
+                    pid: 0,
+                    pid_start_time: 0,
+                });
+                run.append(Event::NodeFinished {
+                    key: key.clone(),
+                    try_number,
+                    result: None,
+                    failure: Some(failure),
+                    cost_usd: 0.0,
+                    turns: None,
+                    elapsed_ms: 0,
+                    session_id: None,
+                    confinement_refusals: Vec::new(),
+                    tokens: None,
+                    stop: Default::default(),
+                });
+                let id = run.id.clone();
+                self.admission_finished(&id, &key);
+                return true;
+            }
+        }
+        let grant = self.sandbox_grant(&self.runs[index].id);
+        let builtin = self.builtins.for_key(&self.runs[index].definition, &key);
+        // A node that reads landed files never runs with one of them gone or changed.
+        let files_gap = self.files_gap(index, &key, builtin.is_some());
+        let run = &mut self.runs[index];
+        let try_number = run.next_try(&key);
+        // A key whose usage wait cleared resumes the session it stopped in, when its runner can;
+        // else it reruns from its start in a new one.
+        let mut resumed: Option<(String, ResumeWhy, u32)> = None;
+        let mut routed: Option<RoutedTry> = None;
+        let started = match (&builtin, files_gap) {
+            (_, Some(failure)) => Err(failure),
+            (Some(builtin), None) => {
+                let state = run.state();
+                // The runner knows the setting and the run's project, which can only tighten it.
+                let mode = self.runner.unsandboxed_mode(&run.id);
+                let permit = run.binding.as_ref().map_or(Permit::Refuse, |binding| {
+                    crate::dispatch_program::program_permit(
+                        &binding.setup.facts,
+                        mode,
+                        grant.as_ref(),
+                    )
+                });
+                let switch_on = self
+                    .gate_rules
+                    .as_ref()
+                    .is_some_and(|source| source.unattended(&run.id).is_some());
+                let mut start = BuiltinStart {
+                    run: &run.id,
+                    definition: &run.definition,
+                    state: &state,
+                    key: &key,
+                    try_number,
+                    binding: run.binding.as_ref(),
+                    facts: run.facts(),
+                    permit,
+                    mode,
+                    unattended_approvals: false,
+                };
+                // With the switch on a built-in may refuse where it would have asked, and then it
+                // has no question to match. A person's approval of the question it asks with the
+                // switch off still sends: only a key nobody approved is subject to the switch.
+                if switch_on {
+                    let approved = builtin.start_gate(&start).is_some_and(|question| {
+                        record::start_gate_approved(&run.events, &key, &question, BY_PERSON)
+                    });
+                    start.unattended_approvals = !approved;
+                }
+                if let Some(question) = builtin.start_gate(&start)
+                    && !record::start_gate_approved(&run.events, &key, &question, BY_PERSON)
+                {
+                    // Not a try: what the admission let go is given back; the key is admitted
+                    // again once the gate is approved.
+                    if let Some(admission) = self.admission.as_mut() {
+                        admission.finished(&run.id, &key);
+                    }
+                    if state.open_gates.contains_key(&key) {
+                        return false;
+                    }
+                    run.append(Event::GateOpened {
+                        key,
+                        question,
+                        person_only: true,
+                    });
+                    return true;
+                }
+                checks_branch_tree(&run.definition, run.binding.as_ref(), &key)
+                    .and_then(|()| builtin.start(start))
+                    .map(|()| ProcessRecord {
+                        pid: 0,
+                        start_time: 0,
+                    })
+            }
+            (None, None) => {
+                let state = run.state();
+                let budget_left_usd = self
+                    .limits
+                    .run_max_cost_usd
+                    .map(|cap| (cap - state.cost_usd).max(0.0));
+                resumed = state
+                    .resume_due(&key)
+                    .filter(|_| self.runner.can_resume(&run.definition, &key))
+                    .map(|(session, why)| {
+                        let n = state.resumes.get(&key).copied().unwrap_or(0) + 1;
+                        (session, why, n)
+                    });
+                routed = self.runner.route(&run.id, &run.definition, &key, &state);
+                // A branch of a spread program fan-out reads what was frozen for it.
+                let program = run.definition.node(&key.node).is_some_and(|node| {
+                    node.kind.value == bongos_workflow_model::definition::NodeKind::Program
+                });
+                let fan = (self.fan_out_checks && program)
+                    .then(|| fan_placement::spread_fan_of(&state, &key))
+                    .flatten();
+                let frozen = fan.map(|fan| {
+                    fan_placement::frozen_branch(
+                        &run.id,
+                        &run.definition.name,
+                        run.binding.as_ref(),
+                        &state,
+                        &fan,
+                        &key,
+                    )
+                });
+                self.runner.start_node(NodeStart {
+                    run: &run.id,
+                    definition: &run.definition,
+                    key: &key,
+                    try_number,
+                    state: &state,
+                    budget_left_usd,
+                    binding: run.binding.as_ref(),
+                    grant,
+                    resume: resumed.as_ref().map(|(session, _, _)| session.clone()),
+                    reply: state.replies.get(&key).cloned(),
+                    routed: routed.clone(),
+                    frozen: frozen.as_ref(),
+                })
+            }
+        };
+        // Fail closed: a run nobody can answer for (unattended, a heal run, or one never bound)
+        // never asks, whoever returned the ask.
+        let askable = run.binding.as_ref().is_some_and(|binding| {
+            crate::dispatch_program::program_permit(&binding.setup.facts, Mode::Ask, None)
+                == Permit::Ask
+        });
+        let started = started.map_err(|failure| {
+            if failure.reason == FailureReason::SandboxRequired && !askable {
+                let reason = consent::probe_reason(&failure.detail).to_string();
+                Failure::new(
+                    FailureReason::SandboxRefused,
+                    failure.node,
+                    format!("{} ({reason})", unsandboxed::REFUSED_TEXT),
+                )
+            } else {
+                failure
+            }
+        });
+        match started {
+            Err(failure) if failure.reason == FailureReason::SandboxRequired => {
+                // Not a try: the key is held on the run's one ask (a later key joins the pending
+                // one) until a person answers. The question names the node with
+                // `unsandboxed::ask_text` over the probe's reason recorded here.
+                let reason = consent::probe_reason(&failure.detail).to_string();
+                log::info!(
+                    "workflows: run {} asks to run {key} without the OS sandbox: {reason}",
+                    run.id
+                );
+                // What the admission let go is given back; the key is asked again once answered.
+                if let Some(admission) = self.admission.as_mut() {
+                    admission.finished(&run.id, &key);
+                }
+                run.append(Event::ConsentAsked { key, reason });
+            }
+            Ok(process) => {
+                if let Some(builtin) = builtin {
+                    run.builtins.insert(key.clone(), builtin);
+                }
+                if resumed.is_none() {
+                    // A new session: an earlier try's report does not count for it.
+                    run.reported.remove(&key);
+                }
+                if let Some((session_id, why, n)) = resumed {
+                    run.append(Event::SessionResumed {
+                        key: key.clone(),
+                        session_id,
+                        n,
+                        why,
+                    });
+                }
+                if let Some(routed) = routed {
+                    run.append(Event::NodeRouted {
+                        key: key.clone(),
+                        route: routed.route,
+                        commit: routed.commit,
+                        effort_dropped: routed.effort_dropped,
+                    });
+                }
+                run.append(Event::NodeStarted {
+                    key: key.clone(),
+                    try_number,
+                    pid: process.pid,
+                    pid_start_time: process.start_time,
+                });
+                if let Some(admission) = self.admission.as_mut() {
+                    admission.started(&run.id, &key, process);
+                }
+                run.in_flight.insert(key);
+            }
+            Err(failure) => {
+                // The start failed after the admission let it go: what it holds goes now.
+                if let Some(admission) = self.admission.as_mut() {
+                    admission.finished(&run.id, &key);
+                }
+                if let Some(routed) = routed {
+                    run.append(Event::NodeRouted {
+                        key: key.clone(),
+                        route: routed.route,
+                        commit: routed.commit,
+                        effort_dropped: routed.effort_dropped,
+                    });
+                }
+                run.append(Event::NodeStarted {
+                    key: key.clone(),
+                    try_number,
+                    pid: 0,
+                    pid_start_time: 0,
+                });
+                run.append(Event::NodeFinished {
+                    key,
+                    try_number,
+                    result: None,
+                    failure: Some(failure),
+                    cost_usd: 0.0,
+                    turns: None,
+                    elapsed_ms: 0,
+                    session_id: None,
+                    confinement_refusals: Vec::new(),
+                    tokens: None,
+                    stop: Default::default(),
+                });
+            }
+        }
+        true
+    }
+
+    /// A join `any` took another branch: stops the branch's tries and records each as
+    /// interrupted and not resumed (the convention of the scheduler's fake).
+    pub(super) fn cancel_branch(&mut self, index: usize, branch: &Branch) {
+        let run = &mut self.runs[index];
+        let stopped: Vec<(NodeKey, u32)> = run
+            .state()
+            .running
+            .iter()
+            .filter(|(key, _)| key.branch.starts_with(branch))
+            .map(|(key, running)| (key.clone(), running.try_number))
+            .collect();
+        let tries: Vec<(String, NodeKey)> = stopped
+            .iter()
+            .filter(|(key, _)| run.in_flight.remove(key))
+            .map(|(key, _)| (run.id.clone(), key.clone()))
+            .collect();
+        self.stop_tries(tries);
+        // Its keys still waiting for their admission drop their requests.
+        let waiting: Vec<NodeKey> = self.runs[index]
+            .pool_waiting
+            .keys()
+            .filter(|key| key.branch.starts_with(branch))
+            .cloned()
+            .collect();
+        for key in waiting {
+            self.runs[index].pool_waiting.remove(&key);
+            let id = self.runs[index].id.clone();
+            self.admission_finished(&id, &key);
+        }
+        for (key, try_number) in stopped {
+            let failure = Failure::new(
+                FailureReason::InterruptedNotResumed,
+                Some(key.clone()),
+                "cancelled by a join any",
+            );
+            self.runs[index].append(Event::NodeFinished {
+                key,
+                try_number,
+                result: None,
+                failure: Some(failure),
+                cost_usd: 0.0,
+                turns: None,
+                elapsed_ms: 0,
+                session_id: None,
+                confinement_refusals: Vec::new(),
+                tokens: None,
+                stop: Default::default(),
+            });
+        }
+    }
 }
