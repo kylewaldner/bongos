@@ -120,6 +120,14 @@ pub async fn write_record_commit(
         .await?)
 }
 
+/// The length a ledger's first-parent chain may reach before an append rebuilds it. Every fetch
+/// of `+refs/bongos/*` has a 60 s timeout, so a history that grows one commit per row forever
+/// eventually times out every fetch.
+const LEDGER_ROTATE_AT: usize = 4000;
+/// The newest rows a rotation keeps. Readers need only the recent ones: job lines within the
+/// chart window, and the ref's version changes as a heartbeat.
+const LEDGER_KEEP_ROWS: usize = 3000;
+
 /// The key of the meta record's body that closes the state at a handoff number.
 pub const CLOSED_KEY: &str = "closed";
 
@@ -744,6 +752,62 @@ impl Inner {
         }
     }
 
+    /// When the first-parent chain at `tip` plus `adding` rows would pass `LEDGER_ROTATE_AT`, the
+    /// tip of a fresh chain of its newest `LEDGER_KEEP_ROWS` commits (same trees, messages and
+    /// times, the oldest without a parent); `None` when no rotation is due.
+    async fn rotated(&self, tip: &str, adding: usize) -> Result<Option<String>, StateError> {
+        let unreachable = |error: String| StateError::RemoteUnreachable(error);
+        let chain = self
+            .config
+            .git
+            .rev_list_first_parent(self.directory(), tip)
+            .await
+            .map_err(|error| unreachable(error.to_string()))?;
+        if chain.len() + adding <= LEDGER_ROTATE_AT {
+            return Ok(None);
+        }
+        let unused_index = self.directory().join("bongos-authority-unused.index");
+        let mut parent: Option<String> = None;
+        for listed in chain.iter().take(LEDGER_KEEP_ROWS).rev() {
+            let raw = self
+                .config
+                .git
+                .run_raw(self.directory(), &["cat-file", "commit", &listed.id])
+                .await
+                .map_err(|error| unreachable(error.to_string()))?;
+            let text = String::from_utf8_lossy(&raw);
+            let (header, message) = text.split_once("\n\n").unwrap_or((&text, ""));
+            let mut object = String::new();
+            for line in header.lines() {
+                if line.starts_with("parent ") {
+                    continue;
+                }
+                object.push_str(line);
+                object.push('\n');
+                if line.starts_with("tree ") {
+                    if let Some(parent) = &parent {
+                        object.push_str(&format!("parent {parent}\n"));
+                    }
+                }
+            }
+            object.push('\n');
+            object.push_str(message);
+            let written = self
+                .config
+                .git
+                .run_on_index(
+                    self.directory(),
+                    &unused_index,
+                    &["hash-object", "-t", "commit", "-w", "--stdin"],
+                    Some(object.into_bytes()),
+                )
+                .await
+                .map_err(|error| unreachable(error.to_string()))?;
+            parent = Some(String::from_utf8_lossy(&written).trim().to_string());
+        }
+        Ok(parent)
+    }
+
     async fn append(&self, append: LedgerAppend) -> Result<(), StateError> {
         let key = RecordKey::Ledger(append.engine);
         self.check_owner(&key)?;
@@ -758,7 +822,15 @@ impl Inner {
                 self.load(std::slice::from_ref(tip)).await?;
             }
             // One commit per entry, each the first parent of the next, then one push of the end.
-            let mut last = tip.clone();
+            // A chain grown past the rotation bound is first rebuilt from its newest rows; the
+            // push still leases the remote tip, so the rebuilt chain replaces the old one.
+            let mut last = match &tip {
+                Some(tip) => self.rotated(tip, append.entries.len()).await?,
+                None => None,
+            };
+            if last.is_none() {
+                last = tip.clone();
+            }
             for entry in &append.entries {
                 let parents: Vec<&str> = last.as_deref().into_iter().collect();
                 let commit = self.commit(&key, entry, &parents, last.as_deref()).await?;
