@@ -28,10 +28,11 @@ use crate::launch_extras::{
     MCP_ALLOW, MCP_CONFIG_FILE, MCP_CONFIG_FLAG, NodeLaunchExtras, NodeLaunchExtrasOutput,
     NodeLaunchInfo,
 };
+use crate::node_env::{PASSED_ENV, confined_env};
 use crate::process::ProcessRecord;
 use crate::runner_claude::{
-    AgentDefaults, ClaudeCli, ClaudeNode, ClaudeRunner, ENV_NAMES, Exit, NodeCaps, PASSED_ENV,
-    RESULT_FILE, Session, WorkAheadHook, classify, confined_env, launch_env,
+    AgentDefaults, ClaudeCli, ClaudeNode, ClaudeRunner, ENV_NAMES, Exit, NodeCaps, RESULT_FILE,
+    Session, WorkAheadHook, classify, launch_env,
 };
 use crate::runner_program::{SandboxProbe, os_sandbox_probe};
 use crate::runtime::{Finish, RunSpec, Runner, Runtime};

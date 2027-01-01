@@ -824,7 +824,7 @@ fn a_secret_edit_reaches_the_environment_but_no_file_of_the_run() {
     };
     let run = world.start(&mut lifecycle, request).unwrap();
     let mut env = std::collections::BTreeMap::new();
-    crate::runner_claude::apply_env_edits(
+    crate::node_env::apply_env_edits(
         &mut env,
         &lifecycle.binding(&run).unwrap().setup.env_edits(),
     );
@@ -851,7 +851,7 @@ fn a_secret_edit_reaches_the_environment_but_no_file_of_the_run() {
     let mut relaunched = world.lifecycle();
     relaunched.load_runs(&world.tree).unwrap();
     let mut env = std::collections::BTreeMap::new();
-    crate::runner_claude::apply_env_edits(
+    crate::node_env::apply_env_edits(
         &mut env,
         &relaunched.binding(&run).unwrap().setup.env_edits(),
     );
