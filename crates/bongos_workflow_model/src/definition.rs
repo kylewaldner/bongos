@@ -99,6 +99,36 @@ pub const CHECKS_FAILING_TESTS: &str = "failing_tests";
 /// The optional field of a checks node's output: how many failing tests `failing_tests` left out.
 pub const CHECKS_FAILING_TESTS_MORE: &str = "failing_tests_more";
 
+/// The optional field of a checks node's output: the bounded tail of the captured output of the
+/// failed checks' failing parts, each under a header naming the check, part and log path. Only
+/// a failed node has it.
+pub const CHECKS_FAILING_OUTPUT: &str = "failing_output";
+/// The optional field of a checks node's output: the path of a copy of `failing_output` inside
+/// the run's worktree, which an agent node can read. Only a failed node in a worktree has it.
+pub const CHECKS_FAILING_OUTPUT_FILE: &str = "failing_output_file";
+
+/// The optional `failing_output` field of a checks node's output, on `line`.
+pub fn checks_failing_output_field(line: usize) -> OutputField {
+    OutputField {
+        name: CHECKS_FAILING_OUTPUT.to_string(),
+        line,
+        field_type: FieldType::Text,
+        optional: true,
+        outcome: None,
+    }
+}
+
+/// The optional `failing_output_file` field of a checks node's output, on `line`.
+pub fn checks_failing_output_file_field(line: usize) -> OutputField {
+    OutputField {
+        name: CHECKS_FAILING_OUTPUT_FILE.to_string(),
+        line,
+        field_type: FieldType::Text,
+        optional: true,
+        outcome: None,
+    }
+}
+
 /// The optional `failing_tests` field of a checks node's output, on `line`.
 pub fn checks_failing_tests_field(line: usize) -> OutputField {
     OutputField {
@@ -133,7 +163,8 @@ pub fn checks_cleared_field(line: usize) -> OutputField {
 }
 
 /// The fixed output of a checks node, every field on `line`: the five required fields and the
-/// optional `cleared`, `failing_tests` and `failing_tests_more`. A checks node that declares no `output` gets this one when parsed; a
+/// optional `cleared`, `failing_tests`, `failing_tests_more`, `failing_output` and
+/// `failing_output_file`. A checks node that declares no `output` gets this one when parsed; a
 /// declared one must equal it, or the five required fields alone, to which parsing adds
 /// `cleared`.
 pub fn checks_output(line: usize) -> Vec<OutputField> {
@@ -156,6 +187,8 @@ pub fn checks_output(line: usize) -> Vec<OutputField> {
         checks_cleared_field(line),
         checks_failing_tests_field(line),
         checks_failing_tests_more_field(line),
+        checks_failing_output_field(line),
+        checks_failing_output_file_field(line),
     ]
 }
 
@@ -1655,6 +1688,12 @@ fn convert_node(
         }
         if missing(&output, CHECKS_FAILING_TESTS_MORE) {
             output.push(checks_failing_tests_more_field(line));
+        }
+        if missing(&output, CHECKS_FAILING_OUTPUT) {
+            output.push(checks_failing_output_field(line));
+        }
+        if missing(&output, CHECKS_FAILING_OUTPUT_FILE) {
+            output.push(checks_failing_output_file_field(line));
         }
     }
 
