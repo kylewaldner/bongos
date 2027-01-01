@@ -932,3 +932,7 @@ impl<R: Runner> Lifecycle<R> {
         Some(refusal)
     }
 }
+
+#[cfg(test)]
+#[path = "start_tests.rs"]
+mod start_tests;
