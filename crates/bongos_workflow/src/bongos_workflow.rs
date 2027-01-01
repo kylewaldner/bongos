@@ -39,8 +39,10 @@ pub mod fan_placement;
 pub mod gate_policy;
 pub mod gates;
 pub mod graph_edits;
+pub mod group_state;
 pub mod landing;
 pub mod launch_extras;
+pub mod launch_state;
 pub mod lifecycle;
 pub mod mcp;
 pub mod memory_source;
@@ -220,11 +222,15 @@ mod gate_policy_tests;
 #[cfg(test)]
 mod graph_edits_tests;
 #[cfg(test)]
+mod group_state_tests;
+#[cfg(test)]
 mod handover_tests;
 #[cfg(test)]
 mod hosted_documents_source_tests;
 #[cfg(test)]
 mod instances_tests;
+#[cfg(test)]
+mod launch_state_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]

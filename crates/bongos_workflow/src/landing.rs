@@ -37,7 +37,7 @@ const MAX_WORKFLOW_NAME: usize = 80;
 /// ([`bongos_project_repo::ProjectRepo::use_registered_checks`] copies what is registered then).
 pub fn register(cx: &mut App) {
     let wiring = EngineExtensions::update(cx, |extensions| extensions.wiring.clone());
-    LandingChecks::register(Arc::new(WorkflowValid), cx);
+    LandingChecks::register(Arc::new(WorkflowValid(wiring.clone())), cx);
     CheckKinds::register(WORKFLOW_KIND, workflow_parser(&wiring), cx);
     LandingChecks::register_workflow_resolver(wiring.workflow_resolver(), cx);
 }
@@ -154,7 +154,8 @@ impl EngineWiring {
 /// Check 5, `workflow-valid` (`InQueue`): every workflow folder the change touches, which covers
 /// a changed prompt or script since those live in the folder, is validated as `workflow:
 /// validate` validates it. An error reads "workflow <name>: node <node>, line <line>: <message>".
-pub struct WorkflowValid;
+#[derive(Default)]
+pub struct WorkflowValid(pub Arc<crate::extensions::EngineWiring>);
 
 impl LandingCheck for WorkflowValid {
     fn name(&self) -> &str {
@@ -173,7 +174,9 @@ impl LandingCheck for WorkflowValid {
         let workflows = input.root.join(DEFINITIONS_DIR).join(WORKFLOWS_DIR);
         let touched = input.summary.workflows_touched.clone();
         let hooks = input.hooks.to_vec();
-        async move { CheckOutcome::from_refusals(problems(&workflows, &touched, &hooks)) }.boxed()
+        let needs = self.0.needs_judge();
+        async move { CheckOutcome::from_refusals(problems(&workflows, &touched, &hooks, needs)) }
+            .boxed()
     }
 }
 
@@ -184,6 +187,7 @@ pub fn problems(
     workflows: &Path,
     touched: &[String],
     hooks: &[bongos_workflow_model::ValidationHook],
+    needs: crate::definitions::NeedsJudge,
 ) -> Vec<String> {
     let mut folders: Vec<&str> = touched.iter().map(String::as_str).collect();
     folders.sort_unstable();
@@ -216,7 +220,7 @@ pub fn problems(
             overrides: Vec::new(),
         };
         let (mut report, definition) =
-            check_parsed_in(&resolved, ValidationContext::default(), |_, _| {});
+            check_parsed_in(&resolved, ValidationContext::default(), needs, |_, _| {});
         // The checks other crates add to `workflow: validate` judge a landing too.
         if let Some(definition) = definition {
             report

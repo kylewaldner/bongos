@@ -339,7 +339,11 @@ fn sync_registration(cx: &mut App) {
     PickExtensions::register(pulls, cx);
     clear_refused_on_run_ends(cx);
     LiveSources::register(Arc::new(claims.source()), cx);
-    NodeNeeds::set(validate_node_needs);
+    {
+        let wiring =
+            bongos_workflow::extensions::EngineExtensions::update(cx, |e| e.wiring.clone());
+        NodeNeeds::set(&wiring, validate_node_needs);
+    }
     let nodes = register_nodes(checks.clone(), cx);
     let jobs = JobPools::new(
         checks.clone(),

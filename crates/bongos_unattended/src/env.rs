@@ -52,7 +52,7 @@ use bongos_workflow_model::definition::{AgentKind, Node, NodeKind};
 use bongos_workflow_model::{EnvWait, Failure, FailureReason, NodeKey, WaitAction, WaitKey};
 use chrono::{DateTime, Utc};
 use futures::channel::oneshot;
-use gpui::{App, AppContext as _, Global, Task};
+use gpui::{App, AppContext as _, Task};
 use settings::Settings as _;
 
 use crate::UnattendedRunsSettings;
@@ -193,22 +193,19 @@ struct Inner {
 #[derive(Clone)]
 pub struct EnvironmentHandler(Rc<Inner>);
 
-struct Installed(EnvironmentHandler);
-
-impl Global for Installed {}
-
 /// The handler of this process, once unattended runs turned on.
 pub fn handler(cx: &App) -> Option<EnvironmentHandler> {
-    cx.try_global::<Installed>()
-        .map(|installed| installed.0.clone())
+    cx.try_global::<crate::Unattended>()
+        .and_then(|unattended| unattended.env.clone())
 }
 
 /// Makes `handler` this process's: the engine's environment probe and a start gate of every
 /// node. A second install replaces the handler; the gate is registered once.
 pub fn install(handler: EnvironmentHandler, cx: &mut App) {
     handler.refresh(cx);
-    let first = cx.try_global::<Installed>().is_none();
-    cx.set_global(Installed(handler.clone()));
+    let slot = &mut crate::Unattended::get_mut(cx).env;
+    let first = slot.is_none();
+    *slot = Some(handler.clone());
     EnvironmentProbes::set(Rc::new(handler), cx);
     if first {
         NodeStartGates::register(Rc::new(EnvGate), cx);

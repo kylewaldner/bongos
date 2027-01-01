@@ -14,7 +14,8 @@ use bongos_project_repo::{Git, ProjectRepo};
 use bongos_project_repo_model::layout::PROJECT_FILE;
 use bongos_work::WorkStore;
 use bongos_work::group_landing::LandingChecksRun;
-use bongos_workflow::builtin_land_group::{self, ChecksSource, NoChecks};
+use bongos_workflow::builtin_land_group::{ChecksSource, NoChecks};
+use bongos_workflow::extensions::EngineExtensions;
 use futures::FutureExt as _;
 use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
@@ -164,7 +165,7 @@ pub fn install(cx: &mut App) {
         }
         .boxed()
     });
-    builtin_land_group::install_checks_source(source);
+    EngineExtensions::update(cx, |extensions| extensions.wiring.clone()).set_checks_source(source);
 }
 
 /// The open project repository of the task `task`.

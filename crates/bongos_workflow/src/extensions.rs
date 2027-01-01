@@ -34,6 +34,8 @@ pub struct EngineWiring {
     pub(crate) repo_access: RepoAccessState,
     pub(crate) landing: crate::landing::LandingState,
     pub(crate) consents: crate::consent::ConsentState,
+    pub(crate) launch: crate::launch_state::LaunchState,
+    pub(crate) group: crate::group_state::GroupState,
 }
 
 impl EngineWiring {

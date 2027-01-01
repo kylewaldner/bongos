@@ -173,7 +173,11 @@ fn heal_check_validate_in_copy_reports_a_broken_definition() {
         "schema = 1\nname = \"build\"\nstart = \"missing\"\n[ends.done]\nkind = \"success\"\n",
     )
     .unwrap();
-    let problems = validate_in_copy(temp.path(), "build");
+    let problems = validate_in_copy(
+        temp.path(),
+        "build",
+        bongos_workflow::definitions::NeedsJudge::Exactly(None),
+    );
     assert!(!problems.is_empty());
     assert!(problems[0].starts_with("workflows/build"), "{problems:?}");
 }

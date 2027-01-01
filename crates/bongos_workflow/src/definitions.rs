@@ -379,17 +379,18 @@ fn node_prefix(node: Option<&str>) -> String {
 
 /// Parses and validates the definition in `dir`, with the default [`ValidationContext`] and the
 /// files found in `dir`.
-pub fn check_definition(resolved: &Resolved) -> DefinitionReport {
-    check_definition_with(resolved, |_, _| {})
+pub fn check_definition(resolved: &Resolved, needs: NeedsJudge) -> DefinitionReport {
+    check_definition_with(resolved, needs, |_, _| {})
 }
 
 /// [`check_definition`] with `adjust` completing the [`ValidationContext`] from the parsed
 /// definition before it is validated (a start fills in what it checks itself).
 pub fn check_definition_with(
     resolved: &Resolved,
+    needs: NeedsJudge,
     adjust: impl FnOnce(&Definition, &mut ValidationContext),
 ) -> DefinitionReport {
-    check_definition_in(resolved, ValidationContext::default(), adjust)
+    check_definition_in(resolved, ValidationContext::default(), needs, adjust)
 }
 
 /// [`check_definition_with`] starting from `base` (the settings' ceilings and network switch)
@@ -398,9 +399,10 @@ pub fn check_definition_with(
 pub fn check_definition_in(
     resolved: &Resolved,
     base: ValidationContext,
+    needs: NeedsJudge,
     adjust: impl FnOnce(&Definition, &mut ValidationContext),
 ) -> DefinitionReport {
-    check_parsed_in(resolved, base, adjust).0
+    check_parsed_in(resolved, base, needs, adjust).0
 }
 
 /// [`check_definition_in`] that also hands back the parsed definition, `None` when it could not
@@ -408,38 +410,28 @@ pub fn check_definition_in(
 pub fn check_parsed_in(
     resolved: &Resolved,
     base: ValidationContext,
+    needs: NeedsJudge,
     adjust: impl FnOnce(&Definition, &mut ValidationContext),
 ) -> (DefinitionReport, Option<Definition>) {
     let base = ValidationContext {
         prompt_dir: Some(resolved.dir.clone()),
         ..base
     };
-    check_parsed_from(&FsSource::new(&resolved.dir), resolved, base, adjust)
-}
-
-/// [`check_parsed_in`] reading the definition's files through `source`, rooted at the definition's
-/// directory: `workflow.toml`, the output-schema documents and the file list. Each file is read
-/// once; `resolved` only names the definition in the report.
-pub fn check_parsed_from(
-    source: &dyn DefinitionSource,
-    resolved: &Resolved,
-    base: ValidationContext,
-    adjust: impl FnOnce(&Definition, &mut ValidationContext),
-) -> (DefinitionReport, Option<Definition>) {
-    check_parsed_judging(source, resolved, base, NeedsJudge::Registered, adjust)
+    check_parsed_judging(&FsSource::new(&resolved.dir), resolved, base, needs, adjust)
 }
 
 /// Who judges the nodes' `needs` while a definition is checked.
 #[derive(Clone, Copy)]
 pub enum NeedsJudge {
-    /// The validator set in this process ([`crate::NodeNeeds::set`]), as the app judges them.
-    Registered,
-    /// Exactly this validator, whatever this process set: `None` refuses every `needs` as not
-    /// available (a check with no app, judging under settings of its own).
+    /// Exactly this validator: `None` refuses every `needs` as not available (a check with no
+    /// app, judging under settings of its own). An app's engine gives `EngineWiring::needs_judge`.
     Exactly(Option<crate::NeedsValidator>),
 }
 
-/// [`check_parsed_from`] with the nodes' `needs` judged by `needs`.
+/// [`check_parsed_in`] reading the definition's files through `source`, rooted at the definition's
+/// directory: `workflow.toml`, the output-schema documents and the file list. Each file is read
+/// once; `resolved` only names the definition in the report. The nodes' `needs` are judged by
+/// `needs`.
 pub fn check_parsed_judging(
     source: &dyn DefinitionSource,
     resolved: &Resolved,
@@ -498,12 +490,8 @@ pub fn check_parsed_judging(
     report.warnings = definition.warnings();
     report.diagnostics = validate(&definition, &context);
     // A node's `needs` is judged by whoever reads it, or refused when nothing does.
-    let needs = match needs {
-        NeedsJudge::Registered => crate::admission::NodeNeeds::check(&definition),
-        NeedsJudge::Exactly(validator) => {
-            crate::admission::NodeNeeds::check_with(&definition, validator)
-        }
-    };
+    let NeedsJudge::Exactly(validator) = needs;
+    let needs = crate::admission::NodeNeeds::check_with(&definition, validator);
     if !needs.is_empty() {
         report.diagnostics.extend(needs);
         report.diagnostics.sort_by_key(|diagnostic| diagnostic.line);
@@ -614,12 +602,14 @@ pub fn run_hooks_on_disk(
 pub fn validate_definitions(
     dirs: &LayerDirs,
     name: Option<&str>,
+    needs: NeedsJudge,
 ) -> Result<Report, DefinitionError> {
     validate_definitions_in(
         dirs,
         name,
         &ValidationContext::default(),
         &DefinitionRuleSet::new(),
+        needs,
     )
 }
 
@@ -630,9 +620,10 @@ pub fn validate_definitions_in(
     name: Option<&str>,
     context: &ValidationContext,
     rules: &DefinitionRuleSet,
+    needs: NeedsJudge,
 ) -> Result<Report, DefinitionError> {
     let check = |resolved: &Resolved| {
-        let (mut report, definition) = check_parsed_in(resolved, context.clone(), |_, _| {});
+        let (mut report, definition) = check_parsed_in(resolved, context.clone(), needs, |_, _| {});
         if let Some(definition) = definition {
             report
                 .diagnostics
@@ -705,31 +696,22 @@ impl DefinitionSource for SubSource<'_> {
 /// definitions, so nothing beside it exists for them (no `lanes/`, no `policy/`, no
 /// `project.toml`). Only hooks that read workflow files run fully here (the rebalancer and
 /// projects checks). The lane, policy and pools hooks find nothing to check and report nothing,
-/// silently. For those, use [`validate_project_definitions_from`], whose source is rooted at the
+/// silently. For those, use [`validate_project_definitions_judging`], whose source is rooted at the
 /// project's definitions.
 pub fn validate_definitions_from(
     source: &dyn DefinitionSource,
     name: Option<&str>,
     context: &ValidationContext,
     rules: &DefinitionRuleSet,
+    needs: NeedsJudge,
 ) -> Result<Report, DefinitionError> {
-    validate_from(source, None, name, context, rules, NeedsJudge::Registered)
+    validate_from(source, None, name, context, rules, needs)
 }
 
 /// [`validate_definitions_from`] over the workflows of a project's definitions: `definitions` is
 /// rooted at `definitions/`, the workflows are its `workflows` folder, and the hooks of `rules`
 /// read the whole definitions (`lanes/`, `policy/`, `project.toml`) through a [`HookView`], as
-/// [`run_hooks_on_disk`] does from a directory.
-pub fn validate_project_definitions_from(
-    definitions: &dyn DefinitionSource,
-    name: Option<&str>,
-    context: &ValidationContext,
-    rules: &DefinitionRuleSet,
-) -> Result<Report, DefinitionError> {
-    validate_project_definitions_judging(definitions, name, context, rules, NeedsJudge::Registered)
-}
-
-/// [`validate_project_definitions_from`] with the nodes' `needs` judged by `needs`.
+/// [`run_hooks_on_disk`] does from a directory. The nodes' `needs` are judged by `needs`.
 pub fn validate_project_definitions_judging(
     definitions: &dyn DefinitionSource,
     name: Option<&str>,

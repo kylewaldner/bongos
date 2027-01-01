@@ -998,6 +998,8 @@ pub struct Runtime<R: Runner> {
     /// Where a spreading fan-out is placed ([`Runtime::set_fan_placement`]); with none every
     /// spread is kept here and runs as a plain fan-out.
     fan_placement: Option<Box<dyn FanPlacement>>,
+    /// Where the spread limit is read from.
+    wiring: Arc<crate::extensions::EngineWiring>,
     /// The runs the placement was told to give up (once each, whichever way the run ended).
     placement_released: BTreeSet<String>,
     /// The runs loaded from disk whose placed fans the placement has not been offered yet.
@@ -1089,6 +1091,11 @@ const MAX_ROUNDS: usize = 10_000;
 const GATE_PENDING_TEXT: &str = "checking the environment before it starts";
 
 impl<R: Runner> Runtime<R> {
+    /// Reads the spread limit from `wiring`.
+    pub fn set_wiring(&mut self, wiring: Arc<crate::extensions::EngineWiring>) {
+        self.wiring = wiring;
+    }
+
     pub fn new(limits: Limits, runner: R) -> Self {
         Self {
             limits,
@@ -1114,6 +1121,7 @@ impl<R: Runner> Runtime<R> {
             test_mode_rules: Vec::new(),
             gate_rules: None,
             fan_placement: None,
+            wiring: Arc::default(),
             placement_released: BTreeSet::new(),
             to_adopt: Vec::new(),
             given_back: BTreeMap::new(),
@@ -3297,7 +3305,7 @@ impl<R: Runner> Runtime<R> {
         let mut spec = self.fan_spec(index, fan, keys).map_err(Placed::Kept)?;
         // A spread wider than the limit is kept only when it asks for `inside`; `over_limit`
         // `refuse` is the definition validator's, and the runtime keeps such a fan here as well.
-        fan_placement::size_check(keys.len(), fan_placement::spread_limit().as_ref())
+        fan_placement::size_check(keys.len(), self.wiring.spread_limit().as_ref())
             .map_err(Placed::Kept)?;
         spec.frozen = fan_placement::frozen_of(&self.runs[index].definition, &spec, freeze)
             .map_err(Placed::Kept)?;

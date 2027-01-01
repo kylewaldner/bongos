@@ -33,7 +33,7 @@ use bongos_workflow_model::definition::{AgentKind, Node, NodeKind};
 use bongos_workflow_model::{EnvWait, Failure, FailureReason, NodeKey, WaitAction, WaitKey};
 use chrono::{DateTime, Utc};
 use futures::future::{Either, select};
-use gpui::{App, AppContext as _, Global, Task};
+use gpui::{App, AppContext as _, Task};
 use util::command::{Stdio, new_command};
 
 /// The clock the coordinator reads; tests pin it.
@@ -488,22 +488,18 @@ impl UsageCoordinator {
     }
 }
 
-/// The coordinator of this process, once unattended runs turned on.
-struct Installed(UsageCoordinator);
-
-impl Global for Installed {}
-
 /// The coordinator of this process, once installed.
 pub fn coordinator(cx: &App) -> Option<UsageCoordinator> {
-    cx.try_global::<Installed>()
-        .map(|installed| installed.0.clone())
+    cx.try_global::<crate::Unattended>()
+        .and_then(|unattended| unattended.usage.clone())
 }
 
 /// Makes `coordinator` this process's: the engine's environment probe (usage waits) and a start
 /// gate of agent nodes. A second install replaces the coordinator; the gate is registered once.
 pub fn install(coordinator: UsageCoordinator, cx: &mut App) {
-    let first = cx.try_global::<Installed>().is_none();
-    cx.set_global(Installed(coordinator.clone()));
+    let slot = &mut crate::Unattended::get_mut(cx).usage;
+    let first = slot.is_none();
+    *slot = Some(coordinator.clone());
     EnvironmentProbes::set(Rc::new(UsageWaits::new(coordinator)), cx);
     if first {
         bongos_workflow::NodeStartGates::register(Rc::new(UsageGate), cx);
