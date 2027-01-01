@@ -2392,6 +2392,7 @@ fn settle_by_trigger(
 fn failed_end() -> crate::queues::TriggerRunEnd {
     crate::queues::TriggerRunEnd::Cancelled {
         failure: Some("node failed: last".to_string()),
+        facts: None,
     }
 }
 

@@ -2166,3 +2166,53 @@ pub(crate) mod hold_seam_tests {
         assert_eq!(extension.gates.lock().unwrap().len(), 1);
     }
 }
+
+mod attempt_facts_tests {
+    use bongos_pools_model::{AttemptFacts, DIAGNOSIS_ENGINE};
+    use bongos_workflow_model::{Failure, FailureClass, FailureReason};
+
+    use super::*;
+    use crate::dispatcher::{attempt_facts, own_commit_count};
+
+    #[test]
+    fn a_failed_run_gives_its_reason_and_detail() {
+        let failure = Failure::new(FailureReason::ProgramExitedNonzero, None, "exit 2");
+        assert_eq!(
+            attempt_facts(&failure, None),
+            AttemptFacts {
+                reason: FailureReason::ProgramExitedNonzero,
+                detail: "exit 2".to_string(),
+                declared: None,
+                changed: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_declared_diagnosis_gives_its_name() {
+        let failure = Failure::declared(DIAGNOSIS_ENGINE, FailureClass::Task, None);
+        let facts = attempt_facts(&failure, None);
+        assert_eq!(facts.reason, FailureReason::ProgramDeclared);
+        assert_eq!(facts.declared.as_deref(), Some(DIAGNOSIS_ENGINE));
+    }
+
+    #[test]
+    fn a_run_with_and_without_its_own_commit() {
+        let failure = Failure::new(FailureReason::NoProgress, None, "");
+        for (said, changed) in [("2\n", Some(true)), ("0\n", Some(false)), ("", None)] {
+            assert_eq!(
+                attempt_facts(&failure, own_commit_count(said)).changed,
+                changed,
+                "{said:?}"
+            );
+        }
+        assert_eq!(own_commit_count("not a count"), None);
+    }
+
+    #[test]
+    fn an_unknown_run_has_no_facts() {
+        let root = TempDir::new().unwrap();
+        let engine = fake_engine(&writer(&root), &[]);
+        assert_eq!(engine.run_attempt_facts("no-such-run"), None);
+    }
+}

@@ -364,9 +364,11 @@ pub(crate) fn settle_remote_copies(store: Option<&RemoteQueueStore>, items: &[It
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TriggerRunEnd {
     Succeeded,
-    /// Closed (cancelled), with the failure of its last end when it had failed.
+    /// Closed (cancelled), with the failure of its last end when it had failed, and what the
+    /// engine knows of that attempt.
     Cancelled {
         failure: Option<String>,
+        facts: Option<bongos_pools_model::AttemptFacts>,
     },
 }
 
@@ -476,6 +478,7 @@ fn settle_claim(
         }
         TriggerRunEnd::Cancelled {
             failure: Some(reason),
+            ..
         } => {
             let max = max_attempts(&item.queue);
             count_failure(
@@ -491,7 +494,7 @@ fn settle_claim(
                 exhaust_in(tx, &item, &holds(&item), repair.rule, repair.remote, now)?;
             }
         }
-        TriggerRunEnd::Cancelled { failure: None } => {
+        TriggerRunEnd::Cancelled { failure: None, .. } => {
             item.state = ItemState::Open;
             item.claim = None;
         }
@@ -4053,7 +4056,10 @@ impl QueuePulls {
         failure: Option<String>,
     ) -> Result<Option<Item>> {
         let now = (self.now)();
-        let end = TriggerRunEnd::Cancelled { failure };
+        let end = TriggerRunEnd::Cancelled {
+            failure,
+            facts: None,
+        };
         let rule = self.repair_rule_of(Some(project));
         let repair = Repair {
             rule: rule.as_ref(),

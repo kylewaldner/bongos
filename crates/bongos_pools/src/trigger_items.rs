@@ -218,6 +218,7 @@ impl Triggers {
             RunStatus::Succeeded => TriggerRunEnd::Succeeded,
             RunStatus::Cancelled => TriggerRunEnd::Cancelled {
                 failure: self.0.parts.engine.run_failure(run),
+                facts: self.0.parts.engine.run_attempt_facts(run),
             },
             // A failed run can still be retried, so the item never reopens beside it: the run is
             // closed first (after this change is told), and that close settles the attempt.
@@ -261,6 +262,7 @@ impl Triggers {
             run,
             &TriggerRunEnd::Cancelled {
                 failure: Some(failure),
+                facts: engine.run_attempt_facts(run),
             },
         );
     }
