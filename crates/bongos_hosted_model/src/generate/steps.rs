@@ -69,9 +69,10 @@ echo "::add-mask::$name"
 /// The last step of every job: uploads the host's logs and the hosted job's log when the job
 /// fails or is cancelled, so they outlive the runner. `what` names the job kind in the step and
 /// `artifact` is the artifact's unique name (it ends with the run attempt). The paths name only
-/// the log folders: the host's `logs` under [`DATA_DIR`], and the `hosted-job-<kind>.log` and warm
-/// build logs under the engine's state directory (`~/.local/state/bongos`, its default on a
-/// runner; `~` is expanded by the action). A missing folder is ignored.
+/// the log files: the host's `engine-host-*.log` in `logs` under [`DATA_DIR`], the per-checkout
+/// `hosted-job-<kind>.log` under `~/.local/state/bongos/engine-checkouts/*/state`, and the warm
+/// build logs in `~/.local/state/bongos/warm` (the engine's default state directory on a runner;
+/// `~` is expanded by the action). A missing file is ignored.
 pub(super) fn upload_logs_step(what: &str, artifact: &str) -> Step {
     Step {
         name: format!("Upload logs {what}"),
@@ -85,7 +86,7 @@ pub(super) fn upload_logs_step(what: &str, artifact: &str) -> Step {
             (
                 "path".into(),
                 format!(
-                    "{DATA_DIR}/logs\n~/.local/state/bongos/engine-checkouts/*/state/hosted-job-*.log\n~/.local/state/bongos/engine-checkouts/*/state/warm/*-build.log\n"
+                    "{DATA_DIR}/logs/engine-host-*.log\n~/.local/state/bongos/engine-checkouts/*/state/hosted-job-*.log\n~/.local/state/bongos/warm/*-build.log\n"
                 ),
             ),
             ("retention-days".into(), "3".into()),

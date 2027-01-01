@@ -322,7 +322,11 @@ fn assert_last_step_uploads_logs(job: &str, artifact: &str, what: &str) {
     assert!(last.contains("github.run_attempt"), "{what}");
     // Only named log folders, never the whole temp dir or a bare root.
     assert!(
-        last.contains("            /tmp/bongos-hosted/data/logs\n"),
+        last.contains("            /tmp/bongos-hosted/data/logs/engine-host-*.log\n"),
+        "{what}"
+    );
+    assert!(
+        last.contains("            ~/.local/state/bongos/warm/*-build.log\n"),
         "{what}"
     );
     assert!(!last.contains("path: /tmp/bongos-hosted\n"), "{what}");
@@ -2322,6 +2326,7 @@ fn generate_keyed_cache_relative_paths_are_under_the_warm_clone_in_every_file() 
             assert!(
                 !content
                     .replace("~/.local/state/bongos/engine-checkouts/*/state/", "")
+                    .replace("~/.local/state/bongos/warm/*-build.log", "")
                     .contains(".local/state"),
                 "{}",
                 file.path
