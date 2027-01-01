@@ -1301,6 +1301,7 @@ async fn a_live_fix_holds_its_before_tasks_until_done_or_closed(cx: &mut TestApp
                 WaitReason::Fix {
                     fix: "fixes#1".to_string(),
                     exhausted,
+                    note: None,
                 },
             )]
             .into(),
