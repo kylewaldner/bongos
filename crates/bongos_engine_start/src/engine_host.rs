@@ -818,7 +818,9 @@ fn serve_when_ready(repo: bongos_project_repo::ProjectRepo, system: &str, cx: &m
     let opened = match repo.authority(engine, &settings) {
         Ok(opened) => opened,
         Err(error) => {
-            bongos_inbox_engine::remote::RemoteInboxes::global().close(&id);
+            if let Some(inboxes) = bongos_inbox_engine::remote::RemoteInboxes::global(cx) {
+                inboxes.close(&id);
+            }
             not_ready(checkout::open_refused(&id, system, &error))
         }
     };
@@ -826,11 +828,13 @@ fn serve_when_ready(repo: bongos_project_repo::ProjectRepo, system: &str, cx: &m
     // With `github_lanes.enabled` on, it also publishes the items made after the first publish.
     let publish_after_complete = bongos_project_repo::GithubLanesSettings::try_get(cx)
         .is_some_and(|settings| settings.enabled);
-    if let Err(error) = bongos_inbox_engine::remote::RemoteInboxes::global().open(
-        &repo,
-        cx.background_executor().clone(),
-        publish_after_complete,
-    ) {
+    if let Some(inboxes) = bongos_inbox_engine::remote::RemoteInboxes::global(cx)
+        && let Err(error) = inboxes.open(
+            &repo,
+            cx.background_executor().clone(),
+            publish_after_complete,
+        )
+    {
         log::warn!("{id}: the remote inbox is not open: {error:#}");
     }
     let env = checkout::process_environment();

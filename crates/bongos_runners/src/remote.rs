@@ -3,7 +3,7 @@
 //! every project: it only sends the project id to the main thread, where the project's model, when
 //! it has a buffer, starts its own read. A project with no buffer reads nothing.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bongos_project_repo::{
     AfterRefresh, LedgerRead, ProjectRepo, RefreshReport, SharedWrites, StateError,
@@ -103,11 +103,11 @@ impl RunnersModel {
     }
 }
 
-/// The senders to the main thread of every app that registered the hook (one in a real process).
-static SENDERS: Mutex<Vec<mpsc::UnboundedSender<String>>> = Mutex::new(Vec::new());
-
-/// The one hook: it sends the refreshed project's id to the main thread and does nothing more.
-struct ReadAfterRefresh;
+/// The one hook: it sends the refreshed project's id to the main thread of the app that made it,
+/// and does nothing more.
+struct ReadAfterRefresh {
+    sender: mpsc::UnboundedSender<String>,
+}
 
 impl AfterRefresh for ReadAfterRefresh {
     fn name(&self) -> &str {
@@ -115,16 +115,9 @@ impl AfterRefresh for ReadAfterRefresh {
     }
 
     fn after_refresh(&self, project_id: &str, _: &RefreshReport) {
-        send_refreshed(project_id);
+        // A dead receiver means the app is gone; there is nobody to tell.
+        self.sender.unbounded_send(project_id.to_string()).ok();
     }
-}
-
-/// Tells the main thread that `project_id` was refreshed.
-fn send_refreshed(project_id: &str) {
-    let Ok(mut senders) = SENDERS.lock() else {
-        return;
-    };
-    senders.retain(|sender| sender.unbounded_send(project_id.to_string()).is_ok());
 }
 
 /// The receiver of the refreshed project ids, owned by the app.
@@ -138,12 +131,11 @@ pub(crate) fn init(cx: &mut App) {
     if cx.has_global::<RefreshReceiver>() {
         return;
     }
-    if let Some(hooks) = bongos_project_repo::project_hooks(cx) {
-        hooks.after_refresh.push(Arc::new(ReadAfterRefresh));
-    }
     let (sender, mut receiver) = mpsc::unbounded::<String>();
-    if let Ok(mut senders) = SENDERS.lock() {
-        senders.push(sender);
+    if let Some(hooks) = bongos_project_repo::project_hooks(cx) {
+        hooks
+            .after_refresh
+            .push(Arc::new(ReadAfterRefresh { sender }));
     }
     let task = cx.spawn(async move |cx| {
         while let Some(project_id) = receiver.next().await {
@@ -161,5 +153,68 @@ pub(crate) fn refreshed(project_id: &str, cx: &mut App) {
         if matches {
             model.update(cx, |model, cx| model.read_remote(cx));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bongos_project_repo::ProjectHooks;
+    use gpui::TestAppContext;
+
+    fn hook() -> (ReadAfterRefresh, mpsc::UnboundedReceiver<String>) {
+        let (sender, receiver) = mpsc::unbounded();
+        (ReadAfterRefresh { sender }, receiver)
+    }
+
+    fn report() -> RefreshReport {
+        RefreshReport {
+            changed: Vec::new(),
+            at: None,
+        }
+    }
+
+    #[test]
+    fn a_refresh_reaches_only_the_receiver_of_its_own_hook() {
+        let (first, mut first_receiver) = hook();
+        let (second, mut second_receiver) = hook();
+
+        first.after_refresh("alpha", &report());
+        assert_eq!(first_receiver.try_recv().ok().as_deref(), Some("alpha"));
+        assert!(second_receiver.try_recv().is_err(), "nothing was sent");
+
+        second.after_refresh("beta", &report());
+        second.after_refresh("gamma", &report());
+        assert_eq!(second_receiver.try_recv().ok().as_deref(), Some("beta"));
+        assert_eq!(second_receiver.try_recv().ok().as_deref(), Some("gamma"));
+        assert!(first_receiver.try_recv().is_err(), "nothing was sent");
+    }
+
+    #[test]
+    fn a_hook_whose_receiver_is_gone_ignores_the_refresh() {
+        let (dead, receiver) = hook();
+        let (live, mut live_receiver) = hook();
+        drop(receiver);
+        dead.after_refresh("alpha", &report());
+        live.after_refresh("alpha", &report());
+        assert_eq!(live_receiver.try_recv().ok().as_deref(), Some("alpha"));
+    }
+
+    #[gpui::test]
+    fn each_app_registers_one_hook_in_its_own_hooks_once(
+        cx_a: &mut TestAppContext,
+        cx_b: &mut TestAppContext,
+    ) {
+        let hooks_a = Arc::new(ProjectHooks::new());
+        let hooks_b = Arc::new(ProjectHooks::new());
+        for (cx, hooks) in [(&mut *cx_a, &hooks_a), (&mut *cx_b, &hooks_b)] {
+            cx.update(|cx| {
+                bongos_project_repo::set_project_hooks(hooks.clone(), cx);
+                init(cx);
+                init(cx);
+            });
+        }
+        assert_eq!(hooks_a.after_refresh.len(), 1);
+        assert_eq!(hooks_b.after_refresh.len(), 1);
     }
 }
