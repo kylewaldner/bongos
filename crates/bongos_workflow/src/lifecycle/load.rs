@@ -567,3 +567,7 @@ impl<R: Runner> Lifecycle<R> {
         text
     }
 }
+
+#[cfg(test)]
+#[path = "load_tests.rs"]
+mod load_tests;

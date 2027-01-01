@@ -357,3 +357,7 @@ impl<R: Runner> Lifecycle<R> {
             })
     }
 }
+
+#[cfg(test)]
+#[path = "start_project_tests.rs"]
+mod start_project_tests;
