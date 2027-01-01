@@ -32,9 +32,8 @@ use bongos_mcp_model::{
 };
 use bongos_work::WorkStore;
 use bongos_workflow::WorkflowsSettings;
-use bongos_workflow::launch_extras::{
-    self as node_seam, NodeLaunchExtras, NodeLaunchExtrasOutput, NodeLaunchInfo,
-};
+use bongos_workflow::extensions::EngineWiring;
+use bongos_workflow::launch_extras::{NodeLaunchExtras, NodeLaunchExtrasOutput, NodeLaunchInfo};
 use bongos_workflow_model::McpScope;
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Global, Subscription};
 use parking_lot::Mutex;
@@ -97,15 +96,15 @@ pub enum LogChoice {
     Memory,
 }
 
-/// Installs or removes the node launch seam (`None`). The app's slot is `bongos_workflow`'s
-/// process-wide seam; tests pass their own.
+/// Installs or removes the node launch seam (`None`). The app's slot is the seam of the engine
+/// wiring; tests pass their own.
 pub type NodeSeamSlot = Arc<dyn Fn(Option<NodeSeam>) + Send + Sync>;
 
-/// The process-wide node seam of `bongos_workflow`.
-pub fn global_node_seam_slot() -> NodeSeamSlot {
-    Arc::new(|seam| match seam {
-        Some(seam) => node_seam::set_node_launch_extras(seam),
-        None => node_seam::clear_node_launch_extras(),
+/// The node seam of the engine `wiring`.
+pub fn wiring_node_seam_slot(wiring: Arc<EngineWiring>) -> NodeSeamSlot {
+    Arc::new(move |seam| match seam {
+        Some(seam) => wiring.set_node_launch_extras(seam),
+        None => wiring.clear_node_launch_extras(),
     })
 }
 
@@ -127,8 +126,8 @@ pub struct ServerOptions {
 
 impl ServerOptions {
     /// The options of this process: its environment, executable, uid and pid. `headless` is the
-    /// engine host's: no chat seam and a memory-only log.
-    pub fn from_env(dirs: McpDirs, headless: bool) -> Self {
+    /// engine host's: no chat seam and a memory-only log. The node seam is `wiring`'s.
+    pub fn from_env(dirs: McpDirs, headless: bool, wiring: Arc<EngineWiring>) -> Self {
         let exe = std::env::current_exe().unwrap_or_else(|error| {
             log::error!("mcp: cannot find the bongos executable: {error}");
             PathBuf::from("bongos")
@@ -143,7 +142,7 @@ impl ServerOptions {
             clock: Arc::new(SystemClock),
             peer_check: Arc::new(SystemPeerCheck),
             server: ServerConfig::new(current_uid()),
-            node_seam: global_node_seam_slot(),
+            node_seam: wiring_node_seam_slot(wiring),
             chat_seam: !headless,
             log: if headless {
                 LogChoice::Memory

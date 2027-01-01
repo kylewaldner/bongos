@@ -79,6 +79,7 @@ use crate::task_tree::{RunWorktrees, TaskTree, WorkflowRunWorktrees, resolve_tas
 use crate::tree_key::{key_inputs_digest, trees_key};
 use crate::trees::{EnvBase, SecondTree, SecondTreeLease, TaskTreesRegistry};
 use crate::workflow_node::NodeTry;
+use bongos_confine::protected::ProtectedLocations;
 use bongos_core::cancel::CancelToken;
 
 /// What a run of checks is asked for.
@@ -282,6 +283,8 @@ struct Plan {
     stop: CancelToken,
     settings: TaskChecksSettings,
     pools: Option<Rc<dyn crate::pools::CheckPools>>,
+    /// The locations no job may write, read by the confined parts.
+    protected: ProtectedLocations,
     trees: Option<Rc<dyn crate::trees::TaskTrees>>,
     clock: Rc<dyn CheckClock>,
     now: Now,
@@ -955,6 +958,7 @@ impl ChecksEngine {
             stop,
             settings: TaskChecksSettings::get_global(cx).clone(),
             pools: CheckPoolsRegistry::get(cx),
+            protected: crate::engine::protected_locations(cx),
             trees: None,
             clock: self.clock.clone(),
             now: self.now.clone(),
@@ -1357,6 +1361,7 @@ impl ChecksEngine {
             stop: CancelToken::default(),
             settings: TaskChecksSettings::get_global(cx).clone(),
             pools: CheckPoolsRegistry::get(cx),
+            protected: crate::engine::protected_locations(cx),
             trees: TaskTreesRegistry::get(cx),
             clock: self.clock.clone(),
             now: self.now.clone(),
@@ -2239,6 +2244,7 @@ fn check_run(
         project_id: task.project.location().id.clone(),
         node: plan.request.node.clone(),
         pools: plan.pools.clone(),
+        protected: plan.protected.clone(),
         clock: plan.clock.clone(),
         on_live: Some(Rc::new(move |state: &LiveState| {
             sender.unbounded_send(Message::Live(state.clone())).ok();
@@ -2291,6 +2297,7 @@ mod for_rerun_tests {
             file_flaky: plan.file_flaky,
             env: plan.env.clone(),
             rerun_by: plan.rerun_by,
+            protected: plan.protected.clone(),
         }
     }
 
@@ -2337,5 +2344,17 @@ mod for_rerun_tests {
         assert_eq!(new.env, old.env);
         assert_eq!(new.rerun_by, old.rerun_by);
         assert!(new.recorded.is_none() && old.recorded.is_none());
+    }
+}
+
+/// The locations no check may write, from the project hooks; none, logged as an error, when the
+/// hooks were never installed, since a check then runs with nothing protected.
+pub(crate) fn protected_locations(cx: &App) -> ProtectedLocations {
+    match bongos_project_repo::project_hooks(cx) {
+        Some(hooks) => hooks.protected_locations.clone(),
+        None => {
+            log::error!("no project hooks: checks run with no protected locations");
+            Default::default()
+        }
     }
 }

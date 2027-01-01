@@ -463,7 +463,7 @@ impl RescanningSource {
     }
 }
 
-impl bongos_work::seams::ProjectSource for RescanningSource {
+impl bongos_work::ProjectSource for RescanningSource {
     fn name(&self) -> &str {
         "rescanning"
     }
@@ -491,7 +491,7 @@ async fn setup_new_format(cx: &mut TestAppContext) -> (Setup, PathBuf) {
     let work = setup.work.clone();
     cx.update(|cx| {
         cx.set_global(bongos_work::GlobalWorkStore(work));
-        bongos_work::seams::ProjectSources::register(Arc::new(RescanningSource { files }), cx);
+        bongos_work::ProjectSources::register(Arc::new(RescanningSource { files }), cx);
     });
     for _ in 0..200 {
         if setup.work.read_with(cx, |store, _| {

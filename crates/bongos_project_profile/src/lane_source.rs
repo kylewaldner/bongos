@@ -48,6 +48,7 @@ use bongos_project_profile_model::requirements::{
 };
 use bongos_project_profile_model::tokens::{TokenScope, expand};
 use bongos_project_repo::{RepoEvent, StateEvent};
+use bongos_registry::LocalSlot;
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use credentials_provider::CredentialsProvider;
 use futures::StreamExt as _;
@@ -67,13 +68,28 @@ use crate::secrets::{Resolved, SecretCache, SecretReader, SecretValue};
 use crate::timers::{RealRunner, SchedulerRunner};
 use crate::verify::CHECK_DEADLINE;
 
-/// The lane source of the app, kept from `init` on; registered with 48 once the feature is on.
-struct LaneSourceGlobal {
-    source: ProfileLaneSource,
+/// Every registration point of the project profile, held by one global that [`init`] fills.
+#[derive(Default)]
+pub struct ProfileExtensions {
+    /// The lane source of the app, kept from `init` on.
+    pub lane_source: LocalSlot<ProfileLaneSource>,
+    /// Whether the lane source was registered with 48 yet.
     registered: bool,
 }
 
-impl Global for LaneSourceGlobal {}
+impl Global for ProfileExtensions {}
+
+impl ProfileExtensions {
+    /// Runs `update` on the global, creating it first when nothing did yet.
+    pub fn update<R>(cx: &mut App, update: impl FnOnce(&mut Self) -> R) -> R {
+        update(cx.default_global::<Self>())
+    }
+
+    /// The global, when [`init`] or a test created it.
+    pub fn try_read(cx: &App) -> Option<&Self> {
+        cx.try_global::<Self>()
+    }
+}
 
 /// Makes master's profiles come from the repositories open in this process, read at their
 /// verified commits, and keeps the lane source ready for [`register`].
@@ -86,9 +102,9 @@ pub fn init(cx: &mut App) {
     profiles.set_master(Arc::new(RepoMaster::new(commits.clone())));
     let source = ProfileLaneSource::new(profiles, commits, machine_tokens());
     hosted_hooks(&source, cx);
-    cx.set_global(LaneSourceGlobal {
-        source,
-        registered: false,
+    ProfileExtensions::update(cx, |extensions| {
+        extensions.lane_source.set(Rc::new(source));
+        extensions.registered = false;
     });
     if crate::is_registered(cx) {
         register(cx);
@@ -100,13 +116,14 @@ pub fn init(cx: &mut App) {
 /// preflight is the dispatcher's (the profile's install actions on a runner, then verify).
 fn hosted_hooks(source: &ProfileLaneSource, cx: &mut App) {
     let engine_only = source.clone();
+    let wiring = bongos_workflow::extensions::EngineExtensions::update(cx, |extensions| {
+        extensions.wiring.clone()
+    });
     bongos_lanes::github_host::on_hosted_settings(
         std::rc::Rc::new(move |settings, _cx| {
             let registry = EngineOnlySecrets::from_hosted(settings);
             // A `wait` node's `with.env` is refused the same names.
-            bongos_workflow::builtin_run::set_engine_only_secrets(
-                registry.names().map(str::to_string),
-            );
+            wiring.set_engine_only_secrets(registry.names().map(str::to_string));
             engine_only.set_engine_only(registry);
         }),
         cx,
@@ -149,30 +166,34 @@ pub fn read_source(repo: bongos_project_repo::ProjectRepo, cx: &App) -> Option<P
 /// Registers the lane source with 48 and the writer participant that keeps master read. Called
 /// once the feature is on; a second call does nothing.
 pub fn register(cx: &mut App) {
-    let Some(global) = cx.try_global::<LaneSourceGlobal>() else {
+    let Some(extensions) = ProfileExtensions::try_read(cx) else {
         return;
     };
-    if global.registered {
+    if extensions.registered {
         return;
     }
-    let source = global.source.clone();
-    cx.global_mut::<LaneSourceGlobal>().registered = true;
+    let Some(source) = extensions.lane_source.get() else {
+        return;
+    };
+    ProfileExtensions::update(cx, |extensions| extensions.registered = true);
     source.register(cx);
 }
 
 /// Makes `source` the app's lane source, as [`init`] does, for the tests of what asks for it.
 #[cfg(test)]
 pub fn set_global_source(source: ProfileLaneSource, cx: &mut App) {
-    cx.set_global(LaneSourceGlobal {
-        source,
-        registered: true,
+    ProfileExtensions::update(cx, |extensions| {
+        extensions.lane_source.set(Rc::new(source));
+        extensions.registered = true;
     });
 }
 
 /// The lane source of the app, when [`init`] ran.
 pub fn global_source(cx: &App) -> Option<ProfileLaneSource> {
-    cx.try_global::<LaneSourceGlobal>()
-        .map(|global| global.source.clone())
+    ProfileExtensions::try_read(cx)?
+        .lane_source
+        .get()
+        .map(|source| (*source).clone())
 }
 
 fn machine_tokens() -> MachineTokens {

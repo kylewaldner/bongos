@@ -104,6 +104,7 @@ fn builds_an_allowed_linked_worktree_job() {
     let host = HostGit {
         git_dirs: vec![linked_git_dir, fixture.base.join("repo/.git")],
         records_dir: Some(fixture.dir("records")),
+        ..Default::default()
     };
 
     let confinement = fixture
@@ -178,6 +179,7 @@ fn refuses_each_unsafe_declaration() {
     let host = HostGit {
         git_dirs: vec![linked_git_dir.clone(), common.clone()],
         records_dir: None,
+        ..Default::default()
     };
     let build = |scratch: PathBuf, trees: Vec<JobTree>, dirs: Vec<PathBuf>, host: &HostGit| {
         fixture
@@ -374,6 +376,7 @@ fn main_worktree_masks_its_git_nested_worktree_and_nested_clone() {
             &HostGit {
                 git_dirs: vec![repo.join(".git"), nested_git_dir],
                 records_dir: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -412,6 +415,7 @@ fn main_worktree_skips_a_stale_gitdir_entry_and_lists_exclusions() {
             &HostGit {
                 git_dirs: vec![repo.join(".git")],
                 records_dir: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -452,6 +456,7 @@ fn nested_clone_git_is_masked_but_not_excluded() {
             &HostGit {
                 git_dirs: vec![repo.join(".git"), direct_git_dir, deep_git_dir],
                 records_dir: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -706,6 +711,7 @@ fn main_worktree_root_is_registered_for_the_job_and_retired_by_finish() {
             &HostGit {
                 git_dirs: vec![repo.join(".git")],
                 records_dir: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -758,6 +764,7 @@ fn two_jobs_in_one_main_worktree_share_its_root_until_both_finish() {
     let host = HostGit {
         git_dirs: vec![repo.join(".git")],
         records_dir: None,
+        ..Default::default()
     };
     let build = |scratch: &Path| {
         fixture

@@ -14,6 +14,7 @@ use std::process;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bongos_confine::protected::ProtectedLocations;
 use bongos_core::time::{Clock as _, SystemClock};
 use bongos_engine_host::project_hex;
 use bongos_engine_protocol::exit::ExitClass;
@@ -81,6 +82,8 @@ struct Started {
     config: HostConfig,
     /// Where the pass thread's notices go to be sent on the main thread.
     notices: Notifier,
+    /// The locations no watcher script may write.
+    protected: ProtectedLocations,
 }
 
 /// The notification event of a watcher notice: a run event, keyed by its text.
@@ -117,7 +120,7 @@ fn notice_sender(notices: Notifier) -> Box<dyn FnMut(&str, &str)> {
 }
 
 /// Runs the watcher host of `project_id` and never returns.
-pub fn run(project_id: String) -> ! {
+pub fn run(project_id: String, protected: ProtectedLocations) -> ! {
     let file_errors = crate::init_paths();
     if !file_errors.is_empty() {
         fail(
@@ -173,6 +176,7 @@ pub fn run(project_id: String) -> ! {
                 bongos_version: version.clone(),
             },
             notices,
+            protected,
         };
         log::info!("watcher host of {project_id} starting (pid {pid})");
         // The passes block on files, git and scripts, so they run on a thread of their own.
@@ -198,6 +202,7 @@ fn pass_loop(started: Started) {
         location,
         config,
         notices,
+        protected,
     } = started;
     let git = match Git::locate() {
         Ok(git) => git,
@@ -206,7 +211,7 @@ fn pass_loop(started: Started) {
     let seams = Seams {
         port: Arc::new(RealHostPort::for_watcher_host(
             VerifiedDefinitions::new(location.clone(), git),
-            ProgramScripts::new(std::env::vars().collect::<BTreeMap<_, _>>()),
+            ProgramScripts::new(std::env::vars().collect::<BTreeMap<_, _>>(), protected),
         )),
         notify: notice_sender(notices),
     };

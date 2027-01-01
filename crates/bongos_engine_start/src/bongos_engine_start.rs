@@ -5,6 +5,7 @@
 
 pub mod cache_facts;
 pub mod engine_host;
+pub mod engine_parts;
 pub mod person_proof;
 pub mod project_check;
 pub mod reentry;
@@ -12,6 +13,8 @@ pub mod watcher_host;
 
 #[cfg(test)]
 mod engine_host_tests;
+#[cfg(test)]
+mod engine_parts_tests;
 #[cfg(test)]
 mod project_check_tests;
 
@@ -56,6 +59,8 @@ pub fn init_paths() -> HashMap<io::ErrorKind, Vec<&'static Path>> {
     })
 }
 
+#[cfg(test)]
+mod registrations_tests;
 #[cfg(test)]
 mod validation_hooks_tests;
 

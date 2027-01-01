@@ -18,8 +18,8 @@ use bongos_engine_host::{WriterParticipant, WriterParticipants};
 use bongos_lanes::{LANES_NAMESPACE, LanesAuthority, RemoteAuthority, read_state};
 use bongos_lanes_model::LanesState;
 use bongos_project_repo::{
-    LedgerAppend, ProjectRepo, SharedState, SharedWrites, StateEvent, StateExporter,
-    StateExporters, StateHandle, StateRead, StateTx, StateWriter,
+    LedgerAppend, ProjectHooks, ProjectRepo, SharedState, SharedWrites, StateEvent, StateExporter,
+    StateHandle, StateRead, StateTx, StateWriter,
 };
 use bongos_project_repo_model::authority::EngineId;
 use bongos_unattended_model::history::{TryStats, try_stats};
@@ -1141,9 +1141,9 @@ fn snapshot_path(name: &str) -> Result<RelPathBuf> {
 }
 
 impl LedgerExporter {
-    /// Registers the exporter in the app's registry.
-    pub fn register() {
-        StateExporters::global().register(Arc::new(LedgerExporter));
+    /// Registers the exporter in `hooks`.
+    pub fn register(hooks: &ProjectHooks) {
+        hooks.state_exporters.push(Arc::new(LedgerExporter));
     }
 }
 
@@ -1204,7 +1204,7 @@ impl StateExporter for LedgerExporter {
 /// participant, and starts it for every project this process already holds the writer of.
 pub(crate) fn register(cx: &mut App) {
     bongos_workflow::tool_policy::LedgerRefusals::set(finished_refusals, cx);
-    LedgerExporter::register();
+    LedgerExporter::register(&bongos_project_repo::project_hooks_or_install(cx));
     WriterParticipants::register(Rc::new(LedgerParticipant), cx);
     let writers: Vec<String> = bongos_work_engine::project_repos::OpenProjectRepos::listed(cx)
         .into_iter()

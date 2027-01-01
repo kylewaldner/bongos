@@ -492,7 +492,7 @@ fn census(sources: &[(String, String)], pattern: &str) -> Vec<(String, usize)> {
 fn only_a_window_start_sets_up_a_signer() {
     // The patterns are put together so that this file does not hold them.
     let init = concat!("init_", "window(");
-    let set = concat!("ApprovalSigners", "::set(");
+    let set = concat!("approval_signer", ".set(");
     let sources = crate_sources();
     assert!(
         sources.len() > 100,
@@ -502,10 +502,10 @@ fn only_a_window_start_sets_up_a_signer() {
     assert_eq!(
         census(&sources, init),
         vec![
-            ("bongos/src/main.rs".to_string(), 1),
             ("bongos_approvals/src/window.rs".to_string(), 1),
+            ("bongos_engine_start/src/engine_parts.rs".to_string(), 1),
         ],
-        "the window start is defined once and called once, by the app's start"
+        "the window start is defined once and called once, by the window's engine parts"
     );
     assert_eq!(
         census(&sources, set),
@@ -609,7 +609,8 @@ async fn an_attachable_app_has_no_signer_and_an_approval_needs_a_signature(
     });
     assert_eq!(kind, ProcessKind::Attached);
     assert!(
-        bongos_project_repo::ApprovalSigners::get().is_none(),
+        cx.update(|cx| bongos_project_repo::project_hooks(cx)
+            .is_none_or(|hooks| hooks.approval_signer.get().is_none())),
         "the attachable start registers no signer"
     );
     let root = TempDir::new().unwrap();

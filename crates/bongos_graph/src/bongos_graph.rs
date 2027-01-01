@@ -53,11 +53,11 @@ use std::sync::Arc;
 use ::settings::Settings as _;
 use bongos_lanes::{JobRepositories, SummarySections};
 use bongos_project_repo::{
-    ApprovalHooks, Contributor, DefinitionRuleSet, LandingChecks, RuleContext, StateExporters,
-    install_contributor, refusal_diagnostics,
+    ApprovalHooks, Contributor, DefinitionRuleSet, LandingChecks, RuleContext, install_contributor,
+    project_hooks_or_install, refusal_diagnostics,
 };
+use bongos_work_engine::TaskStartHooks;
 use bongos_work_engine::registry_engine::NeedsYouRegistry;
-use bongos_work_engine::start_hooks::TaskStartHooks;
 use bongos_workflow::{GraphEditSinks, NodeStatusSources, SummaryLines};
 use gpui::App;
 
@@ -125,7 +125,9 @@ pub fn init(cx: &mut App) {
     );
     TaskStartHooks::register(Arc::new(repos_start::ExtraRepositories::default()), cx);
     JobRepositories::register(repos_jobs::job_repositories, cx);
-    StateExporters::global().register(Arc::new(repos_export::ReposExporter));
+    project_hooks_or_install(cx)
+        .state_exporters
+        .push(Arc::new(repos_export::ReposExporter));
     set_open_projects(cx);
     follow_enabled(cx);
     cx.observe_global::<::settings::SettingsStore>(follow_enabled)
@@ -208,11 +210,16 @@ fn register_approval(cx: &mut App) {
 /// `[rebalance]` tables and lane table, the same in every app ([`review_checks`],
 /// [`rebalance_check`]).
 fn register_landing_checks(cx: &mut App) {
-    LandingChecks::register(Arc::new(review_checks::GraphReview), cx);
+    let wiring =
+        bongos_workflow::EngineExtensions::update(cx, |extensions| extensions.wiring.clone());
+    LandingChecks::register(
+        Arc::new(review_checks::GraphReview::new(wiring.clone())),
+        cx,
+    );
     LandingChecks::register(Arc::new(review_checks::GraphSettingsCheck), cx);
     let projects = bongos_work_engine::project_repos::OpenProjectRepos::global(cx);
     LandingChecks::register_amending(
-        Arc::new(rebalance_check::RebalanceCheck::over(projects)),
+        Arc::new(rebalance_check::RebalanceCheck::over(projects).with_wiring(wiring)),
         cx,
     );
 }

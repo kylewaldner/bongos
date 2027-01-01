@@ -48,6 +48,7 @@ use crate::run::{CheckRun, Now};
 use crate::settings::TaskChecksSettings;
 use crate::task_git::TaskGit;
 use crate::trees::EnvBase;
+use bongos_confine::protected::ProtectedLocations;
 use bongos_core::cancel::CancelToken;
 
 /// The key of a `[[landing.checks]]` entry's `run` table that holds a check declaration.
@@ -90,7 +91,7 @@ pub fn contribute(
     set: &mut bongos_project_repo::DefinitionRuleSet,
     _context: &bongos_project_repo::RuleContext,
 ) {
-    set.add_kind(LANDING_KIND, parse_landing_check);
+    set.add_kind(LANDING_KIND, Arc::new(parse_landing_check));
 }
 
 /// Registers the `check` kind and the loosening hook, and makes `engine` receive the kind's
@@ -394,6 +395,7 @@ struct LandingPlan {
     output_dir: PathBuf,
     settings: TaskChecksSettings,
     pools: Option<std::rc::Rc<dyn crate::pools::CheckPools>>,
+    protected: ProtectedLocations,
     clock: std::rc::Rc<dyn CheckClock>,
     now: Now,
     stop: CancelToken,
@@ -466,6 +468,7 @@ impl ChecksEngine {
             writer,
             settings,
             pools: CheckPoolsRegistry::get(cx),
+            protected: crate::engine::protected_locations(cx),
             clock: self.clock.clone(),
             now: self.now.clone(),
             stop,
@@ -686,6 +689,7 @@ fn landing_run(
         project_id: plan.project_id.clone(),
         node: None,
         pools: plan.pools.clone(),
+        protected: plan.protected.clone(),
         clock: plan.clock.clone(),
         on_live: None,
         decl: plan.decl.clone(),

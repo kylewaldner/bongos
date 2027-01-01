@@ -79,7 +79,7 @@ mod work_ahead_watch;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_project_repo::{ActivitySources, LiveSources};
+use bongos_project_repo::{LiveSources, project_hooks};
 use gpui::App;
 
 pub use accept_graph::{
@@ -213,10 +213,13 @@ pub fn init(cx: &mut App) {
     use ::settings::Settings as _;
     LanesSettings::register(cx);
     definitions::register(cx);
-    LanesExporter::register();
+    LanesExporter::register(&bongos_project_repo::project_hooks_or_install(cx));
     // A group's finish guard reads its steps' results (and where they landed) from their task
     // records under a remote authority.
-    bongos_workflow::builtin_group_guard::install_step_results(Arc::new(|fresh| {
+    let wiring = bongos_workflow::extensions::EngineExtensions::update(cx, |extensions| {
+        extensions.wiring.clone()
+    });
+    wiring.set_step_results(Arc::new(|fresh| {
         remote_claims::record_results(
             fresh
                 .records
@@ -226,17 +229,18 @@ pub fn init(cx: &mut App) {
     }));
     let runs = LaneRuns::default();
     LiveSources::register(Arc::new(LaneLiveSource { runs: runs.clone() }), cx);
-    ActivitySources::global().register(Arc::new(LaneActivity { runs: runs.clone() }));
+    if let Some(hooks) = project_hooks(cx) {
+        hooks
+            .activity_sources
+            .push(Arc::new(LaneActivity { runs: runs.clone() }));
+    }
     LaneRunScope::register(runs.clone(), cx);
     bongos_work_engine::BlockerSources::register(
         Rc::new(blocker_source::LaneBlockers::new(runs.clone())),
         cx,
     );
     cx.set_global(runs.clone());
-    bongos_work_engine::root_resolvers::WorktreeRootResolvers::register(
-        Arc::new(LaneRootResolver),
-        cx,
-    );
+    bongos_work_engine::WorktreeRootResolvers::register(Arc::new(LaneRootResolver), cx);
     bongos_work_engine::overview::RootLayers::register(roots::open_project_root_layer, cx);
     let trees = LaneTaskTrees::new(
         runs,

@@ -178,6 +178,8 @@ pub struct AppRunner {
     git: Git,
     /// The verification processes running ([`Runner::start_process`]).
     processes: Vec<ProcessTry>,
+    /// The engine's wiring its nodes read, such as the declared repositories.
+    wiring: Arc<crate::extensions::EngineWiring>,
 }
 
 /// A verification process running, its output going to `output` in the attempt directory.
@@ -200,6 +202,7 @@ impl Default for AppRunner {
             inputs: RunnerInputs::default(),
             git: Git::new("git"),
             processes: Vec::new(),
+            wiring: Arc::default(),
         }
     }
 }
@@ -229,13 +232,28 @@ impl AppRunner {
     /// A runner with the agent and program kinds plugged in (the built-ins run through the
     /// runtime's [`crate::BuiltinNodes`]).
     pub fn new(inputs: RunnerInputs) -> Self {
+        Self::with_wiring(inputs, Arc::default())
+    }
+
+    /// [`Self::new`] whose program nodes read `wiring`.
+    pub fn with_wiring(inputs: RunnerInputs, wiring: Arc<crate::extensions::EngineWiring>) -> Self {
         let mut runner = Self {
             inputs,
+            wiring: wiring.clone(),
             ..Self::default()
         };
-        runner.kinds.set_agent(Box::new(AgentNodes::default()));
-        runner.kinds.set_program(Box::new(ProgramNodes::default()));
         runner
+            .kinds
+            .set_agent(Box::new(AgentNodes::with_wiring(wiring.clone())));
+        runner
+            .kinds
+            .set_program(Box::new(ProgramNodes::with_wiring(wiring)));
+        runner
+    }
+
+    /// The engine's wiring this runner's nodes read.
+    pub(crate) fn wiring(&self) -> &crate::extensions::EngineWiring {
+        &self.wiring
     }
 
     #[cfg(test)]

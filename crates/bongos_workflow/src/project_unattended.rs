@@ -4,17 +4,13 @@
 use std::rc::Rc;
 
 use bongos_workflow_model::{UnattendedChoice, UnattendedSource};
-use gpui::{App, Global};
+use gpui::App;
 
-type Reader = Rc<dyn Fn(&str, &App) -> bool>;
+use crate::extensions::EngineExtensions;
 
-/// Reads the project default of the unattended setting for a project id.
-#[derive(Clone)]
-pub struct ProjectUnattended {
-    read: Reader,
-}
-
-impl Global for ProjectUnattended {}
+/// Reads the project default of the unattended setting for a project id, held by
+/// [`EngineExtensions::project_unattended`].
+pub struct ProjectUnattended;
 
 impl ProjectUnattended {
     /// The default when no reader is set.
@@ -25,16 +21,18 @@ impl ProjectUnattended {
 
     /// Sets the reader of the project default, replacing an earlier one.
     pub fn set(read: impl Fn(&str, &App) -> bool + 'static, cx: &mut App) {
-        cx.set_global(Self {
-            read: Rc::new(read),
+        EngineExtensions::update(cx, |extensions| {
+            extensions.project_unattended.set(Rc::new(read))
         });
     }
 
     /// The project default of `project`, as a choice with source `Project`.
     pub fn choice(project: &str, cx: &App) -> UnattendedChoice {
-        match cx.try_global::<Self>() {
+        match EngineExtensions::try_read(cx)
+            .and_then(|extensions| extensions.project_unattended.get())
+        {
             Some(reader) => UnattendedChoice {
-                value: (reader.read)(project, cx),
+                value: reader(project, cx),
                 source: UnattendedSource::Project,
             },
             None => Self::FALLBACK,

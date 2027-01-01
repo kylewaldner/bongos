@@ -3,7 +3,7 @@
 //! [`WorkflowVerb`] with a [`WorkflowPayload`] (through the [`WorkflowRemote`] the app installs),
 //! and the writer runs it with [`execute`], answering with the text to show.
 
-use gpui::{App, Global};
+use gpui::App;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use settings::Settings as _;
@@ -13,6 +13,7 @@ use crate::SummaryChoices;
 use crate::WorkflowsSettings;
 use crate::actions::OFF_MESSAGE;
 use crate::engine::WorkflowEngine;
+use crate::extensions::EngineExtensions;
 use crate::lifecycle::{BY_PERSON, Refusal, RunId, StartRequest};
 use bongos_workflow_model::{FailureReason, UnattendedChoice, UnattendedSource};
 
@@ -105,19 +106,17 @@ pub trait WorkflowRemote {
     ) -> gpui::Task<anyhow::Result<String>>;
 }
 
-/// The installed [`WorkflowRemote`], if the app has one.
-#[derive(Clone)]
-pub struct InstalledWorkflowRemote(pub Rc<dyn WorkflowRemote>);
-
-impl Global for InstalledWorkflowRemote {}
+/// The installed [`WorkflowRemote`], if the app has one, held by
+/// [`EngineExtensions::workflow_remote`].
+pub struct InstalledWorkflowRemote;
 
 impl InstalledWorkflowRemote {
     pub fn install(remote: Rc<dyn WorkflowRemote>, cx: &mut App) {
-        cx.set_global(Self(remote));
+        EngineExtensions::update(cx, |extensions| extensions.workflow_remote.set(remote));
     }
 
     pub fn get(cx: &App) -> Option<Rc<dyn WorkflowRemote>> {
-        cx.try_global::<Self>().map(|installed| installed.0.clone())
+        EngineExtensions::try_read(cx)?.workflow_remote.get()
     }
 }
 
@@ -132,21 +131,22 @@ pub struct JudgePass {
 }
 
 /// Sends a [`JudgePass`] to the writer; resolves with the text to show.
-pub type JudgePassSender = Rc<dyn Fn(JudgePass, &mut App) -> gpui::Task<anyhow::Result<String>>>;
+pub type JudgePassSender = Rc<JudgePassFn>;
 
-/// The installed [`JudgePassSender`], if unattended runs installed one.
-#[derive(Clone)]
-pub struct InstalledJudgePass(pub JudgePassSender);
+/// The function behind a [`JudgePassSender`].
+pub type JudgePassFn = dyn Fn(JudgePass, &mut App) -> gpui::Task<anyhow::Result<String>>;
 
-impl Global for InstalledJudgePass {}
+/// The installed [`JudgePassSender`], if unattended runs installed one, held by
+/// [`EngineExtensions::judge_pass`].
+pub struct InstalledJudgePass;
 
 impl InstalledJudgePass {
     pub fn install(sender: JudgePassSender, cx: &mut App) {
-        cx.set_global(Self(sender));
+        EngineExtensions::update(cx, |extensions| extensions.judge_pass.set(sender));
     }
 
     pub fn get(cx: &App) -> Option<JudgePassSender> {
-        cx.try_global::<Self>().map(|installed| installed.0.clone())
+        EngineExtensions::try_read(cx)?.judge_pass.get()
     }
 }
 

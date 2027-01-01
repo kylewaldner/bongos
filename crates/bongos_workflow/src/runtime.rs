@@ -84,7 +84,7 @@ use serde_json::Value;
 use crate::WorkflowsSettings;
 use crate::admission::{Admission, NodeAdmission, NodeWait};
 use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
-use crate::consent::{self, ConsentScope, Grant, RunConsentStore, RunConsents};
+use crate::consent::{self, ConsentScope, Grant, InMemoryRunConsents, RunConsentStore};
 use crate::env_waits::{NodeGo, StartGateQueue, WaitDue};
 use crate::fan_placement::{self, FanNews, FanPlacement, FanSpec, Placed};
 use crate::gate_policy::{
@@ -1022,6 +1022,8 @@ pub struct Runtime<R: Runner> {
     /// Where a spreading fan-out is placed ([`Runtime::set_fan_placement`]); with none every
     /// spread is kept here and runs as a plain fan-out.
     fan_placement: Option<Box<dyn FanPlacement>>,
+    /// Where the spread limit is read from.
+    wiring: Arc<crate::extensions::EngineWiring>,
     /// The runs the placement was told to give up (once each, whichever way the run ended).
     placement_released: BTreeSet<String>,
     /// The runs loaded from disk whose placed fans the placement has not been offered yet.
@@ -1117,6 +1119,11 @@ const MAX_ROUNDS: usize = 10_000;
 const GATE_PENDING_TEXT: &str = "checking the environment before it starts";
 
 impl<R: Runner> Runtime<R> {
+    /// Reads the spread limit from `wiring`.
+    pub fn set_wiring(&mut self, wiring: Arc<crate::extensions::EngineWiring>) {
+        self.wiring = wiring;
+    }
+
     pub fn new(limits: Limits, runner: R) -> Self {
         Self {
             limits,
@@ -1131,7 +1138,7 @@ impl<R: Runner> Runtime<R> {
             case_slots: 0,
             draining: false,
             drain_waiters: Vec::new(),
-            consents: RunConsents::store(),
+            consents: Arc::new(InMemoryRunConsents::default()),
             graph_edits: false,
             graph_submissions: Vec::new(),
             admission: None,
@@ -1143,6 +1150,7 @@ impl<R: Runner> Runtime<R> {
             gate_rules: None,
             token_grants: None,
             fan_placement: None,
+            wiring: Arc::default(),
             placement_released: BTreeSet::new(),
             to_adopt: Vec::new(),
             given_back: BTreeMap::new(),
@@ -3369,7 +3377,7 @@ impl<R: Runner> Runtime<R> {
         let mut spec = self.fan_spec(index, fan, keys).map_err(Placed::Kept)?;
         // A spread wider than the limit is kept only when it asks for `inside`; `over_limit`
         // `refuse` is the definition validator's, and the runtime keeps such a fan here as well.
-        fan_placement::size_check(keys.len(), fan_placement::spread_limit().as_ref())
+        fan_placement::size_check(keys.len(), self.wiring.spread_limit().as_ref())
             .map_err(Placed::Kept)?;
         spec.frozen = fan_placement::frozen_of(&self.runs[index].definition, &spec, freeze)
             .map_err(Placed::Kept)?;
@@ -3704,6 +3712,7 @@ impl<R: Runner> Runtime<R> {
         // Every node start reads the grants afresh, so the nodes of one run may differ; its
         // binding is handed on with them.
         let token_grants = self.token_grants_for(&self.runs[index].id);
+        let wiring = &*self.wiring;
         let run = &mut self.runs[index];
         let node_binding = match token_grants {
             TokenGrants::Off => None,
@@ -3719,7 +3728,7 @@ impl<R: Runner> Runtime<R> {
                 .as_ref()
                 .or(run.binding.as_ref())
                 .filter(|_| builtin.is_some())?;
-            crate::token_policy::node_edits_for(binding, &run.definition, &key.node)
+            crate::token_policy::node_edits_for(binding, &run.definition, &key.node, wiring)
                 .err()
                 .map(|refusal| refusal.failure(&key))
         });

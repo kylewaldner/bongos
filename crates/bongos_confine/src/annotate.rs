@@ -36,10 +36,10 @@ const HOST_SOCKET_MESSAGES: [&str; 5] = [
 
 /// The annotation `bongos: <RULE>: <path>` for an output line that reports a refused write to a
 /// path outside `roots`, or `None` when the line reports no refusal, names no absolute path or
-/// names a path inside a writable root. A refusal under one of this process's protected
-/// locations ([`protected::current`]) is annotated as in [`refusal_with_protected`].
+/// names a path inside a writable root. It knows no protected locations: a caller that has them
+/// uses [`refusal_with_protected`].
 pub fn refusal(line: &str, roots: &[PathBuf]) -> Option<String> {
-    refusal_with_protected(line, roots, &protected::current())
+    refusal_with_protected(line, roots, &[])
 }
 
 /// [`refusal`] against the given protected locations: a refused write under one of them is

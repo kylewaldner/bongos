@@ -1,4 +1,3 @@
 # Statics a definition-rule module may hold: <path> <name>: <reason>. A rule never reads one; it takes data from the RuleContext or the set.
 crates/bongos_checks/src/landing.rs LANDING_JOBS: the landing job sender, set once by register for the checks engine's receiver; no rule reads it
 crates/bongos_checks/src/landing.rs ENABLED: the checks switch (task_checks.enabled) for the approval-loosening hook and landing threads; no rule reads it
-crates/bongos_workflow/src/landing.rs LANDING_RUNS: the run launcher the workflow check kind uses to start runs at landing; no rule reads it

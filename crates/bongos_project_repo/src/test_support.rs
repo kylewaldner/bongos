@@ -8,7 +8,7 @@ use bongos_project_repo_model::{TaskStateRecord, TodoStateRecord};
 use bongos_work_model::{Status, TodoState};
 use tempfile::TempDir;
 
-use crate::{Location, StateApplyHooks, StateStore, StateWriter};
+use crate::{Location, StateApplyHooks, StateApplyHooksExt as _, StateStore, StateWriter};
 
 /// A project location whose parts are all inside `root`, with an empty state directory.
 pub fn location(root: &TempDir) -> Location {

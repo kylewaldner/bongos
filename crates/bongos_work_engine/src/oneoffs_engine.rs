@@ -28,7 +28,7 @@ use crate::project_repos::{
     forget_open_repo, open_repos, register_project_repo_following, seam_name, serve_now,
 };
 use crate::projects_engine::{create_request, locations_path};
-use crate::seams::{DefinitionWriters, ProjectSources};
+use crate::registry_engine::{DefinitionWriters, ProjectSources};
 
 /// Held while the one-offs project is looked up or made, so two one-offs asked for at once make
 /// one project.
@@ -151,11 +151,12 @@ pub async fn load_location(
     backup: bongos_project_repo::BackupOptions,
     opener: Option<ProjectOpener>,
     check: Option<OpenCheck>,
+    hooks: Arc<bongos_project_repo::ProjectHooks>,
 ) -> anyhow::Result<Opened> {
     let git = Git::locate()?;
     let opened = match opener {
         Some(opener) => opener(&location)?,
-        None => open_as_writer(&location)?,
+        None => open_as_writer(&location, &hooks)?,
     };
     let checked_with = check.map(|check| (check, git.clone(), location.repository.clone()));
     let (repo, changes) = match opened {
@@ -210,9 +211,12 @@ pub async fn open_location(location: Location, cx: &mut AsyncApp) -> anyhow::Res
     let backup = cx.update(|cx| ProjectRepositorySettings::get_global(cx).backup_options());
     let opener = cx.update(|cx| ProjectOpening::opener(cx));
     let check = cx.update(|cx| ProjectOpenCheck::get(cx));
+    let hooks = cx.update(|cx| bongos_project_repo::project_hooks(cx).unwrap_or_default());
     let id = location.id.clone();
     let loaded = cx
-        .background_spawn(async move { load_location(location, backup, opener, check).await })
+        .background_spawn(
+            async move { load_location(location, backup, opener, check, hooks).await },
+        )
         .await?;
     // Another open of this location may have been served while this one loaded.
     cx.update(|cx| {
@@ -246,6 +250,10 @@ pub async fn open_known_projects(locations_path: PathBuf, cx: &mut AsyncApp) {
 #[doc(hidden)]
 pub fn serve(opened: Opened, cx: &mut App) {
     let Opened { loaded, changes } = opened;
+    // Before anything reads the project: the served hook of [`ProjectOpening`] opens the
+    // project's authority system, which is found in the hooks the engine installed, not in the
+    // empty ones a repository starts with.
+    loaded.repo().use_installed_hooks(cx);
     serve_now(&loaded, cx);
     ProjectOpening::served(&loaded, cx);
     let id = loaded.repo().location().id.clone();
@@ -315,3 +323,7 @@ pub fn reopen_project(location: Location, cx: &mut App) -> Task<anyhow::Result<(
         opened
     })
 }
+
+#[cfg(test)]
+#[path = "oneoffs_engine_tests.rs"]
+mod tests;

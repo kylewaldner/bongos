@@ -308,6 +308,127 @@ fn github_settings_are_validated_by_line_and_other_files_are_not_judged() {
     assert!(validate_github_folder(Path::new("github/notes.md"), "not = [toml").is_empty());
 }
 
+const PULLS_KIND: &str =
+    "schema = 1\n\n[[kind]]\nname = \"build\"\npulls = [{ queue = \"fixes\" }]\n";
+
+/// The problems the `lanes` folder validators of `set` find in `text` at `lanes/lanes.toml`.
+fn lane_table_problems(set: &bongos_project_repo::DefinitionRuleSet, text: &str) -> Vec<String> {
+    let path = Path::new("lanes/lanes.toml");
+    set.folders()
+        .iter()
+        .filter(|(name, _)| name == "lanes")
+        .flat_map(|(_, validator)| (validator.validate)(path, text, set))
+        .map(|diagnostic| diagnostic.to_problem().to_string())
+        .collect()
+}
+
+#[test]
+fn registering_a_lane_table_field_twice_keeps_it_once() {
+    let mut set = rules();
+    assert!(set.accepted_keys("lanes/lanes.toml").is_empty());
+    set.extends("lanes/lanes.toml", &["kind.pulls"]);
+    set.extends("lanes/lanes.toml", &["kind.binding.pools"]);
+    set.extends("lanes/lanes.toml", &["kind.pulls"]);
+    assert_eq!(
+        set.accepted_keys("lanes/lanes.toml"),
+        ["kind.pulls", "kind.binding.pools"]
+    );
+}
+
+/// Rules installed as an app installs them: what lanes contribute, then `others`.
+fn installed(others: &[bongos_project_repo::Contributor]) -> bongos_project_repo::InstalledRules {
+    let mut rules =
+        bongos_project_repo::InstalledRules::new(bongos_project_repo::CheckSettings::empty());
+    rules.install(crate::definitions::RULES);
+    for contributor in others {
+        rules.install(*contributor);
+    }
+    rules
+}
+
+fn contribute_pulls(
+    set: &mut bongos_project_repo::DefinitionRuleSet,
+    _: &bongos_project_repo::RuleContext,
+) {
+    set.extends("lanes/lanes.toml", &["kind.pulls", "kind.binding.pools"]);
+}
+
+fn contribute_pools_only(
+    set: &mut bongos_project_repo::DefinitionRuleSet,
+    _: &bongos_project_repo::RuleContext,
+) {
+    set.extends("lanes/lanes.toml", &["kind.binding.pools"]);
+}
+
+fn contribute_hooks(
+    set: &mut bongos_project_repo::DefinitionRuleSet,
+    _: &bongos_project_repo::RuleContext,
+) {
+    set.extends("lanes/lanes.toml", &["kind.binding.hooks"]);
+}
+
+/// A contributor that declares `kind.pulls` (and `kind.binding.pools`).
+const PULLS: bongos_project_repo::Contributor = bongos_project_repo::Contributor {
+    name: "lane-fields",
+    contribute: contribute_pulls,
+};
+
+/// The same contributor, no longer declaring `kind.pulls`.
+const POOLS_ONLY: bongos_project_repo::Contributor = bongos_project_repo::Contributor {
+    name: "lane-fields",
+    contribute: contribute_pools_only,
+};
+
+/// Another contributor, declaring `kind.binding.hooks`.
+const HOOKS: bongos_project_repo::Contributor = bongos_project_repo::Contributor {
+    name: "lane-hooks",
+    contribute: contribute_hooks,
+};
+
+#[test]
+fn unregistering_a_lane_table_field_refuses_it_again() {
+    let mut rules = installed(&[]);
+    assert!(!lane_table_problems(&rules.set(), PULLS_KIND).is_empty());
+    rules.install(PULLS);
+    assert!(lane_table_problems(&rules.set(), PULLS_KIND).is_empty());
+    // The contributor installed again without the field, in its own place, refuses it again.
+    rules.install(POOLS_ONLY);
+    assert_eq!(
+        rules.contributor_names().collect::<Vec<_>>(),
+        [crate::definitions::RULES.name, "lane-fields"]
+    );
+    assert_eq!(
+        rules.set().accepted_keys("lanes/lanes.toml"),
+        ["kind.binding.pools"]
+    );
+    assert!(!lane_table_problems(&rules.set(), PULLS_KIND).is_empty());
+    assert!(rules.set().accepted_keys("lanes/missing.toml").is_empty());
+    // A rebuild over new settings runs the installed contributors again: still refused.
+    rules.rebuild_with(Ok(bongos_project_repo::CheckSettings::shipped()));
+    assert!(!lane_table_problems(&rules.set(), PULLS_KIND).is_empty());
+}
+
+#[test]
+fn two_apps_do_not_share_lane_table_fields() {
+    let mut first = installed(&[]);
+    let mut second = installed(&[]);
+    first.install(PULLS);
+    assert!(lane_table_problems(&first.set(), PULLS_KIND).is_empty());
+    assert!(second.set().accepted_keys("lanes/lanes.toml").is_empty());
+    assert!(!lane_table_problems(&second.set(), PULLS_KIND).is_empty());
+    second.install(HOOKS);
+    assert_eq!(
+        first.set().accepted_keys("lanes/lanes.toml"),
+        ["kind.pulls", "kind.binding.pools"]
+    );
+    assert_eq!(
+        second.set().accepted_keys("lanes/lanes.toml"),
+        ["kind.binding.hooks"]
+    );
+    assert!(lane_table_problems(&first.set(), PULLS_KIND).is_empty());
+    assert!(!lane_table_problems(&second.set(), PULLS_KIND).is_empty());
+}
+
 const GITHUB_FIXTURES: [&str; 4] = [
     "schema = 1\n",
     "schema = 1\nnot_a_key = true\n",

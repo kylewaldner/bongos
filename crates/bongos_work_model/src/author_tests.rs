@@ -134,7 +134,7 @@ const MARKER_CONSUMERS: &[(&str, usize)] = &[
     ("bongos_unattended/src/deferred_approvals.rs", 3),
     // Attestation plumbing: each carries only a marker `Context::at_keyboard` already vetted.
     ("bongos_work_engine/src/project_repos.rs", 1),
-    ("bongos_work_engine/src/seams.rs", 1),
+    ("bongos_work_engine/src/seam_types.rs", 1),
     ("bongos_work_engine/src/store.rs", 3),
     // `Context::at_keyboard`, which authors a refused marker as the attached agent, and the
     // attestation field it fills.

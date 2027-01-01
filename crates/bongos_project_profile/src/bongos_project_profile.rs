@@ -189,9 +189,18 @@ fn sync(cx: &mut App) {
         return;
     }
     cx.global_mut::<Registration>().registered = true;
-    LandingChecks::register(Arc::new(ProfileLandingCheck::new(shared)), cx);
+    LandingChecks::register(
+        Arc::new(
+            ProfileLandingCheck::new(shared).with_protected(
+                bongos_project_repo::project_hooks_or_install(cx)
+                    .protected_locations
+                    .clone(),
+            ),
+        ),
+        cx,
+    );
     ApprovalHooks::register(Arc::new(ProfileApprovalHook), cx);
-    ProfileExporter::register();
+    ProfileExporter::register(&bongos_project_repo::project_hooks_or_install(cx));
     lane_source::register(cx);
     run_preflight::register(cx);
 }

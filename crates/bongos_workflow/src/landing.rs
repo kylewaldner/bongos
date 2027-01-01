@@ -10,7 +10,7 @@ use std::sync::{Arc, RwLock};
 
 use bongos_project_repo::{CheckInput, CheckOutcome, CheckPhase, LandingCheck};
 use bongos_project_repo::{
-    Contributor, DefinitionRuleSet, LandingChecks, RuleContext, WorkflowResolver,
+    CheckKindParser, Contributor, DefinitionRuleSet, LandingChecks, RuleContext, WorkflowResolver,
     install_contributor,
 };
 use bongos_project_repo_model::ChangeSummary;
@@ -25,7 +25,7 @@ use futures::future::BoxFuture;
 use gpui::App;
 
 use crate::definitions::{check_parsed_in, run_hooks_on_disk};
-pub use crate::layer_dirs::{resolver_dirs, set_resolver_dirs};
+use crate::extensions::EngineWiring;
 
 /// The name of check 5.
 pub const WORKFLOW_VALID_CHECK: &str = "workflow-valid";
@@ -51,11 +51,21 @@ pub const RULES: Contributor = Contributor {
 /// `set`, whatever the settings say. When the context holds the workflow layers (the engine sets
 /// them when it starts), the resolver reads every one of them but the project's own; otherwise
 /// the user and profile layers, which are on this machine's disk, are not in the set, and no
-/// resolver is added.
+/// resolver is added. The kind's checks start their runs through the wiring of the engine that
+/// put its parser in the context ([`bongos_project_repo::set_workflow_kind`], when it starts);
+/// with none there, they have no verdict, since no engine is running.
 pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
+    let parser = context.workflow_kind().cloned().unwrap_or_else(|| {
+        Arc::new(|value: &toml::Value| parse_workflow(None, value)) as CheckKindParser
+    });
+    contribute_with(set, context, parser);
+}
+
+/// [`contribute`] with the `workflow` kind parsed by `parser`.
+fn contribute_with(set: &mut DefinitionRuleSet, context: &RuleContext, parser: CheckKindParser) {
     if let Some(layers) = context.workflow_layers() {
         set.add_check_name(WORKFLOW_VALID_CHECK);
-        set.add_kind(WORKFLOW_KIND, parse_workflow);
+        set.add_kind(WORKFLOW_KIND, parser);
         let mut dirs = layers.clone();
         dirs.project = None;
         set.set_workflow_resolver(Arc::new(move |name: &str| {
@@ -63,13 +73,22 @@ pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
         }));
         return;
     }
-    contribute_over(set, None);
+    add_over(set, None, parser);
 }
 
 /// [`contribute`] with the shipped workflow folder `shipped` given.
-pub fn contribute_over(set: &mut DefinitionRuleSet, shipped: Option<PathBuf>) {
+pub fn contribute_over(
+    set: &mut DefinitionRuleSet,
+    shipped: Option<PathBuf>,
+    wiring: &Arc<EngineWiring>,
+) {
+    add_over(set, shipped, workflow_parser(wiring));
+}
+
+/// [`contribute_over`] with the `workflow` kind parsed by `parser`.
+fn add_over(set: &mut DefinitionRuleSet, shipped: Option<PathBuf>, parser: CheckKindParser) {
     set.add_check_name(WORKFLOW_VALID_CHECK);
-    set.add_kind(WORKFLOW_KIND, parse_workflow);
+    set.add_kind(WORKFLOW_KIND, parser);
     if let Some(shipped) = shipped {
         set.set_workflow_resolver(Arc::new(move |name: &str| {
             let dirs = LayerDirs {
@@ -82,17 +101,77 @@ pub fn contribute_over(set: &mut DefinitionRuleSet, shipped: Option<PathBuf>) {
     }
 }
 
-/// Resolves a workflow name in the user's and the shipped workflows for check 4. The project's
-/// own workflows are looked up by the check itself in the change. With no folders set, every
-/// name resolves, since nothing can be said.
-pub fn workflow_resolver() -> WorkflowResolver {
-    Arc::new(|name: &str| {
-        let Some(mut dirs) = resolver_dirs() else {
-            return true;
-        };
-        dirs.project = None;
-        resolve(&dirs).get(name).is_some()
-    })
+/// The landing state of the engine's wiring: the folders its resolver reads and who starts the
+/// runs of its `workflow` checks.
+#[derive(Default)]
+pub struct LandingState {
+    resolver_dirs: RwLock<Option<LayerDirs>>,
+    runs: RwLock<Option<Arc<dyn LandingRuns>>>,
+}
+
+impl EngineWiring {
+    /// Sets the shipped and user workflow folders the landing resolver reads (the engine does this
+    /// when it starts); `None` makes the resolver accept every name again.
+    pub fn set_resolver_dirs(&self, dirs: Option<LayerDirs>) {
+        *self
+            .landing
+            .resolver_dirs
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = dirs;
+    }
+
+    /// The shipped and user workflow folders the landing resolver reads; `None` until the engine
+    /// sets them.
+    pub fn resolver_dirs(&self) -> Option<LayerDirs> {
+        self.landing
+            .resolver_dirs
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Resolves a workflow name in the user's and the shipped workflows for check 4. The
+    /// project's own workflows are looked up by the check itself in the change. With no folders
+    /// set, every name resolves, since nothing can be said.
+    pub fn workflow_resolver(self: &Arc<Self>) -> WorkflowResolver {
+        let wiring = self.clone();
+        Arc::new(move |name: &str| {
+            let Some(mut dirs) = wiring.resolver_dirs() else {
+                return true;
+            };
+            dirs.project = None;
+            resolve(&dirs).get(name).is_some()
+        })
+    }
+
+    /// Sets who starts the runs of `workflow` checks; `None` when the engine is gone.
+    pub fn set_landing_runs(&self, runs: Option<Arc<dyn LandingRuns>>) {
+        *self
+            .landing
+            .runs
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = runs;
+    }
+
+    /// Who starts the runs of landing checks now; `None` while the workflow engine is not
+    /// running.
+    pub fn landing_runs(&self) -> Option<Arc<dyn LandingRuns>> {
+        self.landing
+            .runs
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Starts `workflow` on a change for a landing check ([`LandingRuns::run_on_change`]); `None`
+    /// when the workflow engine is not running.
+    pub fn run_on_change(
+        &self,
+        workflow: &str,
+        change: ChangeRun,
+    ) -> Option<BoxFuture<'static, LandingRunEnd>> {
+        Some(self.landing_runs()?.run_on_change(workflow, change))
+    }
 }
 
 /// Check 5, `workflow-valid` (`InQueue`): every workflow folder the change touches, which covers
@@ -314,20 +393,6 @@ pub trait LandingRuns: Send + Sync + 'static {
     }
 }
 
-/// Starts `workflow` on a change for a landing check ([`LandingRuns::run_on_change`]); `None`
-/// when the workflow engine is not running.
-pub fn run_on_change(
-    workflow: &str,
-    change: ChangeRun,
-) -> Option<BoxFuture<'static, LandingRunEnd>> {
-    Some(landing_runs()?.run_on_change(workflow, change))
-}
-
-/// Who starts the runs of landing checks now; `None` while the workflow engine is not running.
-pub fn current_landing_runs() -> Option<Arc<dyn LandingRuns>> {
-    landing_runs()
-}
-
 /// The verdict of a landing check whose run of `workflow` ended as `end`: a success passes, a
 /// failure fails with what the run says, and a cancelled run or one that did not start has no
 /// verdict.
@@ -346,22 +411,6 @@ pub fn verdict(workflow: &str, end: LandingRunEnd) -> CheckOutcome {
     }
 }
 
-static LANDING_RUNS: RwLock<Option<Arc<dyn LandingRuns>>> = RwLock::new(None);
-
-/// Sets who starts the runs of `workflow` checks; `None` when the engine is gone.
-pub fn set_landing_runs(runs: Option<Arc<dyn LandingRuns>>) {
-    *LANDING_RUNS
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = runs;
-}
-
-pub(crate) fn landing_runs() -> Option<Arc<dyn LandingRuns>> {
-    LANDING_RUNS
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-}
-
 /// A `[[landing.checks]]` entry `run = { workflow = "<name>" }`: starts that workflow on the
 /// first task the change adds or redefines and passes when the run succeeds, fails when it
 /// fails, and has no verdict when it is cancelled, when no run could start, or when the engine
@@ -369,10 +418,24 @@ pub(crate) fn landing_runs() -> Option<Arc<dyn LandingRuns>> {
 pub struct WorkflowCheck {
     workflow: String,
     name: String,
+    /// Whose runs the check starts; `None` when no engine was running when the rules were
+    /// built, so the check has no verdict.
+    wiring: Option<Arc<EngineWiring>>,
 }
 
-/// Parses the `workflow` value of a `run` table.
-pub fn parse_workflow(value: &toml::Value) -> Result<Arc<dyn LandingCheck>, String> {
+/// The parser of the `workflow` check kind, whose checks start their runs through `wiring`.
+pub fn workflow_parser(wiring: &Arc<EngineWiring>) -> CheckKindParser {
+    let wiring = wiring.clone();
+    Arc::new(move |value: &toml::Value| parse_workflow(Some(&wiring), value))
+}
+
+/// Parses the `workflow` value of a `run` table; the check starts its runs through `wiring`, or
+/// with none, has no verdict.
+pub fn parse_workflow(
+    wiring: Option<&Arc<EngineWiring>>,
+    value: &toml::Value,
+) -> Result<Arc<dyn LandingCheck>, String> {
+    let wiring = wiring.cloned();
     let workflow = value
         .as_str()
         .map(str::trim)
@@ -386,6 +449,7 @@ pub fn parse_workflow(value: &toml::Value) -> Result<Arc<dyn LandingCheck>, Stri
     Ok(Arc::new(WorkflowCheck {
         name: format!("workflow {workflow}"),
         workflow: workflow.to_string(),
+        wiring,
     }))
 }
 
@@ -415,9 +479,10 @@ impl LandingCheck for WorkflowCheck {
 
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
         let workflow = self.workflow.clone();
+        let wiring = self.wiring.clone();
         let task = run_task(input.summary).map(str::to_string);
         async move {
-            let Some(runs) = landing_runs() else {
+            let Some(runs) = wiring.and_then(|wiring| wiring.landing_runs()) else {
                 return CheckOutcome::no_verdict("the workflow engine is not running");
             };
             let Some(task) = task else {
@@ -484,7 +549,11 @@ mod tests {
             std::fs::write(dir.join(DEFINITION_FILE), format!("name = \"{name}\"\n")).unwrap();
         }
         let mut set = DefinitionRuleSet::default();
-        contribute_over(&mut set, Some(shipped.path().to_path_buf()));
+        contribute_over(
+            &mut set,
+            Some(shipped.path().to_path_buf()),
+            &Arc::default(),
+        );
         assert!(set.workflow_resolves("ship-it"));
         assert!(!set.workflow_resolves("mine"));
         assert!(set.has_check(WORKFLOW_VALID_CHECK));

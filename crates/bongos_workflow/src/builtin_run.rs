@@ -76,18 +76,6 @@ const ENGINE_ONLY_FALLBACK: &[&str] = &[
     "ACTIONS_RESULTS_URL",
 ];
 
-/// The engine-only secrets the open project declares (its project, wake and Actions token
-/// names), kept current by the crate that reads the hosted settings
-/// ([`set_engine_only_secrets`]).
-static ENGINE_ONLY: RwLock<BTreeSet<String>> = RwLock::new(BTreeSet::new());
-
-/// Sets the declared engine-only secrets a `wait` node refuses in `with.env`, besides the fixed
-/// ones; an empty name is ignored. A later call replaces the earlier names.
-pub fn set_engine_only_secrets(names: impl IntoIterator<Item = String>) {
-    *ENGINE_ONLY.write().unwrap_or_else(PoisonError::into_inner) =
-        names.into_iter().filter(|name| !name.is_empty()).collect();
-}
-
 /// Variables no process a profile check starts may inherit, such as the alert token of a verify
 /// job (the engine reads it in-process; project scripts never need it).
 static WITHHELD_FROM_CHECKS: RwLock<BTreeSet<String>> = RwLock::new(BTreeSet::new());
@@ -101,6 +89,17 @@ pub fn withhold_from_checks(names: impl IntoIterator<Item = String>) {
         .extend(names.into_iter().filter(|name| !name.is_empty()));
 }
 
+/// Removes `names` from the variables withheld from the processes of profile checks, as a test
+/// that withheld them puts the process back.
+pub fn stop_withholding_from_checks(names: &[String]) {
+    let mut withheld = WITHHELD_FROM_CHECKS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    for name in names {
+        withheld.remove(name);
+    }
+}
+
 /// The variables withheld from the processes of profile checks ([`withhold_from_checks`]).
 pub fn withheld_from_checks() -> Vec<String> {
     WITHHELD_FROM_CHECKS
@@ -111,14 +110,10 @@ pub fn withheld_from_checks() -> Vec<String> {
         .collect()
 }
 
-/// Whether `name` is a variable only the engine may hold: a declared engine-only secret or one
-/// of the fixed names.
-pub fn is_engine_only_secret(name: &str) -> bool {
+/// Whether `name` is one of the fixed variables only the engine may hold; the declared ones are
+/// the wiring's ([`crate::extensions::EngineWiring::is_engine_only_secret`]).
+pub(crate) fn is_fixed_engine_only(name: &str) -> bool {
     ENGINE_ONLY_FALLBACK.contains(&name)
-        || ENGINE_ONLY
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(name)
 }
 
 /// The refusal when a `gh` condition has no host to reach.
@@ -137,14 +132,17 @@ const SLEEP_SLICE: Duration = Duration::from_secs(1);
 /// `group-finish-guard` and `document-write` built-ins in the global registry.
 pub fn register(cx: &mut gpui::App) {
     let merge = MergeNode::new(Git::new("git"));
-    follow_checkouts(merge.checkouts.clone(), cx);
+    let wiring =
+        crate::extensions::EngineExtensions::update(cx, |extensions| extensions.wiring.clone());
+    follow_checkouts(merge.checkouts.clone(), &wiring, cx);
     BuiltinNodes::register(merge_repos::MERGE_USE, Arc::new(merge), cx);
     BuiltinNodes::register(
         "wait",
-        Arc::new(WaitNode::new(Arc::new(SystemClock::new()), "gh")),
+        Arc::new(WaitNode::new(Arc::new(SystemClock::new()), "gh").with_wiring(wiring.clone())),
         cx,
     );
-    let publish = crate::builtin_publish::PublishNode::new(Arc::new(bongos_forge::GhForge::new()));
+    let publish = crate::builtin_publish::PublishNode::new(Arc::new(bongos_forge::GhForge::new()))
+        .with_wiring(wiring);
     publish.follow_landing(cx);
     BuiltinNodes::register(crate::builtin_publish::PUBLISH_USE, Arc::new(publish), cx);
     crate::builtin_group_update::register(cx);
@@ -158,24 +156,29 @@ pub fn register(cx: &mut gpui::App) {
 
 /// The primary checkout of each repository of `work.repositories` by name, kept current with the
 /// settings: where the merge reads a further repository's trusted git directory.
-fn follow_checkouts(checkouts: Checkouts, cx: &mut gpui::App) {
+fn follow_checkouts(
+    checkouts: Checkouts,
+    wiring: &Arc<crate::extensions::EngineWiring>,
+    cx: &mut gpui::App,
+) {
     let read = work_checkouts;
     if cx.has_global::<::settings::SettingsStore>() {
         *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
         let open = bongos_work::OpenProjectRepos::global(cx);
         let open_ships = open.clone();
         let open_named = open.clone();
-        crate::repo_access::set_open_declared(move || open_declared_access(&open));
-        crate::repo_access::set_open_ships(move || open_declared_ships(&open_ships));
-        crate::repo_access::set_open_named(move || with_named_tokens(&open_named.list()));
-        crate::repo_access::set_declared(declared_access(cx));
-        crate::repo_access::set_ships(repository_ships(cx));
-        crate::repo_access::set_named(listed_with_named_tokens(cx));
+        wiring.set_open_declared(move || open_declared_access(&open));
+        wiring.set_open_ships(move || open_declared_ships(&open_ships));
+        wiring.set_open_named(move || with_named_tokens(&open_named.list()));
+        wiring.set_declared(declared_access(cx));
+        wiring.set_ships(repository_ships(cx));
+        wiring.set_named(listed_with_named_tokens(cx));
+        let wiring = wiring.clone();
         cx.observe_global::<::settings::SettingsStore>(move |cx| {
             *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
-            crate::repo_access::set_declared(declared_access(cx));
-            crate::repo_access::set_ships(repository_ships(cx));
-            crate::repo_access::set_named(listed_with_named_tokens(cx));
+            wiring.set_declared(declared_access(cx));
+            wiring.set_ships(repository_ships(cx));
+            wiring.set_named(listed_with_named_tokens(cx));
         })
         .detach();
     }
@@ -787,8 +790,10 @@ pub struct WaitNode {
     /// says otherwise.
     sandbox_wrap: SandboxWrap,
     /// The declared engine-only secrets `with.env` refuses besides the fixed ones; `None` reads
-    /// the process's set ([`set_engine_only_secrets`]).
+    /// the wiring's set ([`crate::extensions::EngineWiring::set_engine_only_secrets`]).
     engine_only: Option<BTreeSet<String>>,
+    /// Where the declared repositories and each repository's `merge_is_ship` are read from.
+    wiring: Arc<crate::extensions::EngineWiring>,
 }
 
 impl WaitNode {
@@ -802,10 +807,17 @@ impl WaitNode {
             vars: Arc::new(|name| std::env::var(name).ok()),
             sandbox_wrap: builtin_wait::wrap_in_sandbox,
             engine_only: None,
+            wiring: Arc::default(),
         }
     }
 
-    /// Refuses `names` in `with.env` (besides the fixed names) instead of the process's set.
+    /// Reads the declared repositories from the engine's `wiring`.
+    pub fn with_wiring(mut self, wiring: Arc<crate::extensions::EngineWiring>) -> Self {
+        self.wiring = wiring;
+        self
+    }
+
+    /// Refuses `names` in `with.env` (besides the fixed names) instead of the wiring's set.
     pub fn with_engine_only_secrets(mut self, names: impl IntoIterator<Item = String>) -> Self {
         self.engine_only = Some(names.into_iter().filter(|name| !name.is_empty()).collect());
         self
@@ -814,7 +826,7 @@ impl WaitNode {
     fn refuses_in_env(&self, name: &str) -> bool {
         match &self.engine_only {
             Some(declared) => ENGINE_ONLY_FALLBACK.contains(&name) || declared.contains(name),
-            None => is_engine_only_secret(name),
+            None => self.wiring.is_engine_only_secret(name),
         }
     }
 
@@ -920,13 +932,14 @@ impl WaitNode {
         }
         // The node's chosen token of the task repository; a token the run does not hold fails
         // the node before any pass starts.
-        let tokens = crate::token_policy::node_edits_for(binding, start.definition, &key.node)
-            .map_err(|refusal| refusal.failure(key))?;
+        let tokens =
+            crate::token_policy::node_edits_for(binding, start.definition, &key.node, &self.wiring)
+                .map_err(|refusal| refusal.failure(key))?;
         // While `workflows.scoped_tokens` is on, `with.env` passes no token but that one.
         let grants = &binding.setup.token_grants;
         let declared_access = match grants {
             crate::token_policy::TokenGrants::Off => Vec::new(),
-            _ => crate::repo_access::declared(),
+            _ => self.wiring.declared(),
         };
         let profile_edits = binding.setup.env_edits();
         if let Some(token) = names.iter().find_map(|name| {
@@ -955,7 +968,7 @@ impl WaitNode {
         }
         if condition.uses_gh() {
             // The node's chosen token of the task repository, read in place of its default.
-            let declared = crate::repo_access::declared();
+            let declared = self.wiring.declared();
             let access =
                 crate::repo_access::task_access(&declared, &binding.setup.repositories, &|| {
                     task_remote_url(&self.git, binding)
@@ -990,7 +1003,7 @@ impl WaitNode {
                 // `ship PR`, which names none, needs it).
                 merge_is_ship: match with.get("merge_is_ship") {
                     Some(value) => value.as_bool().unwrap_or(false),
-                    None => crate::repo_access::merge_is_ship(
+                    None => self.wiring.merge_is_ship(
                         &binding.setup.repositories,
                         crate::builtin_publish::task_file(binding)
                             .and_then(|task| task.merge_is_ship),

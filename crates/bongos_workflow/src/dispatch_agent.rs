@@ -32,9 +32,18 @@ use bongos_workflow_model::definition::{AgentKind, OutputField, ResultMode};
 #[derive(Default)]
 pub(crate) struct AgentNodes {
     runner: Option<ClaudeRunner>,
+    /// Where the launch seam is read from.
+    wiring: std::sync::Arc<crate::extensions::EngineWiring>,
 }
 
 impl AgentNodes {
+    pub(crate) fn with_wiring(wiring: std::sync::Arc<crate::extensions::EngineWiring>) -> Self {
+        Self {
+            runner: None,
+            wiring,
+        }
+    }
+
     /// The runner for `cli`; a runner with tries in flight is kept, since dropping it would lose
     /// them, and replaced once it is idle and the CLI changed.
     fn runner_for(&mut self, cli: ClaudeCli, snapshot: &RunnerSnapshot) -> &mut ClaudeRunner {
@@ -43,7 +52,9 @@ impl AgentNodes {
             .as_ref()
             .is_none_or(|runner| runner.cli() != &cli && runner.in_flight().is_empty());
         if stale {
-            self.runner = Some(ClaudeRunner::new(cli, snapshot.base_env.clone()));
+            self.runner = Some(
+                ClaudeRunner::new(cli, snapshot.base_env.clone()).with_wiring(self.wiring.clone()),
+            );
         }
         self.runner.get_or_insert_with(|| unreachable!())
     }
@@ -63,8 +74,9 @@ impl NodeKind for AgentNodes {
         }
         // Exactly one token of each repository, the one the node's statements choose; a token
         // the run does not hold fails the node before anything starts.
-        let tokens = crate::token_policy::node_edits_for(binding, node.definition, &key.node)
-            .map_err(|refusal| refusal.failure(key))?;
+        let tokens =
+            crate::token_policy::node_edits_for(binding, node.definition, &key.node, &self.wiring)
+                .map_err(|refusal| refusal.failure(key))?;
         let cli = match &inputs.claude {
             Some(Ok(cli)) => cli.clone(),
             Some(Err(failure)) => {
@@ -168,8 +180,9 @@ impl NodeKind for AgentNodes {
         }
         let try_dir = try_dir(&binding.attempt_dir, key, node.try_number);
         let confinement = if inputs.agent_confinement.agent_steps {
-            let (host_git, tree_git) = host_git(binding, &worktree)
+            let (mut host_git, tree_git) = host_git(binding, &worktree)
                 .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
+            host_git.protected = self.wiring.protected();
             Some(AgentJob {
                 scratch: scratch_dir(binding, key, node.try_number),
                 declared_dirs: binding.setup.writable_dirs(),
@@ -191,6 +204,7 @@ impl NodeKind for AgentNodes {
         )?;
         let claude_node = ClaudeNode {
             git_credential: crate::repo_access::credential_for(
+                &self.wiring.declared(),
                 &binding.setup.repositories,
                 &tokens.edits,
                 &tokens.chosen,

@@ -1434,6 +1434,8 @@ pub struct Lifecycle<R: Runner> {
     runtime: Runtime<R>,
     worktrees: Box<dyn RunWorktrees>,
     settings: WorkflowsSettings,
+    /// The values read at a start and a reload, shared with the engine.
+    wiring: Arc<crate::extensions::EngineWiring>,
     /// The rule for a node's `needs` in the installed rules, read by a restart or a reload.
     needs: Option<bongos_workflow_model::NodeKeyRule>,
     runs: Vec<RunEntry>,
@@ -1591,6 +1593,7 @@ impl<R: Runner> Lifecycle<R> {
             runtime,
             worktrees,
             settings,
+            wiring: Arc::default(),
             needs: None,
             runs: Vec::new(),
             statuses: BTreeMap::new(),
@@ -1605,6 +1608,12 @@ impl<R: Runner> Lifecycle<R> {
             bongos_version: bongos_version::version().to_string(),
             checkouts: Vec::new(),
         }
+    }
+
+    /// Reads the spread limit from `wiring`.
+    pub fn set_wiring(&mut self, wiring: Arc<crate::extensions::EngineWiring>) {
+        self.runtime.set_wiring(wiring.clone());
+        self.wiring = wiring;
     }
 
     /// Records `version` on the attempts this lifecycle creates from now on, instead of this
@@ -4643,7 +4652,7 @@ impl<R: Runner> Lifecycle<R> {
         let name = self.runs[index].record.workflow.clone();
         let validation = self
             .settings
-            .validation_context()
+            .validation_context(&self.wiring)
             .with_needs(self.needs.clone());
         let (resolved, definition) = load_definition(dirs, &name, validation, None)?;
         let attempt = self.runs[index].attempt() + 1;
@@ -5050,7 +5059,7 @@ impl<R: Runner> Lifecycle<R> {
         let name = self.runs[index].record.workflow.clone();
         let validation = self
             .settings
-            .validation_context()
+            .validation_context(&self.wiring)
             .with_needs(self.needs.clone());
         let (resolved, _) = load_definition(dirs, &name, validation, None)?;
         let rev = self.runs[index].rev + 1;

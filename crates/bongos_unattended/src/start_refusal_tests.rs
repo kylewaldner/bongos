@@ -47,6 +47,7 @@ fn a_refused_start_waits_only_while_unattended_runs_are_on(cx: &mut TestAppConte
             StartRefusalPolicy::choose(&run(), &refusal(), cx),
             OnRefusal::End
         );
+        <bongos_workflow::WorkflowsSettings as settings::Settings>::register(cx);
         crate::init(cx);
         // The setting is on by default: the start waits.
         assert_eq!(

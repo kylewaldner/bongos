@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bongos_workflow_model::LayerDirs;
 
-use crate::{CheckSettings, DefinitionRuleSet, WorkflowResolver};
+use crate::{CheckKindParser, CheckSettings, DefinitionRuleSet, WorkflowResolver};
 
 /// The projects open on this machine, read when a rule asks.
 pub type OpenProjects = Arc<dyn Fn() -> Vec<OpenProject> + Send + Sync>;
@@ -26,6 +26,7 @@ pub struct RuleContext {
     open_projects: Option<OpenProjects>,
     workflow_layers: Option<LayerDirs>,
     workflow_resolver: Option<WorkflowResolver>,
+    workflow_kind: Option<CheckKindParser>,
 }
 
 impl RuleContext {
@@ -35,6 +36,7 @@ impl RuleContext {
             open_projects: None,
             workflow_layers: None,
             workflow_resolver: None,
+            workflow_kind: None,
         }
     }
 
@@ -53,6 +55,13 @@ impl RuleContext {
         self
     }
 
+    /// The parser of the `workflow` check kind the running workflow engine installed, whose
+    /// checks start their runs in that engine.
+    pub fn with_workflow_kind(mut self, parser: CheckKindParser) -> Self {
+        self.workflow_kind = Some(parser);
+        self
+    }
+
     pub fn settings(&self) -> &CheckSettings {
         &self.settings
     }
@@ -67,6 +76,10 @@ impl RuleContext {
 
     pub fn workflow_resolver(&self) -> Option<&WorkflowResolver> {
         self.workflow_resolver.as_ref()
+    }
+
+    pub fn workflow_kind(&self) -> Option<&CheckKindParser> {
+        self.workflow_kind.as_ref()
     }
 }
 
@@ -93,6 +106,7 @@ impl PartialEq for RuleContext {
                 self.workflow_resolver.as_ref(),
                 other.workflow_resolver.as_ref(),
             )
+            && same(self.workflow_kind.as_ref(), other.workflow_kind.as_ref())
     }
 }
 
@@ -103,6 +117,7 @@ impl std::fmt::Debug for RuleContext {
             .field("open_projects", &self.open_projects.is_some())
             .field("workflow_layers", &self.workflow_layers)
             .field("workflow_resolver", &self.workflow_resolver.is_some())
+            .field("workflow_kind", &self.workflow_kind.is_some())
             .finish()
     }
 }
@@ -124,6 +139,7 @@ pub struct InstalledRules {
     contributors: Vec<Contributor>,
     open_projects: Option<OpenProjects>,
     workflow_layers: Option<LayerDirs>,
+    workflow_kind: Option<CheckKindParser>,
     settings: CheckSettings,
     set: Arc<DefinitionRuleSet>,
 }
@@ -144,6 +160,7 @@ impl InstalledRules {
             contributors: Vec::new(),
             open_projects: None,
             workflow_layers: None,
+            workflow_kind: None,
             settings,
             set: Arc::default(),
         };
@@ -185,6 +202,13 @@ impl InstalledRules {
         self.rebuild();
     }
 
+    /// Sets the parser of the `workflow` check kind the contributors read (the running engine's;
+    /// `None` when it is gone), and rebuilds.
+    pub fn set_workflow_kind(&mut self, parser: Option<CheckKindParser>) {
+        self.workflow_kind = parser;
+        self.rebuild();
+    }
+
     /// Rebuilds with `settings` when they differ from the last ones; whether it rebuilt. When
     /// the settings could not be read, the last settings and set stay, and the failure is
     /// logged.
@@ -223,6 +247,9 @@ impl InstalledRules {
         if let Some(layers) = &self.workflow_layers {
             context = context.with_workflow_layers(layers.clone());
         }
+        if let Some(parser) = &self.workflow_kind {
+            context = context.with_workflow_kind(parser.clone());
+        }
         context
     }
 
@@ -259,6 +286,12 @@ pub fn set_open_projects(open_projects: OpenProjects, cx: &mut gpui::App) {
 pub fn set_workflow_layers(layers: LayerDirs, cx: &mut gpui::App) {
     cx.default_global::<InstalledRules>()
         .set_workflow_layers(layers);
+}
+
+/// Sets the parser of the `workflow` check kind the app's rules read, and rebuilds them.
+pub fn set_workflow_kind(parser: Option<CheckKindParser>, cx: &mut gpui::App) {
+    cx.default_global::<InstalledRules>()
+        .set_workflow_kind(parser);
 }
 
 /// The rule set installed in the app now; an empty one when nothing installed one.

@@ -44,22 +44,29 @@ pub struct McpDirs {
 /// Registers the `mcp` settings and the server, which listens while `mcp.enabled` is true and
 /// fills the chat and node launch seams.
 pub fn init(dirs: McpDirs, cx: &mut App) {
-    McpSettings::register(cx);
-    #[cfg(unix)]
-    McpService::install(ServerOptions::from_env(dirs, false), cx);
-    #[cfg(not(unix))]
-    let _ = dirs;
+    start(dirs, false, cx);
 }
 
 /// The engine host's server: the same server, registry and node seam, with a memory-only log,
 /// no chat seam and no UI. Its socket is `mcp-host-<host pid>.sock`, so the nodes it launches report
 /// to its own workflow engine.
 pub fn init_headless(dirs: McpDirs, cx: &mut App) {
+    start(dirs, true, cx);
+}
+
+/// What [`init`] and [`init_headless`] share, and what the engine's MCP part calls: registers the
+/// settings and installs the server built from [`ServerOptions::from_env`].
+pub fn start(dirs: McpDirs, headless: bool, cx: &mut App) {
     McpSettings::register(cx);
     #[cfg(unix)]
-    McpService::install(ServerOptions::from_env(dirs, true), cx);
+    {
+        let wiring = bongos_workflow::extensions::EngineExtensions::update(cx, |extensions| {
+            extensions.wiring.clone()
+        });
+        McpService::install(ServerOptions::from_env(dirs, headless, wiring), cx);
+    }
     #[cfg(not(unix))]
-    let _ = dirs;
+    let _ = (dirs, headless);
 }
 
 #[cfg(test)]

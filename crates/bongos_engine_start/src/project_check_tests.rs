@@ -132,6 +132,7 @@ fn opened(location: &Location, check: Option<OpenCheck>) -> Result<(), String> {
         BackupOptions::default(),
         None,
         check,
+        Default::default(),
     ))
     .map(|_| ())
     .map_err(|error| format!("{error:#}"))

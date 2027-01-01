@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use bongos_project_repo_model::{Diagnostic, Problem, RelPath};
 use bongos_workflow_model::{Definition, DefinitionSource, NamedHook, NodeKeyRule};
@@ -90,9 +91,9 @@ impl DefinitionRuleSet {
 
     /// The parser of `kind`: an added one, or the `script` kind this crate ships.
     pub fn kind(&self, kind: &str) -> Option<CheckKindParser> {
-        self.kinds.get(kind).copied().or_else(|| {
+        self.kinds.get(kind).cloned().or_else(|| {
             (kind == crate::script_check::SCRIPT_KIND)
-                .then_some(crate::script_check::parse_script as CheckKindParser)
+                .then(|| Arc::new(crate::script_check::parse_script) as CheckKindParser)
         })
     }
 
@@ -331,7 +332,7 @@ impl DefinitionRuleSet {
             other
                 .kinds
                 .iter()
-                .map(|(name, parse)| (name.clone(), *parse)),
+                .map(|(name, parse)| (name.clone(), parse.clone())),
         );
         for name in &other.check_names {
             self.add_check_name(name);

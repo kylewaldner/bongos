@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Fails when a crate adds a new global or static registry beyond its recorded baseline.
+
+Per crate directory under crates/, counts outside test files and `#[cfg(test)]` items:
+  globals           `impl Global for X` (also `gpui::Global`, and generic impls)
+  static_registries a `static` (not in `thread_local!`) of Mutex/RwLock/OnceLock/LazyLock around a Vec, an
+                    Option of a boxed or shared `dyn`, or a type named *Hooks, *Sources, *Exporters, *Systems,
+                    *Overrides or *Registry; a same-file `type X = ...;` alias in the static's type
+                    is read as what it names
+A count above the baseline fails; one below passes and says which number to record.
+Usage: engine-wiring-check <crates dir> <baseline file>
+       engine-wiring-check --print-baseline <crates dir>
+Standard library only.
+"""
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True
+
+KINDS = ("globals", "static_registries")
+MESSAGE = "use bongos_registry and an engine context (see CLAUDE.md, Engine wiring)"
+
+GLOBAL = re.compile(r"\bimpl\s*(?:<[^{;]*>)?\s*(?:gpui::)?Global\s+for\b")
+STATIC = re.compile(r"(?<!')\bstatic\s+(?:mut\s+)?\w+\s*:\s*(?P<ty>[^=;]*?)\s*[=;]", re.DOTALL)
+WRAPPER = re.compile(r"^(?:\w+::)*(?:Mutex|RwLock|OnceLock|LazyLock)\s*<")
+REGISTRY_TYPE = re.compile(
+    r"\bVec\s*<"
+    r"|\bOption\s*<\s*(?:(?:\w+::)*(?:Arc|Box|Rc))\s*<\s*dyn\b"
+    r"|\b\w*(?:Hooks|Sources|Exporters|Systems|Overrides|Registry)\b"
+)
+ALIAS = re.compile(r"\btype\s+(?P<name>\w+)\s*=\s*(?P<ty>[^;]*);")
+CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+THREAD_LOCAL = re.compile(r"\bthread_local\s*!\s*[{(\[]")
+
+
+def blank(text):
+    return re.sub(r"[^\n]", " ", text)
+
+
+def strip_comments(text):
+    text = re.sub(r"/\*.*?\*/", lambda m: blank(m.group(0)), text, flags=re.DOTALL)
+    return re.sub(r"//[^\n]*", lambda m: " " * len(m.group(0)), text)
+
+
+def match_close(text, at, opener):
+    """The index just past the bracket closing the one at `at - 1`."""
+    close = {"{": "}", "(": ")", "[": "]"}[opener]
+    depth = 1
+    while at < len(text) and depth:
+        if text[at] == opener:
+            depth += 1
+        elif text[at] == close:
+            depth -= 1
+        at += 1
+    return at
+
+
+def blank_ranges(text, ranges):
+    for start, end in sorted(ranges, reverse=True):
+        text = text[:start] + blank(text[start:end]) + text[end:]
+    return text
+
+
+def drop_test_and_thread_local(text):
+    ranges = []
+    for m in CFG_TEST.finditer(text):
+        at = m.end()
+        while at < len(text) and text[at] not in "{;":
+            at += 1
+        if at < len(text) and text[at] == "{":
+            end = match_close(text, at + 1, "{")
+        else:
+            end = min(at + 1, len(text))
+        ranges.append((m.start(), end))
+    for m in THREAD_LOCAL.finditer(text):
+        ranges.append((m.start(), match_close(text, m.end(), text[m.end() - 1])))
+    return blank_ranges(text, ranges)
+
+
+def aliases(text):
+    """The file's non-generic `type X = ...;` aliases, by name."""
+    return {m.group("name"): " ".join(m.group("ty").split()) for m in ALIAS.finditer(text)}
+
+
+def expand(ty, known):
+    """`ty` with each alias of `known` replaced by what it names, aliases of aliases included."""
+    for _ in range(8):
+        expanded = re.sub(r"\b\w+\b", lambda m: known.get(m.group(0), m.group(0)), ty)
+        if expanded == ty:
+            break
+        ty = expanded
+    return ty
+
+
+def count(text):
+    text = drop_test_and_thread_local(strip_comments(text))
+    globals_ = len(GLOBAL.findall(text))
+    known = aliases(text)
+    registries = 0
+    for m in STATIC.finditer(text):
+        ty = expand(" ".join(m.group("ty").split()), known)
+        if WRAPPER.match(ty) and REGISTRY_TYPE.search(ty):
+            registries += 1
+    return globals_, registries
+
+
+def is_test_file(rel_parts):
+    name = rel_parts[-1]
+    return (
+        name.endswith("_tests.rs")
+        or name == "tests.rs"
+        or name.startswith("test_support")
+        or "tests" in rel_parts[:-1]
+    )
+
+
+def scan(crates):
+    counts = {}
+    for crate in sorted(os.listdir(crates)):
+        top = os.path.join(crates, crate)
+        if not os.path.isdir(top):
+            continue
+        total = [0, 0]
+        for base, dirs, files in os.walk(top):
+            dirs[:] = [d for d in dirs if d not in ("target", ".git")]
+            for name in files:
+                if not name.endswith(".rs"):
+                    continue
+                path = os.path.join(base, name)
+                parts = os.path.relpath(path, top).split(os.sep)
+                if is_test_file(parts):
+                    continue
+                with open(path, encoding="utf-8", errors="replace") as handle:
+                    found = count(handle.read())
+                total[0] += found[0]
+                total[1] += found[1]
+        counts[crate] = {"globals": total[0], "static_registries": total[1]}
+    return counts
+
+
+def baseline_lines(counts):
+    return [
+        f"{crate} globals={c['globals']} static_registries={c['static_registries']}"
+        for crate, c in sorted(counts.items())
+        if c["globals"] or c["static_registries"]
+    ]
+
+
+def read_baseline(path):
+    baseline = {}
+    with open(path, encoding="utf-8") as handle:
+        for raw in handle:
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            parts = line.split()
+            entry = {"globals": 0, "static_registries": 0}
+            for part in parts[1:]:
+                key, _, value = part.partition("=")
+                if key in entry and value.isdigit():
+                    entry[key] = int(value)
+            baseline[parts[0]] = entry
+    return baseline
+
+
+def main(argv):
+    if len(argv) == 3 and argv[1] == "--print-baseline":
+        for line in baseline_lines(scan(argv[2])):
+            print(line)
+        return 0
+    if len(argv) != 3:
+        print("usage: engine-wiring-check <crates dir> <baseline file>", file=sys.stderr)
+        return 2
+    counts = scan(argv[1])
+    baseline = read_baseline(argv[2])
+    failed = False
+    for crate in sorted(set(counts) | set(baseline)):
+        now = counts.get(crate, {"globals": 0, "static_registries": 0})
+        base = baseline.get(crate, {"globals": 0, "static_registries": 0})
+        for kind in KINDS:
+            if now[kind] > base[kind]:
+                failed = True
+                print(f"engine-wiring-check: {crate} {kind} {base[kind]} -> {now[kind]}: {MESSAGE}")
+            elif now[kind] < base[kind]:
+                print(
+                    f"engine-wiring-check: {crate} {kind} {base[kind]} -> {now[kind]}: "
+                    f"lower the baseline line to {now[kind]}"
+                )
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

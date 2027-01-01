@@ -237,7 +237,7 @@ fn ask_for_writer(
     let window = read_host_file(&location).expect("the window's host.json");
     let options = fixture.client_options(ClientKind::Cli);
     let executor = cx.executor();
-    let hooks: &'static StateApplyHooks = Box::leak(Box::new(StateApplyHooks::new()));
+    let hooks = Arc::new(bongos_project_repo::ProjectHooks::new());
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         sender

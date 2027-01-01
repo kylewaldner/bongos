@@ -24,8 +24,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use bongos_core::time::{Clock, SystemClock};
 use bongos_project_repo::{
-    AfterRefresh, AfterRefreshHooks, AuthoritySettings, RefreshReport, StateExporter,
-    StateExporters, StateWriter, Versioned,
+    AfterRefresh, AuthoritySettings, ProjectHooks, RefreshReport, StateExporter, StateWriter,
+    Versioned,
 };
 use bongos_project_repo_model::authority::{Provenance, RecordKey, UnixSeconds};
 use gpui::{BackgroundExecutor, Task};
@@ -188,19 +188,25 @@ pub struct CacheConfig {
     pub refresh_interval: Duration,
     exporters: ExporterSource,
     hooks: HookSource,
+    /// The project hooks the exporters and hooks above read, kept to check which handle this is.
+    #[cfg_attr(not(test), allow(dead_code))]
+    project_hooks: Arc<ProjectHooks>,
 }
 
 impl CacheConfig {
     /// A cache of `store` in `writer`'s store with the timings of `settings`, the wall clock,
-    /// the [`KindRoute`], and the exporters and hooks registered globally (read at each
-    /// refresh, so ones registered later are used).
+    /// the [`KindRoute`], and the after-refresh hooks and the exporters of `hooks`
+    /// (read at each refresh, so ones registered later are used).
     pub fn new(
         project_id: impl Into<String>,
         store: RemoteStore,
         writer: Arc<StateWriter>,
         settings: &AuthoritySettings,
+        hooks: Arc<ProjectHooks>,
         executor: BackgroundExecutor,
     ) -> Self {
+        let exporter_hooks = hooks.clone();
+        let project_hooks = hooks.clone();
         CacheConfig {
             project_id: project_id.into(),
             store,
@@ -210,9 +216,16 @@ impl CacheConfig {
             route: Arc::new(KindRoute),
             fresh_seconds: settings.fresh_seconds,
             refresh_interval: Duration::from_secs(settings.refresh_interval_seconds.max(1)),
-            exporters: Arc::new(|| StateExporters::global().all()),
-            hooks: Arc::new(|| AfterRefreshHooks::global().all()),
+            exporters: Arc::new(move || exporter_hooks.state_exporters.snapshot().to_vec()),
+            hooks: Arc::new(move || hooks.after_refresh.snapshot().to_vec()),
+            project_hooks,
         }
+    }
+
+    /// The project hooks this config reads at each refresh.
+    #[cfg(test)]
+    pub(crate) fn project_hooks(&self) -> &Arc<ProjectHooks> {
+        &self.project_hooks
     }
 
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
@@ -237,12 +250,6 @@ impl CacheConfig {
         source: impl Fn() -> Vec<Arc<dyn StateExporter>> + Send + Sync + 'static,
     ) -> Self {
         self.exporters = Arc::new(source);
-        self
-    }
-
-    /// Runs the hooks of `hooks` instead of the global registry's.
-    pub fn with_hooks(mut self, hooks: &'static AfterRefreshHooks) -> Self {
-        self.hooks = Arc::new(move || hooks.all());
         self
     }
 
@@ -290,6 +297,11 @@ struct Fetched {
 }
 
 impl Cache {
+    #[cfg(test)]
+    pub(crate) fn config(&self) -> &CacheConfig {
+        &self.inner.config
+    }
+
     /// Opens the cache: reads the `fetched` marks and discards every mark of another handoff
     /// number (or one that cannot be read), so a namespace last read under an earlier
     /// authority counts as never fetched and is imported whole by the next refresh.

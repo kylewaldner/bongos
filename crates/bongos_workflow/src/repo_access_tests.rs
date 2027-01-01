@@ -350,6 +350,30 @@ fn merge_is_ship_is_the_tasks_own_then_its_repositorys_then_on() {
 }
 
 #[test]
+fn a_runner_thread_reads_the_access_set_before_it_started() {
+    let wiring = std::sync::Arc::new(crate::extensions::EngineWiring::new());
+    assert!(wiring.declared().is_empty(), "no declared access is empty");
+    wiring.set_declared(vec![access("app", "APP_TOKEN")]);
+    wiring.set_open_declared(|| vec![access("site", "SITE_TOKEN")]);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let runner = wiring.clone();
+    let thread = std::thread::spawn(move || {
+        sender.send(runner.declared()).unwrap();
+    });
+    let seen = receiver
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the runner thread reports what it read");
+    thread.join().unwrap();
+    assert_eq!(
+        seen,
+        vec![access("site", "SITE_TOKEN"), access("app", "APP_TOKEN")]
+    );
+    // A set during the run is seen by the next read.
+    wiring.set_declared(Vec::new());
+    assert_eq!(wiring.declared(), vec![access("site", "SITE_TOKEN")]);
+}
+
+#[test]
 fn declared_names_leave_out_a_repository_with_named_tokens_not_declared() {
     use crate::repo_access::names_of;
     let known = vec!["app".to_string(), "lib".to_string(), "site".to_string()];
@@ -357,6 +381,27 @@ fn declared_names_leave_out_a_repository_with_named_tokens_not_declared() {
     // "app" is declared, so its other tokens are known; "lib" has named tokens and no entry.
     assert_eq!(
         names_of(&[access("app", "T")], known, &named),
+        vec!["app".to_string(), "site".to_string()]
+    );
+}
+
+#[test]
+fn the_wirings_declared_names_read_the_open_projects_then_the_settings() {
+    let wiring = crate::extensions::EngineWiring::new();
+    assert!(wiring.declared_names().is_empty());
+    assert!(wiring.declared_with_named_tokens().is_empty());
+    wiring.set_declared(vec![access("app", "APP_TOKEN")]);
+    wiring.set_ships(vec![("site".to_string(), true), ("lib".to_string(), true)]);
+    wiring.set_open_ships(|| vec![("docs".to_string(), false)]);
+    wiring.set_named(vec!["lib".to_string()]);
+    wiring.set_open_named(|| vec!["docs".to_string()]);
+    assert_eq!(
+        wiring.declared_with_named_tokens(),
+        vec!["docs".to_string(), "lib".to_string()]
+    );
+    // "docs" and "lib" declare named tokens and have no entry with a token, so they are left out.
+    assert_eq!(
+        wiring.declared_names(),
         vec!["app".to_string(), "site".to_string()]
     );
 }

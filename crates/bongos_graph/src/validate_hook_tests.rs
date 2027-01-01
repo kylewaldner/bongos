@@ -185,3 +185,66 @@ fn the_provider_is_read_once_per_hook_call_and_afresh_on_the_next() {
     assert!(hook.run(&projects_scope(), &NoFiles).is_empty());
     assert_eq!(reads.load(Ordering::SeqCst), 2);
 }
+
+const PROJECTS_SCOPE: &str = "[graph_edits]\nscope = \"projects\"\nprojects = [\"Alpha\"]";
+
+/// The messages the hook `hook` reports on a definition naming the project `Alpha`.
+fn reported(hook: &bongos_workflow_model::NamedHook) -> Vec<String> {
+    hook.run(
+        &definition(PROJECTS_SCOPE),
+        &bongos_workflow_model::FsSource::new("."),
+    )
+    .into_iter()
+    .map(|problem| problem.message)
+    .collect()
+}
+
+/// A context with the project `id` titled `title` open, and the hook bound to it.
+async fn context_with(
+    root: &tempfile::TempDir,
+    id: &str,
+    title: &str,
+    cx: &mut gpui::TestAppContext,
+) -> bongos_workflow_model::NamedHook {
+    let repo = crate::test_support::project_in(root, id, id, title, &[]);
+    let loaded = bongos_project_repo::LoadedProject::new(repo);
+    loaded.load().await.unwrap();
+    cx.update(|cx| {
+        bongos_work_engine::project_repos::OpenProjectRepos::list_for_test(loaded, cx);
+        crate::validate_hook::projects_hook(crate::validate_hook::open_projects_of(
+            bongos_work_engine::project_repos::OpenProjectRepos::global(cx),
+        ))
+    })
+}
+
+#[test]
+fn a_fresh_context_has_no_open_projects_and_reports_nothing() {
+    let hook = crate::validate_hook::projects_hook(crate::validate_hook::open_projects_of(
+        Default::default(),
+    ));
+
+    assert!(reported(&hook).is_empty());
+}
+
+#[gpui::test]
+async fn two_contexts_with_different_open_projects_do_not_see_each_other(
+    first: &mut gpui::TestAppContext,
+    second: &mut gpui::TestAppContext,
+) {
+    first.executor().allow_parking();
+    second.executor().allow_parking();
+    let root = tempfile::TempDir::new().unwrap();
+    let alpha = context_with(&root, "p-alpha", "Alpha", first).await;
+    let beta = context_with(&root, "p-beta", "Beta", second).await;
+
+    assert!(reported(&alpha).is_empty(), "Alpha is open in the first");
+    let refused = reported(&beta);
+    assert_eq!(
+        refused.len(),
+        1,
+        "Alpha is not open in the second: {refused:?}"
+    );
+    assert!(refused[0].contains("'Alpha' is not an open project"));
+    // Same identity: a registry holds one of them, whatever it is bound to.
+    assert_eq!(alpha.name, beta.name);
+}

@@ -43,11 +43,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
 use bongos_checks_model::{Applicability, NamedSets, Source, decl, effective_set};
-use bongos_project_repo::{StateApplyChange, StateApplyHook, StateApplyHooks, StateTx, TaskTouch};
+use bongos_project_repo::{
+    StateApplyChange, StateApplyHook, StateApplyHooksExt, StateTx, TaskTouch,
+};
 use bongos_project_repo_model::{
     DefinitionNode, DefinitionTree, TaskDefinition, TaskStateRecord, join,
 };
@@ -55,7 +57,7 @@ use bongos_work::project_repos::OpenProjectRepos;
 use bongos_work_model::Status;
 use bongos_work_model::derive::{self, State};
 use bongos_work_model::store::{Task, WorkTree};
-use gpui::App;
+use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 use settings::{Settings as _, SettingsStore};
 
@@ -835,27 +837,34 @@ fn find_chain<'a>(node: &'a DefinitionNode, id: &str, chain: &mut Vec<&'a Defini
     false
 }
 
-static HOOK: OnceLock<Arc<ChecksOwedHook>> = OnceLock::new();
+/// The hook of one context, put in its globals by [`register_hook`].
+struct OwedHookSlot(Arc<ChecksOwedHook>);
 
-/// The hook of this process, once [`register_hook`] ran.
-pub fn global_hook() -> Option<Arc<ChecksOwedHook>> {
-    HOOK.get().cloned()
+impl Global for OwedHookSlot {}
+
+/// The hook of `cx`, once [`register_hook`] ran on it.
+pub fn global_hook(cx: &App) -> Option<Arc<ChecksOwedHook>> {
+    cx.try_global::<OwedHookSlot>().map(|slot| slot.0.clone())
 }
 
-/// Registers the hook on the global registry, once per process, and keeps it following
-/// `task_checks.enabled`. Must run before the first project opens: the first writer seals the
-/// registry. The hook is registered whether the setting is on or off, because its deletes run
-/// either way.
+/// Registers the hook (one per context) on the state apply hooks of the project hooks of `cx`
+/// (once per context), and keeps it following `task_checks.enabled`. Must run before the first
+/// project opens: the first writer seals the registry. The hook is registered whether the
+/// setting is on or off, because its deletes run either way.
 pub fn register_hook(cx: &mut App) {
-    let hook = HOOK.get_or_init(|| {
+    let hook = global_hook(cx).unwrap_or_else(|| {
         let hook = Arc::new(ChecksOwedHook::new());
-        StateApplyHooks::global().register(hook.clone());
+        cx.set_global(OwedHookSlot(hook.clone()));
         hook
     });
+    let hooks = bongos_project_repo::project_hooks_or_install(cx);
+    if hooks.state_apply_hooks.get(CHECKS_OWED_HOOK).is_none() {
+        hooks.state_apply_hooks.register(hook.clone());
+    }
     hook.set_named_sets(Arc::new(OpenReposSets(OpenProjectRepos::global(cx))));
     hook.set_enabled(TaskChecksSettings::get_global(cx).enabled);
     cx.observe_global::<SettingsStore>(|cx| {
-        if let Some(hook) = HOOK.get() {
+        if let Some(hook) = global_hook(cx) {
             hook.set_enabled(TaskChecksSettings::get_global(cx).enabled);
         }
     })

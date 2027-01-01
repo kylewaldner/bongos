@@ -89,8 +89,8 @@ fn a_sync_with_no_open_repository_clears_a_stale_switch(cx: &mut TestAppContext)
     cx.update(|cx| sync_unattended_approvals("p", cx));
     cx.update(|cx| {
         let refused = cx
-            .try_global::<crate::Registration>()
-            .is_some_and(|registration| registration.refused.contains("p"));
+            .try_global::<crate::Unattended>()
+            .is_some_and(|unattended| unattended.registered.refused.contains("p"));
         assert!(!refused);
     });
 }
@@ -126,13 +126,13 @@ fn draining_the_writer_clears_the_switch_and_the_refusal(cx: &mut TestAppContext
     refused_switch(&linked, "p", cx);
     cx.update(|cx| {
         let refused = cx
-            .try_global::<crate::Registration>()
-            .is_some_and(|registration| registration.refused.contains("p"));
+            .try_global::<crate::Unattended>()
+            .is_some_and(|unattended| unattended.registered.refused.contains("p"));
         assert!(refused);
         participant.drain("p", cx).detach();
         let refused = cx
-            .try_global::<crate::Registration>()
-            .is_some_and(|registration| registration.refused.contains("p"));
+            .try_global::<crate::Unattended>()
+            .is_some_and(|unattended| unattended.registered.refused.contains("p"));
         assert!(!refused);
     });
     assert_eq!(linked.engine.unattended_approvals("p"), None);

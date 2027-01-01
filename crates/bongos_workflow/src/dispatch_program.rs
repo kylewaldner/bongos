@@ -121,16 +121,32 @@ pub(crate) struct ProgramNodes {
     /// A clock and a sandbox probe for the runner, in place of the system's; tests set them.
     clock: Option<Arc<dyn Clock>>,
     probe: Option<SandboxProbe>,
+    /// Where the declared repositories are read from.
+    wiring: Arc<crate::extensions::EngineWiring>,
 }
 
 impl ProgramNodes {
+    pub(crate) fn with_wiring(wiring: Arc<crate::extensions::EngineWiring>) -> Self {
+        Self {
+            wiring,
+            ..Self::default()
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn with_clock_and_probe(clock: Arc<dyn Clock>, probe: SandboxProbe) -> Self {
         Self {
             runner: None,
             clock: Some(clock),
             probe: Some(probe),
+            wiring: Arc::default(),
         }
+    }
+
+    /// Makes the nodes read `wiring`, as a test that declares repositories does.
+    #[cfg(test)]
+    pub(crate) fn set_wiring(&mut self, wiring: Arc<crate::extensions::EngineWiring>) {
+        self.wiring = wiring;
     }
 
     /// The runner for `interpreter`; a runner with tries in flight or sleeping is kept, and
@@ -173,8 +189,9 @@ impl NodeKind for ProgramNodes {
         }
         // Exactly one token of each repository, the one the node's statements choose; a token
         // the run does not hold fails the node before anything starts.
-        let tokens = crate::token_policy::node_edits_for(binding, node.definition, &key.node)
-            .map_err(|refusal| refusal.failure(key))?;
+        let tokens =
+            crate::token_policy::node_edits_for(binding, node.definition, &key.node, &self.wiring)
+                .map_err(|refusal| refusal.failure(key))?;
         let interpreter = match &inputs.interpreter {
             Some(Ok(interpreter)) => interpreter.clone(),
             Some(Err(failure)) => {
@@ -214,10 +231,8 @@ impl NodeKind for ProgramNodes {
         {
             let hosts = match inputs.remote_hosts.get(node.run) {
                 Some(hosts) => hosts.clone(),
-                None => {
-                    task_remote_hosts(&Git::new("git"), binding, &crate::repo_access::declared())
-                        .map_err(|detail| fail(FailureReason::PermissionDenied, detail))?
-                }
+                None => task_remote_hosts(&Git::new("git"), binding, &self.wiring.declared())
+                    .map_err(|detail| fail(FailureReason::PermissionDenied, detail))?,
             };
             permissions.network = expand_remote(&permissions.network, &hosts);
         }
@@ -284,8 +299,9 @@ impl NodeKind for ProgramNodes {
             ),
         };
         let try_dir = try_dir(&binding.attempt_dir, key, node.try_number);
-        let (host_git, tree_git) = host_git(binding, &worktree)
+        let (mut host_git, tree_git) = host_git(binding, &worktree)
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
+        host_git.protected = self.wiring.protected();
         let mode = inputs.unsandboxed_mode(node.run);
         let program_node = ProgramNode {
             permit: program_permit(&binding.setup.facts, mode, node.grant.as_ref()),
@@ -333,6 +349,7 @@ impl NodeKind for ProgramNodes {
             task_dir: binding.task_dir.clone(),
             trees,
             git_credential: crate::repo_access::credential_for(
+                &self.wiring.declared(),
                 &binding.setup.repositories,
                 &tokens.edits,
                 &tokens.chosen,
@@ -426,6 +443,7 @@ pub(crate) fn host_git(
         let host = HostGit {
             git_dirs: Vec::new(),
             records_dir,
+            ..HostGit::default()
         };
         return Ok((host, tree_git));
     }
@@ -434,6 +452,7 @@ pub(crate) fn host_git(
         let host = HostGit {
             git_dirs: common.into_iter().collect(),
             records_dir,
+            ..HostGit::default()
         };
         return Ok((host, TreeGit::None));
     }
@@ -484,6 +503,7 @@ pub(crate) fn host_git(
     let host = HostGit {
         git_dirs: vec![common, linked],
         records_dir,
+        ..HostGit::default()
     };
     Ok((host, TreeGit::Private))
 }

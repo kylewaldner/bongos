@@ -778,7 +778,15 @@ fn a_runner_copy_is_main_and_leaves_the_confirmed_copy_alone() {
 #[test]
 fn a_withheld_variable_does_not_reach_a_check_process() {
     use crate::confirmation::{Ran, RunOptions, run_confirmed_with};
+    /// Puts back the variables this test withheld when it ends, passed or failed.
+    struct Withheld(Vec<String>);
+    impl Drop for Withheld {
+        fn drop(&mut self) {
+            bongos_workflow::builtin_run::stop_withholding_from_checks(&self.0);
+        }
+    }
     let name = "BONGOS_TEST_WITHHELD_ALERT_TOKEN";
+    let _withheld = Withheld(vec![name.to_string()]);
     bongos_workflow::builtin_run::withhold_from_checks([name.to_string()]);
     let options = RunOptions {
         env: vec![

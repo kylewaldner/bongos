@@ -404,7 +404,11 @@ impl Running {
             }
         }
         finish(&self.confinement);
-        settled.refusals = refusals(outputs, self.confinement.writable_roots());
+        settled.refusals = refusals(
+            outputs,
+            self.confinement.writable_roots(),
+            self.confinement.protected(),
+        );
         lines.extend(settled.refusals.iter().cloned());
         if let Err(error) = append_log(&self.log, &lines) {
             log::error!("workflows: could not write {}: {error}", self.log.display());
@@ -433,11 +437,15 @@ fn append_log(path: &Path, lines: &[String]) -> std::io::Result<()> {
 /// The annotation of every distinct write outside `roots` that a line of the files at `paths`
 /// reports, in order. A line that is a JSON event (the CLI's stream) is read by its string
 /// values, line by line, so a tool's output inside an event is read as the tool printed it.
-pub fn refusals(paths: &[PathBuf], roots: &[PathBuf]) -> Vec<String> {
+pub fn refusals(
+    paths: &[PathBuf],
+    roots: &[PathBuf],
+    protected: &[bongos_confine::protected::ProtectedLocation],
+) -> Vec<String> {
     let mut found = Vec::new();
     let mut seen = BTreeSet::new();
     let mut note = |line: &str| {
-        if let Some(annotation) = annotate::refusal(line, roots)
+        if let Some(annotation) = annotate::refusal_with_protected(line, roots, protected)
             && seen.insert(annotation.clone())
         {
             found.push(annotation);

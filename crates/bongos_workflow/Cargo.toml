@@ -28,6 +28,7 @@ bongos_version.workspace = true
 bongos_graph_model.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
+bongos_registry.workspace = true
 bongos_unattended_model.workspace = true
 bongos_wait_graph.workspace = true
 bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine" }

@@ -15,8 +15,8 @@ use bongos_project_repo_model::authority::{
     UnixSeconds,
 };
 use bongos_project_repo_model::checks::LiveSource;
+use bongos_registry::Registry;
 use gpui::Task;
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::authority_settings::AuthoritySettings;
@@ -89,37 +89,6 @@ impl SourceFacts {
     }
 }
 
-/// Runs when a project's opened authority system is let go, so what ran for it can stop.
-pub trait AuthorityDropped: Send + Sync + 'static {
-    fn authority_dropped(&self, project_id: &str);
-}
-
-/// The hooks run when an authority system is dropped.
-pub struct AuthorityDroppedHooks {
-    hooks: Mutex<Vec<Arc<dyn AuthorityDropped>>>,
-}
-
-static GLOBAL_AUTHORITY_DROPPED: AuthorityDroppedHooks = AuthorityDroppedHooks {
-    hooks: Mutex::new(Vec::new()),
-};
-
-impl AuthorityDroppedHooks {
-    pub fn global() -> &'static Self {
-        &GLOBAL_AUTHORITY_DROPPED
-    }
-
-    pub fn register(&self, hook: Arc<dyn AuthorityDropped>) {
-        self.hooks.lock().push(hook);
-    }
-
-    fn run(&self, project_id: &str) {
-        let hooks = self.hooks.lock().clone();
-        for hook in hooks {
-            hook.authority_dropped(project_id);
-        }
-    }
-}
-
 /// Where values of `namespace` shown at `at` come from when the caller just read them fresh
 /// from the shared state. Under a remote authority a fresh read is the remote's, whatever the
 /// cache holds; otherwise the system says. No opened system is live.
@@ -135,6 +104,11 @@ pub fn fresh_read_provenance(
             SharedWrites::InTransaction => system.provenance(namespace),
         },
     }
+}
+
+/// Runs when a project's opened authority system is let go, so what ran for it can stop.
+pub trait AuthorityDropped: Send + Sync + 'static {
+    fn authority_dropped(&self, project_id: &str);
 }
 
 /// A system that owns a project's shared state.
@@ -664,59 +638,44 @@ pub struct AuthorityOpen {
 pub type AuthorityFactory =
     Arc<dyn Fn(AuthorityOpen) -> Result<Arc<dyn AuthoritySystem>> + Send + Sync>;
 
-/// The authority systems this bongos knows, by name. `local` is always known and never
-/// registered.
+/// The authority systems this bongos knows, by name, in registration order. `local` is always
+/// known and never registered. The process's systems are the [`crate::ProjectHooks::authority_systems`]
+/// of the hooks the engine installed; a project reads them through [`ProjectRepo::hooks`].
+#[derive(Default)]
 pub struct AuthoritySystems {
-    systems: Mutex<Vec<(String, AuthorityFactory)>>,
-}
-
-static GLOBAL_SYSTEMS: AuthoritySystems = AuthoritySystems::new();
-
-impl Default for AuthoritySystems {
-    fn default() -> Self {
-        Self::new()
-    }
+    systems: Registry<dyn Fn(AuthorityOpen) -> Result<Arc<dyn AuthoritySystem>> + Send + Sync>,
 }
 
 impl AuthoritySystems {
-    pub const fn new() -> Self {
-        Self {
-            systems: Mutex::new(Vec::new()),
-        }
-    }
-
-    pub fn global() -> &'static Self {
-        &GLOBAL_SYSTEMS
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Removes the system `name`; projects that name it then refuse to open.
     pub fn unregister(&self, name: &str) {
-        self.systems.lock().retain(|(known, _)| known != name);
+        self.systems.remove(name);
     }
 
-    /// Adds the system `name`, unless one with its name is registered already.
+    /// Adds the system `name`, unless one with its name is registered already. The check and the
+    /// insert are two steps: registration happens on the main thread, from the settings observer,
+    /// so nothing races them.
     pub fn register(&self, name: &str, factory: AuthorityFactory) {
-        let mut systems = self.systems.lock();
-        if name == LOCAL || systems.iter().any(|(known, _)| known == name) {
+        if name == LOCAL || self.systems.get(name).is_some() {
             return;
         }
-        systems.push((name.to_string(), factory));
+        self.systems.insert(name, factory);
     }
 
     pub fn factory(&self, name: &str) -> Option<AuthorityFactory> {
-        self.systems
-            .lock()
-            .iter()
-            .find(|(known, _)| known == name)
-            .map(|(_, factory)| factory.clone())
+        self.systems.get(name)
     }
 
     /// The registered names; `local` is not among them.
     pub fn names(&self) -> Vec<String> {
         self.systems
-            .lock()
+            .names()
             .iter()
-            .map(|(name, _)| name.clone())
+            .map(|name| name.to_string())
             .collect()
     }
 }
@@ -725,38 +684,6 @@ impl AuthoritySystems {
 pub trait AfterRefresh: Send + Sync + 'static {
     fn name(&self) -> &str;
     fn after_refresh(&self, project_id: &str, report: &RefreshReport);
-}
-
-pub struct AfterRefreshHooks {
-    hooks: Mutex<Vec<Arc<dyn AfterRefresh>>>,
-}
-
-static GLOBAL_AFTER_REFRESH: AfterRefreshHooks = AfterRefreshHooks::new();
-
-impl Default for AfterRefreshHooks {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AfterRefreshHooks {
-    pub const fn new() -> Self {
-        Self {
-            hooks: Mutex::new(Vec::new()),
-        }
-    }
-
-    pub fn global() -> &'static Self {
-        &GLOBAL_AFTER_REFRESH
-    }
-
-    pub fn register(&self, hook: Arc<dyn AfterRefresh>) {
-        self.hooks.lock().push(hook);
-    }
-
-    pub fn all(&self) -> Vec<Arc<dyn AfterRefresh>> {
-        self.hooks.lock().clone()
-    }
 }
 
 /// Waits between tries of [`swap_with_retry`]. Injected so tests never sleep.
@@ -975,7 +902,7 @@ impl ProjectRepo {
         engine: EngineId,
         settings: &AuthoritySettings,
     ) -> Result<Arc<dyn AuthoritySystem>> {
-        self.authority_with(engine, settings, AuthoritySystems::global())
+        self.authority_with(engine, settings, &self.hooks().authority_systems)
     }
 
     /// [`Self::authority`] with `systems`. An unknown system is refused, and so is any system
@@ -1010,7 +937,7 @@ impl ProjectRepo {
                 // Dropped outside the lock: a system may tell its activity sources to release.
                 if let_go.is_some() {
                     drop(let_go);
-                    AuthorityDroppedHooks::global().run(&self.location.id);
+                    self.run_authority_dropped();
                 }
                 if known.is_some() {
                     bail!(
@@ -1050,6 +977,13 @@ impl ProjectRepo {
         Ok(system)
     }
 
+    /// Runs the project's authority-dropped hooks, in registration order, holding no lock.
+    fn run_authority_dropped(&self) {
+        for hook in self.hooks().authority_dropped.snapshot().iter() {
+            hook.authority_dropped(&self.location.id);
+        }
+    }
+
     /// Makes `system` the project's opened authority system.
     pub fn use_authority(&self, system: Arc<dyn AuthoritySystem>) {
         let replaced = self.engine.authority.lock().replace(system);
@@ -1057,7 +991,7 @@ impl ProjectRepo {
         let replaced_one = replaced.is_some();
         drop(replaced);
         if replaced_one {
-            AuthorityDroppedHooks::global().run(&self.location.id);
+            self.run_authority_dropped();
         }
     }
 
@@ -1149,7 +1083,7 @@ impl ProjectRepo {
     /// Any other (under the local system, under a system that would be refused, or whose
     /// definitions cannot be read here) is backed up by snapshots.
     pub fn backup_mode(&self) -> BackupMode {
-        self.backup_mode_with(AuthoritySystems::global())
+        self.backup_mode_with(&self.hooks().authority_systems)
     }
 
     /// [`Self::backup_mode`] with `systems`.
@@ -1184,7 +1118,7 @@ impl ProjectRepo {
         engine: EngineId,
         settings: &AuthoritySettings,
     ) -> Result<Option<RemoteRestore>> {
-        self.restore_from_authority_with(engine, settings, AuthoritySystems::global())
+        self.restore_from_authority_with(engine, settings, &self.hooks().authority_systems)
             .await
     }
 

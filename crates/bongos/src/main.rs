@@ -14,6 +14,9 @@ mod document_types_tests;
 mod chat_report_args_tests;
 
 #[cfg(test)]
+mod main_source_tests;
+
+#[cfg(test)]
 mod startup_env_tests;
 
 // Ensure the binary name stays in sync with APP_NAME so that the paths used
@@ -45,6 +48,7 @@ use language::LanguageRegistry;
 use project_panel::ProjectPanel;
 
 use assets::Assets;
+use bongos_engine_start::engine_parts::{self, Part};
 use bongos_shell_env::{
     CaptureDriver, EnvSink, LoginShellDriver, ProcessEnv, ServiceHooks, ShellEnvironment, StartEnv,
 };
@@ -256,6 +260,15 @@ fn take_attach_env() -> Option<std::ffi::OsString> {
 
 static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 
+/// What the window makes after its signer starts (its client and languages) and uses once the
+/// engine is started.
+struct WindowUi {
+    client: Arc<Client>,
+    languages: Arc<LanguageRegistry>,
+    node_runtime: NodeRuntime,
+    extension_host_proxy: Arc<ExtensionHostProxy>,
+}
+
 /// `task: ship group` starts the finish run of a group through the lanes' direct start, which
 /// leaves the request for the lanes where a dispatcher runs here or the records are not local.
 struct DirectGroupFinish(bongos_lanes::group_finish::DirectFinish);
@@ -411,10 +424,11 @@ fn main() {
     // The job roots registry lives in the data directory, so it is opened once that is known.
     // A sandbox helper process has already been dispatched above and never opens it.
     bongos_confine::init();
+    let project_hooks = std::sync::Arc::new(bongos_project_repo::ProjectHooks::new());
     // Before any project opens: the locations no job may write, the approval keys' directory, and
     // the trusted approvers approvals are verified against. This runs before the engine host
     // starts below, so a headless host, which never signs, still verifies windows' approvals.
-    bongos_approvals::init();
+    bongos_approvals::init(&project_hooks);
 
     #[cfg(target_os = "windows")]
     match util::get_zed_cli_path() {
@@ -440,7 +454,9 @@ fn main() {
     }
 
     // The watcher host never opens a window either, and runs beside the app.
-    bongos_engine_start::reentry::run_watcher_host_if_invoked();
+    bongos_engine_start::reentry::run_watcher_host_if_invoked(
+        project_hooks.protected_locations.clone(),
+    );
 
     if args.system_specs {
         let system_specs = system_specs::SystemSpecs::new_stateless(
@@ -536,7 +552,7 @@ fn main() {
         KeyValueStore::from_app_db(&app_db),
     ));
 
-    let (open_listener, mut open_rx) = OpenListener::new();
+    let (open_listener, open_rx) = OpenListener::new();
 
     #[cfg(unix)]
     if let Some(guard) = &instance_guard {
@@ -607,679 +623,820 @@ fn main() {
     });
 
     app.run(move |cx| {
-        cx.set_global(app_db);
-        let db_trusted_paths = match workspace::WorkspaceDb::global(cx).fetch_trusted_worktrees() {
-            Ok(trusted_paths) => trusted_paths,
-            Err(e) => {
-                log::error!("Failed to do initial trusted worktrees fetch: {e:#}");
-                HashMap::default()
-            }
-        };
-        trusted_worktrees::init(db_trusted_paths, cx);
-        menu::init();
-        zed_actions::init();
-
-        release_channel::init(app_version, cx);
-        gpui_tokio::init(cx);
-        if let Some(app_commit_sha) = app_commit_sha {
-            AppCommitSha::set_global(app_commit_sha, cx);
-        }
-        settings::init(cx);
-        bongos_setup::startup::set_first_run(first_run, cx);
-        settings_profile_selector::restore_active_profile(paths::state_dir(), cx);
-        zlog_settings::init(cx);
-        zed::watch_settings_files(fs.clone(), cx);
-        // The user settings are loaded by now, so the first capture honors them. This runs
-        // before any window or project exists: a project's environment follows the shell
-        // environment only when the service is there when the project is created.
-        let shell_env_settled = start_shell_environment(
-            start_env,
-            Arc::new(LoginShellDriver),
-            Arc::new(ProcessEnv),
-            cx,
-        );
-        // The notice observer finds the service the line above set.
-        bongos_shell_env_ui::init(cx);
-        handle_keymap_file_changes(user_keymap_file_rx, user_keymap_watcher, cx);
-
-        let user_agent = bongos_version::user_agent(std::env::consts::OS, std::env::consts::ARCH);
-        let http = bongos_engine_start::engine_host::guarded_http_client(&user_agent, cx)
-            .expect("could not start HTTP client");
-        cx.set_http_client(http);
-
-        <dyn Fs>::set_global(fs.clone(), cx);
-        bongos_approvals::watch(cx);
-        // Person approvals are signed here, in a window process; the headless engine host
-        // registers no signer, and neither does an app started attachable, which an agent may
-        // drive.
-        if attach_mode == bongos_attach_model::AttachMode::On {
-            bongos_approvals::window::init_attached(cx);
-        } else {
-            bongos_approvals::window::init_window(cx);
-        }
-
-        GitHostingProviderRegistry::set_global(git_hosting_provider_registry, cx);
-        git_hosting_providers::init(cx);
-
-        OpenListener::set_global(cx, open_listener.clone());
-
-        extension::init(cx);
-        let extension_host_proxy = ExtensionHostProxy::global(cx);
-
-        let client = Client::production(cx);
-        cx.set_http_client(client.http_client());
-        let mut languages = LanguageRegistry::new(cx.background_executor().clone());
-        languages.set_language_server_download_dir(paths::languages_dir().clone());
-        let languages = Arc::new(languages);
-        let (mut tx, rx) = watch::channel(None);
-        cx.observe_global::<SettingsStore>(move |cx| {
-            let settings = &ProjectSettings::get_global(cx).node;
-            let options = NodeBinaryOptions {
-                allow_path_lookup: !settings.ignore_system_version,
-                // TODO: Expose this setting
-                allow_binary_download: true,
-                use_paths: settings.path.as_ref().map(|node_path| {
-                    let node_path = PathBuf::from(shellexpand::tilde(node_path).as_ref());
-                    let npm_path = settings
-                        .npm_path
-                        .as_ref()
-                        .map(|path| PathBuf::from(shellexpand::tilde(&path).as_ref()));
-                    (
-                        node_path.clone(),
-                        npm_path.unwrap_or_else(|| {
-                            let base_path = PathBuf::new();
-                            node_path.parent().unwrap_or(&base_path).join("npm")
-                        }),
-                    )
-                }),
-            };
-            tx.send(Some(options)).log_err();
-        })
-        .detach();
-        ui::on_new_scrollbars::<SettingsStore>(cx);
-
-        let node_runtime = NodeRuntime::new(
-            client.http_client(),
-            Some(shell_env_loaded(shell_env_settled, cx)),
-            rx,
-        );
-
-        debug_adapter_extension::init(extension_host_proxy.clone(), cx);
-        languages::init(languages.clone(), fs.clone(), node_runtime.clone(), cx);
-        bongos_languages::init(&languages);
-        bongos_prompts::register_language(&languages);
-        bongos_builder::register_language(&languages);
-        bongos_kotlin::init(
-            &languages,
-            bongos_kotlin::KotlinDirs {
-                state_dir: paths::state_dir().clone(),
-                logs_dir: paths::logs_dir().clone(),
-                install_root: paths::languages_dir().join("kotlin"),
-                config_dir: paths::config_dir().clone(),
+        let shell_env_settled = init_core(
+            CoreInputs {
+                app_db,
+                app_version,
+                app_commit_sha,
+                first_run,
+                fs: fs.clone(),
+                start_env,
+                user_keymap_file_rx,
+                user_keymap_watcher,
             },
             cx,
         );
-        bongos_java::init(
-            &languages,
-            bongos_java::JavaDirs {
-                languages_dir: paths::languages_dir().clone(),
-                config_dir: paths::config_dir().clone(),
-            },
-            cx,
-        );
-        bongos_terraform::init(
-            &languages,
-            bongos_terraform::TerraformDirs {
-                languages_dir: paths::languages_dir().clone(),
-                config_dir: paths::config_dir().clone(),
-            },
-            cx,
-        );
-        bongos_language_status::init(paths::logs_dir(), cx);
-        // Before the projects open: the first process to open one holds its writer (and serves its
-        // socket while lanes are on), a later one attaches to it.
-        bongos_engine_host::install_window(
-            bongos_engine_host::WindowHosting {
-                bongos_version: release_channel::AppVersion::global(cx).to_string(),
-                log: paths::log_file().clone(),
-                hosts_dir: bongos_engine_host::default_hosts_dir(),
-                lanes_enabled: std::rc::Rc::new(|cx| {
-                    <bongos_lanes::LanesSettings as settings::Settings>::get_global(cx).enabled
-                }),
-                handover_times: std::rc::Rc::new(|cx| {
-                    let host =
-                        &<bongos_lanes::LanesSettings as settings::Settings>::get_global(cx).host;
-                    bongos_engine_host::HandoverTimes {
-                        start_timeout: host.start_timeout,
-                        handover_timeout: host.handover_timeout,
-                    }
-                }),
-            },
-            cx,
-        );
-        let work_dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
-        let inbox_root = work_dirs.root.clone();
-        bongos_inbox::init(bongos_inbox::InboxDirs::new(&inbox_root), fs.clone(), cx);
-        bongos_work::init(fs.clone(), work_dirs, cx);
-        bongos_inbox::set_work_tree(
-            |cx| bongos_work::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot()),
-            cx,
-        );
-        bongos_inbox::set_source_note_source(
-            |now, cx| match bongos_work::OpenProjectRepos::listed(cx).as_slice() {
-                [loaded] => loaded.repo().source_note(now),
-                _ => None,
-            },
-            cx,
-        );
-        bongos_inbox::InboxActions::set_task_focus(
-            |id, workspace, window, cx| {
-                workspace
-                    .update(cx, |workspace, cx| {
-                        bongos_work::focus_task(id, workspace, window, cx)
-                    })
-                    .ok();
-            },
-            cx,
-        );
-        bongos_inbox::InboxActions::set_run_focus(
-            |id, workspace, window, cx| {
-                workspace
-                    .update(cx, |workspace, cx| {
-                        bongos_workflow_ui::run_view::focus_run(id, workspace, window, cx)
-                    })
-                    .ok();
-            },
-            cx,
-        );
-        bongos_chat::init(
-            bongos_chat::ChatDirs::new(util::paths::home_dir(), paths::data_dir()),
-            chat_channel_config(),
-            cx,
-        );
-        // The per-machine records a project removal counts and forgets, beside the chats' (which
-        // `bongos_chat::init` registers).
-        bongos_approvals::project_sources::init(paths::data_dir());
-        bongos_inbox::project_sources::init(
-            bongos_inbox::InboxDirs::new(&inbox_root),
-            bongos_work::task_of_project(cx),
-        );
-        bongos_work::recent_records::init(
-            workspace::WorkspaceDb::global(cx),
-            bongos_work::folders_of_project(bongos_work::locations_path(cx)),
-        );
-        bongos_prompts::init(cx);
-        bongos_builder::init(
-            fs.clone(),
-            bongos_builder::BuilderDirs::new(util::paths::home_dir()),
-            cx,
-        );
-        bongos_extensions::init(cx);
-        bongos_linear::init(cx);
-        bongos_linear::init_client(cx);
-        bongos_slack::init(cx);
-        bongos_slack::bridge_handler::install(&slack_bridge_program(), cx);
-        bongos_notion::init(cx);
-        bongos_terminal::init(cx);
-        bongos_notion::init_client(cx);
-        bongos_workflow::init(cx);
-        bongos_checks::init(cx);
-        bongos_checks_ui::init(cx);
-        bongos_review_ui::init(cx);
-        bongos_diagram::init(cx);
-        bongos_suggest::init(fs.clone(), cx);
-        bongos_lanes::init(cx);
-        bongos_notify::init(cx);
-        bongos_notify::set_echo(
-            cx,
-            Box::new(|line, cx| {
-                let line = line.to_string();
-                if let Some(window) = cx.active_window() {
-                    window
-                        .update(cx, |_, window, cx| {
-                            bongos_minibuffer::message(window, cx, line)
-                        })
-                        .ok();
-                }
-            }),
-        );
-        bongos_notify::set_presence_provider(
-            cx,
-            Box::new(|cx| bongos_notify::Presence::Window {
-                focused: cx.active_window().is_some(),
-            }),
-        );
-        // What an engine host forwards to this window meets the window's own focus rule here.
-        bongos_engine_host::HostNotifications::observe_received(cx, |event, cx| {
-            bongos_notify::receive_forwarded(event, cx)
-        });
-        bongos_lanes_ui::init(cx);
-        bongos_authority::init(cx);
-        bongos_scratch::init(cx);
-        bongos_attach::init(cx, attach_mode);
-        bongos_mcp::init(
-            bongos_mcp::McpDirs {
-                data_dir: paths::data_dir().clone(),
+        let window_ui = init_services_and_engines(
+            EngineInputs {
+                fs: fs.clone(),
+                git_hosting_provider_registry,
+                open_listener: open_listener.clone(),
+                attach_mode,
                 custom_data_dir,
+                project_hooks,
             },
+            shell_env_settled,
             cx,
         );
-        bongos_notes::init(cx);
-        bongos_scratch::init_notes(
-            bongos_scratch::ScratchDirs::new(paths::data_dir().join("scratch")),
-            Arc::new(bongos_scratch::SystemClock),
-            languages.clone(),
-            cx,
-        );
-        bongos_graph::init(cx);
-        bongos_graph_ui::init(cx);
-        bongos_markdown::init(cx);
-        bongos_pools::init(cx);
-        bongos_lanes::group_jobs::init(cx);
-        bongos_work::install_production_seams(
-            Some(Arc::new(DirectGroupFinish(
-                bongos_lanes::group_finish::DirectFinish::spawn(cx),
-            ))),
-            cx,
-        );
-        bongos_checks::landing_group::install(cx);
-        bongos_lanes::group_jobs::set_records_sink(
-            |records, cx| {
-                bongos_work::GroupRecordCache::set(records, cx);
-                bongos_work::RowChipsRegistry::changed(cx);
+        let app_state = init_extensions(
+            ExtensionInputs {
+                fs,
+                system_id,
+                installation_id,
+                session,
             },
+            window_ui,
             cx,
         );
-        bongos_pools_ui::init(cx);
-        bongos_project_profile::init(cx);
-        bongos_project_profile_ui::init(cx);
-        bongos_unattended::init(cx);
-        bongos_unattended_ui::init(cx);
-        bongos_supervision::init(cx);
-        bongos_engine_start::project_check::init(cx);
-        bongos_supervision::init_writer(true, Arc::new(bongos_core::time::SystemClock), cx);
-        bongos_engine_host::init(cx);
-        let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
-        let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
-
-        language_extension::init(
-            language_extension::LspAccess::ViaWorkspaces({
-                let workspace_store = workspace_store.clone();
-                Arc::new(move |cx: &mut App| {
-                    workspace_store.update(cx, |workspace_store, cx| {
-                        Ok(workspace_store
-                            .workspaces()
-                            .filter_map(|weak| weak.upgrade())
-                            .map(|workspace: gpui::Entity<workspace::Workspace>| {
-                                workspace.read(cx).project().read(cx).lsp_store()
-                            })
-                            .collect())
-                    })
-                })
-            }),
-            extension_host_proxy.clone(),
-            languages.clone(),
-        );
-
-        Client::set_global(client.clone(), cx);
-
-        zed::init(cx);
-        #[cfg(target_os = "macos")]
-        zed::move_to_applications::init(cx);
-        project::Project::init(&client, cx);
-        debugger_ui::init(cx);
-        debugger_tools::init(cx);
-        feature_flags::FeatureFlagStore::init(cx);
-
-        let system_id = cx.foreground_executor().block_on(system_id).ok();
-        let installation_id = cx.foreground_executor().block_on(installation_id).ok();
-        let session = cx.foreground_executor().block_on(session);
-
-        let telemetry = client.telemetry();
-        telemetry.start(
-            system_id.as_ref().map(|id| id.to_string()),
-            installation_id.as_ref().map(|id| id.to_string()),
-            session.id().to_owned(),
+        init_ui(
+            UiInputs {
+                args,
+                open_listener,
+                open_rx,
+                took_instance_lock,
+            },
+            app_state,
             cx,
         );
+    });
+}
 
-        // We should rename these in the future to `first app open`, `first app open for release channel`, and `app open`
-        if let (Some(system_id), Some(installation_id)) = (&system_id, &installation_id) {
-            match (&system_id, &installation_id) {
-                (IdType::New(_), IdType::New(_)) => {
-                    telemetry::event!("App First Opened");
-                    telemetry::event!("App First Opened For Release Channel");
-                }
-                (IdType::Existing(_), IdType::New(_)) => {
-                    telemetry::event!("App First Opened For Release Channel");
-                }
-                (_, IdType::Existing(_)) => {
-                    telemetry::event!("App Opened");
-                }
-            }
+/// What `init_core` takes from `main`.
+struct CoreInputs {
+    app_db: db::AppDatabase,
+    app_version: semver::Version,
+    app_commit_sha: Option<AppCommitSha>,
+    first_run: bongos_setup::startup::FirstRun,
+    fs: Arc<RealFs>,
+    start_env: StartEnv,
+    user_keymap_file_rx: futures::channel::mpsc::UnboundedReceiver<String>,
+    user_keymap_watcher: Task<()>,
+}
+
+/// What `init_services_and_engines` takes from `main`.
+struct EngineInputs {
+    fs: Arc<RealFs>,
+    git_hosting_provider_registry: Arc<GitHostingProviderRegistry>,
+    open_listener: OpenListener,
+    attach_mode: bongos_attach_model::AttachMode,
+    custom_data_dir: bool,
+    project_hooks: Arc<bongos_project_repo::ProjectHooks>,
+}
+
+/// What `init_extensions` takes from `main`.
+struct ExtensionInputs {
+    fs: Arc<RealFs>,
+    system_id: Task<Result<IdType>>,
+    installation_id: Task<Result<IdType>>,
+    session: Task<Session>,
+}
+
+/// What `init_ui` takes from `main`.
+struct UiInputs {
+    args: Args,
+    open_listener: OpenListener,
+    open_rx: futures::channel::mpsc::UnboundedReceiver<RawOpenRequest>,
+    took_instance_lock: bool,
+}
+
+/// Group one: the database, settings, shell environment, keymap, HTTP client and file system.
+fn init_core(inputs: CoreInputs, cx: &mut App) -> Shared<Task<()>> {
+    let CoreInputs {
+        app_db,
+        app_version,
+        app_commit_sha,
+        first_run,
+        fs,
+        start_env,
+        user_keymap_file_rx,
+        user_keymap_watcher,
+    } = inputs;
+    cx.set_global(app_db);
+    let db_trusted_paths = match workspace::WorkspaceDb::global(cx).fetch_trusted_worktrees() {
+        Ok(trusted_paths) => trusted_paths,
+        Err(e) => {
+            log::error!("Failed to do initial trusted worktrees fetch: {e:#}");
+            HashMap::default()
         }
-        let app_session = cx.new(|cx| AppSession::new(session, cx));
+    };
+    trusted_worktrees::init(db_trusted_paths, cx);
+    menu::init();
+    zed_actions::init();
 
-        let app_state = Arc::new(AppState {
-            languages,
-            client: client.clone(),
-            user_store,
-            fs: fs.clone(),
-            build_window_options,
-            workspace_store,
-            node_runtime,
-            session: app_session,
-        });
-        AppState::set_global(app_state.clone(), cx);
+    release_channel::init(app_version, cx);
+    gpui_tokio::init(cx);
+    if let Some(app_commit_sha) = app_commit_sha {
+        AppCommitSha::set_global(app_commit_sha, cx);
+    }
+    settings::init(cx);
+    bongos_setup::startup::set_first_run(first_run, cx);
+    settings_profile_selector::restore_active_profile(paths::state_dir(), cx);
+    zlog_settings::init(cx);
+    zed::watch_settings_files(fs.clone(), cx);
+    // The user settings are loaded by now, so the first capture honors them. This runs
+    // before any window or project exists: a project's environment follows the shell
+    // environment only when the service is there when the project is created.
+    let shell_env_settled = start_shell_environment(
+        start_env,
+        Arc::new(LoginShellDriver),
+        Arc::new(ProcessEnv),
+        cx,
+    );
+    // The notice observer finds the service the line above set.
+    bongos_shell_env_ui::init(cx);
+    handle_keymap_file_changes(user_keymap_file_rx, user_keymap_watcher, cx);
 
-        dap_adapters::init(cx);
-        extension_host::init(
-            extension_host_proxy.clone(),
-            app_state.fs.clone(),
-            app_state.client.clone(),
-            app_state.node_runtime.clone(),
-            cx,
-        );
+    let user_agent = bongos_version::user_agent(std::env::consts::OS, std::env::consts::ARCH);
+    let http = bongos_engine_start::engine_host::guarded_http_client(&user_agent, cx)
+        .expect("could not start HTTP client");
+    cx.set_http_client(http);
 
-        theme_settings::init(theme::LoadThemes::All(Box::new(Assets)), cx);
-        eager_load_active_theme(fs.clone(), cx);
-        theme_extension::init(
-            extension_host_proxy,
-            ThemeRegistry::global(cx),
-            cx.background_executor().clone(),
-        );
-        command_palette::init(cx);
-        bongos_extensions::init_reconcile(cx);
-        bongos_workflow_ui::init(cx);
-        bongos_hosted_ui::init(cx);
-        bongos_hosted_ui::register_openers(cx);
-        bongos_supervision_ui::heal_command::init(cx);
-        let copilot_chat_configuration = copilot_chat::CopilotChatConfiguration {
-            enterprise_uri: language::language_settings::all_language_settings(None, cx)
-                .edit_predictions
-                .copilot
-                .enterprise_uri
-                .clone(),
-        };
-        copilot_chat::init(
-            app_state.fs.clone(),
-            app_state.client.http_client(),
-            copilot_chat_configuration,
-            cx,
-        );
+    <dyn Fs>::set_global(fs, cx);
+    shell_env_settled
+}
 
-        copilot_ui::init(&app_state, cx);
-        language_model::init(cx);
-        language_models::init(app_state.client.clone(), cx);
-        ai_settings::init(cx);
-        edit_prediction_ui::init(cx);
-        snippet_provider::init(cx);
-        edit_prediction_registry::init(app_state.client.clone(), cx);
-        zed::watch_user_agents_md(app_state.fs.clone(), cx);
+/// Group two: the engine's inputs, its parts, and the views that read them.
+fn init_services_and_engines(
+    inputs: EngineInputs,
+    shell_env_settled: Shared<Task<()>>,
+    cx: &mut App,
+) -> Rc<RefCell<Option<WindowUi>>> {
+    let EngineInputs {
+        fs,
+        git_hosting_provider_registry,
+        open_listener,
+        attach_mode,
+        custom_data_dir,
+        project_hooks,
+    } = inputs;
+    let work_dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
+    let inbox_root = work_dirs.root.clone();
+    let window_ui: Rc<RefCell<Option<WindowUi>>> = Rc::new(RefCell::new(None));
+    let signer_setup = {
+        let fs = fs.clone();
+        let window_ui = window_ui.clone();
+        move |cx: &mut App| {
+            GitHostingProviderRegistry::set_global(git_hosting_provider_registry.clone(), cx);
+            git_hosting_providers::init(cx);
 
-        recent_projects::init(cx);
+            OpenListener::set_global(cx, open_listener.clone());
 
-        load_embedded_fonts(cx);
+            extension::init(cx);
+            let extension_host_proxy = ExtensionHostProxy::global(cx);
 
-        editor::init(cx);
-        image_viewer::init(cx);
-        diagnostics::init(cx);
+            let client = Client::production(cx);
+            cx.set_http_client(client.http_client());
+            let mut languages = LanguageRegistry::new(cx.background_executor().clone());
+            languages.set_language_server_download_dir(paths::languages_dir().clone());
+            let languages = Arc::new(languages);
+            let (mut tx, rx) = watch::channel(None);
+            cx.observe_global::<SettingsStore>(move |cx| {
+                let settings = &ProjectSettings::get_global(cx).node;
+                let options = NodeBinaryOptions {
+                    allow_path_lookup: !settings.ignore_system_version,
+                    // TODO: Expose this setting
+                    allow_binary_download: true,
+                    use_paths: settings.path.as_ref().map(|node_path| {
+                        let node_path = PathBuf::from(shellexpand::tilde(node_path).as_ref());
+                        let npm_path = settings
+                            .npm_path
+                            .as_ref()
+                            .map(|path| PathBuf::from(shellexpand::tilde(&path).as_ref()));
+                        (
+                            node_path.clone(),
+                            npm_path.unwrap_or_else(|| {
+                                let base_path = PathBuf::new();
+                                node_path.parent().unwrap_or(&base_path).join("npm")
+                            }),
+                        )
+                    }),
+                };
+                tx.send(Some(options)).log_err();
+            })
+            .detach();
+            ui::on_new_scrollbars::<SettingsStore>(cx);
 
-        audio::init(cx);
-        workspace::init(app_state.clone(), cx);
-        ui_prompt::init(cx);
+            let node_runtime = NodeRuntime::new(
+                client.http_client(),
+                Some(shell_env_loaded(shell_env_settled, cx)),
+                rx,
+            );
 
-        go_to_line::init(cx);
-        file_finder::init(cx);
-        outline::init(cx);
-        project_symbols::init(cx);
-        project_panel::init(cx);
-        outline_panel::init(cx);
-        tasks_ui::init(cx);
-        snippets_ui::init(cx);
-        search::init(cx);
-        cx.set_global(workspace::PaneSearchBarCallbacks {
-            setup_search_bar: |languages, toolbar, window, cx| {
-                let search_bar = cx.new(|cx| search::BufferSearchBar::new(languages, window, cx));
-                toolbar.update(cx, |toolbar, cx| {
-                    toolbar.add_item(search_bar, window, cx);
-                });
-            },
-            wrap_div_with_search_actions: search::buffer_search::register_pane_search_actions,
-        });
-        vim::init(cx);
-        terminal_view::init(cx);
-        encoding_selector::init(cx);
-        language_selector::init(cx);
-        line_ending_selector::init(cx);
-        toolchain_selector::init(cx);
-        theme_selector::init(cx);
-        settings_profile_selector::init(cx);
-        language_tools::init(cx);
-        title_bar::init(cx);
-        git_ui::init(cx);
-        markdown_preview::init(cx);
-        csv_preview::init(cx);
-        svg_preview::init(cx);
-        keymap_editor::init(cx);
-        extensions_ui::init(cx);
-        edit_prediction::init(cx);
-        inspector_ui::init(app_state.clone(), cx);
-        json_schema_store::init(cx);
-        miniprofiler_ui::init(*STARTUP_TIME.get().unwrap(), cx);
-        which_key::init(cx);
-        bongos_minibuffer::init(cx);
-        bongos_settings_editor::init(cx);
-        bongos_setup::init(cx);
-        bongos_setup::startup::init(cx);
-        bongos_emacs::init(cx);
-        bongos_window::init(cx);
-        bongos_navigation::init(cx);
-        bongos_buffers_core::init(cx);
-        bongos_buffers::init(cx);
-        bongos_buffer_list::init(cx);
-        bongos_modes::init(cx);
-        bongos_project_view::init(cx);
-        bongos_runners::init(cx);
-        bongos_save_flow::init(cx);
-        bongos_avy::init(cx);
-        bongos_undo_tree::init(cx);
-        bongos_isearch::init(cx);
-        bongos_query_replace::init(cx);
-        bongos_search_face::init(cx);
-        bongos_server::init(cx);
-        // Before any window opens, so no buffer of this run can overwrite one of the files.
-        let recovery_leftovers = bongos_server::set_aside_leftovers(took_instance_lock, cx);
-        zed::install_isearch_kill_source(cx);
-        #[cfg(target_os = "windows")]
-        etw_tracing::init(cx);
-
-        cx.observe_global::<SettingsStore>({
-            let http = app_state.client.http_client();
-            let client = app_state.client.clone();
-            move |cx| {
-                for &mut window in cx.windows().iter_mut() {
-                    let background_appearance = cx.theme().window_background_appearance();
-                    window
-                        .update(cx, |_, window, _| {
-                            window.set_background_appearance(background_appearance)
+            debug_adapter_extension::init(extension_host_proxy.clone(), cx);
+            languages::init(languages.clone(), fs.clone(), node_runtime.clone(), cx);
+            bongos_languages::init(&languages);
+            bongos_prompts::register_language(&languages);
+            bongos_builder::register_language(&languages);
+            bongos_kotlin::init(
+                &languages,
+                bongos_kotlin::KotlinDirs {
+                    state_dir: paths::state_dir().clone(),
+                    logs_dir: paths::logs_dir().clone(),
+                    install_root: paths::languages_dir().join("kotlin"),
+                    config_dir: paths::config_dir().clone(),
+                },
+                cx,
+            );
+            bongos_java::init(
+                &languages,
+                bongos_java::JavaDirs {
+                    languages_dir: paths::languages_dir().clone(),
+                    config_dir: paths::config_dir().clone(),
+                },
+                cx,
+            );
+            bongos_terraform::init(
+                &languages,
+                bongos_terraform::TerraformDirs {
+                    languages_dir: paths::languages_dir().clone(),
+                    config_dir: paths::config_dir().clone(),
+                },
+                cx,
+            );
+            bongos_language_status::init(paths::logs_dir(), cx);
+            *window_ui.borrow_mut() = Some(WindowUi {
+                client,
+                languages,
+                node_runtime,
+                extension_host_proxy,
+            });
+        }
+    };
+    let work_setup = {
+        move |cx: &mut App| {
+            bongos_inbox::set_work_tree(
+                |cx| bongos_work::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot()),
+                cx,
+            );
+            bongos_inbox::set_source_note_source(
+                |now, cx| match bongos_work::OpenProjectRepos::listed(cx).as_slice() {
+                    [loaded] => loaded.repo().source_note(now),
+                    _ => None,
+                },
+                cx,
+            );
+            bongos_inbox::InboxActions::set_task_focus(
+                |id, workspace, window, cx| {
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            bongos_work::focus_task(id, workspace, window, cx)
                         })
                         .ok();
-                }
-
-                cx.set_text_rendering_mode(
-                    match WorkspaceSettings::get_global(cx).text_rendering_mode {
-                        settings::TextRenderingMode::PlatformDefault => {
-                            gpui::TextRenderingMode::PlatformDefault
-                        }
-                        settings::TextRenderingMode::Subpixel => gpui::TextRenderingMode::Subpixel,
-                        settings::TextRenderingMode::Grayscale => {
-                            gpui::TextRenderingMode::Grayscale
-                        }
-                    },
-                );
-
-                let new_host = &client::ClientSettings::get_global(cx).server_url;
-                if &http.base_url() != new_host {
-                    http.set_base_url(new_host);
-                    if client.status().borrow().is_connected() {
-                        client.reconnect(&cx.to_async());
-                    }
-                }
-            }
-        })
-        .detach();
-        app_state.languages.set_theme(cx.theme().clone());
-        cx.observe_global::<GlobalTheme>({
-            let languages = app_state.languages.clone();
-            move |cx| {
-                languages.set_theme(cx.theme().clone());
-            }
-        })
-        .detach();
-        telemetry::event!(
-            "Settings Changed",
-            setting = "theme",
-            value = cx.theme().name.to_string()
-        );
-        telemetry::event!(
-            "Settings Changed",
-            setting = "keymap",
-            value = BaseKeymap::get_global(cx).to_string()
-        );
-        telemetry.flush_events().detach();
-
-        let fs = app_state.fs.clone();
-        load_user_themes_in_background(fs.clone(), cx);
-        watch_themes(fs.clone(), cx);
-        #[cfg(debug_assertions)]
-        watch_languages(fs.clone(), app_state.languages.clone(), cx);
-
-        zed::menus::set_menus(cx);
-        zed::menus::init(cx);
-
-        initialize_workspace(app_state.clone(), cx);
-        cx.on_action({
-            let app_state = app_state.clone();
-            move |_: &bongos_server::survival::EnsureWindow, cx| {
-                ensure_window(app_state.clone(), cx).detach();
-            }
-        });
-
-        cx.activate(true);
-
-        let urls: Vec<_> = args
-            .paths_or_urls
-            .iter()
-            .map(|arg| parse_url_arg(arg))
-            .collect();
-
-        // Check if any diff paths are directories to determine diff_all mode
-        let diff_all_mode = args
-            .diff
-            .chunks(2)
-            .any(|pair| Path::new(&pair[0]).is_dir() || Path::new(&pair[1]).is_dir());
-
-        let diff_paths: Vec<[String; 2]> = args
-            .diff
-            .chunks(2)
-            .map(|chunk| [chunk[0].clone(), chunk[1].clone()])
-            .collect();
-
-        if !urls.is_empty() || !diff_paths.is_empty() {
-            open_listener.open(RawOpenRequest {
-                urls,
-                diff_paths,
-                diff_all: diff_all_mode,
-                ..Default::default()
-            })
+                },
+                cx,
+            );
+            bongos_inbox::InboxActions::set_run_focus(
+                |id, workspace, window, cx| {
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            bongos_workflow_ui::run_view::focus_run(id, workspace, window, cx)
+                        })
+                        .ok();
+                },
+                cx,
+            );
+            bongos_chat::init(
+                bongos_chat::ChatDirs::new(util::paths::home_dir(), paths::data_dir()),
+                chat_channel_config(),
+                cx,
+            );
+            // The per-machine records a project removal counts and forgets, beside the
+            // chats' (which `bongos_chat::init` registers).
+            let hooks = bongos_project_repo::project_hooks(cx)
+                .expect("the engine installs the project hooks before its parts");
+            bongos_approvals::project_sources::init(paths::data_dir(), &hooks);
+            bongos_inbox::project_sources::init(
+                bongos_inbox::InboxDirs::new(&inbox_root),
+                bongos_work::task_of_project(cx),
+                &hooks,
+            );
+            bongos_work::recent_records::init(
+                workspace::WorkspaceDb::global(cx),
+                bongos_work::folders_of_project(bongos_work::locations_path(cx)),
+                &hooks,
+            );
         }
-
-        let (current_session_id, last_session_id) = {
-            let session = app_state.session.read(cx);
-            (
-                session.id().to_owned(),
-                session.last_session_id().map(|id| id.to_owned()),
+    };
+    let window_inputs = engine_parts::WindowInputs {
+        // Person approvals are signed here, in a window process; the headless engine host
+        // registers no signer, and neither does an app started attachable, which an agent
+        // may drive.
+        attached: attach_mode == bongos_attach_model::AttachMode::On,
+        after_signer: Box::new(signer_setup),
+        after_work: Box::new(work_setup),
+        inbox_view: Box::new(bongos_inbox::init),
+        work_view: Box::new(bongos_work::init),
+        production_seams: Box::new(|cx| {
+            bongos_work::install_production_seams(
+                Some(Arc::new(DirectGroupFinish(
+                    bongos_lanes::group_finish::DirectFinish::spawn(cx),
+                ))),
+                cx,
             )
-        };
-
-        let restore_task = match open_rx
-            .try_recv()
-            .ok()
-            .and_then(|request| OpenRequest::parse(request, cx).log_err())
-        {
-            Some(request) if request.is_focus_app_only() => cx.spawn({
-                let app_state = app_state.clone();
-                async move |cx| {
-                    if let Err(e) = restore_or_create_workspace(app_state, cx).await {
-                        fail_to_open_window_async(e, cx)
-                    }
-                }
-            }),
-            Some(request) => {
-                handle_open_request(request, app_state.clone(), cx);
-                Task::ready(())
-            }
-            None => cx.spawn({
-                let app_state = app_state.clone();
-                async move |cx| {
-                    if let Err(e) = restore_or_create_workspace(app_state, cx).await {
-                        fail_to_open_window_async(e, cx)
-                    }
-                }
-            }),
-        };
-
-        cx.spawn({
-            let db = workspace::WorkspaceDb::global(cx);
-            let fs = app_state.fs.clone();
-            let kvp = KeyValueStore::global(cx);
-            async move |cx| {
-                restore_task.await;
-                // The first window's offers start here, the recovery offer first, and the login
-                // offer once that one is over, so the two questions never overlap.
-                let recovery_done = recovery_leftovers.map(|leftovers| {
-                    let fs = fs.clone();
-                    cx.update(|cx| bongos_server::offer_recovery_at_first_window(leftovers, fs, cx))
-                });
-                if took_instance_lock {
-                    cx.spawn(async move |cx| {
-                        if let Some(recovery_done) = recovery_done {
-                            recovery_done.await.ok();
-                        }
-                        // The first-run setup flow takes the keys while it is open.
-                        cx.update(|cx| bongos_setup::startup::first_run_flow_closed(cx))
-                            .await
-                            .ok();
-                        cx.update(|cx| bongos_server::offer_login_at_first_window(kvp, cx))
-                            .await
-                            .ok();
+        }),
+        records_sink: Box::new(|cx| {
+            bongos_lanes::group_jobs::set_records_sink(
+                |records, cx| {
+                    bongos_work::GroupRecordCache::set(records, cx);
+                    bongos_work::RowChipsRegistry::changed(cx);
+                },
+                cx,
+            )
+        }),
+        echo: Box::new(|line, cx| {
+            let line = line.to_string();
+            if let Some(window) = cx.active_window() {
+                window
+                    .update(cx, |_, window, cx| {
+                        bongos_minibuffer::message(window, cx, line)
                     })
-                    .detach();
-                }
-                db.garbage_collect_workspaces(
-                    fs.as_ref(),
-                    &current_session_id,
-                    last_session_id.as_deref(),
-                )
-                .await
+                    .ok();
             }
-        })
-        .detach_and_log_err(cx);
+        }),
+    };
+    let engine_inputs = engine_parts::EngineInputs {
+        fs: fs.clone(),
+        work_dirs,
+        mcp: bongos_mcp::McpDirs {
+            data_dir: paths::data_dir().clone(),
+            custom_data_dir,
+        },
+        project_hooks,
+        role: engine_parts::RoleInputs::Window(window_inputs),
+    };
+    engine_parts::init(engine_inputs, cx);
+    // The work views that no engine part reads need the work part and the HTTP client the
+    // signer setup made.
+    engine_parts::require(Part::Work, cx);
+    bongos_prompts::init(cx);
+    bongos_builder::init(
+        fs.clone(),
+        bongos_builder::BuilderDirs::new(util::paths::home_dir()),
+        cx,
+    );
+    bongos_extensions::init(cx);
+    bongos_linear::init(cx);
+    bongos_linear::init_client(cx);
+    bongos_slack::init(cx);
+    bongos_slack::bridge_handler::install(&slack_bridge_program(), cx);
+    bongos_notion::init(cx);
+    bongos_terminal::init(cx);
+    bongos_notion::init_client(cx);
+    engine_parts::require(Part::Checks, cx);
+    bongos_checks_ui::init(cx);
+    bongos_review_ui::init(cx);
+    bongos_diagram::init(cx);
+    bongos_suggest::init(fs, cx);
+    engine_parts::require(Part::Lanes, cx);
+    bongos_lanes_ui::init(cx);
+    bongos_scratch::init(cx);
+    bongos_attach::init(cx, attach_mode);
+    engine_parts::require(Part::Work, cx);
+    bongos_notes::init(cx);
+    bongos_scratch::init_notes(
+        bongos_scratch::ScratchDirs::new(paths::data_dir().join("scratch")),
+        Arc::new(bongos_scratch::SystemClock),
+        window_ui
+            .borrow()
+            .as_ref()
+            .expect("the languages are made after the signer")
+            .languages
+            .clone(),
+        cx,
+    );
+    engine_parts::require(Part::Graph, cx);
+    bongos_graph_ui::init(cx);
+    bongos_markdown::init(cx);
+    engine_parts::require(Part::Pools, cx);
+    bongos_pools_ui::init(cx);
+    engine_parts::require(Part::ProjectProfile, cx);
+    bongos_project_profile_ui::init(cx);
+    engine_parts::require(Part::Unattended, cx);
+    bongos_unattended_ui::init(cx);
+    window_ui
+}
 
-        let app_state = app_state.clone();
+/// Group three: the window's stores and app state, then the extension host and theme extension.
+fn init_extensions(
+    inputs: ExtensionInputs,
+    window_ui: Rc<RefCell<Option<WindowUi>>>,
+    cx: &mut App,
+) -> Arc<AppState> {
+    let ExtensionInputs {
+        fs,
+        system_id,
+        installation_id,
+        session,
+    } = inputs;
+    let WindowUi {
+        client,
+        languages,
+        node_runtime,
+        extension_host_proxy,
+    } = window_ui
+        .borrow_mut()
+        .take()
+        .expect("the window's languages are made");
+    let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
+    let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
 
-        cx.spawn(async move |cx| {
-            while let Some(urls) = open_rx.next().await {
-                cx.update(|cx| {
-                    if let Some(request) = OpenRequest::parse(urls, cx).log_err() {
-                        handle_open_request(request, app_state.clone(), cx);
-                    }
-                });
+    language_extension::init(
+        language_extension::LspAccess::ViaWorkspaces({
+            let workspace_store = workspace_store.clone();
+            Arc::new(move |cx: &mut App| {
+                workspace_store.update(cx, |workspace_store, cx| {
+                    Ok(workspace_store
+                        .workspaces()
+                        .filter_map(|weak| weak.upgrade())
+                        .map(|workspace: gpui::Entity<workspace::Workspace>| {
+                            workspace.read(cx).project().read(cx).lsp_store()
+                        })
+                        .collect())
+                })
+            })
+        }),
+        extension_host_proxy.clone(),
+        languages.clone(),
+    );
+
+    Client::set_global(client.clone(), cx);
+
+    zed::init(cx);
+    #[cfg(target_os = "macos")]
+    zed::move_to_applications::init(cx);
+    project::Project::init(&client, cx);
+    debugger_ui::init(cx);
+    debugger_tools::init(cx);
+    feature_flags::FeatureFlagStore::init(cx);
+
+    let system_id = cx.foreground_executor().block_on(system_id).ok();
+    let installation_id = cx.foreground_executor().block_on(installation_id).ok();
+    let session = cx.foreground_executor().block_on(session);
+
+    let telemetry = client.telemetry();
+    telemetry.start(
+        system_id.as_ref().map(|id| id.to_string()),
+        installation_id.as_ref().map(|id| id.to_string()),
+        session.id().to_owned(),
+        cx,
+    );
+
+    // We should rename these in the future to `first app open`, `first app open for release channel`, and `app open`
+    if let (Some(system_id), Some(installation_id)) = (&system_id, &installation_id) {
+        match (&system_id, &installation_id) {
+            (IdType::New(_), IdType::New(_)) => {
+                telemetry::event!("App First Opened");
+                telemetry::event!("App First Opened For Release Channel");
             }
-        })
-        .detach();
+            (IdType::Existing(_), IdType::New(_)) => {
+                telemetry::event!("App First Opened For Release Channel");
+            }
+            (_, IdType::Existing(_)) => {
+                telemetry::event!("App Opened");
+            }
+        }
+    }
+    let app_session = cx.new(|cx| AppSession::new(session, cx));
+
+    let app_state = Arc::new(AppState {
+        languages,
+        client: client.clone(),
+        user_store,
+        fs: fs.clone(),
+        build_window_options,
+        workspace_store,
+        node_runtime,
+        session: app_session,
     });
+    AppState::set_global(app_state.clone(), cx);
+
+    dap_adapters::init(cx);
+    extension_host::init(
+        extension_host_proxy.clone(),
+        app_state.fs.clone(),
+        app_state.client.clone(),
+        app_state.node_runtime.clone(),
+        cx,
+    );
+
+    theme_settings::init(theme::LoadThemes::All(Box::new(Assets)), cx);
+    eager_load_active_theme(fs, cx);
+    theme_extension::init(
+        extension_host_proxy,
+        ThemeRegistry::global(cx),
+        cx.background_executor().clone(),
+    );
+    command_palette::init(cx);
+    bongos_extensions::init_reconcile(cx);
+
+    app_state
+}
+
+/// Group four: the views, actions, windows and open handling.
+fn init_ui(inputs: UiInputs, app_state: Arc<AppState>, cx: &mut App) {
+    let UiInputs {
+        args,
+        open_listener,
+        mut open_rx,
+        took_instance_lock,
+    } = inputs;
+    bongos_workflow_ui::init(cx);
+    bongos_hosted_ui::init(cx);
+    bongos_hosted_ui::register_openers(cx);
+    bongos_supervision_ui::heal_command::init(cx);
+    let copilot_chat_configuration = copilot_chat::CopilotChatConfiguration {
+        enterprise_uri: language::language_settings::all_language_settings(None, cx)
+            .edit_predictions
+            .copilot
+            .enterprise_uri
+            .clone(),
+    };
+    copilot_chat::init(
+        app_state.fs.clone(),
+        app_state.client.http_client(),
+        copilot_chat_configuration,
+        cx,
+    );
+
+    copilot_ui::init(&app_state, cx);
+    language_model::init(cx);
+    language_models::init(app_state.client.clone(), cx);
+    ai_settings::init(cx);
+    edit_prediction_ui::init(cx);
+    snippet_provider::init(cx);
+    edit_prediction_registry::init(app_state.client.clone(), cx);
+    zed::watch_user_agents_md(app_state.fs.clone(), cx);
+
+    recent_projects::init(cx);
+
+    load_embedded_fonts(cx);
+
+    editor::init(cx);
+    image_viewer::init(cx);
+    diagnostics::init(cx);
+
+    audio::init(cx);
+    workspace::init(app_state.clone(), cx);
+    ui_prompt::init(cx);
+
+    go_to_line::init(cx);
+    file_finder::init(cx);
+    outline::init(cx);
+    project_symbols::init(cx);
+    project_panel::init(cx);
+    outline_panel::init(cx);
+    tasks_ui::init(cx);
+    snippets_ui::init(cx);
+    search::init(cx);
+    cx.set_global(workspace::PaneSearchBarCallbacks {
+        setup_search_bar: |languages, toolbar, window, cx| {
+            let search_bar = cx.new(|cx| search::BufferSearchBar::new(languages, window, cx));
+            toolbar.update(cx, |toolbar, cx| {
+                toolbar.add_item(search_bar, window, cx);
+            });
+        },
+        wrap_div_with_search_actions: search::buffer_search::register_pane_search_actions,
+    });
+    vim::init(cx);
+    terminal_view::init(cx);
+    encoding_selector::init(cx);
+    language_selector::init(cx);
+    line_ending_selector::init(cx);
+    toolchain_selector::init(cx);
+    theme_selector::init(cx);
+    settings_profile_selector::init(cx);
+    language_tools::init(cx);
+    title_bar::init(cx);
+    git_ui::init(cx);
+    markdown_preview::init(cx);
+    csv_preview::init(cx);
+    svg_preview::init(cx);
+    keymap_editor::init(cx);
+    extensions_ui::init(cx);
+    edit_prediction::init(cx);
+    inspector_ui::init(app_state.clone(), cx);
+    json_schema_store::init(cx);
+    miniprofiler_ui::init(*STARTUP_TIME.get().unwrap(), cx);
+    which_key::init(cx);
+    bongos_minibuffer::init(cx);
+    bongos_settings_editor::init(cx);
+    bongos_setup::init(cx);
+    bongos_setup::startup::init(cx);
+    bongos_emacs::init(cx);
+    bongos_window::init(cx);
+    bongos_navigation::init(cx);
+    bongos_buffers_core::init(cx);
+    bongos_buffers::init(cx);
+    bongos_buffer_list::init(cx);
+    bongos_modes::init(cx);
+    bongos_project_view::init(cx);
+    bongos_runners::init(cx);
+    bongos_save_flow::init(cx);
+    bongos_avy::init(cx);
+    bongos_undo_tree::init(cx);
+    bongos_isearch::init(cx);
+    bongos_query_replace::init(cx);
+    bongos_search_face::init(cx);
+    bongos_server::init(cx);
+    // Before any window opens, so no buffer of this run can overwrite one of the files.
+    let recovery_leftovers = bongos_server::set_aside_leftovers(took_instance_lock, cx);
+    zed::install_isearch_kill_source(cx);
+    #[cfg(target_os = "windows")]
+    etw_tracing::init(cx);
+
+    cx.observe_global::<SettingsStore>({
+        let http = app_state.client.http_client();
+        let client = app_state.client.clone();
+        move |cx| {
+            for &mut window in cx.windows().iter_mut() {
+                let background_appearance = cx.theme().window_background_appearance();
+                window
+                    .update(cx, |_, window, _| {
+                        window.set_background_appearance(background_appearance)
+                    })
+                    .ok();
+            }
+
+            cx.set_text_rendering_mode(
+                match WorkspaceSettings::get_global(cx).text_rendering_mode {
+                    settings::TextRenderingMode::PlatformDefault => {
+                        gpui::TextRenderingMode::PlatformDefault
+                    }
+                    settings::TextRenderingMode::Subpixel => gpui::TextRenderingMode::Subpixel,
+                    settings::TextRenderingMode::Grayscale => gpui::TextRenderingMode::Grayscale,
+                },
+            );
+
+            let new_host = &client::ClientSettings::get_global(cx).server_url;
+            if &http.base_url() != new_host {
+                http.set_base_url(new_host);
+                if client.status().borrow().is_connected() {
+                    client.reconnect(&cx.to_async());
+                }
+            }
+        }
+    })
+    .detach();
+    app_state.languages.set_theme(cx.theme().clone());
+    cx.observe_global::<GlobalTheme>({
+        let languages = app_state.languages.clone();
+        move |cx| {
+            languages.set_theme(cx.theme().clone());
+        }
+    })
+    .detach();
+    telemetry::event!(
+        "Settings Changed",
+        setting = "theme",
+        value = cx.theme().name.to_string()
+    );
+    telemetry::event!(
+        "Settings Changed",
+        setting = "keymap",
+        value = BaseKeymap::get_global(cx).to_string()
+    );
+    app_state.client.telemetry().flush_events().detach();
+
+    let fs = app_state.fs.clone();
+    load_user_themes_in_background(fs.clone(), cx);
+    watch_themes(fs.clone(), cx);
+    #[cfg(debug_assertions)]
+    watch_languages(fs.clone(), app_state.languages.clone(), cx);
+
+    zed::menus::set_menus(cx);
+    zed::menus::init(cx);
+
+    initialize_workspace(app_state.clone(), cx);
+    cx.on_action({
+        let app_state = app_state.clone();
+        move |_: &bongos_server::survival::EnsureWindow, cx| {
+            ensure_window(app_state.clone(), cx).detach();
+        }
+    });
+
+    cx.activate(true);
+
+    let urls: Vec<_> = args
+        .paths_or_urls
+        .iter()
+        .map(|arg| parse_url_arg(arg))
+        .collect();
+
+    // Check if any diff paths are directories to determine diff_all mode
+    let diff_all_mode = args
+        .diff
+        .chunks(2)
+        .any(|pair| Path::new(&pair[0]).is_dir() || Path::new(&pair[1]).is_dir());
+
+    let diff_paths: Vec<[String; 2]> = args
+        .diff
+        .chunks(2)
+        .map(|chunk| [chunk[0].clone(), chunk[1].clone()])
+        .collect();
+
+    if !urls.is_empty() || !diff_paths.is_empty() {
+        open_listener.open(RawOpenRequest {
+            urls,
+            diff_paths,
+            diff_all: diff_all_mode,
+            ..Default::default()
+        })
+    }
+
+    let (current_session_id, last_session_id) = {
+        let session = app_state.session.read(cx);
+        (
+            session.id().to_owned(),
+            session.last_session_id().map(|id| id.to_owned()),
+        )
+    };
+
+    let restore_task = match open_rx
+        .try_recv()
+        .ok()
+        .and_then(|request| OpenRequest::parse(request, cx).log_err())
+    {
+        Some(request) if request.is_focus_app_only() => cx.spawn({
+            let app_state = app_state.clone();
+            async move |cx| {
+                if let Err(e) = restore_or_create_workspace(app_state, cx).await {
+                    fail_to_open_window_async(e, cx)
+                }
+            }
+        }),
+        Some(request) => {
+            handle_open_request(request, app_state.clone(), cx);
+            Task::ready(())
+        }
+        None => cx.spawn({
+            let app_state = app_state.clone();
+            async move |cx| {
+                if let Err(e) = restore_or_create_workspace(app_state, cx).await {
+                    fail_to_open_window_async(e, cx)
+                }
+            }
+        }),
+    };
+
+    cx.spawn({
+        let db = workspace::WorkspaceDb::global(cx);
+        let fs = app_state.fs.clone();
+        let kvp = KeyValueStore::global(cx);
+        async move |cx| {
+            restore_task.await;
+            // The first window's offers start here, the recovery offer first, and the login
+            // offer once that one is over, so the two questions never overlap.
+            let recovery_done = recovery_leftovers.map(|leftovers| {
+                let fs = fs.clone();
+                cx.update(|cx| bongos_server::offer_recovery_at_first_window(leftovers, fs, cx))
+            });
+            if took_instance_lock {
+                cx.spawn(async move |cx| {
+                    if let Some(recovery_done) = recovery_done {
+                        recovery_done.await.ok();
+                    }
+                    // The first-run setup flow takes the keys while it is open.
+                    cx.update(|cx| bongos_setup::startup::first_run_flow_closed(cx))
+                        .await
+                        .ok();
+                    cx.update(|cx| bongos_server::offer_login_at_first_window(kvp, cx))
+                        .await
+                        .ok();
+                })
+                .detach();
+            }
+            db.garbage_collect_workspaces(
+                fs.as_ref(),
+                &current_session_id,
+                last_session_id.as_deref(),
+            )
+            .await
+        }
+    })
+    .detach_and_log_err(cx);
+
+    let app_state = app_state.clone();
+
+    cx.spawn(async move |cx| {
+        while let Some(urls) = open_rx.next().await {
+            cx.update(|cx| {
+                if let Some(request) = OpenRequest::parse(urls, cx).log_err() {
+                    handle_open_request(request, app_state.clone(), cx);
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut App) {

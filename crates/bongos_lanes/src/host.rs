@@ -635,10 +635,12 @@ pub fn window_lanes(cx: &mut App) -> Result<Rc<Lanes>> {
     let policy = JobDefinitionPolicies::current_for(&repo.location().id, cx);
     // A window and a headless engine host open the project's authority alike, so under a remote
     // authority their lanes claim each task there before they start it.
+    repo.use_installed_hooks(cx);
+    let systems = repo.hooks();
     let mut project_host = lanes_host_with_authority(
         repo,
         AuthoritySettings::try_get(cx),
-        AuthoritySystems::global(),
+        &systems.authority_systems,
         bongos_work_engine::this_engine,
     )?;
     if EngineHostProcess::is_running(cx) {
@@ -754,7 +756,8 @@ impl ProjectLanesHost {
     /// Opens the project's authority for the engine `engine` (`ProjectRepo::authority`) with the
     /// project's retry policy, so the dispatcher writes lane claims the way that authority says.
     pub fn open_authority(&mut self, engine: EngineId, settings: &AuthoritySettings) -> Result<()> {
-        self.open_authority_with(engine, settings, AuthoritySystems::global())
+        let hooks = self.repo.hooks();
+        self.open_authority_with(engine, settings, &hooks.authority_systems)
     }
 
     /// [`Self::open_authority`] from `systems`.
@@ -805,10 +808,11 @@ pub fn remote_authority(repo: &ProjectRepo, cx: &App) -> Result<Option<RemoteAut
 /// here). `None` under a local authority or while project authority is off; an error when a
 /// shared authority cannot be opened (see [`project_authority_from`]).
 pub fn project_authority(repo: &ProjectRepo, cx: &App) -> Result<Option<LanesAuthority>> {
+    repo.use_installed_hooks(cx);
     project_authority_from(
         repo,
         AuthoritySettings::try_get(cx),
-        AuthoritySystems::global(),
+        &repo.hooks().authority_systems,
         bongos_work_engine::this_engine,
     )
 }

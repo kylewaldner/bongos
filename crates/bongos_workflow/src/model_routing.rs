@@ -14,8 +14,9 @@ use bongos_unattended_model::routing::{self, RouteInput, RoutingTable};
 use bongos_workflow_model::definition::{AgentKind, Node, StepKind};
 use bongos_workflow_model::record::RoutedTry;
 use bongos_workflow_model::{Definition, NodeKey, RunState};
-use gpui::{App, Global};
+use gpui::App;
 
+use crate::extensions::EngineExtensions;
 use crate::lifecycle::agent_of;
 
 /// The runner name of Claude Code in a routing table.
@@ -37,30 +38,28 @@ pub struct LandedRouting {
     pub tries: Arc<TryStats>,
 }
 
-type Reader = Rc<dyn Fn(&ProjectRepo, &App) -> Option<LandedRouting>>;
-
-/// Reads the routing table of a project; set by the app. Unset, nothing is routed.
-#[derive(Clone)]
-pub struct RoutingSeam {
-    read: Reader,
-}
-
-impl Global for RoutingSeam {}
+/// Reads the routing table of a project; set by the app, held by
+/// [`EngineExtensions::model_routing`]. Unset, nothing is routed.
+pub struct RoutingSeam;
 
 impl RoutingSeam {
     pub fn set(read: impl Fn(&ProjectRepo, &App) -> Option<LandedRouting> + 'static, cx: &mut App) {
-        cx.set_global(Self {
-            read: Rc::new(read),
-        });
+        EngineExtensions::update(cx, |extensions| extensions.model_routing.set(Rc::new(read)));
     }
 
     pub fn clear(cx: &mut App) {
-        cx.remove_global::<Self>();
+        EngineExtensions::update(cx, |extensions| extensions.model_routing.take());
+    }
+
+    /// Whether a seam is set.
+    pub(crate) fn is_set(cx: &App) -> bool {
+        EngineExtensions::try_read(cx)
+            .is_some_and(|extensions| extensions.model_routing.get().is_some())
     }
 
     pub(crate) fn read(repo: &ProjectRepo, cx: &App) -> Option<LandedRouting> {
-        let seam = cx.try_global::<Self>()?;
-        (seam.read)(repo, cx)
+        let seam = EngineExtensions::try_read(cx)?.model_routing.get()?;
+        seam(repo, cx)
     }
 }
 

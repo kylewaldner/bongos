@@ -716,16 +716,28 @@ fn the_engines_workflow_folders_do_not_change_the_pass() {
         IMPLEMENT.replace("\"implement\"", "\"my-flow\""),
     )
     .unwrap();
-    // The pass gives its rule context no workflow layers, so the folders the engine set in this
-    // process are not read: the pass reads nothing of this machine's disk.
-    let previous = bongos_workflow::landing::resolver_dirs();
-    bongos_workflow::landing::set_resolver_dirs(Some(bongos_workflow_model::LayerDirs {
+    // The engine sets the folders on its wiring and on the app's installed rules when it starts,
+    // so the app's `workflow` rules resolve through them.
+    let layers = bongos_workflow_model::LayerDirs {
         shipped: None,
         profile: Some(profile),
         project: None,
-    }));
+    };
+    let wiring = std::sync::Arc::new(bongos_workflow::EngineWiring::new());
+    wiring.set_resolver_dirs(Some(layers.clone()));
+    let mut app =
+        bongos_project_repo::InstalledRules::new(bongos_project_repo::CheckSettings::shipped());
+    for contributor in crate::rules::CONTRIBUTORS {
+        app.install(*contributor);
+    }
+    app.set_workflow_kind(Some(bongos_workflow::landing::workflow_parser(&wiring)));
+    app.set_workflow_layers(layers);
+    assert!(app.set().has_workflow_resolver());
+    assert!(app.set().workflow_resolves("my-flow"));
+    assert!(!app.set().workflow_resolves("ghost"));
+    // The pass gives its rule context no workflow layers, so none of that is read: the pass
+    // reads nothing of this machine's disk.
     let during = run(&texts, &MachineFacts::none());
-    bongos_workflow::landing::set_resolver_dirs(previous);
     assert_eq!(before, during);
     one(&during, "pool-references", "my-flow");
 }

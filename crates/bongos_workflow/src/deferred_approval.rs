@@ -8,11 +8,13 @@
 //! in a window releases the halt through the hook instead.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::Result;
 use bongos_work_model::PersonAtKeyboard;
-use gpui::{App, Global, Task};
+use gpui::{App, Task};
 
+use crate::extensions::EngineExtensions;
 use crate::lifecycle::{Refusal, RefusalKind, RunId};
 
 /// Why the run (with its run directory) may not be let go on by the engine itself: `None` when it
@@ -24,25 +26,29 @@ pub type DeferredRefusal = fn(&str, &Path, &App) -> Option<String>;
 /// or the release was refused.
 pub type DeferredRelease = fn(&RunId, PersonAtKeyboard, &mut App) -> Option<Task<Result<()>>>;
 
-/// The hook of this process, when one is set.
+/// The hook of this process, when one is set, held by [`EngineExtensions::deferred_approval`].
 #[derive(Clone, Copy)]
 pub struct DeferredApprovalHook {
     refusal: DeferredRefusal,
     release: DeferredRelease,
 }
 
-impl Global for DeferredApprovalHook {}
-
 impl DeferredApprovalHook {
     /// Uses `refusal` and `release` from now on; a later call replaces them.
     pub fn set(refusal: DeferredRefusal, release: DeferredRelease, cx: &mut App) {
-        cx.set_global(Self { refusal, release });
+        EngineExtensions::update(cx, |extensions| {
+            extensions
+                .deferred_approval
+                .set(Arc::new(Self { refusal, release }))
+        });
     }
 
     /// The refusal of an engine path that would let `run` (in `run_dir`) go on while it is halted
     /// for a deferred approval.
     pub fn refuse(run: &str, run_dir: Option<&Path>, cx: &App) -> Result<(), Refusal> {
-        let (Some(hook), Some(run_dir)) = (cx.try_global::<Self>(), run_dir) else {
+        let hook = EngineExtensions::try_read(cx)
+            .and_then(|extensions| extensions.deferred_approval.get());
+        let (Some(hook), Some(run_dir)) = (hook, run_dir) else {
             return Ok(());
         };
         match (hook.refusal)(run, run_dir, cx) {
@@ -58,7 +64,7 @@ impl DeferredApprovalHook {
         person: PersonAtKeyboard,
         cx: &mut App,
     ) -> Option<Task<Result<()>>> {
-        let hook = *cx.try_global::<Self>()?;
+        let hook = *EngineExtensions::try_read(cx)?.deferred_approval.get()?;
         (hook.release)(run, person, cx)
     }
 }

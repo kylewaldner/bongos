@@ -479,11 +479,11 @@ impl Global for WindowKeys {}
 /// Registers this window process's signer of person approvals, on its key store (the system
 /// keyring, or the test store of a debug build). Call once, in a process with windows, never in
 /// the headless engine host.
-pub fn init_window(cx: &mut App) {
+pub fn init_window(hooks: &bongos_project_repo::ProjectHooks, cx: &mut App) {
     let dir = approvals_dir(paths::data_dir());
     let store = main_thread_store(process_store(cx), cx);
     if let Some(signer) = window_signer(store, dir, cx) {
-        bongos_project_repo::ApprovalSigners::set(signer);
+        hooks.approval_signer.set(signer);
     }
 }
 

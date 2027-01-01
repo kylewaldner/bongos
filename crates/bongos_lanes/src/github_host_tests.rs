@@ -1571,25 +1571,25 @@ fn a_hosted_file_that_does_not_parse_is_unreadable_and_no_file_is_none() {
     ));
 }
 
-static SPREAD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn reading_the_hosted_file_sets_and_clears_the_spread_limit() {
     use crate::github_host::settings_of_file_placed;
-    use bongos_workflow::fan_placement::spread_limit;
-    let _held = SPREAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let wiring = bongos_workflow::extensions::EngineWiring::new();
     let parsed = HostedSettings::parse("schema = 1\n").unwrap();
     let (max_branches, setting) = parsed.spread_limit();
-    assert!(settings_of_file_placed(Some("schema = 1\n"), false).is_some());
-    let limit = spread_limit().expect("a file sets the limit");
+    assert!(settings_of_file_placed(Some("schema = 1\n"), false, &wiring).is_some());
+    let limit = wiring.spread_limit().expect("a file sets the limit");
     assert_eq!(limit.max_branches, max_branches);
     assert_eq!(limit.setting, setting);
-    assert_eq!(settings_of_file_placed(None, false), Some(None));
-    assert_eq!(spread_limit(), None);
-    settings_of_file_placed(Some("schema = 1\n"), false);
-    assert!(spread_limit().is_some());
-    assert_eq!(settings_of_file_placed(Some("schema = [[["), false), None);
-    assert_eq!(spread_limit(), None);
+    assert_eq!(settings_of_file_placed(None, false, &wiring), Some(None));
+    assert_eq!(wiring.spread_limit(), None);
+    settings_of_file_placed(Some("schema = 1\n"), false, &wiring);
+    assert!(wiring.spread_limit().is_some());
+    assert_eq!(
+        settings_of_file_placed(Some("schema = [[["), false, &wiring),
+        None
+    );
+    assert_eq!(wiring.spread_limit(), None);
 }
 
 #[test]
@@ -1618,6 +1618,7 @@ fn a_spread_branch_is_held_to_the_hosted_fan_job_minutes() {
         )
     };
     assert_eq!(FIXTURE.matches(ROUTE).count(), 1);
+    let wiring = bongos_workflow::extensions::EngineWiring::new();
     // The messages about the branch's max_minutes under the context read from the settings.
     let refusals = |minutes: u32| -> Vec<String> {
         let text = FIXTURE.replacen(ROUTE, "routes = [{ to = [\"lint\"], spread = true }]", 1)
@@ -1626,7 +1627,7 @@ fn a_spread_branch_is_held_to_the_hosted_fan_job_minutes() {
             fan_out_checks: true,
             ..WorkflowsSettings::default()
         };
-        let mut context = settings.validation_context();
+        let mut context = settings.validation_context(&wiring);
         assert!(context.spread_kinds);
         context.files = FILES.iter().map(|file| file.to_string()).collect();
         context.mcp_servers =
@@ -1638,18 +1639,9 @@ fn a_spread_branch_is_held_to_the_hosted_fan_job_minutes() {
             .collect()
     };
 
-    let _held = SPREAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    // Clears the process-global spread limit however the test ends.
-    struct ResetSpreadLimit;
-    impl Drop for ResetSpreadLimit {
-        fn drop(&mut self) {
-            settings_of_file_placed(None, false);
-        }
-    }
-    let _reset = ResetSpreadLimit;
     let hosted = "schema = 1\n[fan]\njob_minutes = 180\n";
     assert!(matches!(
-        settings_of_file_placed(Some(hosted), false),
+        settings_of_file_placed(Some(hosted), false, &wiring),
         Some(Some(_))
     ));
     assert_eq!(refusals(150), Vec::<String>::new());
@@ -1661,7 +1653,7 @@ fn a_spread_branch_is_held_to_the_hosted_fan_job_minutes() {
     );
 
     // With no file only the user ceiling applies.
-    assert_eq!(settings_of_file_placed(None, false), Some(None));
+    assert_eq!(settings_of_file_placed(None, false, &wiring), Some(None));
     assert_eq!(refusals(200), Vec::<String>::new());
     let over = refusals(400);
     assert_eq!(over.len(), 1, "{over:?}");
@@ -4043,8 +4035,7 @@ fn the_pass_view_shows_the_waits_of_the_plan() {
 #[test]
 fn the_job_budget_sets_the_spread_limit_and_the_fan_cap() {
     use crate::github_host::{fan_out_of, settings_of_file_placed, spread_limit_of};
-    use bongos_workflow::fan_placement::spread_limit;
-    let _held = SPREAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let wiring = bongos_workflow::extensions::EngineWiring::new();
     let text = "schema = 1\n[caps]\nhosted_jobs = 40\n";
     let settings = HostedSettings::parse(text).unwrap();
 
@@ -4057,10 +4048,10 @@ fn the_job_budget_sets_the_spread_limit_and_the_fan_cap() {
     );
     assert_eq!(fan_out_of(&settings, false), settings.caps.fan_out);
 
-    settings_of_file_placed(Some(text), true);
-    assert_eq!(spread_limit().unwrap().max_branches, 16);
-    settings_of_file_placed(Some(text), false);
-    assert_eq!(spread_limit().unwrap().max_branches, written);
+    settings_of_file_placed(Some(text), true, &wiring);
+    assert_eq!(wiring.spread_limit().unwrap().max_branches, 16);
+    settings_of_file_placed(Some(text), false, &wiring);
+    assert_eq!(wiring.spread_limit().unwrap().max_branches, written);
 }
 
 /// A store that holds a pass record (when it has one) and counts its reads.

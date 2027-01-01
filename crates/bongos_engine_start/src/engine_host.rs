@@ -33,8 +33,7 @@ use bongos_engine_protocol::exit::ExitClass;
 use bongos_lanes::LanesSettings;
 use bongos_net::ProxySettings;
 use bongos_project_repo::{
-    AuthoritySettings, ClientKind, Git, Location, RepositoryLocations, StateApplyHooks, StateStore,
-    StateWriter,
+    AuthoritySettings, ClientKind, Git, Location, RepositoryLocations, StateStore, StateWriter,
 };
 use bongos_shell_env::{
     CaptureDriver, EnvSink, LoginShellDriver, ProcessEnv, ServiceHooks, StartEnv,
@@ -49,6 +48,8 @@ use release_channel::{AppCommitSha, AppVersion};
 use reqwest_client::ReqwestClient;
 use settings::{Settings, SettingsStore};
 use util::rotating_log::RotatingLogFile;
+
+use crate::engine_parts::{self, EngineInputs, EngineRole, HostInputs, RoleInputs};
 
 /// The name of the program that runs the engine host, as its messages name it.
 static PROGRAM: OnceLock<String> = OnceLock::new();
@@ -332,6 +333,7 @@ fn init_engine(
     fs: Arc<RealFs>,
     locations: Option<PathBuf>,
     custom_data_dir: bool,
+    project_hooks: Arc<bongos_project_repo::ProjectHooks>,
     runner: Option<&RunnerProfile>,
     cx: &mut App,
 ) {
@@ -360,55 +362,21 @@ fn init_engine(
         exit.exit();
     }
     <dyn Fs>::set_global(fs.clone(), cx);
-    bongos_approvals::watch(cx);
-    let mut dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
-    dirs.locations = locations;
-    // The headless engine runs the refreshes of a remote authority's cache, which deliver the
-    // remote inbox items into this maildir.
-    bongos_inbox_engine::init_engine(bongos_inbox_engine::InboxDirs::new(&dirs.root));
-    bongos_work::init(fs, dirs, cx);
-    bongos_workflow::init(cx);
-    // The nodes this host launches reach its own MCP server (`mcp-<host pid>.sock`), so
-    // their outcome reports go to the engine that runs them.
-    bongos_mcp::init_headless(
-        bongos_mcp::McpDirs {
-            data_dir: paths::data_dir().clone(),
-            custom_data_dir,
+    let mut work_dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
+    work_dirs.locations = locations;
+    engine_parts::init(
+        EngineInputs {
+            fs,
+            work_dirs,
+            mcp: bongos_mcp::McpDirs {
+                data_dir: paths::data_dir().clone(),
+                custom_data_dir,
+            },
+            project_hooks,
+            role: RoleInputs::Host(HostInputs),
         },
         cx,
     );
-    bongos_checks::init(cx);
-    bongos_lanes::init(cx);
-    bongos_notify::init(cx);
-    bongos_notify::set_presence_provider(
-        cx,
-        Box::new(|cx| bongos_notify::Presence::Host {
-            window_clients: bongos_engine_host::WriterHosts::notifications(cx)
-                .iter()
-                .map(bongos_engine_host::HostNotifications::window_clients)
-                .sum(),
-        }),
-    );
-    bongos_notify::set_forwarder(
-        cx,
-        Box::new(|event, cx| {
-            for notifications in bongos_engine_host::WriterHosts::notifications(cx) {
-                notifications.broadcast(event.clone());
-            }
-        }),
-    );
-    bongos_hosted_setup::init(cx);
-    bongos_graph::init(cx);
-    bongos_pools::init(cx);
-    bongos_lanes::group_jobs::init(cx);
-    bongos_project_profile::init(cx);
-    crate::cache_facts::init(cx);
-    crate::project_check::init(cx);
-    bongos_unattended::init(cx);
-    bongos_supervision::init(cx);
-    bongos_supervision::init_writer(false, Arc::new(bongos_core::time::SystemClock), cx);
-    bongos_engine_host::init(cx);
-    bongos_authority::init(cx);
 }
 
 /// Ends the start from a checkout: each line on standard error, then the exit code.
@@ -423,13 +391,15 @@ fn exit_checkout(exit: CheckoutExit) -> ! {
 /// checkout at `checkout` and never returns. The checkout's `main` says the project's authority;
 /// what it lacks ends the process with [`checkout::NOT_READY_EXIT_CODE`] before any work is
 /// taken (see [`bongos_engine_host::checkout`]). `custom_data_dir` says the data directory was
-/// given with `--user-data-dir`. `program_name` is how the messages name the program.
+/// given with `--user-data-dir`. `project_hooks` is the context the binary made before it
+/// initialized approvals. `program_name` is how the messages name the program.
 /// `start_env` is the environment the process was started with, for the shell environment
 /// service.
 pub fn run_checkout(
     program_name: &str,
     checkout: PathBuf,
     custom_data_dir: bool,
+    project_hooks: Arc<bongos_project_repo::ProjectHooks>,
     start_env: StartEnv,
 ) -> ! {
     let app_version = init_process(program_name);
@@ -479,6 +449,7 @@ pub fn run_checkout(
             fs,
             Some(prepared.record),
             custom_data_dir,
+            project_hooks,
             runner.as_ref(),
             cx,
         );
@@ -499,6 +470,7 @@ pub fn run(
     project_id: String,
     mode: Mode,
     custom_data_dir: bool,
+    project_hooks: Arc<bongos_project_repo::ProjectHooks>,
     start_env: StartEnv,
 ) -> ! {
     let app_version = init_process(program_name);
@@ -516,6 +488,7 @@ pub fn run(
             fs,
             locations.clone(),
             custom_data_dir,
+            project_hooks,
             None,
             cx,
         );
@@ -731,6 +704,11 @@ fn host(location: Location, checkout: Option<String>, cx: &mut App) {
     let project_id = location.id.clone();
     let project_id = project_id.as_str();
     init_log(project_id, cx);
+    // The engine's start logged this line before the log opened.
+    log::info!(
+        "{}",
+        engine_parts::started_line(EngineRole::Host, engine_parts::started(cx))
+    );
     // The location is known only here, so the pin line is written here, right after the first.
     if let Some(pin) = project_pin(&location) {
         write_start_lines(
@@ -756,9 +734,10 @@ fn host(location: Location, checkout: Option<String>, cx: &mut App) {
         host_log_path(paths::logs_dir(), project_id),
     );
     options.moving_timeout = start_timeout;
+    let project_hooks = bongos_project_repo::project_hooks(cx).unwrap_or_default();
     let writer = match take_host_writer(
         &location,
-        StateApplyHooks::global(),
+        &project_hooks,
         options,
         start_timeout,
         cx.background_executor().clone(),
@@ -874,7 +853,9 @@ fn serve_when_ready(repo: bongos_project_repo::ProjectRepo, system: &str, cx: &m
     let opened = match repo.authority(engine, &settings) {
         Ok(opened) => opened,
         Err(error) => {
-            bongos_inbox_engine::remote::RemoteInboxes::global().close(&id);
+            if let Some(inboxes) = bongos_inbox_engine::remote::RemoteInboxes::global(cx) {
+                inboxes.close(&id);
+            }
             not_ready(checkout::open_refused(&id, system, &error))
         }
     };
@@ -882,11 +863,13 @@ fn serve_when_ready(repo: bongos_project_repo::ProjectRepo, system: &str, cx: &m
     // With `github_lanes.enabled` on, it also publishes the items made after the first publish.
     let publish_after_complete = bongos_project_repo::GithubLanesSettings::try_get(cx)
         .is_some_and(|settings| settings.enabled);
-    if let Err(error) = bongos_inbox_engine::remote::RemoteInboxes::global().open(
-        &repo,
-        cx.background_executor().clone(),
-        publish_after_complete,
-    ) {
+    if let Some(inboxes) = bongos_inbox_engine::remote::RemoteInboxes::global(cx)
+        && let Err(error) = inboxes.open(
+            &repo,
+            cx.background_executor().clone(),
+            publish_after_complete,
+        )
+    {
         log::warn!("{id}: the remote inbox is not open: {error:#}");
     }
     let env = checkout::process_environment();

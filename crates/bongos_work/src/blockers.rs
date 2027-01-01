@@ -11,7 +11,7 @@ use bongos_work_model::groups::branch_group_of;
 use bongos_work_model::rules::Place;
 use bongos_work_model::store::{Task, WorkTree};
 
-pub use bongos_work_engine::blockers_engine::{BlockerSource, BlockerSources, Standing};
+pub use bongos_work_engine::{BlockerSource, BlockerSources, Standing};
 
 use crate::wait_arrival::ItemArrival;
 

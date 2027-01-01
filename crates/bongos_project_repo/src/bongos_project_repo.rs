@@ -38,6 +38,7 @@ mod moves;
 mod outcome;
 mod peer;
 mod pins;
+mod project_hooks;
 mod project_values;
 mod protected;
 mod quick_edit;
@@ -78,14 +79,14 @@ pub use approval_audit::{
     ROOT_CHANGED_SINCE_FIRST_LANDING,
 };
 pub use authority::{
-    AUTHORITY_NAMESPACE, AfterRefresh, AfterRefreshHooks, AuthorityDropped, AuthorityDroppedHooks,
-    AuthorityFactory, AuthorityOpen, AuthoritySystem, AuthoritySystems, BackupMode, Decision,
-    EngineEnvironment, FetchedMain, Fresh, HandoffBundle, HandoffSide, LOCAL_RECORD_PREFIX,
-    LandingRoute, LedgerAppend, LedgerRead, LocalAuthority, MergedRequest, Missing,
-    REMOTE_REFS_BACKUP_OFF, RecordWrite, RefreshReport, RemoteLanding, RemoteLock, RemoteLockGuard,
-    RemoteMain, RemoteRestore, RequestToSend, RetryWaiter, SOURCE_FACTS_KEY, SentRequest,
-    SharedLocks, SharedState, SharedWrites, StateError, SwapOutcome, Swapped, Versioned,
-    WeakProjectRepo, fresh_read_provenance, local_record_key, swap_with_retry,
+    AUTHORITY_NAMESPACE, AfterRefresh, AuthorityDropped, AuthorityFactory, AuthorityOpen,
+    AuthoritySystem, AuthoritySystems, BackupMode, Decision, EngineEnvironment, FetchedMain, Fresh,
+    HandoffBundle, HandoffSide, LOCAL_RECORD_PREFIX, LandingRoute, LedgerAppend, LedgerRead,
+    LocalAuthority, MergedRequest, Missing, REMOTE_REFS_BACKUP_OFF, RecordWrite, RefreshReport,
+    RemoteLanding, RemoteLock, RemoteLockGuard, RemoteMain, RemoteRestore, RequestToSend,
+    RetryWaiter, SOURCE_FACTS_KEY, SentRequest, SharedLocks, SharedState, SharedWrites, StateError,
+    SwapOutcome, Swapped, Versioned, WeakProjectRepo, fresh_read_provenance, local_record_key,
+    swap_with_retry,
 };
 pub use authority_settings::{
     AuthoritySettings, DEFAULT_FRESH_SECONDS, DEFAULT_MAX_WRITES_PER_MINUTE,
@@ -141,7 +142,7 @@ pub use github_lanes_settings::{
 pub use grants::APPROVAL_GRANTS_NAMESPACE;
 pub use history::{AuthorFilter, EndedState, HistoryEntry, HistoryFilter, MAX_HISTORY_DAYS};
 pub use host_boundary::HostBoundary;
-pub use integrity::{ApprovalSigners, ApprovalVerifiers, NeedsSignature};
+pub use integrity::NeedsSignature;
 pub use landing::{
     COMPATIBILITY_SAFE_LINE, COMPATIBILITY_STOP_LINE, DEFAULT_SECRET_PATTERNS, LANDED_ON_REMOTE,
     LANDING_ABANDONED, LANDING_LOCK_HELD_BY, LandMode, LandOptions, LandRequest, LandingEvent,
@@ -165,6 +166,9 @@ pub use moves::{MOVE_CLAIMS_NAMESPACE, MOVES_NAMESPACE, MovePhase, MoveRecord, M
 pub use outcome::{CheckFailure, LandingEnd, LandingRefusal, LandingWait, MASTER_MOVED_PREFIX};
 pub use peer::{ClientKind, PeerIdentity, peer_identity};
 pub use pins::PinGuard;
+pub use project_hooks::{
+    ProjectHooks, extend_unique, project_hooks, project_hooks_or_install, set_project_hooks,
+};
 pub use project_values::{
     OVERRIDABLE_PROJECT_KEYS, ProjectValue, ProjectValueOverride, ProjectValueOverrides,
     SNAPSHOT_INTERVAL_KEY, STATE_RETRY_BASE_DELAY_KEY, STATE_RETRY_MAX_DELAY_KEY,
@@ -180,10 +184,7 @@ pub use record_checks::{
     RECORD_APPENDS_NAMESPACE, RECORD_CHANGED, RECORD_CONFINED_CHECK, RECORD_UNCHANGED_CHECK,
     RECORDS_BY_APPEND_CHECK, RecordAppend,
 };
-pub use registries::{
-    ActivitySource, ActivitySources, MachineRecordSource, MachineRecordSources, StateExporter,
-    StateExporters, remove_files,
-};
+pub use registries::{ActivitySource, MachineRecordSource, StateExporter, remove_files};
 pub use remove::{
     LostItem, LostKind, Part, PartAction, PartKind, Refusal, RemovalInProgress, RemovePlan,
     RemoveReport, RemoveRequest, fingerprint, human_size, render_listing, render_report,
@@ -199,7 +200,7 @@ pub use restore::{
 };
 pub use rules::{
     Contributor, InstalledRules, OpenProject, OpenProjects, RuleContext, install_contributor,
-    installed_rules, set_open_projects, set_workflow_layers,
+    installed_rules, set_open_projects, set_workflow_kind, set_workflow_layers,
 };
 pub use script_check::ScriptCheck;
 pub use settings::ProjectRepositorySettings;
@@ -213,7 +214,9 @@ pub use state::{
     StateRead, StateReader, StateStore, StateTx, StateWriter, VERIFIED_COMMIT_KEY,
 };
 pub use state_branch::{SNAPSHOT_INDEX_FILE, state_ref};
-pub use state_hooks::{StateApplyChange, StateApplyHook, StateApplyHooks, TaskTouch};
+pub use state_hooks::{
+    StateApplyChange, StateApplyHook, StateApplyHooks, StateApplyHooksExt, TaskTouch,
+};
 pub use state_ops::{SETTABLE_FIELDS, StateOp};
 pub use tree_checks::{
     OwnedTreeFiles, RULES as BUILTIN_RULES, TreeCheck, TreeCheckFn, TreeFiles, contribute_builtins,
@@ -292,6 +295,8 @@ mod moves_tests;
 mod outcome_tests;
 #[cfg(test)]
 mod peer_tests;
+#[cfg(test)]
+mod project_hooks_tests;
 #[cfg(test)]
 mod project_values_tests;
 #[cfg(test)]

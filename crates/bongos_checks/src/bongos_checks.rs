@@ -126,19 +126,7 @@ pub use workflow_node::{ChecksNode, ChecksNodeStatus, NodeJob, node_result};
 /// registry, `flaky_file`).
 /// Runs before any project opens: the first state writer seals the registry of state hooks.
 pub fn init(cx: &mut gpui::App) {
-    use ::settings::Settings as _;
-    TaskChecksSettings::register(cx);
-    owed::register_hook(cx);
-    holds::init(cx);
-    exporter::ChecksExporter::register();
-    definitions::register(cx);
-    let engine = ChecksEngine::install(ChecksEngine::for_app(cx), cx);
-    decider::init(engine.clone(), cx);
-    completion::register(cx);
-    landing::register(&engine, cx);
-    flaky_guard::register(&engine, cx);
-    workflow_node::ChecksNode::register(&engine, cx);
-    run_section::ChecksRunSection::register(&engine, cx);
+    let engine = init_with(cx, |engine, cx| landing::register(engine, cx));
     // What a crash left in the scratch folder goes at load. The parts it left running go as the
     // decider (started above) follows each project's store: `ChecksEngine::follow_project`.
     if let Ok(git) = bongos_project_repo::Git::locate() {
@@ -147,6 +135,36 @@ pub fn init(cx: &mut gpui::App) {
             .update(cx, |engine, cx| engine.sweep_scratch(git, cx))
             .detach();
     }
+}
+
+/// [`init`] without what it keeps for the whole process: the `check` landing kind, whose job
+/// channel and copy of `task_checks.enabled` are set once per process ([`landing::register`]),
+/// and the sweep of the scratch folder. A test app registers the rest with it, so no test changes
+/// what another reads.
+pub fn init_for_test_app(cx: &mut gpui::App) {
+    init_with(cx, |_, _| {});
+}
+
+/// The registrations of [`init`], with `landing` registering the `check` landing kind where
+/// [`init`] does.
+fn init_with(
+    cx: &mut gpui::App,
+    landing: impl FnOnce(&gpui::Entity<ChecksEngine>, &mut gpui::App),
+) -> gpui::Entity<ChecksEngine> {
+    use ::settings::Settings as _;
+    TaskChecksSettings::register(cx);
+    owed::register_hook(cx);
+    holds::init(cx);
+    exporter::ChecksExporter::register(&bongos_project_repo::project_hooks_or_install(cx));
+    definitions::register(cx);
+    let engine = ChecksEngine::install(ChecksEngine::for_app(cx), cx);
+    decider::init(engine.clone(), cx);
+    completion::register(cx);
+    landing(&engine, cx);
+    flaky_guard::register(&engine, cx);
+    workflow_node::ChecksNode::register(&engine, cx);
+    run_section::ChecksRunSection::register(&engine, cx);
+    engine
 }
 
 #[cfg(test)]

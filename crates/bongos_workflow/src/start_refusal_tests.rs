@@ -234,8 +234,10 @@ fn with_the_setting_off_or_no_policy_a_refused_start_ends_as_before(cx: &mut Tes
         assert_eq!(runs_made(&world), 0);
         // The next settings test sets the policy afresh.
         cx.update(|cx| {
-            cx.set_global(StartRefusalPolicy::default());
-            cx.set_global(StartPreflights::default());
+            crate::EngineExtensions::update(cx, |extensions| {
+                extensions.start_refusal.take();
+                extensions.start_preflights = bongos_registry::Registry::new();
+            });
         });
     }
 }
@@ -254,7 +256,11 @@ fn runs_another_source_checks_never_reach_the_policy(cx: &mut TestAppContext) {
         let state = linked.engine.lifecycle().state(&run).unwrap();
         assert!(state.env_waits.is_empty(), "{started_by:?}");
         assert_eq!(runs_made(&world), 1, "{started_by:?}");
-        cx.update(|cx| cx.set_global(StartPreflights::default()));
+        cx.update(|cx| {
+            crate::EngineExtensions::update(cx, |extensions| {
+                extensions.start_preflights = bongos_registry::Registry::new();
+            })
+        });
     }
 }
 

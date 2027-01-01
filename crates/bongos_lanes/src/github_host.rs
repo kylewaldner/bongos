@@ -686,7 +686,7 @@ fn watch_hosted_settings(repo: &ProjectRepo, cx: &mut App) {
     cx.spawn(async move |cx| {
         use futures::StreamExt as _;
         while events.next().await.is_some() {
-            let read = hosted_settings_readable(&repo, job_budget_async(&cx)).await;
+            let read = hosted_settings_readable(&repo, hosted_read_async(&cx)).await;
             cx.update(|cx| hosted_settings_read_kept(&project, read, cx));
         }
     })
@@ -695,8 +695,8 @@ fn watch_hosted_settings(repo: &ProjectRepo, cx: &mut App) {
 
 /// The hosted settings of `repo` at the commit it shows; `None` when there are none or they
 /// cannot be read.
-async fn hosted_settings_shown(repo: &ProjectRepo, budget: bool) -> Option<HostedSettings> {
-    hosted_settings_readable(repo, budget).await.flatten()
+async fn hosted_settings_shown(repo: &ProjectRepo, read: HostedRead) -> Option<HostedSettings> {
+    hosted_settings_readable(repo, read).await.flatten()
 }
 
 /// The hosted settings of `repo` at the commit it shows: `Some(None)` when the project has none,
@@ -704,12 +704,12 @@ async fn hosted_settings_shown(repo: &ProjectRepo, budget: bool) -> Option<Hoste
 /// the observers keep the last good settings rather than lose the engine-only secrets.
 async fn hosted_settings_readable(
     repo: &ProjectRepo,
-    budget: bool,
+    read: HostedRead,
 ) -> Option<Option<HostedSettings>> {
     let commit = repo.shown_commit().await.ok()?.0;
     let path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
     let text = file_at(repo, &commit, &path).await.ok()?;
-    settings_of_file_placed(text.as_deref(), budget)
+    settings_of_file_placed(text.as_deref(), read.budget, &read.wiring)
 }
 
 /// Whether `github_lanes.job_budget` is on; on when no settings are registered, as the default
@@ -720,6 +720,22 @@ pub fn job_budget(cx: &App) -> bool {
 
 pub(crate) fn job_budget_async(cx: &gpui::AsyncApp) -> bool {
     cx.update(|cx| job_budget(cx))
+}
+
+/// What reading the hosted settings needs from the app: whether the job budget is on, and the
+/// engine wiring that takes the spread limit the file gives.
+pub(crate) struct HostedRead {
+    budget: bool,
+    wiring: std::sync::Arc<bongos_workflow::extensions::EngineWiring>,
+}
+
+pub(crate) fn hosted_read_async(cx: &gpui::AsyncApp) -> HostedRead {
+    cx.update(|cx| HostedRead {
+        budget: job_budget(cx),
+        wiring: bongos_workflow::extensions::EngineExtensions::update(cx, |extensions| {
+            extensions.wiring.clone()
+        }),
+    })
 }
 
 /// The settings that shape the plan [`load`] builds, read together from `github_lanes`: the job
@@ -789,6 +805,7 @@ pub(crate) fn fan_out_of(settings: &HostedSettings, budget: bool) -> u32 {
 pub(crate) fn settings_of_file_placed(
     text: Option<&str>,
     budget: bool,
+    wiring: &bongos_workflow::extensions::EngineWiring,
 ) -> Option<Option<HostedSettings>> {
     let read = settings_of_file(text);
     let limit = read.as_ref().and_then(Option::as_ref).map(|settings| {
@@ -799,7 +816,7 @@ pub(crate) fn settings_of_file_placed(
             work_minutes: Some((settings.fan.job_minutes, "fan.job_minutes".to_string())),
         }
     });
-    bongos_workflow::fan_placement::set_spread_limit(limit);
+    wiring.set_spread_limit(limit);
     read
 }
 
@@ -931,7 +948,7 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             bail!(AUTHORITY_REFUSAL);
         }
         let project = repo.location().id.clone();
-        let read = hosted_settings_readable(&repo, job_budget_async(&cx)).await;
+        let read = hosted_settings_readable(&repo, hosted_read_async(&cx)).await;
         cx.update(|cx| {
             hosted_settings_read_kept(&project, read, cx);
             watch_hosted_settings(&repo, cx);
@@ -1977,7 +1994,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
         {
             tasks.push(ahead.task.clone());
         }
-        let settings = hosted_settings_shown(&repo, job_budget_async(&cx))
+        let settings = hosted_settings_shown(&repo, hosted_read_async(&cx))
             .await
             .unwrap_or_default();
         let project = repo.location().id.clone();
@@ -2332,7 +2349,7 @@ fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Valu
             }
             None => None,
         };
-        let interval = hosted_settings_shown(&repo, job_budget_async(&cx))
+        let interval = hosted_settings_shown(&repo, hosted_read_async(&cx))
             .await
             .unwrap_or_default()
             .timing
@@ -2794,7 +2811,7 @@ fn evidence_write(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Resul
     let executor = cx.background_executor().clone();
     cx.spawn(async move |cx| {
         // Off does nothing: the setting is read before the authority or the remote is.
-        let healing = hosted_settings_shown(&repo, job_budget_async(&cx))
+        let healing = hosted_settings_shown(&repo, hosted_read_async(&cx))
             .await
             .unwrap_or_default()
             .self_healing;
@@ -2893,7 +2910,7 @@ fn runs_of_lane(
 fn healing(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
     let kind = payload["kind"].as_str().map(str::to_string);
     cx.spawn(async move |cx| {
-        let enabled = hosted_settings_shown(&repo, job_budget_async(&cx))
+        let enabled = hosted_settings_shown(&repo, hosted_read_async(&cx))
             .await
             .unwrap_or_default()
             .self_healing
@@ -4708,7 +4725,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             system.settled().await;
         }
         let project = repo.location().id.clone();
-        let settings = hosted_settings_shown(&repo, job_budget_async(&cx)).await;
+        let settings = hosted_settings_shown(&repo, hosted_read_async(&cx)).await;
         cx.update(|cx| {
             hosted_settings_read(&project, settings, cx);
             watch_hosted_settings(&repo, cx);

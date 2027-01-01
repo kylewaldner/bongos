@@ -187,7 +187,7 @@ fn the_shipped_set_has_its_definitions_and_every_file_belongs_to_one() {
 #[test]
 fn every_shipped_definition_validates_clean_against_an_empty_mcp_set() {
     let (_temp, dirs) = shipped_dir_on_disk();
-    let report = validate_definitions(&dirs, None).unwrap();
+    let report = validate_definitions(&dirs, None).expect("the definitions are readable");
     assert_eq!(
         report.definitions.len(),
         TEMPLATES.len() + DISPATCHERS.len() + LANDING_WORKFLOWS.len() + PROJECT_WORKFLOWS.len()
@@ -742,7 +742,7 @@ fn new_from_a_template_copies_every_file_and_renames_the_workflow() {
         profile: Some(profile),
         ..LayerDirs::default()
     };
-    let report = validate_definitions(&dirs, None).unwrap();
+    let report = validate_definitions(&dirs, None).expect("the definitions are readable");
     assert_eq!(report.error_count(), 0, "{}", report.render());
     assert_eq!(report.warning_count(), 0, "{}", report.render());
 }
@@ -784,7 +784,7 @@ fn the_shipped_lanes_dispatcher_validates_and_is_no_template() {
         "workflow: new never copies a dispatcher"
     );
     let (_temp, dirs) = shipped_dir_on_disk();
-    let report = validate_definitions(&dirs, Some("lanes")).unwrap();
+    let report = validate_definitions(&dirs, Some("lanes")).expect("the definitions are readable");
     assert_eq!(report.error_count(), 0, "{}", report.render());
     assert_eq!(report.warning_count(), 0, "{}", report.render());
 }
@@ -833,7 +833,8 @@ fn the_shipped_graph_edit_review_validates_reads_only_the_landing_and_ends_in_sh
         .collect()
     );
     let (_temp, dirs) = shipped_dir_on_disk();
-    let report = validate_definitions(&dirs, Some(REVIEW_GRAPH_EDIT)).unwrap();
+    let report =
+        validate_definitions(&dirs, Some(REVIEW_GRAPH_EDIT)).expect("the definitions are readable");
     assert_eq!(report.error_count(), 0, "{}", report.render());
     assert_eq!(report.warning_count(), 0, "{}", report.render());
 
@@ -906,7 +907,8 @@ fn the_shipped_rebalancer_validates_and_revises_once_before_it_is_stuck() {
         Some("plan")
     );
     let (_temp, dirs) = shipped_dir_on_disk();
-    let report = validate_definitions(&dirs, Some(REBALANCE)).unwrap();
+    let report =
+        validate_definitions(&dirs, Some(REBALANCE)).expect("the definitions are readable");
     assert_eq!(report.error_count(), 0, "{}", report.render());
     assert_eq!(report.warning_count(), 0, "{}", report.render());
 
@@ -1003,7 +1005,8 @@ fn a_project_layer_rebalance_overrides_the_shipped_one() {
         resolved.overrides,
         [bongos_workflow_model::layers::Layer::Shipped]
     );
-    let report = validate_definitions(&dirs, Some(REBALANCE)).unwrap();
+    let report =
+        validate_definitions(&dirs, Some(REBALANCE)).expect("the definitions are readable");
     assert_eq!(report.error_count(), 0, "{}", report.render());
 }
 
@@ -1097,7 +1100,7 @@ fn the_progress_report_prompt_is_the_summary_and_the_ask_and_the_node_has_no_too
 fn the_heal_definition_names_its_tiers_and_reads_every_result_from_a_fenced_block() {
     use bongos_workflow_model::definition::{NodeKind, ResultMode};
     let (_temp, dirs) = shipped_dir_on_disk();
-    let report = validate_definitions(&dirs, None).unwrap();
+    let report = validate_definitions(&dirs, None).expect("the definitions are readable");
     assert_eq!(report.error_count(), 0, "{}", report.render());
     let shipped = PROJECT_WORKFLOWS
         .iter()
@@ -1210,7 +1213,8 @@ fn update_group_run() -> FakeRunner {
 #[test]
 fn the_shipped_update_group_validates_and_ends_in_its_give_back() {
     let (_temp, dirs) = shipped_dir_on_disk();
-    let report = validate_definitions(&dirs, Some(crate::shipped::UPDATE_GROUP)).unwrap();
+    let report = validate_definitions(&dirs, Some(crate::shipped::UPDATE_GROUP))
+        .expect("the definitions are readable");
     assert_eq!(report.error_count(), 0, "{}", report.render());
     assert_eq!(report.warning_count(), 0, "{}", report.render());
     let definition = definition("update-group");

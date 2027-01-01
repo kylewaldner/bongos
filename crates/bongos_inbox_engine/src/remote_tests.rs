@@ -4,8 +4,8 @@ use bongos_authority::store::{RecordFile, RemoteConfig, RemoteStore, write_recor
 use bongos_inbox_model::format::{self, Item};
 use bongos_inbox_model::remote::{ITEM_FILE, PROJECT, REMOTE_ID, note_file};
 use bongos_project_repo::{
-    AuthoritySettings, Fresh, Git, Identity, LedgerAppend, LocalAuthority, Location, ProjectRepo,
-    RefSwap, StateApplyHooks, StateError, StateStore, Swapped, Versioned,
+    AuthoritySettings, Fresh, Git, Identity, LedgerAppend, LocalAuthority, Location, ProjectHooks,
+    ProjectRepo, RefSwap, StateApplyHooks, StateError, StateStore, Swapped, Versioned,
 };
 use chrono::{TimeZone as _, Utc};
 use futures::executor::block_on;
@@ -498,7 +498,6 @@ async fn a_cache_refresh_publishes_on_its_first_success_only(cx: &mut TestAppCon
         cx.executor(),
     );
     let inbox = Arc::new(machine.inbox("pc-a", 1, &state, cx));
-    let hooks: &'static AfterRefreshHooks = Box::leak(Box::new(AfterRefreshHooks::new()));
     let settings = AuthoritySettings {
         enabled: true,
         retry_default: RetryPolicy::default(),
@@ -511,10 +510,10 @@ async fn a_cache_refresh_publishes_on_its_first_success_only(cx: &mut TestAppCon
         store,
         machine.writer.clone(),
         &settings,
+        Arc::new(ProjectHooks::new()),
         cx.executor(),
     )
     .with_exporters(Vec::new())
-    .with_hooks(hooks)
     .with_added_hook(inbox.clone());
     let cache = Cache::open(config).unwrap();
 
@@ -656,11 +655,12 @@ async fn the_inbox_exporter_keeps_the_fetched_records_and_replaces_them(_cx: &mu
 async fn dropping_the_authority_of_a_project_closes_its_remote_inbox(cx: &mut TestAppContext) {
     let state = Arc::new(FakeState::default());
     let machine = Machine::new();
-    init(machine.root());
+    let hooks = Arc::new(ProjectHooks::new());
+    let inboxes = init(machine.root(), &hooks);
     let git = Git::locate().expect("git is installed").isolated();
     let repo = ProjectRepo::new(machine.location.clone(), git);
+    repo.use_hooks(hooks);
     let id = machine.location.id.clone();
-    let inboxes = RemoteInboxes::global();
 
     // An authority is open and its inbox runs.
     repo.use_authority(Arc::new(LocalAuthority::new(
@@ -888,4 +888,64 @@ async fn with_lanes_on_a_losing_absent_lease_adds_only_a_note(cx: &mut TestAppCo
     assert_eq!(after.files.len(), 2);
     assert!(after.files.contains_key(&note_file("pc-b")) && after.files.contains_key(ITEM_FILE));
     assert!(b_inbox.marker().unwrap().items.contains(&id));
+}
+
+#[gpui::test]
+async fn two_apps_do_not_share_their_remote_inboxes(cx: &mut TestAppContext) {
+    let state = Arc::new(FakeState::default());
+    let machine = Machine::new();
+    let other = Machine::new();
+    let hooks_a = Arc::new(ProjectHooks::new());
+    let hooks_b = Arc::new(ProjectHooks::new());
+    let a = init(machine.root(), &hooks_a);
+    let b = init(other.root(), &hooks_b);
+    assert_ne!(*a.root.lock(), *b.root.lock());
+
+    let git = Git::locate().expect("git is installed").isolated();
+    let repo = ProjectRepo::new(machine.location.clone(), git);
+    repo.use_hooks(hooks_a);
+    let id = machine.location.id.clone();
+    repo.use_authority(Arc::new(LocalAuthority::new(
+        EngineId::new("pc-a").unwrap(),
+        Default::default(),
+    )));
+    a.inboxes
+        .lock()
+        .insert(id.clone(), Arc::new(machine.inbox("pc-a", 1, &state, cx)));
+    b.inboxes
+        .lock()
+        .insert(id.clone(), Arc::new(other.inbox("pc-a", 1, &state, cx)));
+    assert!(a.is_open(&id) && b.is_open(&id));
+
+    // Dropping the authority in the first app closes only its inbox.
+    repo.use_authority(Arc::new(LocalAuthority::new(
+        EngineId::new("pc-b").unwrap(),
+        Default::default(),
+    )));
+    assert!(!a.is_open(&id));
+    assert!(b.is_open(&id));
+
+    // Closing in the second leaves the first alone.
+    a.inboxes
+        .lock()
+        .insert(id.clone(), Arc::new(machine.inbox("pc-a", 1, &state, cx)));
+    b.close(&id);
+    assert!(a.is_open(&id));
+    assert!(!b.is_open(&id));
+}
+
+#[gpui::test]
+async fn installing_twice_in_one_app_registers_the_hooks_once(cx: &mut TestAppContext) {
+    let machine = Machine::new();
+    let hooks = Arc::new(ProjectHooks::new());
+    cx.update(|cx| {
+        install(machine.root(), &hooks, cx);
+        let first = RemoteInboxes::global(cx).expect("installed");
+        install(PathBuf::from("second"), &hooks, cx);
+        let second = RemoteInboxes::global(cx).expect("installed");
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(*first.root.lock(), Some(PathBuf::from("second")));
+    });
+    assert_eq!(hooks.after_refresh.len(), 1);
+    assert_eq!(hooks.authority_dropped.len(), 1);
 }

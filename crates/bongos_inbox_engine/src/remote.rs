@@ -17,14 +17,14 @@ use bongos_authority::github::ExecutorRetryWaiter;
 use bongos_inbox_model::maildir;
 use bongos_inbox_model::remote::{self, PUBLISHED_MARKER, Publish, PublishMarker, RemoteItem};
 use bongos_project_repo::{
-    AUTHORITY_NAMESPACE, AfterRefresh, AfterRefreshHooks, AuthorityDropped, AuthorityDroppedHooks,
-    Decision, ProjectRepo, RecordWrite, RefreshReport, RetryWaiter, SharedState, SharedWrites,
-    StateWriter, swap_with_retry,
+    AUTHORITY_NAMESPACE, AfterRefresh, AuthorityDropped, Decision, ProjectHooks, ProjectRepo,
+    RecordWrite, RefreshReport, RetryWaiter, SharedState, SharedWrites, StateWriter,
+    swap_with_retry,
 };
 use bongos_project_repo_model::authority::{EngineId, RecordKey, RetryPolicy};
 use futures::FutureExt as _;
 use futures::future::Shared;
-use gpui::{BackgroundExecutor, Task};
+use gpui::{App, BackgroundExecutor, Global, Task};
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -357,14 +357,18 @@ pub struct RemoteInboxes {
     inboxes: Mutex<BTreeMap<String, Arc<RemoteInbox>>>,
 }
 
-static GLOBAL_INBOXES: RemoteInboxes = RemoteInboxes {
-    root: Mutex::new(None),
-    inboxes: Mutex::new(BTreeMap::new()),
-};
-
 impl RemoteInboxes {
-    pub fn global() -> &'static Self {
-        &GLOBAL_INBOXES
+    fn empty() -> Self {
+        Self {
+            root: Mutex::new(None),
+            inboxes: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// The remote inboxes of this app, set by [`install`]; `None` before it.
+    pub fn global(cx: &App) -> Option<Arc<Self>> {
+        cx.try_global::<AppRemoteInboxes>()
+            .map(|inboxes| inboxes.0.clone())
     }
 
     /// Runs the inbox of `repo` after each refresh of its cache, while its authority writes the
@@ -401,7 +405,13 @@ impl RemoteInboxes {
     }
 }
 
-struct GlobalHook;
+/// The remote inboxes of one app, held by its context.
+struct AppRemoteInboxes(Arc<RemoteInboxes>);
+
+impl Global for AppRemoteInboxes {}
+
+/// The hook that runs the inbox of the project each refresh names, in one [`RemoteInboxes`].
+struct GlobalHook(Arc<RemoteInboxes>);
 
 impl AfterRefresh for GlobalHook {
     fn name(&self) -> &str {
@@ -409,11 +419,7 @@ impl AfterRefresh for GlobalHook {
     }
 
     fn after_refresh(&self, project_id: &str, report: &RefreshReport) {
-        let inbox = RemoteInboxes::global()
-            .inboxes
-            .lock()
-            .get(project_id)
-            .cloned();
+        let inbox = self.0.inboxes.lock().get(project_id).cloned();
         if let Some(inbox) = inbox {
             inbox.after_refresh(project_id, report);
         }
@@ -421,22 +427,36 @@ impl AfterRefresh for GlobalHook {
 }
 
 /// Closes the inbox of a project whose authority system is dropped.
-struct CloseOnDrop;
+struct CloseOnDrop(Arc<RemoteInboxes>);
 
 impl AuthorityDropped for CloseOnDrop {
     fn authority_dropped(&self, project_id: &str) {
-        RemoteInboxes::global().close(project_id);
+        self.0.close(project_id);
     }
 }
 
-/// Registers the global hook running [`RemoteInboxes`] with the maildir `root`, and the hook that
-/// closes a project's inbox when its authority system is dropped.
-pub fn init(root: PathBuf) {
-    let mut known = RemoteInboxes::global().root.lock();
-    if known.replace(root).is_none() {
-        AfterRefreshHooks::global().register(Arc::new(GlobalHook));
-        AuthorityDroppedHooks::global().register(Arc::new(CloseOnDrop));
+/// Makes new [`RemoteInboxes`] with the maildir `root`, and registers in `hooks` the hook running
+/// them and the hook that closes a project's inbox when its authority system is dropped.
+pub fn init(root: PathBuf, hooks: &ProjectHooks) -> Arc<RemoteInboxes> {
+    let inboxes = Arc::new(RemoteInboxes::empty());
+    *inboxes.root.lock() = Some(root);
+    hooks
+        .after_refresh
+        .push(Arc::new(GlobalHook(inboxes.clone())));
+    hooks
+        .authority_dropped
+        .push(Arc::new(CloseOnDrop(inboxes.clone())));
+    inboxes
+}
+
+/// [`init`] for this app, once: a second call only replaces the maildir root.
+pub fn install(root: PathBuf, hooks: &ProjectHooks, cx: &mut App) {
+    if let Some(inboxes) = RemoteInboxes::global(cx) {
+        *inboxes.root.lock() = Some(root);
+        return;
     }
+    let inboxes = init(root, hooks);
+    cx.set_global(AppRemoteInboxes(inboxes));
 }
 
 #[cfg(test)]

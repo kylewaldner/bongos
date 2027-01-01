@@ -1,0 +1,17 @@
+[package]
+name = "bongos_registry"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_registry.rs"
+doctest = false
+
+[dependencies]
+log.workspace = true
+parking_lot.workspace = true

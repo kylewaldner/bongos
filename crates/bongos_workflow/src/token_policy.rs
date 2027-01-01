@@ -150,11 +150,11 @@ impl TokenRefusal {
 /// [`TokenGrants::Unread`] only the default is held: a node or workflow that asks for a token by
 /// name is refused, naming why the grants were not read, unless the run's repository is in
 /// `declared` with no other token and not in `named_tokens` (what
-/// [`crate::repo_access::declared_with_named_tokens`] gives), that is with one `token` and no
+/// [`crate::extensions::EngineWiring::declared_with_named_tokens`] gives), that is with one `token` and no
 /// `tokens` table, where the statement falls back to that default. Otherwise the edits keep no
 /// token but the defaults, as [`defaults_only`] tells them apart with `declared` (the repositories
-/// [`crate::repo_access::declared`] gives). The run's repository is refused there only when it is
-/// neither in `declared` nor in `declared_names` (what [`crate::repo_access::declared_names`]
+/// [`crate::extensions::EngineWiring::declared`] gives). The run's repository is refused there only when it is
+/// neither in `declared` nor in `declared_names` (what [`crate::extensions::EngineWiring::declared_names`]
 /// gives): one declared without a token or a URL has no token to tell apart.
 pub fn node_edits(
     edits: Vec<EnvEdit>,
@@ -395,17 +395,19 @@ pub fn token_in_with_env(
 
 /// [`node_edits`] of `node` of `definition` in a run bound as `binding`: the run's edits, the
 /// grants read when the node started and the run's gate facts, with the workflow's and the node's
-/// `token` as the statements. The declared repositories are read only when the grants were not.
+/// `token` as the statements. The declared repositories are read from `wiring` only when the
+/// grants were not.
 pub fn node_edits_for(
     binding: &RunBinding,
     definition: &Definition,
     node: &str,
+    wiring: &crate::extensions::EngineWiring,
 ) -> Result<NodeEdits, TokenRefusal> {
     let (declared, declared_names, named_tokens) = match binding.setup.token_grants {
         TokenGrants::Unread(_) => (
-            crate::repo_access::declared(),
-            crate::repo_access::declared_names(),
-            crate::repo_access::declared_with_named_tokens(),
+            wiring.declared(),
+            wiring.declared_names(),
+            wiring.declared_with_named_tokens(),
         ),
         _ => (Vec::new(), Vec::new(), Vec::new()),
     };

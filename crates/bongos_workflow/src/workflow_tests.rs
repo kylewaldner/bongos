@@ -572,6 +572,14 @@ impl StartChecks for CaseChecks<'_> {
     fn mcp_exclude(&self) -> Vec<String> {
         self.inner.mcp_exclude()
     }
+
+    fn merge_method(
+        &self,
+        tree: &bongos_work_model::store::WorkTree,
+        task_id: &str,
+    ) -> Option<String> {
+        self.inner.merge_method(tree, task_id)
+    }
 }
 
 /// The runner of a [`CaseBench`]: the app's runner, over inputs of the bench's own in which each

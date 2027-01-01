@@ -164,7 +164,7 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
         heal::heal_wiring::HealContext::global(cx),
     ));
     register_heal_guard(ports.clone(), cx);
-    HealExporter::register(&switch);
+    HealExporter::register(&bongos_project_repo::project_hooks_or_install(cx), &switch);
     heal::heal_check::register_heal_check(ports, cx);
     install_roll_wiring(cx);
     heal::heal_host_command::install(Rc::new(roll_host_command), cx);

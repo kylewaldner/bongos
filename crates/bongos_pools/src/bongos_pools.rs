@@ -221,7 +221,7 @@ impl Global for Registration {}
 pub fn init(cx: &mut App) {
     // Before any project opens: the first writer seals the registry. The hooks find nothing to do
     // until a writer's triggers declare a condition.
-    trigger_conditions::register_hooks(trigger_conditions::ConditionDecls::global());
+    trigger_conditions::register_hooks(cx);
     PoolsSettings::register(cx);
     QueuesSettings::register(cx);
     TriggersSettings::register(cx);
@@ -298,8 +298,9 @@ fn sync_registration(cx: &mut App) {
         ),
         cx,
     );
-    QueuesExporter::register();
-    TriggersExporter::register();
+    let project_hooks = bongos_project_repo::project_hooks_or_install(cx);
+    QueuesExporter::register(&project_hooks);
+    TriggersExporter::register(&project_hooks);
     sync_queue_limits(&pulls, cx);
     let limits = pulls.clone();
     let following = pulls.links_flag();

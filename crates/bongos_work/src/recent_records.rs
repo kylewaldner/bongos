@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
-use bongos_project_repo::{MachineRecordSource, MachineRecordSources, is_within};
+use bongos_project_repo::{MachineRecordSource, ProjectHooks, is_within};
 use workspace::{WorkspaceDb, WorkspaceId};
 
 /// The name of the source.
@@ -72,7 +72,9 @@ impl MachineRecordSource for RecentWorkspaces {
     }
 }
 
-/// Registers the recent workspaces source with the project repository registry.
-pub fn init(db: WorkspaceDb, project_paths: ProjectPaths) {
-    MachineRecordSources::global().register(Arc::new(RecentWorkspaces::new(db, project_paths)));
+/// Registers the recent workspaces source in `hooks`.
+pub fn init(db: WorkspaceDb, project_paths: ProjectPaths, hooks: &ProjectHooks) {
+    hooks
+        .machine_record_sources
+        .push(Arc::new(RecentWorkspaces::new(db, project_paths)));
 }

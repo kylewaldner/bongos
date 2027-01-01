@@ -50,11 +50,11 @@ mod tests {
             bongos_checks::init(cx);
             bongos_lanes::init(cx);
             bongos_pools::init(cx);
+            bongos_workflow::init(cx);
             bongos_unattended::init(cx);
             bongos_project_profile::init(cx);
             bongos_supervision::init(cx);
             bongos_graph::init(cx);
-            bongos_workflow::init(cx);
             (*installed_rules(cx)).clone()
         })
     }

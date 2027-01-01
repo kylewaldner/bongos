@@ -22,7 +22,7 @@ use crate::project_values::{
     PUSH_RETRY_MAX_KEY, PUSH_RETRY_MIN_KEY, ProjectValueOverrides, RUN_RECORD_COPY_INTERVAL_KEY,
     SNAPSHOT_INTERVAL_KEY,
 };
-use crate::registries::{ActivitySource, ActivitySources, StateExporter, StateExporters};
+use crate::registries::{ActivitySource, StateExporter};
 use crate::settings::ProjectRepositorySettings;
 use crate::snapshot::{self, Secrets, Withheld};
 use crate::state::StateWriter;
@@ -348,9 +348,9 @@ pub type PushTimeout = Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
 /// The backup's part of a project's shared engine.
 pub(crate) struct BackupEngine {
     options: Mutex<BackupOptions>,
-    /// `None` reads the exporters registered in the app.
+    /// `None` reads the state exporters of the project hooks.
     exporters: Mutex<Option<Vec<Arc<dyn StateExporter>>>>,
-    /// `None` reads the overrides registered in the app.
+    /// `None` reads the overrides of the project hooks.
     overrides: Mutex<Option<Arc<ProjectValueOverrides>>>,
     /// Serializes snapshots and thinning, which both move the state branch.
     pub(crate) branch_lock: futures::lock::Mutex<()>,
@@ -365,6 +365,9 @@ pub(crate) struct BackupEngine {
     push_timeout: Mutex<Option<PushTimeout>>,
     /// `None` reads the activity sources registered in the app.
     activity: Mutex<Option<Vec<Arc<dyn ActivitySource>>>>,
+    /// The project hooks whose activity sources and state exporters this project reads; empty
+    /// until [`ProjectRepo::use_hooks`] gives the engine's.
+    pub(crate) hooks: Mutex<Arc<crate::ProjectHooks>>,
 }
 
 impl Default for BackupEngine {
@@ -380,6 +383,7 @@ impl Default for BackupEngine {
             released: AtomicBool::new(false),
             push_timeout: Mutex::new(None),
             activity: Mutex::new(None),
+            hooks: Mutex::new(Arc::new(crate::ProjectHooks::new())),
         }
     }
 }
@@ -444,7 +448,7 @@ impl ProjectRepo {
         *self.engine.backup.exporters.lock() = Some(exporters);
     }
 
-    /// Reads project values with `overrides` instead of those registered in the app.
+    /// Reads project values with `overrides` instead of those of the project hooks.
     pub fn use_value_overrides(&self, overrides: Arc<ProjectValueOverrides>) {
         *self.engine.backup.overrides.lock() = Some(overrides);
     }
@@ -499,14 +503,24 @@ impl ProjectRepo {
         *self.engine.backup.activity.lock() = Some(sources);
     }
 
-    /// The activity sources of this project: those a test set, or those registered in the app.
+    /// Makes this project read the activity sources and state exporters of `hooks` (at each use,
+    /// so ones registered later are seen). Seen by every clone.
+    pub fn use_hooks(&self, hooks: Arc<crate::ProjectHooks>) {
+        *self.engine.backup.hooks.lock() = hooks;
+    }
+
+    /// The project hooks this project reads, empty unless [`Self::use_hooks`] gave some.
+    pub fn hooks(&self) -> Arc<crate::ProjectHooks> {
+        self.engine.backup.hooks.lock().clone()
+    }
+
+    /// The activity sources of this project: those a test set, or those of the project hooks
+    /// now.
     pub fn activity_sources(&self) -> Vec<Arc<dyn ActivitySource>> {
-        self.engine
-            .backup
-            .activity
-            .lock()
-            .clone()
-            .unwrap_or_else(|| ActivitySources::global().all())
+        if let Some(sources) = self.engine.backup.activity.lock().clone() {
+            return sources;
+        }
+        self.hooks().activity_sources.snapshot().to_vec()
     }
 
     /// The push timeout of this project: the one a test set, or [`PUSH_TIMEOUT`].
@@ -519,14 +533,13 @@ impl ProjectRepo {
             .map_or_else(real_push_timeout, |timeout| timeout())
     }
 
-    /// The state exporters of this project: those a test set, or those registered in the app.
+    /// The state exporters of this project: those a test set, or those of the project hooks now,
+    /// in registration order.
     pub fn exporters(&self) -> Vec<Arc<dyn StateExporter>> {
-        self.engine
-            .backup
-            .exporters
-            .lock()
-            .clone()
-            .unwrap_or_else(|| StateExporters::global().all())
+        if let Some(exporters) = self.engine.backup.exporters.lock().clone() {
+            return exporters;
+        }
+        self.hooks().state_exporters.snapshot().to_vec()
     }
 
     /// The snapshot interval in minutes (at least one).

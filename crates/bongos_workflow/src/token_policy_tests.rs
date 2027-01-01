@@ -10,9 +10,10 @@ use bongos_project_repo_model::RepositoryToken;
 use bongos_workflow_model::{Definition, EnvEdit, parse};
 use tempfile::TempDir;
 
+use crate::extensions::EngineWiring;
 use crate::gate_policy::GateFacts;
 use crate::gate_policy_tests::{RUN, set_verified, verified_project};
-use crate::repo_access::{DeclaredOnThisThread, RepoAccess};
+use crate::repo_access::RepoAccess;
 use crate::runtime::RunBinding;
 use crate::token_policy::{
     DeclaredRepository, GrantSource, TokenGrant, TokenGrantSource, TokenGrants, TokenRefusal,
@@ -143,13 +144,14 @@ fn node_token_of_ship_pr_with_a_grant_is_ship_at_the_merge_and_work_elsewhere() 
     binding.setup.repositories = vec!["app".to_string()];
     binding.setup.gate = Some(token_facts("ship PR", "shipped"));
     binding.setup.token_grants = read_grants(vec![ship_grant("ship PR", "shipped", "h1")]);
+    let wiring = EngineWiring::new();
 
     for (node, secret, value, other) in [
         ("publish", "WORK_TOKEN", WORK_VALUE, SHIP_VALUE),
         ("wait", "WORK_TOKEN", WORK_VALUE, SHIP_VALUE),
         ("merge", "SHIP_TOKEN", SHIP_VALUE, WORK_VALUE),
     ] {
-        let tokens = node_edits_for(&binding, &definition, node).unwrap();
+        let tokens = node_edits_for(&binding, &definition, node, &wiring).unwrap();
         assert_eq!(
             tokens.chosen,
             BTreeMap::from([("app".to_string(), secret.to_string())]),
@@ -176,7 +178,18 @@ fn node_token_of_ship_pr_with_a_grant_is_ship_at_the_merge_and_work_elsewhere() 
     }
 }
 
-/// `app` as [`crate::repo_access::declared`] gives it: default `WORK_TOKEN`, other `SHIP_TOKEN`.
+/// A wiring whose declared repositories with a token are `declared`, which also knows the
+/// repositories `names` (declared without a URL or a token) and marks `named` as declaring a
+/// `tokens` table.
+fn wiring_with(declared: Vec<RepoAccess>, names: &[&str], named: &[&str]) -> EngineWiring {
+    let wiring = EngineWiring::new();
+    wiring.set_declared(declared);
+    wiring.set_ships(names.iter().map(|name| (name.to_string(), true)).collect());
+    wiring.set_named(named.iter().map(|name| name.to_string()).collect());
+    wiring
+}
+
+/// `app` as [`EngineWiring::declared`] gives it: default `WORK_TOKEN`, other `SHIP_TOKEN`.
 fn app_access() -> RepoAccess {
     RepoAccess {
         name: "app".to_string(),
@@ -195,9 +208,9 @@ fn node_token_unread_without_a_statement_keeps_only_the_default() {
     binding.setup.repositories = vec!["app".to_string()];
     binding.setup.gate = Some(token_facts("ship PR", "shipped"));
     binding.setup.token_grants = TokenGrants::Unread("not readable".to_string());
-    let _declared = DeclaredOnThisThread::new(vec![app_access()]);
+    let wiring = wiring_with(vec![app_access()], &[], &[]);
 
-    let tokens = node_edits_for(&binding, &definition, "publish").unwrap();
+    let tokens = node_edits_for(&binding, &definition, "publish", &wiring).unwrap();
     let env = applied(&tokens.edits);
     assert_eq!(env.get("GH_TOKEN").map(String::as_str), Some(WORK_VALUE));
     assert!(!env.contains_key("SHIP_PAT"), "{env:?}");
@@ -205,7 +218,7 @@ fn node_token_unread_without_a_statement_keeps_only_the_default() {
     assert_eq!(env["CARGO_TERM_COLOR"], "never");
     // A node asking for a token by name is still refused.
     assert!(matches!(
-        node_edits_for(&binding, &definition, "merge"),
+        node_edits_for(&binding, &definition, "merge", &wiring),
         Err(TokenRefusal::Unread { token, .. }) if token == "ship"
     ));
 }
@@ -248,12 +261,13 @@ fn unread_shipped_binding(root: &std::path::Path, dir: &str) -> RunBinding {
 #[test]
 fn node_token_read_shipped_merge_with_a_grant_receives_ship() {
     let root = TempDir::new().unwrap();
+    let wiring = EngineWiring::new();
     for dir in SHIPPED_MERGING {
         let definition = shipped_definition(dir);
         let mut binding = unread_shipped_binding(root.path(), dir);
         binding.setup.env = token_edits();
         binding.setup.token_grants = read_grants(vec![ship_grant(dir, "shipped", "h1")]);
-        let tokens = node_edits_for(&binding, &definition, "merge")
+        let tokens = node_edits_for(&binding, &definition, "merge", &wiring)
             .unwrap_or_else(|refusal| panic!("{dir}: {refusal}"));
         assert_eq!(
             tokens.chosen,
@@ -272,7 +286,7 @@ fn node_token_read_shipped_merge_with_a_grant_receives_ship() {
 #[test]
 fn node_token_unread_shipped_merge_of_a_single_token_repository_takes_the_default() {
     let root = TempDir::new().unwrap();
-    let _declared = DeclaredOnThisThread::new(vec![single_token_access()]);
+    let wiring = wiring_with(vec![single_token_access()], &[], &[]);
     for dir in SHIPPED_MERGING {
         let definition = shipped_definition(dir);
         let merge = definition.node("merge").expect("a merge node");
@@ -282,7 +296,7 @@ fn node_token_unread_shipped_merge_of_a_single_token_repository_takes_the_defaul
             "{dir}"
         );
         let binding = unread_shipped_binding(root.path(), dir);
-        let tokens = node_edits_for(&binding, &definition, "merge")
+        let tokens = node_edits_for(&binding, &definition, "merge", &wiring)
             .unwrap_or_else(|refusal| panic!("{dir}: {refusal}"));
         assert!(tokens.chosen.is_empty(), "{dir}: {:?}", tokens.chosen);
         let env = applied(&tokens.edits);
@@ -298,45 +312,47 @@ fn node_token_unread_shipped_merge_of_a_single_token_repository_takes_the_defaul
 #[test]
 fn node_token_unread_shipped_merge_of_a_repository_with_a_tokens_table_is_refused() {
     let root = TempDir::new().unwrap();
-    let refused = |binding: &RunBinding, definition: &Definition, dir: &str| {
-        let refusal = node_edits_for(binding, definition, "merge").unwrap_err();
-        let TokenRefusal::Unread { token, reason, .. } = &refusal else {
-            panic!("{dir}: refused as unread: {refusal:?}");
+    let refused =
+        |binding: &RunBinding, definition: &Definition, dir: &str, wiring: &EngineWiring| {
+            let refusal = node_edits_for(binding, definition, "merge", wiring).unwrap_err();
+            let TokenRefusal::Unread { token, reason, .. } = &refusal else {
+                panic!("{dir}: refused as unread: {refusal:?}");
+            };
+            assert_eq!(token, "ship", "{dir}");
+            assert!(reason.contains("not readable"), "{dir}: {reason}");
+            assert!(!refusal.to_string().contains(SHIP_VALUE), "{dir}");
         };
-        assert_eq!(token, "ship", "{dir}");
-        assert!(reason.contains("not readable"), "{dir}: {reason}");
-        assert!(!refusal.to_string().contains(SHIP_VALUE), "{dir}");
-    };
     for dir in SHIPPED_MERGING {
         let definition = shipped_definition(dir);
         let binding = unread_shipped_binding(root.path(), dir);
         // `app` declares a `tokens` table with a second token.
         {
-            let _declared = DeclaredOnThisThread::new(vec![app_access()]);
-            refused(&binding, &definition, dir);
+            let wiring = wiring_with(vec![app_access()], &[], &[]);
+            refused(&binding, &definition, dir, &wiring);
         }
         // `app` declares a `tokens` table holding only its default.
         {
-            let _declared = DeclaredOnThisThread::new(vec![single_token_access()])
-                .with_named_tokens(vec!["app".to_string()]);
-            refused(&binding, &definition, dir);
+            let wiring = wiring_with(vec![single_token_access()], &[], &["app"]);
+            refused(&binding, &definition, dir, &wiring);
         }
-        // Another declaration of `app` (the settings') has a second token.
+        // Another declaration of `app` has a second token. The wiring keeps one entry of a name
+        // from the settings, so both are given as the open projects' reads.
         {
-            let _declared = DeclaredOnThisThread::new(vec![single_token_access(), app_access()]);
-            refused(&binding, &definition, dir);
+            let wiring = EngineWiring::new();
+            wiring.set_open_declared(|| vec![single_token_access(), app_access()]);
+            refused(&binding, &definition, dir, &wiring);
         }
         // `app` is known only by name (no token or no URL), so its tokens cannot be seen.
         {
-            let _declared = DeclaredOnThisThread::with_names(Vec::new(), vec!["app".to_string()]);
-            refused(&binding, &definition, dir);
+            let wiring = wiring_with(Vec::new(), &["app"], &[]);
+            refused(&binding, &definition, dir, &wiring);
         }
         // The run's repository is not known.
         {
-            let _declared = DeclaredOnThisThread::new(vec![single_token_access()]);
+            let wiring = wiring_with(vec![single_token_access()], &[], &[]);
             let mut binding = unread_shipped_binding(root.path(), dir);
             binding.setup.gate = None;
-            refused(&binding, &definition, dir);
+            refused(&binding, &definition, dir, &wiring);
         }
     }
 }
@@ -453,14 +469,14 @@ fn node_token_unread_reads_the_repositories_declared_without_a_token() {
     binding.setup.gate = Some(facts);
     binding.setup.token_grants = TokenGrants::Unread("not readable".to_string());
     {
-        let _declared = DeclaredOnThisThread::new(vec![app_access()]);
+        let wiring = wiring_with(vec![app_access()], &[], &[]);
         assert!(matches!(
-            node_edits_for(&binding, &definition, "publish"),
+            node_edits_for(&binding, &definition, "publish", &wiring),
             Err(TokenRefusal::Unread { reason, .. }) if reason.contains("repository lib")
         ));
     }
-    let _declared = DeclaredOnThisThread::with_names(vec![app_access()], vec!["lib".to_string()]);
-    let tokens = node_edits_for(&binding, &definition, "publish").unwrap();
+    let wiring = wiring_with(vec![app_access()], &["lib"], &[]);
+    let tokens = node_edits_for(&binding, &definition, "publish", &wiring).unwrap();
     assert_unread_keeps_the_default_and_the_api_key(&tokens.edits);
 }
 
@@ -476,16 +492,14 @@ fn node_token_unread_refuses_a_repository_with_named_tokens_and_no_url() {
     binding.setup.gate = Some(facts);
     binding.setup.token_grants = TokenGrants::Unread("not readable".to_string());
     {
-        let _declared =
-            DeclaredOnThisThread::with_names(vec![app_access()], vec!["lib".to_string()])
-                .with_named_tokens(vec!["lib".to_string()]);
+        let wiring = wiring_with(vec![app_access()], &["lib"], &["lib"]);
         assert!(matches!(
-            node_edits_for(&binding, &definition, "publish"),
+            node_edits_for(&binding, &definition, "publish", &wiring),
             Err(TokenRefusal::Unread { reason, .. }) if reason.contains("repository lib")
         ));
     }
-    let _declared = DeclaredOnThisThread::with_names(vec![app_access()], vec!["lib".to_string()]);
-    assert!(node_edits_for(&binding, &definition, "publish").is_ok());
+    let wiring = wiring_with(vec![app_access()], &["lib"], &[]);
+    assert!(node_edits_for(&binding, &definition, "publish", &wiring).is_ok());
 }
 
 #[test]
@@ -570,9 +584,9 @@ fn node_token_unread_for_a_run_with_no_repository_drops_other_tokens() {
     binding.setup.repositories = Vec::new();
     binding.setup.gate = None;
     binding.setup.token_grants = TokenGrants::Unread("not readable".to_string());
-    let _declared = DeclaredOnThisThread::new(vec![app_access()]);
+    let wiring = wiring_with(vec![app_access()], &[], &[]);
 
-    let tokens = node_edits_for(&binding, &definition, "publish").unwrap();
+    let tokens = node_edits_for(&binding, &definition, "publish", &wiring).unwrap();
     assert_unread_keeps_the_default_and_the_api_key(&tokens.edits);
 }
 

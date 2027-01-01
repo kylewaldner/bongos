@@ -15,9 +15,9 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::{Author, ChangeMeta};
 use bongos_test_support::git::TempRepo;
+use bongos_work_engine::TaskStartHooks;
+use bongos_work_engine::TaskStarted;
 use bongos_work_engine::settings::Repository;
-use bongos_work_engine::start_hooks::TaskStartHooks;
-use bongos_work_engine::start_hooks::TaskStarted;
 use bongos_work_model::TaskFile;
 use futures::executor::block_on;
 use tempfile::TempDir;

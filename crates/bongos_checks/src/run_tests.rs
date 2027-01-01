@@ -132,6 +132,7 @@ impl Fixture {
             tree: self.tree.clone(),
             other_trees: Vec::new(),
             tree_kind: TreeKind::Tip,
+            protected: Default::default(),
             base: None,
             tree_key: "tree-1".to_string(),
             key_inputs: "inputs-1".to_string(),

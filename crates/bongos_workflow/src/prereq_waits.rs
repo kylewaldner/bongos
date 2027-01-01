@@ -14,27 +14,28 @@
 use std::rc::Rc;
 
 use bongos_workflow_model::{CannotArrive, NodeKey, PrereqCleared, PrereqReport, PrereqWait};
-use gpui::{App, Global};
+use gpui::App;
 
 use crate::WorkflowEngine;
+use crate::extensions::EngineExtensions;
 use crate::lifecycle::{Refusal, RunId};
 
 type GoalOf = Rc<dyn Fn(&str, &PrereqReport, &App) -> String>;
 
 /// Names the target of a prerequisite as the wait starts: its goal (and the todo's name), empty
-/// when it is not found. Called with the engine locked, so it may not lock the engine.
-#[derive(Clone)]
-pub struct PrereqGoals(GoalOf);
-
-impl Global for PrereqGoals {}
+/// when it is not found. Called with the engine locked, so it may not lock the engine. Held by
+/// [`EngineExtensions::prereq_goals`].
+pub struct PrereqGoals;
 
 impl PrereqGoals {
     pub fn set(goal_of: impl Fn(&str, &PrereqReport, &App) -> String + 'static, cx: &mut App) {
-        cx.set_global(Self(Rc::new(goal_of)));
+        EngineExtensions::update(cx, |extensions| {
+            extensions.prereq_goals.set(Rc::new(goal_of))
+        });
     }
 
     pub(crate) fn get(cx: &App) -> Option<GoalOf> {
-        cx.try_global::<Self>().map(|goals| goals.0.clone())
+        EngineExtensions::try_read(cx)?.prereq_goals.get()
     }
 }
 

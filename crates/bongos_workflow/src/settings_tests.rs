@@ -155,13 +155,14 @@ fn the_validation_context_carries_the_ceilings_and_allow_network(cx: &mut TestAp
         "programs": { "allow_network": false }"#,
     );
     let settings = cx.update(|cx| read(&user, cx));
-    let context = settings.validation_context();
+    let context = settings.validation_context(&crate::extensions::EngineWiring::new());
     assert_eq!(context.ceilings.max_passes, 3);
     assert_eq!(context.ceilings, settings.ceilings);
     assert!(!context.allow_network);
     assert_eq!(context.fan_out_width, 4);
 
-    let default = WorkflowsSettings::default().validation_context();
+    let default =
+        WorkflowsSettings::default().validation_context(&crate::extensions::EngineWiring::new());
     assert_eq!(default.ceilings, Ceilings::default());
     assert!(default.allow_network);
 }

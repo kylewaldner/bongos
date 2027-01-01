@@ -25,6 +25,7 @@ bongos_engine_protocol.workspace = true
 bongos_git.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_redact.workspace = true
+bongos_registry.workspace = true
 bongos_work_model = { workspace = true, features = ["gpui"] }
 bongos_workflow_model.workspace = true
 chrono.workspace = true

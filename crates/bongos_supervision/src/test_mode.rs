@@ -58,7 +58,7 @@ pub fn test_mode_rule_text(project: Option<&str>) -> Result<String, String> {
 /// test run starts or goes on.
 pub fn register_test_mode_rules(project: Option<&str>, cx: &mut App) -> Result<(), String> {
     if !SupervisionSettings::get_global(cx).enabled {
-        if cx.has_global::<TestModeRules>() && !TestModeRules::rules(cx).is_empty() {
+        if !TestModeRules::rules(cx).is_empty() {
             TestModeRules::set("", cx).map_err(|problems| {
                 let words: Vec<String> = problems.into_iter().map(|p| p.message).collect();
                 words.join("; ")

@@ -98,7 +98,8 @@ pub trait AmendingCheck: Send + Sync + 'static {
 }
 
 /// Parses the value a `[[landing.checks]]` entry's `run` table holds under the kind's name.
-pub type CheckKindParser = fn(&toml::Value) -> Result<Arc<dyn LandingCheck>, String>;
+pub type CheckKindParser =
+    Arc<dyn Fn(&toml::Value) -> Result<Arc<dyn LandingCheck>, String> + Send + Sync>;
 
 /// What a [`FolderValidator`] runs over one file of its folder: the file's path relative to
 /// `definitions/`, its text and the rule set it runs in. It leaves each finding's `rule` empty;
@@ -290,6 +291,7 @@ impl ProjectRepo {
             rules,
         };
         *self.engine.registered.lock() = registered;
+        self.use_installed_hooks(cx);
     }
 
     /// The checks a landing of this project runs now.

@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
-use bongos_confine::protected::{self, ProtectedLocation};
+use bongos_confine::protected::{ProtectedLocation, ProtectedLocations};
 use bongos_lanes_model::LaneTable;
 use bongos_pools_model::{On, PoolKind};
 use bongos_project_profile_model::format::{LaneBinding, Profile, ProfileProblem};
@@ -431,11 +431,22 @@ pub fn refusal_text(diagnostic: &Diagnostic) -> String {
 /// The `project-profile` landing check, run in the queue on the change's tree.
 pub struct ProfileLandingCheck {
     rules: SharedRules,
+    /// The locations no job may write, which no declared directory may overlap.
+    protected: ProtectedLocations,
 }
 
 impl ProfileLandingCheck {
     pub fn new(rules: SharedRules) -> Self {
-        Self { rules }
+        Self {
+            rules,
+            protected: ProtectedLocations::default(),
+        }
+    }
+
+    /// The check reading the protected locations from `protected`.
+    pub fn with_protected(mut self, protected: ProtectedLocations) -> Self {
+        self.protected = protected;
+        self
     }
 }
 
@@ -461,7 +472,7 @@ impl LandingCheck for ProfileLandingCheck {
         let after = DefinitionFiles::load(&input.root.join(DEFINITIONS_DIR));
         let before = DefinitionFiles::load(&input.master_root.join(DEFINITIONS_DIR));
         let changed = changed_paths(input.summary);
-        let locations = protected::current();
+        let locations = self.protected.current();
         futures::future::ready(outcome(&before, &after, &changed, &rules, &locations)).boxed()
     }
 }

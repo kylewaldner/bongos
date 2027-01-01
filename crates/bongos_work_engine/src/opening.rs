@@ -8,8 +8,8 @@ use std::sync::Arc;
 use anyhow::Result;
 use bongos_definitions_check_model::DefinitionFiles;
 use bongos_project_repo::{
-    LoadedProject, Location, ProjectRepositorySettings, StateEvent, StateReader, StateSink,
-    StateStore, StateWriter,
+    LoadedProject, Location, ProjectHooks, ProjectRepositorySettings, StateEvent, StateReader,
+    StateSink, StateStore, StateWriter,
 };
 use bongos_project_repo_model::checks::SizeLimits;
 use futures::channel::mpsc;
@@ -139,9 +139,9 @@ impl ProjectOpenCheck {
     }
 }
 
-/// Opens `location` as the process's writer.
-pub fn open_as_writer(location: &Location) -> Result<OpenedProject> {
-    Ok(OpenedProject::Writer(Arc::new(StateStore::open_writer(
-        location,
-    )?)))
+/// Opens `location` as the process's writer, running the state apply hooks of `hooks`.
+pub fn open_as_writer(location: &Location, hooks: &ProjectHooks) -> Result<OpenedProject> {
+    Ok(OpenedProject::Writer(Arc::new(
+        StateStore::open_writer_with_hooks(location, &hooks.state_apply_hooks)?,
+    )))
 }

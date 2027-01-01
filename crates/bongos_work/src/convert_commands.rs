@@ -5,12 +5,13 @@
 //! only, and leaves nothing behind when it fails.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::Result;
 use bongos_project_repo::{
     ConversionPreview, ConvertError, ConvertOptions, ConvertedProject, Git, LayoutTemplates,
-    ProjectRepositorySettings, RepositoryLocations, StateApplyHooks, convert, convert_all, preview,
-    unconverted_sources,
+    ProjectHooks, ProjectRepositorySettings, RepositoryLocations, StateApplyHooks, convert,
+    convert_all, preview, unconverted_sources,
 };
 use bongos_work_model::Timestamp;
 use bongos_work_model::store::load;
@@ -33,7 +34,7 @@ pub fn register(workspace: &mut Workspace) {
 }
 
 /// Where conversions read from and make their projects.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct ConversionSetup {
     /// The old work tree's root.
     pub root: PathBuf,
@@ -43,6 +44,21 @@ pub(crate) struct ConversionSetup {
     /// The title of the project the old one-offs go in.
     pub oneoffs_title: String,
     pub now: Timestamp,
+    /// The project hooks of the app, read on the main thread before the conversion runs in the
+    /// background: the converted projects' writers run their state apply hooks.
+    pub hooks: Arc<ProjectHooks>,
+}
+
+impl std::fmt::Debug for ConversionSetup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConversionSetup")
+            .field("root", &self.root)
+            .field("locations_path", &self.locations_path)
+            .field("projects_dir", &self.projects_dir)
+            .field("oneoffs_title", &self.oneoffs_title)
+            .field("now", &self.now)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ConversionSetup {
@@ -83,8 +99,7 @@ pub(crate) async fn run_conversion(
 ) -> Result<Vec<(PathBuf, Result<ConvertedProject, ConvertError>)>> {
     let tree = load(&setup.root);
     let mut locations = RepositoryLocations::load(&setup.locations_path)?;
-    let hooks = StateApplyHooks::global();
-    let options = setup.options(hooks);
+    let options = setup.options(&setup.hooks.state_apply_hooks);
     let new_id = bongos_work_model::new_id;
     let sources = unconverted_sources(&tree, &locations, &setup.oneoffs_title, setup.now);
     let Some(only) = only else {
@@ -246,6 +261,7 @@ fn setup(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Option<Conve
         layout: settings.layout,
         oneoffs_title: settings.oneoffs_project,
         now: bongos_work_model::now(),
+        hooks: bongos_project_repo::project_hooks(cx).unwrap_or_default(),
     })
 }
 

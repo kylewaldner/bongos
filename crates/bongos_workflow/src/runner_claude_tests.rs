@@ -1549,6 +1549,7 @@ fn commit_reaches_the_shared_branch(probe: impl FnOnce(&Path) -> Option<SandboxP
         confined.host_git = HostGit {
             git_dirs: vec![common.clone(), linked],
             records_dir: Some(records),
+            ..HostGit::default()
         };
         node.confinement = Some(confined);
     });

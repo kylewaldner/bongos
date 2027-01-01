@@ -361,12 +361,13 @@ fn a_source_that_chooses_no_checks_lets_the_leaf_land() {
 #[test]
 fn the_installed_source_is_used_and_none_installed_runs_no_checks() {
     let tree = Path::new("/nonexistent");
-    let none = choose_checks(&ChecksChoice::Installed, None, LEAF);
+    let installed = ChecksChoice::Installed(Arc::default());
+    let none = choose_checks(&installed, None, LEAF);
     assert_eq!(futures::executor::block_on(none.run(tree)), Ok(()));
 
     let asked = Arc::new(Mutex::new(Vec::new()));
     let source = source_of(asked.clone(), || Ok(Arc::new(FailingChecks("red"))));
-    let chosen = choose_checks(&ChecksChoice::Installed, Some(source), LEAF);
+    let chosen = choose_checks(&installed, Some(source), LEAF);
     assert_eq!(
         futures::executor::block_on(chosen.run(tree)),
         Err("red".to_string())
@@ -379,6 +380,24 @@ fn the_installed_source_is_used_and_none_installed_runs_no_checks() {
         LEAF,
     );
     assert_eq!(futures::executor::block_on(fixed.run(tree)), Ok(()));
+}
+
+#[test]
+fn a_source_set_after_the_node_was_made_is_read_by_its_next_start() {
+    let world = World::new(false);
+    let wiring = Arc::new(crate::extensions::EngineWiring::new());
+    let node = world.node().with_wiring(wiring.clone());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    wiring.set_checks_source(source_of(asked.clone(), || {
+        Ok(Arc::new(FailingChecks("red")))
+    }));
+
+    let failure = world
+        .try_land(&node, vec![name_input()])
+        .expect_err("the source set later fails the landing");
+
+    assert_eq!(failure.reason, FailureReason::ChecksNotSatisfied);
+    assert_eq!(*asked.lock().unwrap(), vec![LEAF.to_string()]);
 }
 
 #[test]

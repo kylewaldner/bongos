@@ -8,7 +8,7 @@ use bongos_core::time::{FakeClock, Timestamp};
 use bongos_project_repo::{
     AUTHORITY_NAMESPACE, ActivitySource, AuthorityOpen, AuthoritySettings, AuthoritySystem,
     AuthoritySystems, BackupMode, BackupOptions, EngineEnvironment, Git, Identity, LandOptions,
-    LandingRoute, Location, ProjectRepo, ProjectValueOverrides, RecordWrite, RefSwap,
+    LandingRoute, Location, ProjectHooks, ProjectRepo, ProjectValueOverrides, RecordWrite, RefSwap,
     RemoteRestore, RetryWaiter, SharedWrites, StateApplyHooks, StateError, StateExporter,
     StateHandle, StateRead, StateStore, StateTx, StateWriter,
 };
@@ -26,8 +26,10 @@ use util::rel_path::RelPathBuf;
 
 use crate::connection::{BudgetWaiter, Connection};
 use crate::github::{
-    BACKUP_OFF_SENTENCE, GITHUB, GithubAuthority, GithubOptions, sentence, sync_registration,
+    AuthorityContext, BACKUP_OFF_SENTENCE, GITHUB, GithubAuthority, GithubOptions, OpenedSystems,
+    sentence,
 };
+use crate::handoff::HandoffConfig;
 use crate::store::{RecordFile, write_record_commit};
 
 const PROJECT: &str = "project-1";
@@ -116,6 +118,15 @@ impl StateExporter for KvExporter {
         }
         Ok(())
     }
+}
+
+/// [`crate::github::sync_registration`] with a set of opened systems of its own.
+fn sync_registration(
+    systems: &AuthoritySystems,
+    settings: &AuthoritySettings,
+    executor: &BackgroundExecutor,
+) -> bool {
+    crate::github::sync_registration(systems, &Arc::new(OpenedSystems::new()), settings, executor)
 }
 
 fn settings(enabled: bool) -> AuthoritySettings {
@@ -372,6 +383,18 @@ fn authority(remote: Option<String>, landing: Option<&str>) -> toml::Table {
 
 fn whats(missing: &[bongos_project_repo::Missing]) -> Vec<String> {
     missing.iter().map(|missing| missing.what.clone()).collect()
+}
+
+#[gpui::test]
+async fn open_hands_the_repository_hooks_to_the_connection_and_the_cache(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.github();
+    let hooks = Arc::new(ProjectHooks::new());
+    fixture.repo.use_hooks(hooks.clone());
+    let github = fixture.open(cx);
+    assert!(Arc::ptr_eq(&github.connection().config().hooks, &hooks));
+    assert!(Arc::ptr_eq(github.cache().config().project_hooks(), &hooks));
 }
 
 #[gpui::test]
@@ -907,4 +930,86 @@ async fn a_changed_write_budget_reaches_an_opened_systems_connection(cx: &mut Te
     // A system let go is no longer told.
     drop(system);
     opened.settings_changed(&settings(true));
+}
+
+#[gpui::test]
+async fn the_github_factory_is_found_by_name_in_the_hooks_of_the_context(cx: &mut TestAppContext) {
+    let hooks = Arc::new(ProjectHooks::new());
+    let context = AuthorityContext::new(hooks.clone());
+    assert!(Arc::ptr_eq(context.hooks(), &hooks));
+    assert!(hooks.authority_systems.names().is_empty());
+    assert!(hooks.authority_systems.factory(GITHUB).is_none());
+
+    assert!(context.sync_registration(&settings(true), &cx.executor()));
+    assert_eq!(hooks.authority_systems.names(), [GITHUB]);
+    assert!(hooks.authority_systems.factory(GITHUB).is_some());
+    // Registered once: a second sync keeps the entry and its place.
+    assert!(context.sync_registration(&settings(true), &cx.executor()));
+    assert_eq!(hooks.authority_systems.names(), [GITHUB]);
+
+    assert!(!context.sync_registration(&settings(false), &cx.executor()));
+    assert!(hooks.authority_systems.names().is_empty());
+}
+
+#[gpui::test]
+async fn a_handoff_and_a_refresh_read_the_same_live_context(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put(&RecordKey::Meta, "meta");
+    fixture.github();
+    authority_on(&fixture.repo, true);
+    let hooks = Arc::new(ProjectHooks::new());
+    let context = AuthorityContext::new(hooks.clone());
+    fixture.repo.use_hooks(context.hooks().clone());
+    assert!(Arc::ptr_eq(&fixture.repo.hooks(), context.hooks()));
+    let config = HandoffConfig::new(
+        fixture.repo.clone(),
+        engine(),
+        "origin",
+        cx.executor(),
+        settings(true),
+    );
+    let off = BackupMode::Off {
+        sentence: BACKUP_OFF_SENTENCE.to_string(),
+    };
+
+    // Nothing is registered yet: the handoff's reopen refuses, as the static registry did.
+    let refused = (config.reopen)(&fixture.repo)
+        .err()
+        .expect("an unregistered system is refused");
+    assert_eq!(
+        refused.to_string(),
+        "this project's authority system `github` is not known to this bongos"
+    );
+    assert_eq!(fixture.repo.backup_mode(), BackupMode::Snapshots);
+
+    // The refresh side registers it in the context; the handoff side, which holds nothing but
+    // the repository, finds it there and opens it.
+    assert!(context.sync_registration(&settings(true), &cx.executor()));
+    assert_eq!(fixture.repo.backup_mode(), off);
+    (config.reopen)(&fixture.repo).unwrap();
+    let system = fixture
+        .repo
+        .opened_authority()
+        .expect("the reopen kept the system");
+
+    // The system the factory opened is told of the settings through the same context.
+    assert_eq!(context.opened().len(), 1);
+    context.settings_changed(
+        &AuthoritySettings {
+            max_writes_per_minute: 9,
+            ..settings(true)
+        },
+        &cx.executor(),
+    );
+    assert_eq!(hooks.authority_systems.names(), [GITHUB]);
+
+    // Turned off in the context, the handoff's reopen refuses again.
+    context.settings_changed(&settings(false), &cx.executor());
+    assert!(hooks.authority_systems.names().is_empty());
+    assert!(
+        (config.reopen)(&fixture.repo).is_err(),
+        "a system turned off in the context is refused by the handoff"
+    );
+    drop(system);
 }

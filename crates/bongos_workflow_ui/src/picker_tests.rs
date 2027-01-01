@@ -3,6 +3,7 @@
 //! and the summary dump listing permissions, sandbox state, caps and inputs. A child of the
 //! view tests, so it shares the engine's test world and definitions.
 
+use bongos_workflow_model::ValidationContext;
 use bongos_workflow_model::layers::DEFINITION_FILE;
 
 use super::*;
@@ -65,18 +66,22 @@ use bongos_workflow::summary::Summary;
 fn the_todos_workflow_is_preselected() {
     let world = World::new();
     let picker = Picker::new(
-        candidates(&world.dirs, &Default::default()),
+        candidates(&world.dirs, &ValidationContext::default()),
         todo_workflow(&world.tree, LEAF).as_deref(),
     );
     assert_eq!(picker.chosen(), Some("single"));
     assert_eq!(picker.labels()[picker.selected()], "single (profile)");
     // A todo that names nothing, or a definition that is gone, selects the first.
     assert_eq!(
-        Picker::new(candidates(&world.dirs, &Default::default()), None).selected(),
+        Picker::new(candidates(&world.dirs, &ValidationContext::default()), None).selected(),
         0
     );
     assert_eq!(
-        Picker::new(candidates(&world.dirs, &Default::default()), Some("gone")).selected(),
+        Picker::new(
+            candidates(&world.dirs, &ValidationContext::default()),
+            Some("gone")
+        )
+        .selected(),
         0
     );
 }
@@ -87,7 +92,7 @@ fn layers_are_shown_with_what_they_shadow() {
     let project = world.root.join("project-layer");
     write_definition(&project, "single", SINGLE);
     world.dirs.project = Some(project);
-    let labels: Vec<String> = candidates(&world.dirs, &Default::default())
+    let labels: Vec<String> = candidates(&world.dirs, &ValidationContext::default())
         .into_iter()
         .map(|found| found.label)
         .collect();
@@ -106,7 +111,10 @@ fn a_different_pick_leaves_the_task_as_it_is(cx: &mut TestAppContext) {
     let linked = linked(&world, FakeRunner::new(), cx);
     let todos_before = linked.writes.leaf().file.unwrap().todos;
 
-    let mut picker = Picker::new(candidates(&world.dirs, &Default::default()), Some("single"));
+    let mut picker = Picker::new(
+        candidates(&world.dirs, &ValidationContext::default()),
+        Some("single"),
+    );
     let other = picker
         .candidates
         .iter()
@@ -243,7 +251,7 @@ fn a_broken_definition_is_a_row_with_its_first_error_and_its_diagnostics() {
                 "routes = [{ to = \"nowhere\" }]",
             ),
     );
-    let found = candidates(&world.dirs, &Default::default());
+    let found = candidates(&world.dirs, &ValidationContext::default());
     let broken = found.iter().find(|found| found.name == "broken").unwrap();
     assert!(
         broken.label.starts_with("broken (profile): error: "),

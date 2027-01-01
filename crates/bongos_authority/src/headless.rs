@@ -319,6 +319,7 @@ pub fn serve(
     let lifetime_seconds = GithubLanesSettings::try_get(cx)
         .map(|settings| settings.setup.handoff_statement_seconds)
         .unwrap_or(bongos_project_repo::DEFAULT_SETUP_HANDOFF_STATEMENT_SECONDS);
+    repo.use_installed_hooks(cx);
     let config = HandoffConfig::new(
         repo,
         engine,

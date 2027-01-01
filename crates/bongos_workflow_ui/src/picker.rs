@@ -361,7 +361,7 @@ pub(crate) fn run_picker(
         }
     };
     let context = WorkflowsSettings::get_global(cx)
-        .validation_context()
+        .validation_context(&bongos_workflow::extensions::EngineExtensions::read(cx).wiring)
         .with_needs(bongos_project_repo::installed_rules(cx).node_key_rule("needs"));
     let picker = Picker::new(
         candidates(&task_dirs.dirs, &context),

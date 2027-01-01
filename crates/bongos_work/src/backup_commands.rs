@@ -22,6 +22,7 @@ pub fn register(workspace: &mut Workspace) {
 /// The repository with the backup settings of this moment.
 pub(crate) fn configured(repo: ProjectRepo, cx: &mut Context<Workspace>) -> ProjectRepo {
     repo.set_backup_options(ProjectRepositorySettings::get_global(cx).backup_options());
+    repo.use_installed_hooks(cx);
     repo
 }
 

@@ -1134,9 +1134,11 @@ pub struct ClaudeRunner {
     cli: ClaudeCli,
     base_env: BTreeMap<String, String>,
     probe: SandboxProbe,
-    /// The launch seam of this runner; the global one ([`launch_extras::set_node_launch_extras`])
-    /// when `None`.
+    /// The launch seam of this runner; the wiring's
+    /// ([`crate::extensions::EngineWiring::set_node_launch_extras`]) when `None`.
     extras: Option<Arc<dyn NodeLaunchExtras>>,
+    /// Where the launch seam is read from when `extras` is `None`.
+    wiring: Arc<crate::extensions::EngineWiring>,
     tries: Vec<(Try, NodeProcess)>,
 }
 
@@ -1149,6 +1151,7 @@ impl ClaudeRunner {
             base_env,
             probe: os_sandbox_probe(),
             extras: None,
+            wiring: Arc::default(),
             tries: Vec::new(),
         }
     }
@@ -1158,7 +1161,13 @@ impl ClaudeRunner {
         self
     }
 
-    /// Uses `extras` as the launch seam instead of the global one.
+    /// Reads the launch seam from `wiring`.
+    pub fn with_wiring(mut self, wiring: Arc<crate::extensions::EngineWiring>) -> Self {
+        self.wiring = wiring;
+        self
+    }
+
+    /// Uses `extras` as the launch seam instead of the wiring's.
     pub fn with_launch_extras(mut self, extras: Arc<dyn NodeLaunchExtras>) -> Self {
         self.extras = Some(extras);
         self
@@ -1179,7 +1188,11 @@ impl ClaudeRunner {
         if !self.cli.has_flag(MCP_CONFIG_FLAG) {
             return Some(Err(format!("claude lacks {MCP_CONFIG_FLAG}")));
         }
-        let Some(seam) = self.extras.clone().or_else(launch_extras::global) else {
+        let Some(seam) = self
+            .extras
+            .clone()
+            .or_else(|| self.wiring.node_launch_extras())
+        else {
             return Some(Err(launch_extras::NOT_REGISTERED.to_string()));
         };
         Some(seam.prepare(&NodeLaunchInfo {

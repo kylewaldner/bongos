@@ -78,10 +78,15 @@ pub(crate) fn new_oneoff(
                 .update(cx, |_, cx| ProjectOpenCheck::get(cx))
                 .ok()
                 .flatten();
+            let hooks = workspace
+                .update(cx, |_, cx| bongos_project_repo::project_hooks(cx))
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             let loaded = cx
-                .background_spawn(
-                    async move { load_location(location, backup, opener, check).await },
-                )
+                .background_spawn(async move {
+                    load_location(location, backup, opener, check, hooks).await
+                })
                 .await;
             let loaded = match loaded {
                 Ok(loaded) => loaded,

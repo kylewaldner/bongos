@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use bongos_confine::protected::ProtectedLocations;
 use bongos_confine::{HostGit, TreeAccess, TreeGit};
 use bongos_supervision_model::watchers::{Severity, Target};
 use bongos_workflow::runner_program::{Interpreter, ProgramCaps, ProgramNode, ProgramRunner};
@@ -126,22 +127,28 @@ pub struct ProgramScripts {
     runner: Result<ProgramRunner, String>,
     /// How often the runner is asked whether the script ended.
     poll: Duration,
+    /// The locations no script may write.
+    protected: ProtectedLocations,
 }
 
 impl ProgramScripts {
     /// Finds the Python interpreter in `base_env` (its `PATH`); with none, every script fails
-    /// saying so.
-    pub fn new(base_env: BTreeMap<String, String>) -> Self {
+    /// saying so. The scripts are confined away from `protected`.
+    pub fn new(base_env: BTreeMap<String, String>, protected: ProtectedLocations) -> Self {
         let runner = Interpreter::find(None, &base_env)
             .map(|interpreter| ProgramRunner::new(interpreter, base_env))
             .map_err(|failure| failure.detail);
-        Self::with_runner(runner)
+        Self {
+            protected,
+            ..Self::with_runner(runner)
+        }
     }
 
     /// Scripts run by `runner` (a test gives one with its own sandbox probe).
     pub fn with_runner(runner: Result<ProgramRunner, String>) -> Self {
         Self {
             runner,
+            protected: ProtectedLocations::default(),
             poll: Duration::from_millis(20),
         }
     }
@@ -149,7 +156,8 @@ impl ProgramScripts {
     /// Runs one script; the result is the raw `$BONGOS_RESULT` value, or why there is none.
     pub fn run(&mut self, job: &ScriptJob) -> Result<Value, String> {
         let runner = self.runner.as_mut().map_err(|reason| reason.clone())?;
-        let node = script_node(job)?;
+        let mut node = script_node(job)?;
+        node.host_git.protected = self.protected.clone();
         let run = format!("watcher-{}", job.watcher);
         let key = NodeKey::new(job.watcher.clone(), 1);
         let failure_text = |failure: bongos_workflow_model::Failure| {

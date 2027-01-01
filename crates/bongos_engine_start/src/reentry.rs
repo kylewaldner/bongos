@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 use std::process;
 
+use bongos_confine::protected::ProtectedLocations;
 use bongos_engine_protocol::exit::ExitClass;
 use bongos_shell_env::StartEnv;
 
@@ -255,10 +256,11 @@ pub fn run_if_invoked(start_env: &StartEnv) {
 }
 
 /// Runs the watcher host when this process was started as one and never returns; returns
-/// otherwise. Call where the app has done its early exits (`--version` and the like).
-pub fn run_watcher_host_if_invoked() {
+/// otherwise. Call where the app has done its early exits (`--version` and the like). The
+/// watcher scripts are kept from `protected`, the locations `bongos_approvals::init` registered.
+pub fn run_watcher_host_if_invoked(protected: ProtectedLocations) {
     if let Some(Reentry::WatcherHost(project_id)) = classify(&argv()) {
-        watcher_host::run(project_id);
+        watcher_host::run(project_id, protected);
     }
 }
 
@@ -279,11 +281,12 @@ fn run_engine_host(request: EngineHostRequest, start_env: StartEnv) -> ! {
     }
     let custom_data_dir = data_dir_override.is_some();
     bongos_confine::init();
-    bongos_approvals::init();
+    let project_hooks = std::sync::Arc::new(bongos_project_repo::ProjectHooks::new());
+    bongos_approvals::init(&project_hooks);
 
     let project_id = match (request.project_id, request.checkout) {
         (None, Some(checkout)) => {
-            engine_host::run_checkout(program, checkout, custom_data_dir, start_env)
+            engine_host::run_checkout(program, checkout, custom_data_dir, project_hooks, start_env)
         }
         (Some(project_id), None) => project_id,
         (Some(_), Some(_)) => {
@@ -300,7 +303,14 @@ fn run_engine_host(request: EngineHostRequest, start_env: StartEnv) -> ! {
         None if request.probe => Mode::Probe,
         None => Mode::Host,
     };
-    engine_host::run(program, project_id, mode, custom_data_dir, start_env)
+    engine_host::run(
+        program,
+        project_id,
+        mode,
+        custom_data_dir,
+        project_hooks,
+        start_env,
+    )
 }
 
 /// `--slack <op> ...`: sends the operation to the bongos that runs this chat, prints the answer

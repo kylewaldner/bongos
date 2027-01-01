@@ -22,8 +22,8 @@ use crate::test_support::{
     new_copy, person, request, start,
 };
 use crate::{
-    ApprovalBasis, ApprovalVerifiers, ClientKind, HostBoundary, LandingResult, PeerIdentity,
-    PersonClaim, ProjectRepo, RepoCommand, RepoError, RestoreSource,
+    ApprovalBasis, ClientKind, HostBoundary, LandingResult, PeerIdentity, PersonClaim, ProjectRepo,
+    RepoCommand, RepoError, RestoreSource,
 };
 
 fn verified_window() -> PeerIdentity {
@@ -62,16 +62,6 @@ fn approve_command(change_id: &str, signed: Option<String>) -> RepoCommand {
         },
         basis: ApprovalBasis::PersonApprove,
         signed,
-    }
-}
-
-/// Clears the process's trusted approvers when dropped, so a test that registers them leaves
-/// none behind, even when it fails.
-struct ClearVerifiers;
-
-impl Drop for ClearVerifiers {
-    fn drop(&mut self) {
-        ApprovalVerifiers::clear();
     }
 }
 
@@ -454,11 +444,9 @@ fn a_signed_line_dated_too_far_from_the_host_clock_is_refused() {
 
 #[test]
 fn a_host_with_no_signer_verifies_through_the_registered_trusted_approvers() {
-    let _clear = ClearVerifiers;
-    ApprovalVerifiers::clear();
     let root = TempDir::new().unwrap();
     let host = host(&root);
-    host.use_process_verifiers();
+    host.use_hooks_verifiers();
     assert!(host.approval_signer().is_none());
     let (agent, change_id) = agent_change(&host, "amber-otter-0001", "alpha");
     let window = window(&host);
@@ -471,7 +459,7 @@ fn a_host_with_no_signer_verifies_through_the_registered_trusted_approvers() {
     );
 
     // Registered, the same signed approval verifies, and the landing check counts it.
-    ApprovalVerifiers::set(fake_approvers(|_| {}));
+    host.hooks().approval_verifiers.set(fake_approvers(|_| {}));
     let row = block_on(window.approve(&change_id, keyboard(), start())).unwrap();
     assert!(row.signed.is_some());
     landed(land_now(&host, &change_id, &agent));

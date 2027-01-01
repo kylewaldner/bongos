@@ -23,6 +23,7 @@ use bongos_checks_model::evidence::{PartRecord, TreeKind};
 use bongos_checks_model::verdict::{
     Exit, NoVerdictReason, ResultFile, Verdict, judge, parse_result_file,
 };
+use bongos_confine::protected::{ProtectedLocation, ProtectedLocations};
 use bongos_confine::{
     Confinement, HostGit, JobDeclaration, JobKind, JobTree, TreeAccess, TreeGit, annotate,
 };
@@ -112,6 +113,8 @@ pub struct PartConfinement {
     /// The git directories bongos trusts for the part's tree (see [`host_git_dirs`]), taken
     /// from the git directory it recorded for the tree; the error says why it trusts none.
     pub git_dirs: Result<Vec<PathBuf>, String>,
+    /// The locations no job may write, which no declared directory may overlap.
+    pub protected: ProtectedLocations,
 }
 
 impl Default for PartConfinement {
@@ -120,6 +123,7 @@ impl Default for PartConfinement {
             probe: None,
             records_dir: None,
             git_dirs: Ok(Vec::new()),
+            protected: ProtectedLocations::default(),
         }
     }
 }
@@ -531,9 +535,10 @@ fn launch_part(
         Ok(built) => built,
         Err(reason) => return Err(refuse(reason, argv)),
     };
-    let roots = confined
-        .as_ref()
-        .map(|held| held.confinement.writable_roots().to_vec());
+    let refusals = confined.as_ref().map(|held| RefusalContext {
+        roots: held.confinement.writable_roots().to_vec(),
+        protected: held.confinement.protected().to_vec(),
+    });
     let spawned = NodeProcess::spawn(
         command,
         Stdio::null(),
@@ -545,7 +550,7 @@ fn launch_part(
         Err(error) => return Err(refuse(spawn_failure(&error, &argv[0]), argv)),
     };
     let start = announce_start(spec, &process, token);
-    let (reader_spawned, done) = spawn_reader(io.pipe_read, &io.sink, roots, &argv[0]);
+    let (reader_spawned, done) = spawn_reader(io.pipe_read, &io.sink, refusals, &argv[0]);
     let held = Held {
         process,
         _confined: confined,
@@ -713,7 +718,7 @@ fn announce_start(spec: &mut PartSpec, process: &NodeProcess, token: &str) -> Pa
 fn spawn_reader(
     pipe_read: std::io::PipeReader,
     sink: &Arc<Mutex<OutputSink>>,
-    roots: Option<Vec<PathBuf>>,
+    refusals: Option<RefusalContext>,
     program: &str,
 ) -> (bool, mpsc::Receiver<()>) {
     let (done_sender, done_receiver) = mpsc::channel();
@@ -721,7 +726,7 @@ fn spawn_reader(
     let reader = std::thread::Builder::new()
         .name("check output".to_string())
         .spawn(move || {
-            read_output(pipe_read, &reader_sink, roots.as_deref());
+            read_output(pipe_read, &reader_sink, refusals.as_ref());
             done_sender.send(()).ok();
         });
     if let Err(error) = &reader {
@@ -1061,6 +1066,7 @@ fn confine_command(
     let host = HostGit {
         git_dirs,
         records_dir: None,
+        protected: options.protected.clone(),
     };
     let confinement =
         Confinement::build(&declaration, &host).map_err(|error| failed(error.to_string()))?;
@@ -1118,7 +1124,18 @@ fn lock(sink: &Mutex<OutputSink>) -> std::sync::MutexGuard<'_, OutputSink> {
     sink.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn read_output(mut pipe: std::io::PipeReader, sink: &Mutex<OutputSink>, roots: Option<&[PathBuf]>) {
+/// What a confined part's output is checked against: the roots it may write and the protected
+/// locations its confinement was planned against.
+struct RefusalContext {
+    roots: Vec<PathBuf>,
+    protected: Vec<ProtectedLocation>,
+}
+
+fn read_output(
+    mut pipe: std::io::PipeReader,
+    sink: &Mutex<OutputSink>,
+    refusals: Option<&RefusalContext>,
+) {
     let mut buffer = vec![0u8; READ_BUFFER];
     // The part of the current line already written, for the annotation of a confined part.
     let mut line: Vec<u8> = Vec::new();
@@ -1133,7 +1150,7 @@ fn read_output(mut pipe: std::io::PipeReader, sink: &Mutex<OutputSink>, roots: O
         if sink.is_finished() {
             return;
         }
-        let Some(roots) = roots else {
+        let Some(refusals) = refusals else {
             sink.write(&buffer[..n]);
             continue;
         };
@@ -1143,16 +1160,16 @@ fn read_output(mut pipe: std::io::PipeReader, sink: &Mutex<OutputSink>, roots: O
                 line.extend_from_slice(piece);
             }
             if piece.ends_with(b"\n") {
-                if let Some(note) = annotation(&line, roots) {
+                if let Some(note) = annotation(&line, refusals) {
                     sink.write(note.as_bytes());
                 }
                 line.clear();
             }
         }
     }
-    if let Some(roots) = roots
+    if let Some(refusals) = refusals
         && !line.is_empty()
-        && let Some(note) = annotation(&line, roots)
+        && let Some(note) = annotation(&line, refusals)
     {
         let mut sink = lock(sink);
         if !sink.is_finished() {
@@ -1162,8 +1179,13 @@ fn read_output(mut pipe: std::io::PipeReader, sink: &Mutex<OutputSink>, roots: O
 }
 
 /// The note after an output line that reports a write the sandbox refused, with its newline.
-fn annotation(line: &[u8], roots: &[PathBuf]) -> Option<String> {
-    annotate::refusal(&String::from_utf8_lossy(line), roots).map(|note| format!("{note}\n"))
+fn annotation(line: &[u8], refusals: &RefusalContext) -> Option<String> {
+    annotate::refusal_with_protected(
+        &String::from_utf8_lossy(line),
+        &refusals.roots,
+        &refusals.protected,
+    )
+    .map(|note| format!("{note}\n"))
 }
 
 /// Opens a file the process wrote, for reading. For a confined part only a regular file is

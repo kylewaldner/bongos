@@ -20,8 +20,8 @@ use crate::test_support::git;
 use crate::{
     CONVERSION_COMMIT_MESSAGE, ConversionPreview, ConvertError, ConvertOptions, LayoutTemplates,
     OldFormatState, OldSource, ProjectRepo, RepositoryLocations, StateApplyChange, StateApplyHook,
-    StateApplyHooks, StateHandle, StateStore, StateTx, TreeRef, claim_old_project_start,
-    clean_stale_conversions, convert, convert_all, preview, preview_all,
+    StateApplyHooks, StateApplyHooksExt as _, StateHandle, StateStore, StateTx, TreeRef,
+    claim_old_project_start, clean_stale_conversions, convert, convert_all, preview, preview_all,
 };
 
 const TITLE: &str = "One-offs";

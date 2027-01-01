@@ -1,11 +1,9 @@
-//! Registries other features fill from their `init`: exporters of their state into a snapshot,
-//! and sources of activity that a restore must wait for.
+//! The traits of the state exporters, activity sources and record sources other features register
+//! in the project hooks.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use anyhow::Result;
-use parking_lot::Mutex;
 use util::rel_path::RelPathBuf;
 
 use crate::state::{StateRead, StateTx};
@@ -63,50 +61,6 @@ pub trait ActivitySource: Send + Sync + 'static {
     fn release_new_work(&self, project_id: &str);
 }
 
-pub struct StateExporters {
-    exporters: Mutex<Vec<Arc<dyn StateExporter>>>,
-}
-
-static GLOBAL_EXPORTERS: StateExporters = StateExporters {
-    exporters: Mutex::new(Vec::new()),
-};
-
-impl StateExporters {
-    pub fn global() -> &'static Self {
-        &GLOBAL_EXPORTERS
-    }
-
-    pub fn register(&self, exporter: Arc<dyn StateExporter>) {
-        self.exporters.lock().push(exporter);
-    }
-
-    pub fn all(&self) -> Vec<Arc<dyn StateExporter>> {
-        self.exporters.lock().clone()
-    }
-}
-
-pub struct ActivitySources {
-    sources: Mutex<Vec<Arc<dyn ActivitySource>>>,
-}
-
-static GLOBAL_ACTIVITY_SOURCES: ActivitySources = ActivitySources {
-    sources: Mutex::new(Vec::new()),
-};
-
-impl ActivitySources {
-    pub fn global() -> &'static Self {
-        &GLOBAL_ACTIVITY_SOURCES
-    }
-
-    pub fn register(&self, source: Arc<dyn ActivitySource>) {
-        self.sources.lock().push(source);
-    }
-
-    pub fn all(&self) -> Vec<Arc<dyn ActivitySource>> {
-        self.sources.lock().clone()
-    }
-}
-
 /// Keeps per-machine records about projects outside the project's folder (inbox items, chats,
 /// pins), which removing a project counts in its listing and then forgets.
 pub trait MachineRecordSource: Send + Sync + 'static {
@@ -137,36 +91,6 @@ pub fn remove_files(paths: &[PathBuf]) -> Result<()> {
         }
     }
     Ok(())
-}
-
-pub struct MachineRecordSources {
-    sources: Mutex<Vec<Arc<dyn MachineRecordSource>>>,
-}
-
-static GLOBAL_MACHINE_RECORD_SOURCES: MachineRecordSources = MachineRecordSources {
-    sources: Mutex::new(Vec::new()),
-};
-
-impl MachineRecordSources {
-    pub fn global() -> &'static Self {
-        &GLOBAL_MACHINE_RECORD_SOURCES
-    }
-
-    pub fn register(&self, source: Arc<dyn MachineRecordSource>) {
-        self.sources.lock().push(source);
-    }
-
-    pub fn all(&self) -> Vec<Arc<dyn MachineRecordSource>> {
-        self.sources.lock().clone()
-    }
-
-    /// The counts of every source for the project, in the order the sources registered.
-    pub fn counts(&self, project_id: &str) -> Vec<(String, usize)> {
-        self.all()
-            .iter()
-            .flat_map(|source| source.count(project_id))
-            .collect()
-    }
 }
 
 #[cfg(test)]

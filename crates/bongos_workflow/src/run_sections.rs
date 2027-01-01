@@ -4,8 +4,9 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Global};
+use gpui::App;
 
+use crate::extensions::EngineExtensions;
 use crate::lifecycle::RunId;
 
 /// A titled block of lines shown in the run view.
@@ -20,25 +21,20 @@ pub trait RunSectionSource {
     fn section(&self, run: &RunId, cx: &App) -> Option<RunSection>;
 }
 
-/// The registered [`RunSectionSource`]s, in registration order.
-#[derive(Default, Clone)]
-pub struct RunSections {
-    sources: Vec<Rc<dyn RunSectionSource>>,
-}
-
-impl Global for RunSections {}
+/// The registered [`RunSectionSource`]s, in registration order, held by
+/// [`EngineExtensions::run_sections`].
+pub struct RunSections;
 
 impl RunSections {
     /// Registers `source` for the life of the app.
     pub fn register(source: Rc<dyn RunSectionSource>, cx: &mut App) {
-        cx.default_global::<Self>().sources.push(source);
+        EngineExtensions::update(cx, |extensions| extensions.run_sections.push(source));
     }
 
     /// The sections of `run`, one per source that answers, in registration order.
     pub fn all(run: &RunId, cx: &App) -> Vec<RunSection> {
-        let Some(sources) = cx
-            .try_global::<Self>()
-            .map(|sections| sections.sources.clone())
+        let Some(sources) =
+            EngineExtensions::try_read(cx).map(|extensions| extensions.run_sections.snapshot())
         else {
             return Vec::new();
         };

@@ -272,16 +272,18 @@ pub(crate) fn run_if_invoked(args: &[String]) -> Option<ExitCode> {
             return Some(ExitCode::from(1));
         }
     };
-    bongos_approvals::project_sources::init(paths::data_dir());
+    let hooks = Arc::new(bongos_project_repo::ProjectHooks::new());
+    bongos_approvals::project_sources::init(paths::data_dir(), &hooks);
     // Without a home directory there is no inbox to find, and a relative path would name the
     // wrong one, so the inbox source is left out.
     if let Some(home) = dirs::home_dir() {
         bongos_inbox_engine::project_sources::init(
             bongos_inbox_engine::InboxDirs::new(&home.join(".bongos")),
             task_of_project(locations.path().to_path_buf()),
+            &hooks,
         );
     }
-    let facts = RemoveFacts::machine(locations, git);
+    let facts = RemoveFacts::machine(locations, git, hooks);
     let cwd = std::env::current_dir().unwrap_or_default();
     let stdin = std::io::stdin();
     let is_terminal = stdin.is_terminal() && std::io::stderr().is_terminal();
@@ -424,8 +426,11 @@ mod tests {
         }
 
         fn facts(&self) -> RemoveFacts {
-            let mut facts =
-                RemoveFacts::machine(RepositoryLocations::load(&self.record).unwrap(), git());
+            let mut facts = RemoveFacts::machine(
+                RepositoryLocations::load(&self.record).unwrap(),
+                git(),
+                Arc::new(bongos_project_repo::ProjectHooks::new()),
+            );
             facts.activity = Vec::new();
             facts.records = Vec::new();
             facts.protected = Vec::new();
@@ -510,7 +515,11 @@ mod tests {
     fn no_record_prints_none_and_exits_one() {
         let dir = tempfile::tempdir().unwrap();
         let record = dir.path().join("config").join(LOCATIONS_FILE);
-        let facts = RemoveFacts::machine(RepositoryLocations::load(&record).unwrap(), git());
+        let facts = RemoveFacts::machine(
+            RepositoryLocations::load(&record).unwrap(),
+            git(),
+            Arc::new(bongos_project_repo::ProjectHooks::new()),
+        );
         let mut input = std::io::Cursor::new(Vec::new());
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = run(
@@ -604,7 +613,11 @@ mod tests {
     #[test]
     fn yes_deletes_the_inbox_items_of_the_projects_tasks_only() {
         let world = World::new(false);
-        let writer = StateStore::open_writer(&world.location).unwrap();
+        let writer = StateStore::open_writer_with_hooks(
+            &world.location,
+            &bongos_project_repo::StateApplyHooks::new(),
+        )
+        .unwrap();
         writer
             .transact(|tx| tx.set_task("mine", Default::default()))
             .unwrap();

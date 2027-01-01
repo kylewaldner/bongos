@@ -11,9 +11,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::builtin_nodes::NodeSubject;
-use crate::fan_placement::{
-    self, Adopt, FanNews, FanPlacement, FanSpec, Placed, set_spread_limit, static_check,
-};
+use crate::fan_placement::{self, Adopt, FanNews, FanPlacement, FanSpec, Placed, static_check};
 use crate::runtime::fake::FakeRunner;
 use crate::runtime::{RunSpec, Runtime};
 
@@ -210,7 +208,6 @@ fn tree(events: &[Event]) -> (Vec<Event>, Vec<(NodeKey, Option<Value>)>) {
 
 #[test]
 fn a_kept_fan_runs_as_a_plain_one() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     placement.seam().answer = Some(Placed::Kept("no runner is free".to_string()));
@@ -229,7 +226,6 @@ fn a_kept_fan_runs_as_a_plain_one() {
 
 #[test]
 fn a_request_appends_exactly_one_fan_placed() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
@@ -262,7 +258,6 @@ fn a_request_appends_exactly_one_fan_placed() {
 
 #[test]
 fn finished_news_joins_in_branch_order_with_the_tree_of_a_local_run() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let mut local = runtime(temp.path(), SPREAD, None);
     settle(&mut local);
@@ -299,7 +294,6 @@ fn finished_news_joins_in_branch_order_with_the_tree_of_a_local_run() {
 
 #[test]
 fn returned_news_appends_only_fan_returned_and_the_key_restarts_at_try_one() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
@@ -335,7 +329,6 @@ fn returned_news_appends_only_fan_returned_and_the_key_restarts_at_try_one() {
 
 #[test]
 fn a_program_node_is_kept_naming_why() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let text = SPREAD.replace(
         "[nodes.each]\nkind = \"agent\"\n",
@@ -523,40 +516,16 @@ fn a_result_whose_last_finish_is_in_a_sibling_branch_is_kept() {
     );
 }
 
-/// Serializes the tests that build a runtime with a seam, which reads the process-wide spread
-/// limit; each holds it with no limit (or its own) and lifts it again after.
-static LIMIT_LOCK: Mutex<()> = Mutex::new(());
-
-struct LimitGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
-
-impl LimitGuard {
-    fn hold(limit: Option<SpreadLimit>) -> Self {
-        let lock = LIMIT_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        set_spread_limit(limit);
-        Self(lock)
-    }
-
-    /// Holds the lock with no limit: for every test that builds a runtime with a seam.
-    fn none() -> Self {
-        Self::hold(None)
-    }
-
-    fn set(limit: SpreadLimit) -> Self {
-        Self::hold(Some(limit))
-    }
-}
-
-impl Drop for LimitGuard {
-    fn drop(&mut self) {
-        set_spread_limit(None);
-    }
+/// A wiring whose spread limit is `limit`, for the runtime of a test to read.
+fn limited(limit: SpreadLimit) -> std::sync::Arc<crate::extensions::EngineWiring> {
+    let wiring = std::sync::Arc::new(crate::extensions::EngineWiring::new());
+    wiring.set_spread_limit(Some(limit));
+    wiring
 }
 
 #[test]
 fn a_fan_over_the_limit_inside_is_kept_naming_the_setting() {
-    let _limit = LimitGuard::set(SpreadLimit {
+    let wiring = limited(SpreadLimit {
         max_branches: 2,
         setting: "fan.max_branches".to_string(),
         work_minutes: None,
@@ -566,6 +535,7 @@ fn a_fan_over_the_limit_inside_is_kept_naming_the_setting() {
     assert_ne!(text, SPREAD);
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    runtime.set_wiring(wiring);
     settle(&mut runtime);
 
     assert_eq!(
@@ -593,7 +563,6 @@ fn no_limit_means_no_size_check() {
 
 #[test]
 fn news_of_a_key_not_placed_changes_nothing() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
@@ -623,7 +592,6 @@ fn news_of_a_key_not_placed_changes_nothing() {
 
 #[test]
 fn a_reloaded_run_with_placed_keys_is_not_interrupted() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
@@ -677,7 +645,6 @@ fn a_reloaded_run_with_placed_keys_is_not_interrupted() {
 
 #[test]
 fn a_draining_runtime_places_nothing_and_starts_nothing() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
@@ -699,7 +666,6 @@ fn a_draining_runtime_places_nothing_and_starts_nothing() {
 
 #[test]
 fn a_cancel_tells_the_seam() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
@@ -716,7 +682,6 @@ fn a_cancel_tells_the_seam() {
 
 #[test]
 fn a_run_that_ends_with_placed_keys_tells_the_seam_once() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let text = SPREAD.replace("wait = \"all\"", "wait = \"any\"");
@@ -749,7 +714,6 @@ fn looping_spread() -> String {
 
 #[test]
 fn a_reopened_run_that_places_again_tells_the_seam_again() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let text = looping_spread();
@@ -783,7 +747,6 @@ fn a_reopened_run_that_places_again_tells_the_seam_again() {
 
 #[test]
 fn a_placement_that_fails_keeps_the_fan_and_its_keys_start_here() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     placement.seam().panics = true;
@@ -805,7 +768,6 @@ fn a_placement_that_fails_keeps_the_fan_and_its_keys_start_here() {
 
 #[test]
 fn a_placement_that_waits_records_nothing_and_is_offered_again_at_the_next_tick() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     placement.seam().answer = Some(Placed::Wait("the head was not pushed".to_string()));
@@ -837,7 +799,6 @@ fn a_placement_that_waits_records_nothing_and_is_offered_again_at_the_next_tick(
 
 #[test]
 fn a_run_given_back_starts_nothing_more_even_when_its_keys_finish() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
@@ -893,7 +854,6 @@ fn given_back_end(events: &[Event]) -> Option<(EndState, String)> {
 
 #[test]
 fn give_back_news_holds_the_run_until_its_cancel_ends_it_as_given_back() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
@@ -944,7 +904,6 @@ fn give_back_news_holds_the_run_until_its_cancel_ends_it_as_given_back() {
 
 #[test]
 fn a_give_back_for_a_lost_branch_keeps_the_loss_class() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
@@ -964,7 +923,6 @@ fn a_give_back_for_a_lost_branch_keeps_the_loss_class() {
 
 #[test]
 fn a_placement_that_gives_back_starts_no_key_and_offers_the_spread_once() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     placement.seam().answer = Some(Placed::GiveBack {
@@ -984,7 +942,6 @@ fn a_placement_that_gives_back_starts_no_key_and_offers_the_spread_once() {
 
 #[test]
 fn give_back_news_of_a_run_not_live_is_dropped() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
@@ -1002,7 +959,6 @@ fn give_back_news_of_a_run_not_live_is_dropped() {
 
 #[test]
 fn without_a_seam_a_spread_runs_as_a_plain_fan_out() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let mut runtime = runtime(temp.path(), SPREAD, None);
     settle(&mut runtime);
@@ -1378,7 +1334,6 @@ fn a_branch_document_from_the_spec_is_the_one_built_here() {
 fn a_kept_spread_program_fan_starts_its_branches_with_frozen_documents() {
     use bongos_workflow_model::state_doc::{build_branch, input_values};
 
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     placement.seam().answer = Some(Placed::Kept("no runner is free".to_string()));
@@ -1446,7 +1401,6 @@ fn a_kept_spread_program_fan_starts_its_branches_with_frozen_documents() {
 fn with_no_placement_seam_a_spread_program_branch_reads_the_frozen_document() {
     use bongos_workflow_model::state_doc::{build_branch, input_values};
 
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let mut runtime = runtime(temp.path(), &program_spread(), None);
     runtime.set_fan_out_checks(true);
@@ -1492,7 +1446,6 @@ fn with_no_placement_seam_a_spread_program_branch_reads_the_frozen_document() {
 
 #[test]
 fn with_fan_out_checks_off_a_program_fan_is_kept_and_reads_the_run_state() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), &program_spread(), Some(&placement));
@@ -1556,7 +1509,6 @@ fn finishes_of(events: &[Event], key: &NodeKey) -> Vec<(Option<Value>, Option<St
 
 #[test]
 fn an_auto_fan_is_placed_at_the_width_the_seam_chose_with_its_items_under_over() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     placement.seam().width = Some(5);
@@ -1580,7 +1532,6 @@ fn an_auto_fan_is_placed_at_the_width_the_seam_chose_with_its_items_under_over()
 
 #[test]
 fn a_seam_answer_outside_the_bounds_is_clamped() {
-    let _limit = LimitGuard::none();
     for (answer, expected) in [(1, 2), (20, 8), (5, 5)] {
         let temp = TempDir::new().unwrap();
         let placement = FakePlacement::default();
@@ -1595,7 +1546,6 @@ fn a_seam_answer_outside_the_bounds_is_clamped() {
 
 #[test]
 fn a_resumed_run_keeps_its_width_and_does_not_ask_again() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     placement.seam().width = Some(5);
@@ -1618,7 +1568,6 @@ fn a_resumed_run_keeps_its_width_and_does_not_ask_again() {
 
 #[test]
 fn a_local_auto_fan_is_the_smaller_of_its_max_and_the_setting() {
-    let _limit = LimitGuard::none();
     for (limit, max, expected) in [(4u32, "max_width = 8", 4usize), (8, "max_width = 3", 3)] {
         let temp = TempDir::new().unwrap();
         let text = auto(&format!("min_width = 2, {max}"));
@@ -1664,7 +1613,6 @@ fn sized_width(items: Value, free: Option<u32>, min_max: &str, limit: u32) -> Ve
 
 #[test]
 fn a_sized_fan_is_as_wide_as_its_work_when_free_slots_allow() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     placement.seam().width = Some(8);
@@ -1682,7 +1630,6 @@ fn a_sized_fan_is_as_wide_as_its_work_when_free_slots_allow() {
 
 #[test]
 fn a_sized_fan_is_capped_by_free_slots_and_floored_by_min_width() {
-    let _limit = LimitGuard::none();
     let items = json!(["a", "b", "c"]);
     assert_eq!(
         sized_width(items.clone(), Some(2), "min_width = 2, max_width = 8", 8),
@@ -1700,7 +1647,6 @@ fn a_sized_fan_is_capped_by_free_slots_and_floored_by_min_width() {
 
 #[test]
 fn a_sized_fan_over_an_empty_list_is_min_width() {
-    let _limit = LimitGuard::none();
     assert_eq!(
         sized_width(json!([]), Some(8), "min_width = 2, max_width = 8", 8),
         vec![2]
@@ -1709,7 +1655,6 @@ fn a_sized_fan_over_an_empty_list_is_min_width() {
 
 #[test]
 fn a_local_sized_fan_is_clamped_need_against_the_setting() {
-    let _limit = LimitGuard::none();
     let items = json!(["a", "b", "c"]);
     for (local, min_max, expected) in [
         (8u32, "min_width = 1, max_width = 8", 3u32),
@@ -1727,7 +1672,6 @@ fn a_local_sized_fan_is_clamped_need_against_the_setting() {
 
 #[test]
 fn a_resumed_sized_fan_keeps_its_width() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     placement.seam().width = Some(8);
@@ -1749,7 +1693,6 @@ fn a_resumed_sized_fan_keeps_its_width() {
 
 #[test]
 fn an_unsized_fan_keeps_the_local_width_unclamped() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let text = auto("min_width = 6, max_width = 8");
     let limits = Limits {
@@ -1764,7 +1707,6 @@ fn an_unsized_fan_keeps_the_local_width_unclamped() {
 
 #[test]
 fn a_local_auto_fan_result_holds_its_items_under_the_over_name() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let text = auto("min_width = 2, max_width = 8");
     let limits = Limits {
@@ -1797,7 +1739,6 @@ fn a_local_auto_fan_result_holds_its_items_under_the_over_name() {
 
 #[test]
 fn a_bundle_is_adopted_before_its_finish_and_the_adopted_result_is_recorded() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
@@ -1829,7 +1770,6 @@ fn a_bundle_is_adopted_before_its_finish_and_the_adopted_result_is_recorded() {
 
 #[test]
 fn a_failed_adoption_fails_the_key() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
@@ -1854,7 +1794,6 @@ fn a_failed_adoption_fails_the_key() {
 
 #[test]
 fn a_crash_between_adopt_and_its_finish_adopts_again_once() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
@@ -1898,7 +1837,6 @@ fn returned(key: NodeKey) -> FanNews {
 
 #[test]
 fn a_seam_that_does_not_choose_leaves_the_local_width() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let text = auto("min_width = 2, max_width = 8");
@@ -1909,7 +1847,6 @@ fn a_seam_that_does_not_choose_leaves_the_local_width() {
 
 #[test]
 fn an_adoption_of_a_returned_key_never_finishes_its_next_try() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
@@ -1949,7 +1886,7 @@ fn an_adoption_of_a_returned_key_never_finishes_its_next_try() {
 
 #[test]
 fn a_program_fan_over_fan_max_branches_is_kept_naming_the_setting() {
-    let _limit = LimitGuard::set(SpreadLimit {
+    let wiring = limited(SpreadLimit {
         max_branches: 2,
         setting: "fan.max_branches".to_string(),
         work_minutes: None,
@@ -1959,6 +1896,7 @@ fn a_program_fan_over_fan_max_branches_is_kept_naming_the_setting() {
     assert_ne!(text, program_spread());
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    runtime.set_wiring(wiring);
     runtime.set_fan_out_checks(true);
     runtime.bind(RUN, frozen_binding(temp.path()));
     settle(&mut runtime);
@@ -1997,7 +1935,6 @@ fn based_binding(root: &Path) -> crate::runtime::RunBinding {
 
 #[test]
 fn a_placed_checks_fan_carries_its_base_branch_and_the_history_frozen_once_per_node() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
@@ -2046,7 +1983,6 @@ fn a_placed_checks_fan_carries_its_base_branch_and_the_history_frozen_once_per_n
 
 #[test]
 fn a_checks_fan_whose_freeze_fails_is_kept_naming_the_node() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
@@ -2067,7 +2003,6 @@ fn a_checks_fan_whose_freeze_fails_is_kept_naming_the_node() {
 
 #[test]
 fn a_checks_fan_ticked_with_no_app_is_kept_when_checks_is_a_detached_builtin() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
@@ -2116,7 +2051,6 @@ fn refused() -> crate::graph_edits::GraphEditReceipt {
 
 #[test]
 fn the_tick_after_graph_edits_end_freezes_a_placed_fan() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut lifecycle = checks_lifecycle(temp.path(), &placement);
@@ -2147,7 +2081,6 @@ fn the_tick_after_graph_edits_end_freezes_a_placed_fan() {
 
 #[test]
 fn a_lifecycle_ticked_with_no_app_keeps_a_detached_builtin_fan_here() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut lifecycle = checks_lifecycle(temp.path(), &placement);
@@ -2200,7 +2133,6 @@ impl crate::builtin_nodes::DetachedBuiltin for PanickingFreeze {
 
 #[gpui::test]
 fn a_fan_whose_freeze_panics_in_the_app_is_kept_naming_the_node(cx: &mut gpui::TestAppContext) {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
@@ -2264,7 +2196,6 @@ impl crate::builtin_nodes::DetachedBuiltin for Arc<RecordingFreeze> {
 
 #[gpui::test]
 fn the_app_freezes_a_detached_builtin_for_the_run_and_its_task(cx: &mut gpui::TestAppContext) {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
@@ -2362,7 +2293,6 @@ fn a_project_run_with_no_declared_repository_keeps_its_fan_and_never_names_its_s
 
 #[test]
 fn an_auto_fan_of_a_project_run_with_no_declared_repository_keeps_the_local_width_unasked() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     placement.seam().width = Some(5);
@@ -2506,7 +2436,6 @@ fn started_side(runtime: &Runtime<FakeRunner>) -> Vec<NodeKey> {
 
 #[test]
 fn a_spec_with_sides_names_its_items_and_its_side_nodes_apart() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = sided_runtime(temp.path(), &sided(), Some(&placement));
@@ -2526,7 +2455,6 @@ fn a_spec_with_sides_names_its_items_and_its_side_nodes_apart() {
 
 #[test]
 fn an_auto_width_with_one_side_on_n_free_slots_is_n_minus_one_and_all_start_at_once() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     placement.seam().width = Some(5);
@@ -2557,7 +2485,6 @@ fn an_auto_width_with_one_side_on_n_free_slots_is_n_minus_one_and_all_start_at_o
 
 #[test]
 fn a_local_budget_is_unchanged_by_sides() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let text = sided().replace(
         "spread = true,",
@@ -2578,7 +2505,6 @@ fn a_local_budget_is_unchanged_by_sides() {
 
 #[test]
 fn a_kept_fan_runs_its_side_here_under_max_parallel_branches() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     placement.seam().answer = Some(Placed::Kept("no runner is free".to_string()));
@@ -2623,7 +2549,6 @@ fn static_checks_apply_to_each_side_node() {
 
 #[test]
 fn a_placed_sides_result_is_adopted_like_a_branchs() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = sided_runtime(temp.path(), &sided(), Some(&placement));

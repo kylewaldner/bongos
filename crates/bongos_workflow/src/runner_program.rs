@@ -1450,7 +1450,11 @@ impl ProgramRunner {
         );
         // A write the sandbox refused fails the node with the rule, even when the script went on.
         let refused_write = [STDERR_FILE, STDOUT_FILE].iter().find_map(|file| {
-            output_refusal(&pass.dir.join(file), pass.confinement.writable_roots())
+            output_refusal(
+                &pass.dir.join(file),
+                pass.confinement.writable_roots(),
+                pass.confinement.protected(),
+            )
         });
         let classified = match (classified, refused_write) {
             (Err(failure), _) if failure.reason == FailureReason::PermissionDenied => Err(failure),
@@ -1596,11 +1600,15 @@ fn finish_confinement(confinement: &Confinement) {
 
 /// The annotation naming the rule for the first line of the log at `path` that reports a write
 /// the sandbox refused outside `roots` ([`annotate::refusal`]).
-fn output_refusal(path: &Path, roots: &[PathBuf]) -> Option<String> {
+fn output_refusal(
+    path: &Path,
+    roots: &[PathBuf],
+    protected: &[bongos_confine::protected::ProtectedLocation],
+) -> Option<String> {
     let text = fs::read(path).ok()?;
     String::from_utf8_lossy(&text)
         .lines()
-        .find_map(|line| annotate::refusal(line, roots))
+        .find_map(|line| annotate::refusal_with_protected(line, roots, protected))
 }
 
 fn gave_up(run: String, key: NodeKey, try_number: u32, polls: &PollPlan) -> Finish {

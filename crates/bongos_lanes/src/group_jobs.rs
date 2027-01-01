@@ -1964,7 +1964,7 @@ pub fn set_records_sink(
 /// extension (a queue pull keeps first claim on a free lane; a group job takes a lane the others
 /// passed on).
 pub fn init(cx: &mut App) {
-    GroupsExporter::register();
+    GroupsExporter::register(&bongos_project_repo::project_hooks_or_install(cx));
     let jobs = GroupJobs::new(Arc::new(AppGroupHost));
     PickExtensions::register_last(Arc::new(jobs), cx);
 }

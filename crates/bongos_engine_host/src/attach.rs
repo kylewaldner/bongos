@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use anyhow::{Result, anyhow};
 use bongos_project_repo::{
-    Location, OpenError, StateApplyHooks, StateReader, StateStore, StateWriter,
+    Location, OpenError, ProjectHooks, StateApplyHooks, StateReader, StateStore, StateWriter,
 };
 use gpui::BackgroundExecutor;
 
@@ -29,13 +29,14 @@ pub enum OpenedState {
     },
 }
 
-/// Opens `location`'s state, with the state apply hooks registered globally.
+/// Opens `location`'s state, with the state apply hooks of `hooks`.
 pub fn open_state(
     location: &Location,
+    hooks: &ProjectHooks,
     options: ClientOptions,
     executor: BackgroundExecutor,
 ) -> Result<OpenedState> {
-    open_state_with_hooks(location, StateApplyHooks::global(), options, executor)
+    open_state_with_hooks(location, &hooks.state_apply_hooks, options, executor)
 }
 
 /// [`open_state`] whose writer, if this process takes it, runs `hooks`.

@@ -139,6 +139,9 @@ pub struct HostGit {
     pub git_dirs: Vec<PathBuf>,
     /// The run records directory, which no writable root may contain.
     pub records_dir: Option<PathBuf>,
+    /// The protected locations of the host's context (read with [`protected::ProtectedLocations::current`]), which no writable
+    /// root may equal, contain or lie inside. Empty refuses nothing extra.
+    pub protected: protected::ProtectedLocations,
 }
 
 /// Paths under a writable root that are not job-written, because they stayed masked read-only
@@ -270,6 +273,8 @@ impl Registry for util::job_roots::JobRoots {
 /// The confinement of one job: its writable roots and the read-only masks inside them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Confinement {
+    /// The protected locations the plan was checked against, which annotate its refusals.
+    protected: Vec<ProtectedLocation>,
     writable_roots: Vec<PathBuf>,
     masks: Vec<PathBuf>,
     exclusions: Vec<RootExclusions>,
@@ -326,7 +331,7 @@ impl Confinement {
     /// that contains or lies inside the run records directory, a read-only tree with private
     /// git, a read-only tree that equals or lies inside a writable root and a main worktree with
     /// private git. A read-only tree is not a writable root. A writable root that equals,
-    /// contains or lies inside a protected location ([`protected::current`]) is refused too.
+    /// contains or lies inside a protected location (the host's [`HostGit::protected`]) is refused too.
     ///
     /// Once the declaration is accepted, every writable root is recorded in the process's job
     /// roots registry: a main worktree (a writable tree whose `.git` is a directory) for the
@@ -353,10 +358,10 @@ impl Confinement {
         Ok(confinement)
     }
 
-    /// Checks the declaration against this process's protected locations and works out the
+    /// Checks the declaration against the protected locations of `host` and works out the
     /// roots and masks, writing nothing.
     fn plan(declaration: &JobDeclaration, host: &HostGit) -> Result<Self, ConfineError> {
-        Self::plan_with_protected(declaration, host, &protected::current())
+        Self::plan_with_protected(declaration, host, &host.protected.current())
     }
 
     /// [`Confinement::plan`] against the given protected locations.
@@ -498,6 +503,7 @@ impl Confinement {
         }
 
         Ok(Self {
+            protected: protected.to_vec(),
             writable_roots: roots,
             masks,
             exclusions,
@@ -605,6 +611,11 @@ impl Confinement {
             }
         }
         result
+    }
+
+    /// The protected locations this confinement was planned against ([`annotate::refusal_with_protected`]).
+    pub fn protected(&self) -> &[ProtectedLocation] {
+        &self.protected
     }
 
     /// The canonical directories the job may write.

@@ -1624,6 +1624,7 @@ dependencies = [
  "bongos_pools_ui",
  "bongos_project_profile",
  "bongos_project_profile_ui",
+ "bongos_project_repo",
  "bongos_project_view",
  "bongos_prompts",
  "bongos_query_replace",
@@ -3919,6 +3920,7 @@ dependencies = [
  "bongos_project_profile_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
+ "bongos_registry",
  "bongos_work_engine",
  "bongos_work_model",
  "bongos_workflow",
@@ -4010,6 +4012,7 @@ dependencies = [
  "bongos_git",
  "bongos_project_repo_model",
  "bongos_redact",
+ "bongos_registry",
  "bongos_work_model",
  "bongos_workflow_model",
  "chrono",
@@ -4185,6 +4188,14 @@ dependencies = [
  "regex",
  "serde_json",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "bongos_registry"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "parking_lot",
 ]
 
 [[package]]
@@ -5203,6 +5214,7 @@ dependencies = [
  "bongos_navigation",
  "bongos_project_repo",
  "bongos_project_repo_model",
+ "bongos_registry",
  "bongos_setup_model",
  "bongos_test_support",
  "bongos_wait_graph",
@@ -5255,6 +5267,7 @@ dependencies = [
  "bongos_hosted_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
+ "bongos_registry",
  "bongos_setup_model",
  "bongos_test_support",
  "bongos_wait_graph",
@@ -5312,6 +5325,7 @@ dependencies = [
  "bongos_hosted_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
+ "bongos_registry",
  "bongos_review_model",
  "bongos_test_support",
  "bongos_unattended_model",

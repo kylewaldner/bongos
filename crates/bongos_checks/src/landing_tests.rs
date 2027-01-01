@@ -97,7 +97,7 @@ fn world_with(
                 |path, text, _| crate::definitions::folder_diagnostics(path, text),
             ),
         );
-        rules.add_kind(crate::LANDING_KIND, parse_landing_check);
+        rules.add_kind(crate::LANDING_KIND, Arc::new(parse_landing_check));
     });
     let author = person();
     let copy = new_copy(&repo, "first-setup-0000", &author);

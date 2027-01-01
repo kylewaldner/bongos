@@ -24,7 +24,7 @@ use bongos_unattended_model::ledger::{ExtraSample, FreeSpace, SampleRow};
 use bongos_unattended_model::throughput::{OfferWatch, offer_candidates};
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::future::{Either, select};
-use gpui::{App, AppContext as _, Global, Task};
+use gpui::{App, AppContext as _, Task};
 use settings::Settings as _;
 use util::command::{Stdio, new_command};
 
@@ -71,19 +71,14 @@ pub trait SampleSources {
     fn notify(&self, title: &str, body: &str, cx: &mut App);
 }
 
-#[derive(Clone)]
-struct Installed(Rc<dyn SampleSources>);
-
-impl Global for Installed {}
-
 /// Replaces the sources of this process (a test's fakes).
 pub fn install(sources: Rc<dyn SampleSources>, cx: &mut App) {
-    cx.set_global(Installed(sources));
+    crate::Unattended::get_mut(cx).samples = Some(sources);
 }
 
 fn sources(cx: &App) -> Rc<dyn SampleSources> {
-    cx.try_global::<Installed>()
-        .map(|installed| installed.0.clone())
+    cx.try_global::<crate::Unattended>()
+        .and_then(|unattended| unattended.samples.clone())
         .unwrap_or_else(|| Rc::new(SystemSampleSources))
 }
 

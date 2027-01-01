@@ -298,6 +298,7 @@ bongos_project_repo_model = { path = "crates/bongos_project_repo_model" }
 bongos_prompts = { path = "crates/bongos_prompts" }
 bongos_prompts_model = { path = "crates/bongos_prompts_model" }
 bongos_redact = { path = "crates/bongos_redact" }
+bongos_registry = { path = "crates/bongos_registry" }
 bongos_markdown = { path = "crates/bongos_markdown" }
 bongos_markdown_model = { path = "crates/bongos_markdown_model" }
 bongos_terminal = { path = "crates/bongos_terminal" }

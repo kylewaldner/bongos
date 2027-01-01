@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use bongos_chat::model::Agent;
 use bongos_chat::{AgentCommand, ChatHealth, Health, HealthState};
 use bongos_project_repo::{
-    ActivitySources, CommitId, LiveSources, PeerIdentity, PinGuard, ProjectRepo, SnapshotReason,
+    CommitId, LiveSources, PeerIdentity, PinGuard, ProjectRepo, SnapshotReason,
 };
 use bongos_work::registry_engine::{ActiveRun, LiveModesRegistry, NeedsYouRegistry};
 use bongos_work_model::commands::Context as WorkContext;
@@ -55,8 +55,9 @@ use crate::definitions::{
     profile_layer_dir, project_layer_dir, project_layer_in, shipped_dir,
 };
 use crate::dispatch::{AppRunner, RunnerInputs, RunnerSnapshot};
+use crate::extensions::EngineExtensions;
 use crate::graph_edits::{GRAPH_EDITS_OFF, GraphEditReceipt, GraphEditRequest, GraphEditSinks};
-use crate::landing::{ChangeRun, LandingRunEnd, LandingRunReport, LandingRuns, set_landing_runs};
+use crate::landing::{ChangeRun, LandingRunEnd, LandingRunReport, LandingRuns};
 use crate::lifecycle::{
     ClearOutcome, ClearedRun, GateField, GitWorktrees, HaltWorktrees, Lifecycle, Refusal,
     RefusalKind, RunId, RunStatus, RunTree, StartChecks, StartContext, StartRequest, StartSubject,
@@ -170,6 +171,8 @@ pub struct WorkflowEngine {
     snapshots: Arc<Mutex<SnapshotBuilder>>,
     /// The state of the engine's tick loop.
     ticker: Arc<Ticker>,
+    /// The values the runners read off the main thread, shared with [`EngineExtensions`].
+    wiring: Arc<crate::extensions::EngineWiring>,
     /// The attempts of runs being settled now: an attempt is settled by one task at a time, so its
     /// run-end graph edits are never landed by two, and a new attempt is never held up by the
     /// settlement of an earlier one.
@@ -331,23 +334,24 @@ impl Global for EngineRoots {}
 /// Where the runner snapshot gets the texts that explain the engine-owned result fields; the app
 /// sets it, and with none set the texts stay empty.
 pub struct UnattendedTextsSource {
-    shipped: Rc<dyn Fn(&App) -> crate::dispatch::UnattendedTexts>,
+    pub(crate) shipped: Rc<dyn Fn(&App) -> crate::dispatch::UnattendedTexts>,
     /// The texts of a project that replaces the shipped ones; `None` keeps them.
-    project: Option<ProjectTexts>,
+    pub(crate) project: Option<ProjectTexts>,
 }
 
 type ProjectTexts = Rc<dyn Fn(&ProjectRepo, &App) -> Option<crate::dispatch::UnattendedTexts>>;
 
-impl Global for UnattendedTextsSource {}
-
 impl UnattendedTextsSource {
     pub fn set(source: impl Fn(&App) -> crate::dispatch::UnattendedTexts + 'static, cx: &mut App) {
-        let project = cx
-            .try_global::<Self>()
-            .and_then(|source| source.project.clone());
-        cx.set_global(Self {
-            shipped: Rc::new(source),
-            project,
+        EngineExtensions::update(cx, |extensions| {
+            let project = extensions
+                .unattended_texts
+                .get()
+                .and_then(|source| source.project.clone());
+            extensions.unattended_texts.set(Rc::new(Self {
+                shipped: Rc::new(source),
+                project,
+            }));
         });
     }
 
@@ -357,9 +361,14 @@ impl UnattendedTextsSource {
         read: impl Fn(&ProjectRepo, &App) -> Option<crate::dispatch::UnattendedTexts> + 'static,
         cx: &mut App,
     ) {
-        if cx.has_global::<Self>() {
-            cx.global_mut::<Self>().project = Some(Rc::new(read));
-        }
+        EngineExtensions::update(cx, |extensions| {
+            if let Some(source) = extensions.unattended_texts.get() {
+                extensions.unattended_texts.set(Rc::new(Self {
+                    shipped: source.shipped.clone(),
+                    project: Some(Rc::new(read)),
+                }));
+            }
+        });
     }
 }
 
@@ -508,17 +517,6 @@ impl SnapshotBuilder {
     }
 }
 
-/// Observers of the engine's events.
-#[derive(Default)]
-struct Observers(Vec<Rc<dyn Fn(&WorkflowEvent, &mut App)>>);
-
-impl Global for Observers {}
-
-#[derive(Default)]
-struct DecisionObservers(Vec<Rc<dyn Fn(&crate::NewDecision, &mut App)>>);
-
-impl Global for DecisionObservers {}
-
 /// `work.repositories` with their expanded checkout paths, as the lifecycle binds a run with no
 /// task to its declared repository ([`Lifecycle::set_checkouts`]).
 fn checkouts_of(cx: &App) -> Vec<(String, PathBuf)> {
@@ -543,15 +541,30 @@ impl WorkflowEngine {
     /// An engine over `dirs` with no runs, running nodes through the app's [`AppRunner`]; nothing
     /// is read or written.
     pub fn new(dirs: LayerDirs) -> Self {
+        Self::with_wiring(dirs, Arc::default())
+    }
+
+    /// [`Self::new`] whose runners read `wiring`.
+    pub fn with_wiring(dirs: LayerDirs, wiring: Arc<crate::extensions::EngineWiring>) -> Self {
         let inputs = RunnerInputs::default();
-        let lifecycle = Lifecycle::new(
-            Box::new(AppRunner::new(inputs.clone())) as EngineRunner,
+        let mut lifecycle = Lifecycle::new(
+            Box::new(AppRunner::with_wiring(inputs.clone(), wiring.clone())) as EngineRunner,
             Box::new(GitWorktrees::system()),
             WorkflowsSettings::default(),
         );
+        if let Some(store) = wiring.consents() {
+            lifecycle.runtime_mut().set_consents(store);
+        }
+        lifecycle.set_wiring(wiring.clone());
         let mut engine = Self::with_lifecycle(dirs, lifecycle);
         engine.inputs = inputs;
+        engine.wiring = wiring;
         engine
+    }
+
+    /// The values the engine's runners and landing checks read off the main thread.
+    pub fn wiring(&self) -> &Arc<crate::extensions::EngineWiring> {
+        &self.wiring
     }
 
     /// An engine over `dirs` driving `lifecycle` (tests give it a scripted runner).
@@ -591,6 +604,7 @@ impl WorkflowEngine {
             inputs: RunnerInputs::default(),
             snapshots: Arc::default(),
             ticker: Arc::default(),
+            wiring: Arc::default(),
             settling: Arc::default(),
             resettle: Arc::default(),
             cancelling: Arc::default(),
@@ -662,7 +676,7 @@ impl WorkflowEngine {
         &self,
         request: crate::detached::DetachedNode,
     ) -> crate::detached::DetachedOutcome {
-        let mut runner = AppRunner::new(self.inputs.clone());
+        let mut runner = AppRunner::with_wiring(self.inputs.clone(), self.wiring.clone());
         crate::detached::run_detached(&mut runner, request)
     }
 
@@ -691,7 +705,7 @@ impl WorkflowEngine {
         );
         let inputs = RunnerInputs::new(self.inputs.snapshot());
         let runner = crate::workflow_tests::BenchRunner {
-            inner: Box::new(AppRunner::new(inputs.clone())),
+            inner: Box::new(AppRunner::with_wiring(inputs.clone(), self.wiring.clone())),
             inputs,
             extra,
         };
@@ -700,6 +714,7 @@ impl WorkflowEngine {
             Box::new(GitWorktrees::system()),
             WorkflowsSettings::get_global(cx).clone(),
         );
+        lifecycle.set_wiring(self.wiring.clone());
         let builtins = BuiltinNodes::global(cx);
         lifecycle.runtime_mut().set_builtins(builtins);
         lifecycle
@@ -707,7 +722,7 @@ impl WorkflowEngine {
             .set_test_mode_rules(crate::tool_policy::TestModeRules::rules(cx));
         Some(crate::workflow_tests::CaseBench {
             lifecycle,
-            checks: Box::new(AppChecks::read(&self.mcp.cache, cx)),
+            checks: Box::new(AppChecks::read(&self.mcp.cache, &self.wiring, cx)),
             tree,
             engine_runs: Some(self.runs.clone()),
         })
@@ -731,7 +746,9 @@ impl WorkflowEngine {
             .refresh(&previous, reading);
         next.refusing_runs = self.refusing_runs(cx);
         next.prerequisite = prerequisite;
-        if let Some(source) = cx.try_global::<UnattendedTextsSource>() {
+        if let Some(source) =
+            EngineExtensions::try_read(cx).and_then(|extensions| extensions.unattended_texts.get())
+        {
             next.unattended_texts = (source.shipped)(cx);
             next.run_texts = match &source.project {
                 Some(read) => self
@@ -863,7 +880,7 @@ impl WorkflowEngine {
     /// The routing table landed for the project of each run, read at every refresh through the
     /// app's [`crate::model_routing::RoutingSeam`]; empty while none is set.
     fn routing_of_runs(&self, cx: &App) -> BTreeMap<RunId, crate::model_routing::LandedRouting> {
-        if !cx.has_global::<crate::model_routing::RoutingSeam>() {
+        if !crate::model_routing::RoutingSeam::is_set(cx) {
             return BTreeMap::new();
         }
         let projects = self
@@ -1301,7 +1318,7 @@ impl WorkflowEngine {
     /// [`EngineRoots`] when it is set, else from the real data and home directories. The project
     /// layer of a new-format task is read per command ([`WorkflowEngine::dirs_for`]); the one set
     /// with [`WorkflowEngine::with_project`] is that of an old-format project.
-    fn open(cx: &App) -> Self {
+    fn open(cx: &mut App) -> Self {
         let version = release_channel::AppVersion::global(cx);
         let version = format!("{}.{}.{}", version.major, version.minor, version.patch);
         let (data_dir, home) = match cx.try_global::<EngineRoots>() {
@@ -1312,14 +1329,23 @@ impl WorkflowEngine {
         if let Err(error) = materialize(&shipped, SHIPPED_FILES) {
             log::warn!("workflows: could not write the shipped definitions: {error}");
         }
-        Self::new(LayerDirs {
-            shipped: Some(shipped),
-            profile: Some(profile_layer_dir(
-                &home,
-                WorkflowsSettings::get_global(cx).definitions_dir.as_deref(),
-            )),
-            project: None,
-        })
+        let wiring = EngineExtensions::update(cx, |extensions| extensions.wiring.clone());
+        wiring.set_protected(
+            bongos_project_repo::project_hooks_or_install(cx)
+                .protected_locations
+                .clone(),
+        );
+        Self::with_wiring(
+            LayerDirs {
+                shipped: Some(shipped),
+                profile: Some(profile_layer_dir(
+                    &home,
+                    WorkflowsSettings::get_global(cx).definitions_dir.as_deref(),
+                )),
+                project: None,
+            },
+            wiring,
+        )
     }
 
     /// The same engine with the project layer set to `dir`.
@@ -1661,7 +1687,8 @@ impl WorkflowEngine {
     }
 
     /// Checks the definition `name`, or every definition with no name, over `dirs`, such as the
-    /// layers [`Self::dirs_for`] built, under `context`, such as `WorkflowsSettings::validation_context`, with the hooks of `rules`.
+    /// layers [`Self::dirs_for`] built, under `context`, such as
+    /// `WorkflowsSettings::validation_context`, with the hooks of `rules`.
     pub fn validate_in(
         &self,
         dirs: &LayerDirs,
@@ -1717,13 +1744,15 @@ impl WorkflowEngine {
 
     /// Calls `f` with every event of the engine, for the life of the app.
     pub fn observe(cx: &mut App, f: impl Fn(&WorkflowEvent, &mut App) + 'static) {
-        cx.default_global::<Observers>().0.push(Rc::new(f));
+        EngineExtensions::update(cx, |extensions| extensions.observers.push(Rc::new(f)));
     }
 
     /// Calls `f` with every decision a run records, for the life of the app. A reload hands the
     /// decisions of each loaded run on again ([`crate::NewDecision`]).
     pub fn observe_decisions(cx: &mut App, f: impl Fn(&crate::NewDecision, &mut App) + 'static) {
-        cx.default_global::<DecisionObservers>().0.push(Rc::new(f));
+        EngineExtensions::update(cx, |extensions| {
+            extensions.decision_observers.push(Rc::new(f))
+        });
     }
 
     /// The active run of `task_id` as the `workflows` source reports it.
@@ -1809,7 +1838,7 @@ impl WorkflowEngine {
                 LiveModesRegistry::live_modes(task_id, cx).run
             }
         });
-        let checks = AppChecks::read(&self.mcp.cache, cx);
+        let checks = AppChecks::read(&self.mcp.cache, &self.wiring, cx);
         let settings = WorkflowsSettings::get_global(cx).clone();
         // The project layer is read from the verified commit, or the commit the request names,
         // and stays materialized until the run's definition has been copied into its first
@@ -2819,9 +2848,8 @@ impl WorkflowEngine {
             self.settle_run(run, cx);
         }
         if !decisions.is_empty() {
-            let observers: Vec<_> = cx
-                .try_global::<DecisionObservers>()
-                .map(|observers| observers.0.clone())
+            let observers: Vec<_> = EngineExtensions::try_read(cx)
+                .map(|extensions| extensions.decision_observers.snapshot().to_vec())
                 .unwrap_or_default();
             for decision in &decisions {
                 for observer in &observers {
@@ -2870,9 +2898,8 @@ impl WorkflowEngine {
         }
         LiveModesRegistry::changed(cx);
         NeedsYouRegistry::changed(cx);
-        let observers: Vec<_> = cx
-            .try_global::<Observers>()
-            .map(|observers| observers.0.clone())
+        let observers: Vec<_> = EngineExtensions::try_read(cx)
+            .map(|extensions| extensions.observers.snapshot().to_vec())
             .unwrap_or_default();
         for event in &events {
             for observer in &observers {
@@ -3054,8 +3081,14 @@ impl WorkflowEngine {
             }
         })
         .detach();
-        set_landing_runs(Some(Arc::new(EngineLandingRuns { requests })));
-        crate::landing::set_resolver_dirs(Some(self.dirs.clone()));
+        let runs: Arc<dyn LandingRuns> = Arc::new(EngineLandingRuns { requests });
+        self.wiring.set_landing_runs(Some(runs));
+        self.wiring.set_resolver_dirs(Some(self.dirs.clone()));
+        // The `workflow` checks of the installed rules start their runs through this wiring.
+        bongos_project_repo::set_workflow_kind(
+            Some(crate::landing::workflow_parser(&self.wiring)),
+            cx,
+        );
         bongos_project_repo::set_workflow_layers(self.dirs.clone(), cx);
     }
 
@@ -3130,7 +3163,11 @@ impl WorkflowEngine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(self.live_run_index());
         LiveSources::register(Arc::new(self.live_source()), cx);
-        ActivitySources::global().register(Arc::new(self.activity_source()));
+        if let Some(hooks) = bongos_project_repo::project_hooks(cx) {
+            hooks
+                .activity_sources
+                .push(Arc::new(self.activity_source()));
+        }
     }
 
     pub(crate) fn live_source(&self) -> WorkflowLiveSource {
@@ -4235,7 +4272,7 @@ impl AppChecks {
         }
     }
 
-    fn read(cache: &Mutex<McpCache>, cx: &App) -> Self {
+    fn read(cache: &Mutex<McpCache>, wiring: &crate::extensions::EngineWiring, cx: &App) -> Self {
         let mut agents = BTreeMap::new();
         let mut env: BTreeMap<String, String> = std::env::vars().collect();
         if let Some(health) = ChatHealth::global(cx) {
@@ -4258,7 +4295,7 @@ impl AppChecks {
             repositories,
             ..Self::from_cache(
                 settings
-                    .validation_context()
+                    .validation_context_with(wiring.spread_limit())
                     .with_needs(bongos_project_repo::installed_rules(cx).node_key_rule("needs")),
                 cache,
                 &cwd,

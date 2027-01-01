@@ -527,9 +527,9 @@ impl Inbox {
 /// What a headless engine needs of the inbox: the delivery of remote inbox items into the
 /// maildir `dirs` after each refresh of a remote authority's cache, and the exporter that makes
 /// the cache fetch them.
-pub fn init_engine(dirs: InboxDirs) {
-    remote::init(dirs.root);
-    exporter::InboxExporter::register();
+pub fn init_engine(dirs: InboxDirs, hooks: &bongos_project_repo::ProjectHooks, cx: &mut App) {
+    remote::install(dirs.root, hooks, cx);
+    exporter::InboxExporter::register(hooks);
 }
 
 /// Registers the `inbox` settings and creates the global [`Inbox`], which does nothing until
@@ -543,7 +543,8 @@ pub fn init(dirs: InboxDirs, fs: Arc<dyn Fs>, cx: &mut App) {
         .and_then(|secs| secs.parse::<u64>().ok())
         .filter(|secs| *secs > 0)
         .map_or(RESCAN_INTERVAL, Duration::from_secs);
-    init_engine(dirs.clone());
+    let hooks = bongos_project_repo::project_hooks(cx).unwrap_or_default();
+    init_engine(dirs.clone(), &hooks, cx);
     let state = cx.new(|cx| InboxState::new(fs, dirs, periodic_rescan(interval), cx));
     cx.set_global(Inbox(state));
 }
