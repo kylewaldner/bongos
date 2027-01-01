@@ -50,6 +50,9 @@ pub struct FailedRun {
     pub hosted_run: Option<String>,
     /// Whether a run at the job time limit is filed (`github_lanes.run_reporting`).
     pub time_limits: bool,
+    /// Whether the hosted job cancelled the run at its usage limit (the cancel named
+    /// `usage-limit`): the run gave no verdict, so it is filed whoever holds it.
+    pub usage_cut: bool,
     /// The failing test lines of the run's checks nodes, secrets already removed on a hosted job
     /// (empty with `github_lanes.run_reporting` off).
     pub tests: Vec<String>,
@@ -69,7 +72,8 @@ fn reason_of(failure: Option<&str>) -> String {
 }
 
 /// The stop `failed` is, or `None` when it is not one: a lane's claim leaves it to the give-back,
-/// and an automatic end is never a stop.
+/// and an automatic end is never a stop, except a time limit (with run reporting on) and a cancel
+/// at the hosted job's usage limit, which leave the run's commit without a verdict.
 pub fn stop_facts(failed: &FailedRun) -> Option<StopFacts> {
     let reason = reason_of(failed.failure.as_deref());
     // A time limit is filed even for a lane-claimed run: the lane's give-back never files an
@@ -86,6 +90,38 @@ pub fn stop_facts(failed: &FailedRun) -> Option<StopFacts> {
             },
         ));
     }
+    let subject = format!(
+        "trigger:{}:{}:{}",
+        failed.trigger,
+        failed.workflow.as_deref().unwrap_or(""),
+        failed.task.as_deref().unwrap_or("")
+    );
+    // A run the hosted job cancelled at its usage limit gave its commit no verdict, and its
+    // trigger does not fire for that commit again: it is filed, for a lane-claimed run too (the
+    // give-back never files an automatic reason), as its own item per run so the commit it
+    // checked is checked again.
+    if failed.usage_cut {
+        let run = match failed.hosted_run.as_deref() {
+            Some(hosted) => format!("hosted-run:{hosted}"),
+            None => format!("run:{}", failed.run),
+        };
+        return Some(StopFacts {
+            run: Some(failed.run.clone()),
+            workflow: failed.workflow.clone(),
+            task: failed.task.clone(),
+            reason,
+            class: TRIGGER_RUN_CLASS.to_string(),
+            source: StopSource::Trigger {
+                trigger: failed.trigger.clone(),
+            },
+            evidence: None,
+            extra: bongos_hosted_model::healing::StopExtra {
+                subject: Some(format!("{subject}:usage-limit:{run}")),
+                run_name: Some(failed.trigger.clone()),
+                ..Default::default()
+            },
+        });
+    }
     if failed.lane_claimed {
         return None;
     }
@@ -95,12 +131,7 @@ pub fn stop_facts(failed: &FailedRun) -> Option<StopFacts> {
     let mut extra = bongos_hosted_model::healing::StopExtra::default();
     // The trigger is part of the cause: two triggers failing alike are two items.
     extra.run_name = Some(failed.trigger.clone());
-    extra.subject = Some(format!(
-        "trigger:{}:{}:{}",
-        failed.trigger,
-        failed.workflow.as_deref().unwrap_or(""),
-        failed.task.as_deref().unwrap_or("")
-    ));
+    extra.subject = Some(subject);
     if !failed.tests.is_empty() {
         (extra.tests, extra.tests_more) = cap_tests(&failed.tests);
     }
@@ -231,6 +262,7 @@ fn file_pass_runs(
             lane_claimed: false,
             hosted_run: Some(run.id.to_string()),
             time_limits: gate.time_limits,
+            usage_cut: false,
             tests: Vec::new(),
         };
         match try_file_failed_run(gate, &failed) {

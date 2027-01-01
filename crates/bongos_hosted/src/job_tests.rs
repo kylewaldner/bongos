@@ -2398,7 +2398,7 @@ fn job_run_reporting_a_status_that_cannot_be_read_leaves_an_ended_trigger_run_al
 }
 
 #[test]
-fn job_run_reporting_a_usage_limit_and_a_cancel_record_send_no_end() {
+fn job_run_reporting_a_usage_limit_and_a_cancel_record_send_no_end_to_the_lane_run() {
     let mut limited = status("running", Some("run-1"));
     limited["lanes"][0][USAGE_LIMIT_KEY] = json!({ "until": 1_700 });
     let mut usage = trigger_host(true, vec![Ok(true)]);
@@ -2411,7 +2411,8 @@ fn job_run_reporting_a_usage_limit_and_a_cancel_record_send_no_end() {
             "lanes start",
             "mark-end usage-limit",
             "lanes stop",
-            "cancel trig-1",
+            // The trigger run names the usage limit (see the test below); the lane run does not.
+            "cancel trig-1 end usage-limit",
             "cancel run-1",
             "give-back end usage-limit until 1700",
             "host stop",
@@ -2432,6 +2433,31 @@ fn job_run_reporting_a_usage_limit_and_a_cancel_record_send_no_end() {
             "cancel trig-1",
             "cancel run-1",
             "give-back end cancelled",
+            "host stop",
+        ]
+    );
+}
+
+// A trigger run cut by a usage limit is cancelled naming the usage limit, so the engine files it
+// and its commit is checked again; the lane's own run is cancelled plainly (its give-back
+// carries the usage limit).
+#[test]
+fn job_run_reporting_a_usage_limit_cancels_the_trigger_run_with_the_usage_limit_end() {
+    let mut limited = status("running", Some("run-1"));
+    limited["lanes"][0][USAGE_LIMIT_KEY] = json!({ "until": 1_700 });
+    let mut host = trigger_host(true, vec![Ok(true)]);
+    host.statuses = VecDeque::from([Ok(limited)]);
+    let (code, log) = run_fired(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert_eq!(
+        after_start_unprobed(&host),
+        [
+            "lanes start",
+            "mark-end usage-limit",
+            "lanes stop",
+            "cancel trig-1 end usage-limit",
+            "cancel run-1",
+            "give-back end usage-limit until 1700",
             "host stop",
         ]
     );
