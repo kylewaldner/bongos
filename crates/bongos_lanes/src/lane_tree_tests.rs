@@ -39,7 +39,7 @@ trees = [{ repo = "app", mode = "persistent", base_tree = { dirs = ["target"] } 
 /// Runs real git in a test repository, isolated from the machine's git setup; blocking is fine
 /// in a test.
 #[allow(clippy::disallowed_methods)]
-pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
+pub fn git(dir: &Path, args: &[&str]) -> String {
     let isolation = Isolation::new();
     let output = isolation
         .command_in(dir)

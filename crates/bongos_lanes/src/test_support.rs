@@ -17,8 +17,14 @@ use tempfile::TempDir;
 
 use crate::hooks::{BeforeJob, JobEnd, JobHook, JobHookCx};
 
+pub mod fake_remote;
+pub mod hosted;
+
 pub use crate::dispatcher_tests::adopt_tests::TreeHarness;
+pub use crate::dispatcher_tests::leaf;
+pub use crate::lane_tree_tests::git;
 pub use crate::locations_tests::{FakeProfile, table};
+pub use fake_remote::FakeRemote;
 
 /// A writer over a state directory inside `root`, with its own hook registry, so tests never
 /// share the global one.

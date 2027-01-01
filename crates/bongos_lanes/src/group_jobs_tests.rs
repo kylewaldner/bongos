@@ -34,10 +34,9 @@ use crate::dispatcher_tests::{Harness, builds, harness_in, leaf, start, start_re
 use crate::group_facts::BranchRepository;
 use crate::pick_extension::{ExtensionPick, PickExtension, PickExtensions};
 use crate::remote_claims::{TaskClaim, release_held};
-use crate::remote_claims_tests::{
-    FakeRemote, claim_on, policy, remote_harness_for, request, task_claim,
-};
+use crate::remote_claims_tests::{claim_on, policy, remote_harness_for, request};
 use crate::test_support::InstantWaiter;
+use crate::test_support::fake_remote::{FakeRemote, task_claim};
 
 pub(crate) const GROUP: &str = "g";
 pub(crate) const BRANCH: &str = "strip-picker";

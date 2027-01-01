@@ -37,57 +37,11 @@ use crate::github_host::{
     set_runner_preflight, set_runner_verify, task_facts, watcher_files_at, watchers_step,
     with_fix_lines, with_record_results,
 };
-use crate::remote_claims_tests::FakeRemote;
-
-const GITHUB_AUTHORITY: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n[authority]\nsystem = \"github\"\nhandoff = 1\n";
-const LOCAL_AUTHORITY: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n";
-
-/// A project repository inside `root` whose `definitions/` holds `files`, committed on `main`
-/// once, with its state store open for writing.
-fn project(root: &TempDir, files: &[(&str, &str)]) -> ProjectRepo {
-    let folder = root.path().join("project");
-    let state = folder.join("state");
-    std::fs::create_dir_all(&state).unwrap();
-    let location = Location {
-        id: "project-1".to_string(),
-        repository: folder.join("repository"),
-        working_copies: folder.join("working-copies"),
-        files: folder.join("files"),
-        state,
-        folder,
-        remote: None,
-        converted_from: None,
-    };
-    let definitions = location.repository.join("definitions");
-    for (path, text) in files {
-        let path = definitions.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-    std::fs::create_dir_all(&location.files).unwrap();
-    let git = Git::locate().expect("git is installed").isolated();
-    block_on(async {
-        git.init_repo(&location.repository, MAIN_BRANCH)
-            .await
-            .unwrap();
-        git.commit_all(&location.repository, "create", &Identity::default())
-            .await
-            .unwrap();
-    });
-    let writer =
-        Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap());
-    ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer))
-}
-
-fn main_commit(repo: &ProjectRepo) -> String {
-    block_on(
-        repo.git()
-            .run(&repo.location().repository, &["rev-parse", MAIN_BRANCH]),
-    )
-    .unwrap()
-    .trim()
-    .to_string()
-}
+use crate::test_support::FakeRemote;
+use crate::test_support::hosted::{
+    GITHUB_AUTHORITY, Held, LOCAL_AUTHORITY, NoStore, RecordingTriggers, lane_run, main_commit,
+    project, silent_lane,
+};
 
 #[test]
 fn the_profiles_at_a_commit_leave_out_one_that_does_not_parse() {
@@ -203,65 +157,6 @@ fn the_watcher_files_at_a_commit_are_those_under_watchers() {
     assert!(block_on(watcher_files_at(&repo, "not-a-commit")).is_err());
 }
 
-/// The records of hosted lane `hosted-build-1/build-1` working task `t1` in provider run 6501,
-/// silent since its record was first seen an hour before `now`.
-fn silent_lane(now: u64) -> Records {
-    let runner = 7_000_000_000_000_i64;
-    let minute = 60_000;
-    let progress = Progress {
-        lifecycle: ProgressLifecycle::Running,
-        started_at: Some(runner),
-        progress_at: Some(runner + minute),
-        last_event_at: Some(runner + minute),
-        checked: true,
-        nodes: vec![NodeProgress {
-            key: "build".into(),
-            attempt: Some(1),
-            try_started_at: Some(runner),
-            last_output_at: Some(runner + minute),
-            ..NodeProgress::default()
-        }],
-        ..Progress::default()
-    };
-    let engine = EngineId::new("hosted-build-1").unwrap();
-    let stored = |version: &str, body: String| Stored {
-        version: version.into(),
-        body,
-    };
-    let mut records = Records::new();
-    let mut lane = toml::Table::new();
-    lane.insert("task".into(), "t1".into());
-    lane.insert("progress".into(), toml::Value::try_from(&progress).unwrap());
-    records.insert(
-        RecordKey::Lane {
-            engine,
-            lane: "build-1".into(),
-        },
-        stored("lane-v", toml::to_string(&lane).unwrap()),
-    );
-    let claim = "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = \"active\"\n\
-         [run]\nrun_id = \"6501\"\nattempt = 1\nurl = \"https://example.invalid/runs/6501\"\n";
-    records.insert(
-        RecordKey::Task("t1".into()),
-        stored("task-v", claim.to_string()),
-    );
-    let pass = PassRecord {
-        at: now - 3600,
-        lanes_seen: vec![LaneSeen {
-            lane: "hosted-build-1/build-1".into(),
-            version: "lane-v".into(),
-            at: now - 3600,
-            ..LaneSeen::default()
-        }],
-        ..PassRecord::default()
-    };
-    records.insert(
-        RecordKey::Hosted(PASS_RECORD.into()),
-        stored("pass-v", pass.to_toml_string()),
-    );
-    records
-}
-
 // The pass's watchers step judges the hosted lanes with the declarations it was given: a lane
 // silent past the bound raises the overrun watcher's line, delivered once as an inbox item on the
 // remote, and the first sightings are handed back for the pass record.
@@ -333,24 +228,6 @@ fn the_watchers_step_judges_hosted_lanes_and_delivers_to_the_remote_inbox() {
         "{failed:?}"
     );
 }
-
-/// A store with no records that refuses every write.
-struct NoStore;
-
-impl PassStore for NoStore {
-    fn read_fresh(&self, _keys: &[RecordKey]) -> Result<Records, String> {
-        Ok(Records::new())
-    }
-
-    fn list_hosted(&self) -> Result<Vec<String>, String> {
-        Ok(Vec::new())
-    }
-
-    fn swap(&self, _writes: Vec<PassWrite>) -> Result<(), String> {
-        Err("no writes here".into())
-    }
-}
-
 /// A dead-hold step that releases one hold and says one note.
 struct OneRelease;
 
@@ -480,24 +357,6 @@ fn the_health_step_releases_no_holds_with_the_job_budget_off() {
     health_step(given, Some(&mut on), true, &on_store, &input);
     assert_eq!(on.released, 1);
     assert_eq!(on_store.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-}
-
-/// The stops a step fired through its triggers, kept for the test to read.
-#[derive(Clone, Default)]
-struct RecordingTriggers(Arc<std::sync::Mutex<Vec<bongos_hosted_model::healing::StopFacts>>>);
-
-impl bongos_hosted_model::healing::StopTriggers for RecordingTriggers {
-    fn fire(
-        &mut self,
-        stop: &bongos_hosted_model::healing::StopFacts,
-    ) -> Result<Vec<bongos_hosted_model::healing::StopFired>, String> {
-        self.0.lock().unwrap().push(stop.clone());
-        Ok(vec![bongos_hosted_model::healing::StopFired {
-            trigger: "page".into(),
-            item: "alerts#1".into(),
-            folded: false,
-        }])
-    }
 }
 
 // The watchers step fires the project's triggers through the host's own triggers: a `Watcher`
@@ -1449,26 +1308,6 @@ async fn test_verify_sandbox_check_names_the_cause(cx: &mut TestAppContext) {
     assert!(error.contains("bwrap was not found on PATH"), "{error}");
 }
 
-/// A store of fixed records for a pass that writes nothing it reads back.
-struct Held(Records);
-
-impl bongos_hosted::dispatch::PassStore for Held {
-    fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
-        Ok(keys
-            .iter()
-            .filter_map(|key| Some((key.clone(), self.0.get(key)?.clone())))
-            .collect())
-    }
-
-    fn list_hosted(&self) -> Result<Vec<String>, String> {
-        Ok(Vec::new())
-    }
-
-    fn swap(&self, _writes: Vec<bongos_hosted::dispatch::PassWrite>) -> Result<(), String> {
-        Ok(())
-    }
-}
-
 #[gpui::test]
 fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
     let stored = |body: &str| Stored {
@@ -1683,19 +1522,6 @@ fn an_unreadable_hosted_file_keeps_the_last_good_settings(cx: &mut TestAppContex
         hosted_settings_read_kept("project-kept", Some(None), cx);
         assert_eq!(told.borrow().last(), Some(&None));
     });
-}
-
-fn lane_run(id: u64, name: &str, status: &str) -> bongos_forge::RunInfo {
-    bongos_forge::RunInfo {
-        id,
-        status: status.into(),
-        conclusion: None,
-        attempt: 1,
-        workflow: "bongos-lane-build.yml".into(),
-        url: format!("https://example.invalid/runs/{id}"),
-        created_at: "2027-01-15T08:00:00Z".into(),
-        name: name.into(),
-    }
 }
 
 const HELD_T1: &str = "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = \"active\"\n\
@@ -2340,7 +2166,8 @@ mod held_by_fix {
         ClaimNotes, ExecutorWaiter, KeptState, LaneClaim, RemoteAuthority, TaskClaim, lane_key,
         task_key,
     };
-    use crate::remote_claims_tests::{FakeRemote, task_claim};
+    use crate::test_support::FakeRemote;
+    use crate::test_support::fake_remote::task_claim;
 
     const TASK: &str = "heal-t1";
 
@@ -2817,7 +2644,8 @@ mod host_release {
 
     use crate::github_host::HostHealth;
     use crate::remote_claims::ClaimNotes;
-    use crate::remote_claims_tests::{FakeRemote, held_halted, task_claim};
+    use crate::test_support::FakeRemote;
+    use crate::test_support::fake_remote::{held_halted, task_claim};
 
     fn health(remote: &Arc<FakeRemote>, cx: &TestAppContext) -> HostHealth {
         HostHealth {
@@ -2925,8 +2753,9 @@ mod evidence_writes {
         ClaimNotes, ExecutorWaiter, KeptState, LaneClaim, RemoteAuthority, TaskClaim, lane_key,
         task_key,
     };
-    use crate::remote_claims_tests::{FakeRemote, task_claim};
+    use crate::test_support::FakeRemote;
     use crate::test_support::InstantWaiter;
+    use crate::test_support::fake_remote::task_claim;
 
     const TASK: &str = "evidence-t1";
     const RUN: &str = "0193f2a4-7c1e-7b10-9f00-0000000000e1";
@@ -3701,7 +3530,7 @@ mod evidence_reads {
     use bongos_project_repo_model::authority::RecordKey;
 
     use crate::github_host::read_evidence;
-    use crate::remote_claims_tests::FakeRemote;
+    use crate::test_support::FakeRemote;
 
     const RUN: &str = "0193f2a4-7c1e-7b10-9f00-0000000000e2";
 
@@ -3817,7 +3646,7 @@ mod endings_in_waits {
 
     fn status_endings(self_healing: bool) -> Vec<(String, Ending)> {
         use crate::github_host::{remote_records_with_status, status_task_keys};
-        use crate::remote_claims_tests::FakeRemote;
+        use crate::test_support::FakeRemote;
         use bongos_lanes_model::TaskId;
 
         let remote = FakeRemote::default();
@@ -4508,7 +4337,7 @@ mod warm_seam {
 
     use super::{Held, lane_run};
     use crate::github_host::{CodeRefs, HostWarm, hosted_view_of, lane_runs_listed};
-    use crate::lane_tree_tests::git;
+    use crate::test_support::git;
 
     const TOKEN_VARIABLE: &str = "APP_REPOSITORY_TOKEN";
     const TOKEN: &str = "app-token-value";
@@ -4912,8 +4741,9 @@ mod person_writes {
     use serde_json::json;
 
     use crate::github_host::{clear_pause_on, payload_acted, release_halted_on, write_pause_on};
-    use crate::remote_claims_tests::{FakeRemote, held_halted, task_claim};
+    use crate::test_support::FakeRemote;
     use crate::test_support::InstantWaiter;
+    use crate::test_support::fake_remote::{held_halted, task_claim};
 
     /// The injected time of every clear and pause.
     const NOW: u64 = 1_800_000_000;
@@ -6038,10 +5868,10 @@ mod changed_records {
     use crate::github_host::{
         changed_records_on, record_changed_over, set_changed_records, write_changed_record,
     };
-    use crate::lane_tree_tests::git;
     use crate::remote_claims::{ExecutorWaiter, RemoteAuthority};
-    use crate::remote_claims_tests::FakeRemote;
+    use crate::test_support::FakeRemote;
     use crate::test_support::InstantWaiter;
+    use crate::test_support::git;
 
     const TASK: &str = "t1";
     const BRANCH: &str = "work/t1";
@@ -6560,7 +6390,7 @@ fn work_ahead_project() -> crate::read_modes::Loaded {
     let mut parent = PickTask::leaf("a");
     parent.state = TaskState::Review;
     parent.branch = true;
-    let mut child = crate::dispatcher_tests::leaf("c");
+    let mut child = crate::test_support::leaf("c");
     child.edges.push(PickEdge {
         kind: EdgeKind::After,
         target: TaskId::new("a"),
