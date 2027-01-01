@@ -13,6 +13,8 @@
 //! The tasks every extension holds ([`PickExtension::holds`]) join the options of each pick, read
 //! in the lane's transaction after `before_pick`. An extension that fetches what its holds need
 //! from elsewhere does so in [`PickExtension::refresh`], which each pass starts and never awaits.
+//! A remote step a pick or a job change needs (a take, a settle) runs in
+//! [`PickExtension::remote_steps`], which each pass starts after its lanes and never awaits.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,6 +45,10 @@ pub enum ExtensionPick {
     StopLane(String),
     /// The next extension, or the picker, decides.
     Pass,
+    /// The lane takes nothing in this pass and its record is left as it is (the text is logged):
+    /// the extension waits on a remote step for it ([`PickExtension::remote_steps`]), and the
+    /// pass that step asks for once it lands decides.
+    Wait(String),
     /// The extension could not write what its assignment needs (its own claim of the job): the
     /// lane's transaction fails with this text and nothing of it is written, the extension's
     /// earlier writes in it included. The lane is evaluated again at the next pass.
@@ -140,6 +146,20 @@ pub trait PickExtension {
     fn refresh(&self, _project: &str, _cx: &App) -> Task<bool> {
         Task::ready(false)
     }
+
+    /// Starts the remote steps this extension's picks and job changes of project `project` asked
+    /// for (a take, a settle), after every lane of a pass was evaluated and outside any
+    /// transaction, with `read` the store as the pass left it. None is awaited here: each task
+    /// resolves `true` when a lane should be evaluated again, and the dispatcher passes again
+    /// then. The transactions never wait on the remote.
+    fn remote_steps(&self, _read: &StateRead, _project: &str, _cx: &App) -> Vec<Task<bool>> {
+        Vec::new()
+    }
+
+    /// A pass of project `project` starts; `follow_up` when it is one a landed
+    /// [`PickExtension::remote_steps`] asked for (it starts no refresh), so the extension can
+    /// keep what those steps found for it instead of asking the remote again.
+    fn pass_starts(&self, _project: &str, _follow_up: bool) {}
 
     /// Runs for an extension job of this extension (of project `project`) once its trees are
     /// prepared and before its run is started, outside any transaction; `None` for a job it did
