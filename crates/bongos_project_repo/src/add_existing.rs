@@ -134,15 +134,21 @@ fn refuse_crowded_folder(folder: &Path, path: &Path, templates: &LayoutTemplates
     own.extend(path.file_name().map(ToOwned::to_owned));
     let entries =
         std::fs::read_dir(folder).with_context(|| format!("reading {}", folder.display()))?;
+    let mut others = Vec::new();
     for entry in entries {
-        if !own.contains(&entry?.file_name()) {
-            bail!(
-                "{} holds other folders, so it cannot become the project folder; put the clone at {}/repository (for example {}/<name>/repository) or pick an empty folder",
-                folder.display(),
-                folder.display(),
-                folder.display()
-            );
+        let name = entry?.file_name();
+        if !own.contains(&name) {
+            others.push(name);
         }
+    }
+    others.sort();
+    if let Some(first) = others.first() {
+        bail!(
+            "{} holds other entries (such as {}), so it cannot become the project folder; pick an empty folder, or move the clone into a new folder of its own (for example {}) and add that",
+            folder.display(),
+            first.to_string_lossy(),
+            resolve(&templates.repository, &folder.join("<name>")).display()
+        );
     }
     Ok(())
 }

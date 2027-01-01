@@ -673,7 +673,7 @@ fn a_lane_key_no_installed_rule_extends_is_refused_when_adding_a_project() {
 }
 
 /// A clone of the pushed project at `parent/project-clone`.
-fn clone_in(root: &TempDir, remote: &Path, parent: &Path) -> PathBuf {
+fn clone_in(remote: &Path, parent: &Path) -> PathBuf {
     let clone = parent.join("project-clone");
     std::fs::create_dir_all(parent).unwrap();
     block_on(git().run(
@@ -688,7 +688,6 @@ fn clone_in(root: &TempDir, remote: &Path, parent: &Path) -> PathBuf {
         ],
     ))
     .unwrap();
-    let _ = root;
     clone
 }
 
@@ -697,7 +696,7 @@ fn a_clone_in_a_folder_with_other_folders_is_refused_and_creates_nothing() {
     let root = TempDir::new().unwrap();
     let (_original, remote) = pushed(&root);
     let parent = root.path().join("parent");
-    let clone = clone_in(&root, &remote, &parent);
+    let clone = clone_in(&remote, &parent);
     std::fs::create_dir_all(parent.join("unrelated")).unwrap();
     let mut known = locations(&root);
     let error = add(
@@ -705,7 +704,8 @@ fn a_clone_in_a_folder_with_other_folders_is_refused_and_creates_nothing() {
         &mut known,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("holds other folders"), "{error}");
+    assert!(error.to_string().contains("holds other entries"), "{error}");
+    assert!(error.to_string().contains("unrelated"), "{error}");
     let mut names: Vec<_> = std::fs::read_dir(&parent)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -720,7 +720,7 @@ fn a_clone_in_an_otherwise_empty_folder_becomes_the_project_folder() {
     let root = TempDir::new().unwrap();
     let (_original, remote) = pushed(&root);
     let parent = root.path().join("parent");
-    let clone = clone_in(&root, &remote, &parent);
+    let clone = clone_in(&remote, &parent);
     let mut known = locations(&root);
     let added = add(
         request(
