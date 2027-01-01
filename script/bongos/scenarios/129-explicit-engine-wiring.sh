@@ -100,6 +100,11 @@ git clone -q "$BARE_129" "$CHECKOUT_129"
 git -C "$CHECKOUT_129" config user.name bongos
 git -C "$CHECKOUT_129" config user.email bongos@example.invalid
 printf '[user]\n\tname = bongos\n\temail = bongos@example.invalid\n' >"$HOME_HOST_129/.gitconfig"
+# The host runs a project under local authority only when this machine's record locates it.
+mkdir -p "$WORK_129/project/working-copies" "$WORK_129/project/state" "$WORK_129/project/files" "$HOME_HOST_129/.local/state/bongos"
+printf 'schema = 1\n\n[[project]]\nid = "%s"\nfolder = "%s"\nrepository = "%s"\nworking_copies = "%s"\nstate = "%s"\nfiles = "%s"\n' \
+  "$PROJECT_129" "$WORK_129/project" "$CHECKOUT_129" "$WORK_129/project/working-copies" "$WORK_129/project/state" "$WORK_129/project/files" \
+  >"$HOME_HOST_129/.local/state/bongos/project-repositories.toml"
 mkdir -p "$HOME_HOST_129/$BONGOS_CONFIG_PATH"
 printf '{\n  "base_keymap": "Emacs",\n  "task_builder": { "enabled": false },\n  "project_repository": { "enabled": true }\n}\n' >"$HOME_HOST_129/$BONGOS_CONFIG_PATH/settings.json"
 
