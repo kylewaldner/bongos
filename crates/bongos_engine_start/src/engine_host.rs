@@ -48,7 +48,7 @@ use reqwest_client::ReqwestClient;
 use settings::{Settings, SettingsStore};
 use util::rotating_log::RotatingLogFile;
 
-use crate::engine_parts::{self, EngineInputs, HostInputs, RoleInputs};
+use crate::engine_parts::{self, EngineInputs, EngineRole, HostInputs, RoleInputs};
 
 /// The name of the program that runs the engine host, as its messages name it.
 static PROGRAM: OnceLock<String> = OnceLock::new();
@@ -674,6 +674,11 @@ fn host(location: Location, checkout: Option<String>, cx: &mut App) {
     let project_id = location.id.clone();
     let project_id = project_id.as_str();
     init_log(project_id, cx);
+    // The engine's start logged this line before the log opened.
+    log::info!(
+        "{}",
+        engine_parts::started_line(EngineRole::Host, engine_parts::started(cx))
+    );
     // The location is known only here, so the pin line is written here, right after the first.
     if let Some(pin) = project_pin(&location) {
         write_start_lines(

@@ -470,8 +470,12 @@ fn validation_hooks_add_their_diagnostics_to_workflow_validate() {
     write_definition(temp.path(), "hooked", &text);
     write_definition(temp.path(), "broken", BROKEN);
     let mut rules = bongos_project_repo::DefinitionRuleSet::new();
-    rules.add_hook(hooked_names_are_refused);
-    rules.add_hook(hooked_names_are_refused);
+    rules.add_hook(bongos_workflow_model::ValidationHook::new(
+        hooked_names_are_refused,
+    ));
+    rules.add_hook(bongos_workflow_model::ValidationHook::new(
+        hooked_names_are_refused,
+    ));
     let report = validate_definitions_in(
         &profile_only(temp.path()),
         None,
@@ -794,8 +798,12 @@ fn source_hooks_see_the_workflows_folder_but_not_the_lane_table() {
     let mut files = memory_fixture("work.md");
     files.insert("sibling/notes.md".to_string(), "beside\n".to_string());
     let mut rules = bongos_project_repo::DefinitionRuleSet::new();
-    rules.add_hook(reads_the_workflows_folder);
-    rules.add_hook(needs_the_lane_table);
+    rules.add_hook(bongos_workflow_model::ValidationHook::new(
+        reads_the_workflows_folder,
+    ));
+    rules.add_hook(bongos_workflow_model::ValidationHook::new(
+        needs_the_lane_table,
+    ));
     let report = validate_definitions_from(
         &crate::memory_source::MemorySource::new(&files),
         Some("triage"),

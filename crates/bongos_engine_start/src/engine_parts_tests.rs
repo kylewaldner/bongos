@@ -8,7 +8,7 @@ use gpui::{App, TestAppContext};
 
 use crate::engine_parts::{
     EngineRole, Part, PartGroup, PartRole, not_started_error, order, require, requirement_error,
-    run, started,
+    run, started, started_line,
 };
 
 /// The order a window starts its parts in, written out.
@@ -622,4 +622,23 @@ fn claude_md_states_the_engine_wiring_section() {
             "the Engine wiring section lost {needle}"
         );
     }
+}
+
+#[test]
+fn the_started_line_names_the_role_and_the_parts_in_order() {
+    assert_eq!(
+        started_line(
+            EngineRole::Host,
+            &[Part::ApprovalsWatch, Part::InboxEngine, Part::Work]
+        ),
+        "engine parts (host): ApprovalsWatch, InboxEngine, Work"
+    );
+    assert_eq!(
+        started_line(EngineRole::Window, &[Part::Work]),
+        "engine parts (window): Work"
+    );
+    assert_eq!(
+        started_line(EngineRole::Window, &[]),
+        "engine parts (window): "
+    );
 }

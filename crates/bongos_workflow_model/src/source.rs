@@ -15,7 +15,61 @@ pub const WORKFLOWS_FOLDER: &str = "workflows";
 /// under [`hook_folder`] in the source; the project's other folders (`lanes`, `policy`) are beside
 /// `workflows`. A file the source lacks reads as [`io::ErrorKind::NotFound`], and the hook reports
 /// nothing about what it cannot read.
-pub type ValidationHook = fn(&Definition, &dyn DefinitionSource) -> Vec<Diagnostic>;
+#[derive(Clone)]
+pub struct ValidationHook {
+    id: usize,
+    run: std::sync::Arc<HookBody>,
+}
+
+/// The body of a [`ValidationHook`].
+type HookBody = dyn Fn(&Definition, &dyn DefinitionSource) -> Vec<Diagnostic> + Send + Sync;
+
+/// A plain function a [`ValidationHook`] is made of, and the identity of a bound one.
+pub type HookFn = fn(&Definition, &dyn DefinitionSource) -> Vec<Diagnostic>;
+
+impl ValidationHook {
+    /// The hook that calls `hook`; its identity is `hook`'s address.
+    pub fn new(hook: HookFn) -> Self {
+        Self {
+            id: hook as usize,
+            run: std::sync::Arc::new(hook),
+        }
+    }
+
+    /// A hook that runs `body` (which holds the context it reads) and is identified as `identity`
+    /// is: registering, removing and comparing treat it as the hook `identity`.
+    pub fn bound(
+        identity: HookFn,
+        body: impl Fn(&Definition, &dyn DefinitionSource) -> Vec<Diagnostic> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            id: identity as usize,
+            run: std::sync::Arc::new(body),
+        }
+    }
+
+    /// The identity that hooks are compared and fingerprinted by.
+    pub fn id(&self) -> usize {
+        self.id
+    }
+
+    /// The diagnostics the hook reports on `definition`, read through `source`.
+    pub fn run(&self, definition: &Definition, source: &dyn DefinitionSource) -> Vec<Diagnostic> {
+        (self.run)(definition, source)
+    }
+}
+
+impl PartialEq for ValidationHook {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl std::fmt::Debug for ValidationHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ValidationHook({:#x})", self.id)
+    }
+}
 
 /// The validator of a node's `needs`, set by the crate that reads it.
 pub type NeedsValidator = fn(&crate::definition::Node) -> Vec<Diagnostic>;

@@ -57,8 +57,10 @@ use bongos_project_repo::{
     outcome_problems, project_hooks_or_install,
 };
 use bongos_work_engine::TaskStartHooks;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_work_engine::registry_engine::NeedsYouRegistry;
 use bongos_workflow::{GraphEditSinks, NodeStatusSources, SummaryLines};
+use bongos_workflow_model::ValidationHook;
 use gpui::App;
 
 pub use documents::Documents;
@@ -85,9 +87,18 @@ const GRAPH_EDITS_ENABLED_KEY: &str = "graph_edits.enabled";
 /// `graph_edits.enabled` is on in `settings`), the names of the landing checks this crate registers and the `rebalance` amending check
 /// with its stamp path to `set`, whatever `settings` say: they are registered in every app.
 pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
-    set.add_hook(validate_hook::check_rebalancer);
+    contribute_with(set, settings, OpenProjectRepos::default());
+}
+
+/// [`contribute`], the `projects` check resolving names against `projects`.
+pub fn contribute_with(
+    set: &mut DefinitionRuleSet,
+    settings: &CheckSettings,
+    projects: OpenProjectRepos,
+) {
+    set.add_hook(ValidationHook::new(validate_hook::check_rebalancer));
     if settings.bool_at(GRAPH_EDITS_ENABLED_KEY, false) {
-        set.add_hook(validate_hook::check_projects);
+        set.add_hook(validate_hook::projects_hook(projects));
     }
     set.add_check_name(review_checks::GRAPH_REVIEW_CHECK);
     set.add_check_name(review_checks::GRAPH_SETTINGS_CHECK);
@@ -231,7 +242,7 @@ fn register_rebalancer(cx: &mut App) {
         cx,
     );
     let mut rules = DefinitionRuleSet::new();
-    rules.add_hook(validate_hook::check_rebalancer);
+    rules.add_hook(ValidationHook::new(validate_hook::check_rebalancer));
     DefinitionFolders::register_all(&rules, cx);
 }
 
@@ -272,17 +283,17 @@ pub fn enable(sink: GraphEdits, cx: &mut App) {
         Rc::new(status::GraphNeedsYou(pending)),
         cx,
     );
-    validate_hook::set_open_projects(bongos_work_engine::project_repos::OpenProjectRepos::global(
+    DefinitionFolders::register_hook(
+        validate_hook::projects_hook(OpenProjectRepos::global(cx)),
         cx,
-    ));
-    DefinitionFolders::register_hook(validate_hook::check_projects, cx);
+    );
     ON.store(true, Ordering::SeqCst);
 }
 
 /// Unregisters the sink and the needs-you source; the validation check reports nothing.
 pub fn disable(cx: &mut App) {
     ON.store(false, Ordering::SeqCst);
-    DefinitionFolders::unregister_hook(validate_hook::check_projects, cx);
+    DefinitionFolders::unregister_hook(&ValidationHook::new(validate_hook::check_projects), cx);
     GraphEditSinks::clear(cx);
     NeedsYouRegistry::remove_source(status::NEEDS_YOU_SOURCE, cx);
 }
