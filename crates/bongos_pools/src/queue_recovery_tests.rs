@@ -1974,6 +1974,37 @@ async fn a_depth_1_fix_exhausted_files_a_depth_2_repair_and_owes_no_notice(
     assert_eq!(crate::queues::owed_needs_you(&bench.writer).unwrap(), []);
 }
 
+// Local queues under retries write no retry record: the exhaustion and its repair are as before.
+#[gpui::test]
+async fn local_queues_under_retries_write_no_retry_record(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let retrying = bongos_hosted_model::SelfHealing {
+        enabled: true,
+        queue: Some("fixes".to_string()),
+        retries: true,
+        ..Default::default()
+    };
+    let rule = crate::queues::RepairRule {
+        retry_rounds: Some(retrying.retry_rounds),
+        retries: crate::queues::RetryRule::from_settings(&retrying),
+        ..repair_rule()
+    };
+    assert!(rule.retries.is_some());
+    let pulls = repair_pulls(Some(rule));
+    put_failing_fix(&bench, 1, "0190last", 1, None);
+
+    let reconciled = reconcile(&pulls, "p", &bench, cx);
+
+    assert_eq!(reconciled.counted, [1]);
+    let item = stored(&bench.writer, 1);
+    assert_eq!(item.state, ItemState::Exhausted);
+    assert_eq!(item.healing.as_ref().unwrap().retry, None);
+    assert_eq!(
+        stored(&bench.writer, 2).healing.as_ref().unwrap().retry,
+        None
+    );
+}
+
 // At the repair depth the exhausted repair owes one notice and one needs-you item naming it and
 // its subject, in the transaction that exhausts it; a second pass writes nothing more, and the
 // owed notice stays until it is taken.

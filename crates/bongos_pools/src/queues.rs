@@ -1283,7 +1283,8 @@ pub(crate) fn attempt_kind_of(
 /// Settles an ended attempt at `item` (run `run` failing with `reason`) as `kind` says
 /// ([`RepairRule::attempt_kind`]), the claim cleared in every case:
 ///
-/// - A verdict is [`count_failure`].
+/// - A verdict is [`count_failure`]; an item it exhausts that already has a retry record gets
+///   reason fix.
 /// - An end its environment caused counts no attempt: it is recorded as an [`EnvironmentEnd`]
 ///   (the attempt it would have been, the run, why, when; the oldest dropped past
 ///   `failures_kept`), the item's environment count goes up, and the item reopens, or is
@@ -1307,6 +1308,15 @@ pub(crate) fn count_end(
     let why = match kind {
         AttemptKind::Verdict => {
             count_failure(item, run, reason, limits, max_attempts, by, now);
+            // A retry record from an earlier exhaustion now says the fix exhausted it.
+            if item.state == ItemState::Exhausted
+                && item
+                    .healing
+                    .as_ref()
+                    .is_some_and(|healing| healing.retry.is_some())
+            {
+                set_exhaust_reason(item, ExhaustReason::Fix);
+            }
             return;
         }
         AttemptKind::Environment(why) => why,
