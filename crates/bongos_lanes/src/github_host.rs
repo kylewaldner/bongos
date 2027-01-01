@@ -56,6 +56,7 @@ use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::cache_paths::clone_keep_report;
 use bongos_hosted_model::dispatch::{WorkClass, WorkItem};
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, DEFAULT_BRANCH_ENV, GITHUB_TOKEN_ENV};
+use bongos_hosted_model::github_request::{GithubRoute, GithubVerb, RoutedVerb};
 use bongos_hosted_model::note::{EndClass, HostedRun};
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_lanes_model::Progress;
@@ -801,12 +802,9 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         if !is_enabled(cx) {
             bail!(GITHUB_OFF);
         }
-        let verb = payload["verb"]
-            .as_str()
-            .context("the github command names no verb")?
-            .to_string();
+        let route = GithubRoute::decode(&payload)?;
         let mut args = Vec::new();
-        if payload["json"].as_bool().unwrap_or(false) {
+        if route.json {
             args.push("--json".to_string());
         }
         let project = HostCommands::dispatching_project(cx)
@@ -816,56 +814,72 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
             .map(|loaded| loaded.repo().clone())
             .find(|repo| repo.location().id == project)
             .ok_or_else(|| anyhow!("project {project} is not open here"))?;
-        Ok((verb, args, repo))
+        Ok((route, args, repo))
     })();
-    let (verb, args, repo) = match started {
+    let (route, args, repo) = match started {
         Ok(started) => started,
         Err(error) => return Task::ready(Err(error)),
     };
-    match verb.as_str() {
-        "prepare" => return prepare(repo, cx),
-        "preflight" => return preflight(repo, cx),
-        "dispatch" => {
-            let report_only = payload["report"].as_bool().unwrap_or(false);
-            return dispatch(repo, report_only, cx);
-        }
-        "verify-job" => {
-            let Some(nonce) = payload["nonce"].as_str().map(str::to_string) else {
-                return Task::ready(Err(anyhow!("github verify-job names no nonce")));
+    let verb = match &route.verb {
+        RoutedVerb::Known(verb) => *verb,
+        RoutedVerb::Unknown(_) => return run_verb(route.name().to_string(), args, repo, cx),
+    };
+    match verb {
+        GithubVerb::Prepare => return prepare(repo, cx),
+        GithubVerb::Preflight => return preflight(repo, cx),
+        GithubVerb::Dispatch => return dispatch(repo, route.report, cx),
+        GithubVerb::VerifyJob => {
+            return match route.require_nonce() {
+                Ok(nonce) => verify_job(repo, nonce, cx),
+                Err(refusal) => Task::ready(Err(refusal.into())),
             };
-            return verify_job(repo, nonce, cx);
         }
-        "cache-key" | "cache-budget" | "cache-prune" | "cache-place" | "cache-fit" => {
-            let Some(profile) = payload["profile"].as_str().map(str::to_string) else {
-                return Task::ready(Err(anyhow!("github {verb} names no profile")));
+        GithubVerb::CacheKey
+        | GithubVerb::CacheBudget
+        | GithubVerb::CachePrune
+        | GithubVerb::CachePlace
+        | GithubVerb::CacheFit => {
+            return match route.require_profile(verb) {
+                Ok(profile) => cache_key(repo, profile, cx),
+                Err(refusal) => Task::ready(Err(refusal.into())),
             };
-            return cache_key(repo, profile, cx);
         }
-        "warm" => {
-            let Some(profile) = payload["profile"].as_str().map(str::to_string) else {
-                return Task::ready(Err(anyhow!("github warm names no profile")));
+        GithubVerb::Warm => {
+            return match route.require_profile(verb) {
+                Ok(profile) => warm(repo, profile, cx),
+                Err(refusal) => Task::ready(Err(refusal.into())),
             };
-            return warm(repo, profile, cx);
         }
-        "give-back" => return give_back(repo, payload, cx),
-        "progress" => return progress(repo, payload, cx),
-        "evidence-write" => return evidence_write(repo, payload, cx),
-        "evidence" => return evidence_read(repo, payload, cx),
-        "healing" => return healing(repo, payload, cx),
-        "cancel-check" => return cancel_check(repo, cx),
-        "run-live" => {
-            let Some(run) = payload["run"].as_str() else {
-                return Task::ready(Err(anyhow!("github run-live names no run")));
+        GithubVerb::GiveBack => return give_back(repo, payload, cx),
+        GithubVerb::Progress => return progress(repo, payload, cx),
+        GithubVerb::EvidenceWrite => return evidence_write(repo, payload, cx),
+        GithubVerb::Evidence => return evidence_read(repo, payload, cx),
+        GithubVerb::Healing => return healing(repo, payload, cx),
+        GithubVerb::CancelCheck => return cancel_check(repo, cx),
+        GithubVerb::RunLive => {
+            return match route.require_run() {
+                Ok(run) => Task::ready(Ok(run_live_answer(&run, cx))),
+                Err(refusal) => Task::ready(Err(refusal.into())),
             };
-            return Task::ready(Ok(run_live_answer(run, cx)));
         }
-        "release" => return release_task(repo, payload, cx),
-        "clear-pause" => return clear_pause(repo, payload, cx),
-        "firing" => return claim_firing_verb(repo, payload, cx),
-        "planned-pick" => return planned_pick(repo, cx),
-        "branch" => return crate::github_branch::branch(repo, payload, cx),
+        GithubVerb::Release => return release_task(repo, payload, cx),
+        GithubVerb::ClearPause => return clear_pause(repo, payload, cx),
+        GithubVerb::Firing => return claim_firing_verb(repo, payload, cx),
+        GithubVerb::PlannedPick => return planned_pick(repo, cx),
+        GithubVerb::Branch => return crate::github_branch::branch(repo, payload, cx),
+        // The word's own verbs: the command line's `run` serves them.
         _ => {}
     }
+    run_verb(route.name().to_string(), args, repo, cx)
+}
+
+/// Serves a verb through the command line's `run`.
+fn run_verb(
+    verb: String,
+    args: Vec<String>,
+    repo: ProjectRepo,
+    cx: &mut App,
+) -> Task<Result<Value>> {
     let limits = api_limits(cx);
     let reporting = run_reporting(cx);
     let settings = plan_settings(cx);

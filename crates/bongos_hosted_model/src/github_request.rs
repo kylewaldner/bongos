@@ -212,6 +212,83 @@ pub enum GithubRequest {
     },
 }
 
+/// The verb a routed payload names: one the wire knows, or a name only the command's fallthrough
+/// reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoutedVerb {
+    Known(GithubVerb),
+    Unknown(String),
+}
+
+/// Why a payload cannot be routed or lacks a field its verb needs.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum GithubRefusal {
+    #[error("the github command names no verb")]
+    NoVerb,
+    #[error("github verify-job names no nonce")]
+    NoNonce,
+    #[error("github {verb} names no profile")]
+    NoProfile { verb: &'static str },
+    #[error("github run-live names no run")]
+    NoRun,
+}
+
+/// What the host's router reads of a `github` payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GithubRoute {
+    pub verb: RoutedVerb,
+    pub json: bool,
+    pub report: bool,
+    nonce: Option<String>,
+    profile: Option<String>,
+    run: Option<String>,
+}
+
+impl GithubRoute {
+    /// Reads the verb and the fields the router reads; a missing or non-string field is `None`
+    /// and a missing or non-boolean flag is `false`.
+    pub fn decode(payload: &Value) -> Result<Self, GithubRefusal> {
+        let name = payload["verb"].as_str().ok_or(GithubRefusal::NoVerb)?;
+        let text = |key: &str| payload[key].as_str().map(str::to_string);
+        Ok(GithubRoute {
+            verb: match GithubVerb::parse(name) {
+                Some(verb) => RoutedVerb::Known(verb),
+                None => RoutedVerb::Unknown(name.to_string()),
+            },
+            json: payload["json"].as_bool().unwrap_or(false),
+            report: payload["report"].as_bool().unwrap_or(false),
+            nonce: text("nonce"),
+            profile: text("profile"),
+            run: text("run"),
+        })
+    }
+
+    /// The verb's name, known or not.
+    pub fn name(&self) -> &str {
+        match &self.verb {
+            RoutedVerb::Known(verb) => verb.as_str(),
+            RoutedVerb::Unknown(name) => name,
+        }
+    }
+
+    /// The nonce a verify-job needs.
+    pub fn require_nonce(&self) -> Result<String, GithubRefusal> {
+        self.nonce.clone().ok_or(GithubRefusal::NoNonce)
+    }
+
+    /// The profile a cache verb or a warm needs.
+    pub fn require_profile(&self, verb: GithubVerb) -> Result<String, GithubRefusal> {
+        self.profile.clone().ok_or(GithubRefusal::NoProfile {
+            verb: verb.as_str(),
+        })
+    }
+
+    /// The run a run-live needs.
+    pub fn require_run(&self) -> Result<String, GithubRefusal> {
+        self.run.clone().ok_or(GithubRefusal::NoRun)
+    }
+}
+
 /// The actor of a payload that names none: an older command line.
 fn command_line() -> Actor {
     Actor::CommandLine
