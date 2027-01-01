@@ -187,6 +187,16 @@ pub struct Fired {
     pub run: Option<String>,
 }
 
+/// Why a wedged engine host could not be replaced: the text of what went wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostReplaceError(pub String);
+
+impl std::fmt::Display for HostReplaceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// What the driver asks of the engine host. Every method returns the host's answer text, or the
 /// text of what went wrong; the driver writes neither to the job's log, except a scrubbed bounded
 /// tail of the text of a failed step ([`JobHost::scrub`]).
@@ -268,8 +278,8 @@ pub trait JobHost {
     }
     /// Force-stops a wedged engine host (one that serves but never answers) and starts a fresh
     /// one, so the give-back and the host stop that follow go to a host that answers.
-    fn replace_host(&mut self) -> Result<String, String> {
-        Err("not supported".to_string())
+    fn replace_host(&mut self) -> Result<String, HostReplaceError> {
+        Err(HostReplaceError("not supported".to_string()))
     }
     /// Stops the engine host at its job boundary.
     fn stop_host(&mut self) -> Result<String, String>;
@@ -656,7 +666,7 @@ fn watch(
                             host.record("host replace", &text);
                             log("github job: replaced the wedged engine host");
                         }
-                        Err(text) => {
+                        Err(HostReplaceError(text)) => {
                             host.record("host replace", &text);
                             log("github job: the wedged engine host could not be replaced");
                         }

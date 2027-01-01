@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use bongos_engine_protocol::wire::LanesVerb;
 use bongos_hosted::finish::{Caller, JobOutcome, class_word};
 use bongos_hosted::job::{
-    Fired, HEALING_KEY, JobClock, JobHost, JobOptions, LanesStartError, run_job,
+    Fired, HEALING_KEY, HostReplaceError, JobClock, JobHost, JobOptions, LanesStartError, run_job,
 };
 use bongos_hosted_model::github_request::{GithubRequest, GiveBackOrder};
 use bongos_hosted_model::note::EndClass;
@@ -271,10 +271,10 @@ impl JobHost for CliJobHost<'_> {
         self.run(lane_verb(LanesVerb::Stop, None, false))
     }
 
-    fn replace_host(&mut self) -> Result<String, String> {
+    fn replace_host(&mut self) -> Result<String, HostReplaceError> {
         super::github_dispatch::replace_host(&self.project, self.env, "bongos github job")
             .map(|writer| format!("a fresh engine host (pid {}) serves", writer.pid))
-            .map_err(|failure| start_failed(&failure, self.env).stderr)
+            .map_err(|failure| HostReplaceError(start_failed(&failure, self.env).stderr))
     }
 
     fn stop_host(&mut self) -> Result<String, String> {

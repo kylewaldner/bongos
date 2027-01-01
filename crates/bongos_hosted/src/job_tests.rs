@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 use crate::evidence::{Begin, EvidenceWriter, Outcome as EvidenceOutcome};
 use crate::finish::{Caller, GiveBackRequest, JobOutcome, class_word, give_back};
 use crate::job::{
-    EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, Fired, GIVE_BACK_KEY, JobClock, JobHost, JobOptions,
-    JobTiming, LaneView, LanesStartError, READY_WAIT, RUNNER_STARTS_TASK, SLOW_STATUS_BOUND,
-    STATUS_FAILURES, USAGE_LIMIT_KEY, WEDGED_STATUS_BOUND, run_job,
+    EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, Fired, GIVE_BACK_KEY, HostReplaceError, JobClock,
+    JobHost, JobOptions, JobTiming, LaneView, LanesStartError, READY_WAIT, RUNNER_STARTS_TASK,
+    SLOW_STATUS_BOUND, STATUS_FAILURES, USAGE_LIMIT_KEY, WEDGED_STATUS_BOUND, run_job,
 };
 use crate::progress::WriteResult;
 
@@ -379,8 +379,8 @@ impl JobHost for FakeHost {
         self.serving
     }
 
-    fn replace_host(&mut self) -> Result<String, String> {
-        self.answer("replace host")
+    fn replace_host(&mut self) -> Result<String, HostReplaceError> {
+        self.answer("replace host").map_err(HostReplaceError)
     }
 
     fn stop_host(&mut self) -> Result<String, String> {
