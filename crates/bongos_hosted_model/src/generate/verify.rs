@@ -40,6 +40,7 @@ pub(super) fn verify_body(plan: &HostedPlan) -> String {
         verify = verify.env(&secret.name, format!("${{{{ secrets.{} }}}}", secret.name));
     }
     steps.push(verify);
+    steps.push(upload_logs_step("verify", "verify-${{ inputs.nonce }}"));
     Job {
         name: "verify",
         condition: None,

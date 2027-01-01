@@ -66,6 +66,36 @@ echo "::add-mask::$name"
     Some(Step::run("Mask the project repository", script))
 }
 
+/// The last step of every job: uploads the host's logs and the hosted job's log when the job
+/// fails or is cancelled, so they outlive the runner. `what` names the job kind in the step and
+/// `artifact` is the artifact's unique name (it ends with the run attempt). The paths name only
+/// the log files: the host's `engine-host-*.log` in `logs` under [`DATA_DIR`], the per-checkout
+/// `hosted-job-<kind>.log` under `~/.local/state/bongos/engine-checkouts/*/state`, and the warm
+/// build logs in `~/.local/state/bongos/warm` (the engine's default state directory on a runner;
+/// `~` is expanded by the action). A missing file is ignored.
+pub(super) fn upload_logs_step(what: &str, artifact: &str) -> Step {
+    Step {
+        name: format!("Upload logs {what}"),
+        condition: Some("failure() || cancelled()".into()),
+        uses: Some(UPLOAD_ARTIFACT.uses()),
+        with: vec![
+            (
+                "name".into(),
+                format!("bongos-logs-{artifact}-${{{{ github.run_attempt }}}}"),
+            ),
+            (
+                "path".into(),
+                format!(
+                    "{DATA_DIR}/logs/engine-host-*.log\n~/.local/state/bongos/engine-checkouts/*/state/hosted-job-*.log\n~/.local/state/bongos/warm/*-build.log\n"
+                ),
+            ),
+            ("retention-days".into(), "3".into()),
+            ("if-no-files-found".into(), "ignore".into()),
+        ],
+        ..Step::default()
+    }
+}
+
 /// The `curl` of the install step, with the retries and the per-try time limit.
 const CURL: &str = "curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \\\n    --retry 3 --retry-delay 5 --max-time 300";
 
