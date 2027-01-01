@@ -8,9 +8,10 @@ use serde_json::{Value, json};
 use crate::evidence::{Begin, EvidenceWriter, Outcome as EvidenceOutcome};
 use crate::finish::{Caller, GiveBackRequest, JobOutcome, class_word, give_back};
 use crate::job::{
-    AGENT_LOGGED_OUT_KEY, EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, Fired, GIVE_BACK_KEY, HostReplaceError, JobClock,
-    JobHost, JobOptions, JobTiming, LaneView, LanesStartError, READY_WAIT, RUNNER_STARTS_TASK,
-    SLOW_STATUS_BOUND, STATUS_FAILURES, USAGE_LIMIT_KEY, WEDGED_STATUS_BOUND, run_job,
+    AGENT_LOGGED_OUT_KEY, EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, Fired, GIVE_BACK_KEY,
+    HostReplaceError, JobClock, JobHost, JobOptions, JobTiming, LaneView, LanesStartError,
+    READY_WAIT, RUNNER_STARTS_TASK, SLOW_STATUS_BOUND, STATUS_FAILURES, USAGE_LIMIT_KEY,
+    WEDGED_STATUS_BOUND, run_job,
 };
 use crate::progress::WriteResult;
 
@@ -1721,7 +1722,11 @@ fn job_whose_agent_is_logged_out_gives_back_its_task_pauses_lane_starts_and_name
     // give-back's time, after which the next job probes the token again.
     assert_eq!(host.mark_end_until, [None]);
     let seams = host.seams.as_ref().unwrap();
-    assert_eq!(seams.pause, Some(30 * 60), "lane starts are paused for a cool-down");
+    assert_eq!(
+        seams.pause,
+        Some(30 * 60),
+        "lane starts are paused for a cool-down"
+    );
     let record = seams.record.clone().unwrap();
     assert_eq!(record.owner, None, "the claim is released");
     assert!(!record.halted);

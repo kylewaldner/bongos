@@ -1014,15 +1014,23 @@ fn lost_session(result: Option<&Value>, stderr: &str) -> Option<String> {
 /// token expired or revoked.
 pub(crate) fn says_logged_out(text: &str) -> bool {
     let text = text.to_lowercase();
-    let http_401 = ["http 401", "status 401", "error 401", "error: 401", "401 unauthorized"]
-        .iter()
-        .any(|words| text.contains(words))
+    let http_401 = [
+        "http 401",
+        "status 401",
+        "error 401",
+        "error: 401",
+        "401 unauthorized",
+    ]
+    .iter()
+    .any(|words| text.contains(words))
         || (text.contains("401")
             && ["unauthorized", "authenticat", "invalid token", "api key"]
                 .iter()
                 .any(|word| text.contains(word)));
     let oauth_dead = text.contains("oauth token")
-        && ["expired", "revoked"].iter().any(|word| text.contains(word));
+        && ["expired", "revoked"]
+            .iter()
+            .any(|word| text.contains(word));
     text.contains("not logged in")
         || text.contains("invalid api key")
         || text.contains("please run /login")
