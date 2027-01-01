@@ -859,6 +859,40 @@ fn a_confined_check_cannot_write_an_undeclared_directory_and_the_log_says_so() {
 }
 
 #[test]
+fn a_confined_check_refused_a_protected_location_gets_that_rule_in_the_log() {
+    let fixture = fixture();
+    if !sandbox_available(&fixture) {
+        return;
+    }
+    let _registry = own_registry(&fixture);
+    let protected = fixture.root.path().join("protected-master");
+    std::fs::create_dir_all(&protected).unwrap();
+    let target = protected.join("escaped");
+    let mut spec = confined_spec(
+        &fixture,
+        shell("escape", &format!("touch {}", target.display())),
+        &[],
+    );
+    let handle = bongos_confine::protected::ProtectedLocations::default();
+    handle.set(vec![bongos_confine::protected::ProtectedLocation {
+        path: protected.clone(),
+        kind: bongos_confine::protected::ProtectedKind::Master,
+    }]);
+    spec.confinement.as_mut().unwrap().protected = handle;
+    let output = spec.output.clone();
+    let outcome = block_on(run_part(spec));
+    assert_eq!(outcome.verdict, Verdict::Fail, "{}", output_text(&output));
+    let log = output_text(&output);
+    let note = format!(
+        "bongos: {}: {}",
+        bongos_confine::protected::ProtectedKind::Master.rule(),
+        target.display()
+    );
+    assert!(log.contains(&note), "{log}");
+    assert!(!target.exists());
+}
+
+#[test]
 fn a_confined_scope_script_answers_from_its_scratch_and_cannot_write_its_staging_folder() {
     let fixture = fixture();
     if !sandbox_available(&fixture) {
