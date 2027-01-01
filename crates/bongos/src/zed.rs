@@ -41,6 +41,8 @@ mod keymap_test_helpers;
 #[cfg(test)]
 mod markdown_key_window_tests;
 #[cfg(test)]
+mod meaning_table_tests;
+#[cfg(test)]
 mod meanings_tests;
 pub(crate) mod menus;
 #[cfg(test)]
