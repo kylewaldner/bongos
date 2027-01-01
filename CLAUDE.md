@@ -273,3 +273,12 @@ Other entities can then register a callback to handle these events by doing `cx.
 - Problems are `Diagnostic`s with structured fields, never text another crate parses (no `split_line`). Do not add `*Problem` or `*Diagnostic` types: `script/bongos/problem-types-ceiling` holds the count, which may only go down.
 - Hooks have names; compare them by name, never by `fn_addr_eq`.
 - `script/bongos/definition-rules-check` enforces this from `script/bongos/check`; its self-test is `script/bongos/fixtures/definition_rules_check_test.py`.
+
+# Supervision and checks
+- A capability the supervision, roll or router code needs from the project or the engine is a method on the port `ProjectPort` or `EnginePort` (`bongos_supervision::core::ports`), and one the watcher needs from its host is a method on `HostPort` (`bongos_supervision::watch::host_port`). Do not add a new trait for it.
+- Tests use the shared fakes in `bongos_supervision::test_support`, one fake per port (`FakeProject`, `FakeEngine`, `FakeHostPort`), built with their answer and hook builders. When a fake lacks a behavior, extend it; do not write a second impl of the port.
+- A notice goes through the `bongos_notify::Notifier` handle, reached by the router through its `NoticeRoute`. Never call `bongos_notify::notify(` directly and never add a `DesktopNotifier`.
+- A flaky test is identified by `FlakeId` (check and key) plus `Platform`, both in `bongos_checks_model::flaky`. The registry file `definitions/checks/flaky.toml` names no `platform` for the default platform; a `platform` key in the file is an error. The committed fixtures are in `crates/bongos_checks_model/test-fixtures/`.
+- The checks engine files flaky tests through one queue, the registry's fix queue (`FlakyQueue`, `bongos_checks::flaky_seams`); a new filer or closer uses it rather than a queue of its own.
+- `script/bongos/check` runs three guards that only ratchet down: `supervision-seams-check` (the port-trait count, `DesktopNotifier` and direct `bongos_notify::notify(` uses, against `supervision-seams-ceilings.toml`), `long-functions-check` (function length in `bongos_checks`, against `long-functions.toml`) and `test-support-check` (leftover hand-written fakes, against `test-support-ceilings.toml`). A count above its ceiling fails; a count below it asks for the ceiling to be lowered. Never raise a ceiling.
+- The smoke scenario `script/bongos/scenarios/136-supervision-checks-seams.sh` checks that a flaky test landed by the real app names no platform.
