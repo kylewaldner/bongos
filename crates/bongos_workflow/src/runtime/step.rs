@@ -79,7 +79,10 @@ impl<R: Runner> Runtime<R> {
             return Err(RuntimeError::NoTryRunning(id.to_string(), key.to_string()));
         }
         let try_number = run.next_try(key).saturating_sub(1).max(1);
-        self.stop_tries(vec![(id.to_string(), key.clone())]);
+        self.stop_tries(vec![TryRef {
+            run: id.to_string(),
+            key: key.clone(),
+        }]);
         self.runs[index].builtins.remove(key);
         self.append_finish_with(
             index,
@@ -524,7 +527,10 @@ impl<R: Runner> Runtime<R> {
         for index in indices {
             let run = &mut self.runs[*index];
             for key in std::mem::take(&mut run.in_flight) {
-                tries.push((run.id.clone(), key));
+                tries.push(TryRef {
+                    run: run.id.clone(),
+                    key,
+                });
             }
         }
         self.stop_tries(tries);
@@ -551,7 +557,7 @@ impl<R: Runner> Runtime<R> {
                 run.process_stops += 1;
             }
             let id = run.id.clone();
-            self.runner.stop(&[(id, key)]);
+            self.runner.stop(&[TryRef { run: id, key }]);
         } else if !keep && run.process_pending.take().is_some() {
             run.process_stops += 1;
         }
@@ -559,13 +565,13 @@ impl<R: Runner> Runtime<R> {
 
     /// Stops `tries` (already taken out of their runs' `in_flight`): each built-in's through it,
     /// the rest with one [`Runner::stop`].
-    pub(super) fn stop_tries(&mut self, tries: Vec<(String, NodeKey)>) {
-        for (id, key) in &tries {
+    pub(super) fn stop_tries(&mut self, tries: Vec<TryRef>) {
+        for TryRef { run: id, key } in &tries {
             self.admission_finished(id, key);
         }
         let mut by_runner = Vec::new();
         let mut by_builtin: Vec<(Arc<dyn BuiltinNode>, Vec<(String, NodeKey)>)> = Vec::new();
-        for (id, key) in tries {
+        for TryRef { run: id, key } in tries {
             let builtin = self
                 .find(&id)
                 .and_then(|index| self.runs[index].builtins.remove(&key));
@@ -579,7 +585,7 @@ impl<R: Runner> Runtime<R> {
                         None => by_builtin.push((builtin, vec![(id, key)])),
                     }
                 }
-                None => by_runner.push((id, key)),
+                None => by_runner.push(TryRef { run: id, key }),
             }
         }
         for (builtin, tries) in by_builtin {

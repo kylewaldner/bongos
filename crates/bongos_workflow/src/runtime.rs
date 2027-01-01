@@ -98,6 +98,7 @@ use crate::graph_edits::{
 use crate::lifecycle::BY_PERSON;
 use crate::process::{OrphanOutcome, ProcessRecord, kill_orphans};
 use crate::reports::{self, Deletions, UnattendedRules};
+use crate::supervisor::TryRef;
 use crate::worktrees::{self, Git, RunWorktree, TaskCheckout, WorktreeError};
 use live_run::{Landing, LiveRun, PendingProcess, PoolWait, Status};
 
@@ -533,7 +534,7 @@ pub trait Runner {
 
     /// Stops the processes of these tries, all within 5 s ([`crate::process::stop_all`]). A
     /// stopped try is never reported by [`Runner::poll`].
-    fn stop(&mut self, tries: &[(String, NodeKey)]);
+    fn stop(&mut self, tries: &[TryRef]);
 
     /// Merges a finished fan-out branch into the run branch before its join runs; the merge
     /// commit, or the failure (`merge conflict` naming the files).
@@ -603,7 +604,7 @@ impl<R: Runner + ?Sized> Runner for Box<R> {
         (**self).poll()
     }
 
-    fn stop(&mut self, tries: &[(String, NodeKey)]) {
+    fn stop(&mut self, tries: &[TryRef]) {
         (**self).stop(tries)
     }
 
@@ -1241,7 +1242,10 @@ impl<R: Runner> Runtime<R> {
                 "run {id} has no check of {key} in flight"
             )));
         }
-        self.stop_tries(vec![(id.to_string(), key.clone())]);
+        self.stop_tries(vec![TryRef {
+            run: id.to_string(),
+            key: key.clone(),
+        }]);
         self.runs[index].append(Event::ChecksDrained { key: key.clone() });
         self.notify_drained();
         Ok(())

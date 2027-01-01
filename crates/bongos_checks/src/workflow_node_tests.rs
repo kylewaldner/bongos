@@ -88,8 +88,9 @@ impl Runner for Agents {
         Vec::new()
     }
 
-    fn stop(&mut self, tries: &[(String, NodeKey)]) {
-        self.stopped.extend(tries.iter().cloned());
+    fn stop(&mut self, tries: &[bongos_workflow::supervisor::TryRef]) {
+        self.stopped
+            .extend(tries.iter().map(|t| (t.run.clone(), t.key.clone())));
     }
 
     fn merge_branch(&mut self, _: &str, _: &str, _: &Branch) -> Result<String, Failure> {

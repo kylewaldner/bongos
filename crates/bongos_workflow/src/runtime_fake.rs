@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use super::{AgentEnd, Finish, LimitStop, NodeStart, ProcessOutput, ProcessRequest, Runner};
 use crate::dispatch_program::program_permit;
 use crate::reports::Deletions;
+use crate::supervisor::TryRef;
 
 /// What the fake's probe says when a `no_sandbox` node starts.
 pub const NO_SANDBOX_REASON: &str = "bwrap not found";
@@ -440,13 +441,13 @@ impl Runner for FakeRunner {
             .collect()
     }
 
-    fn stop(&mut self, tries: &[(String, NodeKey)]) {
+    fn stop(&mut self, tries: &[TryRef]) {
         let (stopped, running): (Vec<Try>, Vec<Try>) = std::mem::take(&mut self.running)
             .into_iter()
             .partition(|running| {
                 tries
                     .iter()
-                    .any(|(run, key)| *run == running.run && *key == running.key)
+                    .any(|t| t.run == running.run && t.key == running.key)
             });
         self.running = running;
         let mut processes = Vec::new();

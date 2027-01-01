@@ -810,10 +810,13 @@ impl<R: Runner> Runtime<R> {
             .filter(|(key, _)| key.branch.starts_with(branch))
             .map(|(key, running)| (key.clone(), running.try_number))
             .collect();
-        let tries: Vec<(String, NodeKey)> = stopped
+        let tries: Vec<TryRef> = stopped
             .iter()
             .filter(|(key, _)| run.in_flight.remove(key))
-            .map(|(key, _)| (run.id.clone(), key.clone()))
+            .map(|(key, _)| TryRef {
+                run: run.id.clone(),
+                key: key.clone(),
+            })
             .collect();
         self.stop_tries(tries);
         // Its keys still waiting for their admission drop their requests.
