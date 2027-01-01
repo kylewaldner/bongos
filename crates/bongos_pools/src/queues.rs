@@ -2706,7 +2706,13 @@ pub struct QueuePulls {
     /// The exhausted items whose swap on the remote failed after the local write, by project and
     /// item id: the next pass settles them on the remote again, so the repair decision is made
     /// there ([`QueuePulls::resettle_unsettled`]).
-    unsettled: Mutex<BTreeMap<String, BTreeMap<String, Item>>>,
+    unsettled: Unsettled,
+    /// Each lane's take from its project's remote queues, from its pull to the pass after it
+    /// landed ([`QueuePulls::remote_steps`]).
+    takes: RemoteTakes,
+    /// The copies a job's change settled in the lanes' transaction whose settle on the remote is
+    /// owed, by project: the pass's remote steps settle them.
+    owed: Mutex<Vec<(String, Item)>>,
     /// The fix a hosted job was planned for ([`QueuePulls::set_pick`]), by item id or name.
     pick: Mutex<Option<String>>,
     /// While set, every read of the items for the links fails (a test's broken store).
@@ -2747,7 +2753,9 @@ impl QueuePulls {
             views: RemoteViews::default(),
             waits: Mutex::new(BTreeMap::new()),
             repair: Mutex::new(None),
-            unsettled: Mutex::new(BTreeMap::new()),
+            unsettled: Unsettled::default(),
+            takes: RemoteTakes::default(),
+            owed: Mutex::new(Vec::new()),
             pick: Mutex::new(None),
             #[cfg(test)]
             fail_link_reads: AtomicBool::new(false),
@@ -2900,8 +2908,7 @@ impl QueuePulls {
             }
         }
         match self.try_pull(tx, lane, priority, &context) {
-            Ok(Some(assignment)) => ExtensionPick::Assign(assignment),
-            Ok(None) => ExtensionPick::Pass,
+            Ok(pick) => pick,
             Err(error) => {
                 log::error!(
                     "queues: {lane} of {} takes no item: {error:#}",
@@ -3016,24 +3023,26 @@ impl QueuePulls {
         lane: &LaneId,
         priority: Priority,
         context: &PickContext,
-    ) -> Result<Option<Assignment>> {
+    ) -> Result<ExtensionPick> {
         let Some(kind) = context
             .table
             .kinds
             .iter()
             .find(|kind| kind.name == lane.kind)
         else {
-            return Ok(None);
+            return Ok(ExtensionPick::Pass);
         };
         if kind.raw.get("pulls").is_none() {
-            return Ok(None);
+            return Ok(ExtensionPick::Pass);
         }
         let queues = self.book.queues(&context.project);
         // With links on, a lane pulls every entry before the picker, whatever its priority.
         let linked = self.links();
         if linked && priority != Priority::BeforePicker {
-            return Ok(None);
+            return Ok(ExtensionPick::Pass);
         }
+        // Under a remote authority the take is a remote step, never awaited here.
+        let remote = self.remotes.get(&context.project);
         let mut pulled = Vec::new();
         for error in &kind.pulls.errors {
             log::warn!(
@@ -3055,18 +3064,23 @@ impl QueuePulls {
                 );
                 continue;
             };
-            if linked {
+            if linked || remote.is_some() {
                 pulled.push((entry, queue.clone()));
                 continue;
             }
             if let Some(assignment) = self.take(tx, lane, context, &entry, queue, &queues)? {
-                return Ok(Some(assignment));
+                return Ok(ExtensionPick::Assign(assignment));
             }
         }
-        if linked && !pulled.is_empty() {
-            return self.take_linked(tx, lane, context, &pulled, &queues);
+        if let Some(store) = remote {
+            return self.remote_pull(tx, lane, priority, context, &pulled, &queues, store, linked);
         }
-        Ok(None)
+        if linked && !pulled.is_empty() {
+            return Ok(self
+                .take_linked(tx, lane, context, &pulled, &queues)?
+                .map_or(ExtensionPick::Pass, ExtensionPick::Assign));
+        }
+        Ok(ExtensionPick::Pass)
     }
 
     /// The time a pull ranks items at, when `queues.fix_scope` is on and the clock reads as a
@@ -3092,9 +3106,6 @@ impl QueuePulls {
         pulled: &[(PullsEntry, QueueDecl)],
         queues: &[QueueDecl],
     ) -> Result<Option<Assignment>> {
-        if let Some(store) = self.remotes.get(&context.project) {
-            return self.take_linked_remote(tx, lane, context, pulled, queues, &store);
-        }
         let items = self.linked_items(&tx.as_read().kv(QUEUES_NAMESPACE), queues)?;
         let mut room = BTreeMap::new();
         let chosen = self.choose_linked(
@@ -3142,127 +3153,263 @@ impl QueuePulls {
         room: &mut BTreeMap<usize, bool>,
         skip: &BTreeSet<String>,
     ) -> Result<Option<(usize, Item)>> {
-        let plan = queue_plan(&context.graph, items);
-        let rank_at = self.rank_now();
-        let mut candidates: Vec<(u8, &str, usize, u64, &Item)> = Vec::new();
-        for (index, (_, queue)) in pulled.iter().enumerate() {
-            if only.is_some_and(|only| only != index) {
-                continue;
-            }
-            for item in items.iter().filter(|item| item.queue == queue.name) {
-                if item.is_takeable()
-                    && !skip.contains(&item.id)
-                    && plan.items.get(&item.id) == Some(&ItemStanding::Pickable)
-                {
-                    candidates.push((
-                        rank_tier(item, rank_at),
-                        item.pushed.at.as_str(),
-                        index,
-                        item.seq,
-                        item,
-                    ));
-                }
-            }
-        }
-        if candidates.is_empty() {
-            return Ok(None);
-        }
-        // RFC 3339 stamps of one clock order as text.
-        // With `queues.fix_scope` on, a placed item (or an unplaced one past the grace) comes
-        // before a younger unplaced one; the tier is 0 for every item otherwise.
-        candidates.sort_by(|a, b| (a.0, a.1, a.2, a.3).cmp(&(b.0, b.1, b.2, b.3)));
-        // The fix a hosted job was planned for is tried first, still subject to every check below.
-        if let Some(pick) = self.pick_of_job()
-            && let Some(at) = candidates
-                .iter()
-                .position(|candidate| is_planned_fix(candidate.4, &pick))
-        {
-            let planned = candidates.remove(at);
-            candidates.insert(0, planned);
-        }
         let read = tx.as_read();
         let kv = read.kv(QUEUES_NAMESPACE);
-        // This store's claims, and under a remote authority the claims of the record read too.
-        let mut claimed = claimed_tasks(&read_all_items(&kv)?, queues);
-        claimed.extend(claimed_tasks(items, queues));
+        // This store's claims (the claims of `items` are added by [`choose_among`]).
+        let claimed = claimed_tasks(&read_all_items(&kv)?, queues);
         let lanes = read_state(&read)?;
-        let lane_tasks: BTreeSet<&TaskId> = lanes
-            .lanes
-            .values()
-            .filter_map(|lane| match &lane.job.as_ref()?.subject {
-                RunSubject::Task(task) => Some(task),
-                RunSubject::Other(_) => None,
-            })
-            .collect();
+        let lane_tasks: BTreeSet<&TaskId> = lane_tasks(&lanes);
         let move_claims = read.kv(MOVE_CLAIMS_NAMESPACE);
-        for (_, _, index, _, item) in candidates {
-            let (entry, queue) = &pulled[index];
-            let has_room =
-                *room
-                    .entry(index)
-                    .or_insert_with(|| match instance_room(tx, &entry.workflow) {
-                        Ok(()) => true,
-                        Err(reason) => {
-                            log::debug!(
-                                "queues: {lane} takes nothing from {}: {reason:?}",
-                                queue.name
-                            );
-                            false
-                        }
-                    });
-            if !has_room {
-                continue;
-            }
-            let free = match item.task(queue) {
-                None => true,
-                Some(task) => {
-                    let id = TaskId::new(task);
-                    let held_by_another = plan
-                        .holds
-                        .get(task)
-                        .is_some_and(|holds| holds.iter().any(|hold| hold.item != item.id));
-                    context.graph.task(&id).is_some()
-                        && !held_by_another
-                        && !matches!(move_claims.get(task), Ok(Some(_)))
-                        && !lane_tasks.contains(&id)
-                        && !claimed.contains_key(task)
-                        && task_active_run(task).is_none()
-                }
-            };
-            if free {
-                return Ok(Some((index, item.clone())));
-            }
-        }
-        Ok(None)
+        let free = |task: &str| {
+            let id = TaskId::new(task);
+            context.graph.task(&id).is_some()
+                && !matches!(move_claims.get(task), Ok(Some(_)))
+                && !lane_tasks.contains(&id)
+                && !claimed.contains_key(task)
+                && task_active_run(task).is_none()
+        };
+        let has_room = |index: usize| {
+            *room
+                .entry(index)
+                .or_insert_with(|| entry_room(tx, lane, &pulled[index]))
+        };
+        Ok(choose_among(
+            &context.graph,
+            pulled,
+            queues,
+            items,
+            only,
+            skip,
+            self.rank_now(),
+            self.pick_of_job().as_deref(),
+            has_room,
+            free,
+        ))
     }
 
-    /// [`QueuePulls::take_linked`] under a remote authority: each pulled queue (the one whose
-    /// oldest pickable item in the cache is oldest first, then `pulls` order) is one
-    /// [`RemoteQueueStore::take_planned`], which decides on the record it read, with the other
-    /// queues' items as the cache has them, until one takes. Each record read updates the cache.
-    fn take_linked_remote(
+    /// A pull of `lane` under a remote authority (`store`), of the entries `pulled` (every entry
+    /// with links on, else those of `priority`): the lane's take is a remote step
+    /// ([`QueuePulls::remote_steps`]), never awaited in its transaction. With no take of the lane
+    /// this asks for one, read from the transaction, and the lane waits on it before the picker
+    /// (goes on after it); once it landed, the lane's next pull assigns the item taken while the
+    /// lane may still take it, in its own transaction, or goes on when nothing was taken. One
+    /// take at a time per lane; an item taken is the lane's alone (the remote's holder).
+    #[allow(clippy::too_many_arguments)]
+    fn remote_pull(
         &self,
         tx: &mut StateTx,
+        lane: &LaneId,
+        priority: Priority,
+        context: &PickContext,
+        pulled: &[(PullsEntry, QueueDecl)],
+        queues: &[QueueDecl],
+        store: Arc<RemoteQueueStore>,
+        linked: bool,
+    ) -> Result<ExtensionPick> {
+        let key = (context.project.clone(), lane.clone());
+        let landed = {
+            let mut takes = locked(&self.takes);
+            match takes.get(&key) {
+                None => None,
+                Some(take) => match &take.step {
+                    TakeStep::Asked(_) | TakeStep::Pending => return Ok(waiting(take.priority)),
+                    TakeStep::Landed(Some(taken)) => Some(taken.clone()),
+                    // A take of the other priority found nothing: this one may still take.
+                    TakeStep::Landed(None) if take.priority != priority => {
+                        takes.remove(&key);
+                        None
+                    }
+                    TakeStep::Landed(None) => return Ok(ExtensionPick::Pass),
+                },
+            }
+        };
+        if let Some(taken) = landed {
+            if !self.still_free(tx, lane, context, queues, &taken)? {
+                log::info!(
+                    "queues: {lane} of {} may no longer take item {} of {}; it goes back",
+                    context.project,
+                    taken.item.seq,
+                    taken.queue.name
+                );
+                return Ok(ExtensionPick::Pass);
+            }
+            return self
+                .assign(
+                    tx,
+                    lane,
+                    context,
+                    &taken.entry,
+                    &taken.queue,
+                    taken.item.clone(),
+                    taken.run.clone(),
+                )
+                .map(ExtensionPick::Assign);
+        }
+        if pulled.is_empty() {
+            return Ok(ExtensionPick::Pass);
+        }
+        let Some(ask) = self.take_ask(tx, lane, context, pulled, queues, store, linked)? else {
+            return Ok(ExtensionPick::Pass);
+        };
+        locked(&self.takes).insert(
+            key,
+            LaneTake {
+                priority,
+                step: TakeStep::Asked(Box::new(ask)),
+            },
+        );
+        Ok(waiting(priority))
+    }
+
+    /// Whether `lane` may still take `taken` in `tx`, as a pull would have let it: no refused
+    /// start on its copy, room for its workflow, and its task (if any) free of lane jobs, moves,
+    /// claims, active runs and, with links on, of the holds of another fix in the cache.
+    fn still_free(
+        &self,
+        tx: &StateTx,
+        lane: &LaneId,
+        context: &PickContext,
+        queues: &[QueueDecl],
+        taken: &Taken,
+    ) -> Result<bool> {
+        let read = tx.as_read();
+        let kv = read.kv(QUEUES_NAMESPACE);
+        let all = read_all_items(&kv)?;
+        if all
+            .iter()
+            .any(|item| item.id == taken.item.id && item.refused.is_some())
+        {
+            return Ok(false);
+        }
+        if !entry_room(tx, lane, &(taken.entry.clone(), taken.queue.clone())) {
+            return Ok(false);
+        }
+        let Some(task) = taken.item.task(&taken.queue) else {
+            return Ok(true);
+        };
+        let id = TaskId::new(task);
+        let lanes = read_state(&read)?;
+        let held_by_another = self.links() && {
+            let cached: Vec<Item> = self
+                .cached_items(&context.project)
+                .into_values()
+                .flatten()
+                .collect();
+            queue_plan(&context.graph, &cached)
+                .holds
+                .get(task)
+                .is_some_and(|holds| holds.iter().any(|hold| hold.item != taken.item.id))
+        };
+        Ok(context.graph.task(&id).is_some()
+            && !held_by_another
+            && !matches!(read.kv(MOVE_CLAIMS_NAMESPACE).get(task), Ok(Some(_)))
+            && !lane_tasks(&lanes).contains(&id)
+            && !claimed_tasks(&all, queues).contains_key(task)
+            && task_active_run(task).is_none())
+    }
+
+    /// What the remote take of `lane` needs from its transaction `tx`: the entries of `pulled`
+    /// in the order they are tried, what the lane may take, and with links on the cache to plan
+    /// over. `None` when nothing can be taken now: no entry has room, or with links on a queue's
+    /// first refresh has not landed.
+    #[allow(clippy::too_many_arguments)]
+    fn take_ask(
+        &self,
+        tx: &StateTx,
         lane: &LaneId,
         context: &PickContext,
         pulled: &[(PullsEntry, QueueDecl)],
         queues: &[QueueDecl],
-        store: &RemoteQueueStore,
-    ) -> Result<Option<Assignment>> {
+        store: Arc<RemoteQueueStore>,
+        linked: bool,
+    ) -> Result<Option<TakeAsk>> {
         let project = &context.project;
         // Until each queue's first refresh landed the cache may lack a live fix whose `before`
         // link holds an item of a pulled queue, so nothing is taken ([`QueuePulls::remote_holds`]).
-        if !self.all_refreshed(project, queues) {
+        if linked && !self.all_refreshed(project, queues) {
             return Ok(None);
         }
-        let cached = self.cached_items(project);
+        let read = tx.as_read();
+        let kv = read.kv(QUEUES_NAMESPACE);
         // A refused start stays on this engine's copy of the item ([`RemoteQueueStore::settle`]).
-        let refused: BTreeSet<String> = self
-            .linked_items(&tx.as_read().kv(QUEUES_NAMESPACE), queues)?
-            .into_iter()
-            .filter(|item| item.refused.is_some())
-            .map(|item| item.id)
+        let refused: BTreeSet<String> = if linked {
+            self.linked_items(&kv, queues)?
+        } else {
+            read_all_items(&kv)?
+        }
+        .into_iter()
+        .filter(|item| item.refused.is_some())
+        .map(|item| item.id)
+        .collect();
+        let room: BTreeMap<usize, bool> = (0..pulled.len())
+            .map(|index| (index, entry_room(tx, lane, &pulled[index])))
             .collect();
+        let lanes = read_state(&read)?;
+        let move_claims = read.kv(MOVE_CLAIMS_NAMESPACE);
+        let mut blocked: BTreeSet<String> = claimed_tasks(&read_all_items(&kv)?, queues)
+            .into_keys()
+            .collect();
+        blocked.extend(lane_tasks(&lanes).into_iter().map(|task| task.0.clone()));
+        // The moves and active runs of the tasks outside the walk are checked when the item lands.
+        blocked.extend(
+            context
+                .graph
+                .walk()
+                .map(|task| task.id.0.as_str())
+                .filter(|task| {
+                    matches!(move_claims.get(task), Ok(Some(_))) || task_active_run(task).is_some()
+                })
+                .map(str::to_string),
+        );
+        let free = TakeFree {
+            graph: context.graph.clone(),
+            blocked,
+            room,
+        };
+        if !linked {
+            let order: Vec<usize> = (0..pulled.len())
+                .filter(|index| free.room.get(index) == Some(&true))
+                .collect();
+            if order.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(TakeAsk {
+                lane: lane.clone(),
+                store,
+                pulled: pulled.to_vec(),
+                order,
+                free,
+                refused,
+                linked: None,
+            }));
+        }
+        let cached = self.cached_items(project);
+        let order = self.linked_order(context, pulled, &cached, &refused);
+        Ok(Some(TakeAsk {
+            lane: lane.clone(),
+            store,
+            pulled: pulled.to_vec(),
+            order,
+            free,
+            refused,
+            linked: Some(LinkedAsk {
+                queues: queues.to_vec(),
+                rank_at: self.rank_now(),
+                pick: self.pick_of_job(),
+            }),
+        }))
+    }
+
+    /// The order the pulled queues of a linked remote take are tried in: the queue holding the
+    /// fix a hosted job was planned for first, then the one whose oldest pickable item in the
+    /// cache is oldest, then `pulls` order.
+    fn linked_order(
+        &self,
+        context: &PickContext,
+        pulled: &[(PullsEntry, QueueDecl)],
+        cached: &BTreeMap<String, Vec<Item>>,
+        refused: &BTreeSet<String>,
+    ) -> Vec<usize> {
         let all_cached: Vec<Item> = cached.values().flatten().cloned().collect();
         let cached_plan = queue_plan(&context.graph, &all_cached);
         let rank_at = self.rank_now();
@@ -3298,81 +3445,7 @@ impl QueuePulls {
         };
         let mut order: Vec<usize> = (0..pulled.len()).collect();
         order.sort_by_cached_key(|&index| (!holds_pick(index), oldest(index), index));
-        let mut room = BTreeMap::new();
-        for index in order {
-            let (entry, queue) = &pulled[index];
-            let others: Vec<Item> = queues
-                .iter()
-                .filter(|other| other.name != queue.name)
-                .filter_map(|other| cached.get(&other.name))
-                .flatten()
-                .cloned()
-                .collect();
-            let run = bongos_work_model::new_id();
-            let mut failure = None;
-            let planned = {
-                let tx: &StateTx = tx;
-                // The pick is one synchronous transaction of the lanes, so the swap is awaited
-                // here, inside it, as [`QueuePulls::take`] does.
-                futures::executor::block_on(store.take_planned(
-                    &queue.name,
-                    ClaimBy::Lane(lane.to_string()),
-                    &run,
-                    |read| {
-                        let mut items = others.clone();
-                        items.extend(read.iter().cloned());
-                        // The other queues are as the cache has them, which may not hold an item
-                        // pushed since (or anything before the first refresh): an `after` item
-                        // in neither the record read nor the cache is not known to be done, so
-                        // the item linked after it is not taken. Under a remote authority such an
-                        // `after` item counts as open.
-                        let known: BTreeSet<&str> =
-                            items.iter().map(|item| item.id.as_str()).collect();
-                        let mut skip = refused.clone();
-                        skip.extend(
-                            read.iter()
-                                .filter(|item| {
-                                    item.after.iter().any(|link| {
-                                        link.kind == LinkKind::Item
-                                            && !known.contains(link.id.as_str())
-                                    })
-                                })
-                                .map(|item| item.id.clone()),
-                        );
-                        match self.choose_linked(
-                            tx,
-                            lane,
-                            context,
-                            pulled,
-                            queues,
-                            &items,
-                            Some(index),
-                            &mut room,
-                            &skip,
-                        ) {
-                            Ok(chosen) => chosen.map(|(_, item)| item.id),
-                            Err(error) => {
-                                failure = Some(error);
-                                None
-                            }
-                        }
-                    },
-                ))
-            };
-            let taken = planned.taken.as_ref().ok().and_then(Option::as_ref);
-            if let Some(record) = &planned.record {
-                self.note_seen(project, &queue.name, record, store.now_seconds(), taken);
-            }
-            if let Some(error) = failure {
-                return Err(error);
-            }
-            if let Some(taken) = planned.taken? {
-                return self
-                    .assign(tx, lane, context, entry, queue, taken, run)
-                    .map(Some);
-            }
-        }
-        Ok(None)
+        order
     }
 
     /// Whether each queue of `queues` of `project` had its first refresh land.
@@ -3391,55 +3464,7 @@ impl QueuePulls {
 
     /// The items of each remote queue of `project` as the cache has them, by queue.
     fn cached_items(&self, project: &str) -> BTreeMap<String, Vec<Item>> {
-        let views = self
-            .views
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        views
-            .get(project)
-            .map(|queues| {
-                queues
-                    .iter()
-                    .filter_map(|(queue, cached)| {
-                        Some((queue.clone(), cached.view.as_ref()?.items.clone()))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// Keeps `record` of `queue` (read at `at`) as the cached view when it is newer than the
-    /// cache's, with this engine's copy `copy` of an item it just took applied.
-    fn note_seen(
-        &self,
-        project: &str,
-        queue: &str,
-        record: &QueueRecord,
-        at: UnixSeconds,
-        copy: Option<&Item>,
-    ) {
-        let mut items: Vec<Item> = record
-            .items
-            .iter()
-            .map(|remote| remote.item.clone())
-            .collect();
-        if let Some(copy) = copy
-            && let Some(item) = items
-                .iter_mut()
-                .find(|item| item.id == copy.id && item.seq == copy.seq)
-        {
-            *item = copy.clone();
-        }
-        let mut views = self
-            .views
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        views
-            .entry(project.to_string())
-            .or_default()
-            .entry(queue.to_string())
-            .or_default()
-            .offer(record.sequence, items, at);
+        cached_in(&self.views, project)
     }
 
     /// The holds of the links of `project`'s remote queues `queues`, planned over the cache:
@@ -3539,15 +3564,11 @@ impl QueuePulls {
         queue: &QueueDecl,
         queues: &[QueueDecl],
     ) -> Result<Option<Assignment>> {
-        let remote = self.remotes.get(&context.project);
+        // Under a remote authority the take is a remote step ([`QueuePulls::remote_pull`]).
         let read = tx.as_read();
         let kv = read.kv(QUEUES_NAMESPACE);
-        // Under a remote authority the items are not in this store: the take below reads them.
-        let items = match remote {
-            Some(_) => Vec::new(),
-            None => read_items(&kv, &queue.name)?,
-        };
-        if remote.is_none() && !items.iter().any(Item::is_takeable) {
+        let items = read_items(&kv, &queue.name)?;
+        if !items.iter().any(Item::is_takeable) {
             return Ok(None);
         }
         if let Err(reason) = instance_room(tx, &entry.workflow) {
@@ -3559,29 +3580,9 @@ impl QueuePulls {
         }
         let claimed = claimed_tasks(&read_all_items(&kv)?, queues);
         let lanes = read_state(&read)?;
-        let lane_tasks: BTreeSet<&TaskId> = lanes
-            .lanes
-            .values()
-            .filter_map(|lane| match &lane.job.as_ref()?.subject {
-                RunSubject::Task(task) => Some(task),
-                RunSubject::Other(_) => None,
-            })
-            .collect();
+        let lane_tasks: BTreeSet<&TaskId> = lane_tasks(&lanes);
         let move_claims = read.kv(MOVE_CLAIMS_NAMESPACE);
-        // Under a remote authority a refused start stays on this engine's copy of the item
-        // ([`RemoteQueueStore::settle`]): the item is skipped here while its copy is refused.
-        let refused: BTreeSet<String> = match remote {
-            Some(_) => read_items(&kv, &queue.name)?
-                .into_iter()
-                .filter(|item| item.refused.is_some())
-                .map(|item| item.id)
-                .collect(),
-            None => BTreeSet::new(),
-        };
         let mut eligible = |item: &Item| -> bool {
-            if refused.contains(&item.id) {
-                return false;
-            }
             let Some(task) = item.task(queue) else {
                 return true;
             };
@@ -3593,38 +3594,16 @@ impl QueuePulls {
                 && task_active_run(task).is_none()
         };
         let run = bongos_work_model::new_id();
-        let claimed_item = match &remote {
-            None => {
-                let Some(item) = oldest_takeable(&items, &mut eligible) else {
-                    return Ok(None);
-                };
-                let mut claimed_item = item.clone();
-                claimed_item.state = ItemState::Claimed;
-                claimed_item.claim = Some(Claim {
-                    by: ClaimBy::Lane(lane.to_string()),
-                    run: run.clone(),
-                    since: (self.now)(),
-                });
-                claimed_item
-            }
-            // The pick is one synchronous transaction of the lanes, so the swap that takes the
-            // item is still awaited here, inside it: moving it out needs the lanes' pick to
-            // take its extensions' remote steps before its transaction. A trigger's claim does
-            // its swap before its transaction. The copy written below keeps the item's settling
-            // local.
-            Some(store) => {
-                let taken = futures::executor::block_on(store.take_where(
-                    &queue.name,
-                    ClaimBy::Lane(lane.to_string()),
-                    &run,
-                    &mut eligible,
-                ))?;
-                let Some(taken) = taken else {
-                    return Ok(None);
-                };
-                taken
-            }
+        let Some(item) = oldest_takeable(&items, &mut eligible) else {
+            return Ok(None);
         };
+        let mut claimed_item = item.clone();
+        claimed_item.state = ItemState::Claimed;
+        claimed_item.claim = Some(Claim {
+            by: ClaimBy::Lane(lane.to_string()),
+            run: run.clone(),
+            since: (self.now)(),
+        });
         self.assign(tx, lane, context, entry, queue, claimed_item, run)
             .map(Some)
     }
@@ -3793,7 +3772,7 @@ impl QueuePulls {
             }
         };
         put_item(tx, &item)?;
-        self.settle_remote(transaction_project().as_deref(), &item);
+        self.owe_settle(transaction_project().as_deref(), &item);
         log::info!(
             "queues: item {} of {} is {:?} after run {short} ({change:?})",
             item.seq,
@@ -3804,63 +3783,45 @@ impl QueuePulls {
     }
 
     /// Under a remote authority, settles on the remote the item whose copy `item` this engine has
-    /// just settled ([`RemoteQueueStore::settle`]). A remote that cannot be written is logged:
-    /// the copy is settled all the same. Called after the transaction by a reconcile and a
-    /// cancel; a job's change still calls it inside the lanes' transaction, as the next pick
-    /// (in the same turn) takes the reopened item again.
+    /// just settled ([`RemoteQueueStore::settle`]), awaited on the calling thread. A remote that
+    /// cannot be written is logged: the copy is settled all the same. Called after the
+    /// transaction by a reconcile and a cancel; a job's change owes its settle to the pass's
+    /// remote steps instead ([`QueuePulls::owe_settle`]).
     fn settle_remote(&self, project: Option<&str>, item: &Item) {
         let Some(store) = project.and_then(|project| self.remotes.get(project)) else {
             return;
         };
         let project = project.unwrap_or_default();
-        match futures::executor::block_on(store.settle(item)) {
-            Ok(_) => self.forget_unsettled(project, &item.id),
-            Err(error) => {
-                log::error!(
-                    "queues: settling item {} of {} on the remote: {error:#}",
-                    item.seq,
-                    item.queue
-                );
-                if item.state == ItemState::Exhausted {
-                    self.unsettled
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .entry(project.to_string())
-                        .or_default()
-                        .insert(item.id.clone(), item.clone());
-                }
-            }
-        }
+        let settled = futures::executor::block_on(store.settle(item));
+        settled_on_remote(&self.unsettled, project, item, settled);
     }
 
-    fn forget_unsettled(&self, project: &str, id: &str) {
-        let mut unsettled = self
-            .unsettled
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(items) = unsettled.get_mut(project) {
-            items.remove(id);
-            if items.is_empty() {
-                unsettled.remove(project);
-            }
-        }
+    /// Under a remote authority, owes the settle on the remote of the item whose copy `item` a
+    /// job's change just settled in the lanes' transaction: the pass's remote steps settle it
+    /// ([`QueuePulls::remote_steps`]), so the transaction never waits on the remote.
+    fn owe_settle(&self, project: Option<&str>, item: &Item) {
+        let Some(project) = project.filter(|project| self.remotes.get(project).is_some()) else {
+            return;
+        };
+        locked(&self.owed).push((project.to_string(), item.clone()));
     }
 
     /// Settles again on the remote each exhausted item of `project` whose swap failed after the
     /// local write and that is still exhausted in the store `writer` writes, so the remote
     /// decides its repair (or its needs-you item) as the first swap would have. An item that
-    /// changed meanwhile is forgotten.
-    pub fn resettle_unsettled(&self, project: &str, writer: &StateWriter) {
-        let owed: Vec<Item> = self
-            .unsettled
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    /// changed meanwhile is forgotten. Each settle runs on `cx`'s foreground executor, not
+    /// awaited here.
+    pub fn resettle_unsettled(&self, project: &str, writer: &StateWriter, cx: &App) {
+        let owed: Vec<Item> = locked(&self.unsettled)
             .get(project)
             .map(|items| items.values().cloned().collect())
             .unwrap_or_default();
         if owed.is_empty() {
             return;
         }
+        let Some(store) = self.remotes.get(project) else {
+            return;
+        };
         let current = match writer.read(|read| read_all_items(&read.kv(QUEUES_NAMESPACE))) {
             Ok(items) => items,
             Err(error) => {
@@ -3873,8 +3834,10 @@ impl QueuePulls {
                 .iter()
                 .find(|now| now.id == item.id && now.state == ItemState::Exhausted)
             {
-                Some(now) => self.settle_remote(Some(project), now),
-                None => self.forget_unsettled(project, &item.id),
+                Some(now) => {
+                    settle_later(&store, &self.unsettled, project, now.clone(), cx).detach()
+                }
+                None => forget_unsettled(&self.unsettled, project, &item.id),
             }
         }
     }
@@ -4289,6 +4252,540 @@ impl PickExtension for QueuePulls {
             changed
         })
     }
+
+    /// A pass that does not follow up a landed take forgets the takes that found nothing, so
+    /// each free lane takes again; a follow-up keeps them, so a lane whose take found nothing
+    /// goes on to the picker instead of asking the remote again.
+    fn pass_starts(&self, project: &str, follow_up: bool) {
+        if !follow_up {
+            forget_empty_takes(&self.takes, project);
+        }
+    }
+
+    /// Under a remote authority, the remote steps the pass's lanes and job changes of `project`
+    /// asked for: each take asked for starts ([`run_take`]), and lands for its lane's next pull;
+    /// each landed item a lane did not assign in the pass (`read` has no claimed copy of it) is
+    /// given back, open with no holder; each settle a job's change owes is done. A take resolves
+    /// `true` when its lane waits on it or it took an item, a settle or a give-back when it wrote
+    /// the remote (an item may be takeable again).
+    fn remote_steps(&self, read: &StateRead, project: &str, cx: &App) -> Vec<Task<bool>> {
+        let Some(store) = self.remotes.get(project) else {
+            return Vec::new();
+        };
+        let mut asks = Vec::new();
+        let mut give_back = Vec::new();
+        {
+            let mut takes = locked(&self.takes);
+            let keys: Vec<(String, LaneId)> = takes
+                .keys()
+                .filter(|(of, _)| of == project)
+                .cloned()
+                .collect();
+            for key in keys {
+                let Some(take) = takes.get_mut(&key) else {
+                    continue;
+                };
+                match &mut take.step {
+                    TakeStep::Pending | TakeStep::Landed(None) => {}
+                    TakeStep::Asked(_) => {
+                        let TakeStep::Asked(ask) =
+                            std::mem::replace(&mut take.step, TakeStep::Pending)
+                        else {
+                            continue;
+                        };
+                        asks.push((key, take.priority, ask));
+                    }
+                    TakeStep::Landed(Some(taken)) => {
+                        if !assigned_in(read, taken) {
+                            give_back.push(taken.item.clone());
+                        }
+                        takes.remove(&key);
+                    }
+                }
+            }
+        }
+        let mut steps = Vec::new();
+        let mut settles = Vec::new();
+        for (key, priority, ask) in asks {
+            let takes = self.takes.clone();
+            let views = self.views.clone();
+            steps.push(cx.foreground_executor().spawn(async move {
+                let taken = run_take(*ask, &views, &key.0).await;
+                let wake = taken.is_some() || priority == Priority::BeforePicker;
+                locked(&takes).insert(
+                    key,
+                    LaneTake {
+                        priority,
+                        step: TakeStep::Landed(taken),
+                    },
+                );
+                wake
+            }));
+        }
+        for item in give_back {
+            let open = Item {
+                state: ItemState::Open,
+                claim: None,
+                ..item
+            };
+            log::info!(
+                "queues: item {} of {} of {project} goes back on the remote",
+                open.seq,
+                open.queue
+            );
+            settles.push(settle_later(&store, &self.unsettled, project, open, cx));
+        }
+        let owed: Vec<Item> = {
+            let mut owed = locked(&self.owed);
+            let (mine, others) = std::mem::take(&mut *owed)
+                .into_iter()
+                .partition(|(of, _)| of == project);
+            *owed = others;
+            mine.into_iter().map(|(_, item)| item).collect()
+        };
+        for item in owed {
+            settles.push(settle_later(&store, &self.unsettled, project, item, cx));
+        }
+        // A settle that wrote the remote may have made an item takeable again, so a lane whose
+        // take found nothing takes again.
+        for settle in settles {
+            let takes = self.takes.clone();
+            let project = project.to_string();
+            steps.push(cx.foreground_executor().spawn(async move {
+                let wrote = settle.await;
+                if wrote {
+                    forget_empty_takes(&takes, &project);
+                }
+                wrote
+            }));
+        }
+        steps
+    }
+}
+
+/// What a lane waits on while its take from a remote queue is in flight.
+const TAKING_TEXT: &str = "taking a queue item";
+
+/// What a pull answers while its lane's take of `priority` is in flight: a lane waits on a take
+/// before the picker and goes on to the picker after it.
+fn waiting(priority: Priority) -> ExtensionPick {
+    match priority {
+        Priority::BeforePicker => ExtensionPick::Wait(TAKING_TEXT.to_string()),
+        _ => ExtensionPick::Pass,
+    }
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The tasks the lanes of `lanes` have jobs on.
+fn lane_tasks(lanes: &LanesState) -> BTreeSet<&TaskId> {
+    lanes
+        .lanes
+        .values()
+        .filter_map(|lane| match &lane.job.as_ref()?.subject {
+            RunSubject::Task(task) => Some(task),
+            RunSubject::Other(_) => None,
+        })
+        .collect()
+}
+
+/// Whether `entry`'s workflow has room for one more instance in `tx`.
+fn entry_room(tx: &StateTx, lane: &LaneId, (entry, queue): &(PullsEntry, QueueDecl)) -> bool {
+    match instance_room(tx, &entry.workflow) {
+        Ok(()) => true,
+        Err(reason) => {
+            log::debug!(
+                "queues: {lane} takes nothing from {}: {reason:?}",
+                queue.name
+            );
+            false
+        }
+    }
+}
+
+/// The item a linked pull takes out of `items` (the items of every declared queue, which the
+/// plan over `graph` is built over), with the index of its `pulled` entry: of that entry alone
+/// with `only`. The oldest takeable item the links let go (`Pickable`) by its push stamp across
+/// the entries (ties by `pulls` order, then push order; with `rank_at`, placed items first; the
+/// planned fix `pick` first of all) whose entry `has_room` and that is free: no task, or a task
+/// `free` lets go that no other live fix holds and no item of `items` claims. An item in `skip`
+/// is never taken.
+#[allow(clippy::too_many_arguments)]
+fn choose_among(
+    graph: &PickGraph,
+    pulled: &[(PullsEntry, QueueDecl)],
+    queues: &[QueueDecl],
+    items: &[Item],
+    only: Option<usize>,
+    skip: &BTreeSet<String>,
+    rank_at: Option<chrono::DateTime<chrono::Utc>>,
+    pick: Option<&str>,
+    mut has_room: impl FnMut(usize) -> bool,
+    free: impl Fn(&str) -> bool,
+) -> Option<(usize, Item)> {
+    let plan = queue_plan(graph, items);
+    let mut candidates: Vec<(u8, &str, usize, u64, &Item)> = Vec::new();
+    for (index, (_, queue)) in pulled.iter().enumerate() {
+        if only.is_some_and(|only| only != index) {
+            continue;
+        }
+        for item in items.iter().filter(|item| item.queue == queue.name) {
+            if item.is_takeable()
+                && !skip.contains(&item.id)
+                && plan.items.get(&item.id) == Some(&ItemStanding::Pickable)
+            {
+                candidates.push((
+                    rank_tier(item, rank_at),
+                    item.pushed.at.as_str(),
+                    index,
+                    item.seq,
+                    item,
+                ));
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    // RFC 3339 stamps of one clock order as text.
+    // With `queues.fix_scope` on, a placed item (or an unplaced one past the grace) comes
+    // before a younger unplaced one; the tier is 0 for every item otherwise.
+    candidates.sort_by(|a, b| (a.0, a.1, a.2, a.3).cmp(&(b.0, b.1, b.2, b.3)));
+    // The fix a hosted job was planned for is tried first, still subject to every check below.
+    if let Some(pick) = pick
+        && let Some(at) = candidates
+            .iter()
+            .position(|candidate| is_planned_fix(candidate.4, pick))
+    {
+        let planned = candidates.remove(at);
+        candidates.insert(0, planned);
+    }
+    // Under a remote authority the claims of the record read.
+    let claimed = claimed_tasks(items, queues);
+    for (_, _, index, _, item) in candidates {
+        if !has_room(index) {
+            continue;
+        }
+        let (_, queue) = &pulled[index];
+        let free = match item.task(queue) {
+            None => true,
+            Some(task) => {
+                let held_by_another = plan
+                    .holds
+                    .get(task)
+                    .is_some_and(|holds| holds.iter().any(|hold| hold.item != item.id));
+                !held_by_another && !claimed.contains_key(task) && free(task)
+            }
+        };
+        if free {
+            return Some((index, item.clone()));
+        }
+    }
+    None
+}
+
+/// The exhausted items whose swap on the remote failed after the local write, by project and
+/// item id ([`QueuePulls::resettle_unsettled`]).
+type Unsettled = Arc<Mutex<BTreeMap<String, BTreeMap<String, Item>>>>;
+
+/// The remote takes of the lanes, by project and lane.
+type RemoteTakes = Arc<Mutex<BTreeMap<(String, LaneId), LaneTake>>>;
+
+/// One lane's take from its project's remote queues, from the pull that asked for it to the pass
+/// after it landed.
+struct LaneTake {
+    /// The priority of the pull that asked for it.
+    priority: Priority,
+    step: TakeStep,
+}
+
+enum TakeStep {
+    /// Asked for by a pull; the pass's remote steps start it.
+    Asked(Box<TakeAsk>),
+    /// In flight.
+    Pending,
+    /// Landed with the item taken for the lane, which its next pull assigns; `None` when
+    /// nothing was taken, kept until a pass that is no follow-up of a take.
+    Landed(Option<Taken>),
+}
+
+/// An item a remote take took for a lane.
+#[derive(Clone)]
+struct Taken {
+    entry: PullsEntry,
+    queue: QueueDecl,
+    item: Item,
+    run: String,
+}
+
+/// What a lane's remote take needs, read from the lane's transaction when its pull asked for it.
+struct TakeAsk {
+    lane: LaneId,
+    store: Arc<RemoteQueueStore>,
+    pulled: Vec<(PullsEntry, QueueDecl)>,
+    /// The indexes of `pulled` in the order they are tried.
+    order: Vec<usize>,
+    free: TakeFree,
+    /// The items whose copy here has a refused start.
+    refused: BTreeSet<String>,
+    /// With links on, what the plan is made over.
+    linked: Option<LinkedAsk>,
+}
+
+struct LinkedAsk {
+    queues: Vec<QueueDecl>,
+    rank_at: Option<chrono::DateTime<chrono::Utc>>,
+    pick: Option<String>,
+}
+
+/// What a lane may take, as its transaction had it.
+struct TakeFree {
+    graph: Arc<PickGraph>,
+    /// The tasks a claim of this store, a lane job, a move or an active run is on.
+    blocked: BTreeSet<String>,
+    /// Whether each entry's workflow had room, by `pulled` index.
+    room: BTreeMap<usize, bool>,
+}
+
+impl TakeFree {
+    fn task(&self, task: &str) -> bool {
+        self.graph.task(&TaskId::new(task)).is_some() && !self.blocked.contains(task)
+    }
+
+    fn room(&self, index: usize) -> bool {
+        self.room.get(&index) == Some(&true)
+    }
+}
+
+/// Forgets the takes of `project` that landed with nothing.
+fn forget_empty_takes(takes: &RemoteTakes, project: &str) {
+    locked(takes)
+        .retain(|(of, _), take| of != project || !matches!(take.step, TakeStep::Landed(None)));
+}
+
+/// Whether `read` holds the claimed copy of `taken`: its lane's transaction assigned it.
+/// A store that cannot be read counts as assigned, so a claim that may be a job's is never
+/// given back.
+fn assigned_in(read: &StateRead, taken: &Taken) -> bool {
+    match read_items(&read.kv(QUEUES_NAMESPACE), &taken.queue.name) {
+        Ok(items) => items.iter().any(|item| {
+            item.id == taken.item.id
+                && item
+                    .claim
+                    .as_ref()
+                    .is_some_and(|claim| claim.run == taken.run)
+        }),
+        Err(error) => {
+            log::error!(
+                "queues: reading whether item {} of {} was assigned: {error:#}",
+                taken.item.seq,
+                taken.queue.name
+            );
+            true
+        }
+    }
+}
+
+/// Takes on the remote what `ask` asks for: each entry in its order until one takes. Without
+/// links the oldest takeable item the lane may take ([`RemoteQueueStore::take_where`]); with
+/// links the item [`choose_among`] chooses from the record read and the other queues as the
+/// cache has them ([`RemoteQueueStore::take_planned`]), each record read updating the cache in
+/// `views`. A remote that cannot be read or written takes nothing and is logged.
+async fn run_take(ask: TakeAsk, views: &RemoteViews, project: &str) -> Option<Taken> {
+    let by = ClaimBy::Lane(ask.lane.to_string());
+    for &index in &ask.order {
+        let (entry, queue) = &ask.pulled[index];
+        let run = bongos_work_model::new_id();
+        let taken = match &ask.linked {
+            None => {
+                let eligible = |item: &Item| {
+                    !ask.refused.contains(&item.id)
+                        && item.task(queue).is_none_or(|task| ask.free.task(task))
+                };
+                ask.store
+                    .take_where(&queue.name, by.clone(), &run, eligible)
+                    .await
+            }
+            Some(linked) => {
+                // The cache as it is now: a refresh may have landed since the pull.
+                let cached = cached_in(views, project);
+                let others: Vec<Item> = linked
+                    .queues
+                    .iter()
+                    .filter(|other| other.name != queue.name)
+                    .filter_map(|other| cached.get(&other.name))
+                    .flatten()
+                    .cloned()
+                    .collect();
+                let planned = ask
+                    .store
+                    .take_planned(&queue.name, by.clone(), &run, |read| {
+                        let mut items = others.clone();
+                        items.extend(read.iter().cloned());
+                        // The other queues are as the cache has them, which may not hold an item
+                        // pushed since (or anything before the first refresh): an `after` item
+                        // in neither the record read nor the cache is not known to be done, so
+                        // the item linked after it is not taken. Under a remote authority such an
+                        // `after` item counts as open.
+                        let known: BTreeSet<&str> =
+                            items.iter().map(|item| item.id.as_str()).collect();
+                        let mut skip = ask.refused.clone();
+                        skip.extend(
+                            read.iter()
+                                .filter(|item| {
+                                    item.after.iter().any(|link| {
+                                        link.kind == LinkKind::Item
+                                            && !known.contains(link.id.as_str())
+                                    })
+                                })
+                                .map(|item| item.id.clone()),
+                        );
+                        choose_among(
+                            &ask.free.graph,
+                            &ask.pulled,
+                            &linked.queues,
+                            &items,
+                            Some(index),
+                            &skip,
+                            linked.rank_at,
+                            linked.pick.as_deref(),
+                            |index| ask.free.room(index),
+                            |task| ask.free.task(task),
+                        )
+                        .map(|(_, item)| item.id)
+                    })
+                    .await;
+                let taken = planned.taken.as_ref().ok().and_then(Option::as_ref);
+                if let Some(record) = &planned.record {
+                    note_seen_in(
+                        views,
+                        project,
+                        &queue.name,
+                        record,
+                        ask.store.now_seconds(),
+                        taken,
+                    );
+                }
+                planned.taken
+            }
+        };
+        match taken {
+            Ok(Some(item)) => {
+                return Some(Taken {
+                    entry: entry.clone(),
+                    queue: queue.clone(),
+                    item,
+                    run,
+                });
+            }
+            Ok(None) => {}
+            Err(error) => {
+                log::error!("queues: {} of {project} takes no item: {error:#}", ask.lane);
+                return None;
+            }
+        }
+    }
+    None
+}
+
+/// Settles `item` of `project` on the remote (`store`) on `cx`'s foreground executor, as
+/// [`QueuePulls::settle_remote`] does; resolves whether the remote was written.
+fn settle_later(
+    store: &Arc<RemoteQueueStore>,
+    unsettled: &Unsettled,
+    project: &str,
+    item: Item,
+    cx: &App,
+) -> Task<bool> {
+    let store = store.clone();
+    let unsettled = unsettled.clone();
+    let project = project.to_string();
+    cx.foreground_executor().spawn(async move {
+        let settled = store.settle(&item).await;
+        let wrote = matches!(settled, Ok(true));
+        settled_on_remote(&unsettled, &project, &item, settled);
+        wrote
+    })
+}
+
+/// Follows the settle on the remote of `item` of `project`: a success forgets it from
+/// `unsettled`; a failure is logged, and an exhausted item is kept there to be settled again.
+fn settled_on_remote(unsettled: &Unsettled, project: &str, item: &Item, settled: Result<bool>) {
+    match settled {
+        Ok(_) => forget_unsettled(unsettled, project, &item.id),
+        Err(error) => {
+            log::error!(
+                "queues: settling item {} of {} on the remote: {error:#}",
+                item.seq,
+                item.queue
+            );
+            if item.state == ItemState::Exhausted {
+                locked(unsettled)
+                    .entry(project.to_string())
+                    .or_default()
+                    .insert(item.id.clone(), item.clone());
+            }
+        }
+    }
+}
+
+fn forget_unsettled(unsettled: &Unsettled, project: &str, id: &str) {
+    let mut unsettled = locked(unsettled);
+    if let Some(items) = unsettled.get_mut(project) {
+        items.remove(id);
+        if items.is_empty() {
+            unsettled.remove(project);
+        }
+    }
+}
+
+/// The items of each remote queue of `project` as `views` has them, by queue.
+fn cached_in(views: &RemoteViews, project: &str) -> BTreeMap<String, Vec<Item>> {
+    locked(views)
+        .get(project)
+        .map(|queues| {
+            queues
+                .iter()
+                .filter_map(|(queue, cached)| {
+                    Some((queue.clone(), cached.view.as_ref()?.items.clone()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Keeps `record` of `queue` of `project` (read at `at`) as the cached view in `views` when it is
+/// newer than the cache's, with this engine's copy `copy` of an item it just took applied.
+fn note_seen_in(
+    views: &RemoteViews,
+    project: &str,
+    queue: &str,
+    record: &QueueRecord,
+    at: UnixSeconds,
+    copy: Option<&Item>,
+) {
+    let mut items: Vec<Item> = record
+        .items
+        .iter()
+        .map(|remote| remote.item.clone())
+        .collect();
+    if let Some(copy) = copy
+        && let Some(item) = items
+            .iter_mut()
+            .find(|item| item.id == copy.id && item.seq == copy.seq)
+    {
+        *item = copy.clone();
+    }
+    locked(views)
+        .entry(project.to_string())
+        .or_default()
+        .entry(queue.to_string())
+        .or_default()
+        .offer(record.sequence, items, at);
 }
 
 /// What a lane waits on while a remote queue's first refresh has not landed.
