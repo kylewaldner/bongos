@@ -21,8 +21,8 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_engine_host::WriterParticipant;
 use bongos_project_repo::{
     ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalOpinion, HostBoundary, LandMode,
-    LandRequest, LandingResult, PeerIdentity, PersonClaim, ProjectRepo, RepoCommand, StateExporter,
-    StateExporters, StateHandle, StateRead, StateTx, StateWriter,
+    LandRequest, LandingResult, PeerIdentity, PersonClaim, ProjectHooks, ProjectRepo, RepoCommand,
+    StateExporter, StateHandle, StateRead, StateTx, StateWriter,
 };
 use bongos_project_repo_model::layout::TASKS_DIR;
 use bongos_project_repo_model::{Author, ChangeMeta, DefinitionTree};
@@ -618,9 +618,9 @@ fn snapshot_path(name: &str) -> Result<RelPathBuf> {
 }
 
 impl DecisionsExporter {
-    /// Registers the exporter in the app's registry.
-    pub fn register() {
-        StateExporters::global().register(Arc::new(DecisionsExporter));
+    /// Registers the exporter in `hooks`.
+    pub fn register(hooks: &ProjectHooks) {
+        hooks.state_exporters.push(Arc::new(DecisionsExporter));
     }
 }
 
@@ -767,7 +767,7 @@ impl WriterParticipant for DecisionsParticipant {
 /// writer participant.
 pub(crate) fn register(cx: &mut App) {
     WorkflowEngine::observe_decisions(cx, on_decision);
-    DecisionsExporter::register();
+    DecisionsExporter::register(&bongos_project_repo::project_hooks_or_install(cx));
     ApprovalHooks::register(Arc::new(OverturnedDecisionHook::over_open_projects()), cx);
     bongos_engine_host::WriterParticipants::register(std::rc::Rc::new(DecisionsParticipant), cx);
 }

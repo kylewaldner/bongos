@@ -223,7 +223,7 @@ pub fn init(cx: &mut App) {
     cx.observe_global::<::settings::SettingsStore>(sync_pipelining)
         .detach();
     definitions::register(cx);
-    LanesExporter::register();
+    LanesExporter::register(&bongos_project_repo::project_hooks_or_install(cx));
     // A group's finish guard reads its steps' results (and where they landed) from their task
     // records under a remote authority.
     let wiring = bongos_workflow::extensions::EngineExtensions::update(cx, |extensions| {

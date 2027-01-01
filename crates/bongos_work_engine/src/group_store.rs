@@ -15,8 +15,8 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, anyhow};
 use bongos_authority::github::ExecutorRetryWaiter;
 use bongos_project_repo::{
-    Decision, ProjectRepo, RecordWrite, RetryWaiter, SharedState, SharedWrites, StateExporter,
-    StateExporters, StateRead, StateTx, StateWriter, swap_with_retry,
+    Decision, ProjectHooks, ProjectRepo, RecordWrite, RetryWaiter, SharedState, SharedWrites,
+    StateExporter, StateRead, StateTx, StateWriter, swap_with_retry,
 };
 use bongos_project_repo_model::authority::{RecordKey, RetryPolicy};
 use bongos_work_model::groups::{GroupRecord, Transition};
@@ -278,9 +278,9 @@ fn read_from(read: &StateRead, group: &str) -> Result<GroupRecord> {
 pub struct GroupsExporter;
 
 impl GroupsExporter {
-    /// Registers the exporter in the app's registry.
-    pub fn register() {
-        StateExporters::global().register(Arc::new(GroupsExporter));
+    /// Registers the exporter in `hooks`.
+    pub fn register(hooks: &ProjectHooks) {
+        hooks.state_exporters.push(Arc::new(GroupsExporter));
     }
 }
 
