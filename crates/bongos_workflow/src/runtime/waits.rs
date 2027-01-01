@@ -535,3 +535,7 @@ impl<R: Runner> Runtime<R> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "waits_tests.rs"]
+mod tests;
