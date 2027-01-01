@@ -51,10 +51,10 @@ class HostedSeamTest(unittest.TestCase):
     def test_token_variable_ratchet(self):
         bare = "struct A { token_variable: SecretName }\n"
         owned = "struct A { token_variable: &str, other: String }\nfn f() { let token_variable: String; }\n"
-        code, out = run({USER: owned + bare * 5})
+        code, out = run({USER: owned + bare * 3})
         self.assertEqual(code, 0)
-        self.assertIn("token_variable sites: 5", out)
-        code, out = run({USER: bare * 6})
+        self.assertIn("token_variable sites: 3", out)
+        code, out = run({USER: bare * 4})
         self.assertEqual(code, 1)
         self.assertIn("rule 3", out)
         code, out = run({USER: bare})
@@ -63,12 +63,15 @@ class HostedSeamTest(unittest.TestCase):
 
     def test_actions_list_ratchet(self):
         listed = "const L: [&str; 2] = [\n    ACTIONS_API_ENV,\n    GITHUB_TOKEN_ENV\n];\n"
-        code, out = run({TOKENS: listed * 3, USER: listed})
+        code, out = run({TOKENS: listed * 3})
         self.assertEqual(code, 0)
-        self.assertIn("Actions token lists: 1", out)
-        code, out = run({USER: listed, "crates/bongos_x/src/b.rs": "x = [GITHUB_TOKEN_ENV, ACTIONS_API_ENV, \"GH_TOKEN\"];\n"})
+        self.assertIn("Actions token lists: 0", out)
+        code, out = run({USER: listed})
         self.assertEqual(code, 1)
         self.assertIn(f"rule 4: {USER}:1", out)
+        code, out = run({"crates/bongos_x/src/b.rs": "x = [GITHUB_TOKEN_ENV, ACTIONS_API_ENV, \"GH_TOKEN\"];\n"})
+        self.assertEqual(code, 1)
+        self.assertIn("rule 4", out)
 
 
 if __name__ == "__main__":

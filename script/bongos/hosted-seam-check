@@ -13,8 +13,8 @@ import os
 import re
 import sys
 
-TOKEN_VARIABLE_BUDGET = 5
-ACTIONS_LIST_BUDGET = 1
+TOKEN_VARIABLE_BUDGET = 3
+ACTIONS_LIST_BUDGET = 0
 
 SHELL_RS = "crates/bongos_hosted_model/src/generate/shell.rs"
 MODEL_SRC = "crates/bongos_hosted_model/src/"

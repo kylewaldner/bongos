@@ -57,7 +57,7 @@ use bongos_hosted_model::generate::{
 use bongos_hosted_model::requirements::{Kind, Presence, Requirement, TIMER_ENVIRONMENT};
 use bongos_hosted_model::setup::{FileChange as ListedChange, PlannedWrite, SetupListing, Target};
 use bongos_hosted_model::tokens::{EnvVar, TokenSource};
-use bongos_lanes::github_host::{PlanBuildError, actions_call, api_limits, in_transaction, load};
+use bongos_lanes::github_host::{PlanBuildError, api_limits, in_transaction, load};
 use bongos_lanes::read_modes::{location, read_only_repo};
 use bongos_project_repo::ProjectRepo;
 use bongos_project_repo_model::authority::RecordKey;
@@ -67,6 +67,11 @@ use serde_json::{Value, json};
 
 use crate::switch::read_verify_records;
 use crate::verify::{host_files_now, last_verify_line};
+
+/// The provider call options of the setup's Actions calls, over the process's environment.
+fn process_actions_options() -> bongos_forge::CallOptions {
+    bongos_hosted::tokens::actions_options(&|name| std::env::var(name).ok())
+}
 
 /// The read mode's name.
 pub const MODE: &str = "hosted-setup";
@@ -554,7 +559,7 @@ pub async fn read_input(
             local_authority: true,
             plan: Err(Vec::new()),
             options: GenerateOptions::default(),
-            call: actions_call(),
+            call: process_actions_options(),
             project_repository: None,
         });
     }
@@ -567,7 +572,7 @@ pub async fn read_input(
                     local_authority: false,
                     plan: Err(errors.clone()),
                     options: GenerateOptions::default(),
-                    call: actions_call(),
+                    call: process_actions_options(),
                     project_repository: None,
                 });
             }
@@ -586,7 +591,7 @@ pub async fn read_input(
         options: GenerateOptions {
             definitions_commit: commit,
         },
-        call: actions_call(),
+        call: process_actions_options(),
     })
 }
 
