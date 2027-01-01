@@ -69,6 +69,7 @@ use crate::flaky_run::{self, Classified, FailedRow};
 use crate::flaky_seams::HostedRunner;
 use crate::live::{Flush, LiveRow, LiveRows};
 use crate::pin::{Pin, master_definitions};
+use bongos_confine::protected::ProtectedLocations;
 use crate::pools::{CheckClock, CheckPoolsRegistry, ExecutorClock};
 use crate::process::StopHandle;
 use crate::run::{CheckRun, LiveState, Now, RunTree};
@@ -279,6 +280,8 @@ struct Plan {
     stop: StopHandle,
     settings: TaskChecksSettings,
     pools: Option<Rc<dyn crate::pools::CheckPools>>,
+    /// The locations no job may write, read by the confined parts.
+    protected: ProtectedLocations,
     trees: Option<Rc<dyn crate::trees::TaskTrees>>,
     clock: Rc<dyn CheckClock>,
     now: Now,
@@ -317,6 +320,7 @@ impl Plan {
                 ..self.settings.clone()
             },
             pools: self.pools.clone(),
+            protected: self.protected.clone(),
             trees: self.trees.clone(),
             clock: self.clock.clone(),
             now: self.now.clone(),
@@ -1007,6 +1011,9 @@ impl ChecksEngine {
             stop,
             settings: TaskChecksSettings::get_global(cx).clone(),
             pools: CheckPoolsRegistry::get(cx),
+            protected: bongos_project_repo::project_hooks(cx)
+                .map(|hooks| hooks.protected_locations.clone())
+                .unwrap_or_default(),
             trees: None,
             clock: self.clock.clone(),
             now: self.now.clone(),
@@ -1317,6 +1324,9 @@ impl ChecksEngine {
             stop: StopHandle::default(),
             settings: TaskChecksSettings::get_global(cx).clone(),
             pools: CheckPoolsRegistry::get(cx),
+            protected: bongos_project_repo::project_hooks(cx)
+                .map(|hooks| hooks.protected_locations.clone())
+                .unwrap_or_default(),
             trees: TaskTreesRegistry::get(cx),
             clock: self.clock.clone(),
             now: self.now.clone(),
@@ -2203,6 +2213,7 @@ fn check_run(
         project_id: task.project.location().id.clone(),
         node: plan.request.node.clone(),
         pools: plan.pools.clone(),
+        protected: plan.protected.clone(),
         clock: plan.clock.clone(),
         on_live: Some(Rc::new(move |state: &LiveState| {
             sender.unbounded_send(Message::Live(state.clone())).ok();

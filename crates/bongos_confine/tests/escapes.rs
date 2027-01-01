@@ -371,6 +371,7 @@ impl Fixture {
                 self.other_git_dir.clone(),
             ],
             records_dir: None,
+            ..HostGit::default()
         }
     }
 
@@ -1304,6 +1305,7 @@ fn owner_process_helper() {
             let host = HostGit {
                 git_dirs: std::env::split_paths(&path("ESCAPE_GIT_DIRS")).collect(),
                 records_dir: None,
+                ..HostGit::default()
             };
             let declaration = main_declaration(&path("ESCAPE_MAIN"), &path("ESCAPE_SCRATCH"));
             let confinement = Confinement::build(&declaration, &host).unwrap();

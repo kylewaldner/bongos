@@ -23,6 +23,7 @@ use bongos_checks_model::evidence::{PartRecord, TreeKind};
 use bongos_checks_model::verdict::{
     Exit, NoVerdictReason, ResultFile, Verdict, judge, parse_result_file,
 };
+use bongos_confine::protected::ProtectedLocations;
 use bongos_confine::{
     Confinement, HostGit, JobDeclaration, JobKind, JobTree, TreeAccess, TreeGit, annotate,
 };
@@ -165,6 +166,8 @@ pub struct PartConfinement {
     /// The git directories bongos trusts for the part's tree (see [`host_git_dirs`]), taken
     /// from the git directory it recorded for the tree; the error says why it trusts none.
     pub git_dirs: Result<Vec<PathBuf>, String>,
+    /// The locations no job may write, which no declared directory may overlap.
+    pub protected: ProtectedLocations,
 }
 
 impl Default for PartConfinement {
@@ -173,6 +176,7 @@ impl Default for PartConfinement {
             probe: None,
             records_dir: None,
             git_dirs: Ok(Vec::new()),
+            protected: ProtectedLocations::default(),
         }
     }
 }
@@ -986,6 +990,7 @@ fn confine_command(
     let host = HostGit {
         git_dirs,
         records_dir: None,
+        protected: options.protected.clone(),
     };
     let confinement =
         Confinement::build(&declaration, &host).map_err(|error| failed(error.to_string()))?;

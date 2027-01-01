@@ -1574,6 +1574,7 @@ fn private_node(fixture: &Fixture, common: &Path, script: &str, extra: &[&str]) 
     node.host_git = HostGit {
         git_dirs: vec![common.to_path_buf(), linked],
         records_dir: Some(fixture.path("record")),
+        ..HostGit::default()
     };
     std::fs::create_dir_all(fixture.path("record")).unwrap();
     node.permissions = Permissions {

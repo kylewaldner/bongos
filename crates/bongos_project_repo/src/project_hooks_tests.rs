@@ -33,6 +33,27 @@ fn two_contexts_stay_apart(cx: &mut TestAppContext) {
     assert_eq!(first.state_apply_hooks.len(), 1);
 }
 
+#[test]
+fn project_hooks_hold_their_own_protected_locations() {
+    use bongos_confine::protected::{ProtectedKind, ProtectedLocation};
+    let first = ProjectHooks::new();
+    let second = ProjectHooks::new();
+    assert!(first.protected_locations.current().is_empty());
+    let wanted = vec![
+        ProtectedLocation {
+            path: "/b/run".into(),
+            kind: ProtectedKind::RunState,
+        },
+        ProtectedLocation {
+            path: "/a/keys".into(),
+            kind: ProtectedKind::Approvals,
+        },
+    ];
+    first.protected_locations.set(wanted.clone());
+    assert_eq!(first.protected_locations.current(), wanted);
+    assert!(second.protected_locations.current().is_empty());
+}
+
 struct NoHook;
 
 impl crate::state_hooks::StateApplyHook for NoHook {

@@ -41,6 +41,7 @@ use crate::flaky_history::{PassedRow, included_of, record_passed};
 use crate::flaky_run::{Classified, FailedRow};
 use crate::flaky_seams::HostedRunner;
 use crate::pin::{Pin, master_definitions};
+use bongos_confine::protected::ProtectedLocations;
 use crate::pools::{CheckClock, CheckPoolsRegistry};
 use crate::process::{StopHandle, part_output_path};
 use crate::run::{CheckRun, Now};
@@ -338,6 +339,7 @@ struct LandingPlan {
     output_dir: PathBuf,
     settings: TaskChecksSettings,
     pools: Option<std::rc::Rc<dyn crate::pools::CheckPools>>,
+    protected: ProtectedLocations,
     clock: std::rc::Rc<dyn CheckClock>,
     now: Now,
     stop: StopHandle,
@@ -417,6 +419,9 @@ impl ChecksEngine {
             writer,
             settings,
             pools: CheckPoolsRegistry::get(cx),
+            protected: bongos_project_repo::project_hooks(cx)
+                .map(|hooks| hooks.protected_locations.clone())
+                .unwrap_or_default(),
             clock: self.clock.clone(),
             now: self.now.clone(),
             stop,
@@ -637,6 +642,7 @@ fn landing_run(
         project_id: plan.project_id.clone(),
         node: None,
         pools: plan.pools.clone(),
+        protected: plan.protected.clone(),
         clock: plan.clock.clone(),
         on_live: None,
         decl: plan.decl.clone(),

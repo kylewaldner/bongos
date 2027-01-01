@@ -196,7 +196,7 @@ fn main() -> ExitCode {
     bongos_confine::init();
     let project_hooks = std::sync::Arc::new(bongos_project_repo::ProjectHooks::new());
     bongos_approvals::init(&project_hooks);
-    reentry::run_watcher_host_if_invoked();
+    reentry::run_watcher_host_if_invoked(project_hooks.protected_locations.clone());
 
     match decision.action {
         Action::Version => {

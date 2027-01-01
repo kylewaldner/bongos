@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use bongos_confine::protected::ProtectedLocations;
 use bongos_registry::{Registry, Slot};
 use gpui::{App, Global};
 
@@ -46,6 +47,9 @@ pub struct ProjectHooks {
     pub approval_signer: Slot<dyn ApprovalSigner>,
     /// The approvers approvals are verified against.
     pub approval_verifiers: Slot<dyn TrustedApprovers>,
+    /// The locations no job may write; empty refuses nothing extra. Jobs off the main thread read
+    /// a clone of the handle ([`ProtectedLocations`]).
+    pub protected_locations: ProtectedLocations,
 }
 
 impl ProjectHooks {

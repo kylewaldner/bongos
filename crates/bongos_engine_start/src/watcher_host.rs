@@ -27,6 +27,7 @@ use bongos_supervision::watcher_host::{
     HostConfig, HostPaths, Probe, Seams, StartError, WatcherHost,
 };
 use bongos_supervision::watcher_reader::VerifiedDefinitions;
+use bongos_confine::protected::ProtectedLocations;
 use bongos_supervision::watcher_scripts::ProgramScripts;
 use bongos_supervision::{SupervisionSettings, watch_thresholds};
 use bongos_unattended::UnattendedRunsSettings;
@@ -144,6 +145,8 @@ struct Started {
     config: HostConfig,
     /// Where the pass thread's notices go to be sent on the main thread.
     notices: mpsc::UnboundedSender<Event>,
+    /// The locations no watcher script may write.
+    protected: ProtectedLocations,
 }
 
 /// The notification event of a watcher notice: a run event, keyed by its text.
@@ -191,7 +194,7 @@ fn notice_sender(notices: mpsc::UnboundedSender<Event>) -> Box<dyn FnMut(&str, &
 }
 
 /// Runs the watcher host of `project_id` and never returns.
-pub fn run(project_id: String) -> ! {
+pub fn run(project_id: String, protected: ProtectedLocations) -> ! {
     let file_errors = crate::init_paths();
     if !file_errors.is_empty() {
         fail(1, format!("cannot create directories: {file_errors:?}"));
@@ -250,6 +253,7 @@ pub fn run(project_id: String) -> ! {
                 bongos_version: version.clone(),
             },
             notices,
+            protected,
         };
         log::info!("watcher host of {project_id} starting (pid {pid})");
         // The passes block on files, git and scripts, so they run on a thread of their own.
@@ -275,6 +279,7 @@ fn pass_loop(started: Started) {
         location,
         config,
         notices,
+        protected,
     } = started;
     let git = match Git::locate() {
         Ok(git) => git,
@@ -285,6 +290,7 @@ fn pass_loop(started: Started) {
         probe: Box::new(SystemProbe),
         scripts: Box::new(ProgramScripts::new(
             std::env::vars().collect::<BTreeMap<_, _>>(),
+            protected,
         )),
         notify: notice_sender(notices),
     };
