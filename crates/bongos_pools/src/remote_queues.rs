@@ -21,7 +21,8 @@
 //!   it settles it ([`RemoteQueueStore::settle`]).
 //! - An item a hosted engine takes also records the hosted run that took it. Once the
 //!   dispatcher's health pass finds that run completed while the item is still claimed under it,
-//!   it gives the item back with one try used ([`RemoteQueueStore::give_back_lost`]). An item
+//!   it gives the item back, one try used unless self-healing's retries spare it
+//!   ([`RemoteQueueStore::give_back_lost`]). An item
 //!   with no run (a person's machine took it) is never given back that way.
 //!
 //! The items are the local queues' [`Item`]s, kept whole.
@@ -30,11 +31,14 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
+use bongos_hosted_model::DefinitionsAt;
 use bongos_hosted_model::note::{EndClass, HostedRun};
 use bongos_lanes::remote_claims::release_held;
 use bongos_lanes_model::TaskId;
+use bongos_pools_model::retry::delay;
 use bongos_pools_model::{
-    Claim, ClaimBy, Ended, Item, ItemScrub, ItemState, LinkKind, LostClass, Stamp,
+    Claim, ClaimBy, Ended, ExhaustReason, Item, ItemScrub, ItemState, LinkKind, LostClass, Stamp,
+    Under,
 };
 use bongos_project_repo::{
     Decision, Fresh, RecordWrite, RetryWaiter, SharedState, StateError, SwapOutcome,
@@ -211,18 +215,108 @@ fn record_in(fresh: &Fresh, key: &RecordKey) -> Result<QueueRecord> {
     }
 }
 
+/// The release an engine of `build` at `version` runs: the version on a release build, none on a
+/// dev build (its version names no release a retry could wait for).
+pub fn hosted_release(build: bongos_version::Build, version: &str) -> Option<String> {
+    (build == bongos_version::Build::Release).then(|| version.to_string())
+}
+
+/// What an exhaustion is followed under while self-healing's retries are on: what the engine
+/// runs (`under`) and the time now by its clock, in Unix seconds.
+struct RetryContext {
+    under: Under,
+    now: UnixSeconds,
+}
+
+/// The index in `record` of the root of the repair chain `item` is in: the item its subjects
+/// lead back to, the one with no subject; `item` itself when it has none. `None` when `item`
+/// or a subject on the way is not in the record.
+fn root_index(record: &QueueRecord, item: &Item) -> Option<usize> {
+    let mut index = record
+        .items
+        .iter()
+        .position(|remote| remote.item.id == item.id && remote.item.seq == item.seq)?;
+    // A chain never holds more links than the record holds items; the bound stops a cycle.
+    for _ in 0..record.items.len() {
+        let current = &record.items[index].item;
+        let Some(subject) = current
+            .healing
+            .as_ref()
+            .and_then(|healing| healing.subject.as_ref())
+        else {
+            return Some(index);
+        };
+        index = record
+            .items
+            .iter()
+            .position(|remote| &remote.item.id == subject && remote.item.queue == current.queue)?;
+    }
+    None
+}
+
+/// The diagnosis reason `item` exhausted with when a diagnosis blamed something (a park): it
+/// waits for a person or a retry round, and files no repair. `None` for any other exhaustion.
+fn parked(item: &Item) -> Option<&ExhaustReason> {
+    item.healing
+        .as_ref()
+        .and_then(|healing| healing.retry.as_ref())
+        .map(|retry| &retry.reason)
+        .filter(|reason| matches!(reason, ExhaustReason::Diagnosis { .. }))
+}
+
 /// What follows in `record` for `item`, a self-healing item of the fix queue that became
 /// exhausted under `rule` in the swap at commit position `sequence` (stamped `at`): below the
 /// repair depth its repair (one deeper, linked before it) is pushed into the record; at the depth
 /// the record is marked as owing its needs-you item ([`RemoteQueueStore::deliver_needs_you`]).
+///
+/// While the rule's retries are on (`context` says what this engine runs under and when), the root of `item`'s repair
+/// chain also records, in the same swap, what it exhausted under (a root with no retry record
+/// gets one). A park ([`parked`]) at any depth files no repair, owes its needs-you item and
+/// writes its diagnosis reason on the root as well. At
+/// the chain's end (at the depth, or a park) the root's next scheduled round is set `now` plus
+/// [`delay`] of the rounds run so far, unless every round has run; a park gets one only while
+/// neither a new release nor changed definitions start rounds (they then wake it instead). With
+/// no next round and no change round left the root's retries are spent.
 fn exhausted_under(
     record: &mut QueueRecord,
     item: &Item,
     rule: &RepairRule,
     sequence: u64,
     at: &str,
+    context: &RetryContext,
 ) {
-    if !rule.files_repair(item) {
+    let park_reason = rule.retries.as_ref().and(parked(item)).cloned();
+    let park = park_reason.is_some();
+    let ends = park || !rule.files_repair(item);
+    if let Some(retries) = &rule.retries
+        && let Some(root) = root_index(record, item)
+    {
+        let healing = record.items[root]
+            .item
+            .healing
+            .get_or_insert_with(Default::default);
+        let state = healing.retry.get_or_insert_with(Default::default);
+        state.under = Some(context.under.clone());
+        // A park is the chain's park: the root records the diagnosis too, whichever link parked.
+        if let Some(reason) = park_reason {
+            state.reason = reason;
+        }
+        if ends {
+            let changes = retries.on_release || retries.on_definitions;
+            let scheduled = (!park || !changes) && state.rounds < retries.rounds;
+            state.next_at = scheduled.then(|| {
+                let minutes = delay(
+                    u64::from(retries.first_delay_minutes),
+                    u64::from(retries.factor),
+                    state.rounds,
+                );
+                context.now.saturating_add(minutes.saturating_mul(60))
+            });
+            let change_left = changes && state.change_rounds < retries.change_rounds;
+            state.spent = state.next_at.is_none() && !change_left;
+        }
+    }
+    if ends {
         if !record.needs_you.contains(&item.id) {
             record.needs_you.push(item.id.clone());
         }
@@ -279,6 +373,12 @@ pub struct RemoteQueueStore {
     /// The hosted run this engine works in ([`RemoteQueueStore::set_hosted_run`]), recorded on
     /// each item it takes; none by default, and on the desktop.
     hosted_run: Mutex<Option<HostedRun>>,
+    /// The release this engine runs, recorded as what an item exhausted under
+    /// ([`RemoteQueueStore::with_release`]); by default [`hosted_release`] of this binary.
+    release: Option<String>,
+    /// The commit and definitions tree this engine runs under
+    /// ([`RemoteQueueStore::set_definitions`]); none while unknown.
+    definitions: Mutex<Option<DefinitionsAt>>,
 }
 
 impl RemoteQueueStore {
@@ -303,6 +403,41 @@ impl RemoteQueueStore {
             repair: Mutex::new(None),
             item_scrub: Mutex::new(None),
             hosted_run: Mutex::new(None),
+            release: hosted_release(bongos_version::build(), bongos_version::version()),
+            definitions: Mutex::new(None),
+        }
+    }
+
+    /// This store recording `release` as the release an item exhausted under (none: no release,
+    /// as on a dev build).
+    pub fn with_release(mut self, release: Option<String>) -> RemoteQueueStore {
+        self.release = release;
+        self
+    }
+
+    /// From now on an item exhausted while retries are on records `definitions` (the commit and
+    /// the tree of its definitions directory) as what it exhausted under; none while unknown.
+    pub fn set_definitions(&self, definitions: Option<DefinitionsAt>) {
+        *self
+            .definitions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = definitions;
+    }
+
+    /// What an exhaustion is followed under right now, by this engine's clock.
+    fn retry_context(&self) -> RetryContext {
+        let definitions = self
+            .definitions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        RetryContext {
+            under: Under {
+                release: self.release.clone(),
+                commit: definitions.as_ref().map(|at| at.commit.clone()),
+                tree: definitions.map(|at| at.tree),
+            },
+            now: self.now_seconds(),
         }
     }
 
@@ -786,7 +921,8 @@ impl RemoteQueueStore {
     /// it) pushed into the record, one at the depth is marked as owing its needs-you item (written after
     /// the swap, [`RemoteQueueStore::deliver_needs_you`]), and a repair that becomes done
     /// requeues its subject. A swap lost to another engine reads again and decides again, so one
-    /// exhaustion files one repair; a swap that fails writes none of it.
+    /// exhaustion files one repair; a swap that fails writes none of it. While retries are on the
+    /// same swap also writes the root's retry record ([`exhausted_under`]).
     pub async fn settle(&self, item: &Item) -> Result<bool> {
         if item.is_claimed() {
             return Ok(false);
@@ -797,6 +933,7 @@ impl RemoteQueueStore {
             .map(|(rule, _)| rule)
             .filter(|rule| rule.repairs(item));
         let at = self.now_stamp();
+        let context = self.retry_context();
         let settled = self
             .change(&item.queue, "settling an item of", |record| {
                 let Some(index) = record.items.iter().position(|remote| {
@@ -837,7 +974,7 @@ impl RemoteQueueStore {
                 }
                 if let Some(rule) = rule {
                     if item.state == ItemState::Exhausted && was != ItemState::Exhausted {
-                        exhausted_under(record, item, rule, sequence, &at);
+                        exhausted_under(record, item, rule, sequence, &at, &context);
                     }
                     if item.state == ItemState::Done && was != ItemState::Done {
                         requeue_subject(
@@ -1064,7 +1201,8 @@ impl RemoteQueueStore {
     ///
     /// Under self-healing's repair rule an item of the fix queue exhausted by the give-back is
     /// followed as [`RemoteQueueStore::settle`] follows one: its repair is filed in the same swap,
-    /// or its needs-you item is owed and written after it.
+    /// or its needs-you item is owed and written after it, and while retries are on the root's
+    /// retry record is written in that swap too.
     #[allow(clippy::too_many_arguments)]
     pub async fn give_back_lost(
         &self,
@@ -1079,6 +1217,7 @@ impl RemoteQueueStore {
     ) -> Result<bool> {
         let repair = self.repair_rule();
         let lost = lost_class_of(why);
+        let context = self.retry_context();
         let given = self
             .change(queue, "giving back an item of", |record| {
                 let sequence = record.sequence;
@@ -1117,7 +1256,7 @@ impl RemoteQueueStore {
                 if item.state == ItemState::Exhausted
                     && let Some((rule, _)) = repair.as_ref().filter(|(rule, _)| rule.repairs(&item))
                 {
-                    exhausted_under(record, &item, rule, sequence, now);
+                    exhausted_under(record, &item, rule, sequence, now, &context);
                 }
                 Ok(Some(!record.needs_you.is_empty()))
             })

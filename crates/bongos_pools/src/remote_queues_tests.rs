@@ -3,13 +3,18 @@ use std::sync::Arc;
 
 use bongos_lanes::remote_claims::{TaskClaim, task_key};
 use bongos_lanes_model::{OwnerState, TaskId};
-use bongos_pools_model::{ClaimBy, Healing, Item, ItemState, Link, LinkKind, Stamp};
+use bongos_pools_model::{
+    ClaimBy, ExhaustReason, Healing, Item, ItemState, Link, LinkKind, Retry, Stamp, Target, Under,
+};
 use bongos_project_repo::{Fresh, LedgerAppend, RecordWrite, SharedState, StateError, Swapped};
 use bongos_project_repo_model::authority::{Provenance, RecordKey, RetryPolicy};
 use gpui::{Task, TestAppContext};
 
+use crate::queues::{RepairRule, RetryRule};
 use crate::remote_ledgers::ledger_key;
-use crate::remote_queues::{QueueRecord, RemoteItem, RemoteQueueStore, RemoteQueueView, queue_key};
+use crate::remote_queues::{
+    QueueRecord, RemoteItem, RemoteQueueStore, RemoteQueueView, hosted_release, queue_key,
+};
 use crate::remote_test_support::{Clock, FakeRemote, InstantWaiter, engine};
 
 const QUEUE: &str = "fixes";
@@ -1852,4 +1857,513 @@ async fn release_by_person_still_releases_an_item_held_with_a_run(_cx: &mut Test
         (ItemState::Open, 1),
         "a person's release uses no try"
     );
+}
+
+const RELEASE: &str = "0.43.0";
+const COMMIT: &str = "c0ffee0123456789";
+const TREE: &str = "7ee7ee0123456789";
+
+fn definitions() -> bongos_hosted_model::DefinitionsAt {
+    bongos_hosted_model::DefinitionsAt {
+        commit: COMMIT.to_string(),
+        tree: TREE.to_string(),
+    }
+}
+
+/// What a store of [`retry_store`] runs under.
+fn known_under() -> Under {
+    Under {
+        release: Some(RELEASE.to_string()),
+        commit: Some(COMMIT.to_string()),
+        tree: Some(TREE.to_string()),
+    }
+}
+
+/// Retry settings: two scheduled rounds 30 minutes apart and doubling, one change round, an
+/// item exhausted by its first environment end; a release or changed definitions start rounds
+/// as `on_release` and `on_definitions` say.
+fn retries(on_release: bool, on_definitions: bool) -> RetryRule {
+    RetryRule {
+        environment_failures: 1,
+        first_delay_minutes: 30,
+        factor: 2,
+        rounds: 2,
+        on_release,
+        on_definitions,
+        change_rounds: 1,
+        engine_queue: None,
+    }
+}
+
+/// `name`'s store over `state` on `clock`, following the repair rule `depth` repairs deep with
+/// `retries`, running release [`RELEASE`] at [`definitions`].
+fn retry_store_over(
+    state: Arc<dyn SharedState>,
+    name: &str,
+    clock: &Clock,
+    depth: u32,
+    retries: Option<RetryRule>,
+) -> RemoteQueueStore {
+    let clock = clock.clone();
+    let desk = RemoteQueueStore::new(
+        engine(name),
+        state,
+        Arc::new(move || clock.seconds()),
+        RetryPolicy::default(),
+        Arc::new(InstantWaiter),
+        EXPIRY,
+    )
+    .with_release(Some(RELEASE.to_string()));
+    desk.set_definitions(Some(definitions()));
+    desk.set_repair(
+        Some(RepairRule {
+            depth,
+            retry_rounds: retries.as_ref().map(|retries| retries.rounds),
+            retries,
+            ..repair_rule()
+        }),
+        "p",
+    );
+    desk
+}
+
+fn retry_store(
+    remote: &Arc<FakeRemote>,
+    clock: &Clock,
+    depth: u32,
+    retries: Option<RetryRule>,
+) -> RemoteQueueStore {
+    retry_store_over(remote.clone(), "desk", clock, depth, retries)
+}
+
+/// The retry record of item `id` on the remote.
+fn retry_of(remote: &FakeRemote, id: &str) -> Option<Retry> {
+    record(remote)
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|remote| remote.item.id == id)?
+        .item
+        .healing?
+        .retry
+}
+
+/// `item` with the retry record `retry`.
+fn with_retry(item: &Item, retry: Retry) -> Item {
+    let mut item = item.clone();
+    item.healing.get_or_insert_with(Healing::default).retry = Some(retry);
+    item
+}
+
+/// A retry record of an item a diagnosis exhausted.
+fn diagnosed() -> Retry {
+    Retry {
+        reason: ExhaustReason::Diagnosis {
+            target: Target::Engine,
+            filed: None,
+        },
+        ..Retry::default()
+    }
+}
+
+/// `minutes` from the clock's time now, in Unix seconds.
+fn in_minutes(clock: &Clock, minutes: u64) -> u64 {
+    clock.seconds() + minutes * 60
+}
+
+#[gpui::test]
+async fn under_retries_a_settled_exhaustion_writes_the_roots_under_in_the_same_swap(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = retry_store(&remote, &clock, 2, Some(retries(true, true)));
+    let fix = put_fix(&desk, QUEUE, "id-1", 1, None, true).await;
+    let swaps = remote.swaps();
+
+    assert!(desk.settle(&exhausted(&fix)).await.unwrap());
+
+    assert_eq!(remote.swaps(), swaps + 1, "one swap");
+    assert_eq!(
+        repairs(&record(&remote).unwrap()),
+        [(2, "id-1".to_string())]
+    );
+    assert_eq!(
+        retry_of(&remote, "id-1"),
+        Some(Retry {
+            under: Some(known_under()),
+            ..Retry::default()
+        }),
+        "a root with no record gets one; below the depth the chain has not ended"
+    );
+
+    // The repair exhausts at the depth: the chain ends, and the root's record says when the
+    // next round runs. The repair keeps no record of its own.
+    clock.advance(90);
+    let repair = desk
+        .take_where(
+            QUEUE,
+            ClaimBy::Lane("build-1".to_string()),
+            "run-2",
+            |item| item.id != "id-1",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let swaps = remote.swaps();
+    assert!(desk.settle(&exhausted(&repair)).await.unwrap());
+    assert_eq!(
+        remote.swaps(),
+        swaps + 1 + 2,
+        "the exhaustion in one swap, then the inbox item and its mark cleared"
+    );
+    let root = retry_of(&remote, "id-1").unwrap();
+    assert_eq!(root.under, Some(known_under()));
+    assert_eq!(root.next_at, Some(in_minutes(&clock, 30)));
+    assert!(!root.spent);
+    assert_eq!(retry_of(&remote, &repair.id), None);
+}
+
+#[gpui::test]
+async fn under_retries_a_lost_run_given_back_writes_the_roots_under_and_next_round(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    taken_by_hosted(&remote, LOST_RUN, 0).await;
+    let mut changed = record(&remote).unwrap();
+    changed.items[0].item.healing = Some(Healing {
+        depth: 1,
+        ..Healing::default()
+    });
+    remote.put(
+        queue_key(QUEUE).unwrap(),
+        &toml::to_string(&changed).unwrap(),
+    );
+    let clock = Clock::new();
+    clock.advance(3_600);
+    let dispatcher = retry_store(&remote, &clock, 1, Some(retries(false, false)));
+
+    assert!(
+        dispatcher
+            .give_back_lost(
+                QUEUE,
+                1,
+                LOST_HOLDER,
+                LOST_RUN,
+                "runner-lost: hosted run 6502 ended with the item still claimed",
+                crate::queues::QueueLimits::default(),
+                3,
+                REOPENED_AT,
+            )
+            .await
+            .unwrap()
+    );
+
+    let item = &record(&remote).unwrap().items[0].item;
+    assert_eq!((item.state, item.attempts), (ItemState::Exhausted, 0));
+    let retry = retry_of(&remote, "id-1").unwrap();
+    assert_eq!(retry.reason, ExhaustReason::Environment);
+    assert_eq!(retry.under, Some(known_under()));
+    assert_eq!(
+        retry.next_at,
+        Some(in_minutes(&clock, 30)),
+        "by the injected clock"
+    );
+    assert!(
+        remote
+            .body(&crate::remote_queues::needs_you_key("id-1").unwrap())
+            .is_some()
+    );
+}
+
+#[gpui::test]
+async fn hosted_release_is_the_version_on_a_release_build_and_none_on_a_dev_build(
+    _cx: &mut TestAppContext,
+) {
+    assert_eq!(
+        hosted_release(bongos_version::Build::Release, "0.43.0"),
+        Some("0.43.0".to_string())
+    );
+    assert_eq!(hosted_release(bongos_version::Build::Dev, "0.43.0"), None);
+
+    // A dev build at unknown definitions records nothing it ran under.
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock)
+        .with_release(hosted_release(bongos_version::Build::Dev, "0.43.0"));
+    desk.set_repair(
+        Some(RepairRule {
+            depth: 1,
+            retry_rounds: Some(2),
+            retries: Some(retries(true, true)),
+            ..repair_rule()
+        }),
+        "p",
+    );
+    let fix = put_fix(&desk, QUEUE, "id-1", 1, None, true).await;
+    assert!(desk.settle(&exhausted(&fix)).await.unwrap());
+    assert_eq!(
+        retry_of(&remote, "id-1").unwrap().under,
+        Some(Under::default())
+    );
+
+    // Definitions set then cleared are unknown again.
+    let desk = retry_store(&remote, &clock, 1, Some(retries(true, true)));
+    desk.set_definitions(None);
+    let fix = put_fix(&desk, QUEUE, "id-2", 1, None, true).await;
+    assert!(desk.settle(&exhausted(&fix)).await.unwrap());
+    assert_eq!(
+        retry_of(&remote, "id-2").unwrap().under,
+        Some(Under {
+            release: Some(RELEASE.to_string()),
+            ..Under::default()
+        })
+    );
+}
+
+#[gpui::test]
+async fn the_next_round_comes_from_the_injected_clock_and_the_rounds_run(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = retry_store(&remote, &clock, 1, Some(retries(true, true)));
+    let fix = put_fix(&desk, QUEUE, "id-1", 1, None, true).await;
+    clock.advance(12_345);
+    let ran_one = Retry {
+        rounds: 1,
+        ..Retry::default()
+    };
+
+    assert!(
+        desk.settle(&with_retry(&exhausted(&fix), ran_one))
+            .await
+            .unwrap()
+    );
+
+    let retry = retry_of(&remote, "id-1").unwrap();
+    assert_eq!(retry.next_at, Some(in_minutes(&clock, 60)), "30 * 2^1");
+    assert!(!retry.spent);
+}
+
+#[gpui::test]
+async fn after_the_last_round_with_the_change_rounds_spent_the_retries_are_spent(
+    _cx: &mut TestAppContext,
+) {
+    for (change_rounds, spent) in [(1, true), (0, false)] {
+        let remote = Arc::new(FakeRemote::default());
+        let clock = Clock::new();
+        let desk = retry_store(&remote, &clock, 1, Some(retries(true, false)));
+        let fix = put_fix(&desk, QUEUE, "id-1", 1, None, true).await;
+        let last = Retry {
+            rounds: 2,
+            change_rounds,
+            next_at: Some(1),
+            ..Retry::default()
+        };
+
+        assert!(
+            desk.settle(&with_retry(&exhausted(&fix), last))
+                .await
+                .unwrap()
+        );
+
+        let retry = retry_of(&remote, "id-1").unwrap();
+        assert_eq!(retry.next_at, None, "every scheduled round ran");
+        assert_eq!(retry.spent, spent, "change rounds run: {change_rounds}");
+    }
+}
+
+#[gpui::test]
+async fn a_depth_1_diagnosis_park_files_no_repair_and_sets_the_needs_you_mark(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let state = Arc::new(InboxWritesFail {
+        remote: remote.clone(),
+        fail: std::sync::Mutex::new(true),
+    });
+    let clock = Clock::new();
+    let desk = retry_store_over(state, "desk", &clock, 2, Some(retries(true, true)));
+    let fix = put_fix(&desk, QUEUE, "id-1", 1, None, true).await;
+    let swaps = remote.swaps();
+
+    assert!(
+        desk.settle(&with_retry(&exhausted(&fix), diagnosed()))
+            .await
+            .unwrap()
+    );
+
+    assert_eq!(remote.swaps(), swaps + 1, "one swap");
+    let record = record(&remote).unwrap();
+    assert_eq!(record.items.len(), 1, "no repair below the depth");
+    assert_eq!(record.needs_you, ["id-1".to_string()]);
+    let retry = retry_of(&remote, "id-1").unwrap();
+    assert_eq!(retry.under, Some(known_under()));
+    assert_eq!(retry.next_at, None, "a change wakes it instead");
+    assert!(!retry.spent, "change rounds are left");
+}
+
+#[gpui::test]
+async fn a_park_gets_a_next_round_only_with_both_change_switches_off(_cx: &mut TestAppContext) {
+    for (on_release, on_definitions) in [(true, true), (true, false), (false, true), (false, false)]
+    {
+        let remote = Arc::new(FakeRemote::default());
+        let clock = Clock::new();
+        let desk = retry_store(
+            &remote,
+            &clock,
+            2,
+            Some(retries(on_release, on_definitions)),
+        );
+        let fix = put_fix(&desk, QUEUE, "id-1", 1, None, true).await;
+
+        assert!(
+            desk.settle(&with_retry(&exhausted(&fix), diagnosed()))
+                .await
+                .unwrap()
+        );
+
+        let retry = retry_of(&remote, "id-1").unwrap();
+        let both_off = !on_release && !on_definitions;
+        assert_eq!(
+            retry.next_at,
+            both_off.then(|| in_minutes(&clock, 30)),
+            "release {on_release}, definitions {on_definitions}"
+        );
+        assert!(!retry.spent);
+        assert_eq!(record(&remote).unwrap().items.len(), 1, "no repair");
+    }
+}
+
+#[gpui::test]
+async fn a_repair_that_parks_writes_the_diagnosis_on_the_root_in_the_same_swap(
+    _cx: &mut TestAppContext,
+) {
+    for (on_release, on_definitions) in [(false, false), (true, false)] {
+        let remote = Arc::new(FakeRemote::default());
+        let state = Arc::new(InboxWritesFail {
+            remote: remote.clone(),
+            fail: std::sync::Mutex::new(true),
+        });
+        let clock = Clock::new();
+        let desk = retry_store_over(
+            state,
+            "desk",
+            &clock,
+            2,
+            Some(retries(on_release, on_definitions)),
+        );
+        // The root has no self-healing record; its depth 1 repair parks.
+        put_fix(&desk, QUEUE, "id-1", 0, None, false).await;
+        let repair = put_fix(&desk, QUEUE, "id-2", 1, Some("id-1"), true).await;
+        let swaps = remote.swaps();
+
+        assert!(
+            desk.settle(&with_retry(&exhausted(&repair), diagnosed()))
+                .await
+                .unwrap()
+        );
+
+        let case = format!("release {on_release}, definitions {on_definitions}");
+        assert_eq!(remote.swaps(), swaps + 1, "one swap: {case}");
+        let record = record(&remote).unwrap();
+        assert_eq!(record.items.len(), 2, "no repair filed: {case}");
+        assert_eq!(record.needs_you, ["id-2".to_string()], "{case}");
+        let root = retry_of(&remote, "id-1").unwrap();
+        assert_eq!(root.reason, diagnosed().reason, "{case}");
+        assert_eq!(root.under, Some(known_under()), "{case}");
+        let both_off = !on_release && !on_definitions;
+        assert_eq!(
+            root.next_at,
+            both_off.then(|| in_minutes(&clock, 30)),
+            "{case}"
+        );
+        assert!(!root.spent, "{case}");
+        assert_eq!(retry_of(&remote, "id-2"), Some(diagnosed()), "{case}");
+    }
+}
+
+#[gpui::test]
+async fn a_diagnosed_root_exhausted_by_a_verdict_gets_reason_fix_and_files_its_repair(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    taken_by_hosted(&remote, LOST_RUN, 2).await;
+    let mut changed = record(&remote).unwrap();
+    changed.items[0].item.healing = Some(Healing {
+        depth: 1,
+        retry: Some(diagnosed()),
+        ..Healing::default()
+    });
+    remote.put(
+        queue_key(QUEUE).unwrap(),
+        &toml::to_string(&changed).unwrap(),
+    );
+    let clock = Clock::new();
+    let dispatcher = retry_store(&remote, &clock, 2, Some(retries(true, true)));
+    // A job time limit counts its try: a verdict, the last one.
+    let why = format!(
+        "{}: hosted run {LOST_RUN} ended with the item still claimed",
+        bongos_hosted::finish::class_word(bongos_hosted_model::note::EndClass::JobTimeLimit)
+    );
+
+    assert!(
+        dispatcher
+            .give_back_lost(
+                QUEUE,
+                1,
+                LOST_HOLDER,
+                LOST_RUN,
+                &why,
+                crate::queues::QueueLimits::default(),
+                3,
+                REOPENED_AT,
+            )
+            .await
+            .unwrap()
+    );
+
+    let record = record(&remote).unwrap();
+    let item = &record.items[0].item;
+    assert_eq!((item.state, item.attempts), (ItemState::Exhausted, 3));
+    assert_eq!(
+        retry_of(&remote, "id-1").unwrap().reason,
+        ExhaustReason::Fix
+    );
+    assert_eq!(repairs(&record), [(2, "id-1".to_string())]);
+    assert!(record.needs_you.is_empty());
+}
+
+#[gpui::test]
+async fn with_retries_off_an_exhaustion_writes_no_retry_record(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = retry_store(&remote, &clock, 1, None);
+    let fix = put_fix(&desk, QUEUE, "id-1", 1, None, true).await;
+    // A diagnosis reason left from before counts for nothing while retries are off.
+    let parked = put_fix(&desk, QUEUE, "id-2", 1, None, true).await;
+    let parked = with_retry(&exhausted(&parked), diagnosed());
+
+    assert!(desk.settle(&exhausted(&fix)).await.unwrap());
+    assert!(desk.settle(&parked).await.unwrap());
+
+    assert_eq!(retry_of(&remote, "id-1"), None);
+    assert_eq!(retry_of(&remote, "id-2"), Some(diagnosed()), "as it was");
+}
+
+#[gpui::test]
+async fn a_failed_swap_under_retries_writes_no_retry_record(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = retry_store(&remote, &clock, 1, Some(retries(true, true)));
+    let fix = put_fix(&desk, QUEUE, "id-1", 1, None, true).await;
+    let cut = remote.clone();
+    remote.before_next_swap(move || cut.set_unreachable(true));
+
+    assert!(desk.settle(&exhausted(&fix)).await.is_err());
+
+    remote.set_unreachable(false);
+    let record = record(&remote).unwrap();
+    assert_eq!(record.items[0].item.state, ItemState::Claimed);
+    assert_eq!(retry_of(&remote, "id-1"), None);
+    assert!(record.needs_you.is_empty());
 }

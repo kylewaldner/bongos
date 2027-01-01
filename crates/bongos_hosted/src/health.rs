@@ -1049,8 +1049,13 @@ fn give_back_items(
             EndClass::RunnerLost
         };
         let word = class_word(class);
+        // Under self-healing's retries a lost runner or a cancelled job uses no try.
+        let tries = match class {
+            EndClass::JobTimeLimit => "one try used",
+            _ => "one try used unless self-healing retries are on",
+        };
         let line = format!(
-            "fix item {}#{} of {} (run {} attempt {}): {word}, one try used",
+            "fix item {}#{} of {} (run {} attempt {}): {word}, {tries}",
             item.queue, item.seq, item.holder, run.run_id, run.attempt
         );
         if !pass.acting {
