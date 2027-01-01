@@ -22,7 +22,7 @@ use crate::project_values::{
     PUSH_RETRY_MAX_KEY, PUSH_RETRY_MIN_KEY, ProjectValueOverrides, RUN_RECORD_COPY_INTERVAL_KEY,
     SNAPSHOT_INTERVAL_KEY,
 };
-use crate::registries::{ActivitySource, StateExporter, StateExporters};
+use crate::registries::{ActivitySource, StateExporter};
 use crate::settings::ProjectRepositorySettings;
 use crate::snapshot::{self, Secrets, Withheld};
 use crate::state::StateWriter;
@@ -348,7 +348,7 @@ pub type PushTimeout = Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
 /// The backup's part of a project's shared engine.
 pub(crate) struct BackupEngine {
     options: Mutex<BackupOptions>,
-    /// `None` reads the exporters registered in the app.
+    /// `None` reads the state exporters of the project hooks.
     exporters: Mutex<Option<Vec<Arc<dyn StateExporter>>>>,
     /// `None` reads the overrides registered in the app.
     overrides: Mutex<Option<Arc<ProjectValueOverrides>>>,
@@ -365,7 +365,7 @@ pub(crate) struct BackupEngine {
     push_timeout: Mutex<Option<PushTimeout>>,
     /// `None` reads the activity sources registered in the app.
     activity: Mutex<Option<Vec<Arc<dyn ActivitySource>>>>,
-    /// The project hooks whose activity sources are asked besides the registered ones; empty
+    /// The project hooks whose activity sources and state exporters this project reads; empty
     /// until [`ProjectRepo::use_hooks`] gives the engine's.
     pub(crate) hooks: Mutex<Arc<crate::ProjectHooks>>,
 }
@@ -503,8 +503,8 @@ impl ProjectRepo {
         *self.engine.backup.activity.lock() = Some(sources);
     }
 
-    /// Makes this project read the activity sources of `hooks` (at each use, so ones registered
-    /// later are seen) besides those registered in the app. Seen by every clone.
+    /// Makes this project read the activity sources and state exporters of `hooks` (at each use,
+    /// so ones registered later are seen). Seen by every clone.
     pub fn use_hooks(&self, hooks: Arc<crate::ProjectHooks>) {
         *self.engine.backup.hooks.lock() = hooks;
     }
@@ -533,14 +533,13 @@ impl ProjectRepo {
             .map_or_else(real_push_timeout, |timeout| timeout())
     }
 
-    /// The state exporters of this project: those a test set, or those registered in the app.
+    /// The state exporters of this project: those a test set, or those of the project hooks now,
+    /// in registration order.
     pub fn exporters(&self) -> Vec<Arc<dyn StateExporter>> {
-        self.engine
-            .backup
-            .exporters
-            .lock()
-            .clone()
-            .unwrap_or_else(|| StateExporters::global().all())
+        if let Some(exporters) = self.engine.backup.exporters.lock().clone() {
+            return exporters;
+        }
+        self.hooks().state_exporters.snapshot().to_vec()
     }
 
     /// The snapshot interval in minutes (at least one).

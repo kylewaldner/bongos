@@ -1003,3 +1003,26 @@ async fn a_remote_job_row_an_older_bongos_wrote_without_system_parses(cx: &mut T
     assert_eq!(jobs[0].bongos_version, "");
     assert_eq!(jobs[0].outcome, job.outcome);
 }
+
+#[test]
+fn exporters_registered_after_a_project_opened_are_in_its_next_export_list() {
+    let temp = TempDir::new().unwrap();
+    let (repo, _writer) = repo_with(&temp, "late-exporters", None);
+    let hooks = Arc::new(bongos_project_repo::ProjectHooks::new());
+    repo.use_hooks(hooks.clone());
+    assert!(repo.exporters().is_empty());
+    crate::decisions::DecisionsExporter::register(&hooks);
+    crate::ledger::LedgerExporter::register(&hooks);
+    let namespaces: Vec<String> = repo
+        .exporters()
+        .iter()
+        .map(|exporter| exporter.namespace().to_string())
+        .collect();
+    assert_eq!(
+        namespaces,
+        vec![
+            bongos_unattended_model::decisions::DECISIONS_NAMESPACE.to_string(),
+            bongos_unattended_model::ledger::LEDGER_NAMESPACE.to_string(),
+        ]
+    );
+}

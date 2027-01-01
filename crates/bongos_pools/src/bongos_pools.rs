@@ -317,8 +317,9 @@ fn sync_registration(cx: &mut App) {
         ),
         cx,
     );
-    QueuesExporter::register();
-    TriggersExporter::register();
+    let project_hooks = bongos_project_repo::project_hooks_or_install(cx);
+    QueuesExporter::register(&project_hooks);
+    TriggersExporter::register(&project_hooks);
     sync_queue_limits(&pulls, cx);
     let limits = pulls.clone();
     let following = pulls.links_flag();

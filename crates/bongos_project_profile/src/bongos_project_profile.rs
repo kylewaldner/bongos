@@ -183,7 +183,7 @@ fn sync(cx: &mut App) {
     DefinitionFolders::register_all(&rules, cx);
     LandingChecks::register(Arc::new(ProfileLandingCheck::new(shared)), cx);
     ApprovalHooks::register(Arc::new(ProfileApprovalHook), cx);
-    ProfileExporter::register();
+    ProfileExporter::register(&bongos_project_repo::project_hooks_or_install(cx));
     lane_source::register(cx);
     run_preflight::register(cx);
 }

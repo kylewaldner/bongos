@@ -207,3 +207,46 @@ fn removal_counts_the_record_sources_in_registration_order() {
         ["third-alphabetically", "first-alphabetically", "second"]
     );
 }
+
+struct Named(&'static str);
+
+impl crate::StateExporter for Named {
+    fn namespace(&self) -> &str {
+        self.0
+    }
+
+    fn export(
+        &self,
+        _read: &crate::StateRead,
+    ) -> anyhow::Result<Vec<(util::rel_path::RelPathBuf, String)>> {
+        Ok(Vec::new())
+    }
+
+    fn import(
+        &self,
+        _tx: &mut crate::StateTx,
+        _files: &[(util::rel_path::RelPathBuf, String)],
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_backups_exporters_come_out_in_registration_order() {
+    let (_dir, repo) = repo();
+    let hooks = Arc::new(ProjectHooks::new());
+    repo.use_hooks(hooks.clone());
+    assert!(repo.exporters().is_empty());
+    for namespace in ["third-alphabetically", "first-alphabetically", "second"] {
+        hooks.state_exporters.push(Arc::new(Named(namespace)));
+    }
+    let namespaces: Vec<String> = repo
+        .exporters()
+        .iter()
+        .map(|exporter| exporter.namespace().to_string())
+        .collect();
+    assert_eq!(
+        namespaces,
+        vec!["third-alphabetically", "first-alphabetically", "second"]
+    );
+}

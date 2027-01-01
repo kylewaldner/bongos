@@ -182,9 +182,7 @@ pub use record_checks::{
     RECORD_APPENDS_NAMESPACE, RECORD_CHANGED, RECORD_CONFINED_CHECK, RECORD_UNCHANGED_CHECK,
     RECORDS_BY_APPEND_CHECK, RecordAppend,
 };
-pub use registries::{
-    ActivitySource, MachineRecordSource, StateExporter, StateExporters, remove_files,
-};
+pub use registries::{ActivitySource, MachineRecordSource, StateExporter, remove_files};
 pub use remove::{
     LostItem, LostKind, Part, PartAction, PartKind, Refusal, RemovalInProgress, RemovePlan,
     RemoveReport, RemoveRequest, fingerprint, human_size, render_listing, render_report,
