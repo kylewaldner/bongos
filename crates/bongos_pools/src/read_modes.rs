@@ -24,7 +24,7 @@ use crate::host_commands::{
 };
 use crate::machine_store::{LockWait, MACHINE_FILE, MachineStore, machine_store_dir};
 use crate::project_store::read_project_table;
-use crate::queues::read_all_items;
+use crate::queues::{RemoteQueues, read_all_items};
 use crate::store::StoreContext;
 use crate::triggers::{TriggerRecord, read_all_records};
 use crate::{PoolsSettings, QueuesSettings, TRIGGERS_FILE};
@@ -90,9 +90,14 @@ fn queues_mode(args: &[String], reader: &StateReader, cx: &mut App) -> Task<Resu
         let items = reader.read(|read| read_all_items(&read.kv(QUEUES_NAMESPACE)))?;
         let location = ReadProject::get(cx).context("no project is open for this read")?;
         let links = QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
-        Ok((args, items, location, links))
+        // The retry rounds of the remote authority's repair rule, while retries are on.
+        let retry_rounds = cx
+            .try_global::<RemoteQueues>()
+            .and_then(|remotes| remotes.get(&location.id))
+            .and_then(|store| store.retry_rounds());
+        Ok((args, items, location, links, retry_rounds))
     })();
-    let (args, items, location, links) = match prepared {
+    let (args, items, location, links, retry_rounds) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => return Task::ready(Err(error)),
     };
@@ -116,6 +121,8 @@ fn queues_mode(args: &[String], reader: &StateReader, cx: &mut App) -> Task<Resu
             args.queue.as_deref(),
             args.state.as_deref(),
             reasons.as_ref(),
+            &chrono::Local,
+            retry_rounds,
         )?;
         Ok(serde_json::to_string_pretty(&doc)?)
     })

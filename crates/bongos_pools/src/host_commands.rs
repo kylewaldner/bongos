@@ -286,19 +286,28 @@ pub fn queue_items_doc(
     queue: Option<&str>,
     state: Option<&str>,
 ) -> Result<Value> {
-    queue_items_doc_with(project, items, queue, state, None)
+    queue_items_doc_with(project, items, queue, state, None, &chrono::Utc, None)
 }
 
 /// [`queue_items_doc`] with the reasons of the items, which add to each item `before`, `after`
 /// (empty lists when it has no links), `waits`, `holds`, `notes` and, when there is something to
 /// say, `text`. With no reasons the document is as [`queue_items_doc`] makes it.
-pub fn queue_items_doc_with(
+///
+/// With `retry_rounds` (the scheduled rounds the settings allow, while retries are on) an item's
+/// retry text ([`Item::retry_text`], with times in `zone`) follows its healing text in `text`, and
+/// its `healing` object gains `retry_text` (the record's own `retry` holds the state itself).
+pub fn queue_items_doc_with<Tz: chrono::TimeZone>(
     project: &str,
     items: &[Item],
     queue: Option<&str>,
     state: Option<&str>,
     reasons: Option<&BTreeMap<String, ItemReasons>>,
-) -> Result<Value> {
+    zone: &Tz,
+    retry_rounds: Option<u32>,
+) -> Result<Value>
+where
+    Tz::Offset: std::fmt::Display,
+{
     let shown = items
         .iter()
         .filter(|item| queue.is_none_or(|queue| item.queue == queue))
@@ -322,6 +331,14 @@ pub fn queue_items_doc_with(
                     None => healing,
                 };
                 value["text"] = json!(text);
+            }
+            if let Some(retry) = retry_rounds.and_then(|rounds| item.retry_text(zone, rounds)) {
+                let text = match value.get("text").and_then(Value::as_str) {
+                    Some(text) => format!("{text}  {retry}"),
+                    None => retry.clone(),
+                };
+                value["text"] = json!(text);
+                value["healing"]["retry_text"] = json!(retry);
             }
             Ok(value)
         })
@@ -395,6 +412,7 @@ fn list_reply(
     plan_items: Option<&[Item]>,
 ) -> Result<Value> {
     check_state(state.as_deref())?;
+    let retry_rounds = queues.retry_rounds();
     let items = match &queue {
         Some(queue) => queues.items(queue)?,
         None => queues.all_items()?,
@@ -412,10 +430,14 @@ fn list_reply(
         None,
         state.as_deref(),
         reasons.as_ref(),
+        &chrono::Local,
+        retry_rounds,
     )?;
-    Ok(
-        json!({ "message": format!("{} items", doc["items"].as_array().map_or(0, Vec::len)), "items": doc }),
-    )
+    let mut reply = json!({ "message": format!("{} items", doc["items"].as_array().map_or(0, Vec::len)), "items": doc });
+    if let Some(rounds) = retry_rounds {
+        reply["retry_rounds"] = json!(rounds);
+    }
+    Ok(reply)
 }
 
 pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> Result<Value> {

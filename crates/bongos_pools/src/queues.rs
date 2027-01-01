@@ -2523,6 +2523,14 @@ impl Queues {
         self.links_on
     }
 
+    /// The scheduled retry rounds the settings allow, while retries are on and these queues live on
+    /// a remote authority that follows self-healing; else `None`.
+    pub fn retry_rounds(&self) -> Option<u32> {
+        self.remote
+            .as_ref()
+            .and_then(|remote| remote.retry_rounds())
+    }
+
     /// Whether the setting `queues.fix_scope` was on when these queues were made.
     pub fn fix_scope_on(&self) -> bool {
         self.fix_scope_on
