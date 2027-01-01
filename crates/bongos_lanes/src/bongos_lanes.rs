@@ -226,7 +226,10 @@ pub fn init(cx: &mut App) {
     LanesExporter::register();
     // A group's finish guard reads its steps' results (and where they landed) from their task
     // records under a remote authority.
-    bongos_workflow::builtin_group_guard::install_step_results(Arc::new(|fresh| {
+    let wiring = bongos_workflow::extensions::EngineExtensions::update(cx, |extensions| {
+        extensions.wiring.clone()
+    });
+    wiring.set_step_results(Arc::new(|fresh| {
         remote_claims::record_results(
             fresh
                 .records
