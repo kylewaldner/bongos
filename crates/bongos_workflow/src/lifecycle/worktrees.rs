@@ -397,3 +397,7 @@ impl<R: Runner> Lifecycle<R> {
         Ok(state)
     }
 }
+
+#[cfg(test)]
+#[path = "worktrees_tests.rs"]
+mod worktrees_tests;
