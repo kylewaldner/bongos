@@ -1234,3 +1234,182 @@ fn a_fold_keeps_the_first_scope_note() {
     Links::default().scope_onto(&mut item);
     assert_eq!(item.scope, unknown.scope, "no note leaves it alone");
 }
+
+// A lane pass never waits on the remote: a take or a settle in flight leaves the host's main
+// thread free, so a status read answers while it is pending.
+
+/// Ends the test's process if the test is still running after a generous bound: a pass blocked
+/// on the remote parks the test thread for good instead of failing. Dropped at the test's end.
+struct HangGuard(#[allow(dead_code)] std::sync::mpsc::Sender<()>);
+
+fn hang_guard(test: &'static str) -> HangGuard {
+    let (done, ended) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+            ended.recv_timeout(std::time::Duration::from_secs(120))
+        {
+            eprintln!("{test}: the test thread is blocked on the remote");
+            std::process::exit(1);
+        }
+    });
+    HangGuard(done)
+}
+
+/// Registers this engine's queue pulls of project `p` over `remote`, links on or off.
+fn remote_pulls(
+    remote: &Arc<FakeRemote>,
+    links: bool,
+    cx: &mut TestAppContext,
+) -> Arc<crate::queues::QueuePulls> {
+    let remotes = crate::queues::RemoteQueues::default();
+    remotes.set("p", Some(store(remote)));
+    let pulls = Arc::new(
+        crate::queues::QueuePulls::new(book("p", FIXES), crate::queues_tests::clock())
+            .with_remotes(remotes),
+    );
+    pulls.set_links(links);
+    cx.update(|cx| bongos_lanes::PickExtensions::register(pulls.clone(), cx));
+    pulls
+}
+
+fn status_answers(bench: &LaneBench) -> usize {
+    bench.lanes.status().expect("the status answers").lanes.len()
+}
+
+fn holders(remote: &FakeRemote) -> Vec<Option<String>> {
+    record(remote)
+        .map(|record| {
+            record
+                .items
+                .iter()
+                .map(|item| item.holder.as_ref().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// An idle lane whose take reads a slow queue: the pass returns while the read is held.
+#[gpui::test]
+async fn an_idle_lanes_pass_does_not_wait_on_a_held_queue_read(cx: &mut TestAppContext) {
+    let _guard = hang_guard("an_idle_lanes_pass_does_not_wait_on_a_held_queue_read");
+    let bench = bench();
+    let remote = Arc::new(FakeRemote::default());
+    remote_pulls(&remote, true, cx);
+    let started = bench.start(cx).await;
+    let dispatcher = started.dispatcher.clone().unwrap();
+    let reads = remote.reads_of(&queue_key("fixes").unwrap());
+
+    let open = remote.gate_next_read_of(queue_key("fixes").unwrap(), &cx.background_executor);
+    crate::queue_ends_tests::pick_now(&dispatcher, cx);
+
+    assert_eq!(status_answers(&bench), 1, "the status answers while the read is held");
+    open.send(()).unwrap();
+    cx.run_until_parked();
+    assert!(remote.reads_of(&queue_key("fixes").unwrap()) > reads);
+    assert!(bench.lane(1).job.is_none(), "nothing to take");
+}
+
+// One item whose take swaps slowly: the status answers while the take is in flight, and once it
+// lands the lane holds the item and starts its job.
+#[gpui::test]
+async fn a_held_take_swap_leaves_the_status_answering_and_lands_once(cx: &mut TestAppContext) {
+    let _guard = hang_guard("a_held_take_swap_leaves_the_status_answering_and_lands_once");
+    let bench = bench();
+    let remote = Arc::new(FakeRemote::default());
+    remote_pulls(&remote, true, cx);
+    let started = bench.start(cx).await;
+    let dispatcher = started.dispatcher.clone().unwrap();
+    store(&remote)
+        .enqueue("fixes", "id-1", text("crates/a::b"), "kim")
+        .await
+        .unwrap();
+    let open = remote.gate_next_swap(&cx.background_executor);
+    crate::queue_ends_tests::pick_now(&dispatcher, cx);
+
+    assert_eq!(status_answers(&bench), 1, "the status answers while the take is held");
+    assert!(bench.engine.requests().is_empty(), "no job before the take lands");
+    open.send(()).unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(holders(&remote), [Some("desk".to_string())]);
+    assert_eq!(bench.engine.requests().len(), 1, "one job");
+    let local = items(&bench.writer);
+    assert_eq!(local.len(), 1);
+    assert_eq!(local[0].state, ItemState::Claimed);
+    assert_eq!(
+        local[0].claim.as_ref().unwrap().run,
+        crate::queue_ends_tests::job_run(&bench, 1)
+    );
+}
+
+// Two free lanes and one item, the first take's swap held: the other lane's take wins and the
+// held one takes nothing, so exactly one lane holds the item.
+#[gpui::test]
+async fn two_lanes_taking_at_once_never_both_claim_the_item(cx: &mut TestAppContext) {
+    let _guard = hang_guard("two_lanes_taking_at_once_never_both_claim_the_item");
+    let bench = LaneBench::new("p", &pulls_table(2, "before_picker", ""), &[]);
+    let remote = Arc::new(FakeRemote::default());
+    remote_pulls(&remote, false, cx);
+    store(&remote)
+        .enqueue("fixes", "id-1", text("crates/a::b"), "kim")
+        .await
+        .unwrap();
+    let open = remote.gate_next_swap(&cx.background_executor);
+
+    let task = cx.update(|cx| {
+        bench.lanes.start(
+            bongos_lanes::StartLanes {
+                bound: None,
+                max_jobs: None,
+                unattended: None,
+                only_kind: None,
+                by: bongos_lanes_model::Author::Person("kim".to_string()),
+            },
+            cx,
+        )
+    });
+    let _started = task.await.unwrap();
+    cx.run_until_parked();
+    assert_eq!(status_answers(&bench), 2, "the status answers while a take is held");
+    open.send(()).unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(holders(&remote), [Some("desk".to_string())]);
+    assert_eq!(bench.engine.requests().len(), 1, "one job");
+    let jobs = [bench.lane(1).job.is_some(), bench.lane(2).job.is_some()];
+    assert_eq!(jobs.iter().filter(|job| **job).count(), 1, "{jobs:?}");
+    assert_eq!(crate::queues_tests::claimed(&bench.writer).len(), 1);
+}
+
+// A job's end settles its item on the remote without waiting on the swap in the lanes'
+// transaction; the settle lands once the swap goes through.
+#[gpui::test]
+async fn a_jobs_end_does_not_wait_on_a_held_settle_swap(cx: &mut TestAppContext) {
+    let _guard = hang_guard("a_jobs_end_does_not_wait_on_a_held_settle_swap");
+    let bench = bench();
+    let remote = Arc::new(FakeRemote::default());
+    remote_pulls(&remote, false, cx);
+    store(&remote)
+        .enqueue("fixes", "id-1", text("crates/a::b"), "kim")
+        .await
+        .unwrap();
+    let _started = bench.start(cx).await;
+    let run = crate::queue_ends_tests::job_run(&bench, 1);
+    assert_eq!(holders(&remote), [Some("desk".to_string())]);
+
+    let open = remote.gate_next_swap(&cx.background_executor);
+    cx.update(|cx| {
+        bench
+            .engine
+            .set(&run, bongos_workflow::RunStatus::Succeeded, cx)
+    });
+    cx.run_until_parked();
+
+    assert_eq!(status_answers(&bench), 1, "the status answers while the settle is held");
+    open.send(()).unwrap();
+    cx.run_until_parked();
+    let record = record(&remote).unwrap();
+    assert_eq!(record.items[0].holder, None);
+    assert_eq!(record.items[0].item.state, ItemState::Done);
+    assert_eq!(items(&bench.writer)[0].state, ItemState::Done);
+}
