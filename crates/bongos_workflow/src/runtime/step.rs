@@ -609,4 +609,523 @@ impl<R: Runner> Runtime<R> {
             builtin.recover(&run.id, &keys);
         }
     }
+
+    fn take_finishes(&mut self) -> bool {
+        let mut changed = false;
+        let mut finishes = self.runner.poll();
+        let builtins = self.builtins.all();
+        for builtin in &builtins {
+            finishes.extend(builtin.poll());
+        }
+        // Taken after the finishes: a built-in records its events before its try's finish, so
+        // every event of a finish taken here is taken too, and is appended before it.
+        for builtin in &builtins {
+            for (run, event) in builtin.take_events() {
+                let Some(index) = self.find(&run) else {
+                    log::warn!("workflows: an event of unknown run {run} was dropped: {event:?}");
+                    continue;
+                };
+                self.runs[index].append(event);
+                changed = true;
+            }
+        }
+        for mut finish in finishes {
+            let Some(index) = self.find(&finish.run) else {
+                log::warn!("workflows: a try of unknown run {} finished", finish.run);
+                continue;
+            };
+            let run = &mut self.runs[index];
+            if !run.in_flight.remove(&finish.key) {
+                // Stopped by a halt, a cancel or a join `any`: what it reports does not count.
+                continue;
+            }
+            if finish.key.is_verify() {
+                self.finish_process(index, finish);
+                changed = true;
+                continue;
+            }
+            run.builtins.remove(&finish.key);
+            // Kept past the finish: the key may resume this session ([`RunState::resume_due`]),
+            // whose agent will not report again. A fresh try clears it when it starts.
+            let reported = run.reported.contains(&finish.key);
+            if finish.outcome.is_ok()
+                && !reported
+                && run
+                    .definition
+                    .node(&finish.key.node)
+                    .is_some_and(|node| node.outcome_channel.is_some())
+            {
+                finish.outcome = Err(Failure::new(
+                    FailureReason::NoOutcomeReported,
+                    Some(finish.key.clone()),
+                    "",
+                ));
+            }
+            if let Some(admission) = self.admission.as_mut() {
+                admission.finished(&run.id, &finish.key);
+            }
+            self.finish_try(index, finish);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Records the end of a try of run `index` whose key is no longer in flight: a try whose
+    /// result holds `graph_edits` fields is held while they land (a test-mode run refuses them,
+    /// and without a sink they fail), any other is appended.
+    pub(super) fn finish_try(&mut self, index: usize, mut finish: Finish) {
+        let run = &self.runs[index];
+        let fields = match &finish.outcome {
+            Ok(value) => graph_edit_fields(&run.definition, &finish.key, value),
+            Err(_) => Vec::new(),
+        };
+        if !fields.is_empty() {
+            if self.run_test_mode(index) {
+                let names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+                let detail = format!(
+                    "graph edits of {} not landed: a test-mode run lands nothing",
+                    names.join(", ")
+                );
+                self.runs[index].append(Event::TestModeRefused {
+                    key: finish.key.clone(),
+                    what: test_mode::GRAPH_EDITS.to_string(),
+                    detail: detail.clone(),
+                });
+                finish.outcome = Err(Failure::new(
+                    FailureReason::GraphEditRefused,
+                    Some(finish.key.clone()),
+                    detail,
+                ));
+            } else if self.graph_edits {
+                // Held before routing: the finish waits until every field landed.
+                self.hold_for_graph_edits(index, finish, fields);
+                return;
+            } else {
+                finish.outcome = Err(Failure::new(
+                    FailureReason::GraphEditRefused,
+                    Some(finish.key.clone()),
+                    GRAPH_EDITS_OFF,
+                ));
+            }
+        }
+        self.append_finish(index, finish);
+    }
+
+    /// Halts each run whose finished tries cost at or above the cap: stops its tries, appends
+    /// `CapReached` (naming the key whose finish crossed it) and then `Halted`. Runs after every
+    /// finish of the tick is appended, so a run halts once however many tries ended together.
+    fn check_caps(&mut self) -> bool {
+        let Some(cap) = self.limits.run_max_cost_usd else {
+            return false;
+        };
+        let mut changed = false;
+        for index in 0..self.runs.len() {
+            let state = self.runs[index].state();
+            if state.halted || state.is_over() || state.ended.is_some() {
+                continue;
+            }
+            let Some((key, cost)) = cap_crossing(&state, Some(cap)) else {
+                continue;
+            };
+            self.stop_in_flight(&[index]);
+            let run = &mut self.runs[index];
+            run.append(Event::CapReached {
+                cap_usd: cap,
+                cost_usd: cost,
+                key,
+            });
+            run.append(Event::Halted);
+            self.hold(index);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Stops every process of every run together (within 5 s) and appends `Interrupted` with the
+    /// keys in flight to each run that had one, which then waits for a resume. Unlike
+    /// [`Runtime::quit`] later starts still work (workflows were turned off, not the app). Whether
+    /// any run was interrupted.
+    pub fn interrupt_all(&mut self) -> bool {
+        let indices: Vec<usize> = (0..self.runs.len()).collect();
+        self.interrupt_indices(indices)
+    }
+
+    /// [`Self::interrupt_all`] for the runs `ids` only: their processes stop and each with a
+    /// key in flight gets `Interrupted` and is held. The others keep running.
+    ///
+    /// A run whose verification process this stops for good is offered for settling again (its
+    /// phase runs again from its start), unless the app quits.
+    pub fn interrupt_runs(&mut self, ids: &[String]) -> bool {
+        let indices: Vec<usize> = ids.iter().filter_map(|id| self.find(id)).collect();
+        let verifying: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|index| {
+                let run = &self.runs[*index];
+                run.in_flight.contains(&NodeKey::verify_pre()) || run.process_pending.is_some()
+            })
+            .collect();
+        let changed = self.interrupt_indices(indices);
+        if !self.quitting {
+            for index in verifying {
+                if self.wants_settling(&self.runs[index].id.clone()) {
+                    self.requeue(index);
+                }
+            }
+        }
+        changed
+    }
+
+    /// Whether run `id` is held at its success end for the engine's settlement: its end's
+    /// landing or verification is under way, and nothing else holds it (no gate, wait, halt or
+    /// end).
+    pub fn wants_settling(&self, id: &str) -> bool {
+        self.find(id).is_some_and(|index| {
+            let state = self.runs[index].state();
+            self.hold_success
+                && (state.ending.is_some() || verifying_end(&state))
+                && state.open_gates.is_empty()
+                && !LiveRun::is_held(&state)
+        })
+    }
+
+    fn interrupt_indices(&mut self, indices: Vec<usize>) -> bool {
+        self.stop_in_flight(&indices);
+        let mut changed = false;
+        for index in indices {
+            let state = self.runs[index].state();
+            // A key placed elsewhere still runs there: it is not interrupted.
+            let keys = local_running(&state);
+            if keys.is_empty() || state.halted || state.is_over() || state.ending.is_some() {
+                // Its waiting keys drop their requests; the scheduler offers them again.
+                if !self.runs[index].pool_waiting.is_empty() {
+                    self.release_run(index, false);
+                }
+                continue;
+            }
+            self.drop_landings(index);
+            self.runs[index].append(Event::Interrupted { keys });
+            self.hold(index);
+            changed = true;
+        }
+        self.notify_drained();
+        changed
+    }
+
+    /// Moves queued runs to executing, oldest first: a hand-started run while run slots are free,
+    /// a lane's or a landing check's run always; a run held back waits. Appends `Queued` to each
+    /// run left waiting that does not have it yet.
+    fn admit_queued(&mut self) -> bool {
+        let mut changed = false;
+        let mut executing = self.hand_started_executing();
+        let mut position = 0;
+        while position < self.queue.len() {
+            let id = &self.queue[position];
+            let Some(index) = self.find(id) else {
+                self.queue.remove(position);
+                continue;
+            };
+            if self.held_back.contains(id) {
+                position += 1;
+                continue;
+            }
+            let counted = self.runs[index].started_by.counts_toward_run_limit();
+            if counted && !self.limits.admits_run(executing) {
+                position += 1;
+                continue;
+            }
+            self.queue.remove(position);
+            self.runs[index].status = Status::Executing;
+            if counted {
+                executing += 1;
+            }
+            changed = true;
+        }
+        for id in &self.queue {
+            // A parked run queued again has already started; `Queued` marks only a run that
+            // waits to begin.
+            if let Some(run) = self.runs.iter_mut().find(|run| &run.id == id)
+                && !run.state().queued
+                && !run.has_begun()
+            {
+                run.append(Event::Queued);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Closes every open start gate whose built-in says it no longer needs a person (a channel
+    /// was allowed since it asked), so the key starts as if it had never asked. A run waiting on
+    /// such a gate is parked; once the gate is closed it has work again and [`Self::wake_parked`]
+    /// queues it.
+    fn lift_start_gates(&mut self) -> bool {
+        let mut changed = false;
+        for index in 0..self.runs.len() {
+            if !matches!(self.runs[index].status, Status::Executing | Status::Parked) {
+                continue;
+            }
+            let state = self.runs[index].state();
+            let run = &self.runs[index];
+            // As the start gives them: the runner's mode and the run's word on going unsandboxed.
+            let mode = self.runner.unsandboxed_mode(&run.id);
+            let grant = self.sandbox_grant(&run.id);
+            let permit = run.binding.as_ref().map_or(Permit::Refuse, |binding| {
+                crate::dispatch_program::program_permit(&binding.setup.facts, mode, grant.as_ref())
+            });
+            let lifted: Vec<NodeKey> = state
+                .person_only_gates
+                .iter()
+                .filter(|key| state.open_gates.contains_key(*key))
+                .filter(|key| {
+                    self.builtins
+                        .for_key(&run.definition, key)
+                        .is_some_and(|builtin| {
+                            builtin.start_gate_lifted(&BuiltinStart {
+                                run: &run.id,
+                                definition: &run.definition,
+                                state: &state,
+                                key,
+                                try_number: run.next_try(key),
+                                binding: run.binding.as_ref(),
+                                facts: run.facts(),
+                                permit: permit.clone(),
+                                mode,
+                                unattended_approvals: self
+                                    .gate_rules
+                                    .as_ref()
+                                    .is_some_and(|source| source.unattended(&run.id).is_some()),
+                            })
+                        })
+                })
+                .cloned()
+                .collect();
+            for key in lifted {
+                self.runs[index].append(Event::GateClosed {
+                    key,
+                    by: BY_LIFTED.to_string(),
+                    edit: None,
+                    comment: None,
+                });
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Queues each parked run that has work again (the scheduler gives it a command), so it waits
+    /// for a run slot behind the runs already queued; drops a parked run that became held.
+    fn wake_parked(&mut self) -> bool {
+        let mut changed = false;
+        for index in 0..self.runs.len() {
+            if self.runs[index].status != Status::Parked {
+                continue;
+            }
+            let state = self.runs[index].state();
+            if self.run_held(index, &state) {
+                self.hold(index);
+                changed = true;
+                continue;
+            }
+            if self.has_work(index, &state) {
+                let run = &mut self.runs[index];
+                run.status = Status::Queued;
+                self.queue.push_back(run.id.clone());
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Whether parked run `index` can do something now: a command other than a start of a key
+    /// still waiting for its admission, or a start that has a session slot. A key waiting for its
+    /// admission is asked again here, so a grant wakes the run.
+    fn has_work(&mut self, index: usize, state: &RunState) -> bool {
+        // A run given back does nothing more until its cancel ends it.
+        if self.given_back.contains_key(&self.runs[index].id) {
+            return false;
+        }
+        if !self.draining {
+            let forced: Vec<NodeKey> = self.runs[index]
+                .pool_waiting
+                .iter()
+                .filter(|(_, wait)| wait.forced)
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in forced {
+                if self.gate_pending(index, &key) {
+                    continue;
+                }
+                if !matches!(self.admit(index, &key), Admission::Wait(_)) {
+                    return true;
+                }
+            }
+        }
+        let free = self.limits.free_sessions(self.sessions_in_flight());
+        for command in self.commands(index, state) {
+            // A spread that waits for its placement has nothing to do until the next tick.
+            if let Command::Spread { fan, .. } = &command
+                && self
+                    .spread_waits
+                    .contains(&(self.runs[index].id.clone(), fan.clone()))
+            {
+                continue;
+            }
+            let Command::Start(key) = command else {
+                return true;
+            };
+            if holds_session(&self.runs[index].definition, &key)
+                && !self.runs[index].scripts.contains_key(&key.node)
+                && free == 0
+            {
+                continue;
+            }
+            // A key whose start gates have not answered yet has nothing to do until they do.
+            if self.gate_pending(index, &key) {
+                continue;
+            }
+            if !self.runs[index].pool_waiting.contains_key(&key)
+                || !matches!(self.admit(index, &key), Admission::Wait(_))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Drops the waits of run `index` the scheduler no longer offers (another branch failed, a
+    /// join `any` took another branch, the run paused, a drain), telling the admission. A wait
+    /// started by a resume or a retry step stays: the runtime asks it itself.
+    fn drop_stale_waits(&mut self, index: usize, state: &RunState) {
+        if self.runs[index].pool_waiting.is_empty() {
+            return;
+        }
+        let ready: BTreeSet<NodeKey> = if self.draining || state.paused {
+            BTreeSet::new()
+        } else {
+            let plan =
+                scheduler::plan(&self.runs[index].definition, state, &self.limits_for(index));
+            if plan.failure().is_some() {
+                BTreeSet::new()
+            } else {
+                plan.ready.into_iter().collect()
+            }
+        };
+        let stale: Vec<NodeKey> = self.runs[index]
+            .pool_waiting
+            .iter()
+            .filter(|(key, wait)| !wait.forced && !ready.contains(*key))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in stale {
+            self.runs[index].pool_waiting.remove(&key);
+            let id = self.runs[index].id.clone();
+            self.admission_finished(&id, &key);
+        }
+    }
+
+    /// Asks again the keys a resume or a retry step started that wait for their admission;
+    /// whether any of them started (or failed).
+    fn start_forced(&mut self, index: usize) -> bool {
+        if self.draining {
+            return false;
+        }
+        let forced: Vec<NodeKey> = self.runs[index]
+            .pool_waiting
+            .iter()
+            .filter(|(_, wait)| wait.forced)
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut started = false;
+        for key in forced {
+            started |= self.start(index, key, true);
+        }
+        started
+    }
+
+    /// Carries out one [`scheduler::step`] for each executing run, in start order, after taking
+    /// the placement's news ([`Self::take_fan_news`]). A run with nothing running and nothing to
+    /// do now (its only work waits for an admission or runs elsewhere) is parked and frees its
+    /// slot.
+    fn step_runs(&mut self, freeze: &mut fan_placement::Freeze) -> bool {
+        self.adopt_placed();
+        let mut changed = self.take_fan_news();
+        changed |= self.take_adopted();
+        self.release_ended_placements();
+        for index in 0..self.runs.len() {
+            // A run executing only for a verification process of its success end gets no
+            // command: what it waits for is its checks.
+            if self.runs[index].status != Status::Executing
+                || self.runs[index].process_running.is_some()
+            {
+                continue;
+            }
+            let state = self.runs[index].state();
+            if self.run_held(index, &state) {
+                self.hold(index);
+                changed = true;
+                continue;
+            }
+            self.drop_stale_waits(index, &state);
+            // A run given back starts nothing and gets no command (its keys in flight still
+            // finish) until its cancel ends it.
+            let given_back = self.given_back.contains_key(&self.runs[index].id);
+            let mut stepped = !given_back && self.start_forced(index);
+            let state = if stepped {
+                self.runs[index].state()
+            } else {
+                state
+            };
+            let commands = if given_back || self.run_held(index, &state) {
+                Vec::new()
+            } else {
+                self.commands(index, &state)
+            };
+            // The scheduler had room for the waiting keys too; no more than the free slots start.
+            let mut free = self.limits.free_sessions(self.sessions_in_flight());
+            let mut held = false;
+            for command in commands {
+                if held {
+                    // Held only on the sandbox ask, the step's other starts still go ahead, so
+                    // keys that need the same answer join the one ask; anything else waits.
+                    let state = self.runs[index].state();
+                    if !(LiveRun::held_on_ask_only(&state) && matches!(command, Command::Start(_)))
+                    {
+                        break;
+                    }
+                }
+                let session = match &command {
+                    Command::Start(key) => (holds_session(&self.runs[index].definition, key)
+                        && !self.runs[index].scripts.contains_key(&key.node))
+                    .then(|| key.clone()),
+                    _ => None,
+                };
+                if session.is_some() && free == 0 {
+                    continue;
+                }
+                let (go_on, did) = self.apply(index, command, freeze);
+                stepped |= did;
+                if let Some(key) = session
+                    && self.runs[index].in_flight.contains(&key)
+                {
+                    free = free.saturating_sub(1);
+                }
+                if !go_on {
+                    // A merge failed: the rest of this step (more merges, starts) was planned
+                    // before it, so it is dropped; the next round asks the scheduler again.
+                    break;
+                }
+                held = self.run_held(index, &self.runs[index].state());
+            }
+            if self.run_held(index, &self.runs[index].state()) {
+                self.hold(index);
+                stepped = true;
+            } else if !stepped && self.runs[index].idle(&self.runs[index].state()) {
+                self.runs[index].status = Status::Parked;
+                stepped = true;
+            }
+            changed |= stepped;
+        }
+        changed
+    }
 }
