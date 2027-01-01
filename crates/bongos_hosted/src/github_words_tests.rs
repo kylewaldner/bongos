@@ -1224,6 +1224,8 @@ fn status_names_a_held_kind_with_its_reason_and_the_json_mirrors_it() {
         kind: "build".to_string(),
         failed: 3,
         reason: KindHoldReason::FailedBeforeClaim,
+        newest_failed_age_minutes: 10,
+        probe: false,
     };
     let mut loaded = loaded();
     loaded.budget.pass = Some(PassRecord {

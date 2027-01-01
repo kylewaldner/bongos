@@ -973,11 +973,15 @@ fn needs_a_kind_held_by_failures_before_a_claim_is_one_dispatch_held_need_with_a
             kind: "feature".to_string(),
             failed: 3,
             reason: KindHoldReason::FailedBeforeClaim,
+            newest_failed_age_minutes: 10,
+            probe: false,
         },
         KindHold {
             kind: "feature".to_string(),
             failed: 3,
             reason: KindHoldReason::FailedBeforeClaim,
+            newest_failed_age_minutes: 10,
+            probe: false,
         },
     ];
     let mut input = inputs(&records, &settings);
