@@ -23,6 +23,7 @@ pub mod generate;
 pub mod github_request;
 pub mod healing;
 pub mod note;
+pub mod parts;
 pub mod plan;
 pub mod platform;
 pub mod prune;
@@ -51,6 +52,8 @@ mod fan_tests;
 mod github_request_tests;
 #[cfg(test)]
 mod healing_tests;
+#[cfg(test)]
+mod parts_tests;
 #[cfg(test)]
 mod prune_tests;
 #[cfg(test)]
