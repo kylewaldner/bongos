@@ -1,0 +1,10 @@
+payload: {"verb":"dispatch","report":true}
+message:
+  github dispatch: nothing is started: no passed verify for the workflow files on the host (run github: set up)
+  github dispatch: verify: the last verify failed
+  github dispatch: timer: would start bongos-timer.yml
+gh calls:
+  api repos/owner/repo
+  run list --repo owner/repo --workflow bongos-lane-implement.yml --limit 50 --json databaseId,status,conclusion,attempt,url,createdAt,displayTitle
+  run list --repo owner/repo --workflow bongos-timer.yml --limit 50 --json databaseId,status,conclusion,attempt,url,createdAt,displayTitle
+writes:
