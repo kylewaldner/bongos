@@ -10,7 +10,6 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-
 /// What a protected location holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProtectedKind {

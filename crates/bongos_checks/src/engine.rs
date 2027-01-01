@@ -69,7 +69,6 @@ use crate::flaky_run::{self, Classified, FailedRow};
 use crate::flaky_seams::HostedRunner;
 use crate::live::{Flush, LiveRow, LiveRows};
 use crate::pin::{Pin, master_definitions};
-use bongos_confine::protected::ProtectedLocations;
 use crate::pools::{CheckClock, CheckPoolsRegistry, ExecutorClock};
 use crate::process::StopHandle;
 use crate::run::{CheckRun, LiveState, Now, RunTree};
@@ -79,6 +78,7 @@ use crate::task_source::{TREE_KEYS_FOLDER, TaskChecks, TaskSource, WorkTaskSourc
 use crate::task_tree::{RunWorktrees, TaskTree, WorkflowRunWorktrees, resolve_task_tree};
 use crate::tree_key::{key_inputs_digest, trees_key};
 use crate::trees::{EnvBase, SecondTree, SecondTreeLease, TaskTreesRegistry};
+use bongos_confine::protected::ProtectedLocations;
 
 /// What a run of checks is asked for.
 #[derive(Clone, Debug)]

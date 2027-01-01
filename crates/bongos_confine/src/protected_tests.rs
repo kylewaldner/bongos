@@ -452,7 +452,11 @@ fn overlaps_resolves_a_missing_protected_path_ending_in_dotdot() {
 fn locations_of(paths: &[&str]) -> Vec<ProtectedLocation> {
     paths
         .iter()
-        .zip([ProtectedKind::RunState, ProtectedKind::Master, ProtectedKind::Approvals])
+        .zip([
+            ProtectedKind::RunState,
+            ProtectedKind::Master,
+            ProtectedKind::Approvals,
+        ])
         .map(|(path, kind)| location(PathBuf::from(path), kind))
         .collect()
 }
@@ -466,9 +470,10 @@ fn a_fresh_handle_has_no_protected_locations() {
 fn protected_locations_round_trip_in_order() {
     let handle = ProtectedLocations::default();
     let wanted = locations_of(&["/b/run", "/a/master", "/c/keys"]);
+    let shared = handle.clone();
     handle.set(wanted.clone());
     assert_eq!(handle.current(), wanted);
-    assert_eq!(handle.clone().current(), wanted, "a clone shares the list");
+    assert_eq!(shared.current(), wanted, "a clone shares the list");
     handle.set(Vec::new());
     assert!(handle.current().is_empty());
 }

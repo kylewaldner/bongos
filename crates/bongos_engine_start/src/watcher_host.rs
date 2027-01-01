@@ -14,6 +14,7 @@ use std::process;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bongos_confine::protected::ProtectedLocations;
 use bongos_engine_host::project_hex;
 use bongos_lanes::LanesSettings;
 use bongos_notify::{Event, Presence, Source};
@@ -27,7 +28,6 @@ use bongos_supervision::watcher_host::{
     HostConfig, HostPaths, Probe, Seams, StartError, WatcherHost,
 };
 use bongos_supervision::watcher_reader::VerifiedDefinitions;
-use bongos_confine::protected::ProtectedLocations;
 use bongos_supervision::watcher_scripts::ProgramScripts;
 use bongos_supervision::{SupervisionSettings, watch_thresholds};
 use bongos_unattended::UnattendedRunsSettings;

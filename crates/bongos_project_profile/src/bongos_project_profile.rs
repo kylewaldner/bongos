@@ -181,11 +181,16 @@ fn sync(cx: &mut App) {
         &CheckSettings::empty().with(ENABLED_KEY, settings.enabled.into()),
     );
     DefinitionFolders::register_all(&rules, cx);
-    LandingChecks::register(Arc::new(ProfileLandingCheck::new(shared).with_protected(
-            bongos_project_repo::project_hooks_or_install(cx)
-                .protected_locations
-                .clone(),
-        )), cx);
+    LandingChecks::register(
+        Arc::new(
+            ProfileLandingCheck::new(shared).with_protected(
+                bongos_project_repo::project_hooks_or_install(cx)
+                    .protected_locations
+                    .clone(),
+            ),
+        ),
+        cx,
+    );
     ApprovalHooks::register(Arc::new(ProfileApprovalHook), cx);
     ProfileExporter::register(&bongos_project_repo::project_hooks_or_install(cx));
     lane_source::register(cx);

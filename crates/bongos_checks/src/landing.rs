@@ -41,13 +41,13 @@ use crate::flaky_history::{PassedRow, included_of, record_passed};
 use crate::flaky_run::{Classified, FailedRow};
 use crate::flaky_seams::HostedRunner;
 use crate::pin::{Pin, master_definitions};
-use bongos_confine::protected::ProtectedLocations;
 use crate::pools::{CheckClock, CheckPoolsRegistry};
 use crate::process::{StopHandle, part_output_path};
 use crate::run::{CheckRun, Now};
 use crate::settings::TaskChecksSettings;
 use crate::task_git::TaskGit;
 use crate::trees::EnvBase;
+use bongos_confine::protected::ProtectedLocations;
 
 /// The key of a `[[landing.checks]]` entry's `run` table that holds a check declaration.
 pub const LANDING_KIND: &str = "check";
