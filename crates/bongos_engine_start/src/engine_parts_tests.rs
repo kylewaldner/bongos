@@ -591,3 +591,35 @@ fn no_binary_starts_a_part_outside_the_parts() {
         );
     }
 }
+
+#[test]
+fn claude_md_states_the_engine_wiring_section() {
+    let text = include_str!("../../../CLAUDE.md");
+    let buffer = text
+        .find("## Every surface is a buffer")
+        .expect("the every-surface rule heading is missing");
+    let heading = text
+        .find("## Engine wiring")
+        .expect("CLAUDE.md lost its Engine wiring heading");
+    let gpui = text.find("\n# GPUI").expect("the GPUI heading is missing");
+    assert!(
+        buffer < heading && heading < gpui,
+        "the Engine wiring section must sit after the every-surface rule and before GPUI"
+    );
+    let section = &text[heading..gpui];
+    for needle in [
+        "bongos_registry",
+        "Registry",
+        "LocalRegistry",
+        "Slot",
+        "engine_parts",
+        "requires",
+        "engine-wiring-check",
+        "engine-wiring-baseline",
+    ] {
+        assert!(
+            section.contains(needle),
+            "the Engine wiring section lost {needle}"
+        );
+    }
+}

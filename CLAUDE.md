@@ -86,6 +86,18 @@ A new box is anything the user can see, switch to or kill: a view, a list, a log
 
 The test `claude_md_states_the_every_surface_is_a_buffer_rule` keeps this section in place.
 
+## Engine wiring
+
+* `bongos_registry` holds `Registry` (thread-safe, copy-on-write snapshots), `LocalRegistry` (single-threaded) and `Slot`/`LocalSlot` (at most one entry). Extension points are instances of these, never statics.
+* Each engine crate has one context, a struct set as a `Global` (for example `EngineExtensions` in `bongos_workflow/src/extensions.rs`, `ProjectHooks` in `bongos_project_repo/src/project_hooks.rs`), with one typed field per registration point.
+* `register_*` functions are one-line wrappers over the context's field.
+* No static registries: no `static` `Mutex`, `RwLock`, `OnceLock` or `LazyLock` around a `Vec`, an `Option` of a `dyn`, or a `*Hooks`, `*Sources`, `*Exporters`, `*Systems`, `*Overrides` or `*Registry` type.
+* Code without an `App` takes a snapshot of the registry (copy-on-write) passed in.
+* The engine list is `bongos_engine_start::engine_parts` (`crates/bongos_engine_start/src/engine_parts.rs`). Each `Part` has a `role()` (`PartRole` `Both`, `Window` or `Host`), a `group()` (`PartGroup` `Core`, `Services`, `Engines`, `Extensions`, `Ui`; the orders are monotone by group) and `requires()` (parts that must start earlier, checked by `require`). A new start-up call becomes a `Part` in `WINDOW_ORDER` or `HOST_ORDER`, not a call in `main.rs`.
+* The guard is `script/bongos/engine-wiring-check` (run from `script/bongos/check`). It counts `globals` and `static_registries` per crate against `script/bongos/engine-wiring-baseline`; the counts only go down.
+
+The test `claude_md_states_the_engine_wiring_section` keeps this section in place.
+
 # GPUI
 
 GPUI is a UI framework which also provides primitives for state and concurrency management.
