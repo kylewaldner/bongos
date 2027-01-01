@@ -3558,6 +3558,16 @@ pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs:
     use bongos_hosted::alert_needs::FixItem;
     use bongos_pools_model::{ItemState, LinkKind};
     let view = toml::from_str::<QueueView>(body).map_err(|error| error.message().to_string())?;
+    let names: std::collections::HashMap<String, String> = view
+        .items
+        .iter()
+        .map(|entry| {
+            (
+                entry.item.id.clone(),
+                bongos_pools_model::links::item_name(&entry.item),
+            )
+        })
+        .collect();
     Ok(view
         .items
         .into_iter()
@@ -3572,6 +3582,10 @@ pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs:
                 .and_then(|at| u64::try_from(at.timestamp()).ok());
             FixItem {
                 claimed_at,
+                subject: healing
+                    .subject
+                    .as_ref()
+                    .map(|id| names.get(id).cloned().unwrap_or_else(|| id.clone())),
                 name: bongos_pools_model::links::item_name(&item),
                 state: item.state,
                 depth: healing.depth.max(1),

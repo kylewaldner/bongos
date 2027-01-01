@@ -1355,6 +1355,7 @@ mod held_and_pause {
             run: None,
             run_name: None,
             claimed_at: None,
+            subject: None,
         }
     }
 
