@@ -9,6 +9,7 @@
 //!
 //! This crate is plain Rust: no gpui, no store, no file access. A missing file is the empty text.
 
+pub mod attempt;
 pub mod condition;
 pub mod dead_holds;
 pub mod decl;
@@ -26,6 +27,10 @@ pub mod source;
 pub mod validate;
 pub mod wait_for;
 
+pub use attempt::{
+    AttemptFacts, AttemptKind, DIAGNOSIS_DEFINITIONS, DIAGNOSIS_ENGINE, LostClass, classify,
+    diagnosis_target,
+};
 pub use condition::{ConditionView, Edge, Observation, TaskFacts, edge, evaluate, observe};
 pub use dead_holds::{
     DeadHold, DeadReason, PoolHold, SLOT_ENGINE_PREFIX, SlotRuns, judge as judge_dead_holds,
