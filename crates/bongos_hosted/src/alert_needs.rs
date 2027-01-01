@@ -829,7 +829,7 @@ fn kind_holds(input: &NeedInputs, needs: &mut Vec<Need>) {
                     hold.kind
                 ),
                 format!(
-                    "gh run list --workflow {file}; once fixed, gh workflow run {file} -f slot=1"
+                    "gh run list --workflow {file}; once fixed, gh workflow run {file} -f slot=1 (a manual run is a probe: one that claims work clears the hold), or wait for the automatic probe"
                 ),
             ),
             KindHoldReason::AuthRefused => (

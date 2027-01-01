@@ -462,6 +462,11 @@ pub struct PassRecord {
     /// before any claim.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claimed_runs: Vec<String>,
+    /// Each held kind's key (the content hash of its verified lane workflow file, which pins the
+    /// release and holds the definitions) when it was first held or last probed: a key that
+    /// differs now gives the kind a probe start.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hold_keys: BTreeMap<String, String>,
 }
 
 impl PassRecord {
@@ -692,6 +697,54 @@ pub fn verify_paths_for(kinds: &[String], fan_out: u32, warm: bool) -> Vec<Strin
         paths.push(WARM_FILE.to_string());
     }
     paths
+}
+
+/// The key of each kind now: the content hash of its lane workflow file as the verify record
+/// holds it.
+pub(crate) fn lane_keys(records: &Records, kinds: &[String]) -> BTreeMap<String, String> {
+    let Some(record) = records
+        .get(&hosted(VERIFY_RECORD))
+        .and_then(|stored| toml::from_str::<VerifyRecord>(&stored.body).ok())
+    else {
+        return BTreeMap::new();
+    };
+    kinds
+        .iter()
+        .filter_map(|kind| Some((kind.clone(), record.contents.get(&lane_file(kind))?.clone())))
+        .collect()
+}
+
+/// The held kinds whose key now differs from the one recorded when they were held or last probed.
+pub(crate) fn changed_hold_keys(
+    previous: &BTreeMap<String, String>,
+    current: &BTreeMap<String, String>,
+) -> Vec<String> {
+    previous
+        .iter()
+        .filter(|(kind, key)| current.get(*kind).is_some_and(|now| now != *key))
+        .map(|(kind, _)| kind.clone())
+        .collect()
+}
+
+/// The keys to record: one for each kind held now, kept from `previous` unless the kind is newly
+/// held or its probe starts this pass.
+pub(crate) fn next_hold_keys(
+    previous: &BTreeMap<String, String>,
+    current: &BTreeMap<String, String>,
+    holds: &[KindHold],
+    starts: &[bongos_hosted_model::dispatch::Start],
+) -> BTreeMap<String, String> {
+    holds
+        .iter()
+        .filter_map(|hold| {
+            let probed = hold.probe && starts.iter().any(|start| start.kind == hold.kind);
+            let key = match previous.get(&hold.kind) {
+                Some(key) if !probed => key.clone(),
+                _ => current.get(&hold.kind)?.clone(),
+            };
+            Some((hold.kind.clone(), key))
+        })
+        .collect()
 }
 
 /// The slots the plan uses of each kind: its cap, from [`derive`] under the job budget.
@@ -1510,6 +1563,7 @@ pub fn run_pass(
             })
             .collect(),
     });
+    let current_keys = lane_keys(&records, &options.kinds);
     let input = PlanInput {
         kinds,
         runs,
@@ -1558,6 +1612,8 @@ pub fn run_pass(
             .map_or(settings.caps.fan_out, |derived| derived.fan_out.number),
         fair,
         max_failed_starts: timing.max_failed_starts,
+        hold_cool_down_minutes: bongos_hosted_model::dispatch::HOLD_COOL_DOWN_MINUTES,
+        changed_kinds: changed_hold_keys(&previous.hold_keys, &current_keys),
     };
     let mut planned = if rate_limited {
         Plan::default()
@@ -1816,6 +1872,12 @@ pub fn run_pass(
         fix_waits: fix_pass.waits,
         kind_holds: planned.kind_holds.clone(),
         claimed_runs: claimed.into_iter().collect(),
+        hold_keys: next_hold_keys(
+            &previous.hold_keys,
+            &current_keys,
+            &planned.kind_holds,
+            &planned.starts,
+        ),
     };
     store
         .swap(vec![PassWrite {
@@ -1919,6 +1981,8 @@ fn release_failed_firings(store: &dyn PassStore, report: &mut PassReport, refuse
             kind: kind.clone(),
             failed: 0,
             reason: KindHoldReason::AuthRefused,
+            newest_failed_age_minutes: 0,
+            probe: false,
         });
         record.skipped.push(
             record
