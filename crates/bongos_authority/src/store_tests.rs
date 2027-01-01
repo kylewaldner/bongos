@@ -540,6 +540,87 @@ async fn an_append_of_three_entries_is_one_push_of_three_commits_in_order(cx: &m
     assert_eq!(length, 3);
 }
 
+/// Rows appended to one engine's ledger by the growth tests.
+const LEDGER_GROWTH_ROWS: usize = 5000;
+/// Rows per append in the growth tests (the ledger writer's own batch limit is 50).
+const LEDGER_GROWTH_BATCH: usize = 50;
+/// The most commits the remote ledger chain may hold after `LEDGER_GROWTH_ROWS` rows.
+const LEDGER_CHAIN_BOUND: usize = 4100;
+
+/// Appends `LEDGER_GROWTH_ROWS` rows named `row-<n>` in batches.
+async fn append_growth_rows(store: &RemoteStore, engine: &EngineId) {
+    for batch in 0..LEDGER_GROWTH_ROWS / LEDGER_GROWTH_BATCH {
+        let entries = (0..LEDGER_GROWTH_BATCH)
+            .map(|offset| format!("row-{}", batch * LEDGER_GROWTH_BATCH + offset))
+            .collect();
+        store
+            .append(LedgerAppend {
+                engine: engine.clone(),
+                entries,
+            })
+            .await
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+async fn ledger_chain_stays_bounded_after_many_rows(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put_meta(1);
+    let store = fixture.store(cx, "engine-a", 1);
+    let engine = EngineId::new("engine-a").unwrap();
+    append_growth_rows(&store, &engine).await;
+
+    let reference = RecordKey::Ledger(engine.clone()).ref_name();
+    let count = block_on(fixture.git.run(
+        &fixture.remote,
+        &["rev-list", "--first-parent", "--count", &reference],
+    ))
+    .unwrap();
+    let count: usize = count.trim().parse().unwrap();
+    assert!(
+        count <= LEDGER_CHAIN_BOUND,
+        "the ledger chain holds {count} commits after {LEDGER_GROWTH_ROWS} rows"
+    );
+}
+
+#[gpui::test]
+async fn ledger_rows_appended_after_rotation_are_readable(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put_meta(1);
+    let store = fixture.store(cx, "engine-a", 1);
+    let engine = EngineId::new("engine-a").unwrap();
+    append_growth_rows(&store, &engine).await;
+    store
+        .append(LedgerAppend {
+            engine: engine.clone(),
+            entries: vec!["final-row".to_string()],
+        })
+        .await
+        .unwrap();
+
+    let entries = store.read_ledger(engine.clone()).await.unwrap();
+    let last = LEDGER_GROWTH_ROWS - 1;
+    let tail: Vec<&str> = entries
+        .iter()
+        .rev()
+        .take(4)
+        .rev()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            format!("row-{}", last - 2).as_str(),
+            format!("row-{}", last - 1).as_str(),
+            format!("row-{last}").as_str(),
+            "final-row"
+        ]
+    );
+}
+
 #[gpui::test]
 async fn ledger_appends_form_a_first_parent_chain(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

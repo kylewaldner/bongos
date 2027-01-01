@@ -2,8 +2,8 @@
 //!
 //! The workflows are checkout-free: they clone the project repository with the headless binary as
 //! git's credential helper, so the only actions are the two halves of the cache action, and only
-//! when the plan has a cache. [`pinned_actions`] gives the ones a plan uses, for the requirements
-//! list to show.
+//! when the plan has a cache, and the log upload every job ends with on failure.
+//! [`pinned_actions`] gives the ones a plan uses, for the requirements list to show.
 
 use crate::plan::HostedPlan;
 
@@ -45,11 +45,20 @@ pub const CACHE_SAVE: PinnedAction = PinnedAction {
     purpose: "saves a profile's cache after the job",
 };
 
-/// Every action a generated workflow may use.
-pub const ALL: &[PinnedAction] = &[CACHE_RESTORE, CACHE_SAVE];
+/// Uploads the job's log folders when the job fails or is cancelled (release v4.6.2).
+pub const UPLOAD_ARTIFACT: PinnedAction = PinnedAction {
+    action: "actions/upload-artifact",
+    sha: "ea165f8d65b6e75b540449e92b4886f43607fa02",
+    release: "v4.6.2",
+    purpose: "uploads a failed or cancelled job's log folders",
+};
 
-/// The actions the workflows of `plan` use: the cache actions when it has a cache (the save half
-/// only when some kind saves one or a warm run does), else none.
+/// Every action a generated workflow may use.
+pub const ALL: &[PinnedAction] = &[CACHE_RESTORE, CACHE_SAVE, UPLOAD_ARTIFACT];
+
+/// The actions the workflows of `plan` use: the log upload (the verify file always has it), and
+/// the cache actions when it has a cache (the save half only when some kind saves one or a warm
+/// run does).
 pub fn pinned_actions(plan: &HostedPlan) -> Vec<PinnedAction> {
     let mut out = Vec::new();
     if !plan.caches.is_empty() {
@@ -58,6 +67,7 @@ pub fn pinned_actions(plan: &HostedPlan) -> Vec<PinnedAction> {
     if !plan.warm.is_empty() || plan.caches.iter().any(|cache| !cache.saved_by.is_empty()) {
         out.push(CACHE_SAVE);
     }
+    out.push(UPLOAD_ARTIFACT);
     out
 }
 
@@ -112,10 +122,13 @@ mod tests {
     #[test]
     fn actions_a_plan_uses_the_cache_halves_it_needs() {
         let plan = host_is_project().build().unwrap();
-        assert_eq!(pinned_actions(&plan), [CACHE_RESTORE, CACHE_SAVE]);
+        assert_eq!(
+            pinned_actions(&plan),
+            [CACHE_RESTORE, CACHE_SAVE, UPLOAD_ARTIFACT]
+        );
         // The private fixture's only cache is never saved.
         let plan = private_with_host().build().unwrap();
-        assert_eq!(pinned_actions(&plan), [CACHE_RESTORE]);
-        assert!(pinned_actions(&HostedPlan::default()).is_empty());
+        assert_eq!(pinned_actions(&plan), [CACHE_RESTORE, UPLOAD_ARTIFACT]);
+        assert_eq!(pinned_actions(&HostedPlan::default()), [UPLOAD_ARTIFACT]);
     }
 }

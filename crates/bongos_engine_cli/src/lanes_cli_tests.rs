@@ -59,6 +59,10 @@ struct Fake {
     gone_answers: RefCell<std::collections::VecDeque<bool>>,
     /// The writers `kill_writer` was asked to kill.
     kills: RefCell<Vec<u32>>,
+    /// The live writer accepts connections but answers no status probe (a wedged host).
+    wedged: bool,
+    /// The wait of each status probe of the live writer, in order.
+    probes: RefCell<Vec<Duration>>,
 }
 
 fn project(id: &str, folder: &str) -> ProjectRef {
@@ -118,6 +122,8 @@ impl Fake {
             forge: None,
             gone_answers: RefCell::default(),
             kills: RefCell::default(),
+            wedged: false,
+            probes: RefCell::default(),
         }
     }
 
@@ -262,6 +268,11 @@ impl Writer for Fake {
         self.kills
             .borrow_mut()
             .push(self.writer.as_ref().map_or(0, |writer| writer.pid));
+    }
+
+    fn writer_answers(&self, _writer: &WriterInfo, limit: Duration) -> bool {
+        self.probes.borrow_mut().push(limit);
+        !self.wedged
     }
 
     fn connect(&self, socket: &Path) -> Result<Box<dyn Session>, RequestError> {
@@ -3910,6 +3921,62 @@ fn a_request_the_host_has_not_answered_is_not_sent_again_and_the_error_names_it(
     assert_eq!(
         text,
         "the engine host did not answer github verify-job within 1 s (the request may still be running)"
+    );
+}
+
+#[test]
+fn github_finish_replaces_a_wedged_live_writer_instead_of_attaching_to_it() {
+    let mut fake = Fake::new().with_writer(host_writer());
+    fake.wedged = true;
+    let outcome = fake.run("github finish --kind build");
+    assert_eq!(outcome.code, EXIT_DONE, "{}", outcome.stderr);
+    assert_eq!(fake.probes.borrow().len(), 1);
+    assert!(fake.probes.borrow()[0] < ANSWER_TIMEOUT * 6);
+    let stop_now = serde_json::to_value(CliCommand::Host(HostCtl::Stop {
+        at_job_boundary: false,
+    }))
+    .unwrap();
+    let sent = fake.sent();
+    let forced = sent.iter().position(|command| *command == stop_now);
+    let given_back = sent
+        .iter()
+        .position(|command| command["extension"]["payload"]["verb"] == "give-back");
+    assert!(forced.is_some() && given_back > forced, "{sent:?}");
+    // The forced stop is not waited out (the fake writer never goes), so it is killed.
+    assert_eq!(fake.kills.borrow().first(), Some(&11));
+    let started = fake
+        .log()
+        .iter()
+        .position(|line| line.starts_with("start_host p1 bongos github finish hand_over=false"));
+    assert!(started.is_some(), "{:?}", fake.log());
+}
+
+#[test]
+fn a_github_command_other_than_finish_does_not_probe_a_live_writer() {
+    let mut fake = Fake::new().with_writer(host_writer());
+    fake.wedged = true;
+    fake.run("github evidence run-7");
+    assert!(fake.probes.borrow().is_empty(), "{:?}", fake.probes);
+    assert!(fake.kills.borrow().is_empty());
+    assert!(
+        !fake.log().iter().any(|line| line.starts_with("start_host")),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn github_finish_attaches_to_a_live_writer_that_answers_its_probe() {
+    let fake = Fake::new().with_writer(host_writer());
+    let outcome = fake.run("github finish --kind build");
+    assert_eq!(outcome.code, EXIT_DONE, "{}", outcome.stderr);
+    assert_eq!(fake.probes.borrow().len(), 1);
+    assert!(fake.kills.borrow().is_empty());
+    assert_eq!(fake.sent().len(), 1, "{:?}", fake.sent());
+    assert!(
+        !fake.log().iter().any(|line| line.starts_with("start_host")),
+        "{:?}",
+        fake.log()
     );
 }
 
