@@ -359,8 +359,8 @@ secret = "API_TOKEN"
     assert!(harness.start_dispatcher(cx));
 
     let pools = ProfilePools(harness.source.clone());
-    // Nothing is installed yet: the live value of the profile is not the timer's.
-    assert_eq!(pools.trigger_env("p1", "nightly"), Vec::<EnvEdit>::new());
+    // Nothing is installed yet: only the project's `all` variables, not the timer's live value.
+    assert_eq!(pools.trigger_env("p1", "nightly"), [set("FLAG", "on")]);
 
     let folder = crate::install::env_dir(harness.profiles.store(), "p1", "desk").unwrap();
     std::fs::create_dir_all(&folder).unwrap();
@@ -373,6 +373,7 @@ secret = "API_TOKEN"
     assert_eq!(
         pools.trigger_env("p1", "nightly"),
         [
+            set("FLAG", "on"),
             set("NIGHTLY", "it's installed"),
             EnvEdit::secret(
                 "TOKEN".to_string(),
@@ -384,7 +385,7 @@ secret = "API_TOKEN"
     // The secret is read when the run starts, not when it was installed.
     write_secret("second-token");
     assert_eq!(
-        pools.trigger_env("p1", "nightly")[1],
+        pools.trigger_env("p1", "nightly")[2],
         EnvEdit::secret(
             "TOKEN".to_string(),
             "API_TOKEN".to_string(),
@@ -395,14 +396,55 @@ secret = "API_TOKEN"
     std::fs::remove_file(&secret).unwrap();
     assert_eq!(
         pools.trigger_env("p1", "nightly"),
-        [set("NIGHTLY", "it's installed")]
+        [set("FLAG", "on"), set("NIGHTLY", "it's installed")]
     );
-    assert_eq!(pools.trigger_env("p1", "other"), Vec::<EnvEdit>::new());
+    assert_eq!(pools.trigger_env("p1", "other"), [set("FLAG", "on")]);
 
     // A later lane job gets the profile's live variables only.
     write_secret("third-token");
     let (env, _) = harness.job(&lane("build", 1), cx);
     assert_eq!(env, [set("FLAG", "on"), set("BUILD_PARALLELISM", "4")]);
+}
+
+/// A trigger run has no lane, so it gets the project's `all` variables first and then the timer's,
+/// which win on a name both set.
+#[gpui::test]
+async fn a_trigger_run_gets_the_project_variables_and_the_timer_wins_a_conflict(
+    cx: &mut TestAppContext,
+) {
+    let harness = Harness::new(cx);
+    let text = desk(2, "on", 25)
+        + r#"
+[timers.nightly]
+at = ["02:30"]
+
+[[variable]]
+scope = "timer:nightly"
+name = "FLAG"
+value = "never used"
+"#;
+    harness.repos.commit("c1", master_files(&text));
+    harness.repos.verify("c1");
+    harness.point_at("desk");
+    assert!(harness.start_dispatcher(cx));
+    let pools = ProfilePools(harness.source.clone());
+
+    let folder = crate::install::env_dir(harness.profiles.store(), "p1", "desk").unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    let stem = bongos_project_profile_model::plan::env_file_stem("timer:nightly");
+    std::fs::write(
+        folder.join(format!("{stem}.env")),
+        "FLAG='timer'\nNIGHTLY='yes'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        pools.trigger_env("p1", "nightly"),
+        [
+            set("FLAG", "on"),
+            set("FLAG", "timer"),
+            set("NIGHTLY", "yes")
+        ]
+    );
 }
 
 #[test]

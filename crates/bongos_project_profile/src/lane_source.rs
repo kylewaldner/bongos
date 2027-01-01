@@ -1185,6 +1185,26 @@ impl LaneProfileSource for ProfileLaneSource {
         )
     }
 
+    fn project_env(&self, project: &str) -> Vec<EnvEdit> {
+        let Some((active, at)) = self.master_values(project) else {
+            return Vec::new();
+        };
+        let Some(profile) = at.profiles.get(&active.slug) else {
+            return Vec::new();
+        };
+        ProfileAt {
+            profile,
+            slug: &active.slug,
+            kinds: at.kinds.as_ref(),
+        }
+        .project_env(
+            project,
+            &self.0.machine,
+            &|secret| self.0.secrets.env_value(project, secret),
+            &self.engine_only(),
+        )
+    }
+
     fn floor(&self, project: &str, lane: &LaneId, location: &str) -> Option<u64> {
         let (active, at) = self.job_values(project, lane)?;
         let profile = at.profiles.get(&active.slug)?;
