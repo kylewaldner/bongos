@@ -10,10 +10,11 @@ use crate::project_values::{
     PUSH_RETRY_MIN_KEY, QUEUE_LIMIT_KEY, STATE_RETRY_BASE_DELAY_KEY, STATE_RETRY_MAX_DELAY_KEY,
     STATE_RETRY_MAX_KEY,
 };
-use crate::snapshot_tests::{project, writer};
+use crate::snapshot_tests::{project, test_options, writer};
+use crate::test_support::fixture_project;
 use crate::{
-    OVERRIDABLE_PROJECT_KEYS, ProjectValueOverride, ProjectValueOverrides, SNAPSHOT_INTERVAL_KEY,
-    ValueSource,
+    OVERRIDABLE_PROJECT_KEYS, ProjectHooks, ProjectValueOverride, ProjectValueOverrides,
+    SNAPSHOT_INTERVAL_KEY, ValueSource,
 };
 
 /// An override named `name` that gives `value` for `key` of every project.
@@ -116,6 +117,79 @@ fn an_override_registered_twice_by_name_is_kept_once() {
         .map(|value_override| value_override.name().to_string())
         .collect();
     assert_eq!(names, ["lane", "other"]);
+}
+
+/// The fixture project with the test backup options, reading the overrides of `hooks`.
+fn hooked_project(root: &TempDir, hooks: &Arc<ProjectHooks>) -> crate::ProjectRepo {
+    let repo = fixture_project(root);
+    repo.set_backup_options(test_options());
+    repo.use_exporters(Vec::new());
+    repo.use_hooks(hooks.clone());
+    repo
+}
+
+#[test]
+fn overrides_on_the_project_hooks_apply_in_registration_order() {
+    let first_root = TempDir::new().unwrap();
+    let second_root = TempDir::new().unwrap();
+    let hooks = Arc::new(ProjectHooks::new());
+    // Both read the hooks before anything is registered in them.
+    let first = hooked_project(&first_root, &hooks);
+    let second = hooked_project(&second_root, &hooks);
+    project_file(&first, toml::toml! { snapshot_interval_minutes = 30 });
+
+    hooks.value_overrides.register(fixed(
+        "lane",
+        SNAPSHOT_INTERVAL_KEY,
+        toml::Value::Integer(5),
+    ));
+    hooks
+        .value_overrides
+        .register(fixed("lane", PUSH_RETRY_MIN_KEY, toml::Value::Integer(11)));
+    hooks.value_overrides.register(fixed(
+        "profile",
+        SNAPSHOT_INTERVAL_KEY,
+        toml::Value::Integer(9),
+    ));
+    hooks.value_overrides.register(fixed(
+        "profile",
+        PUSH_RETRY_MIN_KEY,
+        toml::Value::Integer(4),
+    ));
+    hooks
+        .value_overrides
+        .register(fixed("retry", PUSH_RETRY_MIN_KEY, toml::Value::Integer(3)));
+
+    for repo in [&first, &second] {
+        let interval = repo.project_value(SNAPSHOT_INTERVAL_KEY);
+        assert_eq!(interval.source, ValueSource::Override("lane".to_string()));
+        assert_eq!(repo.snapshot_interval_minutes(), 5);
+        // The second "lane" and "profile" were ignored, so "retry" is the first that answers.
+        let retry_min = repo.project_value(PUSH_RETRY_MIN_KEY);
+        assert_eq!(retry_min.source, ValueSource::Override("retry".to_string()));
+        assert_eq!(retry_min.value, Some(toml::Value::Integer(3)));
+    }
+    let names: Vec<String> = hooks
+        .value_overrides
+        .all()
+        .iter()
+        .map(|value_override| value_override.name().to_string())
+        .collect();
+    assert_eq!(names, ["lane", "profile", "retry"]);
+}
+
+#[test]
+fn with_no_override_on_the_project_hooks_stored_values_apply() {
+    let root = TempDir::new().unwrap();
+    let repo = hooked_project(&root, &Arc::new(ProjectHooks::new()));
+    assert_eq!(
+        repo.project_value(SNAPSHOT_INTERVAL_KEY).source,
+        ValueSource::UserDefault
+    );
+    project_file(&repo, toml::toml! { snapshot_interval_minutes = 30 });
+    let from_file = repo.project_value(SNAPSHOT_INTERVAL_KEY);
+    assert_eq!(from_file.source, ValueSource::ProjectFile);
+    assert_eq!(repo.snapshot_interval_minutes(), 30);
 }
 
 #[test]

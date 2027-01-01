@@ -350,7 +350,7 @@ pub(crate) struct BackupEngine {
     options: Mutex<BackupOptions>,
     /// `None` reads the exporters registered in the app.
     exporters: Mutex<Option<Vec<Arc<dyn StateExporter>>>>,
-    /// `None` reads the overrides registered in the app.
+    /// `None` reads the overrides of the project hooks.
     overrides: Mutex<Option<Arc<ProjectValueOverrides>>>,
     /// Serializes snapshots and thinning, which both move the state branch.
     pub(crate) branch_lock: futures::lock::Mutex<()>,
@@ -448,7 +448,7 @@ impl ProjectRepo {
         *self.engine.backup.exporters.lock() = Some(exporters);
     }
 
-    /// Reads project values with `overrides` instead of those registered in the app.
+    /// Reads project values with `overrides` instead of those of the project hooks.
     pub fn use_value_overrides(&self, overrides: Arc<ProjectValueOverrides>) {
         *self.engine.backup.overrides.lock() = Some(overrides);
     }
