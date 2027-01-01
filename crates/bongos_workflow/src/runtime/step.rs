@@ -1129,3 +1129,7 @@ impl<R: Runner> Runtime<R> {
         changed
     }
 }
+
+#[cfg(test)]
+#[path = "step_tests.rs"]
+mod tests;
