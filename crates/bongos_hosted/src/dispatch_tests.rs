@@ -873,6 +873,34 @@ fn dispatch_reads_listed_hosted_records_and_starts_a_firing_with_its_input() {
 }
 
 #[test]
+fn dispatch_pause_input_marks_a_stated_reset_and_not_a_default_pause() {
+    let seen = PauseSeen {
+        version: "v1".into(),
+        at: NOW,
+    };
+    let with_reason = |reason: &str| {
+        let mut records = Records::new();
+        records.insert(
+            RecordKey::Hosted(PAUSE_RECORD.into()),
+            Stored {
+                version: "v1".into(),
+                body: toml::to_string(&PauseRecord {
+                    until: NOW + 3600,
+                    reason: Some(reason.to_string()),
+                    since: Some(NOW),
+                })
+                .unwrap(),
+            },
+        );
+        pause_input(&records, Some(&seen), NOW).unwrap().stated_reset
+    };
+    assert!(with_reason("usage limit reached by run 7 of task t1"));
+    assert!(!with_reason(&format!(
+        "usage limit reached by run 7 of task t1; {DEFAULT_PAUSE_MARKER} of 30 minutes"
+    )));
+}
+
+#[test]
 fn dispatch_a_pause_holds_until_it_ends() {
     let forge = forge();
     let store = verified_store(&forge, &["build"]);
