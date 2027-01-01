@@ -15,6 +15,7 @@ doctest = false
 [features]
 test-support = [
     "dep:bongos_test_support",
+    "dep:parking_lot",
     "dep:tempfile",
     "bongos_project_repo/test-support",
     "bongos_work_model/test-support",
@@ -50,6 +51,7 @@ fs.workspace = true
 futures.workspace = true
 gpui.workspace = true
 log.workspace = true
+parking_lot = { workspace = true, optional = true }
 paths.workspace = true
 serde.workspace = true
 serde_json.workspace = true

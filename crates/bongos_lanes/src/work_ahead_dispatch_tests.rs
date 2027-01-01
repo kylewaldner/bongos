@@ -394,7 +394,8 @@ async fn without_the_setting_no_record_is_written(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn a_remote_lane_holds_the_work_ahead_record_and_no_task_ref(cx: &mut TestAppContext) {
     use crate::remote_claims::{LaneClaim, WorkAheadClaim, lane_key, task_key, work_ahead_key};
-    use crate::remote_claims_tests::{FakeRemote, remote_harness_for};
+    use crate::remote_claims_tests::remote_harness_for;
+    use crate::test_support::fake_remote::FakeRemote;
     use bongos_project_repo_model::authority::{EngineId, RecordKey};
     use std::sync::Arc;
 
@@ -464,7 +465,8 @@ async fn with_pipelining_off_a_leaf_another_engine_works_ahead_is_not_started(
     cx: &mut TestAppContext,
 ) {
     use crate::remote_claims::{WorkAheadClaim, work_ahead_key};
-    use crate::remote_claims_tests::{FakeRemote, remote_harness_for};
+    use crate::remote_claims_tests::remote_harness_for;
+    use crate::test_support::fake_remote::FakeRemote;
     use bongos_project_repo_model::authority::EngineId;
     use std::sync::Arc;
 

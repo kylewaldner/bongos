@@ -18,8 +18,9 @@ use crate::dispatcher::Dispatcher;
 use crate::dispatcher_tests::{Harness, SNAPSHOT_INTERVAL, finish, start, start_request};
 use crate::job_trees::JobTrees;
 use crate::lane_tree_tests::git;
-use crate::remote_claims_tests::{FakeRemote, remote_harness, task_claim};
+use crate::remote_claims_tests::remote_harness;
 use crate::store::put_lane;
+use crate::test_support::fake_remote::{FakeRemote, task_claim};
 
 /// A repository `app` whose `origin` is a local bare repository, with the task branch `t1` (not
 /// on `origin` yet) and a lane's run worktree on the run branch `run1` cut from it.
