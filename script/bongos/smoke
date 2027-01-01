@@ -18,6 +18,10 @@ if [ -z "${BONGOS_IN_SANDBOX:-}" ]; then
   for p in "$BONGOS_WORKSPACE" "$BONGOS_ROOT"; do
     case "$p/" in "$HOME"/*) mask+=(--bind "$p" "$p") ;; esac
   done
+  # In a check, env.sh put scratch under its TMPDIR; bind it back if the masks above would hide it.
+  if [ -n "${BONGOS_CHECK_TOKEN:-}" ] && [ -d "${TMPDIR:-}" ]; then
+    case "$TMPDIR/" in "$HOME"/* | /tmp/*) mask+=(--bind "$TMPDIR" "$TMPDIR") ;; esac
+  fi
   # Fail before the sandbox if the software Vulkan driver is missing.
   [ "${BONGOS_REAL_GPU:-}" = 1 ] || find_lvp_icd >/dev/null
   command -v bwrap >/dev/null || { echo "bongos: bwrap is not installed; run script/bongos/setup-machine" >&2; exit 1; }
