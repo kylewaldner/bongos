@@ -1237,7 +1237,8 @@ async fn a_failing_check_gives_its_captured_output_to_later_nodes(cx: &mut TestA
         .unwrap_or_else(|| panic!("no failing_output in {result}"));
     assert!(output.contains("part 2 failed loudly"), "{output}");
     assert!(output.contains("suite"), "names the check: {output}");
-    assert!(output.contains("part-2.log"), "names the log: {output}");
+    assert!(output.contains("(part-2.log)"), "names the log: {output}");
+    assert!(!output.contains('/'), "no unreadable path: {output}");
 }
 
 /// A failed `tests` record whose parts 1 (passed) and 2 (failed) have logs in `folder`.
@@ -1286,7 +1287,8 @@ fn failing_output_is_the_tail_of_the_failed_parts_logs_only() {
     assert!(text.contains("the real error marker"), "{text}");
     assert!(!text.contains("part one is fine"), "{text}");
     assert!(text.contains("tests"), "{text}");
-    assert!(text.contains("part-2.log"), "{text}");
+    assert!(text.contains("(part-2.log)"), "{text}");
+    assert!(!text.contains(folder.path().to_str().unwrap()), "{text}");
 }
 
 #[test]
@@ -1340,6 +1342,31 @@ fn failing_output_is_copied_into_the_tree_outside_git_status() {
         std::fs::read_to_string(parent.join(".gitignore")).unwrap(),
         "*\n"
     );
+}
+
+#[test]
+fn failing_output_of_parallel_branches_and_passes_gets_distinct_files() {
+    let tree = TempDir::new().unwrap();
+    let keys = [
+        NodeKey::new("verify", 1).in_branch("plan", 0),
+        NodeKey::new("verify", 1).in_branch("plan", 1),
+        NodeKey::new("verify", 2).in_branch("plan", 0),
+        NodeKey::new("verify", 1),
+    ];
+    let mut files = Vec::new();
+    for (i, key) in keys.iter().enumerate() {
+        let mut out =
+            serde_json::json!({ "verdict": "fail", "failing_output": format!("text {i}") });
+        crate::workflow_node::save_failing_output(&mut out, tree.path(), key);
+        files.push(out["failing_output_file"].as_str().unwrap().to_string());
+    }
+    for (i, file) in files.iter().enumerate() {
+        assert_eq!(std::fs::read_to_string(file).unwrap(), format!("text {i}"));
+    }
+    let mut unique = files.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), keys.len(), "{files:?}");
 }
 
 #[test]

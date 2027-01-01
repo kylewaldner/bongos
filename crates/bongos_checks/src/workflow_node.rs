@@ -1787,7 +1787,8 @@ const FAILING_OUTPUT_BYTES: usize = 8192;
 const FAILING_OUTPUT_DIR: &str = ".bongos-check-output";
 
 /// The tail of the logs of the failing parts (every part when none is marked failed) of each
-/// failed check's record, each under a header naming the check, the part and the log's path.
+/// failed check's record, each under a header naming the check, the part and the log's file name
+/// (not its path: the engine's log folder is outside the agent's reach).
 fn failing_output_of(results: &[CheckResult], records: &[EvidenceRecord]) -> String {
     let mut text = String::new();
     let mut seen: Vec<&str> = Vec::new();
@@ -1820,10 +1821,10 @@ fn failing_output_of(results: &[CheckResult], records: &[EvidenceRecord]) -> Str
                 start += 1;
             }
             let cut = if start > 0 { "(cut)\n" } else { "" };
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
             let mut section = format!(
-                "--- {} part {n} ({}) ---\n{cut}{}",
+                "--- {} part {n} ({name}) ---\n{cut}{}",
                 record.check,
-                path.display(),
                 &log[start..]
             );
             if !section.ends_with('\n') {
@@ -1846,7 +1847,12 @@ pub fn save_failing_output(result: &mut Value, tree: &std::path::Path, key: &Nod
         return;
     };
     let dir = tree.join(FAILING_OUTPUT_DIR);
-    let file = dir.join(format!("{}.log", key.node));
+    // Node and fan names hold only [a-z0-9_-], so the name needs no escaping.
+    let mut name = key.node.clone();
+    for (fan, index) in &key.branch {
+        name.push_str(&format!("-{fan}-{index}"));
+    }
+    let file = dir.join(format!("{name}-p{}.log", key.pass));
     let written = std::fs::create_dir_all(&dir)
         .and_then(|()| std::fs::write(dir.join(".gitignore"), "*\n"))
         .and_then(|()| std::fs::write(&file, text));
