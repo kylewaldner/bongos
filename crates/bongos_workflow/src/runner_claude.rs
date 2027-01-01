@@ -59,7 +59,7 @@ use crate::mcp;
 use crate::process::{NodeProcess, ProcessRecord, group_alive, stop_all};
 use crate::runner_program::{SandboxProbe, os_sandbox_probe};
 use crate::runtime::{AgentEnd, Finish, LimitStop};
-use crate::supervisor::{Exit, exit_detail};
+use crate::supervisor::{Exit, TryRef, exit_detail};
 use crate::tool_policy::StepPolicy;
 
 /// The variables the runner sets for a node (D7). Feature 21 knows a workflow caller by
@@ -1243,13 +1243,13 @@ impl ClaudeRunner {
 
     /// Stops these tries (one shared grace period); they are never reported by
     /// [`ClaudeRunner::poll`].
-    pub fn stop(&mut self, tries: &[(String, NodeKey)]) {
+    pub fn stop(&mut self, tries: &[TryRef]) {
         let (stopped, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.tries)
             .into_iter()
             .partition(|(entry, _)| {
                 tries
                     .iter()
-                    .any(|(run, key)| *run == entry.run && *key == entry.key)
+                    .any(|t| t.run == entry.run && t.key == entry.key)
             });
         self.tries = kept;
         let mut processes: Vec<NodeProcess> = Vec::new();
@@ -1275,11 +1275,14 @@ impl ClaudeRunner {
         }
     }
 
-    /// The tries in flight, as `(run, key)`.
-    pub fn in_flight(&self) -> Vec<(String, NodeKey)> {
+    /// The tries in flight.
+    pub fn in_flight(&self) -> Vec<TryRef> {
         self.tries
             .iter()
-            .map(|(entry, _)| (entry.run.clone(), entry.key.clone()))
+            .map(|(entry, _)| TryRef {
+                run: entry.run.clone(),
+                key: entry.key.clone(),
+            })
             .collect()
     }
 

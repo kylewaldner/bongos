@@ -224,7 +224,10 @@ struct StopOnDrop {
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
-        self.runner.stop(&[(self.run.clone(), self.key.clone())]);
+        self.runner.stop(&[bongos_workflow::supervisor::TryRef {
+            run: self.run.clone(),
+            key: self.key.clone(),
+        }]);
     }
 }
 

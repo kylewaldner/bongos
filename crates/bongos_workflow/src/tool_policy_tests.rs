@@ -239,7 +239,10 @@ fn start_claude_under(
         &world.binding,
         &snapshot(world, cli, policy),
     );
-    kind.stop(&[(RUN.to_string(), key.clone())]);
+    kind.stop(&[crate::supervisor::TryRef {
+        run: RUN.to_string(),
+        key: key.clone(),
+    }]);
     started.map(|_| ())
 }
 
