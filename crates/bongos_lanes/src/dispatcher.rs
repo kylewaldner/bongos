@@ -430,6 +430,13 @@ pub trait JobEngine {
     fn run_failure(&self, _run: &str) -> Option<String> {
         None
     }
+    /// What the engine knows of the run's last failed end, for classifying the attempt: the
+    /// failure reason and detail, the declared failure name, and whether the run branch has a
+    /// commit of its own (`None` when unknown). `None` for a run that did not fail with a
+    /// recorded failure. By default the engine knows of none.
+    fn run_attempt_facts(&self, _run: &str) -> Option<bongos_pools_model::AttemptFacts> {
+        None
+    }
     /// The workflow definition the run runs. By default the engine knows of none.
     fn run_workflow(&self, _run: &str) -> Option<String> {
         None
@@ -572,6 +579,15 @@ impl JobEngine for WorkflowEngine {
             }),
             _ => None,
         }
+    }
+
+    fn run_attempt_facts(&self, run: &str) -> Option<bongos_pools_model::AttemptFacts> {
+        let failure = match self.lifecycle().state(run)?.ended.as_ref()? {
+            (EndState::Failed, Some(failure)) => failure.clone(),
+            _ => return None,
+        };
+        let changed = JobEngine::run_worktree(self, run).and_then(|work| own_commit(&work));
+        Some(attempt_facts(&failure, changed))
     }
 
     fn run_workflow(&self, run: &str) -> Option<String> {
@@ -812,6 +828,51 @@ pub enum StartRefusal {
     HostedNeedsOnlyKind(String),
     #[error("only-kind \"{0}\" is not a kind of the lane table")]
     UnknownOnlyKind(String),
+}
+
+/// What a recorded failure tells of an attempt: its reason and detail, the declared failure name
+/// (the detail of a `ProgramDeclared` failure), and whether the run branch has a commit of its own.
+pub(crate) fn attempt_facts(
+    failure: &bongos_workflow_model::Failure,
+    changed: Option<bool>,
+) -> bongos_pools_model::AttemptFacts {
+    bongos_pools_model::AttemptFacts {
+        reason: failure.reason,
+        detail: failure.detail.clone(),
+        declared: (failure.reason == bongos_workflow_model::FailureReason::ProgramDeclared)
+            .then(|| failure.detail.clone()),
+        changed,
+    }
+}
+
+/// Whether `git rev-list --count` said the run branch has commits no other branch has.
+pub(crate) fn own_commit_count(said: &str) -> Option<bool> {
+    said.trim().parse::<u64>().ok().map(|count| count > 0)
+}
+
+/// Whether the run branch of `work` has a commit of its own: one that no other branch, local or
+/// remote, has (the branch is cut from its base, so that is what it added since). `None` when git
+/// cannot tell.
+fn own_commit(work: &bongos_work_engine::branch_sync::RunWork) -> Option<bool> {
+    let branch = work.run_branch.as_str();
+    let own_ref = format!("--exclude={branch}");
+    let remote_copy = format!("--exclude=*/{branch}");
+    let said = futures::executor::block_on(bongos_workflow::worktrees::Git::new("git").run(
+        &work.worktree,
+        &[
+            "rev-list",
+            "--count",
+            branch,
+            "--not",
+            &own_ref,
+            "--branches",
+            &remote_copy,
+            "--remotes",
+            "--",
+        ],
+    ))
+    .ok()?;
+    own_commit_count(&said)
 }
 
 /// The problems of a refusal, each with its hint, one after another.
