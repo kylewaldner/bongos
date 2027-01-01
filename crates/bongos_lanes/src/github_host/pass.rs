@@ -53,7 +53,7 @@ pub(crate) fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Ta
         }
         let read = read?;
         let forge = GhForge::new();
-        let call = actions_call();
+        let call = ambient_actions_options();
         let slug = workflow_repository(&loaded)
             .context("the repository the workflows run in is not known (GITHUB_REPOSITORY)")?;
         let kinds: Vec<String> = loaded
@@ -126,12 +126,7 @@ pub(crate) fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Ta
                 .plan
                 .repositories
                 .iter()
-                .map(|repository| Repository {
-                    name: repository.name.clone(),
-                    url: repository.url.clone(),
-                    token_variable: repository.token.clone(),
-                    keep: Vec::new(),
-                })
+                .map(|repository| Repository::for_plan(repository, Vec::new()))
                 .collect(),
             self_healing: loaded.hosted.self_healing.clone(),
             unattended_approvals: loaded.hosted.approvals.unattended,

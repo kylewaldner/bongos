@@ -116,3 +116,43 @@ fn the_actions_options_take_the_actions_token_else_the_job_token() {
     let other = [("GH_TOKEN", "v-gh")];
     assert!(actions_token(&lookup(&other)).is_none());
 }
+
+/// The rule the dispatcher's process-environment reader used before it took the shared one: the
+/// Actions variable, else the job's, skipping empty values; with neither, the default options.
+fn reference_options(env: &dyn Fn(&str) -> Option<String>) -> CallOptions {
+    ["ACTIONS_API_TOKEN", "GITHUB_TOKEN"]
+        .iter()
+        .find_map(|name| env(name).filter(|value| !value.is_empty()))
+        .map(|token| CallOptions::with_token(bongos_forge::Token::new(token)))
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_actions_options_agree_with_the_earlier_process_reader_over_every_lookup() {
+    let table: [(&[(&str, &str)], Option<&str>); 6] = [
+        (&[], None),
+        (&[("ACTIONS_API_TOKEN", "v-actions")], Some("v-actions")),
+        (&[("GITHUB_TOKEN", "v-job")], Some("v-job")),
+        (
+            &[("ACTIONS_API_TOKEN", "v-actions"), ("GITHUB_TOKEN", "v-job")],
+            Some("v-actions"),
+        ),
+        (
+            &[("ACTIONS_API_TOKEN", ""), ("GITHUB_TOKEN", "v-job")],
+            Some("v-job"),
+        ),
+        (&[("ACTIONS_API_TOKEN", ""), ("GITHUB_TOKEN", "")], None),
+    ];
+    for (pairs, expected) in table {
+        let env = lookup(pairs);
+        let options = actions_options(&env);
+        assert_eq!(options, reference_options(&env), "{pairs:?}");
+        assert_eq!(
+            options.token.map(|token| token.expose().to_string()),
+            expected.map(str::to_string),
+            "{pairs:?}"
+        );
+    }
+    // Neither variable set: the provider's own sign-in.
+    assert_eq!(actions_options(&lookup(&[])), CallOptions::default());
+}

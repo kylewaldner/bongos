@@ -11,7 +11,7 @@ use bongos_hosted::dispatch::{
 use bongos_hosted::github_words::{LiveCounts, requirements_list};
 use bongos_hosted_model::dispatch::workflow_file;
 use bongos_lanes::github_host::{
-    HostedView, PlanSettings, actions_call, fan_cap, held_view_of, in_transaction, load,
+    HostedView, PlanSettings, fan_cap, held_view_of, in_transaction, load,
     planned_kinds, read_hosted_view, read_status_records, workflow_repository,
 };
 use bongos_project_repo::{ProjectRepo, fresh_read_provenance};
@@ -142,7 +142,7 @@ impl HostedSource for RepoSource {
         workflows.push(TIMER_WORKFLOW.to_string());
         drop(loaded);
         let forge = &self.forge;
-        let call = actions_call();
+        let call = crate::seam::process_actions_options();
         let runs = workflows
             .into_iter()
             .map(

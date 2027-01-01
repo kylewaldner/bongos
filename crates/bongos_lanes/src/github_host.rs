@@ -120,7 +120,8 @@ pub use job_verbs::{
 pub(crate) use pass::*;
 pub(crate) use pass_queues::*;
 pub(crate) use pass_seams::*;
-pub use pass_seams::{actions_call, workflow_repository};
+pub(crate) use pass_seams::ambient_actions_options;
+pub use pass_seams::workflow_repository;
 pub use plan::{
     PlanBuildError, api_limits, fan_cap, held_read, held_view_of, live_counts, load, load_at,
     max_pause_minutes, plan_from_files, planned_kinds, read_status_records,

@@ -166,7 +166,7 @@ pub async fn read_hosted_view(repo: &ProjectRepo, settings: PlanSettings) -> Res
     let runs = match workflow_repository(&loaded) {
         Some(slug) => lane_runs_listed(
             &GhForge::new(),
-            &actions_call(),
+            &ambient_actions_options(),
             &slug,
             &kinds,
             !loaded.plan.warm.is_empty(),
