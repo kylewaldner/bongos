@@ -1273,7 +1273,12 @@ fn remote_pulls(
 }
 
 fn status_answers(bench: &LaneBench) -> usize {
-    bench.lanes.status().expect("the status answers").lanes.len()
+    bench
+        .lanes
+        .status()
+        .expect("the status answers")
+        .lanes
+        .len()
 }
 
 fn holders(remote: &FakeRemote) -> Vec<Option<String>> {
@@ -1302,7 +1307,11 @@ async fn an_idle_lanes_pass_does_not_wait_on_a_held_queue_read(cx: &mut TestAppC
     let open = remote.gate_next_read_of(queue_key("fixes").unwrap(), &cx.background_executor);
     crate::queue_ends_tests::pick_now(&dispatcher, cx);
 
-    assert_eq!(status_answers(&bench), 1, "the status answers while the read is held");
+    assert_eq!(
+        status_answers(&bench),
+        1,
+        "the status answers while the read is held"
+    );
     open.send(()).unwrap();
     cx.run_until_parked();
     assert!(remote.reads_of(&queue_key("fixes").unwrap()) > reads);
@@ -1326,8 +1335,15 @@ async fn a_held_take_swap_leaves_the_status_answering_and_lands_once(cx: &mut Te
     let open = remote.gate_next_swap(&cx.background_executor);
     crate::queue_ends_tests::pick_now(&dispatcher, cx);
 
-    assert_eq!(status_answers(&bench), 1, "the status answers while the take is held");
-    assert!(bench.engine.requests().is_empty(), "no job before the take lands");
+    assert_eq!(
+        status_answers(&bench),
+        1,
+        "the status answers while the take is held"
+    );
+    assert!(
+        bench.engine.requests().is_empty(),
+        "no job before the take lands"
+    );
     open.send(()).unwrap();
     cx.run_until_parked();
 
@@ -1370,7 +1386,11 @@ async fn two_lanes_taking_at_once_never_both_claim_the_item(cx: &mut TestAppCont
     });
     let _started = task.await.unwrap();
     cx.run_until_parked();
-    assert_eq!(status_answers(&bench), 2, "the status answers while a take is held");
+    assert_eq!(
+        status_answers(&bench),
+        2,
+        "the status answers while a take is held"
+    );
     open.send(()).unwrap();
     cx.run_until_parked();
 
@@ -1405,7 +1425,11 @@ async fn a_jobs_end_does_not_wait_on_a_held_settle_swap(cx: &mut TestAppContext)
     });
     cx.run_until_parked();
 
-    assert_eq!(status_answers(&bench), 1, "the status answers while the settle is held");
+    assert_eq!(
+        status_answers(&bench),
+        1,
+        "the status answers while the settle is held"
+    );
     open.send(()).unwrap();
     cx.run_until_parked();
     let record = record(&remote).unwrap();
