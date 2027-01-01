@@ -43,6 +43,7 @@ pub mod group_jobs;
 mod hooks;
 mod host;
 mod hosted_progress;
+pub mod hosted_support;
 pub mod hosted_write_filter;
 mod job_trees;
 mod lane_control;

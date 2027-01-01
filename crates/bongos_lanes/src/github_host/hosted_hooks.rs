@@ -254,16 +254,16 @@ impl Default for StopTriggersHook {
 pub type ChangedRecordsHook = Rc<dyn Fn(&App) -> bool>;
 
 #[derive(Default)]
-pub(crate) struct HostedHooks {
+struct HostedHooks {
     stop_triggers: StopTriggersHook,
     observers: Vec<HostedSettingsObserver>,
-    pub(crate) preflight: Option<RunnerPreflight>,
-    pub(crate) verify: Option<RunnerVerify>,
-    pub(crate) pass_triggers: Option<PassTriggersFactory>,
-    pub(crate) pass_holds: Option<PassHoldsFactory>,
-    pub(crate) item_give_back: Option<ItemGiveBackFactory>,
-    pub(crate) pass_queues: Option<PassQueuesFactory>,
-    pub(crate) pass_watch: Option<PassWatchFactory>,
+    preflight: Option<RunnerPreflight>,
+    verify: Option<RunnerVerify>,
+    pass_triggers: Option<PassTriggersFactory>,
+    pass_holds: Option<PassHoldsFactory>,
+    item_give_back: Option<ItemGiveBackFactory>,
+    pass_queues: Option<PassQueuesFactory>,
+    pass_watch: Option<PassWatchFactory>,
     stop_sink: Option<StopSinkFactory>,
     heal_budget: Option<HealBudgetFactory>,
     healing_probe: Option<HealingProbe>,
@@ -271,10 +271,52 @@ pub(crate) struct HostedHooks {
     /// The hosted settings last told to the observers, by project id.
     last: HashMap<String, Option<HostedSettings>>,
     /// The projects whose hosted settings are re-read on every repository event.
-    pub(crate) watched: BTreeSet<String>,
+    watched: BTreeSet<String>,
 }
 
 impl Global for HostedHooks {}
+
+/// What `github preflight` runs, when one is set.
+pub fn preflight_hook(cx: &App) -> Option<RunnerPreflight> {
+    cx.try_global::<HostedHooks>()?.preflight.clone()
+}
+
+/// What the profile check of `github verify-job` runs, when one is set.
+pub fn verify_hook(cx: &App) -> Option<RunnerVerify> {
+    cx.try_global::<HostedHooks>()?.verify.clone()
+}
+
+/// What builds the trigger step of the dispatcher pass, when one is set.
+pub fn pass_triggers_hook(cx: &App) -> Option<PassTriggersFactory> {
+    cx.try_global::<HostedHooks>()?.pass_triggers.clone()
+}
+
+/// What builds the dead-hold step of the dispatcher pass, when one is set.
+pub fn pass_holds_hook(cx: &App) -> Option<PassHoldsFactory> {
+    cx.try_global::<HostedHooks>()?.pass_holds.clone()
+}
+
+/// What builds the queue-item give-back of the dispatcher pass, when one is set.
+pub fn item_give_back_hook(cx: &App) -> Option<ItemGiveBackFactory> {
+    cx.try_global::<HostedHooks>()?.item_give_back.clone()
+}
+
+/// What names the queues the dispatcher pass reads, when one is set.
+pub fn pass_queues_hook(cx: &App) -> Option<PassQueuesFactory> {
+    cx.try_global::<HostedHooks>()?.pass_queues.clone()
+}
+
+/// What builds the watchers step of the dispatcher pass, when one is set.
+pub fn pass_watch_hook(cx: &App) -> Option<PassWatchFactory> {
+    cx.try_global::<HostedHooks>()?.pass_watch.clone()
+}
+
+/// Marks `project` as watched; `false` when it already was.
+pub fn watch_once(project: &str, cx: &mut App) -> bool {
+    cx.default_global::<HostedHooks>()
+        .watched
+        .insert(project.to_string())
+}
 
 /// Adds an observer of the hosted settings (the profile crate sets the engine-only secrets).
 pub fn on_hosted_settings(observer: HostedSettingsObserver, cx: &mut App) {
@@ -408,7 +450,7 @@ pub fn last_hosted_settings(project: &str, cx: &App) -> Option<HostedSettings> {
 }
 
 /// Tells the observers `settings` of `project` when they differ from the last told.
-pub(crate) fn hosted_settings_read(project: &str, settings: Option<HostedSettings>, cx: &mut App) {
+pub fn hosted_settings_read(project: &str, settings: Option<HostedSettings>, cx: &mut App) {
     let hooks = cx.default_global::<HostedHooks>();
     if hooks.last.get(project) == Some(&settings) {
         return;

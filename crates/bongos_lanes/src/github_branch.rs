@@ -64,7 +64,7 @@ use serde_json::{Value, json};
 use settings::Settings as _;
 
 use crate::github_host::{PassState, in_transaction, load};
-use crate::profile::LaneProfiles;
+use crate::hosted_support::LaneProfiles;
 
 /// The folder of the state directory that holds the branch jobs' work directories.
 const WORK_DIR: &str = "fan-branches";
@@ -116,7 +116,7 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
         Ok(job) => job,
         Err(error) => return Task::ready(Err(error)),
     };
-    let remote = crate::host::remote_authority(&repo, cx);
+    let remote = crate::hosted_support::remote_authority(&repo, cx);
     let engine = WorkflowEngine::ensure(cx);
     let profiles = LaneProfiles::source(cx);
     let definitions_dir = WorkflowsSettings::get_global(cx).definitions_dir.clone();

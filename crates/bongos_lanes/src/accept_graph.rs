@@ -54,11 +54,7 @@ pub async fn lane_table_at(repo: &ProjectRepo, commit: &str) -> Result<Option<St
 }
 
 /// The text of the file at `path` in `commit`, `None` when it has none.
-pub(crate) async fn file_at(
-    repo: &ProjectRepo,
-    commit: &str,
-    path: &str,
-) -> Result<Option<String>> {
+pub async fn file_at(repo: &ProjectRepo, commit: &str, path: &str) -> Result<Option<String>> {
     let repository = &repo.location().repository;
     let listed = repo
         .git()
