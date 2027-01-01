@@ -510,6 +510,10 @@ fn build_wrapped_bwrap_args(
         && !permissions.allow_fs_write
         && bridge_path.is_absolute()
         && bridge_path.exists()
+        && bridge_path.starts_with("/tmp")
+        && !writable_dirs
+            .iter()
+            .any(|directory| bridge_path.starts_with(directory))
     {
         masks.push(bridge_path);
     }
@@ -1069,7 +1073,7 @@ mod tests {
 
     #[test]
     fn test_wrap_invocation_binds_bridge_program_after_tmpfs() {
-        let directory = tempfile::tempdir().expect("temp dir");
+        let directory = tempfile::tempdir_in("/tmp").expect("temp dir");
         let bridge = directory.path().join("bridge-bin");
         std::fs::write(&bridge, b"bridge").expect("write bridge");
         let bridge_str = bridge
@@ -1115,6 +1119,39 @@ mod tests {
             let args = build(network);
             assert!(!args.contains(&bridge_str));
         }
+    }
+
+    #[test]
+    fn test_wrap_invocation_does_not_bind_bridge_inside_writable_dir() {
+        let directory = tempfile::tempdir_in("/tmp").expect("temp dir");
+        let bridge = directory.path().join("bridge-bin");
+        std::fs::write(&bridge, b"bridge").expect("write bridge");
+        let bridge_arg = bridge.to_string_lossy().into_owned();
+        let socket = PathBuf::from("/tmp/bongos-proxy.sock");
+
+        let args = build_wrapped_bwrap_args(
+            &bridge_arg,
+            SandboxPermissions {
+                network: NetworkAccess::LocalhostPort(8080),
+                allow_fs_write: false,
+            },
+            &[directory.path()],
+            &[],
+            &[],
+            &[],
+            &[],
+            None,
+            "/bin/sh",
+            &[],
+            Some(socket.as_path()),
+        )
+        .expect("args");
+
+        assert!(
+            !args
+                .windows(3)
+                .any(|w| w[0] == "--ro-bind" && w[1] == bridge_arg && w[2] == bridge_arg)
+        );
     }
 
     fn build_wrapped_args_for_test(
