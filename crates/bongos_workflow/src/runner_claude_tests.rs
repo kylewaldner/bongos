@@ -31,11 +31,12 @@ use crate::launch_extras::{
 use crate::node_env::{PASSED_ENV, confined_env};
 use crate::process::ProcessRecord;
 use crate::runner_claude::{
-    AgentDefaults, ClaudeCli, ClaudeNode, ClaudeRunner, ENV_NAMES, Exit, NodeCaps, RESULT_FILE,
-    Session, WorkAheadHook, classify, launch_env,
+    AgentDefaults, ClaudeCli, ClaudeNode, ClaudeRunner, ENV_NAMES, NodeCaps, RESULT_FILE, Session,
+    WorkAheadHook, classify, launch_env,
 };
 use crate::runner_program::{SandboxProbe, os_sandbox_probe};
 use crate::runtime::{Finish, RunSpec, Runner, Runtime};
+use crate::supervisor::Exit;
 
 const FAKE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

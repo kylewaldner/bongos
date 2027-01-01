@@ -24,9 +24,10 @@ use crate::consent::tests::{
 use crate::lifecycle::{BY_PERSON, RunStatus, StartRequest};
 use crate::program_tests::{self, Fixture};
 use crate::runner_claude_tests::{definition, failure, key, run_one};
-use crate::runner_program::{DenialLog, Exit, ResultFile};
+use crate::runner_program::{DenialLog, ResultFile};
 use crate::runtime::fake::NO_SANDBOX_REASON;
 use crate::sandbox_switch::tests::{PROJECT, REFUSING, judge, needs};
+use crate::supervisor::Exit;
 
 #[test]
 fn no_sandbox_asks_once_per_run_and_the_grant_is_only_in_memory() {
