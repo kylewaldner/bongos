@@ -134,7 +134,10 @@ fn the_actions_options_agree_with_the_earlier_process_reader_over_every_lookup()
         (&[("ACTIONS_API_TOKEN", "v-actions")], Some("v-actions")),
         (&[("GITHUB_TOKEN", "v-job")], Some("v-job")),
         (
-            &[("ACTIONS_API_TOKEN", "v-actions"), ("GITHUB_TOKEN", "v-job")],
+            &[
+                ("ACTIONS_API_TOKEN", "v-actions"),
+                ("GITHUB_TOKEN", "v-job"),
+            ],
             Some("v-actions"),
         ),
         (
