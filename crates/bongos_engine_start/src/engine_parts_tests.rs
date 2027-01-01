@@ -413,6 +413,7 @@ const PART_CALLS: &[&str] = &[
     "bongos_work::init(",
     "bongos_workflow::init(",
     "bongos_mcp::init",
+    "bongos_mcp::start(",
     "bongos_checks::init(",
     "bongos_lanes::init(",
     "bongos_notify::init(",

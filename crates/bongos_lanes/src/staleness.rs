@@ -118,11 +118,12 @@ pub fn run_staleness_script(
         Ok(program) => program,
         Err(error) => return Task::ready(Err(error)),
     };
-    let env = staleness_env(
-        std::env::vars(),
-        &check.env,
-        &bongos_workflow::repo_access::declared(),
-    );
+    // The declared repositories the engine's wiring holds; none before the workflow engine's
+    // registrations made it.
+    let declared = bongos_workflow::EngineExtensions::try_read(cx)
+        .map(|extensions| extensions.wiring.declared())
+        .unwrap_or_default();
+    let env = staleness_env(std::env::vars(), &check.env, &declared);
     let mut command = util::command::new_command(&program);
     command
         .arg(&check.task.0)

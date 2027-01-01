@@ -3712,6 +3712,7 @@ impl<R: Runner> Runtime<R> {
         // Every node start reads the grants afresh, so the nodes of one run may differ; its
         // binding is handed on with them.
         let token_grants = self.token_grants_for(&self.runs[index].id);
+        let wiring = &*self.wiring;
         let run = &mut self.runs[index];
         let node_binding = match token_grants {
             TokenGrants::Off => None,
@@ -3727,7 +3728,7 @@ impl<R: Runner> Runtime<R> {
                 .as_ref()
                 .or(run.binding.as_ref())
                 .filter(|_| builtin.is_some())?;
-            crate::token_policy::node_edits_for(binding, &run.definition, &key.node)
+            crate::token_policy::node_edits_for(binding, &run.definition, &key.node, wiring)
                 .err()
                 .map(|refusal| refusal.failure(&key))
         });

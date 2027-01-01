@@ -108,16 +108,21 @@ fn points_names_every_field_in_order_and_a_fresh_one_is_empty(cx: &mut TestAppCo
 
     cx.update(|cx| {
         init_workflows(cx);
-        // Init registers the shipped built-in nodes, and the gates register their observer of the
-        // engine's events while it starts up.
+        // Init registers the shipped built-in nodes; while the engine starts up the token
+        // preflight registers its start check and the gates their observer of its events.
         let held: Vec<_> = EngineExtensions::read(cx)
             .points()
             .into_iter()
             .filter(|(_, len)| *len != 0)
             .collect();
         let names: Vec<_> = held.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, ["builtin_nodes", "observers"], "{held:?}");
-        assert_eq!(held[1], ("observers", 1));
+        assert_eq!(
+            names,
+            ["start_preflights", "builtin_nodes", "observers"],
+            "{held:?}"
+        );
+        assert_eq!(held[0], ("start_preflights", 1));
+        assert_eq!(held[2], ("observers", 1));
     });
 }
 

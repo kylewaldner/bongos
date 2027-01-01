@@ -36,6 +36,9 @@ LAZY_HOOKS = "static H: std::sync::LazyLock<RwLock<FooHooks>> = LazyLock::new(De
 MULTI_LINE = "pub static REG: parking_lot::Mutex<\n    Vec<Item>,\n> =\n    parking_lot::Mutex::new(Vec::new());\n"
 THREAD_LOCAL = "thread_local! {\n    static X: RefCell<Vec<u8>> = RefCell::new(Vec::new());\n    static Y: Mutex<Vec<u8>> = Mutex::new(Vec::new());\n}\n"
 PLAIN_STATIC = "static N: Mutex<u32> = Mutex::new(0);\nstatic NAMES: &[&str] = &[];\n"
+ALIASED = "type Hook = Arc<dyn Fn() + Send>;\ntype Hooks = Vec<Hook>;\nstatic H: RwLock<Option<Hook>> = RwLock::new(None);\nstatic V: RwLock<Hooks> = RwLock::new(Vec::new());\n"
+ALIASED_WRAPPER = "type Shared = Mutex<Vec<u8>>;\nstatic S: Shared = Mutex::new(Vec::new());\n"
+ALIASED_PLAIN = "type Count = u32;\nstatic N: Mutex<Count> = Mutex::new(0);\n"
 CFG_TEST_MOD = "fn f() {}\n#[cfg(test)]\nmod tests {\n    impl Global for T {}\n    static X: Mutex<Vec<u8>> = Mutex::new(Vec::new());\n    fn g() { if true { } }\n}\n"
 AFTER_CFG_TEST = CFG_TEST_MOD + "impl Global for Real {}\n"
 
@@ -95,6 +98,15 @@ class EngineWiringTest(unittest.TestCase):
         for source in (MUTEX_VEC, ONCE_DYN, LAZY_HOOKS, MULTI_LINE):
             with self.subTest(source=source):
                 self.assert_fails(source, "static_registries")
+
+    def test_aliased_static_registries_count(self):
+        tree = self.tree()
+        tree.write("foo/src/lib.rs", ALIASED)
+        code, out = tree.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("foo static_registries 0 -> 2", out)
+        self.assert_fails(ALIASED_WRAPPER, "static_registries")
+        self.assert_passes(ALIASED_PLAIN)
 
     def test_test_files_pass(self):
         for rel in ("src/foo_tests.rs", "src/tests.rs", "tests/x.rs", "src/tests/x.rs", "src/test_support.rs"):

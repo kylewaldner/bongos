@@ -89,6 +89,17 @@ pub fn withhold_from_checks(names: impl IntoIterator<Item = String>) {
         .extend(names.into_iter().filter(|name| !name.is_empty()));
 }
 
+/// Removes `names` from the variables withheld from the processes of profile checks, as a test
+/// that withheld them puts the process back.
+pub fn stop_withholding_from_checks(names: &[String]) {
+    let mut withheld = WITHHELD_FROM_CHECKS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    for name in names {
+        withheld.remove(name);
+    }
+}
+
 /// The variables withheld from the processes of profile checks ([`withhold_from_checks`]).
 pub fn withheld_from_checks() -> Vec<String> {
     WITHHELD_FROM_CHECKS
@@ -156,28 +167,18 @@ fn follow_checkouts(
         let open = bongos_work::OpenProjectRepos::global(cx);
         let open_ships = open.clone();
         let open_named = open.clone();
-        // The wiring's copy serves the engine's nodes; the process's copy serves the readers of
-        // scoped tokens that hold no wiring.
-        let open_both = open.clone();
-        let open_ships_both = open_ships.clone();
         wiring.set_open_declared(move || open_declared_access(&open));
         wiring.set_open_ships(move || open_declared_ships(&open_ships));
-        crate::repo_access::set_open_declared(move || open_declared_access(&open_both));
-        crate::repo_access::set_open_ships(move || open_declared_ships(&open_ships_both));
-        crate::repo_access::set_open_named(move || with_named_tokens(&open_named.list()));
+        wiring.set_open_named(move || with_named_tokens(&open_named.list()));
         wiring.set_declared(declared_access(cx));
         wiring.set_ships(repository_ships(cx));
-        crate::repo_access::set_declared(declared_access(cx));
-        crate::repo_access::set_ships(repository_ships(cx));
-        crate::repo_access::set_named(listed_with_named_tokens(cx));
+        wiring.set_named(listed_with_named_tokens(cx));
         let wiring = wiring.clone();
         cx.observe_global::<::settings::SettingsStore>(move |cx| {
             *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
             wiring.set_declared(declared_access(cx));
             wiring.set_ships(repository_ships(cx));
-            crate::repo_access::set_declared(declared_access(cx));
-            crate::repo_access::set_ships(repository_ships(cx));
-            crate::repo_access::set_named(listed_with_named_tokens(cx));
+            wiring.set_named(listed_with_named_tokens(cx));
         })
         .detach();
     }
@@ -931,8 +932,9 @@ impl WaitNode {
         }
         // The node's chosen token of the task repository; a token the run does not hold fails
         // the node before any pass starts.
-        let tokens = crate::token_policy::node_edits_for(binding, start.definition, &key.node)
-            .map_err(|refusal| refusal.failure(key))?;
+        let tokens =
+            crate::token_policy::node_edits_for(binding, start.definition, &key.node, &self.wiring)
+                .map_err(|refusal| refusal.failure(key))?;
         // While `workflows.scoped_tokens` is on, `with.env` passes no token but that one.
         let grants = &binding.setup.token_grants;
         let declared_access = match grants {
