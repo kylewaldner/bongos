@@ -25,7 +25,6 @@ MESSAGE = re.compile(r"\"message\"\s*:\s*\"(?:hello|request)\"")
 VERB_READ = re.compile(r"(?:payload\w*|\[\"payload\"\])\[\"verb\"\]\s*(?:\.as_str|==|!=)")
 # (file, lines) allowed to read a verb: lines None means the whole file.
 VERB_ALLOWED = {
-    "crates/bongos_lanes/src/github_host.rs": None,
     "crates/bongos_authority/src/headless.rs": {279, 290},
 }
 
