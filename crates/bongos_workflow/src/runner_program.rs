@@ -82,8 +82,9 @@ use bongos_workflow_model::{
 use sandbox::{CommandAndArgs, Sandbox, SandboxNetPolicy, SandboxPolicy};
 use serde_json::{Value, json};
 
+use crate::node_env::{NodeEnv, node_env};
 use crate::process::{NodeProcess, ProcessRecord, group_alive, stop_all};
-use crate::runner_claude::{NodeEnv, STDERR_TAIL, minutes, node_env, read_tail};
+use crate::runner_claude::{STDERR_TAIL, minutes, read_tail};
 use crate::runtime::Finish;
 
 /// The shim every program runs under, embedded and written into each try directory.

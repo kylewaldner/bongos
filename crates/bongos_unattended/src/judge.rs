@@ -13,7 +13,7 @@ use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 
 use bongos_unattended_model::secrets::{self, PatternList, SecretPatterns};
-use bongos_workflow::runner_claude::PASSED_ENV;
+use bongos_workflow::node_env::PASSED_ENV;
 use bongos_workflow::{
     JudgeStep, ProcessOutput, ProcessRequest, RunEndChecks, RunJudge, RunRef, WorkflowEngine,
 };

@@ -25,7 +25,8 @@ use bongos_unattended_model::usage::{
     self, LimitRecord, PROBE_PROMPT, UsageSchedule, UsageStep, noted, probed, rfc3339, step,
     wait_text,
 };
-use bongos_workflow::runner_claude::{PASSED_ENV, RUNNER_NAME};
+use bongos_workflow::node_env::PASSED_ENV;
+use bongos_workflow::runner_claude::RUNNER_NAME;
 use bongos_workflow::{
     EnvironmentProbe, EnvironmentProbes, NodeGo, NodeStartGate, Recheck, WaitDue, WorkflowEngine,
 };
