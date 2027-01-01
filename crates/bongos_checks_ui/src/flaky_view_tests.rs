@@ -134,6 +134,7 @@ impl QueueSource for HeldQueue {
                 items: seqs.into_iter().map(queue_item).collect(),
                 max_attempts: 3,
                 reasons: BTreeMap::new(),
+                retry_rounds: None,
             })
         })
     }
