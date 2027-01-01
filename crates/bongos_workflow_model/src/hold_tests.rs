@@ -140,6 +140,8 @@ fn attention_and_lifecycle_folds_match_the_copies() {
             reference::lifecycle(&state),
             "{state:?}"
         );
+        assert_eq!(state.attention(), reference::attention(&state), "{state:?}");
+        assert_eq!(state.lifecycle(), reference::lifecycle(&state), "{state:?}");
     }
 }
 
