@@ -275,7 +275,9 @@ fn sync_registration(cx: &mut App) {
         &CheckSettings::empty().with(ENABLED_KEY, enabled.into()),
     );
     DefinitionFolders::register_all(&rules, cx);
-    LandingChecks::register(Arc::new(PoolReferences), cx);
+    let wiring =
+        bongos_workflow::EngineExtensions::update(cx, |extensions| extensions.wiring.clone());
+    LandingChecks::register(Arc::new(PoolReferences::new(wiring)), cx);
     let goals = TaskGoals::default();
     let checks = PoolsForChecks::new();
     let check_goals = goals.clone();
@@ -662,7 +664,16 @@ pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
 
 /// The `pool-references` landing check (`InQueue`): [`reference_problems`] over the change's
 /// definitions, each problem one line naming its file and line.
-pub struct PoolReferences;
+pub struct PoolReferences {
+    wiring: Arc<bongos_workflow::EngineWiring>,
+}
+
+impl PoolReferences {
+    /// The check reading the workflow folders of the engine of `wiring`.
+    pub fn new(wiring: Arc<bongos_workflow::EngineWiring>) -> Self {
+        Self { wiring }
+    }
+}
 
 impl LandingCheck for PoolReferences {
     fn name(&self) -> &str {
@@ -675,7 +686,7 @@ impl LandingCheck for PoolReferences {
 
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
         let definitions = input.root.join(DEFINITIONS_DIR);
-        let other_layers = bongos_workflow::landing::resolver_dirs();
+        let other_layers = self.wiring.resolver_dirs();
         async move {
             if !enabled() {
                 return CheckOutcome::Pass;
@@ -705,8 +716,8 @@ pub fn reference_outcome(files: &TreeFiles, other: OtherWorkflows) -> CheckOutco
 /// that a `pulls` entry or a trigger runs with no task), as errors on their lines. It is added to
 /// a rule set only while `pools.enabled` is on ([`contribute`]), and reads the project's
 /// definitions through `source`; a source with no `project.toml` is not a project's, so a user's
-/// or shipped workflow reports nothing. The workflows outside the project are the folders the
-/// engine set ([`bongos_workflow::landing::resolver_dirs`]); see
+/// or shipped workflow reports nothing. It reads no other layers (the folders the engine set are
+/// [`bongos_workflow::EngineWiring::resolver_dirs`]); see
 /// [`workflow_reference_diagnostics_over`] to give them.
 pub fn workflow_reference_diagnostics(
     definition: &Definition,
@@ -715,9 +726,8 @@ pub fn workflow_reference_diagnostics(
     if source.read(PROJECT_FILE).is_err() {
         return Vec::new();
     }
-    let other = bongos_workflow::landing::resolver_dirs()
-        .map_or(OtherWorkflows::Unknown, OtherWorkflows::Layers);
-    workflow_reference_diagnostics_over(definition, source, other)
+    // A hook is a plain function with no engine in hand, so it reads no other layers.
+    workflow_reference_diagnostics_over(definition, source, OtherWorkflows::Unknown)
 }
 
 /// [`workflow_reference_diagnostics`] with the workflows outside the project given as `other`,

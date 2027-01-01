@@ -208,11 +208,16 @@ fn register_approval(cx: &mut App) {
 /// `[rebalance]` tables and lane table, the same in every app ([`review_checks`],
 /// [`rebalance_check`]).
 fn register_landing_checks(cx: &mut App) {
-    LandingChecks::register(Arc::new(review_checks::GraphReview), cx);
+    let wiring =
+        bongos_workflow::EngineExtensions::update(cx, |extensions| extensions.wiring.clone());
+    LandingChecks::register(
+        Arc::new(review_checks::GraphReview::new(wiring.clone())),
+        cx,
+    );
     LandingChecks::register(Arc::new(review_checks::GraphSettingsCheck), cx);
     let projects = bongos_work_engine::project_repos::OpenProjectRepos::global(cx);
     LandingChecks::register_amending(
-        Arc::new(rebalance_check::RebalanceCheck::over(projects)),
+        Arc::new(rebalance_check::RebalanceCheck::over(projects).with_wiring(wiring)),
         cx,
     );
 }

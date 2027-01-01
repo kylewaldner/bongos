@@ -10,6 +10,8 @@ use bongos_workflow_model::RunState;
 use bongos_workflow_model::unsandboxed::{self, AllowedBy};
 use chrono::{DateTime, SecondsFormat, Utc};
 
+use crate::extensions::EngineWiring;
+
 /// A person's yes to one run going without the OS sandbox: when (RFC 3339) and who.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grant {
@@ -72,26 +74,31 @@ impl RunConsentStore for InMemoryRunConsents {
     }
 }
 
-static INSTALLED: RwLock<Option<Arc<dyn RunConsentStore>>> = RwLock::new(None);
+/// The store a new runtime takes in place of its own [`InMemoryRunConsents`], held by the
+/// engine's wiring. Nothing in this crate installs one: it is the seam for a later store that
+/// also answers a policy's per-run rules. A runtime made before the call keeps the store it has.
+#[derive(Default)]
+pub struct ConsentState {
+    installed: RwLock<Option<Arc<dyn RunConsentStore>>>,
+}
 
-/// The store a new runtime takes in place of its own [`InMemoryRunConsents`]. Nothing in this
-/// crate installs one: it is the seam for a later store that also answers a policy's per-run
-/// rules, and a test sets a runtime's store with `Runtime::set_consents` instead, since this one
-/// is process-wide. A runtime made before the call keeps the store it has.
-pub struct RunConsents;
-
-impl RunConsents {
-    pub fn set(store: Option<Arc<dyn RunConsentStore>>) {
-        *INSTALLED.write().unwrap_or_else(PoisonError::into_inner) = store;
+impl EngineWiring {
+    /// Installs the store a new runtime of this engine takes; `None` takes it away.
+    pub fn set_consents(&self, store: Option<Arc<dyn RunConsentStore>>) {
+        *self
+            .consents
+            .installed
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = store;
     }
 
-    /// The installed store, else a new empty one.
-    pub(crate) fn store() -> Arc<dyn RunConsentStore> {
-        INSTALLED
+    /// The installed store; `None` while no store is installed, when a runtime keeps its own.
+    pub(crate) fn consents(&self) -> Option<Arc<dyn RunConsentStore>> {
+        self.consents
+            .installed
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-            .unwrap_or_else(|| Arc::new(InMemoryRunConsents::default()))
     }
 }
 

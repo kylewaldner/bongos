@@ -115,7 +115,10 @@ fn world_with(
     repo.add_definition_folder(crate::CHECKS_FOLDER, crate::validate_folder);
     // Master gets the declaration and the script through a landing of its own, which checks the
     // declaration but runs nothing of it (master declared no landing check yet).
-    repo.add_check_kind(crate::LANDING_KIND, parse_landing_check);
+    repo.add_check_kind(
+        crate::LANDING_KIND,
+        std::sync::Arc::new(parse_landing_check),
+    );
     let author = person();
     let copy = new_copy(&repo, "first-setup-0000", &author);
     write_definition(

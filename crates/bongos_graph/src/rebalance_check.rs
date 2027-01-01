@@ -42,9 +42,8 @@ use bongos_project_repo_model::{
     ChangeSummary, DefinitionTree, RelPath, StateLookup, work_tree_from,
 };
 use bongos_work_model::store::WorkTree;
-use bongos_workflow::landing::{
-    ChangeRun, LandingRunEnd, LandingRunReport, LandingRuns, current_landing_runs,
-};
+use bongos_workflow::EngineWiring;
+use bongos_workflow::landing::{ChangeRun, LandingRunEnd, LandingRunReport, LandingRuns};
 use bongos_workflow::worktrees::short_id;
 use bongos_workflow_model::inputs::InputValue;
 use bongos_workflow_model::validate::REBALANCE_VERIFY;
@@ -92,11 +91,23 @@ pub struct RebalanceCheck {
     repos: RepoLookup,
     /// Who starts the rebalancer's runs; `None` asks the workflow engine of the process.
     runs: Option<Arc<dyn LandingRuns>>,
+    /// The wiring of the workflow engine whose runs are asked when `runs` is `None`.
+    wiring: Arc<EngineWiring>,
 }
 
 impl RebalanceCheck {
     pub fn new(repos: RepoLookup) -> Self {
-        Self { repos, runs: None }
+        Self {
+            repos,
+            runs: None,
+            wiring: Arc::default(),
+        }
+    }
+
+    /// The check asking the engine of `wiring` for its rebalancer runs.
+    pub fn with_wiring(mut self, wiring: Arc<EngineWiring>) -> Self {
+        self.wiring = wiring;
+        self
     }
 
     /// The check over the app's open project repositories.
@@ -121,7 +132,7 @@ impl RebalanceCheck {
     }
 
     fn runs(&self) -> Option<Arc<dyn LandingRuns>> {
-        self.runs.clone().or_else(current_landing_runs)
+        self.runs.clone().or_else(|| self.wiring.landing_runs())
     }
 }
 

@@ -29,6 +29,7 @@ use tempfile::TempDir;
 
 use crate::WorkflowsSettings;
 use crate::consent::{ConsentScope, Grant, InMemoryRunConsents, RunConsentStore};
+use crate::extensions::EngineWiring;
 use crate::lifecycle::{
     BY_PERSON, Lifecycle, NOTHING_TO_ANSWER, Refusal, RefusalKind, RunStatus, RunWorktrees,
     StartChecks, StartContext, StartRequest,
@@ -793,4 +794,20 @@ fn a_heal_run_gets_no_grant() {
     );
     settle(&mut lifecycle);
     assert!(started(&lifecycle, &run).is_empty(), "nothing ran");
+}
+
+#[test]
+fn a_consent_store_is_installed_on_one_wiring_only() {
+    let first = EngineWiring::new();
+    let second = EngineWiring::new();
+    assert!(
+        first.consents().is_none(),
+        "no store installed is refused as before"
+    );
+    let store: Arc<dyn RunConsentStore> = Arc::new(InMemoryRunConsents::default());
+    first.set_consents(Some(store.clone()));
+    assert!(Arc::ptr_eq(&first.consents().unwrap(), &store));
+    assert!(second.consents().is_none());
+    first.set_consents(None);
+    assert!(first.consents().is_none());
 }

@@ -57,7 +57,7 @@ use crate::definitions::{
 use crate::dispatch::{AppRunner, RunnerInputs, RunnerSnapshot};
 use crate::extensions::EngineExtensions;
 use crate::graph_edits::{GRAPH_EDITS_OFF, GraphEditReceipt, GraphEditRequest, GraphEditSinks};
-use crate::landing::{ChangeRun, LandingRunEnd, LandingRunReport, LandingRuns, set_landing_runs};
+use crate::landing::{ChangeRun, LandingRunEnd, LandingRunReport, LandingRuns};
 use crate::lifecycle::{
     ClearOutcome, ClearedRun, GateField, GitWorktrees, HaltWorktrees, Lifecycle, Refusal,
     RefusalKind, RunId, RunStatus, RunTree, StartChecks, StartContext, StartRequest, StartSubject,
@@ -534,11 +534,19 @@ impl WorkflowEngine {
             Box::new(GitWorktrees::system()),
             WorkflowsSettings::default(),
         );
+        if let Some(store) = wiring.consents() {
+            lifecycle.runtime_mut().set_consents(store);
+        }
         lifecycle.set_wiring(wiring.clone());
         let mut engine = Self::with_lifecycle(dirs, lifecycle);
         engine.inputs = inputs;
         engine.wiring = wiring;
         engine
+    }
+
+    /// The values the engine's runners and landing checks read off the main thread.
+    pub fn wiring(&self) -> &Arc<crate::extensions::EngineWiring> {
+        &self.wiring
     }
 
     /// An engine over `dirs` driving `lifecycle` (tests give it a scripted runner).
@@ -3046,8 +3054,9 @@ impl WorkflowEngine {
             }
         })
         .detach();
-        set_landing_runs(Some(Arc::new(EngineLandingRuns { requests })));
-        crate::landing::set_resolver_dirs(Some(self.dirs.clone()));
+        self.wiring
+            .set_landing_runs(Some(Arc::new(EngineLandingRuns { requests })));
+        self.wiring.set_resolver_dirs(Some(self.dirs.clone()));
     }
 
     pub(crate) fn start_landing_run(&self, request: LandingRequest, cx: &mut App) {
