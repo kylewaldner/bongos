@@ -343,8 +343,10 @@ pub fn init(inputs: EngineInputs, cx: &mut App) {
 }
 
 /// The line [`init`] logs after the parts start: `engine parts (<role>): a, b, c`, the role as
-/// `window` or `host` and the parts by their names, in start order.
-pub(crate) fn started_line(role: EngineRole, parts: &[Part]) -> String {
+/// `window` or `host` and the parts by their names, in start order. An engine host's log file is
+/// set up only after its engine started (it reads the lanes' settings), so the host logs the line
+/// again when its log opens.
+pub fn started_line(role: EngineRole, parts: &[Part]) -> String {
     let role = match role {
         EngineRole::Window => "window",
         EngineRole::Host => "host",
