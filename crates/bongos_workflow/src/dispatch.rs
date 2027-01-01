@@ -144,7 +144,7 @@ pub(crate) trait NodeKind: Send {
     /// The tries that ended since the last call.
     fn poll(&mut self) -> Vec<Finish>;
 
-    fn stop(&mut self, tries: &[(String, NodeKey)]);
+    fn stop(&mut self, tries: &[TryRef]);
 }
 
 /// The node kinds an [`AppRunner`] dispatches to; a kind not plugged in fails its nodes.
@@ -535,12 +535,8 @@ impl Runner for AppRunner {
     }
 
     fn stop(&mut self, tries: &[TryRef]) {
-        let pairs: Vec<(String, NodeKey)> = tries
-            .iter()
-            .map(|t| (t.run.clone(), t.key.clone()))
-            .collect();
         for kind in self.kinds.wired() {
-            kind.stop(&pairs);
+            kind.stop(tries);
         }
         let (mut stopped, running): (Vec<ProcessTry>, Vec<ProcessTry>) =
             std::mem::take(&mut self.processes)

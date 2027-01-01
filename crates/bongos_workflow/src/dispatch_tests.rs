@@ -254,7 +254,7 @@ impl NodeKind for Plugged {
         )]
     }
 
-    fn stop(&mut self, tries: &[(String, NodeKey)]) {
+    fn stop(&mut self, tries: &[crate::supervisor::TryRef]) {
         self.log
             .log
             .lock()

@@ -86,7 +86,7 @@ use crate::node_env::{NodeEnv, node_env};
 use crate::process::{NodeProcess, ProcessRecord, group_alive, stop_all};
 use crate::runner_claude::{STDERR_TAIL, minutes, read_tail};
 use crate::runtime::Finish;
-use crate::supervisor::{Exit, exit_detail};
+use crate::supervisor::{Exit, TryRef, exit_detail};
 
 /// The shim every program runs under, embedded and written into each try directory.
 pub const SHIM: &str = include_str!("shim.py");
@@ -1364,11 +1364,11 @@ impl ProgramRunner {
     }
 
     /// Stops these tries, running or sleeping; they are never reported by [`ProgramRunner::poll`].
-    pub fn stop(&mut self, tries: &[(String, NodeKey)]) {
+    pub fn stop(&mut self, tries: &[TryRef]) {
         let matches = |run: &str, key: &NodeKey| {
             tries
                 .iter()
-                .any(|(stopped_run, stopped_key)| stopped_run == run && stopped_key == key)
+                .any(|stopped| stopped.run == run && stopped.key == *key)
         };
         self.sleepers
             .retain(|sleeper| !matches(&sleeper.run, &sleeper.key));
@@ -1396,11 +1396,14 @@ impl ProgramRunner {
         }
     }
 
-    /// The tries with a process, as `(run, key)`.
-    pub fn in_flight(&self) -> Vec<(String, NodeKey)> {
+    /// The tries with a process.
+    pub fn in_flight(&self) -> Vec<TryRef> {
         self.passes
             .iter()
-            .map(|(pass, _)| (pass.run.clone(), pass.key.clone()))
+            .map(|(pass, _)| TryRef {
+                run: pass.run.clone(),
+                key: pass.key.clone(),
+            })
             .collect()
     }
 

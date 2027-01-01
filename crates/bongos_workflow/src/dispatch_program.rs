@@ -349,7 +349,7 @@ impl NodeKind for ProgramNodes {
             .unwrap_or_default()
     }
 
-    fn stop(&mut self, tries: &[(String, NodeKey)]) {
+    fn stop(&mut self, tries: &[crate::supervisor::TryRef]) {
         if let Some(runner) = &mut self.runner {
             runner.stop(tries);
         }

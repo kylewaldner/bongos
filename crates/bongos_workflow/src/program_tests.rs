@@ -515,7 +515,10 @@ fn halt_stops_the_process_within_five_seconds() {
     fixture.start(node);
     std::thread::sleep(Duration::from_millis(200));
     let started = Instant::now();
-    fixture.runner.stop(&[("run-1".to_string(), key())]);
+    fixture.runner.stop(&[crate::supervisor::TryRef {
+        run: "run-1".to_string(),
+        key: key(),
+    }]);
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(fixture.runner.in_flight().is_empty());
     assert!(fixture.runner.poll().is_empty());
@@ -2327,7 +2330,10 @@ fn a_stopped_pass_is_imported() {
     );
     fixture.start(node);
     wait_for_file(&committed);
-    fixture.runner.stop(&[("run-1".to_string(), key())]);
+    fixture.runner.stop(&[crate::supervisor::TryRef {
+        run: "run-1".to_string(),
+        key: key(),
+    }]);
     drop(gate_holder);
     assert!(fixture.runner.in_flight().is_empty());
     assert!(fixture.runner.poll().is_empty());

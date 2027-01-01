@@ -836,7 +836,10 @@ fn a_stopped_try_is_never_reported() {
         )
         .unwrap();
     assert!(record.pid > 0);
-    runner.stop(&[("run-1".to_string(), key("triage"))]);
+    runner.stop(&[crate::supervisor::TryRef {
+        run: "run-1".to_string(),
+        key: key("triage"),
+    }]);
     assert!(runner.in_flight().is_empty());
     assert!(runner.poll().is_empty());
 }
@@ -864,11 +867,7 @@ impl Runner for ClaudeOnly {
     }
 
     fn stop(&mut self, tries: &[crate::supervisor::TryRef]) {
-        let pairs: Vec<(String, NodeKey)> = tries
-            .iter()
-            .map(|t| (t.run.clone(), t.key.clone()))
-            .collect();
-        self.claude.stop(&pairs);
+        self.claude.stop(tries);
     }
 
     fn merge_branch(&mut self, _: &str, _: &str, _: &Branch) -> Result<String, Failure> {
