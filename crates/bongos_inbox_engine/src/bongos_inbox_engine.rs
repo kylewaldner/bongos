@@ -529,7 +529,7 @@ impl Inbox {
 /// the cache fetch them.
 pub fn init_engine(dirs: InboxDirs, hooks: &bongos_project_repo::ProjectHooks) {
     remote::init(dirs.root, hooks);
-    exporter::InboxExporter::register();
+    exporter::InboxExporter::register(hooks);
 }
 
 /// Registers the `inbox` settings and creates the global [`Inbox`], which does nothing until

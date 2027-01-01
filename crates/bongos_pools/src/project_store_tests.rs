@@ -1,7 +1,7 @@
 use bongos_pools_model::{
     GuardCheck, GuardReading, GuardValue, PoolKind, PoolScope, PoolTable, Timestamp, parse_pools,
 };
-use bongos_project_repo::{StateExporters, StateStore};
+use bongos_project_repo::{StateStore, project_hooks};
 use gpui::{BorrowAppContext as _, TestAppContext};
 use settings::SettingsStore;
 
@@ -143,9 +143,10 @@ fn the_pools_namespace_is_not_in_a_snapshot(cx: &mut TestAppContext) {
     });
     cx.update(|cx| assert!(crate::is_registered(cx)));
     // A snapshot holds the tasks, the runs and one entry per registered exporter.
+    let exporters = cx.update(|cx| project_hooks(cx).unwrap().state_exporters.snapshot());
+    assert!(!exporters.is_empty());
     assert!(
-        StateExporters::global()
-            .all()
+        exporters
             .iter()
             .all(|exporter| exporter.namespace() != POOLS_NAMESPACE)
     );

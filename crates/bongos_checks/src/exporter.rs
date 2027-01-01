@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
-use bongos_project_repo::{StateExporter, StateExporters, StateRead, StateTx};
+use bongos_project_repo::{ProjectHooks, StateExporter, StateRead, StateTx};
 use util::rel_path::{RelPath, RelPathBuf};
 
 use crate::evidence_store::{
@@ -49,9 +49,9 @@ const ROW_TABLES: [(&str, &str); 3] = [
 pub struct ChecksExporter;
 
 impl ChecksExporter {
-    /// Registers the exporter in the app's registry.
-    pub fn register() {
-        StateExporters::global().register(Arc::new(ChecksExporter));
+    /// Registers the exporter in `hooks`.
+    pub fn register(hooks: &ProjectHooks) {
+        hooks.state_exporters.push(Arc::new(ChecksExporter));
     }
 }
 

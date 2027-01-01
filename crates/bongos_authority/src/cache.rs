@@ -23,8 +23,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use bongos_project_repo::{
-    AfterRefresh, AuthoritySettings, ProjectHooks, RefreshReport, StateExporter, StateExporters,
-    StateWriter, Versioned, extend_unique,
+    AfterRefresh, AuthoritySettings, ProjectHooks, RefreshReport, StateExporter, StateWriter,
+    Versioned,
 };
 use bongos_project_repo_model::authority::{Provenance, RecordKey, UnixSeconds};
 use gpui::{BackgroundExecutor, Task};
@@ -227,11 +227,7 @@ impl CacheConfig {
             route: Arc::new(KindRoute),
             fresh_seconds: settings.fresh_seconds,
             refresh_interval: Duration::from_secs(settings.refresh_interval_seconds.max(1)),
-            exporters: Arc::new(move || {
-                let mut all = StateExporters::global().all();
-                extend_unique(&mut all, &exporter_hooks.state_exporters.snapshot());
-                all
-            }),
+            exporters: Arc::new(move || exporter_hooks.state_exporters.snapshot().to_vec()),
             hooks: Arc::new(move || hooks.after_refresh.snapshot().to_vec()),
             project_hooks,
         }

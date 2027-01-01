@@ -1,11 +1,9 @@
-//! The registry of state exporters other features fill from their `init`, and the traits of the
-//! activity and record sources they register in the project hooks.
+//! The traits of the state exporters, activity sources and record sources other features register
+//! in the project hooks.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use anyhow::Result;
-use parking_lot::Mutex;
 use util::rel_path::RelPathBuf;
 
 use crate::state::{StateRead, StateTx};
@@ -61,28 +59,6 @@ pub trait ActivitySource: Send + Sync + 'static {
 
     /// Ends a hold of [`Self::hold_new_work`]; held work may start again.
     fn release_new_work(&self, project_id: &str);
-}
-
-pub struct StateExporters {
-    exporters: Mutex<Vec<Arc<dyn StateExporter>>>,
-}
-
-static GLOBAL_EXPORTERS: StateExporters = StateExporters {
-    exporters: Mutex::new(Vec::new()),
-};
-
-impl StateExporters {
-    pub fn global() -> &'static Self {
-        &GLOBAL_EXPORTERS
-    }
-
-    pub fn register(&self, exporter: Arc<dyn StateExporter>) {
-        self.exporters.lock().push(exporter);
-    }
-
-    pub fn all(&self) -> Vec<Arc<dyn StateExporter>> {
-        self.exporters.lock().clone()
-    }
 }
 
 /// Keeps per-machine records about projects outside the project's folder (inbox items, chats,
