@@ -2033,25 +2033,51 @@ impl Queues {
     /// attempt. It keeps its failures and its place in push order, so the next pulling lane takes
     /// it first, and a refused start it had is cleared. An open item whose start was refused is
     /// requeued by clearing its refusal (and its attempts), so pulls and consumers take it again.
+    /// Under a remote authority this is [`Queues::requeue_shared`], awaited here.
     pub fn requeue(&self, queue: &str, seq: u64, by: &str) -> Result<Item> {
-        let item = self.change_item(queue, seq, |item| match item.state {
-            // An open item whose start was refused is requeued too: its refusal clears.
-            ItemState::Open if item.refused.is_some() => {
-                item.attempts = 0;
-                item.refused = None;
-                Ok(())
-            }
-            ItemState::Exhausted | ItemState::Closed => {
-                reopen(item);
-                Ok(())
-            }
-            state => anyhow::bail!(
-                "item {seq} of {queue} is {}; only an exhausted or closed item, or an open one whose start was refused, is requeued",
-                state_name(state)
-            ),
-        })?;
+        if self.remote.is_some() {
+            return futures::executor::block_on(self.requeue_shared(queue, seq, by));
+        }
+        let item = self.change_item(queue, seq, |item| requeue_in(item, queue, seq))?;
         log::info!("queues: {by} requeued item {seq} of {queue}");
         Ok(item)
+    }
+
+    /// [`Queues::requeue`] on a project whose queues are on the remote authority: the item is
+    /// reopened on its queue's record in one swap, checked against that record as read, then on
+    /// this store's copy when it has one. A swap that fails reopens nothing, and says why.
+    pub async fn requeue_shared(&self, queue: &str, seq: u64, by: &str) -> Result<Item> {
+        let Some(remote) = &self.remote else {
+            return self.requeue(queue, seq, by);
+        };
+        let requeued = remote
+            .change_items(queue, "requeueing an item of", |items| {
+                let item = items
+                    .iter_mut()
+                    .find(|item| item.seq == seq)
+                    .with_context(|| format!("queue {queue} has no item {seq}"))?;
+                requeue_in(item, queue, seq)?;
+                Ok(Some(item.clone()))
+            })
+            .await
+            .inspect_err(|error| {
+                log::warn!("queues: requeueing item {seq} of {queue} on the remote: {error:#}");
+            })?
+            .context("a requeue always writes")?;
+        // This store's copy, when this engine settled one, agrees with the record.
+        let has_copy = self
+            .items(queue)
+            .is_ok_and(|items| items.iter().any(|item| item.seq == seq));
+        if has_copy
+            && let Err(error) = self.change_item(queue, seq, |item| requeue_in(item, queue, seq))
+        {
+            log::warn!("queues: requeueing this store's copy of item {seq} of {queue}: {error:#}");
+        }
+        log::info!(
+            "queues: {by} requeued item {seq} of {queue} of {} on the remote",
+            self.parts.project
+        );
+        Ok(requeued)
     }
 
     /// `queue: close`: item `seq` of `queue`, open or exhausted, is closed by `by` with
@@ -2587,6 +2613,28 @@ impl Queues {
 
 /// Closes `item`, open or exhausted, by `by` at `at` with `reason`; a claimed or ended item is
 /// refused.
+/// The transition of `queue: requeue` on `item` (item `seq` of `queue`): an exhausted or closed
+/// item is open again with no attempt, and an open one whose start was refused loses its
+/// refusal. Any other item is refused.
+fn requeue_in(item: &mut Item, queue: &str, seq: u64) -> Result<()> {
+    match item.state {
+        // An open item whose start was refused is requeued too: its refusal clears.
+        ItemState::Open if item.refused.is_some() => {
+            item.attempts = 0;
+            item.refused = None;
+            Ok(())
+        }
+        ItemState::Exhausted | ItemState::Closed => {
+            reopen(item);
+            Ok(())
+        }
+        state => anyhow::bail!(
+            "item {seq} of {queue} is {}; only an exhausted or closed item, or an open one whose start was refused, is requeued",
+            state_name(state)
+        ),
+    }
+}
+
 fn close_in(item: &mut Item, by: &str, at: &str, reason: &str) -> Result<()> {
     let (queue, seq) = (item.queue.clone(), item.seq);
     match item.state {
