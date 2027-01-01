@@ -1872,23 +1872,7 @@ pub struct LandedGraphEdits {
 
 impl RunState {
     pub fn lifecycle(&self) -> Lifecycle {
-        if self.cancelled {
-            Lifecycle::Cancelled
-        } else if let Some((state, _)) = &self.ended {
-            Lifecycle::Ended(*state)
-        } else if self.halted {
-            Lifecycle::Halted
-        } else if self.paused {
-            Lifecycle::Paused
-        } else if !self.running.is_empty() || !self.finished.is_empty() {
-            Lifecycle::Running
-        } else if self.queued {
-            Lifecycle::Queued
-        } else if self.created {
-            Lifecycle::Created
-        } else {
-            Lifecycle::New
-        }
+        crate::hold::lifecycle_by(self)
     }
 
     /// Whether the attempt is closed for good: cancelled, or ended succeeded. A failed run is not
@@ -1919,52 +1903,7 @@ impl RunState {
     /// environment wait only a person can clear), then the environment. `None` when it waits on
     /// neither.
     pub fn attention(&self) -> Option<Attention> {
-        if let Some((key, question)) = self.open_gates.iter().next() {
-            let mut text = format!("Waiting on you: gate at {}", key.node);
-            if !question.is_empty() {
-                text.push_str(&format!(": {question}"));
-            }
-            return Some(Attention::WaitingOnYou(text));
-        }
-        if let Some(question) = self.questions.values().next() {
-            return Some(Attention::WaitingOnYou(format!(
-                "Waiting on you: question: {}",
-                question.question
-            )));
-        }
-        if let Some(stop) = self.blocked.values().next() {
-            return Some(Attention::WaitingOnYou(format!(
-                "Waiting on you: stop list, {}",
-                stop.label()
-            )));
-        }
-        if let Some((key, failure)) = self.held.iter().find(|(key, failure)| {
-            failure.reason == FailureReason::CheckNoVerdict
-                && !self.env_waits.contains_key(&Some((*key).clone()))
-        }) {
-            let mut text = format!("Waiting on you: {}, {}", failure.reason.label(), key.node);
-            if !failure.detail.is_empty() {
-                text.push_str(&format!(": {}", failure.detail));
-            }
-            return Some(Attention::WaitingOnYou(text));
-        }
-        if let Some((key, wait)) = self
-            .env_waits
-            .iter()
-            .find(|(_, wait)| wait.action == WaitAction::Ask)
-        {
-            return Some(Attention::WaitingOnYou(wait.text(key.as_ref())));
-        }
-        if let Some(judgment) = self.judge_halt() {
-            return Some(Attention::WaitingOnYou(judgment.halt_text()));
-        }
-        if let Some((key, wait)) = self.env_waits.iter().next() {
-            return Some(Attention::WaitingOnEnvironment(wait.text(key.as_ref())));
-        }
-        self.prereq_waits
-            .values()
-            .next()
-            .map(|wait| Attention::WaitingOnWork(wait.text()))
+        crate::hold::attention_by(self)
     }
 
     /// The prerequisite waits the log calls for and does not have yet: a key whose last try

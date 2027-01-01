@@ -406,38 +406,22 @@ pub enum RunStatus {
 
 impl RunStatus {
     pub fn of(state: &RunState) -> Self {
-        if state.cancelled {
-            return Self::Cancelled;
-        }
-        match state.ended {
-            Some((EndState::Succeeded, _)) => return Self::Succeeded,
-            Some((EndState::Failed, _)) => return Self::Failed,
-            None => {}
-        }
-        if state.halted {
-            Self::Halted
-        } else if !state.interrupted.is_empty()
-            || !state.open_gates.is_empty()
-            || !state.held.is_empty()
-            || !state.questions.is_empty()
-            || !state.blocked.is_empty()
-            || state.ending.is_some()
-            || state
-                .env_waits
-                .values()
-                .any(|wait| wait.action == WaitAction::Ask)
-        {
-            Self::WaitingOnYou
-        } else if state.paused {
-            if state.running.is_empty() {
-                Self::Paused
-            } else {
-                Self::Pausing
+        use bongos_workflow_model::hold::{HoldStatus, status_holds};
+        match status_holds(state) {
+            Some(HoldStatus::Cancelled) => Self::Cancelled,
+            Some(HoldStatus::Succeeded) => Self::Succeeded,
+            Some(HoldStatus::Failed) => Self::Failed,
+            Some(HoldStatus::Halted) => Self::Halted,
+            Some(HoldStatus::WaitingOnYou) => Self::WaitingOnYou,
+            None if state.paused => {
+                if state.running.is_empty() {
+                    Self::Paused
+                } else {
+                    Self::Pausing
+                }
             }
-        } else if state.running.is_empty() && state.finished.is_empty() {
-            Self::Queued
-        } else {
-            Self::Running
+            None if state.running.is_empty() && state.finished.is_empty() => Self::Queued,
+            None => Self::Running,
         }
     }
 
@@ -2186,6 +2170,8 @@ impl<R: Runner> Lifecycle<R> {
     }
 }
 
+#[cfg(test)]
+mod hold_agreement_tests;
 mod commands;
 mod load;
 mod reads;
