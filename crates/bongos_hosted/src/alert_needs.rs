@@ -109,6 +109,8 @@ pub struct FixItem {
     pub run_name: Option<String>,
     /// When the item was claimed, in unix seconds, while it is claimed and the time is known.
     pub claimed_at: Option<u64>,
+    /// The `<queue>#<seq>` name of the item this one repairs, `None` for a first fix.
+    pub subject: Option<String>,
 }
 
 /// One line a watcher said this pass.
@@ -611,19 +613,53 @@ fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>
             format!("reason: {}", item.reason),
             format!("stops: {}", item.stops),
         ];
-        if !item.before_tasks.is_empty() {
-            evidence.push(format!("holds tasks: {}", item.before_tasks.join(", ")));
+        // The tasks are held by the root of the repair chain, not by the repair: closing the
+        // root is what frees them.
+        let mut root = item;
+        let mut steps = 0;
+        while let Some(subject) = root.subject.as_deref() {
+            let Some(next) = items.iter().find(|other| other.name == subject) else {
+                break;
+            };
+            root = next;
+            steps += 1;
+            if steps > depth {
+                break;
+            }
         }
+        let repaired = !std::ptr::eq(root, item);
+        if repaired && matches!(root.state, ItemState::Done | ItemState::Closed) {
+            continue;
+        }
+        if !root.before_tasks.is_empty() {
+            evidence.push(format!("holds tasks: {}", root.before_tasks.join(", ")));
+        }
+        let reason = if repaired {
+            let tasks = if root.before_tasks.is_empty() {
+                String::new()
+            } else {
+                format!(" holds tasks {}", root.before_tasks.join(", "))
+            };
+            format!(
+                "Fix {}, a repair of {}, ran out of repair attempts at depth {}; {}{tasks}",
+                item.name,
+                item.subject.as_deref().unwrap_or_default(),
+                item.depth,
+                root.name
+            )
+        } else {
+            format!(
+                "Fix {} ran out of repair attempts at depth {}",
+                item.name, item.depth
+            )
+        };
         needs.push(
             Need::new(
                 NeedKind::RepairExhausted,
                 item.name.clone(),
-                format!(
-                    "Fix {} ran out of repair attempts at depth {}",
-                    item.name, item.depth
-                ),
+                reason,
                 evidence,
-                queue_close(&item.name),
+                queue_close(&root.name),
             )
             .with_window(QUEUE_CLOSE_ROUTE),
         );
