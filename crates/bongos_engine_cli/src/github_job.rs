@@ -271,6 +271,12 @@ impl JobHost for CliJobHost<'_> {
         self.run(lane_verb(LanesVerb::Stop, None, false))
     }
 
+    fn replace_host(&mut self) -> Result<String, String> {
+        super::github_dispatch::replace_host(&self.project, self.env, "bongos github job")
+            .map(|writer| format!("a fresh engine host (pid {}) serves", writer.pid))
+            .map_err(|failure| start_failed(&failure, self.env).stderr)
+    }
+
     fn stop_host(&mut self) -> Result<String, String> {
         self.run(Command::HostStop { now: false })
     }

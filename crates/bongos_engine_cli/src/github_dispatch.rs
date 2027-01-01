@@ -16,6 +16,10 @@ const HOST_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 /// How long a host asked to stop at once may take before it is killed.
 const HOST_FORCE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long a live engine host may take to answer a status probe before a command takes it for
+/// wedged and replaces it instead of attaching to it.
+const HOST_PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// `github finish [--kind <kind>] [--class <end class>] [--until <unix seconds>]`: the give-back
 /// of the job this workflow ran, the lane workflow's last step, as `request` (its arguments read
 /// by [`super::github::GithubCall`]). It runs in the engine host of the checkout, a live writer or
@@ -265,7 +269,17 @@ pub(super) fn attach_host(
     label: &str,
 ) -> Result<bool, Outcome> {
     match env.writer(project) {
-        Some(writer) if !writer.window => Ok(false),
+        // A host that accepts connections but answers nothing (wedged) is replaced, not attached
+        // to: this call started the fresh one, so it stops it afterwards.
+        Some(writer) if !writer.window => {
+            if env.writer_answers(&writer, HOST_PROBE_WAIT) {
+                return Ok(false);
+            }
+            match replace_host(project, env, label) {
+                Ok(_) => Ok(true),
+                Err(failure) => Err(start_failed(&failure, env)),
+            }
+        }
         writer => {
             let hand_over = writer.is_some();
             match env.start_host(project, label, hand_over) {
@@ -274,6 +288,21 @@ pub(super) fn attach_host(
             }
         }
     }
+}
+
+/// Force-stops the engine host of `project` (stopped at once and, failing that, killed) and
+/// starts a fresh one under `label`: a wedged host's give-back and stop go to a host that answers.
+pub(super) fn replace_host(
+    project: &ProjectRef,
+    env: &dyn Env,
+    label: &str,
+) -> Result<super::WriterInfo, super::StartFailure> {
+    let forced = run_command(project, Command::HostStop { now: true }, env);
+    if !(forced.code == EXIT_DONE && env.wait_writer_gone(project, HOST_FORCE_WAIT)) {
+        env.kill_writer(project);
+        env.wait_writer_gone(project, HOST_FORCE_WAIT);
+    }
+    env.start_host(project, label, false)
 }
 
 /// Ends the use of the host [`attach_host`] answered `started` for: a host this command started is
