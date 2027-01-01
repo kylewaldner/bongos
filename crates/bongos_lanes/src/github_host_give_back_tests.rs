@@ -1,5 +1,5 @@
 //! The give-back of a halted job: the stop facts it reads from the last run, and what it does for a
-//! task held by a fix.
+//! task held by a fix, and the changed-file record it writes for a pushed task.
 
 mod stop_facts {
     use bongos_hosted_model::healing::StopSource;
