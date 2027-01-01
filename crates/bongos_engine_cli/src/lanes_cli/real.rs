@@ -286,6 +286,19 @@ impl Writer for RealEnv {
         }
     }
 
+    fn writer_answers(&self, writer: &WriterInfo, limit: Duration) -> bool {
+        let Some(socket) = &writer.socket else {
+            return true;
+        };
+        let answered = self.connect(socket).and_then(|session| {
+            session.request(
+                &CliCommand::Host(bongos_engine_protocol::wire::HostCtl::Status),
+                limit,
+            )
+        });
+        !matches!(answered, Err(RequestError::Unreachable(_)))
+    }
+
     #[allow(clippy::disallowed_methods)]
     fn kill_writer(&self, project: &ProjectRef) {
         if let Some(writer) = self.writer(project) {
