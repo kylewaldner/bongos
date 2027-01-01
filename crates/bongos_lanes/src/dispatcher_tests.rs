@@ -645,7 +645,7 @@ impl Harness {
 }
 
 /// A ready leaf whose open todo runs workflow `w`.
-pub(crate) fn leaf(id: &str) -> PickTask {
+pub fn leaf(id: &str) -> PickTask {
     let mut task = PickTask::leaf(id);
     task.open_todo = Some(OpenTodo {
         index: 0,
