@@ -29,6 +29,7 @@ use bongos_engine_host::{
     ClientOptions, EngineHostProcess, HostProcessOptions, ReadExit, ReadModes, ReadProject,
     host_log_path, is_newer_schema_refusal, take_host_writer,
 };
+use bongos_engine_protocol::exit::ExitClass;
 use bongos_lanes::LanesSettings;
 use bongos_net::ProxySettings;
 use bongos_project_repo::{
@@ -100,9 +101,9 @@ pub struct Exit {
 }
 
 impl Exit {
-    fn new(code: i32, message: impl std::fmt::Display) -> Self {
+    fn new(class: ExitClass, message: impl std::fmt::Display) -> Self {
         Self {
-            code,
+            code: class.code(),
             message: format!("{} engine host: {message}", program()),
         }
     }
@@ -117,18 +118,18 @@ impl Exit {
 /// once, with the message alone. Started from a checkout, another engine on the same checkout is
 /// a thing this one lacks to run, like the rest of the checkout's readiness (exit 3).
 pub(crate) fn refusal(from_checkout: bool, message: String) -> Exit {
-    let code = if is_newer_schema_refusal(&message) {
-        1
+    let class = if is_newer_schema_refusal(&message) {
+        ExitClass::Refused
     } else if from_checkout {
-        checkout::NOT_READY_EXIT_CODE
+        ExitClass::HostStart
     } else {
-        1
+        ExitClass::Refused
     };
-    Exit::new(code, message)
+    Exit::new(class, message)
 }
 
-fn fail(code: i32, message: impl std::fmt::Display) -> ! {
-    Exit::new(code, message).exit()
+fn fail(class: ExitClass, message: impl std::fmt::Display) -> ! {
+    Exit::new(class, message).exit()
 }
 
 /// What the process goes on to do once its settings are checked.
@@ -180,8 +181,12 @@ pub(crate) fn load_settings_layer(
 /// to the state directory, so that the machine's own settings file is never read.
 fn runner_settings_file(runner: &RunnerProfile, state_dir: &Path) -> Result<PathBuf, Exit> {
     let path = state_dir.join("runner-settings.json");
-    std::fs::write(&path, &runner.settings_json)
-        .map_err(|error| Exit::new(1, format!("cannot write {}: {error}", path.display())))?;
+    std::fs::write(&path, &runner.settings_json).map_err(|error| {
+        Exit::new(
+            ExitClass::Refused,
+            format!("cannot write {}: {error}", path.display()),
+        )
+    })?;
     Ok(path)
 }
 
@@ -192,7 +197,7 @@ pub fn load_user_settings_from(path: &Path, cx: &mut App) -> Result<(), Exit> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
         Err(error) => {
             return Err(Exit::new(
-                1,
+                ExitClass::Refused,
                 format!("cannot read {}: {error}", path.display()),
             ));
         }
@@ -221,7 +226,10 @@ pub fn init_shell_environment(
 pub(crate) fn apply_user_settings(text: &str, path: &Path, cx: &mut App) -> Result<(), Exit> {
     let parsed = SettingsStore::update_global(cx, |store, cx| store.set_user_settings(text, cx));
     if let Err(error) = parsed.result() {
-        return Err(Exit::new(1, format!("{}: {error:#}", path.display())));
+        return Err(Exit::new(
+            ExitClass::Refused,
+            format!("{}: {error:#}", path.display()),
+        ));
     }
     Ok(())
 }
@@ -255,8 +263,12 @@ pub(crate) fn init_network_with(
     settings_file: PathBuf,
     cx: &mut App,
 ) -> Result<(), Exit> {
-    let http = guarded_http_client(user_agent, cx)
-        .map_err(|error| Exit::new(1, format!("could not start the HTTP client: {error:#}")))?;
+    let http = guarded_http_client(user_agent, cx).map_err(|error| {
+        Exit::new(
+            ExitClass::Refused,
+            format!("could not start the HTTP client: {error:#}"),
+        )
+    })?;
     cx.set_http_client(http);
     bongos_slack_engine::init_engine_host_in(slack_dir, settings_file, cx);
     Ok(())
@@ -271,7 +283,7 @@ pub(crate) fn start(
     cx: &mut App,
 ) -> Result<Started, Exit> {
     let checked = |cx: &App| match first_setting_off(cx) {
-        Some(message) => Err(Exit::new(1, message)),
+        Some(message) => Err(Exit::new(ExitClass::Refused, message)),
         None => Ok(()),
     };
     match mode {
@@ -279,7 +291,7 @@ pub(crate) fn start(
         Mode::Host => checked(&*cx).map(|()| Started::Host),
         Mode::Read(words) => {
             if let Some(message) = first_read_setting_off(cx) {
-                return Err(Exit::new(1, message));
+                return Err(Exit::new(ExitClass::Refused, message));
             }
             read(project_id, &words, locations, cx).map(Started::Read)
         }
@@ -302,7 +314,10 @@ fn init_process(program_name: &str) -> semver::Version {
     PROGRAM.get_or_init(|| program_name.to_string());
     let file_errors = crate::init_paths();
     if !file_errors.is_empty() {
-        fail(1, format!("cannot create directories: {file_errors:?}"));
+        fail(
+            ExitClass::Refused,
+            format!("cannot create directories: {file_errors:?}"),
+        );
     }
     process_version()
 }
@@ -420,7 +435,7 @@ pub fn run_checkout(
     let app_version = init_process(program_name);
     let git = match Git::locate() {
         Ok(git) => git,
-        Err(error) => fail(1, error),
+        Err(error) => fail(ExitClass::Refused, error),
     };
     let request = CheckoutRequest {
         checkout,
@@ -468,11 +483,11 @@ pub fn run_checkout(
             cx,
         );
         if let Some(message) = first_setting_off(cx) {
-            fail(1, message);
+            fail(ExitClass::Refused, message);
         }
         host(prepared.location, Some(prepared.authority.system), cx);
     });
-    process::exit(0)
+    process::exit(ExitClass::Done.code())
 }
 
 /// Starts the engine host for `project_id` and never returns. `custom_data_dir` says the data
@@ -509,7 +524,7 @@ pub fn run(
             Err(exit) => exit.exit(),
             Ok(Started::Ready) => {
                 println!("engine host ready");
-                process::exit(0);
+                process::exit(ExitClass::Done.code());
             }
             Ok(Started::Host) => match find_location(&project_id, locations.as_deref()) {
                 Ok(location) => host(location, None, cx),
@@ -522,19 +537,19 @@ pub fn run(
                         let written = writeln!(stdout, "{}", output.trim_end_matches('\n'))
                             .and_then(|()| stdout.flush());
                         if let Err(error) = written {
-                            fail(1, format!("writing the output: {error}"));
+                            fail(ExitClass::Refused, format!("writing the output: {error}"));
                         }
-                        process::exit(0);
+                        process::exit(ExitClass::Done.code());
                     }
                     Err(error) => match error.downcast_ref::<ReadExit>() {
                         Some(exit) => finish_read(exit),
-                        None => fail(1, format!("{error:#}")),
+                        None => fail(ExitClass::Refused, format!("{error:#}")),
                     },
                 })
                 .detach(),
         }
     });
-    process::exit(0)
+    process::exit(ExitClass::Done.code())
 }
 
 /// Starts the read mode named by the first of `words` against the project's store, opened for
@@ -556,20 +571,26 @@ fn read(
     });
     ProjectOpening::install(refuse, None, cx);
     let Some((name, args)) = words.split_first() else {
-        return Err(Exit::new(2, "--read needs the name of a read mode"));
+        return Err(Exit::new(
+            ExitClass::Usage,
+            "--read needs the name of a read mode",
+        ));
     };
     if !ReadModes::is_registered(name, cx) {
         return Err(Exit {
-            code: 2,
+            code: ExitClass::Usage.code(),
             message: format!("{}: no read mode {name} is registered", program()),
         });
     }
     let location = find_location(project_id, locations)?;
     ReadProject::set(location.clone(), cx);
-    let reader =
-        StateStore::open_reader(&location).map_err(|error| Exit::new(1, format!("{error:#}")))?;
+    let reader = StateStore::open_reader(&location)
+        .map_err(|error| Exit::new(ExitClass::Refused, format!("{error:#}")))?;
     let Some(running) = ReadModes::run(name, args, &reader, cx) else {
-        return Err(Exit::new(2, format!("no read mode {name} is registered")));
+        return Err(Exit::new(
+            ExitClass::Usage,
+            format!("no read mode {name} is registered"),
+        ));
     };
     Ok(cx.spawn(async move |_| {
         // The mode was handed the reader for the call only; it stays open until the answer is in.
@@ -586,7 +607,7 @@ fn finish_read(exit: &ReadExit) -> ! {
         let written = writeln!(stdout, "{}", exit.stdout.trim_end_matches('\n'))
             .and_then(|()| stdout.flush());
         if let Err(error) = written {
-            fail(1, format!("writing the output: {error}"));
+            fail(ExitClass::Refused, format!("writing the output: {error}"));
         }
     }
     if !exit.stderr.is_empty() {
@@ -651,7 +672,7 @@ fn init_log(project_id: &str, cx: &App) {
     let max_bytes = LanesSettings::get_global(cx).host.log_max_bytes;
     let file = match RotatingLogFile::open(&path, max_bytes) {
         Ok(file) => file,
-        Err(error) => fail(1, format!("{error:#}")),
+        Err(error) => fail(ExitClass::Refused, format!("{error:#}")),
     };
     env_logger::Builder::new()
         .filter_level(log::LevelFilter::Info)
@@ -679,18 +700,27 @@ fn init_log(project_id: &str, cx: &App) {
 pub(crate) fn find_location(project_id: &str, locations: Option<&Path>) -> Result<Location, Exit> {
     let Some(path) = locations else {
         return Err(Exit::new(
-            1,
+            ExitClass::Refused,
             "this build keeps no record of project repositories",
         ));
     };
-    let record = RepositoryLocations::load(path)
-        .map_err(|error| Exit::new(1, format!("reading the project repositories: {error}")))?;
+    let record = RepositoryLocations::load(path).map_err(|error| {
+        Exit::new(
+            ExitClass::Refused,
+            format!("reading the project repositories: {error}"),
+        )
+    })?;
     record
         .locations()
         .iter()
         .find(|location| location.id == project_id)
         .cloned()
-        .ok_or_else(|| Exit::new(1, format!("no project repository {project_id} is known")))
+        .ok_or_else(|| {
+            Exit::new(
+                ExitClass::Refused,
+                format!("no project repository {project_id} is known"),
+            )
+        })
 }
 
 /// Becomes the engine host of the project at `location`: takes its writer (or exits when another
@@ -789,7 +819,7 @@ fn host(location: Location, checkout: Option<String>, cx: &mut App) {
                 OPEN_TIMEOUT.as_secs()
             );
             log::logger().flush();
-            fail(1, format!("could not open {id}"));
+            fail(ExitClass::Refused, format!("could not open {id}"));
         }
     })
     .detach();
@@ -836,7 +866,7 @@ fn serve_when_ready(repo: bongos_project_repo::ProjectRepo, system: &str, cx: &m
         std::env::var(name).ok()
     }) {
         Ok(engine) => engine,
-        Err(error) => fail(1, format!("{error:#}")),
+        Err(error) => fail(ExitClass::Refused, format!("{error:#}")),
     };
     // The flaky registry bounds its base reruns only on the hosted runner.
     bongos_checks::flaky_seams::HostedRunner::set(engine.is_hosted(), cx);
@@ -920,7 +950,7 @@ fn serve(repo: bongos_project_repo::ProjectRepo, cx: &mut App) {
     let on_exit = Box::new(move |_: &mut App| {
         log::info!("engine host of {id} stopped");
         log::logger().flush();
-        process::exit(0);
+        process::exit(ExitClass::Done.code());
     });
     let busy = Rc::new(|cx: &App| {
         bongos_lanes::dispatcher_running(cx) || bongos_engine_host::HostBusySources::working(cx)
@@ -929,7 +959,7 @@ fn serve(repo: bongos_project_repo::ProjectRepo, cx: &mut App) {
     if let Err(error) = EngineHostProcess::start(repo, options, busy, drain, on_exit, cx) {
         log::error!("serving the project: {error:#}");
         log::logger().flush();
-        fail(1, format!("{error:#}"));
+        fail(ExitClass::Refused, format!("{error:#}"));
     }
     // The only workflow engine of the project runs here; it takes on the runs it finds.
     if bongos_workflow::WorkflowEngine::ensure(cx).is_none() {

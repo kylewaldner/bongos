@@ -441,10 +441,90 @@ fn task_link_a_human_only_artifact_never_reaches_a_node() {
 
     // The system file an agent node gets.
     let context = session_context(&leaf_dir).unwrap();
-    let system = task_link::system_text(&context, "context", &todo);
+    let system = task_link::system_text(&context, "context", &todo, None);
     assert!(system.contains("design.md"));
     assert!(system.contains("Goal: Add login"));
     assert!(hidden(&system), "{system}");
+}
+
+fn notes_task_context() -> bongos_work_model::artifacts::SessionContext {
+    bongos_work_model::artifacts::SessionContext {
+        goal: "Add login".to_string(),
+        task_toml: PathBuf::from("/t/task.toml"),
+        task_dir: PathBuf::from("/t"),
+        worktree: None,
+        parent_goal: None,
+        artifacts: Vec::new(),
+        default_note: None,
+    }
+}
+
+fn notes_project_context() -> bongos_work_model::artifacts::ProjectSessionContext {
+    bongos_work_model::artifacts::ProjectSessionContext {
+        name: "Demo".to_string(),
+        goal: "Ship".to_string(),
+        documents: PathBuf::from("/p/defs/documents"),
+        files_dir: PathBuf::from("/p/files"),
+        definitions: PathBuf::from("/p/defs"),
+        artifacts: Vec::new(),
+        default_note: None,
+    }
+}
+
+fn notes_todo() -> TodoRef {
+    TodoRef {
+        index: 0,
+        name: "implement".to_string(),
+    }
+}
+
+fn assert_view_notes(text: &str, group: bool) {
+    assert!(
+        text.contains("Task documents: /run/documents/task\n"),
+        "{text}"
+    );
+    assert_eq!(
+        text.contains("Group documents: /run/documents/group\n"),
+        group,
+        "{text}"
+    );
+    assert!(text.contains("read-only"), "{text}");
+    assert!(text.contains("not available on this machine"), "{text}");
+}
+
+#[test]
+fn documents_view_notes_name_both_folders() {
+    let paths = crate::documents_view::ViewPaths {
+        task: PathBuf::from("/run/documents/task"),
+        group: Some(PathBuf::from("/run/documents/group")),
+    };
+    let task = task_link::system_text(&notes_task_context(), "w", &notes_todo(), Some(&paths));
+    assert_view_notes(&task, true);
+    let project = task_link::project_system_text(&notes_project_context(), "w", Some(&paths));
+    assert_view_notes(&project, true);
+}
+
+#[test]
+fn documents_view_notes_task_only_has_no_group_line() {
+    let paths = crate::documents_view::ViewPaths {
+        task: PathBuf::from("/run/documents/task"),
+        group: None,
+    };
+    let task = task_link::system_text(&notes_task_context(), "w", &notes_todo(), Some(&paths));
+    assert_view_notes(&task, false);
+    let project = task_link::project_system_text(&notes_project_context(), "w", Some(&paths));
+    assert_view_notes(&project, false);
+}
+
+#[test]
+fn documents_view_notes_absent_without_a_view() {
+    let task = task_link::system_text(&notes_task_context(), "w", &notes_todo(), None);
+    let project = task_link::project_system_text(&notes_project_context(), "w", None);
+    for text in [task, project] {
+        assert!(!text.contains("Task documents:"), "{text}");
+        assert!(!text.contains("Group documents:"), "{text}");
+        assert!(!text.contains("read-only"), "{text}");
+    }
 }
 
 // The run-end gates with the run's project's unattended approvals switched on (the source set

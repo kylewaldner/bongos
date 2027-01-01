@@ -3,95 +3,28 @@
 //! process attaches to a live writer, or starts a host and stops it once the pass answered.
 //! `github finish` runs the give-back of a hosted job the same way.
 
-use serde_json::json;
+use bongos_hosted_model::github_request::GithubRequest;
 
 use super::{
-    Command, EXIT_USAGE, Env, NoWriter, Outcome, ProjectRef, extension, run_command, start_failed,
+    Command, EXIT_DONE, Env, ExitClass, NoWriter, Outcome, ProjectRef, github_extension,
+    run_command, start_failed,
 };
 
 /// How long a command waits for the host it started to exit.
-const HOST_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+const HOST_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// Runs one pass for `project` with the arguments after `dispatch`.
-pub(super) fn run(project: &ProjectRef, args: &[String], env: &dyn Env) -> Outcome {
-    let mut report = false;
-    for arg in args {
-        match arg.as_str() {
-            "--report" => report = true,
-            other => {
-                return Outcome::fail(
-                    EXIT_USAGE,
-                    format!("github dispatch: unknown argument {other}; try --report"),
-                );
-            }
-        }
-    }
-    in_host(
-        project,
-        env,
-        "bongos github dispatch",
-        "dispatch",
-        json!({ "report": report }),
-    )
-}
+/// How long a host asked to stop at once may take before it is killed.
+const HOST_FORCE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// `github finish [--kind <kind>] [--class <end class>] [--until <unix seconds>]`: the give-back
-/// of the job this workflow ran, the lane workflow's last step. It runs in the engine host of the
-/// checkout, a live writer or one it starts (the job's own host has stopped by then): the lane's
-/// work is pushed by git, then the claim the engine still holds is released with the note of
-/// `--class` (`runner-lost` unless given). It exits non-zero when the claim could not be given
-/// back; the claim then stays for the dispatcher's health pass or the slot's next job.
-pub(super) fn finish(project: &ProjectRef, args: &[String], env: &dyn Env) -> Outcome {
-    let mut payload = json!({ "caller": "finish", "outcome": "runner-lost" });
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        let value = |name: &str, value: Option<&String>| {
-            value.cloned().ok_or_else(|| {
-                Outcome::fail(EXIT_USAGE, format!("github finish: {name} needs a value"))
-            })
-        };
-        match arg.as_str() {
-            "--kind" => match value("--kind", args.next()) {
-                Ok(kind) => payload["kind"] = json!(kind),
-                Err(outcome) => return outcome,
-            },
-            "--class" => match value("--class", args.next()) {
-                Ok(class) if bongos_hosted::finish::parse_class(&class).is_some() => {
-                    payload["outcome"] = json!(class)
-                }
-                Ok(class) => {
-                    return Outcome::fail(
-                        EXIT_USAGE,
-                        format!(
-                            "github finish: {class} is not an end class; try job-time-limit, \
-                             cancelled, runner-lost or usage-limit"
-                        ),
-                    );
-                }
-                Err(outcome) => return outcome,
-            },
-            "--until" => match value("--until", args.next()).and_then(|until| {
-                until.parse::<u64>().map_err(|_| {
-                    Outcome::fail(
-                        EXIT_USAGE,
-                        format!("github finish: --until {until} is not unix seconds"),
-                    )
-                })
-            }) {
-                Ok(until) => payload["until"] = json!(until),
-                Err(outcome) => return outcome,
-            },
-            other => {
-                return Outcome::fail(
-                    EXIT_USAGE,
-                    format!(
-                        "github finish: unknown argument {other}; try --kind, --class or --until"
-                    ),
-                );
-            }
-        }
-    }
-    in_host(project, env, "bongos github finish", "give-back", payload)
+/// of the job this workflow ran, the lane workflow's last step, as `request` (its arguments read
+/// by [`super::github::GithubCall`]). It runs in the engine host of the checkout, a live writer or
+/// one it starts (the job's own host has stopped by then): the lane's work is pushed by git, then
+/// the claim the engine still holds is released with the note of `--class` (`runner-lost` unless
+/// given). It exits non-zero when the claim could not be given back; the claim then stays for the
+/// dispatcher's health pass or the slot's next job.
+pub(super) fn finish(project: &ProjectRef, request: GithubRequest, env: &dyn Env) -> Outcome {
+    in_host(project, env, "bongos github finish", request)
 }
 
 /// `github cache-key --profile <profile>`: the engine host of the checkout (a live writer or one
@@ -104,51 +37,33 @@ pub(super) fn finish(project: &ProjectRef, args: &[String], env: &dyn Env) -> Ou
 /// included). A refusal (the checkout under local authority, taken before this, or the project
 /// repository in a transaction), a host that did not start and a reply that is not JSON exit
 /// non-zero with nothing written: the step cannot know what it would have written.
-pub(super) fn cache_key(project: &ProjectRef, profile: &str, env: &dyn Env) -> Outcome {
-    cache_word(
-        project,
-        "cache-key",
-        profile,
-        env,
-        |forge, answer, env, log| {
-            bongos_hosted::cache_words::run_answer(
-                forge,
-                answer,
-                env,
-                &bongos_hosted::cache_words::output_delimiter(),
-                log,
-            )
-        },
-    )
+pub(super) fn cache_key(project: &ProjectRef, request: GithubRequest, env: &dyn Env) -> Outcome {
+    cache_word(project, request, env, |forge, answer, env, log| {
+        bongos_hosted::cache_words::run_answer(
+            forge,
+            answer,
+            env,
+            &bongos_hosted::cache_words::output_delimiter(),
+            log,
+        )
+    })
 }
 
 /// `github cache-budget --profile <profile>`: answered like [`cache_key`]; this process then
 /// writes `save-<n>` for each keyed cache from the repository's cache usage, with the Actions
 /// credential of its own environment. Exits 0 whatever the usage came to.
-pub(super) fn cache_budget(project: &ProjectRef, profile: &str, env: &dyn Env) -> Outcome {
-    cache_word(
-        project,
-        "cache-budget",
-        profile,
-        env,
-        |forge, answer, env, log| {
-            bongos_hosted::cache_words::run_budget_answer(forge, answer, env, log)
-        },
-    )
+pub(super) fn cache_budget(project: &ProjectRef, request: GithubRequest, env: &dyn Env) -> Outcome {
+    cache_word(project, request, env, |forge, answer, env, log| {
+        bongos_hosted::cache_words::run_budget_answer(forge, answer, env, log)
+    })
 }
 
 /// `github cache-prune --profile <profile>`: answered like [`cache_key`]; this process then
 /// deletes the old entries of each keyed cache. Exits 0 whatever the provider answered.
-pub(super) fn cache_prune(project: &ProjectRef, profile: &str, env: &dyn Env) -> Outcome {
-    cache_word(
-        project,
-        "cache-prune",
-        profile,
-        env,
-        |forge, answer, env, log| {
-            bongos_hosted::cache_words::run_prune_answer(forge, answer, env, log)
-        },
-    )
+pub(super) fn cache_prune(project: &ProjectRef, request: GithubRequest, env: &dyn Env) -> Outcome {
+    cache_word(project, request, env, |forge, answer, env, log| {
+        bongos_hosted::cache_words::run_prune_answer(forge, answer, env, log)
+    })
 }
 
 /// `github cache-place --profile <profile> --index <n>`: answered like [`cache_key`]; this process
@@ -157,25 +72,19 @@ pub(super) fn cache_prune(project: &ProjectRef, profile: &str, env: &dyn Env) ->
 /// path is ready. Exits 0 whatever it found.
 pub(super) fn cache_place(
     project: &ProjectRef,
-    profile: &str,
+    request: GithubRequest,
     index: usize,
     env: &dyn Env,
 ) -> Outcome {
-    cache_word(
-        project,
-        "cache-place",
-        profile,
-        env,
-        |_forge, answer, env, log| {
-            bongos_hosted::cache_place::run_place_answer(
-                answer,
-                index,
-                env,
-                &bongos_hosted::cache_place::StdFs,
-                log,
-            )
-        },
-    )
+    cache_word(project, request, env, |_forge, answer, env, log| {
+        bongos_hosted::cache_place::run_place_answer(
+            answer,
+            index,
+            env,
+            &bongos_hosted::cache_place::StdFs,
+            log,
+        )
+    })
 }
 
 /// `github cache-fit --profile <profile> --index <n>`: answered like [`cache_key`]; this process
@@ -184,32 +93,27 @@ pub(super) fn cache_place(
 /// environment, and writes `fit-<n>` to the step's output file. Exits 0 whatever it found.
 pub(super) fn cache_fit(
     project: &ProjectRef,
-    profile: &str,
+    request: GithubRequest,
     index: usize,
     env: &dyn Env,
 ) -> Outcome {
-    cache_word(
-        project,
-        "cache-fit",
-        profile,
-        env,
-        |forge, answer, env, log| {
-            bongos_hosted::cache_words::run_fit_answer(
-                forge,
-                answer,
-                index,
-                env,
-                &bongos_hosted::cache_place::StdFs,
-                log,
-            )
-        },
-    )
+    cache_word(project, request, env, |forge, answer, env, log| {
+        bongos_hosted::cache_words::run_fit_answer(
+            forge,
+            answer,
+            index,
+            env,
+            &bongos_hosted::cache_place::StdFs,
+            log,
+        )
+    })
 }
 
+/// Asks the host `request` (a `cache-*` request naming the profile alone) and runs `run` on its
+/// answer in this process.
 fn cache_word(
     project: &ProjectRef,
-    verb: &'static str,
-    profile: &str,
+    request: GithubRequest,
     env: &dyn Env,
     run: impl FnOnce(
         &dyn bongos_forge::Forge,
@@ -218,19 +122,14 @@ fn cache_word(
         &mut dyn FnMut(&str),
     ) -> i32,
 ) -> Outcome {
-    let answered = in_host(
-        project,
-        env,
-        &format!("bongos github {verb}"),
-        verb,
-        json!({ "profile": profile }),
-    );
-    if answered.code != 0 {
+    let verb = request.verb().as_str();
+    let answered = in_host(project, env, &format!("bongos github {verb}"), request);
+    if answered.code != EXIT_DONE {
         return answered;
     }
     let Ok(answer) = serde_json::from_str::<serde_json::Value>(answered.stdout.trim()) else {
         return Outcome::fail(
-            super::EXIT_PROTOCOL,
+            ExitClass::Protocol,
             format!(
                 "github {verb}: the engine host's answer is not JSON; use the same bongos version as the host"
             ),
@@ -267,30 +166,27 @@ fn cache_word(
 /// command); a failed checkout writes no output.
 pub(super) fn warm(
     project: &ProjectRef,
-    profile: &str,
+    request: GithubRequest,
     phase: bongos_hosted::warm_job::Phase,
     env: &dyn Env,
 ) -> Outcome {
-    let answered = in_host(
-        project,
-        env,
-        "bongos github warm",
-        "warm",
-        json!({ "profile": profile }),
-    );
-    if answered.code != 0 {
+    let answered = in_host(project, env, "bongos github warm", request);
+    if answered.code != EXIT_DONE {
         return answered;
     }
     let Ok(answer) = serde_json::from_str::<serde_json::Value>(answered.stdout.trim()) else {
         return Outcome::fail(
-            super::EXIT_PROTOCOL,
+            ExitClass::Protocol,
             "github warm: the engine host's answer is not JSON; use the same bongos version as the host",
         );
     };
     let headless = match std::env::current_exe() {
         Ok(headless) => headless,
         Err(error) => {
-            return Outcome::fail(1, format!("github warm: finding this executable: {error}"));
+            return Outcome::fail(
+                ExitClass::Refused,
+                format!("github warm: finding this executable: {error}"),
+            );
         }
     };
     let mut lines: Vec<String> = Vec::new();
@@ -307,7 +203,7 @@ pub(super) fn warm(
     if !text.is_empty() {
         text.push('\n');
     }
-    let (stdout, stderr) = if code == 0 {
+    let (stdout, stderr) = if code == EXIT_DONE {
         (text, answered.stderr)
     } else {
         (String::new(), format!("{}{text}", answered.stderr))
@@ -319,17 +215,16 @@ pub(super) fn warm(
     }
 }
 
-/// Sends the `github` command `verb` with `payload` to the engine host of `project`: a live writer
-/// that is not a window serves it; otherwise this process starts a host (handed over from a window
+/// Sends the `github` command `request` to the engine host of `project`: a live writer that is
+/// not a window serves it; otherwise this process starts a host (handed over from a window
 /// writer) under `label` and stops it once the command answered.
 pub(super) fn in_host(
     project: &ProjectRef,
     env: &dyn Env,
     label: &str,
-    verb: &'static str,
-    payload: serde_json::Value,
+    request: GithubRequest,
 ) -> Outcome {
-    in_host_steps(project, env, label, vec![(verb, payload)])
+    in_host_steps(project, env, label, vec![request])
 }
 
 /// [`in_host`] with several `github` commands sent in order to one host; the first that fails
@@ -338,24 +233,24 @@ pub(super) fn in_host_steps(
     project: &ProjectRef,
     env: &dyn Env,
     label: &str,
-    steps: Vec<(&'static str, serde_json::Value)>,
+    steps: Vec<GithubRequest>,
 ) -> Outcome {
     let started = match attach_host(project, env, label) {
         Ok(started) => started,
         Err(outcome) => return outcome,
     };
     let mut outcome = Outcome {
-        code: 0,
+        code: ExitClass::Done.code(),
         stdout: String::new(),
         stderr: String::new(),
     };
-    for (verb, payload) in steps {
-        let mut command = extension("github", verb, payload);
+    for request in steps {
+        let mut command = github_extension(request);
         if let Command::Extension { no_writer, .. } = &mut command {
             *no_writer = NoWriter::Refuse;
         }
         outcome = run_command(project, command, env);
-        if outcome.code != 0 {
+        if outcome.code != EXIT_DONE {
             break;
         }
     }
@@ -383,28 +278,38 @@ pub(super) fn attach_host(
 
 /// Ends the use of the host [`attach_host`] answered `started` for: a host this command started is
 /// gone before it returns, so a next command never reaches a host that is stopping. `outcome` is
-/// the command's own, kept unless the host could not be stopped.
+/// the command's own, always kept: a host that outlasts the drain is stopped at once and, failing
+/// that, killed, and a command that succeeded only gains a warning on its standard error.
 pub(super) fn release_host(
     project: &ProjectRef,
     env: &dyn Env,
     label: &str,
     started: bool,
-    outcome: Outcome,
+    mut outcome: Outcome,
 ) -> Outcome {
-    if started {
-        let stopped = run_command(project, Command::HostStop { now: false }, env);
-        let gone = stopped.code == 0 && env.wait_writer_gone(project, HOST_EXIT_WAIT);
-        if !gone && outcome.code == 0 {
-            return Outcome {
-                code: if stopped.code == 0 { 1 } else { stopped.code },
-                stdout: outcome.stdout,
-                stderr: format!(
-                    "{}: the engine host could not be stopped: {}",
-                    label.trim_start_matches("bongos "),
-                    stopped.stderr
-                ),
-            };
+    if !started {
+        return outcome;
+    }
+    let stopped = run_command(project, Command::HostStop { now: false }, env);
+    if stopped.code == EXIT_DONE && env.wait_writer_gone(project, HOST_EXIT_WAIT) {
+        return outcome;
+    }
+    let forced = run_command(project, Command::HostStop { now: true }, env);
+    let mut how = "stopped at once";
+    if !(forced.code == EXIT_DONE && env.wait_writer_gone(project, HOST_FORCE_WAIT)) {
+        env.kill_writer(project);
+        how = "killed";
+    }
+    if outcome.code == EXIT_DONE {
+        let warning = format!(
+            "{}: warning: the engine host did not stop after its runs drained, so it was {how}",
+            label.trim_start_matches("bongos "),
+        );
+        if !outcome.stderr.is_empty() && !outcome.stderr.ends_with('\n') {
+            outcome.stderr.push('\n');
         }
+        outcome.stderr.push_str(&warning);
+        outcome.stderr.push('\n');
     }
     outcome
 }

@@ -182,6 +182,10 @@ run_check "supervision seams self-test" python3 "$here/supervision-seams-check" 
 run_check "long functions" python3 "$here/long-functions-check" "$BONGOS_ROOT"
 run_check "long functions self-test" python3 "$here/long-functions-check" --self-test
 
+# Engine protocol knowledge stays in bongos_engine_protocol (engine-protocol-ceilings).
+run_check "engine protocol guard" python3 "$here/engine-protocol-check" "$BONGOS_ROOT"
+run_check "engine-protocol-check self-test" python3 "$here/fixtures/engine_protocol_check_test.py"
+
 # Raw git and gh spawns stay under their recorded ceilings (git-layer-ceilings): one git and gh layer.
 run_check "git layer check self-test" python3 "$here/fixtures/git_layer_check_test.py"
 run_check "one git and gh layer" python3 "$here/git-layer-check" "$BONGOS_ROOT"

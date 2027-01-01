@@ -25,6 +25,8 @@
 //! pending (a pull request to merge, a verify to answer).
 
 use bongos_approvals_model::{inside_job_text, job_run};
+use bongos_engine_protocol::command::CliCommand;
+use bongos_engine_protocol::wire::SLOW_ANSWER_TIMEOUT;
 use bongos_hosted::scrub::Scrub;
 use bongos_hosted_model::tokens::{EnvVar, TokenSource};
 use serde_json::Value;
@@ -393,9 +395,9 @@ fn current_authority(refusal: &str) -> Option<&str> {
     rest.split_once('`').map(|(system, _)| system)
 }
 
-/// A command of the handoff namespace as the host's wire has it.
-fn handoff_command(payload: Value) -> Value {
-    serde_json::json!({ "extension": { "namespace": HANDOFF_NAMESPACE, "payload": payload } })
+/// A command of the handoff namespace.
+fn handoff_command(payload: Value) -> CliCommand {
+    CliCommand::extension(HANDOFF_NAMESPACE, payload)
 }
 
 /// The exit code of a request that did not end in an answer.
@@ -462,7 +464,7 @@ fn ask_statement(
         let command = handoff_command(
             serde_json::json!({ "verb": "statement", "direction": word, "dry_run": dry_run }),
         );
-        match session.request(command) {
+        match session.request(&command, SLOW_ANSWER_TIMEOUT) {
             Ok(reply) => return Ok((reply, word)),
             Err(RequestError::Refused(text)) => match current_authority(&text) {
                 Some(system) => wrong = Some((system.to_string(), text)),
@@ -554,9 +556,10 @@ fn hand_over_in_host(
     };
     printed.say(&proof.mode);
     printed.flush(env);
-    let answered = session.request(handoff_command(
-        serde_json::json!({ "verb": "run", "line": proof.line }),
-    ));
+    let answered = session.request(
+        &handoff_command(serde_json::json!({ "verb": "run", "line": proof.line })),
+        SLOW_ANSWER_TIMEOUT,
+    );
     let done = match answered {
         Ok(done) => done,
         Err(RequestError::Refused(text)) => return Err(printed.end(EXIT_REFUSED, &text)),

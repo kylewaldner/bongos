@@ -336,11 +336,12 @@ pub struct Swapped {
     pub versions: Vec<(RecordKey, Option<String>)>,
 }
 
-/// One entry added to an engine's ledger.
+/// Entries added to an engine's ledger in one write, oldest first. Each entry is its own ledger
+/// commit, so readers see the same rows whether they came in one append or many.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LedgerAppend {
     pub engine: EngineId,
-    pub entry: String,
+    pub entries: Vec<String>,
 }
 
 /// The ledgers of every engine as one read of the remote found them ([`SharedState::read_ledgers`]).
@@ -382,7 +383,9 @@ pub enum StateError {
     SchemaTooNew { found: u32, known: u32 },
     #[error("the remote cannot be reached: {0}")]
     RemoteUnreachable(String),
-    #[error("the remote refused the write: {0}")]
+    #[error(
+        "the remote refused access (a read or a write; with no git credential for it, a fetch is denied too): {0}"
+    )]
     Denied(String),
     /// The remote holds no shared state (no meta record) for the handoff this engine has.
     #[error("the project has no remote state at this handoff")]

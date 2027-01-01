@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -10,12 +11,15 @@ type Replies = Rc<dyn Fn(&Value) -> Result<Value, RequestError>>;
 
 struct FakeSession {
     sent: Rc<RefCell<Vec<Value>>>,
+    timeouts: Rc<RefCell<Vec<Duration>>>,
     replies: Replies,
 }
 
 impl Session for FakeSession {
-    fn request(&self, command: Value) -> Result<Value, RequestError> {
+    fn request(&self, command: &CliCommand, timeout: Duration) -> Result<Value, RequestError> {
+        let command = serde_json::to_value(command).unwrap();
         self.sent.borrow_mut().push(command.clone());
+        self.timeouts.borrow_mut().push(timeout);
         (self.replies)(&command)
     }
 }
@@ -45,10 +49,16 @@ struct Fake {
     replies: Replies,
     log: RefCell<Vec<String>>,
     sent: Rc<RefCell<Vec<Value>>>,
+    /// The answer timeout of each command in `sent`.
+    timeouts: Rc<RefCell<Vec<Duration>>>,
     /// The process environment the command reads, when set; the real one otherwise.
     vars: Option<std::collections::BTreeMap<String, String>>,
     /// The provider the command calls itself, when set.
     forge: Option<std::sync::Arc<bongos_forge::FakeForge>>,
+    /// The answers of `wait_writer_gone`, in order; the writer's absence once they run out.
+    gone_answers: RefCell<std::collections::VecDeque<bool>>,
+    /// The writers `kill_writer` was asked to kill.
+    kills: RefCell<Vec<u32>>,
 }
 
 fn project(id: &str, folder: &str) -> ProjectRef {
@@ -103,9 +113,17 @@ impl Fake {
             replies: Rc::new(|command| Ok(json!({ "message": format!("ok {command}") }))),
             log: RefCell::new(Vec::new()),
             sent: Rc::default(),
+            timeouts: Rc::default(),
             vars: None,
             forge: None,
+            gone_answers: RefCell::default(),
+            kills: RefCell::default(),
         }
+    }
+
+    fn with_gone_answers(self, answers: &[bool]) -> Self {
+        *self.gone_answers.borrow_mut() = answers.iter().copied().collect();
+        self
     }
 
     fn with_writer(mut self, writer: WriterInfo) -> Self {
@@ -133,9 +151,13 @@ impl Fake {
     fn sent(&self) -> Vec<Value> {
         self.sent.borrow().clone()
     }
+
+    fn timeouts(&self) -> Vec<Duration> {
+        self.timeouts.borrow().clone()
+    }
 }
 
-impl Env for Fake {
+impl Machine for Fake {
     fn run_id(&self) -> Option<String> {
         self.run_id.clone()
     }
@@ -162,43 +184,6 @@ impl Env for Fake {
 
     fn current_dir(&self) -> PathBuf {
         self.cwd.clone()
-    }
-
-    fn writer(&self, _project: &ProjectRef) -> Option<WriterInfo> {
-        self.writer.clone()
-    }
-
-    fn connect(&self, socket: &Path) -> Result<Box<dyn Session>, RequestError> {
-        self.log
-            .borrow_mut()
-            .push(format!("connect {}", socket.display()));
-        if let Some(error) = &self.connect_error {
-            return Err(error.clone());
-        }
-        Ok(Box::new(FakeSession {
-            sent: self.sent.clone(),
-            replies: self.replies.clone(),
-        }))
-    }
-
-    fn start_host(
-        &self,
-        project: &ProjectRef,
-        reason: &str,
-        hand_over: bool,
-    ) -> Result<WriterInfo, StartFailure> {
-        self.log.borrow_mut().push(format!(
-            "start_host {} {reason} hand_over={hand_over}",
-            project.id
-        ));
-        self.start.clone()
-    }
-
-    fn read_mode(&self, project: &ProjectRef, args: &[String]) -> Result<ReadOutput, String> {
-        self.log
-            .borrow_mut()
-            .push(format!("read_mode {} {}", project.id, args.join(" ")));
-        self.read.clone()
     }
 
     fn work_enabled(&self) -> bool {
@@ -242,6 +227,94 @@ impl Env for Fake {
             Some(forge) => forge.clone(),
             None => std::sync::Arc::new(bongos_forge::FakeForge::default()),
         }
+    }
+
+    fn ask(&self, _question: &str) -> Option<String> {
+        None
+    }
+
+    fn show(&self, _text: &str) -> bool {
+        false
+    }
+
+    fn github_setup_headless(&self) -> bool {
+        true
+    }
+
+    fn github_job_budget(&self) -> bool {
+        true
+    }
+}
+
+impl Writer for Fake {
+    fn writer(&self, _project: &ProjectRef) -> Option<WriterInfo> {
+        self.writer.clone()
+    }
+
+    fn wait_writer_gone(&self, project: &ProjectRef, _limit: Duration) -> bool {
+        match self.gone_answers.borrow_mut().pop_front() {
+            Some(answer) => answer,
+            None => self.writer(project).is_none(),
+        }
+    }
+
+    fn kill_writer(&self, _project: &ProjectRef) {
+        self.kills
+            .borrow_mut()
+            .push(self.writer.as_ref().map_or(0, |writer| writer.pid));
+    }
+
+    fn connect(&self, socket: &Path) -> Result<Box<dyn Session>, RequestError> {
+        self.log
+            .borrow_mut()
+            .push(format!("connect {}", socket.display()));
+        if let Some(error) = &self.connect_error {
+            return Err(error.clone());
+        }
+        Ok(Box::new(FakeSession {
+            sent: self.sent.clone(),
+            timeouts: self.timeouts.clone(),
+            replies: self.replies.clone(),
+        }))
+    }
+
+    fn start_host(
+        &self,
+        project: &ProjectRef,
+        reason: &str,
+        hand_over: bool,
+    ) -> Result<WriterInfo, StartFailure> {
+        self.log.borrow_mut().push(format!(
+            "start_host {} {reason} hand_over={hand_over}",
+            project.id
+        ));
+        self.start.clone()
+    }
+
+    fn read_mode(&self, project: &ProjectRef, args: &[String]) -> Result<ReadOutput, String> {
+        self.log
+            .borrow_mut()
+            .push(format!("read_mode {} {}", project.id, args.join(" ")));
+        self.read.clone()
+    }
+
+    fn read_mode_input(
+        &self,
+        _project: &ProjectRef,
+        _args: &[String],
+        _input: &str,
+    ) -> Result<ReadOutput, String> {
+        Err("this program cannot hand a proof line to the read mode".to_string())
+    }
+
+    fn person_proof(
+        &self,
+        _project: &ProjectRef,
+        _plan: &Value,
+    ) -> Result<PersonProof, ProofFailure> {
+        Err(ProofFailure::Refused(
+            "Refused: no proof of a person (this program cannot acquire one).".to_string(),
+        ))
     }
 }
 
@@ -304,6 +377,138 @@ fn lanes_start_with_no_writer_starts_a_host_then_sends_start() {
     assert_eq!(sent[0]["lanes"]["verb"], "start");
     assert_eq!(sent[0]["lanes"]["payload"]["max_jobs"], 3);
     assert_eq!(sent[0]["lanes"]["payload"]["unattended"], "on");
+}
+
+/// A machine that implements only the two halves of [`Env`], never `Env` itself.
+struct Halves {
+    sent: Rc<RefCell<Vec<Value>>>,
+}
+
+impl Machine for Halves {
+    fn lanes_enabled(&self) -> bool {
+        true
+    }
+
+    fn pools_enabled(&self) -> bool {
+        true
+    }
+
+    fn projects(&self) -> Result<Vec<ProjectRef>, String> {
+        Ok(vec![project("p1", "/work/one")])
+    }
+
+    fn state_dir(&self) -> PathBuf {
+        PathBuf::from("/state")
+    }
+
+    fn checkout(&self, _dir: &Path) -> Option<CheckoutInfo> {
+        None
+    }
+
+    fn current_dir(&self) -> PathBuf {
+        PathBuf::from("/elsewhere")
+    }
+
+    fn work_enabled(&self) -> bool {
+        true
+    }
+
+    fn project_repository_enabled(&self) -> bool {
+        true
+    }
+
+    fn github_lanes_enabled(&self) -> bool {
+        true
+    }
+
+    fn github_setup_headless(&self) -> bool {
+        true
+    }
+
+    fn github_job_budget(&self) -> bool {
+        true
+    }
+
+    fn runner_settings(&self, _project: &ProjectRef) -> Option<Value> {
+        None
+    }
+
+    fn checkout_under_github(&self, _project: &ProjectRef) -> Option<bool> {
+        None
+    }
+
+    fn now(&self) -> String {
+        NOW.to_string()
+    }
+
+    fn record_miss(&self, _line: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn ask(&self, _question: &str) -> Option<String> {
+        None
+    }
+
+    fn show(&self, _text: &str) -> bool {
+        false
+    }
+}
+
+impl Writer for Halves {
+    fn writer(&self, _project: &ProjectRef) -> Option<WriterInfo> {
+        Some(host_writer())
+    }
+
+    fn connect(&self, _socket: &Path) -> Result<Box<dyn Session>, RequestError> {
+        Ok(Box::new(FakeSession {
+            sent: self.sent.clone(),
+            timeouts: Rc::default(),
+            replies: Rc::new(|command| Ok(json!({ "message": format!("ok {command}") }))),
+        }))
+    }
+
+    fn start_host(
+        &self,
+        _project: &ProjectRef,
+        _reason: &str,
+        _hand_over: bool,
+    ) -> Result<WriterInfo, StartFailure> {
+        Ok(host_writer())
+    }
+
+    fn read_mode(&self, _project: &ProjectRef, _args: &[String]) -> Result<ReadOutput, String> {
+        Err("no read mode".to_string())
+    }
+
+    fn read_mode_input(
+        &self,
+        _project: &ProjectRef,
+        _args: &[String],
+        _input: &str,
+    ) -> Result<ReadOutput, String> {
+        Err("no read mode".to_string())
+    }
+
+    fn person_proof(
+        &self,
+        _project: &ProjectRef,
+        _plan: &Value,
+    ) -> Result<PersonProof, ProofFailure> {
+        Err(ProofFailure::Refused("no proof".to_string()))
+    }
+}
+
+#[test]
+fn a_machine_and_a_writer_without_env_run_a_command_through_dyn_env() {
+    let halves = Halves {
+        sent: Rc::default(),
+    };
+    let env: &dyn Env = &halves;
+    let args = vec!["lanes".to_string(), "start".to_string()];
+    let outcome = execute(&args, env);
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    assert_eq!(halves.sent.borrow().len(), 1);
+    assert_eq!(halves.sent.borrow()[0]["lanes"]["verb"], "start");
 }
 
 #[test]
@@ -827,7 +1032,6 @@ fn a_checkout_start_waits_for_the_hosts_probe_and_readiness_limits() {
         CHECKOUT_OPEN_LIMIT, CHECKOUT_PROBE_LIMIT, CHECKOUT_READINESS_LIMIT, DEFAULT_START_TIMEOUT,
         host_start_wait,
     };
-    use std::time::Duration;
 
     let limits = CHECKOUT_PROBE_LIMIT + CHECKOUT_OPEN_LIMIT + CHECKOUT_READINESS_LIMIT;
     assert_eq!(host_start_wait(None, false), DEFAULT_START_TIMEOUT);
@@ -1702,6 +1906,8 @@ mod socket {
     use std::os::unix::net::UnixListener;
     use std::time::Duration;
 
+    use bongos_engine_protocol::client::BlockingClient;
+
     use super::*;
     use crate::lanes_cli::RealEnv;
 
@@ -1865,7 +2071,7 @@ mod socket {
     }
 
     #[cfg(target_os = "linux")]
-    impl Env for TimerEnv {
+    impl Machine for TimerEnv {
         fn lanes_enabled(&self) -> bool {
             true
         }
@@ -1881,12 +2087,51 @@ mod socket {
         fn current_dir(&self) -> PathBuf {
             self.project.folder.clone()
         }
+        fn work_enabled(&self) -> bool {
+            true
+        }
+        fn project_repository_enabled(&self) -> bool {
+            true
+        }
+        fn now(&self) -> String {
+            NOW.to_string()
+        }
+        fn record_miss(&self, _: &str) -> Result<(), String> {
+            panic!("no miss")
+        }
+        fn checkout(&self, _dir: &Path) -> Option<CheckoutInfo> {
+            None
+        }
+        fn runner_settings(&self, _project: &ProjectRef) -> Option<Value> {
+            None
+        }
+        fn checkout_under_github(&self, _project: &ProjectRef) -> Option<bool> {
+            None
+        }
+        fn ask(&self, _question: &str) -> Option<String> {
+            None
+        }
+        fn show(&self, _text: &str) -> bool {
+            false
+        }
+        fn github_lanes_enabled(&self) -> bool {
+            true
+        }
+        fn github_setup_headless(&self) -> bool {
+            true
+        }
+        fn github_job_budget(&self) -> bool {
+            true
+        }
+    }
+
+    impl Writer for TimerEnv {
         fn writer(&self, project: &ProjectRef) -> Option<WriterInfo> {
             self.both_checked.wait();
             crate::lanes_cli::real::live_writer(project)
         }
         fn connect(&self, socket: &Path) -> Result<Box<dyn Session>, RequestError> {
-            Ok(Box::new(crate::lanes_cli::real::SocketSession::connect(
+            Ok(Box::new(BlockingClient::connect(
                 socket,
                 "9.9.9",
                 Duration::from_millis(1),
@@ -1913,17 +2158,24 @@ mod socket {
         fn read_mode(&self, _: &ProjectRef, _: &[String]) -> Result<ReadOutput, String> {
             panic!("no read mode")
         }
-        fn work_enabled(&self) -> bool {
-            true
+
+        fn read_mode_input(
+            &self,
+            _project: &ProjectRef,
+            _args: &[String],
+            _input: &str,
+        ) -> Result<ReadOutput, String> {
+            Err("this program cannot hand a proof line to the read mode".to_string())
         }
-        fn project_repository_enabled(&self) -> bool {
-            true
-        }
-        fn now(&self) -> String {
-            NOW.to_string()
-        }
-        fn record_miss(&self, _: &str) -> Result<(), String> {
-            panic!("no miss")
+
+        fn person_proof(
+            &self,
+            _project: &ProjectRef,
+            _plan: &Value,
+        ) -> Result<PersonProof, ProofFailure> {
+            Err(ProofFailure::Refused(
+                "Refused: no proof of a person (this program cannot acquire one).".to_string(),
+            ))
         }
     }
 
@@ -2014,7 +2266,7 @@ fi
         socket: PathBuf,
     }
 
-    impl Env for FakeSocketEnv {
+    impl Machine for FakeSocketEnv {
         fn lanes_enabled(&self) -> bool {
             true
         }
@@ -2030,26 +2282,6 @@ fi
         fn current_dir(&self) -> PathBuf {
             PathBuf::from("/work/one")
         }
-        fn writer(&self, _project: &ProjectRef) -> Option<WriterInfo> {
-            Some(WriterInfo {
-                pid: 1,
-                window: false,
-                socket: Some(self.socket.clone()),
-            })
-        }
-        fn connect(&self, socket: &Path) -> Result<Box<dyn Session>, RequestError> {
-            Ok(Box::new(crate::lanes_cli::real::SocketSession::connect(
-                socket,
-                &self.inner.bongos_version,
-                Duration::from_millis(1),
-            )?))
-        }
-        fn start_host(&self, _: &ProjectRef, _: &str, _: bool) -> Result<WriterInfo, StartFailure> {
-            panic!("no host starts")
-        }
-        fn read_mode(&self, _: &ProjectRef, _: &[String]) -> Result<ReadOutput, String> {
-            panic!("no read mode")
-        }
         fn work_enabled(&self) -> bool {
             true
         }
@@ -2061,6 +2293,72 @@ fi
         }
         fn record_miss(&self, _: &str) -> Result<(), String> {
             panic!("no miss")
+        }
+        fn checkout(&self, _dir: &Path) -> Option<CheckoutInfo> {
+            None
+        }
+        fn runner_settings(&self, _project: &ProjectRef) -> Option<Value> {
+            None
+        }
+        fn checkout_under_github(&self, _project: &ProjectRef) -> Option<bool> {
+            None
+        }
+        fn ask(&self, _question: &str) -> Option<String> {
+            None
+        }
+        fn show(&self, _text: &str) -> bool {
+            false
+        }
+        fn github_lanes_enabled(&self) -> bool {
+            true
+        }
+        fn github_setup_headless(&self) -> bool {
+            true
+        }
+        fn github_job_budget(&self) -> bool {
+            true
+        }
+    }
+
+    impl Writer for FakeSocketEnv {
+        fn writer(&self, _project: &ProjectRef) -> Option<WriterInfo> {
+            Some(WriterInfo {
+                pid: 1,
+                window: false,
+                socket: Some(self.socket.clone()),
+            })
+        }
+        fn connect(&self, socket: &Path) -> Result<Box<dyn Session>, RequestError> {
+            Ok(Box::new(BlockingClient::connect(
+                socket,
+                &self.inner.bongos_version,
+                Duration::from_millis(1),
+            )?))
+        }
+        fn start_host(&self, _: &ProjectRef, _: &str, _: bool) -> Result<WriterInfo, StartFailure> {
+            panic!("no host starts")
+        }
+        fn read_mode(&self, _: &ProjectRef, _: &[String]) -> Result<ReadOutput, String> {
+            panic!("no read mode")
+        }
+
+        fn read_mode_input(
+            &self,
+            _project: &ProjectRef,
+            _args: &[String],
+            _input: &str,
+        ) -> Result<ReadOutput, String> {
+            Err("this program cannot hand a proof line to the read mode".to_string())
+        }
+
+        fn person_proof(
+            &self,
+            _project: &ProjectRef,
+            _plan: &Value,
+        ) -> Result<PersonProof, ProofFailure> {
+            Err(ProofFailure::Refused(
+                "Refused: no proof of a person (this program cannot acquire one).".to_string(),
+            ))
         }
     }
 }
@@ -2332,6 +2630,110 @@ fn the_projects_include_the_engines_started_from_a_checkout() {
             },
         ]
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_good_settings_read_is_kept_for_the_process() {
+    use std::cell::Cell;
+    use std::sync::OnceLock;
+
+    let cell = OnceLock::new();
+    let reads = Cell::new(0);
+    let read = |value: Value| {
+        let reads = &reads;
+        move || {
+            reads.set(reads.get() + 1);
+            Some(value.clone())
+        }
+    };
+
+    let first =
+        crate::lanes_cli::real::cached_settings(&cell, read(json!({"lanes": {"enabled": false}})));
+    let second =
+        crate::lanes_cli::real::cached_settings(&cell, read(json!({"lanes": {"enabled": false}})));
+
+    assert_eq!(first, json!({"lanes": {"enabled": false}}));
+    assert_eq!(second, first);
+    assert_eq!(reads.get(), 1, "the second call reads nothing");
+
+    // A different file later does not replace the first.
+    let third =
+        crate::lanes_cli::real::cached_settings(&cell, read(json!({"lanes": {"enabled": true}})));
+    assert_eq!(third, first);
+    assert_eq!(reads.get(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_settings_read_is_never_kept() {
+    use std::cell::Cell;
+    use std::sync::OnceLock;
+
+    let cell = OnceLock::new();
+    let reads = Cell::new(0);
+    let answer: Cell<Option<Value>> = Cell::new(None);
+    let call = || {
+        crate::lanes_cli::real::cached_settings(&cell, || {
+            reads.set(reads.get() + 1);
+            let value = answer.take();
+            answer.set(value.clone());
+            value
+        })
+    };
+
+    // No file: Null, and the next call reads again.
+    assert_eq!(call(), Value::Null);
+    assert_eq!(call(), Value::Null);
+    assert_eq!(
+        reads.get(),
+        2,
+        "a missing or malformed file is read on each call"
+    );
+    assert!(cell.get().is_none());
+
+    // The file appears: its value, then kept.
+    answer.set(Some(json!({"work": {"enabled": false}})));
+    assert_eq!(call(), json!({"work": {"enabled": false}}));
+    assert_eq!(reads.get(), 3);
+    assert_eq!(call(), json!({"work": {"enabled": false}}));
+    assert_eq!(reads.get(), 3, "the good read is kept");
+
+    // Gone again after a good read: the kept value stays.
+    answer.set(None);
+    assert_eq!(call(), json!({"work": {"enabled": false}}));
+    assert_eq!(reads.get(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn racing_first_settings_reads_agree_on_one_value() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Barrier, OnceLock};
+
+    let cell = OnceLock::new();
+    let barrier = Barrier::new(4);
+    let reads = AtomicUsize::new(0);
+
+    let values: Vec<Value> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    crate::lanes_cli::real::cached_settings(&cell, || {
+                        // Every thread is inside its read before any sets the cell.
+                        barrier.wait();
+                        let number = reads.fetch_add(1, Ordering::SeqCst);
+                        Some(json!({"read": number}))
+                    })
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
+    assert!(values.iter().all(|value| *value == values[0]), "{values:?}");
+    assert_eq!(Some(&values[0]), cell.get());
 }
 
 fn checkout_info(path: &str, id: &str) -> CheckoutInfo {
@@ -2738,6 +3140,56 @@ fn github_help_lists_release_and_clear_pause() {
         .to_string();
     assert!(help.contains("release"), "{help}");
     assert!(help.contains("clear-pause"), "{help}");
+}
+
+#[test]
+fn a_host_that_outlasts_the_drain_is_stopped_at_once_and_a_good_command_stays_good() {
+    // A window holds the writer, so the command starts a host and stops it afterwards. The first
+    // wait (the drain) runs out; the wait after the immediate stop finds the host gone.
+    let fake = Fake::new()
+        .with_writer(window_writer())
+        .with_gone_answers(&[false, true]);
+    let outcome = fake.run("github dispatch");
+    assert_eq!(outcome.code, EXIT_DONE, "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("warning"), "{}", outcome.stderr);
+    assert!(fake.kills.borrow().is_empty());
+    let sent = fake.sent().iter().map(Value::to_string).collect::<Vec<_>>();
+    let stops = sent.iter().filter(|text| text.contains("\"stop\"")).count();
+    assert_eq!(stops, 2, "{sent:?}");
+    assert!(sent[2].contains("\"at_job_boundary\":false"), "{sent:?}");
+}
+
+#[test]
+fn a_host_that_will_not_stop_is_killed_and_a_good_command_stays_good() {
+    let fake = Fake::new()
+        .with_writer(window_writer())
+        .with_gone_answers(&[false, false]);
+    let outcome = fake.run("github dispatch");
+    assert_eq!(outcome.code, EXIT_DONE, "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("killed"), "{}", outcome.stderr);
+    assert_eq!(*fake.kills.borrow(), vec![22]);
+}
+
+#[test]
+fn a_failed_command_keeps_its_own_failure_when_the_host_outlasts_the_drain() {
+    let fake = Fake::new()
+        .with_writer(window_writer())
+        .with_gone_answers(&[false, true])
+        .replying(|command| {
+            if command.to_string().contains("github") {
+                Err(RequestError::Refused("no pass today".to_string()))
+            } else {
+                Ok(json!({ "message": "ok" }))
+            }
+        });
+    let outcome = fake.run("github dispatch");
+    assert_ne!(outcome.code, EXIT_DONE);
+    assert!(
+        outcome.stderr.contains("no pass today"),
+        "{}",
+        outcome.stderr
+    );
+    assert!(!outcome.stderr.contains("warning"), "{}", outcome.stderr);
 }
 
 #[test]
@@ -3154,19 +3606,161 @@ fn the_give_back_and_prepare_wait_past_the_write_budget_for_their_answer() {
     assert_eq!(fake.run("github finish --kind build").code, EXIT_DONE);
     assert_eq!(fake.run("github prepare").code, EXIT_DONE);
     assert_eq!(fake.run("github status").code, EXIT_DONE);
-    let sent = fake.sent();
-    assert_eq!(answer_timeout(&sent[0]), SLOW_ANSWER_TIMEOUT);
-    assert_eq!(answer_timeout(&sent[1]), SLOW_ANSWER_TIMEOUT);
-    assert_eq!(answer_timeout(&sent[2]), ANSWER_TIMEOUT);
+    let timeouts = fake.timeouts();
+    assert_eq!(timeouts[0], SLOW_ANSWER_TIMEOUT);
+    assert_eq!(timeouts[1], SLOW_ANSWER_TIMEOUT);
+    assert_eq!(timeouts[2], ANSWER_TIMEOUT);
     assert!(SLOW_ANSWER_TIMEOUT > std::time::Duration::from_secs(60));
     assert_eq!(
-        answer_timeout(&json!({ "lanes": { "verb": "status" } })),
+        answer_timeout(&CliCommand::Lanes {
+            verb: LanesVerb::Status,
+            payload: json!({}),
+        }),
         ANSWER_TIMEOUT
     );
 }
 
-fn github_verb(verb: &str) -> Value {
-    json!({ "extension": { "namespace": "github", "payload": { "verb": verb } } })
+/// The line the writer reads for the one command `words` sends to a live writer.
+fn wire_of(words: &str) -> String {
+    let fake = Fake::new().with_writer(host_writer());
+    let outcome = fake.run(words);
+    assert_eq!(outcome.code, EXIT_DONE, "{words}: {outcome:?}");
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 1, "{words}: {sent:?}");
+    serde_json::to_string(&sent[0]).unwrap()
+}
+
+#[test]
+fn lanes_start_sends_the_bytes_it_always_sent() {
+    assert_eq!(
+        wire_of("lanes start --max-jobs 3 --unattended on"),
+        r#"{"lanes":{"verb":"start","payload":{"until":null,"max_jobs":3,"within":null,"unattended":"on","only_kind":null}}}"#
+    );
+}
+
+#[test]
+fn host_stop_sends_the_bytes_it_always_sent() {
+    assert_eq!(
+        wire_of("host stop"),
+        r#"{"host":{"stop":{"at_job_boundary":true}}}"#
+    );
+    assert_eq!(
+        wire_of("host stop --now"),
+        r#"{"host":{"stop":{"at_job_boundary":false}}}"#
+    );
+    assert_eq!(wire_of("host status"), r#"{"host":"status"}"#);
+}
+
+#[test]
+fn run_sends_the_bytes_it_always_sent() {
+    assert_eq!(
+        wire_of("run build --task t1"),
+        r#"{"workflow":{"verb":"start","payload":{"task_id":"t1","workflow":"build","queue":false,"unattended":null}}}"#
+    );
+}
+
+#[test]
+fn a_trigger_extension_sends_the_bytes_it_always_sent() {
+    assert_eq!(
+        wire_of("trigger fire nightly"),
+        r#"{"extension":{"namespace":"trigger","payload":{"name":"nightly","scheduled":false,"verb":"fire"}}}"#
+    );
+}
+
+#[test]
+fn each_command_waits_for_its_answer_as_long_as_it_always_did() {
+    let extension = |namespace: &str, verb: &str| {
+        CliCommand::extension(namespace, json!({ "verb": verb, "caller": "finish" }))
+    };
+    // A hand over plans and runs against the remote's state, whatever its verb.
+    assert_eq!(
+        answer_timeout(&extension("authority-handoff", "statement")),
+        SLOW_ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&extension("authority-handoff", "run")),
+        SLOW_ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&CliCommand::extension("authority-handoff", json!({}))),
+        SLOW_ANSWER_TIMEOUT
+    );
+    // A `github` command waits as long as its request says.
+    let give_back = GithubRequest::GiveBack {
+        kind: None,
+        caller: "finish".to_string(),
+        outcome: "runner-lost".to_string(),
+        until: None,
+        order: Default::default(),
+    };
+    assert_eq!(give_back.answer_timeout(), SLOW_ANSWER_TIMEOUT);
+    assert_eq!(GithubRequest::Prepare.answer_timeout(), SLOW_ANSWER_TIMEOUT);
+    let branch = GithubRequest::Branch {
+        request: "f0".to_string(),
+        round: 1,
+        index: 0,
+    };
+    assert_eq!(
+        branch.answer_timeout(),
+        github_branch::BRANCH_ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        GithubRequest::Status { json: false }.answer_timeout(),
+        ANSWER_TIMEOUT
+    );
+    // The verb only counts in the namespace that names it.
+    assert_eq!(
+        answer_timeout(&extension("trigger", "prepare")),
+        ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&extension("trigger", "branch")),
+        ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&CliCommand::extension("github", json!({}))),
+        ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&CliCommand::Workflow {
+            verb: CliWorkflowVerb::Start,
+            payload: json!({ "verb": "prepare" }),
+        }),
+        ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&CliCommand::Lanes {
+            verb: LanesVerb::Start,
+            payload: json!({}),
+        }),
+        ANSWER_TIMEOUT
+    );
+    assert_eq!(
+        answer_timeout(&CliCommand::Host(HostCtl::Status)),
+        ANSWER_TIMEOUT
+    );
+}
+
+/// The answer timeout of the `github` request of wire verb `verb` (with its other fields
+/// filled in), as the command line waits for it.
+fn github_verb(verb: &str) -> std::time::Duration {
+    let mut payload = match verb {
+        "verify-job" => json!({ "nonce": "n0" }),
+        "status" => json!({ "json": false }),
+        "dispatch" => json!({ "report": false }),
+        "progress" | "healing" | "planned-pick" | "evidence-write" => json!({ "kind": "build" }),
+        "run-live" => json!({ "run": "1" }),
+        "warm" | "cache-key" | "cache-budget" | "cache-prune" | "cache-place" | "cache-fit" => {
+            json!({ "profile": "linux" })
+        }
+        "firing" => json!({ "firing": "f1" }),
+        "release" => json!({ "task": "t1" }),
+        _ => json!({}),
+    };
+    payload["verb"] = json!(verb);
+    let request: GithubRequest = serde_json::from_value(payload).unwrap();
+    assert_eq!(request.verb().as_str(), verb);
+    request.answer_timeout()
 }
 
 #[test]
@@ -3180,7 +3774,7 @@ fn the_verify_job_and_preflight_wait_as_long_as_a_job_may_run() {
         ) * 60,
     );
     for verb in ["verify-job", "preflight"] {
-        assert!(answer_timeout(&github_verb(verb)) >= limit, "{verb}");
+        assert!(github_verb(verb) >= limit, "{verb}");
     }
 }
 
@@ -3194,7 +3788,7 @@ fn the_quick_github_verbs_keep_the_short_answer_timeout() {
         "run-live",
         "planned-pick",
     ] {
-        assert_eq!(answer_timeout(&github_verb(verb)), ANSWER_TIMEOUT, "{verb}");
+        assert_eq!(github_verb(verb), ANSWER_TIMEOUT, "{verb}");
     }
 }
 
@@ -3213,10 +3807,7 @@ fn the_github_verbs_that_do_real_work_wait_past_the_short_timeout() {
         "release",
         "clear-pause",
     ] {
-        assert!(
-            answer_timeout(&github_verb(verb)) > ANSWER_TIMEOUT,
-            "{verb}"
-        );
+        assert!(github_verb(verb) > ANSWER_TIMEOUT, "{verb}");
     }
 }
 
@@ -3250,7 +3841,11 @@ fn silent_host(socket: &Path) -> SilentHost {
                 let mut reader = std::io::BufReader::new(stream);
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
-                writeln!(writer, "{}", json!({ "message": "welcome" })).unwrap();
+                let welcome = json!({
+                    "message": "welcome", "protocol": 1, "bongos_version": "test",
+                    "writer_pid": 1, "mode": "host", "generation": 0
+                });
+                writeln!(writer, "{welcome}").unwrap();
                 line.clear();
                 while reader.read_line(&mut line).unwrap_or(0) > 0 {
                     let request: Value = serde_json::from_str(&line).unwrap();
@@ -3288,13 +3883,20 @@ fn a_request_the_host_has_not_answered_is_not_sent_again_and_the_error_names_it(
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("host.sock");
     let host = silent_host(&socket);
-    let session = real::SocketSession::connect(&socket, "test", std::time::Duration::from_secs(3))
-        .unwrap()
-        .with_answer_timeout(std::time::Duration::from_secs(1));
+    let session = crate::lanes_cli::with_answer_timeout(
+        bongos_engine_protocol::client::BlockingClient::connect(
+            &socket,
+            "test",
+            std::time::Duration::from_secs(3),
+        )
+        .unwrap(),
+        std::time::Duration::from_secs(1),
+    );
     let error = session
-        .request(json!({
-            "extension": { "namespace": "github", "payload": { "verb": "verify-job" } }
-        }))
+        .request(
+            &CliCommand::extension("github", json!({ "verb": "verify-job" })),
+            std::time::Duration::from_secs(600),
+        )
         .unwrap_err();
     host.seen
         .recv_timeout(std::time::Duration::from_secs(30))
@@ -3374,12 +3976,13 @@ fn github_branch_prepares_the_writer_then_sends_the_branch() {
     assert_eq!(payload["round"], 2);
     assert_eq!(payload["index"], 3);
     // The answer outlasts the longest branch job, so a node at its full limit is answered.
-    assert!(answer_timeout(&sent[2]) > std::time::Duration::from_secs(152 * 60));
+    let timeouts = fake.timeouts();
+    assert!(timeouts[2] > std::time::Duration::from_secs(152 * 60));
     let longest = bongos_hosted_model::HostedSettings::default()
         .timing
         .provider_job_limit_minutes;
     assert_eq!(u64::from(longest), github_branch::BRANCH_JOB_LIMIT_MINUTES);
-    assert!(answer_timeout(&sent[2]) > std::time::Duration::from_secs(u64::from(longest) * 60));
+    assert!(timeouts[2] > std::time::Duration::from_secs(u64::from(longest) * 60));
     assert!(
         !fake.log().iter().any(|line| line.starts_with("start_host")),
         "{:?}",
@@ -3639,6 +4242,41 @@ fn cli_process_is_matches_the_recorded_start_time() {
     assert!(!bongos_core::process::process_is(pid, None));
     assert!(!bongos_core::process::process_is(0, Some(started)));
 }
+
+// Each exit constant is the code of its exit class.
+#[test]
+fn exit_constants_are_the_codes_of_their_exit_classes() {
+    for (constant, class) in [
+        (EXIT_DONE, ExitClass::Done),
+        (EXIT_REFUSED, ExitClass::Refused),
+        (EXIT_USAGE, ExitClass::Usage),
+        (EXIT_HOST_START, ExitClass::HostStart),
+        (EXIT_PROTOCOL, ExitClass::Protocol),
+        (EXIT_PENDING, ExitClass::Pending),
+    ] {
+        assert_eq!(constant, class.code(), "{class:?}");
+    }
+}
+
+// A read mode child's exit code that is no exit class passes through, with its message.
+#[test]
+fn a_read_mode_exit_code_of_no_class_passes_through() {
+    let mut fake = Fake::new();
+    fake.read = Ok(ReadOutput {
+        code: 7,
+        stdout: String::new(),
+        stderr: "child said no\n".to_string(),
+    });
+    let outcome = fake.run("pool status");
+    assert_eq!(
+        (outcome.code, outcome.stderr.as_str()),
+        (7, "child said no\n")
+    );
+    assert_eq!(outcome.class(), None);
+}
+
+#[path = "lanes_cli/github_tests.rs"]
+mod github_tests;
 
 const HOSTILE_CHECKOUT_TEST: &str =
     "lanes_cli::tests::checkout_info_reads_the_named_checkout_despite_hostile_git_variables";

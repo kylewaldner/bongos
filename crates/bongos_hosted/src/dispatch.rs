@@ -1210,11 +1210,14 @@ pub fn run_pass(
     workflows.push(TIMER_WORKFLOW.to_string());
     let mut rate_limited = false;
     // The timer is re-armed when a listing fails for good, on the normal path's condition.
-    let early_timer_pending = records
+    let early_timer_stamp = records
         .get(&hosted(PASS_RECORD))
         .and_then(|stored| PassRecord::parse(&stored.body))
-        .and_then(|record| record.timer_started_at)
-        .filter(|at| minutes_between(*at, now) <= timing.start_grace_minutes);
+        .and_then(|record| record.timer_started_at);
+    // A timer armed less than the environment's wait ago still waits; after that it has fired, so
+    // the pass it started (10 minutes plus startup later) must arm the next one.
+    let early_timer_pending =
+        early_timer_stamp.filter(|at| minutes_between(*at, now) < timing.timer_minutes);
     for workflow in &workflows {
         let mut attempt = 1;
         let listing = loop {
@@ -1229,9 +1232,15 @@ pub fn run_pass(
         match listing {
             Ok(list) => {
                 if workflow == TIMER_WORKFLOW {
-                    timer_live = list
-                        .iter()
-                        .any(|run| run_state(&run.status) != RunState::Completed);
+                    // Queued or waiting is armed. An in-progress run is past its wait: it is the
+                    // one dispatching this pass once its stamp is old, so it is not armed then.
+                    timer_live = list.iter().any(|run| match run_state(&run.status) {
+                        RunState::Completed => false,
+                        RunState::InProgress => {
+                            early_timer_stamp.is_none() || early_timer_pending.is_some()
+                        }
+                        _ => true,
+                    });
                 } else {
                     live_run_ids.extend(
                         list.iter()
@@ -1418,7 +1427,7 @@ pub fn run_pass(
         .collect();
     let timer_pending = previous
         .timer_started_at
-        .filter(|at| minutes_between(*at, now) <= timing.start_grace_minutes);
+        .filter(|at| minutes_between(*at, now) < timing.timer_minutes);
 
     let pause_stored = records.get(&hosted(PAUSE_RECORD));
     let pause_seen = pause_stored.map(|stored| match &previous.pause_seen {
@@ -1768,7 +1777,13 @@ pub fn run_pass(
         timer_started_at: if timer_wanted {
             Some(now)
         } else {
-            timer_pending
+            // A timer still waiting keeps the previous stamp, even a stale one, so its own
+            // pass later sees a stamp and does not count itself as waiting.
+            timer_pending.or(if timer_live {
+                previous.timer_started_at
+            } else {
+                None
+            })
         },
         pause_seen,
         claims_seen: report

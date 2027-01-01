@@ -78,7 +78,11 @@ impl Git {
     ) -> bongos_git::GitCommand {
         let mut command =
             bongos_git::GitCommand::new(&self.binary, &bongos_git::EnvPolicy::REPOSITORY);
-        command.current_dir(directory).args(args);
+        command.current_dir(directory);
+        for (key, value) in &self.config {
+            command.arg("-c").arg(format!("{key}={value}"));
+        }
+        command.args(args);
         if let Some(index) = index {
             command.env("GIT_INDEX_FILE", index);
         }
@@ -86,6 +90,12 @@ impl Git {
             command
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1");
+        }
+        for (key, value) in &self.envs {
+            command.env(key, value);
+        }
+        if let Some((name, value)) = &self.secret {
+            command.secret_env(name, value.clone());
         }
         command
     }

@@ -89,8 +89,10 @@ const TIMING_KEYS: &[&str] = &[
     "no_reset_pause_minutes",
     "max_attempts",
     "max_limit_ends",
+    "max_give_backs",
     "max_failed_starts",
     "unit_minutes",
+    "unit_minutes_by_kind",
 ];
 
 /// A problem with a line (1-based; 1 when the file gives none).
@@ -229,11 +231,16 @@ pub struct Timing {
     /// How many job-time-limit ends that made progress a task may have in a row before it is
     /// kept halted.
     pub max_limit_ends: u32,
+    /// How many workflow give-backs in a row a task may have before it is kept halted.
+    pub max_give_backs: u32,
     /// How many runs of a kind in a row may fail before any claim before the kind is held.
     pub max_failed_starts: u32,
     /// The expected minutes one unit of work takes; 0 turns the bound off. A lane starts no
     /// unit later than this many minutes before the job is cut.
     pub unit_minutes: u32,
+    /// The expected minutes one unit of work takes, by lane kind; a kind written here uses its
+    /// own number in place of `unit_minutes` (0 turns the bound off for that kind).
+    pub unit_minutes_by_kind: BTreeMap<String, u32>,
 }
 
 impl Default for Timing {
@@ -256,8 +263,10 @@ impl Default for Timing {
             no_reset_pause_minutes: 30,
             max_attempts: 3,
             max_limit_ends: 6,
+            max_give_backs: 3,
             max_failed_starts: 3,
             unit_minutes: 0,
+            unit_minutes_by_kind: BTreeMap::new(),
         }
     }
 }
@@ -834,6 +843,7 @@ impl HostedSettings {
                 ("no_reset_pause_minutes", &mut timing.no_reset_pause_minutes),
                 ("max_attempts", &mut timing.max_attempts),
                 ("max_limit_ends", &mut timing.max_limit_ends),
+                ("max_give_backs", &mut timing.max_give_backs),
                 ("max_failed_starts", &mut timing.max_failed_starts),
                 ("unit_minutes", &mut timing.unit_minutes),
             ] {
@@ -841,6 +851,20 @@ impl HostedSettings {
                     let path = format!("timing.{key}");
                     if let Some(value) = reader.number(&path, key, item) {
                         *slot = value;
+                    }
+                }
+            }
+        }
+
+        if let Some(table) = reader.section(root, "timing") {
+            if let Some(kinds) = reader.section(table, "unit_minutes_by_kind") {
+                for (name, item) in kinds.iter() {
+                    let path = format!("timing.unit_minutes_by_kind.{name}");
+                    if let Some(value) = reader.number(&path, name, item) {
+                        settings
+                            .timing
+                            .unit_minutes_by_kind
+                            .insert(name.to_string(), value);
                     }
                 }
             }
@@ -1120,6 +1144,7 @@ impl HostedSettings {
             ("no_reset_pause_minutes", timing.no_reset_pause_minutes),
             ("max_attempts", timing.max_attempts),
             ("max_limit_ends", timing.max_limit_ends),
+            ("max_give_backs", timing.max_give_backs),
             ("max_failed_starts", timing.max_failed_starts),
         ] {
             if value == 0 {
@@ -1177,6 +1202,18 @@ impl HostedSettings {
                     timing.unit_minutes, timing.job_minutes
                 ),
             );
+        }
+
+        for (name, minutes) in &timing.unit_minutes_by_kind {
+            if *minutes > 0 && *minutes >= timing.job_minutes.saturating_sub(20) {
+                problem(
+                    &[&format!("timing.unit_minutes_by_kind.{name}")],
+                    format!(
+                        "unit_minutes_by_kind.{name} ({minutes}) must be below job_minutes ({}) minus 20",
+                        timing.job_minutes
+                    ),
+                );
+            }
         }
 
         let caps = &self.caps;

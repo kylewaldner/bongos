@@ -689,7 +689,8 @@ impl BuiltinNode for ChecksNode {
 
 /// The complete environment a detached branch's check processes start from: `base` (the job
 /// process's own) cut to the passed variables, with the job's edits applied
-/// ([`DetachedBuiltinJob::process_env`]). A variable that is not unicode is left out.
+/// ([`DetachedBuiltinJob::process_env`]), and `SCCACHE_BASEDIRS` set to the branch's tree when
+/// that environment uses sccache. A variable that is not unicode is left out.
 pub(crate) fn branch_check_env(
     job: &DetachedBuiltinJob,
     base: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
@@ -697,7 +698,10 @@ pub(crate) fn branch_check_env(
     let base = base
         .into_iter()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
-    job.process_env(base)
+    let mut env: std::collections::BTreeMap<String, String> =
+        job.process_env(base).into_iter().collect();
+    bongos_workflow_model::sccache::set_base_dirs(&mut env, &job.tree);
+    env.into_iter().collect()
 }
 
 /// A branch of a spread fan-out runs its checks detached, in a branch job: on the branch's own

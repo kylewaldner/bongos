@@ -33,7 +33,8 @@ pub(super) fn with_project_secrets(names: &[&Option<String>], mut step: Step) ->
 /// profile and its key set. A job restores the profile's keyed caches under the keys of the warm
 /// repository's tree, builds when one of them missed, saves the caches the budget allows and
 /// prunes the entries no longer wanted. The job's `env` holds no secret: each secret is on the
-/// step that reads it, and the build step has none.
+/// step that reads it. Each step that runs the headless binary holds the project token for the
+/// host it starts; the build command inside the build step does not get it.
 pub(super) fn warm_body(plan: &HostedPlan) -> String {
     let mut out = header("bongos warm");
     out.push_str("run-name: bongos warm ${{ inputs.profile }} ${{ inputs.key }}\n");
@@ -78,6 +79,9 @@ pub(super) fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
         )
     };
     let token = warm_token(plan, profile);
+    // Every step that runs the headless binary starts an engine host, which needs the project
+    // token to reach the bongos refs; the job's env holds none.
+    let host_step = |step: Step| with_project_secrets(&[&plan.tokens.project], step);
 
     let mut env = vec![
         (ENGINE_ID_ENV.to_string(), format!("hosted-warm-{profile}")),
@@ -109,7 +113,7 @@ pub(super) fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
     if let Some(token) = token {
         checkout = checkout.env(token, secret(token));
     }
-    steps.push(checkout);
+    steps.push(host_step(checkout));
 
     let mut restore_ids = Vec::new();
     for (index, cache) in caches.iter().enumerate() {
@@ -118,12 +122,12 @@ pub(super) fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
         let place_id = format!("bongos-cache-place-{}", index + 1);
         let places = claims_paths(plan, cache);
         if places {
-            steps.push(cache_place_step(
+            steps.push(host_step(cache_place_step(
                 cache,
                 keyed_index(plan, cache),
                 &place_id,
                 None,
-            ));
+            )));
         }
         steps.extend(keyed_restore_steps(
             cache,
@@ -153,7 +157,7 @@ pub(super) fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
         build.condition = Some(condition_scalar(&missed.join(" || ")));
     }
     // The install steps of the profile run before the build when the setup is kept warm, under
-    // the build's own condition, with no secret in the step's environment.
+    // the build's own condition, with only the host's project token in the step's environment.
     if plan.warm_setup {
         let mut install = Step::run(
             &format!("Warm install {profile}"),
@@ -162,9 +166,9 @@ pub(super) fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
         .id(WARM_INSTALL_STEP)
         .env("PROJECT_DIR", PROJECT_DIR.into());
         install.condition = build.condition.clone();
-        steps.push(install);
+        steps.push(host_step(install));
     }
-    steps.push(build);
+    steps.push(host_step(build));
 
     let built = format!("steps.{WARM_BUILD_STEP}.outcome == 'success'");
     if !caches.is_empty() {
@@ -189,7 +193,7 @@ pub(super) fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
                 if let Some((name, value)) = actions_env(plan) {
                     fit = fit.env(&name, value);
                 }
-                steps.push(fit);
+                steps.push(host_step(fit));
             }
         }
         let mut budget = Step::run(
@@ -203,7 +207,7 @@ pub(super) fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
         if let Some((name, value)) = actions_env(plan) {
             budget = budget.env(&name, value);
         }
-        steps.push(budget);
+        steps.push(host_step(budget));
         for (index, (cache, restore_id)) in caches.iter().zip(&restore_ids).enumerate() {
             let n = keyed_index(plan, cache);
             // An unset `fit-<n>`, from a fit step that errored, counts as fit.
@@ -246,7 +250,7 @@ pub(super) fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
     if let Some((name, value)) = actions_env(plan) {
         prune = prune.env(&name, value);
     }
-    steps.push(prune);
+    steps.push(host_step(prune));
 
     Job {
         name: "warm",

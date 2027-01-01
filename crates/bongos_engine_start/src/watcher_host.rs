@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use bongos_core::time::{Clock as _, SystemClock};
 use bongos_engine_host::project_hex;
+use bongos_engine_protocol::exit::ExitClass;
 use bongos_lanes::LanesSettings;
 use bongos_notify::{Event, Notifier, Presence, Source};
 use bongos_project_repo::{Git, Location};
@@ -36,9 +37,9 @@ use util::rotating_log::RotatingLogFile;
 
 use crate::engine_host::{find_location, load_user_settings};
 
-fn fail(code: i32, message: impl std::fmt::Display) -> ! {
+fn fail(class: ExitClass, message: impl std::fmt::Display) -> ! {
     eprintln!("bongos watcher host: {message}");
-    process::exit(code)
+    process::exit(class.code())
 }
 
 /// `<logs dir>/watcher-host-<project 12 hex>.log`.
@@ -56,7 +57,7 @@ fn init_log(project_id: &str, max_bytes: u64) {
     let path = watcher_log_path(paths::logs_dir(), project_id);
     let file = match RotatingLogFile::open(&path, max_bytes) {
         Ok(file) => file,
-        Err(error) => fail(1, format!("{error:#}")),
+        Err(error) => fail(ExitClass::Refused, format!("{error:#}")),
     };
     env_logger::Builder::new()
         .filter_level(log::LevelFilter::Info)
@@ -119,7 +120,10 @@ fn notice_sender(notices: Notifier) -> Box<dyn FnMut(&str, &str)> {
 pub fn run(project_id: String) -> ! {
     let file_errors = crate::init_paths();
     if !file_errors.is_empty() {
-        fail(1, format!("cannot create directories: {file_errors:?}"));
+        fail(
+            ExitClass::Refused,
+            format!("cannot create directories: {file_errors:?}"),
+        );
     }
     let app_version = crate::engine_host::process_version();
     let version = format!(
@@ -140,7 +144,10 @@ pub fn run(project_id: String) -> ! {
 
         let supervision = SupervisionSettings::get_global(cx).clone();
         if !supervision.enabled {
-            fail(1, "supervision is off (supervision.enabled)");
+            fail(
+                ExitClass::Refused,
+                "supervision is off (supervision.enabled)",
+            );
         }
         let lanes = LanesSettings::get_global(cx).host.clone();
         init_log(&project_id, lanes.log_max_bytes);
@@ -176,11 +183,11 @@ pub fn run(project_id: String) -> ! {
                 .is_err()
             {
                 log::error!("watchers: the pass thread panicked; the watcher host exits");
-                process::exit(1)
+                process::exit(ExitClass::Refused.code())
             }
         });
     });
-    process::exit(0)
+    process::exit(ExitClass::Done.code())
 }
 
 /// The shortest wait between two passes.
@@ -194,7 +201,7 @@ fn pass_loop(started: Started) {
     } = started;
     let git = match Git::locate() {
         Ok(git) => git,
-        Err(error) => fail(1, error),
+        Err(error) => fail(ExitClass::Refused, error),
     };
     let seams = Seams {
         port: Arc::new(RealHostPort::for_watcher_host(
@@ -207,16 +214,16 @@ fn pass_loop(started: Started) {
         Ok(host) => host,
         Err(StartError::Held) => {
             log::info!("watchers: another watcher host holds the lock; exiting");
-            process::exit(0)
+            process::exit(ExitClass::Done.code())
         }
-        Err(error) => fail(1, error),
+        Err(error) => fail(ExitClass::Refused, error),
     };
     loop {
         let now = now_ms();
         match host.pass(now) {
             Ok(report) if report.decision == Decision::Exit => {
                 log::info!("watchers: the work is over; the watcher host exits");
-                process::exit(0)
+                process::exit(ExitClass::Done.code())
             }
             Ok(_) => {}
             Err(error) => log::error!("watchers: the pass stopped: {error}"),

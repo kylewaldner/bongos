@@ -1866,3 +1866,93 @@ async fn a_direct_run_and_a_node_try_waiting_on_one_task_start_in_submission_ord
     wait_idle(&world, cx);
     runtime.quit();
 }
+
+/// A job of no project, in `tree`, whose environment edits are `edits`.
+fn env_job(
+    tree: &Path,
+    edits: &[(&str, &str)],
+) -> bongos_workflow::builtin_nodes::DetachedBuiltinJob {
+    bongos_workflow::builtin_nodes::DetachedBuiltinJob {
+        node: "verify".to_string(),
+        label: "branch 1 of 'verify'".to_string(),
+        item: None,
+        with: toml::Table::new(),
+        tree: tree.to_path_buf(),
+        scratch: tree.join("scratch"),
+        run: None,
+        task: None,
+        repo: None,
+        base_branch: None,
+        project: None,
+        code_repository: tree.to_path_buf(),
+        frozen: None,
+        deadline: Duration::from_secs(60),
+        max_minutes: None,
+        env: edits
+            .iter()
+            .map(|(name, value)| bongos_workflow_model::EnvEdit::Set {
+                name: name.to_string(),
+                value: value.to_string(),
+            })
+            .collect(),
+    }
+}
+
+/// The base environment of a branch job: only `PATH` matters, `HOME` points nowhere.
+fn job_base() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    vec![
+        ("PATH".into(), "/usr/bin".into()),
+        ("HOME".into(), "/nonexistent-home".into()),
+    ]
+}
+
+fn value_of(env: &[(String, String)], name: &str) -> Option<String> {
+    env.iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.clone())
+}
+
+#[test]
+fn a_branch_check_env_with_sccache_gets_the_branch_tree_as_its_base_dirs() {
+    let job = env_job(Path::new("/branch/tree"), &[("RUSTC_WRAPPER", "sccache")]);
+    let env = crate::workflow_node::branch_check_env(&job, job_base());
+    assert_eq!(
+        value_of(&env, "SCCACHE_BASEDIRS").as_deref(),
+        Some("/branch/tree")
+    );
+}
+
+#[test]
+fn a_branch_check_env_keeps_a_base_dirs_the_job_set() {
+    let job = env_job(
+        Path::new("/branch/tree"),
+        &[("RUSTC_WRAPPER", "sccache"), ("SCCACHE_BASEDIRS", "/mine")],
+    );
+    let env = crate::workflow_node::branch_check_env(&job, job_base());
+    assert_eq!(value_of(&env, "SCCACHE_BASEDIRS").as_deref(), Some("/mine"));
+}
+
+#[test]
+fn a_branch_check_env_without_sccache_has_no_base_dirs() {
+    let job = env_job(Path::new("/branch/tree"), &[]);
+    let env = crate::workflow_node::branch_check_env(&job, job_base());
+    assert_eq!(value_of(&env, "SCCACHE_BASEDIRS"), None);
+}
+
+#[test]
+fn a_branch_check_env_finds_sccache_in_the_cargo_home_config() {
+    let home = TempDir::new().expect("temp dir");
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[build]\nrustc-wrapper = \"sccache\"\n",
+    )
+    .expect("write config");
+    let home_path = home.path().to_string_lossy().into_owned();
+    let job = env_job(Path::new("/branch/tree"), &[("CARGO_HOME", &home_path)]);
+    let env = crate::workflow_node::branch_check_env(&job, job_base());
+    assert_eq!(value_of(&env, "RUSTC_WRAPPER"), None);
+    assert_eq!(
+        value_of(&env, "SCCACHE_BASEDIRS").as_deref(),
+        Some("/branch/tree")
+    );
+}

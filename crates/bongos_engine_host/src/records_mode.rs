@@ -1,10 +1,11 @@
 //! The read mode `records`: `bongos records list <name> [--last N] [--since T] [--json]`, read
 //! from the project's `main` through the project's repository with no writer and no window
 //! (`bongos --engine-host <id> --read records list ...`). The arguments are parsed and the answer
-//! rendered by `bongos_engine_cli::lanes_cli::records_cli`; a usage error exits 2.
+//! rendered by `bongos_engine_protocol::records_list`; a usage error exits 2.
 
 use anyhow::{Context as _, Result, anyhow};
-use bongos_engine_cli::lanes_cli::records_cli::{ListArgs, MODE, parse_list, render};
+use bongos_engine_protocol::exit::ExitClass;
+use bongos_engine_protocol::records_list::{ListArgs, MODE, parse_list, render};
 use bongos_project_repo::{Git, ProjectRepo, StateReader};
 use bongos_workflow::documents_source::RepoDocumentsSource;
 use bongos_workflow::records_read::read;
@@ -14,7 +15,7 @@ use gpui::{App, Task};
 use crate::{ReadExit, ReadModes, ReadProject};
 
 /// The exit code of a usage error.
-const USAGE: i32 = 2;
+const USAGE: i32 = ExitClass::Usage as i32;
 
 /// Serves the read mode `records`.
 pub fn register(cx: &mut App) {
@@ -58,7 +59,7 @@ fn records_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Re
 fn answer(rendered: String) -> Result<String> {
     if rendered.is_empty() {
         return Err(anyhow::Error::new(ReadExit {
-            code: 0,
+            code: ExitClass::Done.code(),
             stdout: String::new(),
             stderr: String::new(),
         }));

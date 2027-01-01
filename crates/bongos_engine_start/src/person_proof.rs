@@ -21,6 +21,7 @@ use bongos_approvals::StdioTerminal;
 use bongos_approvals::approvals_dir;
 use bongos_approvals::approvers::FileApprovers;
 use bongos_approvals::keys::SystemKeyStore;
+use bongos_engine_protocol::exit::ExitClass;
 use bongos_hosted_setup::person::{
     AcquiredProof, PersonInputs, acquire_for_plan, approver_of, checked_plan, project_rule,
 };
@@ -105,5 +106,5 @@ pub fn run(plan: &str) -> ! {
         })
         .detach();
     });
-    process::exit(1)
+    process::exit(ExitClass::Refused.code())
 }

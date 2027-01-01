@@ -19,6 +19,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use bongos_engine_protocol::exit::ExitClass;
 use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef, Token, WriteAccess};
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, FileTarget, GeneratedFile, ProjectIdentity, RepositoryPart, TIMER_FILE,
@@ -48,11 +49,11 @@ pub const CHECK_SAFETY: &str = "safety steps";
 pub const CHECK_PRIVATE: &str = "private names";
 
 /// The exit code of a job whose record says passed.
-pub const EXIT_PASSED: i32 = 0;
+pub const EXIT_PASSED: i32 = ExitClass::Done.code();
 /// The exit code of a job whose record says failed.
-pub const EXIT_FAILED: i32 = 1;
+pub const EXIT_FAILED: i32 = ExitClass::Refused.code();
 /// The exit code of a job that could not write its record.
-pub const EXIT_NO_RECORD: i32 = 3;
+pub const EXIT_NO_RECORD: i32 = ExitClass::HostStart.code();
 
 /// How many times the swap is tried when another writer changed the record between the read and
 /// the swap.

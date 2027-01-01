@@ -564,6 +564,8 @@ fn the_ledger_refusal_rows_read_as_the_hook_lines_of_their_step() {
 #[derive(Default)]
 struct FakeRemote {
     appended: Mutex<Vec<(String, String)>>,
+    /// The entries of each accepted append call.
+    calls: Mutex<Vec<Vec<String>>>,
     refusals: Mutex<u32>,
 }
 
@@ -588,10 +590,11 @@ impl SharedState for FakeRemote {
             *refusals -= 1;
             return Task::ready(Err(StateError::RemoteUnreachable("down".to_string())));
         }
-        self.appended
-            .lock()
-            .unwrap()
-            .push((append.engine.as_str().to_string(), append.entry));
+        self.calls.lock().unwrap().push(append.entries.clone());
+        let mut appended = self.appended.lock().unwrap();
+        for entry in append.entries {
+            appended.push((append.engine.as_str().to_string(), entry));
+        }
         Task::ready(Ok(()))
     }
 }
@@ -634,6 +637,23 @@ async fn rows_append_to_the_engines_remote_ledger_in_order_exactly_once(cx: &mut
     assert_eq!(rows.len(), 3);
     cx.run_until_parked();
     assert_eq!(remote.appended.lock().unwrap().len(), 3);
+}
+
+#[gpui::test]
+async fn rows_pushed_together_make_one_append_with_the_entries_in_order(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let remote = Arc::new(FakeRemote::default());
+    let ledger = remote_ledger(&temp, &remote, cx);
+    started_at(&ledger, "2026-12-01T09:00:00Z");
+    started_at(&ledger, "2026-12-01T09:01:00Z");
+    started_at(&ledger, "2026-12-01T09:02:00Z");
+    cx.run_until_parked();
+    let calls = remote.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].len(), 3, "{calls:?}");
+    for (entry, time) in calls[0].iter().zip(["09:00:00", "09:01:00", "09:02:00"]) {
+        assert!(entry.contains(time), "{calls:?}");
+    }
 }
 
 #[gpui::test]
