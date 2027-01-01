@@ -105,15 +105,18 @@ class EngineProtocolCheckTest(unittest.TestCase):
     def test_the_allowlisted_spots_pass(self):
         lines = ["\n"] * 278 + ['let verb = match payload["verb"].as_str() {\n'] + ["\n"] * 10
         lines += ['let is_run = payload["verb"].as_str() == Some("run");\n']
+        decoder = ["\n"] * 250 + ['let name = payload["verb"].as_str();\n']
         self.write(
             {
                 "crates/bongos_authority/src/headless.rs": "".join(lines),
-                "crates/bongos_lanes/src/github_host.rs": 'fn m() { payload["verb"]\n.as_str(); }\n',
+                "crates/bongos_hosted_model/src/github_request.rs": "".join(decoder),
             }
         )
         code, output = run(self.root, self.ceilings)
         self.assertEqual(code, 0, output)
         self.write({"crates/bongos_authority/src/headless.rs": '\n\nlet v = payload["verb"].as_str();\n'})
+        self.assert_fails("payload_verb")
+        self.write({"crates/bongos_lanes/src/github_host.rs": 'fn m() { payload["verb"]\n.as_str(); }\n'})
         self.assert_fails("payload_verb")
 
     def test_an_inline_test_module_is_not_counted(self):

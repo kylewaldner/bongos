@@ -4,7 +4,10 @@ use std::time::Duration;
 use bongos_engine_protocol::wire::{ANSWER_TIMEOUT, SLOW_ANSWER_TIMEOUT};
 
 use crate::acted::Actor;
-use crate::github_request::{BRANCH_ANSWER_TIMEOUT, GithubRequest, GithubVerb, GiveBackOrder};
+use crate::github_request::{
+    BRANCH_ANSWER_TIMEOUT, GithubRefusal, GithubRequest, GithubRoute, GithubVerb, GiveBackOrder,
+    RoutedVerb,
+};
 
 fn text(value: &str) -> String {
     value.to_string()
@@ -370,5 +373,103 @@ fn github_request_answer_timeout_by_verb() {
     assert_eq!(
         GithubRequest::Status { json: false }.answer_timeout(),
         ANSWER_TIMEOUT
+    );
+}
+
+#[test]
+fn github_route_decodes_each_wire_row() {
+    for (request, _) in wire_rows() {
+        let payload = request.payload();
+        let route = GithubRoute::decode(&payload).unwrap();
+        assert_eq!(route.verb, RoutedVerb::Known(request.verb()), "{request:?}");
+        assert_eq!(route.name(), request.verb().as_str());
+        match &request {
+            GithubRequest::Requirements { json } | GithubRequest::Status { json } => {
+                assert_eq!(route.json, *json);
+            }
+            GithubRequest::Dispatch { report } => assert_eq!(route.report, *report),
+            GithubRequest::VerifyJob { nonce } => {
+                assert_eq!(route.require_nonce().as_deref(), Ok(nonce.as_str()));
+            }
+            GithubRequest::CacheKey { profile }
+            | GithubRequest::CacheBudget { profile }
+            | GithubRequest::CachePrune { profile }
+            | GithubRequest::CachePlace { profile }
+            | GithubRequest::CacheFit { profile }
+            | GithubRequest::Warm { profile } => {
+                assert_eq!(
+                    route.require_profile(request.verb()).as_deref(),
+                    Ok(profile.as_str())
+                );
+            }
+            GithubRequest::RunLive { run } => {
+                assert_eq!(route.require_run().as_deref(), Ok(run.as_str()));
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn github_route_unknown_verb_carries_its_name() {
+    let route = GithubRoute::decode(&serde_json::json!({ "verb": "mystery" })).unwrap();
+    assert_eq!(route.verb, RoutedVerb::Unknown("mystery".to_string()));
+    assert_eq!(route.name(), "mystery");
+    assert!(!route.json && !route.report);
+}
+
+#[test]
+fn github_route_defaults_flags_and_drops_non_string_fields() {
+    let route = GithubRoute::decode(&serde_json::json!({
+        "verb": "status", "json": "yes", "report": 1, "nonce": 3, "profile": null, "run": true
+    }))
+    .unwrap();
+    assert!(!route.json && !route.report);
+    assert_eq!(route.require_nonce(), Err(GithubRefusal::NoNonce));
+    assert_eq!(route.require_run(), Err(GithubRefusal::NoRun));
+    assert!(route.require_profile(GithubVerb::Warm).is_err());
+}
+
+#[test]
+fn github_refusal_no_verb_text() {
+    for payload in [serde_json::json!({}), serde_json::json!({ "verb": 4 })] {
+        let refusal = GithubRoute::decode(&payload).unwrap_err();
+        assert_eq!(refusal.to_string(), "the github command names no verb");
+    }
+}
+
+#[test]
+fn github_refusal_no_nonce_text() {
+    let route = GithubRoute::decode(&serde_json::json!({ "verb": "verify-job" })).unwrap();
+    assert_eq!(
+        route.require_nonce().unwrap_err().to_string(),
+        "github verify-job names no nonce"
+    );
+}
+
+#[test]
+fn github_refusal_no_profile_text_names_the_verb() {
+    let route = GithubRoute::decode(&serde_json::json!({ "verb": "cache-fit" })).unwrap();
+    for verb in [
+        GithubVerb::CacheKey,
+        GithubVerb::CacheBudget,
+        GithubVerb::CachePrune,
+        GithubVerb::CachePlace,
+        GithubVerb::CacheFit,
+        GithubVerb::Warm,
+    ] {
+        assert_eq!(
+            route.require_profile(verb).unwrap_err().to_string(),
+            format!("github {} names no profile", verb.as_str())
+        );
+    }
+}
+
+#[test]
+fn github_refusal_no_run_text() {
+    let route = GithubRoute::decode(&serde_json::json!({ "verb": "run-live" })).unwrap();
+    assert_eq!(
+        route.require_run().unwrap_err().to_string(),
+        "github run-live names no run"
     );
 }
