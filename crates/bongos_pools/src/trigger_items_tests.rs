@@ -709,6 +709,7 @@ fn a_consumer_follows_the_repair_rule_and_files_a_repair_without_a_notice(cx: &m
                 depth: 2,
                 dedupe: None,
                 retry_rounds: None,
+                retries: None,
             })
         }),
         now: Arc::new(|| "2026-03-01T00:00:00Z".to_string()),
