@@ -11,7 +11,7 @@ use bongos_checks_model::verdict::Verdict;
 pub const DELETED_MESSAGE: &str = "output deleted after 30 days";
 
 /// The part logs in `folder`, in part order.
-fn part_logs(folder: &Path) -> Vec<(u32, PathBuf)> {
+pub(crate) fn part_logs(folder: &Path) -> Vec<(u32, PathBuf)> {
     let mut logs: Vec<(u32, PathBuf)> = std::fs::read_dir(folder)
         .into_iter()
         .flatten()

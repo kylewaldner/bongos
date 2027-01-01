@@ -1217,6 +1217,168 @@ async fn a_failing_check_of_a_project_run_gives_fail_and_an_unrouted_fail_fails_
 }
 
 #[gpui::test]
+async fn a_failing_check_gives_its_captured_output_to_later_nodes(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = project_world(cx, None);
+    world.write("fail-at", "2\n");
+    let (mut runtime, logs) = runtime(&world, cx, limits(4));
+    runtime
+        .add(spec(logs.path(), 1, &project_verify("set = \"verify\"")))
+        .unwrap();
+
+    drive(cx, &mut runtime, |runtime| {
+        state(runtime, 1).ended.is_some()
+    });
+
+    let result = verify_result(&runtime, 1);
+    let output = result
+        .get("failing_output")
+        .and_then(|output| output.as_str())
+        .unwrap_or_else(|| panic!("no failing_output in {result}"));
+    assert!(output.contains("part 2 failed loudly"), "{output}");
+    assert!(output.contains("suite"), "names the check: {output}");
+    assert!(output.contains("(part-2.log)"), "names the log: {output}");
+    assert!(!output.contains('/'), "no unreadable path: {output}");
+}
+
+/// A failed `tests` record whose parts 1 (passed) and 2 (failed) have logs in `folder`.
+fn record_with_logs(folder: &Path) -> bongos_checks_model::evidence::EvidenceRecord {
+    use bongos_checks_model::evidence::{Output, PartRecord};
+    use bongos_checks_model::verdict::Verdict;
+    let part = |n: u32, verdict: Verdict| PartRecord {
+        n,
+        verdict,
+        reason: None,
+        exit: None,
+        started: "2026-03-01T10:00:00Z".into(),
+        ended: None,
+        pid: None,
+        pid_start_time: None,
+        token: None,
+        duration_ms: None,
+        summary: None,
+        failing: Vec::new(),
+    };
+    std::fs::write(folder.join("part-1.log"), "part one is fine\n").unwrap();
+    std::fs::write(
+        folder.join("part-2.log"),
+        "padding\nthe real error marker\n",
+    )
+    .unwrap();
+    let mut record = failing_record("1", &[]);
+    record.parts = vec![part(1, Verdict::Pass), part(2, Verdict::Fail)];
+    record.output = Output::Path(folder.to_string_lossy().into_owned());
+    record
+}
+
+fn failed_tests_result() -> crate::engine::CheckResult {
+    failed_result("1")
+}
+
+#[test]
+fn failing_output_is_the_tail_of_the_failed_parts_logs_only() {
+    let folder = TempDir::new().unwrap();
+    let record = record_with_logs(folder.path());
+    let out = crate::workflow_node::node_result_in(&[failed_tests_result()], &[record], &[], None);
+    let text = out
+        .get("failing_output")
+        .and_then(|text| text.as_str())
+        .unwrap_or_else(|| panic!("no failing_output in {out}"));
+    assert!(text.contains("the real error marker"), "{text}");
+    assert!(!text.contains("part one is fine"), "{text}");
+    assert!(text.contains("tests"), "{text}");
+    assert!(text.contains("(part-2.log)"), "{text}");
+    assert!(!text.contains(folder.path().to_str().unwrap()), "{text}");
+}
+
+#[test]
+fn failing_output_is_bounded_and_cut_on_a_char_boundary() {
+    let folder = TempDir::new().unwrap();
+    let record = record_with_logs(folder.path());
+    let big = format!("{}é end marker\n", "é".repeat(100_000));
+    std::fs::write(folder.path().join("part-2.log"), big).unwrap();
+    let out = crate::workflow_node::node_result_in(&[failed_tests_result()], &[record], &[], None);
+    let text = out
+        .get("failing_output")
+        .and_then(|text| text.as_str())
+        .unwrap_or_else(|| panic!("no failing_output in {out}"));
+    assert!(text.len() < 20_000, "{}", text.len());
+    assert!(text.contains("end marker"), "keeps the tail");
+}
+
+#[test]
+fn a_passing_node_writes_no_failing_output_fields() {
+    let folder = TempDir::new().unwrap();
+    let mut record = record_with_logs(folder.path());
+    record.verdict = bongos_checks_model::verdict::Verdict::Pass;
+    let pass = crate::engine::CheckResult {
+        check: "tests".into(),
+        verdict: bongos_checks_model::verdict::Verdict::Pass,
+        record_id: Some("1".into()),
+    };
+    let out = crate::workflow_node::node_result_in(&[pass], &[record], &[], None);
+    assert_eq!(out["verdict"], "pass", "{out}");
+    assert!(out.get("failing_output").is_none(), "{out}");
+    assert!(out.get("failing_output_file").is_none(), "{out}");
+}
+
+#[test]
+fn failing_output_is_copied_into_the_tree_outside_git_status() {
+    let folder = TempDir::new().unwrap();
+    let tree = TempDir::new().unwrap();
+    let record = record_with_logs(folder.path());
+    let mut out =
+        crate::workflow_node::node_result_in(&[failed_tests_result()], &[record], &[], None);
+    crate::workflow_node::save_failing_output(&mut out, tree.path(), &verify_key());
+    let file = out
+        .get("failing_output_file")
+        .and_then(|file| file.as_str())
+        .unwrap_or_else(|| panic!("no failing_output_file in {out}"));
+    assert!(Path::new(file).starts_with(tree.path()), "{file}");
+    let copy = std::fs::read_to_string(file).unwrap();
+    assert_eq!(copy, out["failing_output"].as_str().unwrap());
+    let parent = Path::new(file).parent().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(parent.join(".gitignore")).unwrap(),
+        "*\n"
+    );
+}
+
+#[test]
+fn failing_output_of_parallel_branches_and_passes_gets_distinct_files() {
+    let tree = TempDir::new().unwrap();
+    let keys = [
+        NodeKey::new("verify", 1).in_branch("plan", 0),
+        NodeKey::new("verify", 1).in_branch("plan", 1),
+        NodeKey::new("verify", 2).in_branch("plan", 0),
+        NodeKey::new("verify", 1),
+    ];
+    let mut files = Vec::new();
+    for (i, key) in keys.iter().enumerate() {
+        let mut out =
+            serde_json::json!({ "verdict": "fail", "failing_output": format!("text {i}") });
+        crate::workflow_node::save_failing_output(&mut out, tree.path(), key);
+        files.push(out["failing_output_file"].as_str().unwrap().to_string());
+    }
+    for (i, file) in files.iter().enumerate() {
+        assert_eq!(std::fs::read_to_string(file).unwrap(), format!("text {i}"));
+    }
+    let mut unique = files.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), keys.len(), "{files:?}");
+}
+
+#[test]
+fn saving_failing_output_of_a_passing_node_writes_nothing() {
+    let tree = TempDir::new().unwrap();
+    let mut out = serde_json::json!({ "verdict": "pass" });
+    crate::workflow_node::save_failing_output(&mut out, tree.path(), &verify_key());
+    assert!(out.get("failing_output_file").is_none(), "{out}");
+    assert_eq!(std::fs::read_dir(tree.path()).unwrap().count(), 0);
+}
+
+#[gpui::test]
 async fn a_missing_set_or_none_named_fails_the_project_run_node(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let world = project_world(cx, None);

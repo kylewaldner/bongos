@@ -31,6 +31,10 @@
 //!   project's master, as the run's subject ([`run_subject`]) while `task_checks.project_runs` is
 //!   on; off, it gives no verdict ("the run's task is not known"). A missing set fails the node,
 //!   and so does `with.set` on a run with a task.
+//! - A failed node also reports `failing_output`, the tail of the captured output of the failing
+//!   parts (the engine keeps it outside the run's worktree, where an agent cannot read), and
+//!   `failing_output_file`, a copy of it under `.bongos-check-output/` of the run's worktree
+//!   (a folder that ignores itself); a node that passed or gave no verdict has neither.
 //! - While `task_checks.enabled` is false the node gives no verdict ("task checks are off"), which
 //!   holds the run unless the definition routes it.
 
@@ -77,7 +81,7 @@ use crate::flaky_file::{Filer, Filing};
 use crate::flaky_history::{append_outcomes_in, history_for};
 use crate::flaky_run::{registry_at, registry_in};
 use crate::flaky_state::PendingRow;
-use crate::output_view::read_output;
+use crate::output_view::{part_logs, read_output};
 use crate::pin::{Pin, master_definitions};
 use crate::project_run;
 use crate::run_table::{Submission, SubmissionOrigin};
@@ -106,6 +110,8 @@ pub struct NodeJob {
     /// The node's own `max_minutes`, when it sets one: a local try's slice reruns must fit
     /// before that long after the try starts ([`PreparedRun::rerun_by`]).
     pub max_minutes: Option<u32>,
+    /// The run's worktree, when it has one: where a failed node's `failing_output_file` goes.
+    pub worktree: Option<std::path::PathBuf>,
 }
 
 impl NodeJob {
@@ -148,6 +154,10 @@ impl NodeJob {
             tree: with.tree,
             set: with.set,
             max_minutes: node.settings.max_minutes,
+            worktree: start
+                .binding
+                .map(|binding| binding.worktree.path.clone())
+                .filter(|path| !path.as_os_str().is_empty()),
         })
     }
 
@@ -175,6 +185,7 @@ impl NodeJob {
             tree: with.tree,
             set: with.set,
             max_minutes: job.max_minutes,
+            worktree: None,
         })
     }
 
@@ -1813,7 +1824,10 @@ impl Worker {
             })
             .unwrap_or_default();
         let slice = slice_of(None, &job.job.key, job.job.items.as_deref());
-        let result = node_result_in(&job.results, &records, &decls, slice.as_deref());
+        let mut result = node_result_in(&job.results, &records, &decls, slice.as_deref());
+        if let Some(tree) = &job.job.worktree {
+            save_failing_output(&mut result, tree, &job.job.key);
+        }
         self.report(&job, Ok(result));
     }
 
@@ -1956,6 +1970,12 @@ pub fn node_result_in(
         tests.truncate(OUTPUT_TESTS_CAP);
         output["failing_tests"] = json!(tests);
         output["failing_tests_more"] = json!(more);
+    }
+    if verdict == "fail" {
+        let text = failing_output_of(results, records);
+        if !text.is_empty() {
+            output["failing_output"] = json!(text);
+        }
     }
     output
 }
@@ -2161,6 +2181,88 @@ fn failing_test_lines(
         }
     }
     tests
+}
+
+/// The most of one failing part's log `failing_output` keeps: its tail.
+const FAILING_OUTPUT_PART_BYTES: usize = 4096;
+/// The most `failing_output` holds in all; later parts are left out.
+const FAILING_OUTPUT_BYTES: usize = 8192;
+/// The folder of a worktree that holds the copy of `failing_output`; it ignores itself.
+const FAILING_OUTPUT_DIR: &str = ".bongos-check-output";
+
+/// The tail of the logs of the failing parts (every part when none is marked failed) of each
+/// failed check's record, each under a header naming the check, the part and the log's file name
+/// (not its path: the engine's log folder is outside the agent's reach).
+fn failing_output_of(results: &[CheckResult], records: &[EvidenceRecord]) -> String {
+    let mut text = String::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for result in results.iter().filter(|r| r.verdict == Verdict::Fail) {
+        let Some(record) = results_record(records, result) else {
+            continue;
+        };
+        if seen.contains(&record.id.as_str()) {
+            continue;
+        }
+        seen.push(&record.id);
+        let Output::Path(folder) = &record.output else {
+            continue;
+        };
+        let logs = part_logs(std::path::Path::new(folder));
+        let marked: Vec<u32> = record
+            .parts
+            .iter()
+            .filter(|part| part.verdict == Verdict::Fail)
+            .map(|part| part.n)
+            .collect();
+        for (n, path) in logs {
+            if !marked.is_empty() && !marked.contains(&n) {
+                continue;
+            }
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            let log = String::from_utf8_lossy(&bytes);
+            let mut start = log.len().saturating_sub(FAILING_OUTPUT_PART_BYTES);
+            while !log.is_char_boundary(start) {
+                start += 1;
+            }
+            let cut = if start > 0 { "(cut)\n" } else { "" };
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let mut section = format!(
+                "--- {} part {n} ({name}) ---\n{cut}{}",
+                record.check,
+                &log[start..]
+            );
+            if !section.ends_with('\n') {
+                section.push('\n');
+            }
+            if text.len() + section.len() > FAILING_OUTPUT_BYTES {
+                return text;
+            }
+            text.push_str(&section);
+        }
+    }
+    text
+}
+
+/// Copies the `failing_output` of `result`, when it has one, to a file in `tree` (under a folder
+/// that git ignores) and names the file in `failing_output_file`. Does nothing when the node did
+/// not fail or the file cannot be written.
+pub fn save_failing_output(result: &mut Value, tree: &std::path::Path, key: &NodeKey) {
+    let Some(text) = result.get("failing_output").and_then(Value::as_str) else {
+        return;
+    };
+    let dir = tree.join(FAILING_OUTPUT_DIR);
+    // Node and fan names hold only [a-z0-9_-], so the name needs no escaping.
+    let mut name = key.node.clone();
+    for (fan, index) in &key.branch {
+        name.push_str(&format!("-{fan}-{index}"));
+    }
+    let file = dir.join(format!("{name}-p{}.log", key.pass));
+    let written = std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(dir.join(".gitignore"), "*\n"))
+        .and_then(|()| std::fs::write(&file, text));
+    if written.is_ok() {
+        result["failing_output_file"] = json!(file.to_string_lossy());
+    }
 }
 
 /// What a parameterized record's flaky reruns cleared.

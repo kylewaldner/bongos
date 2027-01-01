@@ -1036,7 +1036,9 @@ fn a_checks_node_gets_its_fixed_output_and_needs_no_no_verdict_route() {
             "summary",
             "cleared",
             "failing_tests",
-            "failing_tests_more"
+            "failing_tests_more",
+            "failing_output",
+            "failing_output_file"
         ]
     );
     assert!(check.output[5..].iter().all(|field| field.optional));
@@ -1049,7 +1051,12 @@ fn a_declared_five_field_checks_output_still_validates_and_gets_the_failing_test
     assert_no_errors(&text);
     let definition = parse(&text).unwrap();
     let check = definition.node("check").unwrap();
-    for name in ["failing_tests", "failing_tests_more"] {
+    for name in [
+        "failing_tests",
+        "failing_tests_more",
+        "failing_output",
+        "failing_output_file",
+    ] {
         assert!(
             check
                 .output
