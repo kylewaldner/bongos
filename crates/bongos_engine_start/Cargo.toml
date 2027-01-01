@@ -69,7 +69,9 @@ settings.workspace = true
 util.workspace = true
 
 [dev-dependencies]
+bongos_core = { workspace = true, features = ["test-support"] }
 bongos_notify_model = { workspace = true, features = ["test-support"] }
+bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine", features = ["test-support"] }
 bongos_workflow_model.workspace = true
 bongos_project_repo = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
