@@ -54,7 +54,7 @@ use ::settings::Settings as _;
 use bongos_lanes::{JobRepositories, SummarySections};
 use bongos_project_repo::{
     ApprovalHooks, CheckSettings, DefinitionFolders, DefinitionRuleSet, LandingChecks,
-    StateExporters, outcome_problems,
+    outcome_problems, project_hooks_or_install,
 };
 use bongos_work_engine::TaskStartHooks;
 use bongos_work_engine::registry_engine::NeedsYouRegistry;
@@ -124,7 +124,9 @@ pub fn init(cx: &mut App) {
     );
     TaskStartHooks::register(Arc::new(repos_start::ExtraRepositories::default()), cx);
     JobRepositories::register(repos_jobs::job_repositories, cx);
-    StateExporters::global().register(Arc::new(repos_export::ReposExporter));
+    project_hooks_or_install(cx)
+        .state_exporters
+        .push(Arc::new(repos_export::ReposExporter));
     follow_enabled(cx);
     cx.observe_global::<::settings::SettingsStore>(follow_enabled)
         .detach();

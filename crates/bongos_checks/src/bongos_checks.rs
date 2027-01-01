@@ -126,7 +126,7 @@ pub fn init(cx: &mut gpui::App) {
     TaskChecksSettings::register(cx);
     owed::register_hook(cx);
     holds::init(cx);
-    exporter::ChecksExporter::register();
+    exporter::ChecksExporter::register(&bongos_project_repo::project_hooks_or_install(cx));
     definitions::register(cx);
     let engine = ChecksEngine::install(ChecksEngine::for_app(cx), cx);
     decider::init(engine.clone(), cx);

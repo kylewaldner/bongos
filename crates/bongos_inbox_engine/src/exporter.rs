@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use bongos_project_repo::{StateExporter, StateExporters, StateRead, StateTx};
+use bongos_project_repo::{ProjectHooks, StateExporter, StateRead, StateTx};
 use util::rel_path::{RelPath, RelPathBuf};
 
 /// The namespace of the exporter, and the folder of the snapshot it owns.
@@ -19,9 +19,9 @@ pub const KV_NAMESPACE: &str = "inbox-remote";
 pub struct InboxExporter;
 
 impl InboxExporter {
-    /// Registers the exporter in the app's registry.
-    pub fn register() {
-        StateExporters::global().register(Arc::new(InboxExporter));
+    /// Registers the exporter in `hooks`.
+    pub fn register(hooks: &ProjectHooks) {
+        hooks.state_exporters.push(Arc::new(InboxExporter));
     }
 }
 

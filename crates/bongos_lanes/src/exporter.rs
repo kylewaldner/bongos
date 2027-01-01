@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
-use bongos_project_repo::{StateExporter, StateExporters, StateRead, StateTx};
+use bongos_project_repo::{ProjectHooks, StateExporter, StateRead, StateTx};
 use util::rel_path::{RelPath, RelPathBuf};
 
 use crate::store::{
@@ -28,9 +28,9 @@ const WORK_AHEAD_TABLE: &str = "work_ahead";
 pub struct LanesExporter;
 
 impl LanesExporter {
-    /// Registers the exporter in the app's registry.
-    pub fn register() {
-        StateExporters::global().register(Arc::new(LanesExporter));
+    /// Registers the exporter in `hooks`.
+    pub fn register(hooks: &ProjectHooks) {
+        hooks.state_exporters.push(Arc::new(LanesExporter));
     }
 }
 

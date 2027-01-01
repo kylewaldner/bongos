@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
-use bongos_project_repo::{StateExporter, StateExporters, StateRead, StateTx};
+use bongos_project_repo::{ProjectHooks, StateExporter, StateRead, StateTx};
 use bongos_supervision_model::heal::{HealLine, HealLogRow, LINE_PREFIX, LOG_PREFIX, line_key};
 use bongos_supervision_model::heal_export::{
     EXPORT_FOLDER, LINES_FILE, is_log_file, lines_file_name, lines_text, log_files, parse_lines,
@@ -30,9 +30,11 @@ impl HealExporter {
         Self { switch }
     }
 
-    /// Registers the exporter in the app's registry, writing while `switch` is on.
-    pub fn register(switch: &Switch) {
-        StateExporters::global().register(Arc::new(Self::new(switch.clone())));
+    /// Registers the exporter in `hooks`, writing while `switch` is on.
+    pub fn register(hooks: &ProjectHooks, switch: &Switch) {
+        hooks
+            .state_exporters
+            .push(Arc::new(Self::new(switch.clone())));
     }
 }
 

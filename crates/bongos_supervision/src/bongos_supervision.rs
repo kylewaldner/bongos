@@ -268,7 +268,7 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     );
     register_unattended_protected(cx);
     register_heal_guard(cx);
-    HealExporter::register(&switch);
+    HealExporter::register(&bongos_project_repo::project_hooks_or_install(cx), &switch);
     // The check works in the heal run's working copy of a project this process holds the writer
     // of, read through the app's heal wiring.
     let heal = heal_wiring::HealContext::global(cx);
