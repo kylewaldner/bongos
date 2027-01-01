@@ -226,7 +226,7 @@ impl Global for Registration {}
 pub fn init(cx: &mut App) {
     // Before any project opens: the first writer seals the registry. The hooks find nothing to do
     // until a writer's triggers declare a condition.
-    trigger_conditions::register_hooks(trigger_conditions::ConditionDecls::global(), cx);
+    trigger_conditions::register_hooks(cx);
     PoolsSettings::register(cx);
     QueuesSettings::register(cx);
     TriggersSettings::register(cx);

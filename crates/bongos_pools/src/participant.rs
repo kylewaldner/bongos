@@ -515,6 +515,7 @@ impl PoolsParticipant {
         let background = cx.background_executor().clone();
         let background_for_marks = background.clone();
         let book = wiring.book.clone();
+        let conditions = crate::trigger_conditions::ConditionDecls::of(cx);
         let queues = self.queues.as_ref().map(|(queue_book, _)| {
             let pulls = self.pulls.clone();
             let repair_pulls = self.pulls.clone();
@@ -572,7 +573,7 @@ impl PoolsParticipant {
                     Arc::new(ExecutorWaiter::new(background_for_marks)),
                 )));
             }
-            triggers.set_conditions(crate::trigger_conditions::ConditionDecls::global());
+            triggers.set_conditions(conditions);
             triggers.set_stop_gate(stop_gate);
             // Under a hosted job only the dispatcher pass sweeps the timers.
             triggers.set_hosted_role(crate::HostedRole::from_value(

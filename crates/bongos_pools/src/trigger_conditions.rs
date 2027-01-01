@@ -28,7 +28,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use bongos_checks::{CHECKS_OWED_HOOK, DONE_NAMESPACE, DoneRecord, OWED_NAMESPACE, done_looking};
@@ -39,7 +39,7 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::{DefinitionNode, DefinitionTree, TaskStateRecord};
 use bongos_work_model::Status;
-use gpui::App;
+use gpui::{App, Global};
 
 use crate::triggers::{
     FireWith, TRIGGERS_NAMESPACE, TriggerRecord, Triggers, get_record, put_record,
@@ -72,14 +72,29 @@ fn run_of_pending(key: &str) -> Option<&str> {
 }
 
 /// The condition triggers each project declares, by project id. Cheap to clone; clones share.
+/// One per context: [`ConditionDecls::install`] puts it in the globals of an app, where the hooks
+/// registered by [`register_hooks`] and the writers' triggers read it.
 #[derive(Clone, Default)]
 pub struct ConditionDecls(Arc<Mutex<BTreeMap<String, Arc<Vec<TriggerDecl>>>>>);
 
+impl Global for ConditionDecls {}
+
 impl ConditionDecls {
-    /// The declarations of this process, which the hooks registered by [`register_hooks`] read.
-    pub fn global() -> ConditionDecls {
-        static GLOBAL: OnceLock<ConditionDecls> = OnceLock::new();
-        GLOBAL.get_or_init(ConditionDecls::default).clone()
+    /// No declarations.
+    pub fn new() -> ConditionDecls {
+        ConditionDecls::default()
+    }
+
+    /// The declarations of `cx`, made empty on first use.
+    pub fn install(cx: &mut App) -> ConditionDecls {
+        cx.default_global::<ConditionDecls>().clone()
+    }
+
+    /// The declarations of `cx`; empty ones, shared with nobody, when none are installed.
+    pub fn of(cx: &App) -> ConditionDecls {
+        cx.try_global::<ConditionDecls>()
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Keeps the condition triggers of `decls` as `project`'s.
@@ -112,9 +127,11 @@ pub fn is_condition(on: &On) -> bool {
     matches!(on, On::AllDone(_) | On::TaskDone(_))
 }
 
-/// Registers the two hooks on the state apply hooks of the project hooks of `cx`, unless an
-/// earlier call already did. Must run before the first project opens.
-pub fn register_hooks(decls: ConditionDecls, cx: &mut App) {
+/// Registers the two hooks, over the declarations [`ConditionDecls::install`] keeps in `cx`, on
+/// the state apply hooks of the project hooks of `cx`, unless an earlier call already did. Must
+/// run before the first project opens.
+pub fn register_hooks(cx: &mut App) {
+    let decls = ConditionDecls::install(cx);
     let hooks = bongos_project_repo::project_hooks_or_install(cx);
     if hooks
         .state_apply_hooks

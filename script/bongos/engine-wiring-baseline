@@ -15,7 +15,7 @@ bongos_buffers_core globals=4 static_registries=0
 bongos_builder globals=7 static_registries=0
 bongos_chat globals=6 static_registries=0
 bongos_chat_engine globals=6 static_registries=0
-bongos_checks globals=8 static_registries=0
+bongos_checks globals=9 static_registries=0
 bongos_checks_ui globals=1 static_registries=0
 bongos_confine globals=0 static_registries=1
 bongos_diagram globals=14 static_registries=0
@@ -43,7 +43,7 @@ bongos_navigation globals=2 static_registries=0
 bongos_notes globals=6 static_registries=0
 bongos_notify globals=6 static_registries=0
 bongos_notion globals=5 static_registries=0
-bongos_pools globals=14 static_registries=0
+bongos_pools globals=15 static_registries=0
 bongos_pools_ui globals=1 static_registries=0
 bongos_project_profile globals=4 static_registries=0
 bongos_project_repo globals=3 static_registries=4
