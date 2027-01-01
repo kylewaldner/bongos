@@ -84,12 +84,15 @@ const TOP_GROUP: &str = "schema = 1\nid = \"g1\"\ngoal = \"Invoicing\"\nkind = \
 const LEAF: &str = "schema = 1\nid = \"l1\"\ngoal = \"Backfill the invoices\"\nkind = \"other\"\n\
     created = 2026-01-01T10:00:00Z\n";
 
+/// The hosted settings file, under `definitions/`.
+const HOSTED_PATH: &str = "github/github.toml";
+
 /// The definitions of the fixture project, by path under `definitions/`.
 const DEFINITIONS: &[(&str, &str)] = &[
     ("task.toml", TOP_GROUP),
     ("tasks/backfill/task.toml", LEAF),
     ("project.toml", PROJECT),
-    ("github/github.toml", HOSTED),
+    (HOSTED_PATH, HOSTED),
     ("lanes/lanes.toml", LANES),
     ("profiles/ci/profile.toml", PROFILE),
 ];
@@ -104,6 +107,10 @@ struct Case {
     records: Vec<(RecordKey, String)>,
     /// The `pools.enabled` setting.
     pools: bool,
+    /// Lines added to the end of the hosted settings file (`github/github.toml`).
+    hosted: &'static str,
+    /// Shell lines the fake `gh` runs before its own answers, to answer or fail more calls.
+    gh: &'static str,
 }
 
 /// The hosted records of a project set up before: a verify that failed, not stamped with the time
@@ -115,6 +122,162 @@ fn hosted_records() -> Vec<(RecordKey, String)> {
     )]
 }
 
+/// The lane of the fixture's engine that holds the claim.
+const LANE: &str = "implement-1";
+
+/// The fixture's hosted records and a claim of the leaf `l1` by the engine's `implement-1` lane:
+/// the lane's record names the task and the task's record names the lane as its active owner.
+fn claim_records() -> Vec<(RecordKey, String)> {
+    let mut records = hosted_records();
+    records.push((
+        RecordKey::Lane {
+            engine: EngineId::new(DISPATCHER).expect("the dispatcher's engine id"),
+            lane: LANE.to_string(),
+        },
+        "task = \"l1\"\nruns_on = \"ubuntu-24.04\"\n".to_string(),
+    ));
+    records.push((
+        RecordKey::Task("l1".to_string()),
+        format!(
+            "engine = \"{DISPATCHER}\"\nlane = \"{LANE}\"\nruns_on = \"ubuntu-24.04\"\n\
+             state = \"active\"\n"
+        ),
+    ));
+    records
+}
+
+/// The Unix time `offset` seconds from now, for a fixture stamp the verb compares or copies.
+fn unix_from_now(offset: i64) -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a time after the epoch")
+        .as_secs();
+    now.saturating_add_signed(offset)
+}
+
+/// A pause of the hosted lanes for a usage limit, begun ten and a half minutes ago and ending in
+/// an hour and half a minute: the half minutes keep the whole minutes a status shows the same
+/// however a run's seconds fall.
+fn pause_record() -> (RecordKey, String) {
+    (
+        RecordKey::Hosted("pause".to_string()),
+        format!(
+            "until = {}\nreason = \"usage limit reached of task l1\"\nsince = {}\n",
+            unix_from_now(3630),
+            unix_from_now(-630)
+        ),
+    )
+}
+
+/// Fails the first dispatch of the dispatcher workflow as the provider fails a call for a moment
+/// (a server error), and answers any later one; the marker beside the script counts the failure.
+const DISPATCH_FAILS_ONCE: &str = r#"if [ "$1" = workflow ] && [ "$2" = run ]; then
+  if [ ! -e "$0.failed" ]; then
+    : > "$0.failed"
+    printf '%s\n' 'HTTP 502: Bad Gateway (https://api.github.com/)' >&2
+    exit 1
+  fi
+  exit 0
+fi
+"#;
+
+#[gpui::test]
+async fn the_status_json_of_a_project_with_hosted_records_is_its_golden(cx: &mut TestAppContext) {
+    run_golden(
+        cx,
+        Case {
+            name: "status-json",
+            payload: json!({ "verb": "status", "json": true }),
+            records: {
+                let mut records = claim_records();
+                records.push(pause_record());
+                records
+            },
+            pools: true,
+            hosted: "",
+            gh: "",
+        },
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn the_give_back_of_a_claim_with_one_failed_forge_call_is_its_golden(
+    cx: &mut TestAppContext,
+) {
+    run_golden(
+        cx,
+        Case {
+            name: "give-back-claim",
+            payload: json!({
+                "verb": "give-back",
+                "kind": "implement",
+                "caller": "finish",
+                "outcome": "runner-lost",
+            }),
+            records: claim_records(),
+            pools: true,
+            hosted: "",
+            gh: DISPATCH_FAILS_ONCE,
+        },
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn the_progress_of_a_lane_with_a_claim_is_its_golden(cx: &mut TestAppContext) {
+    run_golden(
+        cx,
+        Case {
+            name: "progress-claim",
+            payload: json!({ "verb": "progress", "kind": "implement" }),
+            records: claim_records(),
+            pools: true,
+            hosted: "",
+            gh: "",
+        },
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn the_evidence_write_with_self_healing_on_is_its_golden(cx: &mut TestAppContext) {
+    run_golden(
+        cx,
+        Case {
+            name: "evidence-write-healing-on",
+            payload: json!({ "verb": "evidence-write", "kind": "implement" }),
+            records: claim_records(),
+            pools: true,
+            hosted: "[self_healing]\nenabled = true\nqueue = \"fixes\"\n",
+            gh: "",
+        },
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn the_clear_pause_of_a_recorded_pause_is_its_golden(cx: &mut TestAppContext) {
+    let mut records = hosted_records();
+    records.push(pause_record());
+    run_golden(
+        cx,
+        Case {
+            name: "clear-pause",
+            payload: json!({
+                "verb": "clear-pause",
+                "actor": { "by": "command_line" },
+                "reason": "the limit was raised",
+            }),
+            records,
+            pools: true,
+            hosted: "",
+            gh: "",
+        },
+    )
+    .await;
+}
+
 #[gpui::test]
 async fn the_report_only_dispatch_with_pools_on_is_its_golden(cx: &mut TestAppContext) {
     run_golden(
@@ -124,6 +287,8 @@ async fn the_report_only_dispatch_with_pools_on_is_its_golden(cx: &mut TestAppCo
             payload: json!({ "verb": "dispatch", "report": true }),
             records: hosted_records(),
             pools: true,
+            hosted: "",
+            gh: "",
         },
     )
     .await;
@@ -138,6 +303,8 @@ async fn the_report_only_dispatch_with_pools_off_is_its_golden(cx: &mut TestAppC
             payload: json!({ "verb": "dispatch", "report": true }),
             records: hosted_records(),
             pools: false,
+            hosted: "",
+            gh: "",
         },
     )
     .await;
@@ -152,6 +319,8 @@ async fn the_report_only_dispatch_of_an_empty_project_is_its_golden(cx: &mut Tes
             payload: json!({ "verb": "dispatch", "report": true }),
             records: Vec::new(),
             pools: true,
+            hosted: "",
+            gh: "",
         },
     )
     .await;
@@ -268,9 +437,17 @@ async fn run_golden(cx: &mut TestAppContext, case: Case) {
     cx.executor().allow_parking();
     let _serial = serial();
     let root = TempDir::new().expect("a temporary directory");
-    let machine = Machine::pin(root.path());
+    let machine = Machine::pin(root.path(), case.gh);
     let state = Arc::new(MapState::new(case.records));
-    let (repo, commit) = project(root.path(), DEFINITIONS);
+    let hosted = format!("{HOSTED}{}", case.hosted);
+    let definitions: Vec<(&str, &str)> = DEFINITIONS
+        .iter()
+        .map(|&(path, text)| match path {
+            HOSTED_PATH => (path, hosted.as_str()),
+            _ => (path, text),
+        })
+        .collect();
+    let (repo, commit) = project(root.path(), &definitions);
     let record = repo.authority_record().expect("the project's authority");
     assert_eq!(
         record.system, "github",
@@ -428,8 +605,8 @@ struct Machine {
 impl Machine {
     /// Points the environment at `root` and puts the fake `gh` first on `PATH`. The directories
     /// `paths` keeps are read once per process; each test runs in its own process under the
-    /// gate's runner, so they are this root's.
-    fn pin(root: &Path) -> Self {
+    /// gate's runner, so they are this root's. `gh` is the case's own lines of the fake `gh`.
+    fn pin(root: &Path, gh: &str) -> Self {
         let home = root.join("home");
         let bin = root.join("bin");
         for dir in [&home, &bin] {
@@ -437,11 +614,11 @@ impl Machine {
         }
         let log = root.join("gh-calls.log");
         std::fs::write(&log, "").expect("the call log");
-        let gh = bin.join("gh");
-        std::fs::write(&gh, fake_gh(&log)).expect("the fake gh");
+        let script = bin.join("gh");
+        std::fs::write(&script, fake_gh(&log, gh)).expect("the fake gh");
         {
             use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755))
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
                 .expect("the fake gh is executable");
         }
         let path = std::env::join_paths(
@@ -479,6 +656,10 @@ impl Machine {
                 "PROJECT_TOKEN",
                 "PROJECT_REPOSITORY",
                 "AGENT_TOKEN",
+                "BONGOS_HOSTED_RUN_ID",
+                "BONGOS_HOSTED_RUN_ATTEMPT",
+                "BONGOS_HOSTED_RUN_URL",
+                "BONGOS_RUNNER_LABEL",
             ] {
                 std::env::remove_var(name);
             }
@@ -496,13 +677,14 @@ impl Machine {
     }
 }
 
-/// The fake `gh`: it logs each call to `log`, answers the calls of a report-only pass over an
-/// account with no runs, and fails with a message on any other call, so a new call shows.
-fn fake_gh(log: &Path) -> String {
+/// The fake `gh`: it logs each call to `log`, runs the case's own lines `extra`, answers the calls
+/// of a report-only pass over an account with no runs, and fails with a message on any other
+/// call, so a new call shows.
+fn fake_gh(log: &Path, extra: &str) -> String {
     format!(
         r#"#!/bin/sh
 printf '%s\n' "$*" >> '{log}'
-if [ "$1" = api ] && [ "$2" = repos/{WORKFLOW_REPOSITORY} ] && [ $# -eq 2 ]; then
+{extra}if [ "$1" = api ] && [ "$2" = repos/{WORKFLOW_REPOSITORY} ] && [ $# -eq 2 ]; then
   printf '%s\n' '{{"default_branch":"main","visibility":"private","private":true}}'
   exit 0
 fi

@@ -1,0 +1,9 @@
+payload: {"verb":"give-back","kind":"implement","caller":"finish","outcome":"runner-lost"}
+message:
+  pushed 1 task(s); released the claim; dispatched the dispatcher; the dispatcher was not dispatched: offline
+gh calls:
+  api repos/owner/repo
+  workflow run bongos-dispatch.yml --repo owner/repo --ref main
+writes:
+  Task("l1") expected Some("v1"): [note]\nattempts = 1\nclass = "runner-lost"\ntree = ""\ncancels = 0\n
+  Lane { engine: EngineId("hosted-dispatcher"), lane: "implement-1" } expected Some("v1"): <deleted>

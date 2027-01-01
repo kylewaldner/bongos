@@ -1,0 +1,5 @@
+payload: {"verb":"evidence-write","kind":"implement"}
+message:
+  the evidence scrub is not set up (github prepare has not run): no evidence written
+gh calls:
+writes:

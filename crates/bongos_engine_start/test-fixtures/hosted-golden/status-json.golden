@@ -1,0 +1,124 @@
+payload: {"verb":"status","json":true}
+message:
+  {
+    "enabled": true,
+    "run_reporting": true,
+    "switches": {
+      "dispatch": true,
+      "health_actions": false,
+      "two_lanes": false,
+      "stacking": false,
+      "cancel": false
+    },
+    "caps": {
+      "account_jobs": 20,
+      "reserve_jobs": 4,
+      "total": 16,
+      "kind": {
+        "implement": 4
+      },
+      "fan_out": 8
+    },
+    "timing": {
+      "provider_job_limit_minutes": 360,
+      "job_minutes": 330,
+      "stop_new_work_minutes": 210,
+      "idle_exit_seconds": 120,
+      "unit_minutes": 0,
+      "max_limit_ends": 6,
+      "max_give_backs": 3,
+      "max_failed_starts": 3
+    },
+    "self_healing": {
+      "enabled": false,
+      "heal_wait_minutes": 45
+    },
+    "budget": {
+      "in_effect": true,
+      "hosted_jobs": {
+        "number": 20,
+        "setting": "caps.account_jobs"
+      },
+      "live": 0,
+      "over": 0,
+      "left": 20,
+      "no_new_starts": false,
+      "caps": {
+        "reserve": {
+          "number": 4,
+          "source": "default"
+        },
+        "total": {
+          "number": 16,
+          "source": "default"
+        },
+        "fan_room": {
+          "number": 5,
+          "source": "derived"
+        },
+        "fan_out": {
+          "number": 8,
+          "source": "default"
+        },
+        "max_branches": {
+          "number": 16,
+          "source": "default"
+        },
+        "spread_limit": {
+          "number": 8,
+          "setting": "caps.fan_out"
+        }
+      },
+      "shares": [
+        {
+          "kind": "implement",
+          "form": "4",
+          "source": "written",
+          "now": 4
+        }
+      ],
+      "order": "fixes, then finishes and release checks, then steps; oldest first; one class up per 60 minutes waited",
+      "fan_wait": {
+        "setting": "fan.wait_policy",
+        "policy": "wait",
+        "minutes": 30,
+        "text": "keep waiting after 30 minutes (fan.wait_policy)"
+      },
+      "waits": [],
+      "released": [],
+      "warnings": [],
+      "fan_file": "current"
+    },
+    "live": {
+      "total": 0,
+      "lane_runs": 0,
+      "kind": {
+        "implement": 0
+      },
+      "fan_out": {
+        "live": 0,
+        "cap": 8
+      }
+    },
+    "alerts": {
+      "state": "off",
+      "repository": null,
+      "synced_at": null,
+      "open": [],
+      "token": null,
+      "warning": null
+    },
+    "held": [],
+    "released": [],
+    "pause": {
+      "until": <time>,
+      "minutes_left": 61,
+      "since": <time>,
+      "age_minutes": 10,
+      "past_limit": false,
+      "reason": "usage limit reached of task l1"
+    },
+    "pause_cleared": null
+  }
+gh calls:
+writes:

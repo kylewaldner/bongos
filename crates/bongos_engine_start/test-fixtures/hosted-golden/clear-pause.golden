@@ -1,0 +1,7 @@
+payload: {"verb":"clear-pause","actor":{"by":"command_line"},"reason":"the limit was raised"}
+message:
+  the recorded pause is cleared
+gh calls:
+writes:
+  Hosted("pause-cleared") expected None: until = <time>\nreason = "usage limit reached of task l1"\nsince = <time>\n\n[cleared_by]\nby = "command_line"\nat = <time>\nreason = "the limit was raised"\n
+  Hosted("pause") expected Some("v1"): <deleted>
