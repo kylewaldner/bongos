@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(test)]
+mod settlement_tests;
+
 impl WorkflowEngine {
     /// The failing tests the checks nodes of `run` reported, one line each (see
     /// `bongos_workflow_model::failing_tests::of`); empty for a run the engine does not know.
@@ -69,13 +72,25 @@ impl WorkflowEngine {
         let Some(attempt) = self.attempt_of(&run) else {
             return;
         };
-        let first = self
+        let first = match self
             .state()
-            .settling
-            .insert(AttemptId::new(run.clone(), attempt));
+            .settlements
+            .entry(AttemptId::new(run.clone(), attempt))
+        {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(EndSettlement {
+                    phase: SettlePhase::Settling,
+                    resettle: false,
+                });
+                true
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                entry.get_mut().resettle = true;
+                false
+            }
+        };
         if !first {
             log::info!("workflows: run {run}, attempt {attempt} is being settled already");
-            self.state().resettle.insert(AttemptId::new(run, attempt));
             return;
         }
         // The verification of the success end (`crate::run_end_checks`), from its markers: a
@@ -116,8 +131,11 @@ impl WorkflowEngine {
     /// meanwhile is taken now, while the runtime still offers the run for settling.
     fn settled(&self, run: RunId, attempt: u32, cx: &mut AsyncApp) {
         let key = AttemptId::new(run, attempt);
-        self.state().settling.remove(&key);
-        let again = self.state().resettle.remove(&key);
+        let again = self
+            .state()
+            .settlements
+            .remove(&key)
+            .is_some_and(|settlement| settlement.resettle);
         if again {
             let AttemptId { run, .. } = key;
             cx.update(|cx| {
@@ -138,9 +156,15 @@ impl WorkflowEngine {
     ) -> Result<Option<gpui::Task<Result<(), String>>>, String> {
         let landing = self.run_end_landing(run, attempt, cx);
         if matches!(landing, Ok(Some(_))) {
+            // Only ever called while `settle_run` settles the attempt, so its entry is there.
             self.state()
-                .landing_ends
-                .insert(AttemptId::new(run, attempt));
+                .settlements
+                .entry(AttemptId::new(run, attempt))
+                .or_insert(EndSettlement {
+                    phase: SettlePhase::Settling,
+                    resettle: false,
+                })
+                .phase = SettlePhase::Landing { cancel: false };
         }
         landing
     }
@@ -175,8 +199,16 @@ impl WorkflowEngine {
                 // Marked in flight by `settle_run`, before this task first ran.
                 let key = AttemptId::new(run, attempt);
                 let landed = task.await;
-                self.state().landing_ends.remove(&key);
-                let cancelling = self.state().cancelling.remove(&key);
+                // The landing is over, whatever its end: back to settling, taking its cancel.
+                let cancelling = self.state().settlements.get_mut(&key).is_some_and(
+                    |settlement| match std::mem::replace(
+                        &mut settlement.phase,
+                        SettlePhase::Settling,
+                    ) {
+                        SettlePhase::Landing { cancel } => cancel,
+                        SettlePhase::Settling => false,
+                    },
+                );
                 if !cx.update(|_| self.still_ending(run, attempt)) {
                     // Restarted, handed over or ended while it landed: the result is the old
                     // attempt's.
