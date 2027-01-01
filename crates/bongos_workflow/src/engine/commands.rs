@@ -689,3 +689,268 @@ impl WorkflowEngine {
         }
     }
 }
+
+impl WorkflowEngine {
+    /// Records the state of `run` in the project's state (the `runs.toml` of its snapshots), and
+    /// takes a snapshot when the run ended (a job end).
+    fn export_run(&self, run: &str, state: RunStatus, cx: &mut App) {
+        let Some(repo) = self
+            .projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(run)
+            .cloned()
+        else {
+            return;
+        };
+        let Some((task_id, _, workflow)) = self.run_task(run) else {
+            return;
+        };
+        let row = project_sources::run_row(&task_id, &workflow, state);
+        if let Err(error) = project_sources::export_run(&repo, run, row) {
+            log::warn!("workflows: {error:#}");
+        }
+        if matches!(
+            state,
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+        ) {
+            cx.background_spawn(async move {
+                if let Err(error) = repo
+                    .snapshot_now(SnapshotReason::JobEnd, chrono::Utc::now())
+                    .await
+                {
+                    log::warn!("workflows: snapshot at the end of run: {error:#}");
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// When a `ship PR` or `babysit PR` run ends, reads the pull requests of the tasks' results
+    /// once ([`bongos_work::pr_watch`]): a pull request the run merged, or one merged meanwhile,
+    /// is then recorded as merged. A no-op while `github_lanes.enabled` is off.
+    fn watch_pull_requests_at_end(&self, run: &str, state: RunStatus, cx: &mut App) {
+        if !matches!(
+            state,
+            RunStatus::Succeeded | RunStatus::Cancelled | RunStatus::Failed
+        ) {
+            return;
+        }
+        let Some(workflow) = self
+            .lifecycle()
+            .record(run)
+            .map(|record| record.workflow.clone())
+        else {
+            return;
+        };
+        if workflow != crate::shipped::SHIP_PR && workflow != crate::shipped::BABYSIT_PR {
+            return;
+        }
+        let authority = match self
+            .projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(run)
+        {
+            Some(repo) if bongos_work::branch_sync::shares_remotely(Some(repo)) => {
+                bongos_work::pr_watch::Authority::Remote
+            }
+            _ => bongos_work::pr_watch::Authority::Local,
+        };
+        if let Some(watching) =
+            bongos_work::pr_watch::run(bongos_work::pr_watch::Trigger::RunEnded, authority, cx)
+        {
+            watching.detach();
+        }
+    }
+
+    /// Tells the landing check waiting on `run` how it ended.
+    fn end_landing_wait(&self, run: &str, state: RunStatus) {
+        if !matches!(
+            state,
+            RunStatus::Succeeded | RunStatus::Cancelled | RunStatus::Failed
+        ) {
+            return;
+        }
+        let waiter = self
+            .landing_waiters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(run);
+        let Some(waiter) = waiter else {
+            return;
+        };
+        let mut failure_end = false;
+        let end = match state {
+            RunStatus::Succeeded => LandingRunEnd::Succeeded,
+            RunStatus::Cancelled => LandingRunEnd::Cancelled,
+            _ => {
+                let state = self.lifecycle().state(run);
+                let failure = state
+                    .as_ref()
+                    .and_then(|state| state.ended.clone())
+                    .and_then(|(_, failure)| failure);
+                failure_end = failure
+                    .as_ref()
+                    .is_some_and(|failure| failure.reason == FailureReason::FailureEndReached);
+                let mut detail = failure
+                    .as_ref()
+                    .map(|failure| failure.detail.clone())
+                    .unwrap_or_default();
+                let text = waiter
+                    .failure_text
+                    .as_deref()
+                    .and_then(|field| failure_text(state.as_ref()?, failure.as_ref()?, field));
+                if let Some(text) = text {
+                    detail = format!("{detail}: {text}");
+                }
+                LandingRunEnd::Failed(detail)
+            }
+        };
+        let result = waiter
+            .result_of
+            .as_deref()
+            .and_then(|node| self.last_result_of(run, node));
+        waiter.send_report(LandingRunReport {
+            run: Some(run.to_string()),
+            end,
+            result,
+            failure_end,
+        });
+    }
+
+    /// The last result of the node `node` of `run` names: the node of that name, else the
+    /// program node whose `use` is `node`.
+    fn last_result_of(&self, run: &str, node: &str) -> Option<serde_json::Value> {
+        let lifecycle = self.lifecycle();
+        let name = lifecycle
+            .shown_definition(run)
+            .and_then(|definition| {
+                definition
+                    .nodes
+                    .iter()
+                    .find(|candidate| candidate.name == node)
+                    .or_else(|| {
+                        definition.nodes.iter().find(|candidate| {
+                            candidate
+                                .use_node
+                                .as_ref()
+                                .is_some_and(|used| used.value == node)
+                        })
+                    })
+                    .map(|found| found.name.clone())
+            })
+            .unwrap_or_else(|| node.to_string());
+        let state = lifecycle.shown_state(run)?;
+        state
+            .finished
+            .iter()
+            .rev()
+            .find(|finished| finished.key.node == name && finished.result.is_some())
+            .and_then(|finished| finished.result.clone())
+    }
+
+    /// Makes the engine start the runs of `workflow` landing checks ([`crate::landing`]): each
+    /// request is started on the main thread with `StartedBy::Landing`, and the check hears how
+    /// the run ends.
+    pub(crate) fn install_landing_runs(&self, cx: &mut App) {
+        let (requests, mut incoming) = futures::channel::mpsc::unbounded::<LandingRequest>();
+        let engine = self.clone();
+        cx.spawn(async move |cx| {
+            while let Some(request) = incoming.next().await {
+                cx.update(|cx| engine.start_landing_run(request, cx));
+            }
+        })
+        .detach();
+        set_landing_runs(Some(Arc::new(EngineLandingRuns { requests })));
+        crate::landing::set_resolver_dirs(Some(self.dirs.clone()));
+    }
+
+    pub(crate) fn start_landing_run(&self, request: LandingRequest, cx: &mut App) {
+        let (start, failure_text, result_of) = match request.target {
+            LandingTarget::Task(task_id) => (
+                StartRequest {
+                    workflow: Some(request.workflow),
+                    started_by: StartedBy::Landing,
+                    ..StartRequest::new(task_id)
+                },
+                None,
+                None,
+            ),
+            LandingTarget::Change(change) => {
+                let project = self.landing_project(&change.project, cx);
+                (
+                    StartRequest {
+                        workflow: Some(request.workflow),
+                        started_by: StartedBy::Landing,
+                        overrides: change.inputs,
+                        tree: RunTree::Snapshot {
+                            path: change.snapshot,
+                        },
+                        ..StartRequest::project(project)
+                    },
+                    change.failure_text,
+                    change.result_of,
+                )
+            }
+        };
+        let mut reply = Some(LandingWaiter {
+            reply: request.reply,
+            failure_text,
+            result_of,
+        });
+        if let Err(refusal) = self.start_waited(start, &mut reply, cx) {
+            if let Some(reply) = reply {
+                reply.send(LandingRunEnd::NotStarted(refusal.to_string()));
+            }
+        }
+    }
+
+    /// The id a project run on `project` is started with: the id of the loaded project's top
+    /// task, found by that id or by its repository's id (a `project.toml` id), else `project`.
+    pub fn landing_project(&self, project: &str, cx: &App) -> String {
+        match self.writes.tree(cx) {
+            Some(tree) => self.project_task_id(&tree, project, cx),
+            None => project.to_string(),
+        }
+    }
+
+    /// [`Self::landing_project`] in `tree`.
+    pub(super) fn project_task_id(&self, tree: &WorkTree, project: &str, cx: &App) -> String {
+        tree.projects
+            .iter()
+            .map(|loaded| &loaded.task)
+            .find_map(|task| {
+                let id = task.id()?;
+                let matches = id == project
+                    || (self.lookup.repo_of)(task, cx)
+                        .is_some_and(|repo| repo.location().id == project);
+                matches.then(|| id.to_string())
+            })
+            .unwrap_or_else(|| project.to_string())
+    }
+
+    /// Registers what runs tell a project repository: the live source of active runs and the
+    /// activity source a restore waits on.
+    pub(crate) fn register_project_sources(&self, cx: &mut App) {
+        *LIVE_RUN_INDEX
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(self.live_run_index());
+        LiveSources::register(Arc::new(self.live_source()), cx);
+        ActivitySources::global().register(Arc::new(self.activity_source()));
+    }
+
+    pub(crate) fn live_source(&self) -> WorkflowLiveSource {
+        WorkflowLiveSource {
+            runs: self.runs.clone(),
+        }
+    }
+
+    pub(crate) fn activity_source(&self) -> WorkflowActivity {
+        WorkflowActivity {
+            runs: self.runs.clone(),
+            projects: self.projects.clone(),
+            holds: self.holds.clone(),
+        }
+    }
+}
