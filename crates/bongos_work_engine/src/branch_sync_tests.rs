@@ -1545,8 +1545,5 @@ fn a_push_refused_for_the_workflow_permission_is_an_environment_failure() {
         push_failure_reason(workflow).class(),
         FailureClass::Environment
     );
-    assert_eq!(
-        push_failure_reason(hook).class(),
-        FailureClass::Task
-    );
+    assert_eq!(push_failure_reason(hook).class(), FailureClass::Task);
 }

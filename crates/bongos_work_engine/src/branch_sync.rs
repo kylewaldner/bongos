@@ -467,10 +467,16 @@ pub async fn push(target: &SyncTarget, branch: &str) -> Result<Pushed, SyncError
         }
     }
     let reason = push_failure_reason(&said);
+    let hint = if reason == FailureReason::ForgeAccessRefused {
+        " (the token needs Workflows: write for a fine-grained token, or the workflow scope for a \
+         classic token)"
+    } else {
+        ""
+    };
     Err(SyncError::new(
         reason,
         format!(
-            "pushing {branch} to {ORIGIN} of {} failed twice: {said}",
+            "pushing {branch} to {ORIGIN} of {} failed twice{hint}: {said}",
             target.repository
         ),
     ))
@@ -478,8 +484,12 @@ pub async fn push(target: &SyncTarget, branch: &str) -> Result<Pushed, SyncError
 
 /// The reason for a push that failed twice, from what git said.
 fn push_failure_reason(said: &str) -> FailureReason {
+    let lower = said.to_lowercase();
     match classify_git_failure(said) {
         FailureReason::HostingRateLimit => FailureReason::HostingRateLimit,
+        _ if lower.contains("refusing to allow") && lower.contains("workflow") => {
+            FailureReason::ForgeAccessRefused
+        }
         _ if said.contains("[remote rejected]") => FailureReason::PushRejected,
         other => other,
     }
