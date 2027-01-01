@@ -59,7 +59,12 @@ pub fn init_headless(dirs: McpDirs, cx: &mut App) {
 pub fn start(dirs: McpDirs, headless: bool, cx: &mut App) {
     McpSettings::register(cx);
     #[cfg(unix)]
-    McpService::install(ServerOptions::from_env(dirs, headless), cx);
+    {
+        let wiring = bongos_workflow::extensions::EngineExtensions::update(cx, |extensions| {
+            extensions.wiring.clone()
+        });
+        McpService::install(ServerOptions::from_env(dirs, headless, wiring), cx);
+    }
     #[cfg(not(unix))]
     let _ = (dirs, headless);
 }

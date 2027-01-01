@@ -572,6 +572,10 @@ impl StartChecks for CaseChecks<'_> {
     fn mcp_exclude(&self) -> Vec<String> {
         self.inner.mcp_exclude()
     }
+
+    fn needs_judge(&self) -> crate::definitions::NeedsJudge {
+        self.inner.needs_judge()
+    }
 }
 
 /// The runner of a [`CaseBench`]: the app's runner, over inputs of the bench's own in which each

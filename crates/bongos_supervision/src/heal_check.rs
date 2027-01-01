@@ -21,7 +21,7 @@ use bongos_supervision_model::heal_run::{
 };
 use bongos_supervision_model::protected::ProtectedSection;
 use bongos_workflow::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
-use bongos_workflow::definitions::check_definition;
+use bongos_workflow::definitions::{NeedsJudge, check_definition};
 use bongos_workflow::runtime::Finish;
 use bongos_workflow_model::{Failure, FailureReason, Layer, NodeKey, Resolved};
 use gpui::App;
@@ -64,21 +64,21 @@ pub trait HealCheckWork: Send + Sync {
     /// The problems `workflow: validate` finds in `workflows/<dir>` of the working copy, with
     /// the working copy as the project layer. The default checks the definition on disk.
     fn validate(&self, copy: &Path, dir: &str) -> Vec<String> {
-        validate_in_copy(copy, dir)
+        validate_in_copy(copy, dir, NeedsJudge::Exactly(None))
     }
     /// Runs the cases of `workflows/<dir>` in test mode on `commit`, skipping live ones.
     fn tests(&self, run: &str, copy: &Path, commit: &str, dir: &str) -> TestsReport;
 }
 
 /// The errors `workflow: validate` reports for `workflows/<dir>` of the working copy `copy`.
-pub fn validate_in_copy(copy: &Path, dir: &str) -> Vec<String> {
+pub fn validate_in_copy(copy: &Path, dir: &str, needs: NeedsJudge) -> Vec<String> {
     let resolved = Resolved {
         name: dir.to_string(),
         layer: Layer::Project,
         dir: copy.join(DEFINITIONS_DIR).join(WORKFLOWS_DIR).join(dir),
         overrides: Vec::new(),
     };
-    let report = check_definition(&resolved);
+    let report = check_definition(&resolved, needs);
     let mut problems: Vec<String> = report
         .load_error
         .iter()

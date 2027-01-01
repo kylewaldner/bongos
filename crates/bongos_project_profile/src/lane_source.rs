@@ -115,13 +115,14 @@ pub fn init(cx: &mut App) {
 /// preflight is the dispatcher's (the profile's install actions on a runner, then verify).
 fn hosted_hooks(source: &ProfileLaneSource, cx: &mut App) {
     let engine_only = source.clone();
+    let wiring = bongos_workflow::extensions::EngineExtensions::update(cx, |extensions| {
+        extensions.wiring.clone()
+    });
     bongos_lanes::github_host::on_hosted_settings(
         std::rc::Rc::new(move |settings, _cx| {
             let registry = EngineOnlySecrets::from_hosted(settings);
             // A `wait` node's `with.env` is refused the same names.
-            bongos_workflow::builtin_run::set_engine_only_secrets(
-                registry.names().map(str::to_string),
-            );
+            wiring.set_engine_only_secrets(registry.names().map(str::to_string));
             engine_only.set_engine_only(registry);
         }),
         cx,

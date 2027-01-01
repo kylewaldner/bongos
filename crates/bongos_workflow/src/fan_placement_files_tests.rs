@@ -12,7 +12,7 @@ use bongos_workflow_model::{Event, FailureReason, Limits, NodeKey};
 use serde_json::json;
 use tempfile::TempDir;
 
-use super::{FakePlacement, LimitGuard, RUN, each, events, runner, settle, spec};
+use super::{FakePlacement, RUN, each, events, runner, settle, spec};
 use crate::branch_files::{hosted_collected, land};
 use crate::fan_placement::FanNews;
 use crate::runtime::Runtime;
@@ -119,7 +119,6 @@ fn worktree_file(root: &Path, index: u32, path: &str, content: &str) {
 
 #[test]
 fn a_placed_keys_reported_files_land_just_before_its_finish() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = placed(temp.path(), &placement);
@@ -147,7 +146,6 @@ fn a_placed_keys_reported_files_land_just_before_its_finish() {
 
 #[test]
 fn a_placed_key_lands_what_it_reported_and_never_reads_its_worktree() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     worktree_file(temp.path(), 0, "out/report.md", "the local copy");
     let placement = FakePlacement::default();
@@ -169,7 +167,6 @@ fn a_placed_key_lands_what_it_reported_and_never_reads_its_worktree() {
 
 #[test]
 fn fewer_reports_than_declared_files_fail_the_key_and_land_nothing() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     // A retry runs here and reads its worktree, which has none of the files.
     let placement = FakePlacement::default();
@@ -193,7 +190,6 @@ fn fewer_reports_than_declared_files_fail_the_key_and_land_nothing() {
 
 #[test]
 fn a_landing_error_fails_the_placed_key_with_its_result_dropped() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let attempt = temp.path().join("task/runs/r/attempts/1");
     fs::create_dir_all(&attempt).unwrap();
@@ -217,7 +213,6 @@ fn a_landing_error_fails_the_placed_key_with_its_result_dropped() {
 
 #[test]
 fn files_land_after_the_adoption_with_the_adopted_result() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let placement = FakePlacement::default();
     let mut runtime = placed(temp.path(), &placement);
@@ -241,7 +236,6 @@ fn files_land_after_the_adoption_with_the_adopted_result() {
 
 #[test]
 fn a_crash_between_the_adoption_and_its_landing_lands_once_on_replay() {
-    let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
     let root = temp.path();
     let placement = FakePlacement::default();

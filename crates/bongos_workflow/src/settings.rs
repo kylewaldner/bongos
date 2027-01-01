@@ -117,8 +117,11 @@ impl WorkflowsSettings {
     /// What validation needs from the settings: the ceilings, the widest fan-out and whether
     /// programs may use the network. The installed MCP servers, the shipped programs and the
     /// definition directory are the caller's to fill.
-    pub fn validation_context(&self) -> ValidationContext {
-        self.validation_context_with(crate::fan_placement::spread_limit())
+    pub fn validation_context(
+        &self,
+        wiring: &crate::extensions::EngineWiring,
+    ) -> ValidationContext {
+        self.validation_context_with(wiring.spread_limit())
     }
 
     /// [`Self::validation_context`] with the spread limit given rather than read.

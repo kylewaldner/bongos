@@ -177,8 +177,12 @@ fn first_use_hook_refusals_are_unchanged() {
     write(root.path(), &files());
     let workflows = root.path().join("workflows");
     // A landing's check 5 refuses the lane instance on the prompt's line.
-    let refusals =
-        bongos_workflow::landing::problems(&workflows, &["implement".to_string()], set.hooks());
+    let refusals = bongos_workflow::landing::problems(
+        &workflows,
+        &["implement".to_string()],
+        set.hooks(),
+        bongos_workflow::definitions::NeedsJudge::Exactly(None),
+    );
     assert!(
         refusals.contains(
             &"workflow implement: node work, line 7: prompt work.md line 2 names lane build-2; name the kind"
@@ -196,6 +200,7 @@ fn first_use_hook_refusals_are_unchanged() {
         Some("guarded"),
         &ValidationContext::default(),
         &set,
+        bongos_workflow::definitions::NeedsJudge::Exactly(None),
     )
     .unwrap();
     assert_eq!(

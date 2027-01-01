@@ -41,6 +41,7 @@ pub mod gates;
 pub mod graph_edits;
 pub mod landing;
 pub mod launch_extras;
+pub mod launch_state;
 pub mod lifecycle;
 pub mod mcp;
 pub mod memory_source;
@@ -225,6 +226,8 @@ mod handover_tests;
 mod hosted_documents_source_tests;
 #[cfg(test)]
 mod instances_tests;
+#[cfg(test)]
+mod launch_state_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]

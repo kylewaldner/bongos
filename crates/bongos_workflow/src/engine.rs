@@ -529,11 +529,12 @@ impl WorkflowEngine {
     /// [`Self::new`] whose runners read `wiring`.
     pub fn with_wiring(dirs: LayerDirs, wiring: Arc<crate::extensions::EngineWiring>) -> Self {
         let inputs = RunnerInputs::default();
-        let lifecycle = Lifecycle::new(
+        let mut lifecycle = Lifecycle::new(
             Box::new(AppRunner::with_wiring(inputs.clone(), wiring.clone())) as EngineRunner,
             Box::new(GitWorktrees::system()),
             WorkflowsSettings::default(),
         );
+        lifecycle.set_wiring(wiring.clone());
         let mut engine = Self::with_lifecycle(dirs, lifecycle);
         engine.inputs = inputs;
         engine.wiring = wiring;
@@ -681,6 +682,7 @@ impl WorkflowEngine {
             Box::new(GitWorktrees::system()),
             WorkflowsSettings::get_global(cx).clone(),
         );
+        lifecycle.set_wiring(self.wiring.clone());
         let builtins = BuiltinNodes::global(cx);
         lifecycle.runtime_mut().set_builtins(builtins);
         lifecycle
@@ -688,7 +690,7 @@ impl WorkflowEngine {
             .set_test_mode_rules(crate::tool_policy::TestModeRules::rules(cx));
         Some(crate::workflow_tests::CaseBench {
             lifecycle,
-            checks: Box::new(AppChecks::read(&self.mcp.cache, cx)),
+            checks: Box::new(AppChecks::read(&self.mcp.cache, &self.wiring, cx)),
             tree,
             engine_runs: Some(self.runs.clone()),
         })
@@ -1643,9 +1645,14 @@ impl WorkflowEngine {
         }))
     }
 
+    /// Who judges the nodes' `needs` in this engine.
+    pub fn needs_judge(&self) -> crate::definitions::NeedsJudge {
+        self.wiring.needs_judge()
+    }
+
     /// Checks the definition `name`, or every definition with no name.
     pub fn validate(&self, name: Option<&str>) -> Result<Report, DefinitionError> {
-        definitions::validate_definitions(&self.dirs, name)
+        definitions::validate_definitions(&self.dirs, name, self.wiring.needs_judge())
     }
 
     /// [`Self::validate`] over `dirs`, such as the layers [`Self::dirs_for`] built, under
@@ -1657,7 +1664,7 @@ impl WorkflowEngine {
         context: &ValidationContext,
         rules: &bongos_project_repo::DefinitionRuleSet,
     ) -> Result<Report, DefinitionError> {
-        definitions::validate_definitions_in(dirs, name, context, rules)
+        definitions::validate_definitions_in(dirs, name, context, rules, self.wiring.needs_judge())
     }
 
     /// Creates a definition in the profile layer from the minimal template, or with `template`
@@ -1799,7 +1806,7 @@ impl WorkflowEngine {
                 LiveModesRegistry::live_modes(task_id, cx).run
             }
         });
-        let checks = AppChecks::read(&self.mcp.cache, cx);
+        let checks = AppChecks::read(&self.mcp.cache, &self.wiring, cx);
         let settings = WorkflowsSettings::get_global(cx).clone();
         // The project layer is read from the verified commit, or the commit the request names,
         // and stays materialized until the run's definition has been copied into its first
@@ -4193,6 +4200,8 @@ pub(crate) struct AppChecks {
     mcp_exclude: Vec<String>,
     /// `work.repositories` and the project's declarations, for `task.merge_method`.
     repositories: Vec<bongos_work::settings::Repository>,
+    /// Who judges the nodes' `needs`: the engine wiring's validator when the checks were read.
+    needs: crate::definitions::NeedsJudge,
 }
 
 impl AppChecks {
@@ -4220,10 +4229,11 @@ impl AppChecks {
             mcp,
             mcp_exclude,
             repositories: Vec::new(),
+            needs: crate::definitions::NeedsJudge::Exactly(None),
         }
     }
 
-    fn read(cache: &Mutex<McpCache>, cx: &App) -> Self {
+    fn read(cache: &Mutex<McpCache>, wiring: &crate::extensions::EngineWiring, cx: &App) -> Self {
         let mut agents = BTreeMap::new();
         let mut env: BTreeMap<String, String> = std::env::vars().collect();
         if let Some(health) = ChatHealth::global(cx) {
@@ -4244,8 +4254,9 @@ impl AppChecks {
             python: settings.programs.python.clone(),
             env,
             repositories,
+            needs: wiring.needs_judge(),
             ..Self::from_cache(
-                settings.validation_context(),
+                settings.validation_context_with(wiring.spread_limit()),
                 cache,
                 &cwd,
                 Instant::now(),
@@ -4276,6 +4287,10 @@ impl StartChecks for AppChecks {
 
     fn validation(&self) -> ValidationContext {
         self.validation.clone()
+    }
+
+    fn needs_judge(&self) -> crate::definitions::NeedsJudge {
+        self.needs
     }
 
     fn merge_method(&self, tree: &WorkTree, task_id: &str) -> Option<String> {

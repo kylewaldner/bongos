@@ -458,8 +458,12 @@ fn with_no_needs_validator_a_node_with_needs_is_refused() {
         dir,
         overrides: Vec::new(),
     };
-    let (report, definition) =
-        crate::definitions::check_parsed_in(&resolved, ValidationContext::default(), |_, _| {});
+    let (report, definition) = crate::definitions::check_parsed_in(
+        &resolved,
+        ValidationContext::default(),
+        crate::definitions::NeedsJudge::Exactly(None),
+        |_, _| {},
+    );
     let definition = definition.unwrap();
     assert_eq!(
         definition.nodes[0]

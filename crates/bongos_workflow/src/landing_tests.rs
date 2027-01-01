@@ -343,7 +343,7 @@ fn a_workflow_check_entry_must_name_a_workflow() {
 fn workflow_valid_names_the_workflow_the_node_and_the_line() {
     let temp = TempDir::new().unwrap();
     let repo = project(&temp, PROJECT_TOML, &[]);
-    repo.add_landing_check(Arc::new(WorkflowValid));
+    repo.add_landing_check(Arc::new(WorkflowValid::default()));
     let broken = "schema = 1\nname = \"broken\"\nstart = \"only\"\n\n[nodes.only]\n\
                   kind = \"program\"\nuse = \"wait\"\nroutes = [{ to = \"nowhere\" }]\n\n\
                   [ends.done]\nkind = \"success\"\n";
@@ -398,7 +398,7 @@ fn workflow_valid_checks_a_workflow_whose_prompt_changed() {
             ("workflows/other/workflow.toml", review("other")),
         ],
     );
-    repo.add_landing_check(Arc::new(WorkflowValid));
+    repo.add_landing_check(Arc::new(WorkflowValid::default()));
     // The change touches only the prompt of `fine`, and removes it: the node names a file that
     // is gone.
     let change = block_on(async {
@@ -425,7 +425,7 @@ fn workflow_valid_checks_a_workflow_whose_prompt_changed() {
 fn workflow_valid_applies_only_to_a_change_that_touches_a_workflow() {
     let temp = TempDir::new().unwrap();
     let repo = project(&temp, PROJECT_TOML, &[]);
-    repo.add_landing_check(Arc::new(WorkflowValid));
+    repo.add_landing_check(Arc::new(WorkflowValid::default()));
     let change = block_on(copy_with(
         &repo,
         "doc",
@@ -449,7 +449,12 @@ fn a_workflow_naming_the_retired_agent_is_one_problem_line() {
     );
     fs::write(workflows.join("retired/workflow.toml"), retired).unwrap();
     fs::write(workflows.join("retired/work.md"), "Do the work\n").unwrap();
-    let lines = landing::problems(&workflows, &["retired".to_string()], &[]);
+    let lines = landing::problems(
+        &workflows,
+        &["retired".to_string()],
+        &[],
+        crate::definitions::NeedsJudge::Exactly(None),
+    );
     assert_eq!(
         lines,
         [format!(
@@ -473,7 +478,8 @@ fn problems_skip_a_removed_workflow_and_a_folder_name_that_is_not_plain() {
         landing::problems(
             &workflows,
             &["leftover".to_string(), "gone".to_string()],
-            &[]
+            &[],
+            crate::definitions::NeedsJudge::Exactly(None)
         )
         .is_empty()
     );
@@ -481,6 +487,7 @@ fn problems_skip_a_removed_workflow_and_a_folder_name_that_is_not_plain() {
         &workflows,
         &["../escape".to_string(), "a/b".to_string(), "..".to_string()],
         &[],
+        crate::definitions::NeedsJudge::Exactly(None),
     );
     assert_eq!(lines.len(), 3, "{lines:?}");
     // A definition that does not parse is a line of its own, with no node.
@@ -490,7 +497,12 @@ fn problems_skip_a_removed_workflow_and_a_folder_name_that_is_not_plain() {
         "schema = 1\nname = \n",
     )
     .unwrap();
-    let lines = landing::problems(&workflows, &["torn".to_string()], &[]);
+    let lines = landing::problems(
+        &workflows,
+        &["torn".to_string()],
+        &[],
+        crate::definitions::NeedsJudge::Exactly(None),
+    );
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with("workflow torn: "), "{lines:?}");
 }

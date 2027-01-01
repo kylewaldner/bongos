@@ -502,6 +502,10 @@ pub trait StartChecks {
     fn validation(&self) -> bongos_workflow_model::validate::ValidationContext {
         bongos_workflow_model::validate::ValidationContext::default()
     }
+    /// Who judges the nodes' `needs` while a definition is loaded for a start.
+    fn needs_judge(&self) -> crate::definitions::NeedsJudge {
+        crate::definitions::NeedsJudge::Exactly(None)
+    }
     /// `workflows.mcp_exclude`.
     fn mcp_exclude(&self) -> Vec<String> {
         Vec::new()
@@ -1392,6 +1396,8 @@ pub struct Lifecycle<R: Runner> {
     runtime: Runtime<R>,
     worktrees: Box<dyn RunWorktrees>,
     settings: WorkflowsSettings,
+    /// The values read at a start and a reload, shared with the engine.
+    wiring: Arc<crate::extensions::EngineWiring>,
     runs: Vec<RunEntry>,
     /// What the last event for a run said: its status and its open gates, so a second gate in a
     /// run that already waits is an update too.
@@ -1547,6 +1553,7 @@ impl<R: Runner> Lifecycle<R> {
             runtime,
             worktrees,
             settings,
+            wiring: Arc::default(),
             runs: Vec::new(),
             statuses: BTreeMap::new(),
             events: Vec::new(),
@@ -1560,6 +1567,12 @@ impl<R: Runner> Lifecycle<R> {
             bongos_version: bongos_version::version().to_string(),
             checkouts: Vec::new(),
         }
+    }
+
+    /// Reads the spread limit and the `needs` validator from `wiring`.
+    pub fn set_wiring(&mut self, wiring: Arc<crate::extensions::EngineWiring>) {
+        self.runtime.set_wiring(wiring.clone());
+        self.wiring = wiring;
     }
 
     /// Records `version` on the attempts this lifecycle creates from now on, instead of this
@@ -2560,6 +2573,7 @@ impl<R: Runner> Lifecycle<R> {
             dirs,
             &name,
             context.checks.validation(),
+            context.checks.needs_judge(),
             Some(context.checks),
         )?;
         self.apply_start_overrides(&mut definition, &request)?;
@@ -2740,6 +2754,7 @@ impl<R: Runner> Lifecycle<R> {
             dirs,
             &name,
             context.checks.validation(),
+            context.checks.needs_judge(),
             Some(context.checks),
         )?;
         self.apply_start_overrides(&mut definition, &request)?;
@@ -3455,6 +3470,7 @@ impl<R: Runner> Lifecycle<R> {
             dirs,
             &name,
             context.checks.validation(),
+            context.checks.needs_judge(),
             Some(context.checks),
         )?;
         self.apply_start_overrides(&mut definition, &request)?;
@@ -4643,8 +4659,9 @@ impl<R: Runner> Lifecycle<R> {
             }
         }
         let name = self.runs[index].record.workflow.clone();
-        let validation = self.settings.validation_context();
-        let (resolved, definition) = load_definition(dirs, &name, validation, None)?;
+        let validation = self.settings.validation_context(&self.wiring);
+        let (resolved, definition) =
+            load_definition(dirs, &name, validation, self.wiring.needs_judge(), None)?;
         let attempt = self.runs[index].attempt() + 1;
         let checkout = self.runs[index].task.clone();
         // A snapshot is read, never made, and a work directory is the run's own: the new attempt
@@ -5047,8 +5064,9 @@ impl<R: Runner> Lifecycle<R> {
     ) -> Result<(), Refusal> {
         let index = self.index(run)?;
         let name = self.runs[index].record.workflow.clone();
-        let validation = self.settings.validation_context();
-        let (resolved, _) = load_definition(dirs, &name, validation, None)?;
+        let validation = self.settings.validation_context(&self.wiring);
+        let (resolved, _) =
+            load_definition(dirs, &name, validation, self.wiring.needs_judge(), None)?;
         let rev = self.runs[index].rev + 1;
         let copy = definition_copy_dir(&self.runs[index].attempt_dir(), rev);
         // `rev` is one past the log's current revision, so a directory here is the leftover of a
@@ -5371,8 +5389,14 @@ pub(crate) fn names_rebalancer(
     checks: &dyn StartChecks,
 ) -> bool {
     request.workflow.as_deref().is_some_and(|name| {
-        load_definition(dirs, name, checks.validation(), Some(checks))
-            .is_ok_and(|(_, definition)| is_rebalancer(&definition))
+        load_definition(
+            dirs,
+            name,
+            checks.validation(),
+            checks.needs_judge(),
+            Some(checks),
+        )
+        .is_ok_and(|(_, definition)| is_rebalancer(&definition))
     })
 }
 
@@ -5442,6 +5466,7 @@ fn load_definition(
     dirs: &LayerDirs,
     name: &str,
     base: ValidationContext,
+    needs: crate::definitions::NeedsJudge,
     checks: Option<&dyn StartChecks>,
 ) -> Result<(bongos_workflow_model::Resolved, Definition), Refusal> {
     let resolved = definitions::find_definition(dirs, Some(name)).map_err(|error| match error {
@@ -5452,7 +5477,7 @@ fn load_definition(
         ),
         other => Refusal::io(other),
     })?;
-    let report = definitions::check_definition_in(&resolved, base, |definition, context| {
+    let report = definitions::check_definition_in(&resolved, base, needs, |definition, context| {
         let Some(checks) = checks else {
             return;
         };
