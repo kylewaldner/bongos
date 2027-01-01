@@ -1865,6 +1865,7 @@ fn repair_rule() -> crate::queues::RepairRule {
         queue: "fixes".to_string(),
         depth: 2,
         dedupe: Some("signature".to_string()),
+        retry_rounds: None,
     }
 }
 
@@ -2118,6 +2119,7 @@ async fn items_the_repair_rule_does_not_cover_keep_the_queue_notice(cx: &mut Tes
         queue: "heals".to_string(),
         depth: 2,
         dedupe: None,
+        retry_rounds: None,
     };
     for (rule, healing) in [
         (Some(repair_rule()), false),
@@ -2192,6 +2194,12 @@ async fn the_fix_queue_acts_as_repair_only_while_self_healing_is_on(_cx: &mut Te
     assert_eq!(
         crate::queues::RepairRule::from_settings(&settings),
         Some(repair_rule())
+    );
+    let retrying = settings.clone().with_retries();
+    assert_eq!(
+        crate::queues::RepairRule::from_settings(&retrying).map(|rule| rule.retry_rounds),
+        Some(Some(retrying.retry_rounds)),
+        "retries on carry the rounds"
     );
     settings.repair_depth = 0;
     assert_eq!(

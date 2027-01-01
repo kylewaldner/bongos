@@ -1050,6 +1050,7 @@ fn repair_rule() -> crate::queues::RepairRule {
         queue: QUEUE.to_string(),
         depth: 2,
         dedupe: Some("signature".to_string()),
+        retry_rounds: None,
     }
 }
 
@@ -1218,6 +1219,72 @@ async fn a_depth_2_repair_exhausted_on_the_remote_writes_one_needs_you_item_nami
     assert_eq!(desk.deliver_needs_you(QUEUE).await.unwrap(), 0);
     assert!(!desk.settle(&exhausted(&repair)).await.unwrap());
     assert_eq!(remote.swaps(), swaps);
+}
+
+/// The needs-you inbox body of repair `id-2` of `id-1`, exhausted on a store whose rule carries
+/// `retry_rounds`, the repair holding `retry` when given.
+async fn needs_you_body_under(
+    retry_rounds: Option<u32>,
+    retry: Option<bongos_pools_model::retry::Retry>,
+) -> String {
+    let remote = Arc::new(FakeRemote::default());
+    let desk = repair_store(remote.clone());
+    desk.set_repair(
+        Some(crate::queues::RepairRule {
+            retry_rounds,
+            ..repair_rule()
+        }),
+        "p",
+    );
+    put_fix(&desk, QUEUE, "id-1", 1, None, false).await;
+    let repair = put_fix(&desk, QUEUE, "id-2", 2, Some("id-1"), true).await;
+    let repair = desk
+        .change_items(QUEUE, "retry", |items| {
+            let item = items.iter_mut().find(|item| item.id == "id-2").unwrap();
+            item.healing.as_mut().unwrap().retry = retry.clone();
+            Ok(Some(item.clone()))
+        })
+        .await
+        .unwrap()
+        .unwrap_or(repair);
+    assert!(desk.settle(&exhausted(&repair)).await.unwrap());
+    remote
+        .body(&crate::remote_queues::needs_you_key("id-2").unwrap())
+        .expect("the needs-you item")
+}
+
+#[gpui::test]
+async fn the_needs_you_item_names_the_retry_schedule_when_retries_are_on(_cx: &mut TestAppContext) {
+    let retry = bongos_pools_model::retry::Retry {
+        reason: bongos_pools_model::retry::ExhaustReason::Environment,
+        next_at: Some(1_800_000_000),
+        ..Default::default()
+    };
+    let body = needs_you_body_under(Some(4), Some(retry)).await;
+    assert!(body.contains("round 1 of 4"), "{body}");
+    assert!(body.contains("as of when it was exhausted"), "{body}");
+    assert!(
+        body.contains("`github: release task` (C-c f G l)"),
+        "{body}"
+    );
+    assert!(body.contains("`bongos github release <task>`"), "{body}");
+    assert!(body.contains("Requeue or close fixes#3 by hand."), "{body}");
+}
+
+#[gpui::test]
+async fn the_needs_you_item_with_retries_off_is_the_plain_text(_cx: &mut TestAppContext) {
+    let retry = bongos_pools_model::retry::Retry {
+        reason: bongos_pools_model::retry::ExhaustReason::Environment,
+        next_at: Some(1_800_000_000),
+        ..Default::default()
+    };
+    let off = needs_you_body_under(None, Some(retry)).await;
+    let none = needs_you_body_under(None, None).await;
+    assert_eq!(off, none);
+    assert!(!off.contains("Retry schedule"), "{off}");
+    assert!(!off.contains("github release"), "{off}");
+    let no_record = needs_you_body_under(Some(4), None).await;
+    assert_eq!(no_record, none, "no retry record says nothing of one");
 }
 
 #[gpui::test]

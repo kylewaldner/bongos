@@ -1094,8 +1094,7 @@ fn alert_needs_repair_exhausted_names_the_next_retry_round_and_change() {
             "stops: 2".to_string(),
             "holds tasks: t1, t2".to_string(),
             format!("retry: {RETRY}"),
-            format!("Free it now: {release} or `bongos github release t1`"),
-            format!("Free it now: {release} or `bongos github release t2`"),
+            format!("Free it now: {release} or `bongos github release <task>` for each held task"),
         ]
     );
     assert_eq!(
@@ -1103,6 +1102,46 @@ fn alert_needs_repair_exhausted_names_the_next_retry_round_and_change() {
         "bongos queue close fixes#3 --reason \"<what you did>\""
     );
     assert_eq!(need.window.as_deref(), Some(QUEUE_CLOSE_ROUTE));
+}
+
+#[test]
+fn alert_needs_many_held_tasks_keep_the_free_it_now_line_inside_the_bounded_evidence() {
+    let records = Records::new();
+    let settings = settings(true);
+    let depth = settings.self_healing.repair_depth;
+    let mut input = inputs(&records, &settings);
+    let tasks: Vec<String> = (1..=7)
+        .map(|n| format!("task-with-a-long-name-{n}"))
+        .collect();
+    input.fix_items = Some(Ok(vec![FixItem {
+        before_tasks: tasks,
+        ..exhausted_with(Some(RETRY), false, depth)
+    }]));
+    let collected = collect(&input);
+    let evidence = &collected.needs[0].evidence;
+    let free: Vec<&String> = evidence
+        .iter()
+        .filter(|line| line.starts_with("Free it now"))
+        .collect();
+    assert_eq!(
+        free.len(),
+        1,
+        "one line for all the held tasks: {evidence:?}"
+    );
+    let bounded = bongos_hosted_model::alerts::bound_evidence(evidence);
+    assert_eq!(
+        bounded
+            .iter()
+            .filter(|line| line.starts_with("Free it now"))
+            .count(),
+        1,
+        "{bounded:?}"
+    );
+    assert_eq!(
+        bounded.last().map(String::as_str),
+        Some(free[0].as_str()),
+        "the route line is whole: {bounded:?}"
+    );
 }
 
 #[test]

@@ -1605,7 +1605,7 @@ fn a_moved_next_retry_edits_the_repair_exhausted_issue_body() {
         issues[0].body
     );
     assert!(
-        issues[0].body.contains("github release t1"),
+        issues[0].body.contains("github release <task>"),
         "{}",
         issues[0].body
     );
@@ -1650,13 +1650,19 @@ fn a_reopened_root_closes_the_repair_exhausted_issue() {
 }
 
 #[test]
-fn an_issue_closed_by_hand_leaves_the_queue_record_unchanged() {
+fn an_issue_closed_by_hand_is_opened_again_and_the_queue_items_read_back_unchanged() {
+    use std::cell::RefCell;
     let forge = host();
     let settings = settings();
-    let items = vec![exhausted_root(ItemState::Exhausted, Some(RETRY_AT_14_20))];
+    // The queue record as the sync reads it: read once per pass, handed to nothing that writes.
+    let queue = RefCell::new(vec![exhausted_root(
+        ItemState::Exhausted,
+        Some(RETRY_AT_14_20),
+    )]);
+    let before = queue.borrow().clone();
     let record = pass(
         &forge,
-        &collect_time_limits(Ok(items.clone())),
+        &collect_time_limits(Ok(queue.borrow().clone())),
         None,
         &settings,
         T0,
@@ -1665,15 +1671,27 @@ fn an_issue_closed_by_hand_leaves_the_queue_record_unchanged() {
     forge
         .issue_close(&CallOptions::default(), &repo(), 1, None)
         .expect("closed");
-    // The sync only reads the queue items: the same items come out the other side, and the need
-    // stays, so the issue is opened again rather than the queue being touched.
-    let again = collect_time_limits(Ok(items.clone()));
-    let record = pass(&forge, &again, Some(&record), &settings, T0 + HOUR).record;
-    assert_eq!(
-        items,
-        vec![exhausted_root(ItemState::Exhausted, Some(RETRY_AT_14_20))]
-    );
-    assert_eq!(items[0].state, ItemState::Exhausted);
+    let mark = forge.calls().len();
+    let record = pass(
+        &forge,
+        &collect_time_limits(Ok(queue.borrow().clone())),
+        Some(&record),
+        &settings,
+        T0 + HOUR,
+    )
+    .record;
+    assert_eq!(*queue.borrow(), before, "the items read back as they were");
+    assert_eq!(queue.borrow()[0].state, ItemState::Exhausted);
     assert_eq!(open_issues(&forge).len(), 1);
     assert_eq!(record.open[0].number, 2);
+    assert!(
+        forge.calls()[mark..]
+            .iter()
+            .all(|call| call.method.starts_with("issue") || PROBE_METHODS.contains(&call.method)),
+        "the second pass only touched issues and probes: {:?}",
+        forge.calls()[mark..]
+            .iter()
+            .map(|call| call.method)
+            .collect::<Vec<_>>()
+    );
 }

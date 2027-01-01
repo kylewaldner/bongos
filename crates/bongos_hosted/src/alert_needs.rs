@@ -632,9 +632,11 @@ fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>
         if let Some(retry) = &item.retry {
             reason.push_str(&format!("; {retry}"));
             evidence.push(format!("retry: {retry}"));
-            for task in &item.before_tasks {
+            if !item.before_tasks.is_empty() {
+                // One line for every held task (the "holds tasks" line names them), so the
+                // bounded evidence never cuts a later task's route.
                 evidence.push(format!(
-                    "Free it now: {} or `bongos github release {task}`",
+                    "Free it now: {} or `bongos github release <task>` for each held task",
                     release_route(WINDOW_ROUTES).unwrap_or("`github: release task`")
                 ));
             }

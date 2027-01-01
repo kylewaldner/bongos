@@ -83,8 +83,29 @@ const NEEDS_YOU_SOURCE: &str = "self-healing";
 
 /// The body of the needs-you inbox item of `item`, exhausted at the repair depth in `project`,
 /// told with `text` ([`needs_you_text`]), written at `now`.
-fn needs_you_body(project: &str, item: &Item, text: &str, now: UnixSeconds) -> String {
+///
+/// With `retry_rounds` (retries are on) and a retry record on `item`, the body also gives the
+/// retry words as of `now` and the routes that free the held tasks. The record is written once, so
+/// a later next retry time is not reflected; the alert shows the current one.
+fn needs_you_body(
+    project: &str,
+    item: &Item,
+    text: &str,
+    now: UnixSeconds,
+    retry_rounds: Option<u32>,
+) -> String {
     let name = bongos_pools_model::links::item_name(item);
+    let mut body = format!(
+        "Self-healing filed repairs of {name} as deep as it may go, and the last one also \
+         exhausted its attempts. Requeue or close {name} by hand.\n"
+    );
+    if let Some(retry) = retry_rounds.and_then(|rounds| item.retry_text(&Utc, rounds)) {
+        body.push_str(&format!(
+            "Retry schedule, as of when it was exhausted: {retry}.\n\
+             Free its held tasks now: {} or `bongos github release <task>`.\n",
+            bongos_hosted::alert_needs::release_route(true).unwrap_or("`github: release task`")
+        ));
+    }
     let inbox = bongos_inbox_model::format::Item {
         version: bongos_inbox_model::format::SUPPORTED_VERSION,
         kind: bongos_hosted::health::NEEDS_YOU_KIND.to_string(),
@@ -99,10 +120,7 @@ fn needs_you_body(project: &str, item: &Item, text: &str, now: UnixSeconds) -> S
             bongos_inbox_model::remote::PROJECT.to_string(),
             project.to_string(),
         )],
-        body: format!(
-            "Self-healing filed repairs of {name} as deep as it may go, and the last one also \
-             exhausted its attempts. Requeue or close {name} by hand.\n"
-        ),
+        body,
         body_loaded: true,
     };
     bongos_inbox_model::remote::RemoteItem::new(
@@ -828,7 +846,7 @@ impl RemoteQueueStore {
     /// marked an item and its inbox item leaves the mark, and the next pass (the next settle of
     /// the queue, or a call of this) writes the missing item. Answers how many were written.
     pub async fn deliver_needs_you(&self, queue: &str) -> Result<usize> {
-        let Some((_, project)) = self.repair_rule() else {
+        let Some((rule, project)) = self.repair_rule() else {
             return Ok(0);
         };
         let key = queue_key(queue)?;
@@ -856,7 +874,13 @@ impl RemoteQueueStore {
             match needs_you_key(id) {
                 Ok(key) => owed.push((
                     key,
-                    needs_you_body(&project, item, &needs_you_text(item, &items), now),
+                    needs_you_body(
+                        &project,
+                        item,
+                        &needs_you_text(item, &items),
+                        now,
+                        rule.retry_rounds,
+                    ),
                 )),
                 Err(error) => log::warn!("queues: {error:#}; its mark is cleared"),
             }
