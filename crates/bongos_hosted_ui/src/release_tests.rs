@@ -93,6 +93,7 @@ fn held(task: &str, held_by: Option<&str>) -> HeldTask {
         person_fix: held_by.is_some(),
         fix_unseen: false,
         released: None,
+        retry: None,
     }
 }
 

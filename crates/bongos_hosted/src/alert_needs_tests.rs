@@ -7,7 +7,7 @@ use bongos_pools_model::ItemState;
 use bongos_project_repo_model::authority::RecordKey;
 
 use crate::alert_needs::{
-    CANCEL_RUN_ROUTE, Collected, FixItem, NeedInputs, QUEUE_CLOSE_ROUTE, SET_UP_ROUTE,
+    CANCEL_RUN_ROUTE, Collected, FixItem, HeldView, NeedInputs, QUEUE_CLOSE_ROUTE, SET_UP_ROUTE,
     WINDOW_ROUTES, WatcherLine, clear_pause_route, collect, held_tasks, release_route,
 };
 use crate::dispatch::{Records, Stored, VERIFY_RECORD, VerifyCheck, VerifyRecord};
@@ -729,6 +729,44 @@ fn alert_needs_held_task_held_by_a_fix_may_not_be_released_and_names_the_item() 
     assert!(held.person_fix);
     assert!(!held.fix_unseen);
     assert_eq!(held.reason.as_deref(), Some("attempts reached"));
+}
+
+/// The held line of task `t1`, held by `fixes#3` whose retry words are `retry`.
+fn held_line_with_retry(retry: Option<&str>) -> String {
+    let mut records = Records::new();
+    halt(&mut records, "t1", Some("fixes#3"));
+    let items = [FixItem {
+        retry: retry.map(str::to_string),
+        ..item("fixes#3", ItemState::Open, 1, false)
+    }];
+    let view = HeldView::from_records(&records, Some(&items));
+    let lines = view.lines(60, 0);
+    lines
+        .into_iter()
+        .find(|line| line.contains("t1:"))
+        .expect("the held line")
+}
+
+#[test]
+fn alert_needs_held_line_shows_the_holding_items_retry_words() {
+    let waits = held_line_with_retry(Some("waits for a new release or definitions"));
+    assert!(
+        waits.contains("held by fix fixes#3, waits for a new release or definitions"),
+        "{waits}"
+    );
+    let timed = held_line_with_retry(Some("next retry at 2027-01-01 14:20 UTC"));
+    assert!(
+        timed.contains("held by fix fixes#3, next retry at 2027-01-01 14:20 UTC"),
+        "{timed}"
+    );
+}
+
+#[test]
+fn alert_needs_held_line_without_a_retry_record_is_unchanged() {
+    assert_eq!(
+        held_line_with_retry(None),
+        "    t1: class runner-lost, attempts 3, reason: attempts reached, held by fix fixes#3"
+    );
 }
 
 #[test]
