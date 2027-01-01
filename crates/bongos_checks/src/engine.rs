@@ -958,9 +958,7 @@ impl ChecksEngine {
             stop,
             settings: TaskChecksSettings::get_global(cx).clone(),
             pools: CheckPoolsRegistry::get(cx),
-            protected: bongos_project_repo::project_hooks(cx)
-                .map(|hooks| hooks.protected_locations.clone())
-                .unwrap_or_default(),
+            protected: crate::engine::protected_locations(cx),
             trees: None,
             clock: self.clock.clone(),
             now: self.now.clone(),
@@ -1363,9 +1361,7 @@ impl ChecksEngine {
             stop: CancelToken::default(),
             settings: TaskChecksSettings::get_global(cx).clone(),
             pools: CheckPoolsRegistry::get(cx),
-            protected: bongos_project_repo::project_hooks(cx)
-                .map(|hooks| hooks.protected_locations.clone())
-                .unwrap_or_default(),
+            protected: crate::engine::protected_locations(cx),
             trees: TaskTreesRegistry::get(cx),
             clock: self.clock.clone(),
             now: self.now.clone(),
@@ -2348,5 +2344,17 @@ mod for_rerun_tests {
         assert_eq!(new.env, old.env);
         assert_eq!(new.rerun_by, old.rerun_by);
         assert!(new.recorded.is_none() && old.recorded.is_none());
+    }
+}
+
+/// The locations no check may write, from the project hooks; none, logged as an error, when the
+/// hooks were never installed, since a check then runs with nothing protected.
+pub(crate) fn protected_locations(cx: &App) -> ProtectedLocations {
+    match bongos_project_repo::project_hooks(cx) {
+        Some(hooks) => hooks.protected_locations.clone(),
+        None => {
+            log::error!("no project hooks: checks run with no protected locations");
+            Default::default()
+        }
     }
 }

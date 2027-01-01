@@ -384,3 +384,24 @@ fn declared_names_leave_out_a_repository_with_named_tokens_not_declared() {
         vec!["app".to_string(), "site".to_string()]
     );
 }
+
+#[test]
+fn the_wirings_declared_names_read_the_open_projects_then_the_settings() {
+    let wiring = crate::extensions::EngineWiring::new();
+    assert!(wiring.declared_names().is_empty());
+    assert!(wiring.declared_with_named_tokens().is_empty());
+    wiring.set_declared(vec![access("app", "APP_TOKEN")]);
+    wiring.set_ships(vec![("site".to_string(), true), ("lib".to_string(), true)]);
+    wiring.set_open_ships(|| vec![("docs".to_string(), false)]);
+    wiring.set_named(vec!["lib".to_string()]);
+    wiring.set_open_named(|| vec!["docs".to_string()]);
+    assert_eq!(
+        wiring.declared_with_named_tokens(),
+        vec!["docs".to_string(), "lib".to_string()]
+    );
+    // "docs" and "lib" declare named tokens and have no entry with a token, so they are left out.
+    assert_eq!(
+        wiring.declared_names(),
+        vec!["app".to_string(), "site".to_string()]
+    );
+}

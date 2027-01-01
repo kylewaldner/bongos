@@ -143,6 +143,12 @@ impl ProgramNodes {
         }
     }
 
+    /// Makes the nodes read `wiring`, as a test that declares repositories does.
+    #[cfg(test)]
+    pub(crate) fn set_wiring(&mut self, wiring: Arc<crate::extensions::EngineWiring>) {
+        self.wiring = wiring;
+    }
+
     /// The runner for `interpreter`; a runner with tries in flight or sleeping is kept, and
     /// replaced once it is idle and the interpreter changed.
     fn runner_for(
@@ -183,8 +189,9 @@ impl NodeKind for ProgramNodes {
         }
         // Exactly one token of each repository, the one the node's statements choose; a token
         // the run does not hold fails the node before anything starts.
-        let tokens = crate::token_policy::node_edits_for(binding, node.definition, &key.node)
-            .map_err(|refusal| refusal.failure(key))?;
+        let tokens =
+            crate::token_policy::node_edits_for(binding, node.definition, &key.node, &self.wiring)
+                .map_err(|refusal| refusal.failure(key))?;
         let interpreter = match &inputs.interpreter {
             Some(Ok(interpreter)) => interpreter.clone(),
             Some(Err(failure)) => {

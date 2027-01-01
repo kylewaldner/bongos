@@ -48,6 +48,9 @@ type Ships = Vec<(String, bool)>;
 
 type OpenShips = Arc<dyn Fn() -> Ships + Send + Sync>;
 
+/// The names of the repositories the open projects declare with named tokens, read at each call.
+type OpenNamed = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
 /// The repository access the settings and the open projects give, held by the engine's wiring.
 #[derive(Default)]
 pub struct RepoAccessState {
@@ -55,6 +58,8 @@ pub struct RepoAccessState {
     open_declared: RwLock<Option<OpenDeclared>>,
     ships: RwLock<Ships>,
     open_ships: RwLock<Option<OpenShips>>,
+    named: RwLock<Vec<String>>,
+    open_named: RwLock<Option<OpenNamed>>,
 }
 
 impl EngineWiring {
@@ -82,10 +87,6 @@ impl EngineWiring {
     /// The declared repositories that have a token: those the open projects declare now, then
     /// those of the settings with another name. The callback runs with no lock held.
     pub fn declared(&self) -> Vec<RepoAccess> {
-        #[cfg(test)]
-        if let Some(declared) = TEST_DECLARED.with(|declared| declared.borrow().clone()) {
-            return declared;
-        }
         let open = self
             .repo_access
             .open_declared
@@ -124,6 +125,13 @@ impl EngineWiring {
     /// it: `own` (the task's own `merge_is_ship`) when set, else its repository's, as the open
     /// projects declare it or else the settings have it.
     pub fn merge_is_ship(&self, repositories: &[String], own: Option<bool>) -> bool {
+        ships_on_merge(&self.known_ships(), repositories, own)
+    }
+
+    /// Each repository's `merge_is_ship` as the open projects declare it, then the settings'
+    /// entries of other names: every repository declared, with or without a URL or a token. The
+    /// callback runs with no lock held.
+    fn known_ships(&self) -> Ships {
         let open = self
             .repo_access
             .open_ships
@@ -142,59 +150,64 @@ impl EngineWiring {
                 known.push(entry);
             }
         }
-        ships_on_merge(&known, repositories, own)
+        known
     }
-}
 
-// The process's own copy of the declared repositories, for the readers of the scoped tokens
-// that hold no engine wiring (the token policy, a detached node, a lane's staleness check). The
-// app keeps it and the wiring's in step ([`crate::builtin_run`]).
-static DECLARED: RwLock<Vec<RepoAccess>> = RwLock::new(Vec::new());
-
-static OPEN_DECLARED: RwLock<Option<OpenDeclared>> = RwLock::new(None);
-
-/// Replaces the declared repositories that have a token, as the settings had them, for
-/// [`declared`].
-pub fn set_declared(declared: Vec<RepoAccess>) {
-    *DECLARED.write().unwrap_or_else(|e| e.into_inner()) = declared;
-}
-
-/// Sets where [`declared`] reads the repositories the open projects declare, for the reason
-/// [`EngineWiring::set_open_declared`] gives.
-pub fn set_open_declared(read: impl Fn() -> Vec<RepoAccess> + Send + Sync + 'static) {
-    *OPEN_DECLARED.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(read));
-}
-
-/// The declared repositories that have a token: those the open projects declare now, then those
-/// of the settings with another name.
-pub fn declared() -> Vec<RepoAccess> {
-    #[cfg(test)]
-    if let Some(declared) = TEST_DECLARED.with(|declared| declared.borrow().clone()) {
-        return declared;
+    /// Replaces the names of the repositories that declare named tokens, as the settings were
+    /// read.
+    pub fn set_named(&self, named: Vec<String>) {
+        *self
+            .repo_access
+            .named
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = named;
     }
-    let open = OPEN_DECLARED
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let snapshot = DECLARED.read().unwrap_or_else(|e| e.into_inner()).clone();
-    merge_declared(open.map(|read| read()).unwrap_or_default(), snapshot)
-}
 
-/// Every repository the open projects or the settings declare, by name, with or without a URL or
-/// a token: the names of [`declared`], then those [`EngineWiring::merge_is_ship`] knows except the ones that
-/// declare named tokens (their other tokens are known only through [`declared`]).
-pub fn declared_names() -> Vec<String> {
-    let declared = declared();
-    #[cfg(test)]
-    if TEST_DECLARED.with(|declared| declared.borrow().is_some()) {
-        return names_of(
-            &declared,
-            TEST_NAMES.with(|names| names.borrow().clone()),
-            &TEST_NAMED.with(|named| named.borrow().clone()),
+    /// Sets where [`Self::declared_with_named_tokens`] reads the names of the repositories the
+    /// open projects declare with named tokens, read at each call for the reason
+    /// [`Self::set_open_declared`] gives.
+    pub fn set_open_named(&self, read: impl Fn() -> Vec<String> + Send + Sync + 'static) {
+        *self
+            .repo_access
+            .open_named
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(read));
+    }
+
+    /// The names of the repositories the open projects or the settings declare with a `tokens`
+    /// table: those of the open projects now, then the settings'. The callback runs with no lock
+    /// held.
+    pub fn declared_with_named_tokens(&self) -> Vec<String> {
+        let open = self
+            .repo_access
+            .open_named
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut named = open.map(|read| read()).unwrap_or_default();
+        named.extend(
+            self.repo_access
+                .named
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .cloned(),
         );
+        named
     }
-    let known = known_ships().into_iter().map(|(name, _)| name).collect();
-    names_of(&declared, known, &with_named_tokens())
+
+    /// Every repository the open projects or the settings declare, by name, with or without a URL
+    /// or a token: the names of [`Self::declared`], then those [`Self::merge_is_ship`] knows
+    /// except the ones that declare named tokens (their other tokens are known only through
+    /// [`Self::declared`]).
+    pub fn declared_names(&self) -> Vec<String> {
+        let known = self
+            .known_ships()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        names_of(&self.declared(), known, &self.declared_with_named_tokens())
+    }
 }
 
 /// The names of `declared`, then those of `known` it lacks that are not in `named` (repositories
@@ -213,93 +226,6 @@ pub(crate) fn names_of(
     names
 }
 
-static NAMED: RwLock<Vec<String>> = RwLock::new(Vec::new());
-
-static OPEN_NAMED: RwLock<Option<Arc<dyn Fn() -> Vec<String> + Send + Sync>>> = RwLock::new(None);
-
-/// Replaces the names of the repositories that declare named tokens, as the settings were read.
-pub fn set_named(named: Vec<String>) {
-    *NAMED.write().unwrap_or_else(|e| e.into_inner()) = named;
-}
-
-/// Sets where [`declared_names`] reads the names of the repositories the open projects declare
-/// with named tokens, read at each call for the reason [`set_open_declared`] gives.
-pub fn set_open_named(read: impl Fn() -> Vec<String> + Send + Sync + 'static) {
-    *OPEN_NAMED.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(read));
-}
-
-/// The names of the repositories the open projects or the settings declare with a `tokens` table.
-pub fn declared_with_named_tokens() -> Vec<String> {
-    #[cfg(test)]
-    if TEST_DECLARED.with(|declared| declared.borrow().is_some()) {
-        return TEST_NAMED.with(|named| named.borrow().clone());
-    }
-    with_named_tokens()
-}
-
-/// The repositories that declare named tokens: those of the open projects now, then the snapshot.
-fn with_named_tokens() -> Vec<String> {
-    let open = OPEN_NAMED.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let mut named = open.map(|read| read()).unwrap_or_default();
-    named.extend(
-        NAMED
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .cloned(),
-    );
-    named
-}
-
-#[cfg(test)]
-thread_local! {
-    /// What [`declared`] answers on this thread in place of the process's lists, while a
-    /// [`DeclaredOnThisThread`] lives.
-    static TEST_DECLARED: std::cell::RefCell<Option<Vec<RepoAccess>>> =
-        const { std::cell::RefCell::new(None) };
-    /// The names [`declared_names`] adds to those of `TEST_DECLARED` on this thread.
-    static TEST_NAMES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// The names that declare named tokens on this thread: [`declared_names`] leaves those of
-    /// `TEST_NAMES` out, and [`declared_with_named_tokens`] answers them.
-    static TEST_NAMED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Makes [`declared`] answer `declared` on this thread until it is dropped, so a test never
-/// changes what another test reads.
-#[cfg(test)]
-pub(crate) struct DeclaredOnThisThread(());
-
-#[cfg(test)]
-impl DeclaredOnThisThread {
-    pub(crate) fn new(declared: Vec<RepoAccess>) -> Self {
-        Self::with_names(declared, Vec::new())
-    }
-
-    /// Also makes [`declared_names`] answer `names` after the names of `declared`, as for
-    /// repositories declared without a URL or a token.
-    pub(crate) fn with_names(declared: Vec<RepoAccess>, names: Vec<String>) -> Self {
-        TEST_DECLARED.with(|cell| *cell.borrow_mut() = Some(declared));
-        TEST_NAMES.with(|cell| *cell.borrow_mut() = names);
-        Self(())
-    }
-
-    /// Marks `named` as repositories that declare named tokens (a `tokens` table), with or without
-    /// a URL.
-    pub(crate) fn with_named_tokens(self, named: Vec<String>) -> Self {
-        TEST_NAMED.with(|cell| *cell.borrow_mut() = named);
-        self
-    }
-}
-
-#[cfg(test)]
-impl Drop for DeclaredOnThisThread {
-    fn drop(&mut self) {
-        TEST_DECLARED.with(|cell| *cell.borrow_mut() = None);
-        TEST_NAMES.with(|cell| cell.borrow_mut().clear());
-        TEST_NAMED.with(|cell| cell.borrow_mut().clear());
-    }
-}
-
 /// `open` with every entry of `snapshot` whose name it does not have: a project's declaration
 /// gives a repository's URL and token over the settings' entry of the same name.
 pub(crate) fn merge_declared(open: Vec<RepoAccess>, snapshot: Vec<RepoAccess>) -> Vec<RepoAccess> {
@@ -310,34 +236,6 @@ pub(crate) fn merge_declared(open: Vec<RepoAccess>, snapshot: Vec<RepoAccess>) -
         }
     }
     merged
-}
-
-static SHIPS: RwLock<Ships> = RwLock::new(Vec::new());
-
-static OPEN_SHIPS: RwLock<Option<OpenShips>> = RwLock::new(None);
-
-/// Replaces each repository's `merge_is_ship` as the settings have it, for [`declared_names`].
-pub fn set_ships(ships: Ships) {
-    *SHIPS.write().unwrap_or_else(|e| e.into_inner()) = ships;
-}
-
-/// Sets where [`declared_names`] reads the `merge_is_ship` the open projects declare, read at
-/// each call for the reason [`EngineWiring::set_open_declared`] gives.
-pub fn set_open_ships(read: impl Fn() -> Ships + Send + Sync + 'static) {
-    *OPEN_SHIPS.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(read));
-}
-
-/// Each repository's `merge_is_ship` as the open projects declare it, then the settings' entries
-/// of other names: every repository declared, with or without a URL or a token.
-fn known_ships() -> Ships {
-    let open = OPEN_SHIPS.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let mut known = open.map(|read| read()).unwrap_or_default();
-    for entry in SHIPS.read().unwrap_or_else(|e| e.into_inner()).iter() {
-        if !known.iter().any(|(name, _)| *name == entry.0) {
-            known.push(entry.clone());
-        }
-    }
-    known
 }
 
 /// [`EngineWiring::merge_is_ship`] over `known`: the task's repository is the first of

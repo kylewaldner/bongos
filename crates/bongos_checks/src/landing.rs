@@ -468,9 +468,7 @@ impl ChecksEngine {
             writer,
             settings,
             pools: CheckPoolsRegistry::get(cx),
-            protected: bongos_project_repo::project_hooks(cx)
-                .map(|hooks| hooks.protected_locations.clone())
-                .unwrap_or_default(),
+            protected: crate::engine::protected_locations(cx),
             clock: self.clock.clone(),
             now: self.now.clone(),
             stop,

@@ -75,7 +75,7 @@ bongos_window globals=1 static_registries=0
 bongos_work globals=10 static_registries=0
 bongos_work_engine globals=12 static_registries=0
 bongos_work_model globals=2 static_registries=0
-bongos_workflow globals=8 static_registries=3
+bongos_workflow globals=8 static_registries=0
 bongos_workflow_ui globals=4 static_registries=0
 breadcrumbs globals=1 static_registries=0
 client globals=1 static_registries=1
@@ -111,6 +111,8 @@ migrator globals=0 static_registries=1
 project globals=7 static_registries=0
 release_channel globals=3 static_registries=0
 remote globals=2 static_registries=0
+# REQUEST_IDS (proto_client.rs): upstream, counted since the check reads a same-file type alias.
+rpc globals=0 static_registries=1
 sandbox globals=0 static_registries=1
 search globals=2 static_registries=0
 settings globals=4 static_registries=0

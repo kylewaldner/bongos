@@ -1,6 +1,8 @@
 //! The workflow points the checks, project profile and unattended crates fill: after their inits
 //! in a test app, with their settings on, each point they register into is non-empty. A crate
-//! that stops registering, or a point that loses what it registered, fails here.
+//! that stops registering, or a point that loses what it registered, fails here. The checks
+//! crate's registrations are made without the parts it keeps for the whole process (its landing
+//! kind's job channel and settings copy), so this test changes nothing another test reads.
 
 use bongos_workflow::EngineExtensions;
 use gpui::{App, BorrowAppContext as _, TestAppContext};
@@ -35,7 +37,7 @@ fn the_checks_profile_and_unattended_inits_fill_their_workflow_points(cx: &mut T
         cx.set_global(store);
         bongos_project_repo::init(cx);
         bongos_workflow::init(cx);
-        bongos_checks::init(cx);
+        bongos_checks::init_for_test_app(cx);
         bongos_project_profile::init(cx);
         bongos_unattended::init(cx);
     });

@@ -5,7 +5,8 @@ Per crate directory under crates/, counts outside test files and `#[cfg(test)]` 
   globals           `impl Global for X` (also `gpui::Global`, and generic impls)
   static_registries a `static` (not in `thread_local!`) of Mutex/RwLock/OnceLock/LazyLock around a Vec, an
                     Option of a boxed or shared `dyn`, or a type named *Hooks, *Sources, *Exporters, *Systems,
-                    *Overrides or *Registry
+                    *Overrides or *Registry; a same-file `type X = ...;` alias in the static's type
+                    is read as what it names
 A count above the baseline fails; one below passes and says which number to record.
 Usage: engine-wiring-check <crates dir> <baseline file>
        engine-wiring-check --print-baseline <crates dir>
@@ -28,6 +29,7 @@ REGISTRY_TYPE = re.compile(
     r"|\bOption\s*<\s*(?:(?:\w+::)*(?:Arc|Box|Rc))\s*<\s*dyn\b"
     r"|\b\w*(?:Hooks|Sources|Exporters|Systems|Overrides|Registry)\b"
 )
+ALIAS = re.compile(r"\btype\s+(?P<name>\w+)\s*=\s*(?P<ty>[^;]*);")
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 THREAD_LOCAL = re.compile(r"\bthread_local\s*!\s*[{(\[]")
 
@@ -76,12 +78,28 @@ def drop_test_and_thread_local(text):
     return blank_ranges(text, ranges)
 
 
+def aliases(text):
+    """The file's non-generic `type X = ...;` aliases, by name."""
+    return {m.group("name"): " ".join(m.group("ty").split()) for m in ALIAS.finditer(text)}
+
+
+def expand(ty, known):
+    """`ty` with each alias of `known` replaced by what it names, aliases of aliases included."""
+    for _ in range(8):
+        expanded = re.sub(r"\b\w+\b", lambda m: known.get(m.group(0), m.group(0)), ty)
+        if expanded == ty:
+            break
+        ty = expanded
+    return ty
+
+
 def count(text):
     text = drop_test_and_thread_local(strip_comments(text))
     globals_ = len(GLOBAL.findall(text))
+    known = aliases(text)
     registries = 0
     for m in STATIC.finditer(text):
-        ty = " ".join(m.group("ty").split())
+        ty = expand(" ".join(m.group("ty").split()), known)
         if WRAPPER.match(ty) and REGISTRY_TYPE.search(ty):
             registries += 1
     return globals_, registries

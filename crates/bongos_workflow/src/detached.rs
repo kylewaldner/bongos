@@ -195,13 +195,17 @@ pub fn read_definition_dir(dir: &Path) -> Result<Definition, String> {
 }
 
 /// [`crate::token_policy::node_edits`] of the request's node over its own copy of the edits: the
-/// grants and facts the caller gave, the workflow's and the node's `token` as the statements.
-fn node_tokens(request: &DetachedNode) -> Result<NodeEdits, TokenRefusal> {
+/// grants and facts the caller gave, the workflow's and the node's `token` as the statements, the
+/// declared repositories read from `wiring` (the runner's) when the grants were not.
+fn node_tokens(
+    request: &DetachedNode,
+    wiring: &crate::extensions::EngineWiring,
+) -> Result<NodeEdits, TokenRefusal> {
     let (declared, declared_names, named_tokens) = match request.token_grants {
         TokenGrants::Unread(_) => (
-            crate::repo_access::declared(),
-            crate::repo_access::declared_names(),
-            crate::repo_access::declared_with_named_tokens(),
+            wiring.declared(),
+            wiring.declared_names(),
+            wiring.declared_with_named_tokens(),
         ),
         _ => (Vec::new(), Vec::new(), Vec::new()),
     };
@@ -368,7 +372,7 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
     }
     // The node's edits hold one token of each repository, from here on the only copy it uses; a
     // node asking for a token not held fails before anything starts.
-    let env = match node_tokens(&request) {
+    let env = match node_tokens(&request, runner.wiring()) {
         Ok(tokens) => tokens.edits,
         Err(refusal) => {
             return DetachedOutcome::Finished(DetachedFinish {

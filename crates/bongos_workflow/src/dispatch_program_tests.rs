@@ -772,14 +772,14 @@ fn node_token_work_alone_reaches_a_program_and_its_git_helper_names_it() {
         root.path(),
         &["init", "-q", "--bare", &remote.to_string_lossy()],
     );
-    // Declared for this thread alone, so no other test reads it.
-    let _declared =
-        crate::repo_access::DeclaredOnThisThread::new(vec![crate::repo_access::RepoAccess {
-            name: "app".to_string(),
-            url: remote.to_string_lossy().into_owned(),
-            token: "WORK_TOKEN".to_string(),
-            other_tokens: vec!["SHIP_TOKEN".to_string()],
-        }]);
+    // Declared in this test's own wiring, so no other test reads it.
+    let wiring = Arc::new(crate::extensions::EngineWiring::new());
+    wiring.set_declared(vec![crate::repo_access::RepoAccess {
+        name: "app".to_string(),
+        url: remote.to_string_lossy().into_owned(),
+        token: "WORK_TOKEN".to_string(),
+        other_tokens: vec!["SHIP_TOKEN".to_string()],
+    }]);
     // The workflow holds `ship` too, but no statement asks for it.
     let binding = token_binding(
         root.path(),
@@ -789,6 +789,7 @@ fn node_token_work_alone_reaches_a_program_and_its_git_helper_names_it() {
     );
 
     let mut kind = kind();
+    kind.set_wiring(wiring);
     start_flow(&mut kind, &binding, &snapshot, TOKEN_FLOW, PUSH_SCRIPT).unwrap();
     let finish = wait_finish(&mut kind);
     assert_eq!(finish.outcome, Ok(json!({ "status": "ready" })));
