@@ -23,7 +23,10 @@ use crate::definitions::named_sets;
 use crate::engine::{ChecksEngine, RunChecksRequest};
 use crate::engine_tests::set_kill_grace;
 use crate::evidence_store::{DoneRecord, done_record, put_done, scan_records, task_prefix};
-use crate::group_decider::{CHILDREN_HELD, SECOND_TREE_RETRY, as_found, tree_gone};
+use crate::group_decider::{
+    CHILDREN_HELD, Note, SECOND_TREE_RETRY, Snapshot, as_found, carried_by, hold_row, to_run,
+    tree_gone, unsatisfied_names,
+};
 use crate::live::HoldRow;
 use crate::owed::{ChecksOwedHook, FolderSets, LastRow, OwedMarker, put_marker};
 use crate::pin::master_definitions;
@@ -1354,4 +1357,116 @@ async fn would_hold_lets_a_group_with_no_closing_checks_close_over_an_open_child
         .update(cx, |engine, cx| engine.would_hold("grp", cx))
         .await;
     assert_eq!(held, None);
+}
+
+#[test]
+fn only_a_done_last_child_that_carried_the_groups_closing_checks_carries_them() {
+    let done = DoneRecord {
+        tree_key: "t1".to_string(),
+        generation: 1,
+        at: "at".to_string(),
+        evidence: vec!["r1".to_string()],
+    };
+    let mut snapshot = Snapshot::default();
+    snapshot.done.insert("c2".to_string(), done.clone());
+    snapshot.owed.insert(
+        "c2".to_string(),
+        OwedMarker {
+            closing_from: vec!["grp".to_string()],
+            ..OwedMarker::default()
+        },
+    );
+    assert_eq!(carried_by(&snapshot, "c2", "grp"), Some(&done));
+    assert_eq!(
+        carried_by(&snapshot, "c2", "other"),
+        None,
+        "carried for another group"
+    );
+    assert_eq!(
+        carried_by(&snapshot, "c1", "grp"),
+        None,
+        "not the carrying child"
+    );
+    snapshot.done.clear();
+    assert_eq!(carried_by(&snapshot, "c2", "grp"), None, "not Done yet");
+}
+
+#[test]
+fn only_unsatisfied_checks_not_attempted_on_their_key_and_digest_are_run() {
+    use bongos_checks_model::evidence::{CheckState, Current, Satisfaction};
+    let state = |key: &str| CheckState {
+        tree_key: key.to_string(),
+        key_inputs: "k1".to_string(),
+        digest: "d1".to_string(),
+    };
+    let mut current = Current::default();
+    for (name, key) in [
+        ("ran", "t1"),
+        ("started", "t1"),
+        ("new", "t1"),
+        ("earlier", "t2"),
+    ] {
+        current.checks.insert(name.to_string(), state(key));
+    }
+    current.checks.insert("unfinished".to_string(), state("t1"));
+    current.checks.insert("satisfied".to_string(), state("t1"));
+    let mut unfinished = crate::test_support::record("grp", "t1", "unfinished", "r3");
+    unfinished.ended = None;
+    let records = vec![
+        crate::test_support::record("grp", "t1", "ran", "r1"),
+        crate::test_support::record("grp", "t1", "earlier", "r2"),
+        unfinished,
+    ];
+    let started = std::collections::BTreeSet::from([(
+        "grp".to_string(),
+        "started".to_string(),
+        "d1".to_string(),
+        "t1".to_string(),
+    )]);
+    let satisfaction = Satisfaction {
+        missing: vec![
+            "new".to_string(),
+            "gone".to_string(),
+            "unfinished".to_string(),
+        ],
+        failing: vec!["ran".to_string()],
+        no_verdict: vec!["started".to_string()],
+        stale: vec!["earlier".to_string()],
+    };
+    let names = unsatisfied_names(&satisfaction);
+    assert_eq!(
+        names.len(),
+        6,
+        "every unsatisfied check, never a satisfied one"
+    );
+    let triple = |name: &str, key: &str| (name.to_string(), "d1".to_string(), key.to_string());
+    assert_eq!(
+        to_run("grp", names, &current, &records, &started),
+        vec![
+            triple("earlier", "t2"),
+            triple("new", "t1"),
+            triple("unfinished", "t1")
+        ],
+        "a check with no current state, a finished record on its key or started there waits"
+    );
+}
+
+#[test]
+fn an_unsatisfied_group_counts_its_checks_or_says_its_tree_could_not_be_written_out() {
+    let note = Note(Some(as_found("c2", "t9")));
+    assert_eq!(
+        hold_row(None, 2, "c2", &note),
+        HoldRow {
+            reason: format!(
+                "{}; {}",
+                crate::decider::missing_reason(2),
+                as_found("c2", "t9")
+            ),
+            unsatisfied: Some(2),
+        }
+    );
+    assert_eq!(
+        hold_row(Some("no space".to_string()), 2, "c2", &Note(None)),
+        HoldRow::new("not done: the tree of c2 could not be written out (no space)".to_string())
+    );
 }

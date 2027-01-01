@@ -11,8 +11,9 @@ use bongos_diagram_model::{
     CodeBinding, Diagram, HunkBinding, HunkRef, Node, NodeMeta, NodeType, render,
 };
 use bongos_review::objects::ObjectStore;
-use bongos_review::{RevealTarget, ReviewStore, ReviewView, ViewStateStore};
+use bongos_review::{ReviewStore, ViewStateStore};
 use bongos_review_model::{FakeClock, PrKey, Side, parse_pr_ref};
+use bongos_review_ui::{RevealTarget, ReviewView};
 use editor::Editor;
 use fs::{FakeFs, RealFs};
 use gpui::{

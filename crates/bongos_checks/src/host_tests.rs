@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_checks_model::flaky::signature;
+use bongos_checks_model::flaky::{FlakeId, Platform, Registry};
 use bongos_project_repo_model::DefinitionTree;
 use futures::channel::oneshot;
 use gpui::{BorrowAppContext as _, TestAppContext};
@@ -14,12 +14,13 @@ use settings::SettingsStore;
 
 use crate::engine::ChecksEvent;
 use crate::engine_tests::World;
-use crate::flaky_seams::{FlakyItemState, FlakyQueueRegistry};
+use crate::flaky_seams::FlakyQueueRegistry;
 use crate::flaky_state::{HistoryRow, put_history};
 use crate::host::{CHECKS_NAMESPACE, ChecksCommand, ChecksReply, FLAKY_OFF, handle};
 use crate::pin::master_definitions;
 use crate::test_support::fakes::{FakeQueue, QueueCall};
 use crate::test_support::{commit_everything, main_commit};
+use bongos_pools_model::ItemState;
 
 #[gpui::test]
 async fn checks_the_host_command_runs_checks_in_the_writers_engine(cx: &mut TestAppContext) {
@@ -114,7 +115,7 @@ item = \"fixes#7\"
 ";
 
 /// A fix queue that knows its items by id, an unknown one being an error; it does nothing else.
-fn items(known: &[(&str, FlakyItemState)]) -> FakeQueue {
+fn items(known: &[(&str, ItemState)]) -> FakeQueue {
     let mut queue = FakeQueue::default()
         .strict_items()
         .refuse(QueueCall::File, "not used")
@@ -151,10 +152,16 @@ fn flaky_world(cx: &mut TestAppContext, registry_on: bool) -> World {
     outcomes.extend([true; 4]);
     world
         .writer()
-        .transact(|tx| put_history(tx, &signature("unit", "a::first"), &HistoryRow { outcomes }))
+        .transact(|tx| {
+            put_history(
+                tx,
+                &Registry::signature(&FlakeId::new("unit", "a::first"), Platform::default()),
+                &HistoryRow { outcomes },
+            )
+        })
         .unwrap();
     cx.update(|cx| {
-        FlakyQueueRegistry::set(Rc::new(items(&[("fixes#7", FlakyItemState::Claimed)])), cx);
+        FlakyQueueRegistry::set(Rc::new(items(&[("fixes#7", ItemState::Claimed)])), cx);
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
                 let checks = content.task_checks.get_or_insert_default();

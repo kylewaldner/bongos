@@ -261,8 +261,8 @@ impl NotesFile {
 
     /// Runs `hook` after each temporary write and before the compare, so a test can change the
     /// file in between.
-    #[cfg(test)]
-    pub(crate) fn set_before_compare(&mut self, hook: BeforeCompare) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_before_compare(&mut self, hook: BeforeCompare) {
         self.before_compare = Some(hook);
     }
 
@@ -779,7 +779,7 @@ fn settle_post(
 /// The address of the comment a `posting` note was posted as, when the threads have it: the
 /// first comment of a thread on its file and side, by the viewer, whose text is the note's body
 /// (line endings and surrounding blank space aside). A pull request note has none.
-pub(crate) fn posted_url(anchor: &NoteAnchor, body: &str, threads: &[Thread]) -> Option<String> {
+pub fn posted_url(anchor: &NoteAnchor, body: &str, threads: &[Thread]) -> Option<String> {
     let NoteAnchor::Line { path, side, .. } = anchor else {
         return None;
     };

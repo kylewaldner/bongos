@@ -437,22 +437,174 @@ enum Ending {
 
 fn run_blocking(mut spec: PartSpec) -> PartOutcome {
     let started = Instant::now();
-    let refuse = |reason, command| PartOutcome::no_verdict(reason, command, started);
     if !spec.tree.is_dir() {
-        return refuse(
+        return PartOutcome::no_verdict(
             NoVerdictReason::StartFailed(format!("the tree {} is gone", spec.tree.display())),
             Vec::new(),
+            started,
         );
     }
     let token = uuid::Uuid::new_v4().to_string();
+    // Held to the end: the process group goes first, then the confinement, then the scratch.
+    let (mut held, launched) = match launch_part(&mut spec, &token, started) {
+        Ok(launched) => launched,
+        Err(outcome) => return *outcome,
+    };
+    let (ending, stop_over) = supervise(&spec, &mut held.process, &token, started);
+    let exit = exit_of(&mut held.process);
+    // On a stop the output gets only what is left of the grace.
+    let drain = stop_over.map_or(DRAIN, |over| {
+        DRAIN.min(over.saturating_duration_since(Instant::now()))
+    });
+    if launched.reader_spawned && launched.done.recv_timeout(drain).is_err() {
+        log::info!(
+            "checks: the output of {} is still open after it ended; reading stops",
+            launched.argv[0]
+        );
+    }
+    finish_part(&spec, launched, ending, exit, started)
+}
+
+/// What keeps a part alive and its files in place; dropped in the order the fields stand: the
+/// process group is gone first, then the confinement is finished, then the scratch is removed.
+struct Held {
+    process: NodeProcess,
+    _confined: Option<Confined>,
+    _scratch: Option<Scratch>,
+}
+
+/// A part's process as started: what the rest of the run needs from it.
+struct Launched {
+    start: PartStart,
+    argv: Vec<String>,
+    files: PartFiles,
+    scope_answer: Option<PathBuf>,
+    sandboxed: bool,
+    sink: Arc<Mutex<OutputSink>>,
+    reader_spawned: bool,
+    done: mpsc::Receiver<()>,
+}
+
+/// Makes the part's environment, files and output, and starts its process; the outcome of a part
+/// that cannot start.
+fn launch_part(
+    spec: &mut PartSpec,
+    token: &str,
+    started: Instant,
+) -> Result<(Held, Launched), Box<PartOutcome>> {
+    let refuse = |reason, command| Box::new(PartOutcome::no_verdict(reason, command, started));
     // A confined part writes its result and params files (and a scope script its answer) in its
     // own scratch, the one place besides the tree and the lane's directories it may write.
     let scratch = spec.confinement.as_ref().map(|_| scratch_of(&spec.output));
-    let files = match &scratch {
+    let (files, scope_answer) = part_files(spec, scratch.as_deref());
+    let mut env = part_env(
+        &spec.env,
+        &check_vars(spec, &files, scope_answer.as_deref(), token),
+        &spec.decl.unset,
+    );
+    if let Some(scratch) = &scratch {
+        env.insert(OsString::from("TMPDIR"), scratch.clone().into_os_string());
+    }
+    let (program, args) = match resolve_program(spec, &env) {
+        Program::Resolved(program, args) => (program, args),
+        Program::Refused(reason) => return Err(refuse(reason, Vec::new())),
+    };
+    let argv: Vec<String> = std::iter::once(program.to_string_lossy().into_owned())
+        .chain(args.iter().cloned())
+        .collect();
+    let guard = match scratch.as_deref().map(Scratch::fresh).transpose() {
+        Ok(guard) => guard,
+        Err(error) => {
+            let reason = format!("making the part's scratch: {error}");
+            return Err(refuse(NoVerdictReason::StartFailed(reason), argv));
+        }
+    };
+    if let Err(error) = files.prepare(&spec.decl) {
+        let reason = format!("preparing the part's files: {error}");
+        return Err(refuse(NoVerdictReason::StartFailed(reason), argv));
+    }
+    let io = match open_part_io(spec) {
+        Ok(io) => io,
+        Err(reason) => return Err(refuse(reason, argv)),
+    };
+    let (command, confined) = match part_command(spec, scratch.as_deref(), &program, &args, &env) {
+        Ok(built) => built,
+        Err(reason) => return Err(refuse(reason, argv)),
+    };
+    let roots = confined
+        .as_ref()
+        .map(|held| held.confinement.writable_roots().to_vec());
+    let spawned = NodeProcess::spawn(
+        command,
+        Stdio::null(),
+        Stdio::from(io.pipe_write),
+        io.stderr,
+    );
+    let process = match spawned {
+        Ok(process) => process,
+        Err(error) => return Err(refuse(spawn_failure(&error, &argv[0]), argv)),
+    };
+    let start = announce_start(spec, &process, token);
+    let (reader_spawned, done) = spawn_reader(io.pipe_read, &io.sink, roots, &argv[0]);
+    let held = Held {
+        process,
+        _confined: confined,
+        _scratch: guard,
+    };
+    let launched = Launched {
+        start,
+        argv,
+        files,
+        scope_answer,
+        sandboxed: scratch.is_some(),
+        sink: io.sink,
+        reader_spawned,
+        done,
+    };
+    Ok((held, launched))
+}
+
+/// The outcome of a part whose process ended and whose output is read.
+fn finish_part(
+    spec: &PartSpec,
+    launched: Launched,
+    ending: Ending,
+    exit: Option<Exit>,
+    started: Instant,
+) -> PartOutcome {
+    let output = lock(&launched.sink).finish();
+    let scope_answer = match (&ending, &launched.scope_answer) {
+        (Ending::Exited, Some(path)) => read_capped(path, spec.result_limit, launched.sandboxed),
+        _ => None,
+    };
+    let (verdict, result) = part_verdict(
+        spec,
+        ending,
+        exit,
+        &output,
+        &launched.files,
+        launched.sandboxed,
+    );
+    PartOutcome {
+        verdict,
+        exit,
+        result,
+        start: Some(launched.start),
+        command: launched.argv,
+        output,
+        duration: started.elapsed(),
+        scope_answer,
+    }
+}
+
+/// The part's result and params files (in its scratch when confined) and, for a scope script,
+/// the path of its answer.
+fn part_files(spec: &PartSpec, scratch: Option<&Path>) -> (PartFiles, Option<PathBuf>) {
+    let files = match scratch {
         Some(scratch) => PartFiles::of(&scratch.join(spec.output.file_name().unwrap_or_default())),
         None => PartFiles::of(&spec.output),
     };
-    let scope_answer = match (&spec.role, &scratch) {
+    let scope_answer = match (&spec.role, scratch) {
         (ProcessRole::Scope { result, .. }, Some(scratch)) => Some(
             scratch.join(
                 result
@@ -463,37 +615,21 @@ fn run_blocking(mut spec: PartSpec) -> PartOutcome {
         (ProcessRole::Scope { result, .. }, None) => Some(result.clone()),
         _ => None,
     };
-    let mut env = part_env(
-        &spec.env,
-        &check_vars(&spec, &files, scope_answer.as_deref(), &token),
-        &spec.decl.unset,
-    );
-    if let Some(scratch) = &scratch {
-        env.insert(OsString::from("TMPDIR"), scratch.clone().into_os_string());
-    }
-    let (program, args) = match resolve_program(&spec, &env) {
-        Program::Resolved(program, args) => (program, args),
-        Program::Refused(reason) => return refuse(reason, Vec::new()),
-    };
-    let argv: Vec<String> = std::iter::once(program.to_string_lossy().into_owned())
-        .chain(args.iter().cloned())
-        .collect();
-    // Removed on every path out, after the confinement (declared later) is finished.
-    let _scratch = match scratch.as_deref().map(Scratch::fresh).transpose() {
-        Ok(scratch) => scratch,
-        Err(error) => {
-            return refuse(
-                NoVerdictReason::StartFailed(format!("making the part's scratch: {error}")),
-                argv,
-            );
-        }
-    };
-    if let Err(error) = files.prepare(&spec.decl) {
-        return refuse(
-            NoVerdictReason::StartFailed(format!("preparing the part's files: {error}")),
-            argv,
-        );
-    }
+    (files, scope_answer)
+}
+
+/// What the part's process writes to: the output sink, the pipe both its streams share, and its
+/// error stream.
+struct PartIo {
+    sink: Arc<Mutex<OutputSink>>,
+    pipe_read: std::io::PipeReader,
+    pipe_write: std::io::PipeWriter,
+    stderr: Stdio,
+}
+
+/// Opens the output file, the pipe and the error stream; the reason a start fails when one cannot
+/// be made.
+fn open_part_io(spec: &PartSpec) -> Result<PartIo, NoVerdictReason> {
     let summary = spec
         .decl
         .summary
@@ -502,87 +638,84 @@ fn run_blocking(mut spec: PartSpec) -> PartOutcome {
     let sink = match OutputSink::create(&spec.output, spec.output_limit, summary) {
         Ok(sink) => Arc::new(Mutex::new(sink)),
         Err(error) => {
-            return refuse(
-                NoVerdictReason::StartFailed(format!(
-                    "creating the output file {}: {error}",
-                    spec.output.display()
-                )),
-                argv,
-            );
+            return Err(NoVerdictReason::StartFailed(format!(
+                "creating the output file {}: {error}",
+                spec.output.display()
+            )));
         }
     };
-    let (pipe_read, pipe_write) = match std::io::pipe() {
-        Ok(pipe) => pipe,
-        Err(error) => {
-            return refuse(
-                NoVerdictReason::StartFailed(format!("no pipe for the output: {error}")),
-                argv,
-            );
-        }
+    let no_pipe = |error: std::io::Error| {
+        NoVerdictReason::StartFailed(format!("no pipe for the output: {error}"))
     };
+    let (pipe_read, pipe_write) = std::io::pipe().map_err(no_pipe)?;
     let stderr = match &spec.stderr {
         Some(path) => match std::fs::File::create(path) {
             Ok(file) => Stdio::from(file),
             Err(error) => {
-                return refuse(
-                    NoVerdictReason::StartFailed(format!(
-                        "creating the error output file {}: {error}",
-                        path.display()
-                    )),
-                    argv,
-                );
+                return Err(NoVerdictReason::StartFailed(format!(
+                    "creating the error output file {}: {error}",
+                    path.display()
+                )));
             }
         },
-        None => match pipe_write.try_clone() {
-            Ok(pipe) => Stdio::from(pipe),
-            Err(error) => {
-                return refuse(
-                    NoVerdictReason::StartFailed(format!("no pipe for the output: {error}")),
-                    argv,
-                );
-            }
-        },
+        None => Stdio::from(pipe_write.try_clone().map_err(no_pipe)?),
     };
-    // Dropped after the process group is gone (declared before the process): the confinement
-    // is finished then, before the scratch is removed.
-    let mut confined = None;
-    let command = match (&spec.confinement, &scratch) {
+    Ok(PartIo {
+        sink,
+        pipe_read,
+        pipe_write,
+        stderr,
+    })
+}
+
+/// The command to spawn: sandboxed in the part's scratch when confined (with the confinement to
+/// hold while the process lives), else the program in the tree with the environment alone.
+fn part_command(
+    spec: &PartSpec,
+    scratch: Option<&Path>,
+    program: &Path,
+    args: &[String],
+    env: &BTreeMap<OsString, OsString>,
+) -> Result<(Command, Option<Confined>), NoVerdictReason> {
+    match (&spec.confinement, scratch) {
         (Some(options), Some(scratch)) => {
-            match confine_command(&spec, options, scratch, &program, &args, &env) {
-                Ok((command, held)) => {
-                    confined = Some(held);
-                    command
-                }
-                Err(reason) => return refuse(reason, argv),
-            }
+            let (command, held) = confine_command(spec, options, scratch, program, args, env)?;
+            Ok((command, Some(held)))
         }
         _ => {
-            let mut command = Command::new(&program);
+            let mut command = Command::new(program);
             command
-                .args(&args)
+                .args(args)
                 .current_dir(&spec.tree)
                 .env_clear()
-                .envs(&env);
-            command
+                .envs(env);
+            Ok((command, None))
         }
-    };
-    let roots = confined
-        .as_ref()
-        .map(|held| held.confinement.writable_roots().to_vec());
-    let spawned = NodeProcess::spawn(command, Stdio::null(), Stdio::from(pipe_write), stderr);
-    let mut process = match spawned {
-        Ok(process) => process,
-        Err(error) => return refuse(spawn_failure(&error, &argv[0]), argv),
-    };
+    }
+}
+
+/// Tells `on_start`, once, which process the part runs as.
+fn announce_start(spec: &mut PartSpec, process: &NodeProcess, token: &str) -> PartStart {
     let record = process.record();
     let start = PartStart {
         pid: record.pid,
         pid_start_time: record.start_time,
-        token: token.clone(),
+        token: token.to_string(),
     };
     if let Some(on_start) = spec.on_start.take() {
         on_start(&start);
     }
+    start
+}
+
+/// Starts the thread reading the process's output into `sink`; whether it started, and the
+/// channel that says it ended.
+fn spawn_reader(
+    pipe_read: std::io::PipeReader,
+    sink: &Arc<Mutex<OutputSink>>,
+    roots: Option<Vec<PathBuf>>,
+    program: &str,
+) -> (bool, mpsc::Receiver<()>) {
     let (done_sender, done_receiver) = mpsc::channel();
     let reader_sink = sink.clone();
     let reader = std::thread::Builder::new()
@@ -592,53 +725,58 @@ fn run_blocking(mut spec: PartSpec) -> PartOutcome {
             done_sender.send(()).ok();
         });
     if let Err(error) = &reader {
-        log::warn!("checks: no thread for the output of {}: {error}", argv[0]);
+        log::warn!("checks: no thread for the output of {program}: {error}");
     }
+    (reader.is_ok(), done_receiver)
+}
 
+/// Polls until the process exits, is cancelled or runs out of its budget; a stop also says when
+/// its grace is over.
+fn supervise(
+    spec: &PartSpec,
+    process: &mut NodeProcess,
+    token: &str,
+    started: Instant,
+) -> (Ending, Option<Instant>) {
     let deadline = spec.budget.map(|budget| started + budget);
     let stop = |process: &mut NodeProcess, reason| {
         let began = Instant::now();
-        stop_part(process, &token, spec.kill_grace);
+        stop_part(process, token, spec.kill_grace);
         (
             Ending::Stopped(reason),
             Some(stop_deadline(began, spec.kill_grace)),
         )
     };
-    let (ending, stop_over) = loop {
+    loop {
         if process.has_exited() {
             break (Ending::Exited, None);
         }
         if spec.stop.is_cancelled() {
-            break stop(&mut process, NoVerdictReason::Cancelled);
+            break stop(process, NoVerdictReason::Cancelled);
         }
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            break stop(&mut process, NoVerdictReason::TimeBudgetReached);
+            break stop(process, NoVerdictReason::TimeBudgetReached);
         }
         std::thread::sleep(POLL);
-    };
-    let exit = exit_of(&mut process);
-    // On a stop the output gets only what is left of the grace.
-    let drain = stop_over.map_or(DRAIN, |over| {
-        DRAIN.min(over.saturating_duration_since(Instant::now()))
-    });
-    if reader.is_ok() && done_receiver.recv_timeout(drain).is_err() {
-        log::info!(
-            "checks: the output of {} is still open after it ended; reading stops",
-            argv[0]
-        );
     }
-    let output = lock(&sink).finish();
-    let scope_answer = match (&ending, &scope_answer) {
-        (Ending::Exited, Some(path)) => read_capped(path, spec.result_limit, scratch.is_some()),
-        _ => None,
-    };
-    let (verdict, result) = match ending {
+}
+
+/// The verdict of the part's ending, and its result file when it exited and wrote a valid one.
+fn part_verdict(
+    spec: &PartSpec,
+    ending: Ending,
+    exit: Option<Exit>,
+    output: &OutputSummary,
+    files: &PartFiles,
+    sandboxed: bool,
+) -> (Verdict, Option<ResultFile>) {
+    match ending {
         Ending::Stopped(reason) => (Verdict::NoVerdict(reason), None),
         Ending::Exited => {
             let read = spec
                 .decl
                 .writes_result_file()
-                .then(|| read_result(&files.result, spec.result_limit, scratch.is_some()))
+                .then(|| read_result(&files.result, spec.result_limit, sandboxed))
                 .flatten();
             let result = read.as_ref().and_then(|read| read.as_ref().ok()).cloned();
             let verdict = match exit {
@@ -647,16 +785,6 @@ fn run_blocking(mut spec: PartSpec) -> PartOutcome {
             };
             (verdict, result)
         }
-    };
-    PartOutcome {
-        verdict,
-        exit,
-        result,
-        start: Some(start),
-        command: argv,
-        output,
-        duration: started.elapsed(),
-        scope_answer,
     }
 }
 

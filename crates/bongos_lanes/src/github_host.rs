@@ -3538,7 +3538,7 @@ pub(crate) fn ended_items_of(body: &str) -> Result<Vec<bongos_hosted::health::En
 /// (else why it ended), the reason of the stop it was filed for (its `reason` field), how many
 /// stops it gathered and, while it is claimed, when its claim began.
 pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs::FixItem>, String> {
-    use bongos_hosted::alert_needs::{FixItem, FixState};
+    use bongos_hosted::alert_needs::FixItem;
     use bongos_pools_model::{ItemState, LinkKind};
     let view = toml::from_str::<QueueView>(body).map_err(|error| error.message().to_string())?;
     Ok(view
@@ -3556,13 +3556,7 @@ pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs:
             FixItem {
                 claimed_at,
                 name: bongos_pools_model::links::item_name(&item),
-                state: match item.state {
-                    ItemState::Open => FixState::Open,
-                    ItemState::Claimed => FixState::Claimed,
-                    ItemState::Done => FixState::Done,
-                    ItemState::Exhausted => FixState::Exhausted,
-                    ItemState::Closed => FixState::Closed,
-                },
+                state: item.state,
                 depth: healing.depth.max(1),
                 person: healing.person.is_some(),
                 before_tasks: item

@@ -254,6 +254,7 @@ bongos_save_flow = { path = "crates/bongos_save_flow" }
 bongos_save_flow_model = { path = "crates/bongos_save_flow_model" }
 bongos_review = { path = "crates/bongos_review" }
 bongos_review_model = { path = "crates/bongos_review_model" }
+bongos_review_ui = { path = "crates/bongos_review_ui" }
 bongos_runners = { path = "crates/bongos_runners" }
 bongos_runners_model = { path = "crates/bongos_runners_model" }
 bongos_search_backend = { path = "crates/bongos_search_backend" }

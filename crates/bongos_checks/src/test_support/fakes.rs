@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_checks_model::flaky::{self, Registry};
+use bongos_checks_model::flaky::{self, FlakeId, Platform, Registry};
 use bongos_project_repo::{ProjectRepo, StateWriter};
 use bongos_project_repo_model::{Author, ChangeMeta};
 use bongos_workflow::RunId;
@@ -16,7 +16,8 @@ use gpui::{App, Task};
 
 use crate::ChecksError;
 use crate::flaky_guard::{diff, proven, read_facts};
-use crate::flaky_seams::{FlakyItemState, FlakyQueue, ItemRef, Sighting};
+use crate::flaky_seams::{FlakyQueue, ItemRef, Sighting};
+use bongos_pools_model::ItemState;
 
 /// A fake's failure text as the error of a seam.
 fn fail(text: impl Into<String>) -> ChecksError {
@@ -221,7 +222,7 @@ pub enum FileStyle {
 pub struct FakeItem {
     pub id: String,
     pub signature: String,
-    pub state: FlakyItemState,
+    pub state: ItemState,
     pub attempts: u32,
     pub sightings: Vec<Sighting>,
 }
@@ -279,13 +280,13 @@ impl FakeQueue {
     }
 
     /// The queue with an item of `signature` in `state`, named after the items before it.
-    pub fn with_item(self, signature: &str, state: FlakyItemState) -> Self {
+    pub fn with_item(self, signature: &str, state: ItemState) -> Self {
         let id = format!("{FAKE_QUEUE}#{}", self.state.borrow().items.len() + 1);
         self.with_item_id(&id, signature, state)
     }
 
     /// The queue with the item `id` of `signature` in `state`.
-    pub fn with_item_id(self, id: &str, signature: &str, state: FlakyItemState) -> Self {
+    pub fn with_item_id(self, id: &str, signature: &str, state: ItemState) -> Self {
         self.state.borrow_mut().items.push(FakeItem {
             id: id.to_string(),
             signature: signature.to_string(),
@@ -354,7 +355,7 @@ impl FakeQueue {
     }
 
     /// Moves the item `id` to `to`.
-    pub fn set_item_state(&self, id: &str, to: FlakyItemState) {
+    pub fn set_item_state(&self, id: &str, to: ItemState) {
         let mut state = self.state.borrow_mut();
         let item = state.items.iter_mut().find(|item| item.id == id).unwrap();
         item.state = to;
@@ -369,7 +370,7 @@ impl FakeQueue {
     }
 
     /// Each item: id, state, sightings.
-    pub fn items(&self) -> Vec<(String, FlakyItemState, usize)> {
+    pub fn items(&self) -> Vec<(String, ItemState, usize)> {
         self.state
             .borrow()
             .items
@@ -389,7 +390,7 @@ impl FakeQueue {
     }
 
     /// The state and attempts of the item `id`.
-    pub fn item_state(&self, id: &str) -> (FlakyItemState, u32) {
+    pub fn item_state(&self, id: &str) -> (ItemState, u32) {
         let state = self.state.borrow();
         let item = state.items.iter().find(|item| item.id == id).unwrap();
         (item.state, item.attempts)
@@ -411,7 +412,7 @@ impl FakeQueue {
         ItemRef {
             queue: FAKE_QUEUE.to_string(),
             id: item.id.clone(),
-            state: item.state,
+            state: Some(item.state),
             attempts: item.attempts,
             sightings: item.sightings.len() as u32,
         }
@@ -458,22 +459,23 @@ impl FlakyQueue for FakeQueue {
                 .iter_mut()
                 .find(|item| item.signature == sighting.signature)
                 .expect("the item of the sighting");
-            if item.state == FlakyItemState::Done {
-                item.state = FlakyItemState::Open;
+            if item.state == ItemState::Done {
+                item.state = ItemState::Open;
                 item.attempts += 1;
             }
             return Task::ready(Ok(FakeQueue::reference(item)));
         }
         let live = |item: &FakeItem| {
             item.signature == sighting.signature
-                && matches!(item.state, FlakyItemState::Open | FlakyItemState::Claimed)
+                && matches!(item.state, ItemState::Open | ItemState::Claimed)
         };
         if !state.items.iter().any(live)
-            && let Some(done) = state.items.iter_mut().rev().find(|item| {
-                item.signature == sighting.signature && item.state == FlakyItemState::Done
-            })
+            && let Some(done) =
+                state.items.iter_mut().rev().find(|item| {
+                    item.signature == sighting.signature && item.state == ItemState::Done
+                })
         {
-            done.state = FlakyItemState::Open;
+            done.state = ItemState::Open;
             done.attempts += 1;
         }
         if let Some(item) = state.items.iter_mut().find(|item| live(item)) {
@@ -484,7 +486,7 @@ impl FlakyQueue for FakeQueue {
         state.items.push(FakeItem {
             id,
             signature: sighting.signature.clone(),
-            state: FlakyItemState::Open,
+            state: ItemState::Open,
             attempts: 0,
             sightings: vec![sighting.clone()],
         });
@@ -506,7 +508,7 @@ impl FlakyQueue for FakeQueue {
             None => Ok(ItemRef {
                 queue: FAKE_QUEUE.to_string(),
                 id: id.to_string(),
-                state: FlakyItemState::Missing,
+                state: None,
                 attempts: 0,
                 sightings: 0,
             }),
@@ -524,10 +526,10 @@ impl FlakyQueue for FakeQueue {
         }
         let mut state = self.state.borrow_mut();
         let item = state.items.iter_mut().find(|item| item.id == id).unwrap();
-        if item.state != FlakyItemState::Done {
+        if item.state != ItemState::Done {
             return Task::ready(Err(fail(format!("{id} is not done"))));
         }
-        item.state = FlakyItemState::Open;
+        item.state = ItemState::Open;
         item.attempts += 1;
         let reference = FakeQueue::reference(item);
         state.reopens.push((id.to_string(), why.to_string()));
@@ -544,7 +546,7 @@ impl FlakyQueue for FakeQueue {
             return Task::ready(Err(fail("the queue is busy")));
         }
         let item = state.items.iter_mut().find(|item| item.id == id).unwrap();
-        item.state = FlakyItemState::Closed;
+        item.state = ItemState::Closed;
         let reference = FakeQueue::reference(item);
         state.closes.push((id.to_string(), why.to_string()));
         Task::ready(Ok(reference))
@@ -576,7 +578,7 @@ impl FlakyQueue for FakeQueue {
         Task::ready(Ok(state
             .items
             .iter()
-            .filter(|item| item.state == FlakyItemState::Done)
+            .filter(|item| item.state == ItemState::Done)
             .map(|item| (FakeQueue::reference(item), item.signature.clone()))
             .collect()))
     }
@@ -895,16 +897,22 @@ fn proof_seen(state: &RegistryState, text: Option<&str>) -> Option<Vec<String>> 
     let changed = landing
         .tests
         .iter()
-        .find(|entry| master.lookup(&entry.check, &entry.key) != Some(entry))
+        .find(|entry| {
+            master.lookup(&FlakeId::new(&entry.check, &entry.key), Platform::default())
+                != Some(entry)
+        })
         .or_else(|| {
-            landing
-                .tests
-                .iter()
-                .find(|entry| master.lookup(&entry.check, &entry.key).is_none())
+            landing.tests.iter().find(|entry| {
+                master
+                    .lookup(&FlakeId::new(&entry.check, &entry.key), Platform::default())
+                    .is_none()
+            })
         });
     changed.and_then(|entry| {
-        let signature = flaky::signature(&entry.check, &entry.key);
-        let kind = match master.lookup(&entry.check, &entry.key) {
+        let signature =
+            Registry::signature(&FlakeId::new(&entry.check, &entry.key), Platform::default());
+        let kind = match master.lookup(&FlakeId::new(&entry.check, &entry.key), Platform::default())
+        {
             None => ChangeKind::Add,
             Some(_) => ChangeKind::Relink,
         };

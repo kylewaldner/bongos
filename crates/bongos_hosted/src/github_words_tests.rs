@@ -1282,10 +1282,11 @@ fn status_lists_a_waiting_side_index() {
 
 mod held_and_pause {
     use bongos_hosted_model::acted::{ActedBy, Actor};
+    use bongos_pools_model::ItemState;
     use bongos_project_repo_model::authority::RecordKey;
 
     use super::{Loaded, NOW, loaded, status_text};
-    use crate::alert_needs::{FixItem, FixState, HeldView};
+    use crate::alert_needs::{FixItem, HeldView};
     use crate::dispatch::{PAUSE_CLEARED_RECORD, PAUSE_RECORD, Records, Stored};
 
     fn put(records: &mut Records, key: RecordKey, body: &str) {
@@ -1324,7 +1325,7 @@ mod held_and_pause {
     fn fix_item() -> FixItem {
         FixItem {
             name: "fixes#1".to_string(),
-            state: FixState::Open,
+            state: ItemState::Open,
             depth: 1,
             person: true,
             before_tasks: vec!["b".to_string()],

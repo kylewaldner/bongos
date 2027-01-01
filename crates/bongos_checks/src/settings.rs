@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use gpui::App;
 use settings::{RegisterSetting, Settings, SettingsContent};
 
 /// The `task_checks` settings (user level only).
@@ -51,6 +52,17 @@ impl TaskChecksSettings {
             Some(dir) => dir.join(task_id),
             None => files.join(task_id).join("checks"),
         }
+    }
+
+    /// Whether `task_checks.flaky_registry` is on; false when the settings are not registered.
+    pub fn flaky(cx: &App) -> bool {
+        Self::try_get(cx).is_some_and(|settings| settings.flaky_registry)
+    }
+
+    /// Whether `task_checks.flaky_project_close` is on; false when the settings are not
+    /// registered.
+    pub fn flaky_project_close(cx: &App) -> bool {
+        Self::try_get(cx).is_some_and(|settings| settings.flaky_project_close)
     }
 
     /// `output_limit_mb` in bytes.
@@ -187,5 +199,41 @@ mod tests {
     fn project_runs_override_applies() {
         let json = r#"{ "task_checks": { "project_runs": true } }"#;
         assert!(settings_from_user(json).project_runs);
+    }
+
+    /// A test app with the settings registered and the flaky flags set as given.
+    fn app_with(cx: &mut gpui::TestAppContext, (registry, project_close): (bool, bool)) {
+        use gpui::BorrowAppContext as _;
+        cx.update(|cx| {
+            let store = settings::SettingsStore::new(cx, &settings::default_settings());
+            cx.set_global(store);
+            release_channel::init(semver::Version::new(0, 0, 0), cx);
+            TaskChecksSettings::register(cx);
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    let checks = content.task_checks.get_or_insert_default();
+                    checks.flaky_registry = Some(registry);
+                    checks.flaky_project_close = Some(project_close);
+                });
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn flaky_answers_the_registry_setting(cx: &mut gpui::TestAppContext) {
+        app_with(cx, (true, false));
+        assert!(cx.update(|cx| TaskChecksSettings::flaky(cx)));
+        app_with(cx, (false, true));
+        assert!(!cx.update(|cx| TaskChecksSettings::flaky(cx)));
+    }
+
+    #[gpui::test]
+    fn flaky_project_close_answers_its_setting(cx: &mut gpui::TestAppContext) {
+        app_with(cx, (true, true));
+        assert!(cx.update(|cx| TaskChecksSettings::flaky_project_close(cx)));
+        app_with(cx, (true, false));
+        assert!(!cx.update(|cx| TaskChecksSettings::flaky_project_close(cx)));
+        app_with(cx, (false, true));
+        assert!(cx.update(|cx| TaskChecksSettings::flaky_project_close(cx)));
     }
 }

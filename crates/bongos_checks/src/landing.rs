@@ -14,6 +14,7 @@
 //! While `task_checks.enabled` is false the kind answers no verdict, "task checks are off", and
 //! the hook has no opinion.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -31,7 +32,7 @@ use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use futures::FutureExt as _;
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
-use gpui::{App, AsyncApp, Context, Entity, WeakEntity};
+use gpui::{App, AsyncApp, Context, Entity, Task, WeakEntity};
 use settings::{Settings as _, SettingsStore};
 
 use crate::definitions::named_sets;
@@ -326,6 +327,54 @@ impl bongos_work::group_landing::LandingChecksRun for GroupLandingChecks {
     }
 }
 
+/// The landing checks the engine runs now, and the receiver of their jobs.
+#[derive(Default)]
+pub(crate) struct Landings {
+    /// The runs, by job number.
+    runs: BTreeMap<u64, LandingRun>,
+    next: u64,
+    /// Receives the jobs of landing checks while the engine lives.
+    jobs: Option<Task<()>>,
+}
+
+impl Landings {
+    /// Takes the next job number for a run that `stop` cancels, and records the run.
+    fn start(&mut self, stop: CancelToken) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        self.runs.insert(
+            id,
+            LandingRun {
+                stop,
+                moving: false,
+            },
+        );
+        id
+    }
+
+    /// Forgets run `id`; whether the engine was moving to the host while it ran.
+    fn finish(&mut self, id: u64) -> bool {
+        self.runs.remove(&id).is_some_and(|run| run.moving)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+    }
+
+    /// Stops every run and marks it as stopped by the move to the host.
+    pub(crate) fn mark_moving(&mut self) {
+        for run in self.runs.values_mut() {
+            run.moving = true;
+            run.stop.cancel();
+        }
+    }
+
+    /// Keeps `task`, which receives the jobs, in place of the last one.
+    fn set_jobs(&mut self, task: Task<()>) {
+        self.jobs = Some(task);
+    }
+}
+
 /// A landing check the engine runs now.
 pub(crate) struct LandingRun {
     pub(crate) stop: CancelToken,
@@ -357,7 +406,7 @@ impl ChecksEngine {
         receiver: smol::channel::Receiver<LandingJob>,
         cx: &mut Context<Self>,
     ) {
-        self.landing_jobs = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             while let Ok(job) = receiver.recv().await {
                 // A job the engine never takes drops its reply, which the check reads as the
                 // engine having stopped.
@@ -368,13 +417,14 @@ impl ChecksEngine {
                     break;
                 }
             }
-        }));
+        });
+        self.landings.set_jobs(task);
     }
 
     /// Starts the check of `job`, or answers it at once when it cannot run here.
     pub(crate) fn start_landing(&mut self, job: LandingJob, cx: &mut Context<Self>) {
         let settings = TaskChecksSettings::get_global(cx).clone();
-        let refusal = if self.drained {
+        let refusal = if self.is_drained() {
             Some(MOVING_TO_HOST.to_string())
         } else if !settings.enabled {
             Some(CHECKS_OFF.to_string())
@@ -395,16 +445,8 @@ impl ChecksEngine {
             job.reply.send(CheckOutcome::no_verdict(reason)).ok();
             return;
         };
-        let id = self.next_landing;
-        self.next_landing += 1;
         let stop = CancelToken::default();
-        self.landing.insert(
-            id,
-            LandingRun {
-                stop: stop.clone(),
-                moving: false,
-            },
-        );
+        let id = self.landings.start(stop.clone());
         let LandingJob {
             decl,
             master,
@@ -431,9 +473,9 @@ impl ChecksEngine {
         cx.spawn(async move |this, cx| {
             let outcome = run_landing(plan, &this, cx).await;
             let outcome = this
-                .update(cx, |engine, _| {
-                    let moving = engine.landing.remove(&id).is_some_and(|run| run.moving);
-                    engine.tell_idle();
+                .update(cx, |engine, cx| {
+                    let moving = engine.landings.finish(id);
+                    engine.tell_idle(cx);
                     if moving {
                         CheckOutcome::NoVerdict {
                             reason: MOVING_TO_HOST.to_string(),

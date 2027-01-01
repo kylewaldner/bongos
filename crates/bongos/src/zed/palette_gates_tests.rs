@@ -65,7 +65,7 @@ pub(super) fn init_every_crate(home: &Path, data: &Path, cx: &mut gpui::App) {
     bongos_workflow::init(cx);
     bongos_checks::init(cx);
     bongos_checks_ui::init(cx);
-    bongos_review::init(cx);
+    bongos_review_ui::init(cx);
     bongos_diagram::init(cx);
     bongos_lanes_ui::init(cx);
     bongos_scratch::init(cx);

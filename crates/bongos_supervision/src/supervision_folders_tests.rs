@@ -79,7 +79,7 @@ fn the_healing_and_supervision_validators_print_the_text_they_always_did() {
 /// What the `watchers` folder validator prints, byte for byte: the line is the span.
 #[test]
 fn the_watchers_validator_prints_the_text_it_always_did() {
-    use crate::watcher_folder::{folder_diagnostics, validate_folder};
+    use crate::watch::watcher_folder::{folder_diagnostics, validate_folder};
     let check = |text: &str| {
         validate_folder(Path::new("watchers/mine.toml"), text)
             .iter()

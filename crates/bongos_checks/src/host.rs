@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, anyhow};
-use bongos_checks_model::flaky::{self, FlakyRow, ItemStatus};
+use bongos_checks_model::flaky::{self, FlakeId, FlakyRow, ItemStatus, Platform, Registry};
 use gpui::{App, AppContext as _, Entity, Global, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -23,7 +23,9 @@ use serde_json::json;
 use crate::engine::{ChecksEngine, RunChecksRequest};
 use crate::flaky_history::history_of;
 use crate::flaky_run::registry_at;
-use crate::flaky_seams::{FlakyItemState, FlakyQueueRegistry};
+use bongos_pools_model::ItemState;
+
+use crate::flaky_seams::FlakyQueueRegistry;
 use crate::settings::TaskChecksSettings;
 
 /// The namespace of the host command.
@@ -198,7 +200,10 @@ pub fn flaky_listing(project: Option<&str>, cx: &mut App) -> Task<Result<FlakyLi
         let mut asked = Vec::new();
         for entry in &registry.tests {
             if let Some(id) = &entry.item {
-                let signature = flaky::signature(&entry.check, &entry.key);
+                let signature = Registry::signature(
+                    &FlakeId::new(&entry.check, &entry.key),
+                    Platform::default(),
+                );
                 asked.push((signature, queue.item(&registry.queue, id)));
             }
         }
@@ -209,15 +214,15 @@ pub fn flaky_listing(project: Option<&str>, cx: &mut App) -> Task<Result<FlakyLi
                 items.insert(signature, status_of(item.state));
             }
         }
-        let signatures: Vec<String> = registry
+        let ids: Vec<FlakeId> = registry
             .tests
             .iter()
-            .map(|entry| flaky::signature(&entry.check, &entry.key))
+            .map(|entry| FlakeId::new(&entry.check, &entry.key))
             .collect();
         // Through the handle's read, so a window that only reads the state (the writer held by
         // another process, or released) shows what the command line shows.
         let histories = match repo.state() {
-            Some(state) => history_of(state, signatures.iter().map(String::as_str)),
+            Some(state) => history_of(state, &ids),
             None => Default::default(),
         };
         let evidence = registry
@@ -225,7 +230,13 @@ pub fn flaky_listing(project: Option<&str>, cx: &mut App) -> Task<Result<FlakyLi
             .iter()
             .filter_map(|entry| {
                 let latest = entry.evidence.last()?.clone();
-                Some((flaky::signature(&entry.check, &entry.key), latest))
+                Some((
+                    Registry::signature(
+                        &FlakeId::new(&entry.check, &entry.key),
+                        Platform::default(),
+                    ),
+                    latest,
+                ))
             })
             .collect();
         let rows = flaky::rows(&registry, &items, &histories);
@@ -233,14 +244,14 @@ pub fn flaky_listing(project: Option<&str>, cx: &mut App) -> Task<Result<FlakyLi
     })
 }
 
-fn status_of(state: FlakyItemState) -> ItemStatus {
+fn status_of(state: Option<ItemState>) -> ItemStatus {
     match state {
-        FlakyItemState::Open => ItemStatus::Open,
-        FlakyItemState::Claimed => ItemStatus::Claimed,
-        FlakyItemState::Done => ItemStatus::Done,
-        FlakyItemState::Exhausted => ItemStatus::Exhausted,
-        FlakyItemState::Closed => ItemStatus::Closed,
-        FlakyItemState::Missing => ItemStatus::Missing,
+        Some(ItemState::Open) => ItemStatus::Open,
+        Some(ItemState::Claimed) => ItemStatus::Claimed,
+        Some(ItemState::Done) => ItemStatus::Done,
+        Some(ItemState::Exhausted) => ItemStatus::Exhausted,
+        Some(ItemState::Closed) => ItemStatus::Closed,
+        None => ItemStatus::Missing,
     }
 }
 

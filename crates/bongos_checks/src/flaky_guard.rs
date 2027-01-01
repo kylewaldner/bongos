@@ -33,7 +33,9 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bongos_checks_model::decl::Severity;
-use bongos_checks_model::flaky::{self, Entry, FlakyOutcome, Registry, TestVerdict};
+use bongos_checks_model::flaky::{
+    self, Entry, FlakeId, FlakyOutcome, Platform, Registry, TestVerdict,
+};
 use bongos_project_repo::{
     ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalOpinion, AutomaticRule, CheckInput,
     CheckOutcome, CheckPhase, LandingCheck, LandingChecks, StateRead, StateTx,
@@ -452,7 +454,7 @@ pub fn diff(master: Option<&str>, change: Option<&str>) -> Result<Vec<Difference
     }
     let mut differences = Vec::new();
     for entry in &new.tests {
-        match old.lookup(&entry.check, &entry.key) {
+        match old.lookup(&FlakeId::new(&entry.check, &entry.key), Platform::default()) {
             None => differences.push(Difference::Add(entry.clone())),
             Some(before) => {
                 let same_but_item = before.group == entry.group
@@ -470,7 +472,10 @@ pub fn diff(master: Option<&str>, change: Option<&str>) -> Result<Vec<Difference
         }
     }
     for entry in &old.tests {
-        if new.lookup(&entry.check, &entry.key).is_none() {
+        if new
+            .lookup(&FlakeId::new(&entry.check, &entry.key), Platform::default())
+            .is_none()
+        {
             differences.push(Difference::Remove(entry.clone()));
         }
     }
@@ -483,7 +488,10 @@ pub fn diff(master: Option<&str>, change: Option<&str>) -> Result<Vec<Difference
 
 /// The proof row of `kind` for `entry`, when it names the entry's check and key byte for byte.
 fn proof_of<'a>(facts: &'a ProofFacts, entry: &Entry, kind: ChangeKind) -> Option<&'a ProofRow> {
-    let key = proof_key(&flaky::signature(&entry.check, &entry.key), kind);
+    let key = proof_key(
+        &Registry::signature(&FlakeId::new(&entry.check, &entry.key), Platform::default()),
+        kind,
+    );
     facts.proofs.get(&key).filter(|row| {
         row.change == kind.as_str()
             && row.check == entry.check
@@ -541,7 +549,8 @@ pub fn proven(difference: &Difference, facts: &ProofFacts) -> bool {
         Difference::Relink(entry) => proof_of(facts, entry, ChangeKind::Relink)
             .is_some_and(|row| row.item == entry.item && records_show(facts, row, entry, sighted)),
         Difference::Remove(entry) => {
-            let signature = flaky::signature(&entry.check, &entry.key);
+            let signature =
+                Registry::signature(&FlakeId::new(&entry.check, &entry.key), Platform::default());
             proof_of(facts, entry, ChangeKind::Remove).is_some_and(|row| {
                 facts.closing.get(&signature).is_some_and(|closing| {
                     row.record_ids
@@ -596,7 +605,14 @@ pub fn proof_row(
         key: change.key().to_string(),
         item,
     };
-    (flaky::signature(change.check(), change.key()), kind, row)
+    (
+        Registry::signature(
+            &FlakeId::new(change.check(), change.key()),
+            Platform::default(),
+        ),
+        kind,
+        row,
+    )
 }
 
 /// Deletes the proof rows whose change `master` already holds: an add or relink whose entry master
@@ -614,13 +630,16 @@ pub fn prune_proofs(tx: &mut StateTx, master: &Registry) -> Result<usize> {
             "remove" => ChangeKind::Remove,
             _ => continue,
         };
-        let entry = master.lookup(&row.check, &row.key);
+        let entry = master.lookup(&FlakeId::new(&row.check, &row.key), Platform::default());
         let held = match kind {
             ChangeKind::Add => entry.is_some_and(|entry| entry.item == row.item),
             ChangeKind::Relink => entry.is_none_or(|entry| entry.item == row.item),
             ChangeKind::Remove => entry.is_none(),
         };
-        if held && flaky::signature(&row.check, &row.key) == signature {
+        if held
+            && Registry::signature(&FlakeId::new(&row.check, &row.key), Platform::default())
+                == signature
+        {
             delete_proof(tx, signature, kind)?;
             deleted += 1;
         }

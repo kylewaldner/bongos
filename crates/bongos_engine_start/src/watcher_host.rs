@@ -1,41 +1,36 @@
 //! `bongos --watcher-host <project id>`: the process with no window that runs the watchers of one
-//! project over the snapshot its writer leaves (see [`bongos_supervision::watcher_host`]). It
+//! project over the snapshot its writer leaves (see [`bongos_supervision::watch::watcher_host`]). It
 //! starts only what it needs (paths, settings, the file system, the program runner), never opens
 //! the project's store for writing and never writes run state. A second watcher host of the same
 //! project exits at once. It logs to `<logs>/watcher-host-<12 hex>.log` and exits when the snapshot
 //! says the work is over. The writer of the project starts it while a run or lane is live (the
 //! supervision participant `bongos_supervision::init_writer` registers, through
-//! `ProgramHostSpawner`), and only while `supervision.enabled` is on.
+//! `RealHostPort`), and only while `supervision.enabled` is on.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::Path;
 use std::process;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use bongos_core::time::{Clock as _, SystemClock};
 use bongos_engine_host::project_hex;
 use bongos_engine_protocol::exit::ExitClass;
 use bongos_lanes::LanesSettings;
-use bongos_notify::{Event, Presence, Source};
-use bongos_project_profile::ProfileDrive;
+use bongos_notify::{Event, Notifier, Presence, Source};
 use bongos_project_repo::{Git, Location};
 use bongos_supervision::bongos_supervision_model::host_exit::Decision;
-use bongos_supervision::bongos_supervision_model::pass::Inputs;
-use bongos_supervision::bongos_supervision_model::snapshot::{Snapshot, Writer};
-use bongos_supervision::watcher_folder::{shipped_layer_dir, write_shipped_layer};
-use bongos_supervision::watcher_host::{
-    HostConfig, HostPaths, Probe, Seams, StartError, WatcherHost,
+use bongos_supervision::watch::host_port::RealHostPort;
+use bongos_supervision::watch::watcher_folder::{shipped_layer_dir, write_shipped_layer};
+use bongos_supervision::watch::watcher_host::{
+    HostConfig, HostPaths, Seams, StartError, WatcherHost,
 };
-use bongos_supervision::watcher_reader::VerifiedDefinitions;
-use bongos_supervision::watcher_scripts::ProgramScripts;
-use bongos_supervision::{SupervisionSettings, watch_thresholds};
+use bongos_supervision::watch::watcher_reader::VerifiedDefinitions;
+use bongos_supervision::watch::watcher_scripts::ProgramScripts;
+use bongos_supervision::{SupervisionSettings, WatchContext};
 use bongos_unattended::UnattendedRunsSettings;
-use bongos_unattended::mounts::{MountCheck, SystemMounts, expected_present};
-use bongos_workflow::process::{ProcessRecord, record_alive};
 use fs::{Fs, RealFs};
-use futures::StreamExt as _;
-use futures::channel::mpsc;
 use gpui::App;
 use settings::Settings;
 use util::rotating_log::RotatingLogFile;
@@ -52,67 +47,8 @@ pub(crate) fn watcher_log_path(logs_dir: &Path, project_id: &str) -> std::path::
     logs_dir.join(format!("watcher-host-{}.log", project_hex(project_id)))
 }
 
-/// The process and the disks, read live.
-struct SystemProbe;
-
-impl Probe for SystemProbe {
-    fn writer_alive(&self, writer: &Writer) -> bool {
-        writer.pid != 0
-            && record_alive(ProcessRecord {
-                pid: writer.pid,
-                start_time: writer.start_time.max(0) as u64,
-            })
-    }
-
-    fn inputs(&self, snapshot: &Snapshot) -> Inputs {
-        let mut inputs = Inputs::default();
-        if !snapshot.locations.is_empty() {
-            let disks = sysinfo::Disks::new_with_refreshed_list();
-            for location in &snapshot.locations {
-                let path = Path::new(&location.path);
-                let Some(existing) = path
-                    .ancestors()
-                    .find(|ancestor| ancestor.exists())
-                    .and_then(|existing| existing.canonicalize().ok())
-                else {
-                    continue;
-                };
-                if let Some(disk) = disks
-                    .list()
-                    .iter()
-                    .filter(|disk| existing.starts_with(disk.mount_point()))
-                    .max_by_key(|disk| disk.mount_point().as_os_str().len())
-                {
-                    inputs.free_bytes.insert(
-                        location.name.clone(),
-                        (disk.available_space(), disk.total_space()),
-                    );
-                }
-            }
-        }
-        for drive in &snapshot.drives {
-            let profile_drive = ProfileDrive {
-                name: drive.name.clone(),
-                mount: drive.mount.clone().into(),
-                label: None,
-                role: String::new(),
-                floor_bytes: None,
-                hint: None,
-            };
-            let present = !matches!(
-                expected_present(&profile_drive, &SystemMounts, None),
-                MountCheck::Missing
-            );
-            inputs.mounts_present.insert(drive.name.clone(), present);
-        }
-        inputs
-    }
-}
-
 fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as i64)
+    SystemClock.now().unix_millis()
 }
 
 /// Sends this process's log to the project's watcher host log, rotated at
@@ -144,7 +80,7 @@ struct Started {
     location: Location,
     config: HostConfig,
     /// Where the pass thread's notices go to be sent on the main thread.
-    notices: mpsc::UnboundedSender<Event>,
+    notices: Notifier,
 }
 
 /// The notification event of a watcher notice: a run event, keyed by its text.
@@ -169,26 +105,15 @@ fn set_presence(cx: &mut App) {
     bongos_notify::set_presence_provider(cx, Box::new(|_| Presence::Detached));
 }
 
-/// Starts the one foreground task that sends what the pass thread hands over; the sender of
-/// those events.
-fn start_notices(cx: &mut App) -> mpsc::UnboundedSender<Event> {
-    let (sender, mut receiver) = mpsc::unbounded::<Event>();
-    cx.spawn(async move |cx| {
-        while let Some(event) = receiver.next().await {
-            cx.update(|cx| bongos_notify::notify(event, cx));
-        }
-    })
-    .detach();
-    sender
+/// The notifier's handle the pass thread sends its notices through, taken once after the
+/// notifier is set up; the main thread takes them in the order they arrive.
+fn start_notices(cx: &mut App) -> Notifier {
+    Notifier::from_app(cx)
 }
 
-/// The watcher host's way to show a notice: hands it to the foreground task.
-fn notice_sender(notices: mpsc::UnboundedSender<Event>) -> Box<dyn FnMut(&str, &str)> {
-    Box::new(move |title, body| {
-        if notices.unbounded_send(notice_event(title, body)).is_err() {
-            log::warn!("watchers: the main thread stopped taking notifications: {title}");
-        }
-    })
+/// The watcher host's way to show a notice: hands it to the main thread through `notices`.
+fn notice_sender(notices: Notifier) -> Box<dyn FnMut(&str, &str)> {
+    Box::new(move |title, body| notices.send(notice_event(title, body)))
 }
 
 /// Runs the watcher host of `project_id` and never returns.
@@ -227,11 +152,6 @@ pub fn run(project_id: String) -> ! {
         let lanes = LanesSettings::get_global(cx).host.clone();
         init_log(&project_id, lanes.log_max_bytes);
         UnattendedRunsSettings::register(cx);
-        let long_hours = UnattendedRunsSettings::get_global(cx)
-            .waits
-            .long
-            .num_hours()
-            .max(0) as u64;
         let dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
         let location = match find_location(&project_id, dirs.locations.as_deref()) {
             Ok(location) => location,
@@ -246,11 +166,7 @@ pub fn run(project_id: String) -> ! {
         let started = Started {
             location,
             config: HostConfig {
-                thresholds: watch_thresholds(
-                    &supervision.watch,
-                    lanes.handover_timeout.as_secs(),
-                    long_hours,
-                ),
+                thresholds: supervision.watch.thresholds(WatchContext::from_app(cx)),
                 script_timeout: supervision.watch.script,
                 pid,
                 start_time: bongos_workflow::process::start_time(pid).unwrap_or(0),
@@ -288,10 +204,9 @@ fn pass_loop(started: Started) {
         Err(error) => fail(ExitClass::Refused, error),
     };
     let seams = Seams {
-        reader: Box::new(VerifiedDefinitions::new(location.clone(), git)),
-        probe: Box::new(SystemProbe),
-        scripts: Box::new(ProgramScripts::new(
-            std::env::vars().collect::<BTreeMap<_, _>>(),
+        port: Arc::new(RealHostPort::for_watcher_host(
+            VerifiedDefinitions::new(location.clone(), git),
+            ProgramScripts::new(std::env::vars().collect::<BTreeMap<_, _>>()),
         )),
         notify: notice_sender(notices),
     };

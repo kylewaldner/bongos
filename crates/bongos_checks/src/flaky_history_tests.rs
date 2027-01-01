@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use bongos_checks_model::decl::{CheckDecl, FlakyDecl, FlakyPolicy};
 use bongos_checks_model::evidence::{EvidenceRecord, Params, Scope, StartedBy};
-use bongos_checks_model::flaky::{self, TestVerdict, over_threshold};
+use bongos_checks_model::flaky::{FlakeId, Platform, Registry, TestVerdict, over_threshold};
 use bongos_checks_model::verdict::{Exit, Verdict};
 use bongos_project_repo::{ProjectRepo, StateWriter};
 use futures::executor::block_on;
@@ -92,7 +92,7 @@ fn finished(fx: &Fixture, id: &str, verdict: Verdict, failing: &[&str]) -> Evide
 }
 
 fn signature(key: &str) -> String {
-    flaky::signature(CHECK, key)
+    Registry::signature(&FlakeId::new(CHECK, key), Platform::default())
 }
 
 fn outcomes(fx: &Fixture, key: &str) -> Option<Vec<bool>> {
@@ -165,7 +165,8 @@ fn the_window_keeps_the_newest_twenty_entries() {
     assert_eq!(kept.len(), 20);
     assert_eq!(kept.iter().filter(|flaked| **flaked).count(), 19);
     assert_eq!(kept.last(), Some(&false));
-    assert_eq!(history_for(&fx.writer, [sig.as_str()])[&sig], kept);
+    let id = FlakeId::new(CHECK, RETRY);
+    assert_eq!(history_for(&fx.writer, [&id])[&id], kept);
 }
 
 #[test]

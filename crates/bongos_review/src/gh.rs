@@ -263,8 +263,8 @@ impl GhStatusModel {
     }
 
     /// Says the CLI is in `status`, as a call that just finished would, for tests of the views.
-    #[cfg(test)]
-    pub(crate) fn set_status_for_test(&mut self, status: GhStatus, cx: &mut Context<Self>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_status_for_test(&mut self, status: GhStatus, cx: &mut Context<Self>) {
         self.checked = true;
         let call = self.start_call();
         self.finish_call(call, Some(status), cx);

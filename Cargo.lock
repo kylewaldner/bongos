@@ -1591,6 +1591,7 @@ dependencies = [
  "bongos_checks",
  "bongos_checks_ui",
  "bongos_confine",
+ "bongos_core",
  "bongos_diagram",
  "bongos_emacs",
  "bongos_engine_cli",
@@ -1626,7 +1627,7 @@ dependencies = [
  "bongos_project_view",
  "bongos_prompts",
  "bongos_query_replace",
- "bongos_review",
+ "bongos_review_ui",
  "bongos_runners",
  "bongos_save_flow",
  "bongos_scratch",
@@ -2185,6 +2186,7 @@ dependencies = [
  "bongos_confine",
  "bongos_core",
  "bongos_git",
+ "bongos_pools_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_test_support",
@@ -2358,6 +2360,7 @@ dependencies = [
  "bongos_notes_model",
  "bongos_review",
  "bongos_review_model",
+ "bongos_review_ui",
  "bongos_search_backend",
  "bongos_suggest_model",
  "bongos_test_support",
@@ -2544,6 +2547,7 @@ dependencies = [
  "bongos_chat_model",
  "bongos_checks",
  "bongos_confine",
+ "bongos_core",
  "bongos_definitions_check",
  "bongos_definitions_check_model",
  "bongos_engine_host",
@@ -2591,7 +2595,6 @@ dependencies = [
  "semver",
  "serde_json",
  "settings",
- "sysinfo 0.37.2",
  "tempfile",
  "util",
 ]
@@ -3137,7 +3140,7 @@ dependencies = [
  "bongos_project_view",
  "bongos_prompts",
  "bongos_query_replace",
- "bongos_review",
+ "bongos_review_ui",
  "bongos_runners",
  "bongos_save_flow",
  "bongos_scratch",
@@ -4188,12 +4191,49 @@ dependencies = [
 name = "bongos_review"
 version = "0.1.0"
 dependencies = [
+ "bongos_core",
+ "bongos_git",
+ "bongos_review_model",
+ "bongos_test_support",
+ "bongos_work",
+ "bongos_work_model",
+ "fs",
+ "futures 0.3.32",
+ "globset",
+ "gpui",
+ "log",
+ "paths",
+ "serde",
+ "serde_json",
+ "settings",
+ "smol",
+ "tempfile",
+ "thiserror 2.0.17",
+ "util",
+]
+
+[[package]]
+name = "bongos_review_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_git",
+ "futures 0.3.32",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.17",
+]
+
+[[package]]
+name = "bongos_review_ui"
+version = "0.1.0"
+dependencies = [
  "anyhow",
  "bongos_buffers_model",
  "bongos_core",
  "bongos_emacs",
  "bongos_git",
  "bongos_minibuffer",
+ "bongos_review",
  "bongos_review_model",
  "bongos_test_support",
  "bongos_work",
@@ -4209,7 +4249,6 @@ dependencies = [
  "futures 0.3.32",
  "git",
  "git_ui",
- "globset",
  "gpui",
  "language",
  "log",
@@ -4232,17 +4271,6 @@ dependencies = [
  "ui",
  "util",
  "workspace",
-]
-
-[[package]]
-name = "bongos_review_model"
-version = "0.1.0"
-dependencies = [
- "bongos_git",
- "futures 0.3.32",
- "serde",
- "serde_json",
- "thiserror 2.0.17",
 ]
 
 [[package]]
@@ -4787,6 +4815,7 @@ dependencies = [
  "bongos_notify",
  "bongos_notify_model",
  "bongos_pools",
+ "bongos_project_profile",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_supervision_model",
@@ -4810,6 +4839,7 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2",
+ "sysinfo 0.37.2",
  "tempfile",
  "thiserror 2.0.17",
  "toml 0.8.23",
@@ -4835,6 +4865,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_buffers_model",
+ "bongos_core",
  "bongos_engine_host",
  "bongos_lanes",
  "bongos_lanes_model",

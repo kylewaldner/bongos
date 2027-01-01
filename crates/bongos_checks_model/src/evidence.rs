@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::decl::{self, CheckDecl, Digest};
 use crate::effective::Row;
-use crate::flaky::FlakyOutcome;
+use crate::flaky::{FlakyOutcome, Platform};
 use crate::verdict::{Exit, Verdict};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +167,10 @@ pub struct EvidenceRecord {
     /// a row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_run: Option<String>,
+    /// The platform the run was on; the default is left out of what is written, so a record
+    /// that names none reads as the default.
+    #[serde(default, skip_serializing_if = "Platform::is_default")]
+    pub platform: Platform,
     pub output: Output,
     /// Bytes cut from the middle of the output.
     #[serde(default)]

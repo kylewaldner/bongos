@@ -825,7 +825,7 @@ fn main() {
         bongos_workflow::init(cx);
         bongos_checks::init(cx);
         bongos_checks_ui::init(cx);
-        bongos_review::init(cx);
+        bongos_review_ui::init(cx);
         bongos_diagram::init(cx);
         bongos_suggest::init(fs.clone(), cx);
         bongos_lanes::init(cx);
@@ -897,7 +897,7 @@ fn main() {
         bongos_unattended_ui::init(cx);
         bongos_supervision::init(cx);
         bongos_engine_start::project_check::init(cx);
-        bongos_supervision::init_writer(true, cx);
+        bongos_supervision::init_writer(true, Arc::new(bongos_core::time::SystemClock), cx);
         bongos_engine_host::init(cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));

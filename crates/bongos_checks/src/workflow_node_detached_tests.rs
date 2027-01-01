@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use bongos_checks_model::bundle::{EvidenceBundle, HistoryEntry};
 use bongos_checks_model::evidence::{EvidenceRecord, StartedBy};
-use bongos_checks_model::flaky::{self, FlakeHistory, FlakyOutcome, TestOutcome, TestVerdict};
+use bongos_checks_model::flaky::{
+    FlakeId, FlakyOutcome, Platform, Registry, TestOutcome, TestVerdict,
+};
 use bongos_checks_model::section::Tone;
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::StateWriter;
@@ -25,19 +27,20 @@ use gpui::{BorrowAppContext as _, TestAppContext};
 use serde_json::{Value, json};
 use settings::SettingsStore;
 
-use crate::detached_task::{EphemeralTask, open, parse_history};
+use crate::detached_task::{EphemeralTask, FrozenOutcomes, open, parse_history};
 use crate::detached_task_tests::{linked_tree, stateless};
 use crate::engine::{Refusal, RunChecksRequest};
 use crate::engine_tests::{TASK, World, finish, settle_until};
 use crate::evidence_store::{delete_record, record_key, scan_records, store_record, task_prefix};
 use crate::flaky_file_tests::filing_queue;
 use crate::flaky_history::{append_outcomes_in, history_for};
-use crate::flaky_seams::{FlakyItemState, FlakyQueueRegistry};
+use crate::flaky_seams::FlakyQueueRegistry;
 use crate::flaky_state::scan_pending;
 use crate::pools_tests::FakeClock;
 use crate::test_support::fakes::FakeQueue;
 use crate::test_support::{commit_everything, record};
 use crate::workflow_node::ChecksNode;
+use bongos_pools_model::ItemState;
 
 /// `suite` fails `billing::retry` in a whole run and passes it run alone; `shard` fails
 /// `billing::retry` the first time it runs in a tree and passes after; `slow` is one part of
@@ -102,7 +105,7 @@ exit 1
 const LABEL: &str = "branch 2 of 'shard'";
 
 fn signature(check: &str) -> String {
-    flaky::signature(check, "billing::retry")
+    Registry::signature(&FlakeId::new(check, "billing::retry"), Platform::default())
 }
 
 /// A world whose task `l1` runs [`CHECKS`] with [`REGISTRY`] at master, the flaky registry on
@@ -133,8 +136,8 @@ pub(crate) fn world(cx: &mut TestAppContext) -> (World, Rc<FakeClock>, FakeQueue
         });
     });
     let queue = filing_queue()
-        .with_item(&signature("suite"), FlakyItemState::Open)
-        .with_item(&signature("shard"), FlakyItemState::Open);
+        .with_item(&signature("suite"), ItemState::Open)
+        .with_item(&signature("shard"), ItemState::Open);
     cx.update(|cx| FlakyQueueRegistry::set(Rc::new(queue.clone()), cx));
     (world, clock, queue)
 }
@@ -335,7 +338,7 @@ async fn a_frozen_history_over_the_threshold_is_not_accepted_as_the_same_run_is_
         .expect("a frozen history");
     assert_eq!(
         parse_history(&frozen).unwrap(),
-        FlakeHistory::from([(signature("suite"), recent.clone())])
+        FrozenOutcomes::from([(signature("suite"), recent.clone())])
     );
     // No task, nothing frozen; an unknown task cannot be placed.
     assert_eq!(
@@ -656,8 +659,9 @@ fn evidence_of(queue: &FakeQueue, item: &str) -> Vec<String> {
 }
 
 fn suite_history(world: &World) -> Vec<bool> {
-    history_for(&world.writer(), [signature("suite").as_str()])
-        .remove(&signature("suite"))
+    let id = FlakeId::new("suite", "billing::retry");
+    history_for(&world.writer(), [&id])
+        .remove(&id)
         .unwrap_or_default()
 }
 
@@ -1318,7 +1322,7 @@ async fn a_project_runs_frozen_history_over_the_threshold_is_not_accepted_as_loc
         .expect("a frozen history");
     assert_eq!(
         parse_history(&frozen).unwrap(),
-        FlakeHistory::from([(signature("suite"), recent.clone())])
+        FrozenOutcomes::from([(signature("suite"), recent.clone())])
     );
     // An unknown set cannot be placed; with the setting off nothing is frozen.
     let mut unknown = with.clone();

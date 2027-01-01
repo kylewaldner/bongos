@@ -51,7 +51,7 @@ keep![
     bongos_project_view::init,
     bongos_prompts::init,
     bongos_query_replace::init,
-    bongos_review::init,
+    bongos_review_ui::init,
     bongos_runners::init,
     bongos_save_flow::init,
     bongos_scratch::init,

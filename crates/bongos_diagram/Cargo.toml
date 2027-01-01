@@ -25,6 +25,7 @@ bongos_minibuffer.workspace = true
 bongos_notes.workspace = true
 bongos_notes_model.workspace = true
 bongos_review.workspace = true
+bongos_review_ui.workspace = true
 bongos_review_model.workspace = true
 bongos_search_backend.workspace = true
 bongos_suggest_model.workspace = true

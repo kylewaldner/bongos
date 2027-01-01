@@ -65,6 +65,7 @@ pub(crate) fn record(check: &str, id: &str, scope: Scope) -> EvidenceRecord {
         flaky: None,
         origin: None,
         project_run: None,
+        platform: crate::flaky::Platform::default(),
         output: Output::Path("/o".to_string()),
         cut: 0,
     }

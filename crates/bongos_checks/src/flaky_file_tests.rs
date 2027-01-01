@@ -6,7 +6,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_checks_model::evidence::{EvidenceRecord, Params, StartedBy};
-use bongos_checks_model::flaky::{self, FlakyOutcome, Registry, TestOutcome, TestVerdict};
+use bongos_checks_model::flaky::{
+    self, FlakeId, FlakyOutcome, Platform, Registry, TestOutcome, TestVerdict,
+};
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::{RELEASED_MESSAGE, StateWriter};
 use futures::channel::oneshot;
@@ -15,11 +17,12 @@ use tempfile::TempDir;
 
 use crate::evidence_store::{scan_records, store_record, task_prefix};
 use crate::flaky_file::{ADD, Filer, Filing, SIGHTING, TOO_OFTEN};
-use crate::flaky_seams::{FlakyItemState, FlakyQueue as _, NO_QUEUE, Sighting};
+use crate::flaky_seams::{FlakyQueue as _, NO_QUEUE, Sighting};
 use crate::flaky_state::{ChangeKind, PendingRow, get_proof, scan_pending};
 use crate::run::Now;
 use crate::test_support::fakes::{FakeQueue, FakeRegistryRepo, QueueCall, Script};
 use crate::test_support::{record, writer};
+use bongos_pools_model::ItemState;
 
 const PROJECT: &str = "project-1";
 const CHECK: &str = "tests";
@@ -52,7 +55,7 @@ fn now() -> Now {
 }
 
 fn signature(key: &str) -> String {
-    flaky::signature(CHECK, key)
+    Registry::signature(&FlakeId::new(CHECK, key), Platform::default())
 }
 
 // The fake fix queue.
@@ -183,7 +186,7 @@ impl Fixture {
 #[gpui::test]
 async fn a_known_flake_folds_a_sighting_into_its_open_item(cx: &mut TestAppContext) {
     let master = registered();
-    let queue = filing_queue().with_item(&signature(RETRY), FlakyItemState::Open);
+    let queue = filing_queue().with_item(&signature(RETRY), ItemState::Open);
     let fixture = fixture(Some(&master), queue);
     let record = failed(FAILED_ID, &outcome(&[(RETRY, known())]));
 
@@ -192,7 +195,7 @@ async fn a_known_flake_folds_a_sighting_into_its_open_item(cx: &mut TestAppConte
     assert_eq!(results, [(signature(RETRY), Ok(()))]);
     assert_eq!(
         fixture.queue.items(),
-        [("fixes#1".to_string(), FlakyItemState::Open, 1)]
+        [("fixes#1".to_string(), ItemState::Open, 1)]
     );
     let sighting = &fixture.queue.sightings("fixes#1")[0];
     assert_eq!(sighting.evidence, FAILED_ID);
@@ -209,7 +212,7 @@ async fn a_known_flake_not_rerun_reopens_its_done_item_instead_of_opening_one(
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let queue = filing_queue().with_item(&signature(RETRY), FlakyItemState::Done);
+    let queue = filing_queue().with_item(&signature(RETRY), ItemState::Done);
     let fixture = fixture(Some(&master), queue);
     let record = failed(FAILED_ID, &outcome(&[(RETRY, TestVerdict::KnownNotRerun)]));
 
@@ -217,7 +220,7 @@ async fn a_known_flake_not_rerun_reopens_its_done_item_instead_of_opening_one(
 
     assert_eq!(
         fixture.queue.items(),
-        [("fixes#1".to_string(), FlakyItemState::Open, 1)]
+        [("fixes#1".to_string(), ItemState::Open, 1)]
     );
     assert_eq!(fixture.repo.landed(), 0);
     assert!(fixture.pending().is_empty());
@@ -234,12 +237,14 @@ async fn a_first_time_flake_files_one_item_and_lands_one_entry_naming_it(cx: &mu
     assert_eq!(results, [(signature(INVOICE), Ok(()))]);
     assert_eq!(
         fixture.queue.items(),
-        [("fixes#1".to_string(), FlakyItemState::Open, 1)]
+        [("fixes#1".to_string(), ItemState::Open, 1)]
     );
     assert!(fixture.queue.sightings("fixes#1")[0].first_time);
     assert_eq!(fixture.repo.landed(), 1);
     let master = fixture.repo.master();
-    let entry = master.lookup(CHECK, INVOICE).expect("the entry landed");
+    let entry = master
+        .lookup(&FlakeId::new(CHECK, INVOICE), Platform::default())
+        .expect("the entry landed");
     assert_eq!(entry.item.as_deref(), Some("fixes#1"));
     assert_eq!(entry.first_seen.as_deref(), Some(NOW));
     assert_eq!(entry.evidence, [FAILED_ID]);
@@ -268,7 +273,9 @@ async fn a_first_time_flake_on_an_empty_registry_lands_its_first_entry(cx: &mut 
     assert_eq!(master.queue, QUEUE);
     assert_eq!(master.tests.len(), 1);
     assert_eq!(
-        master.lookup(CHECK, INVOICE).and_then(|e| e.item.clone()),
+        master
+            .lookup(&FlakeId::new(CHECK, INVOICE), Platform::default())
+            .and_then(|e| e.item.clone()),
         Some("fixes#1".to_string())
     );
     assert!(fixture.pending().is_empty());
@@ -318,10 +325,7 @@ async fn two_lanes_on_the_same_new_test_end_with_one_entry_and_one_item(cx: &mut
     cx.run_until_parked();
     // The first lane filed its item and waits in its landing.
     assert_eq!(first.repo.landed(), 0);
-    assert_eq!(
-        queue.items(),
-        [("fixes#1".to_string(), FlakyItemState::Open, 1)]
-    );
+    assert_eq!(queue.items(), [("fixes#1".to_string(), ItemState::Open, 1)]);
 
     let second_filed = second
         .file(
@@ -342,10 +346,7 @@ async fn two_lanes_on_the_same_new_test_end_with_one_entry_and_one_item(cx: &mut
 
     assert_eq!(first_filed, [(signature(INVOICE), Ok(()))]);
     assert_eq!(second_filed, [(signature(INVOICE), Ok(()))]);
-    assert_eq!(
-        queue.items(),
-        [("fixes#1".to_string(), FlakyItemState::Open, 2)]
-    );
+    assert_eq!(queue.items(), [("fixes#1".to_string(), ItemState::Open, 2)]);
     assert_eq!(first.repo.landed(), 1);
     let master = first.repo.master();
     let entries: Vec<_> = master
@@ -400,13 +401,13 @@ async fn a_failed_queue_call_leaves_a_pending_row_and_the_check_still_passes(
 
     assert_eq!(
         fixture.queue.items(),
-        [("fixes#1".to_string(), FlakyItemState::Open, 1)]
+        [("fixes#1".to_string(), ItemState::Open, 1)]
     );
     assert_eq!(
         fixture
             .repo
             .master()
-            .lookup(CHECK, INVOICE)
+            .lookup(&FlakeId::new(CHECK, INVOICE), Platform::default())
             .and_then(|e| e.item.clone()),
         Some("fixes#1".to_string())
     );
@@ -436,7 +437,13 @@ async fn a_failed_landing_leaves_a_pending_row_that_files_no_second_sighting(
     assert_eq!(pending[0].1.kind, ADD);
     assert_eq!(pending[0].1.item.as_deref(), Some("fixes#1"));
     assert_eq!(pending[0].1.error.as_deref(), Some("secrets: a key"));
-    assert!(fixture.repo.master().lookup(CHECK, INVOICE).is_none());
+    assert!(
+        fixture
+            .repo
+            .master()
+            .lookup(&FlakeId::new(CHECK, INVOICE), Platform::default())
+            .is_none()
+    );
 
     fixture.retry(&mut acx).await;
 
@@ -445,7 +452,7 @@ async fn a_failed_landing_leaves_a_pending_row_that_files_no_second_sighting(
         fixture
             .repo
             .master()
-            .lookup(CHECK, INVOICE)
+            .lookup(&FlakeId::new(CHECK, INVOICE), Platform::default())
             .and_then(|e| e.item.clone()),
         Some("fixes#1".to_string())
     );
@@ -483,6 +490,7 @@ async fn an_item_left_without_its_entry_by_a_crash_is_found_again_and_the_entry_
         evidence: FAILED_ID.to_string(),
         first_time: true,
         note: None,
+        platform: bongos_checks_model::flaky::Platform::default(),
     };
     fixture.queue.file(QUEUE, &sighting).await.unwrap();
     drop(crashed);
@@ -495,13 +503,13 @@ async fn an_item_left_without_its_entry_by_a_crash_is_found_again_and_the_entry_
 
     assert_eq!(
         fixture.queue.items(),
-        [("fixes#1".to_string(), FlakyItemState::Open, 2)]
+        [("fixes#1".to_string(), ItemState::Open, 2)]
     );
     assert_eq!(
         fixture
             .repo
             .master()
-            .lookup(CHECK, INVOICE)
+            .lookup(&FlakeId::new(CHECK, INVOICE), Platform::default())
             .and_then(|e| e.item.clone()),
         Some("fixes#1".to_string())
     );
@@ -536,7 +544,7 @@ async fn a_test_that_flakes_after_its_entry_was_removed_files_a_new_item(cx: &mu
     // `billing::retry` had an entry naming `fixes#1`; the closer removed it and closed the item.
     let fixture = fixture(
         Some(EMPTY),
-        filing_queue().with_item(&signature(RETRY), FlakyItemState::Closed),
+        filing_queue().with_item(&signature(RETRY), ItemState::Closed),
     );
     let record = failed(FAILED_ID, &outcome(&[(RETRY, first_time())]));
 
@@ -545,15 +553,15 @@ async fn a_test_that_flakes_after_its_entry_was_removed_files_a_new_item(cx: &mu
     assert_eq!(
         fixture.queue.items(),
         [
-            ("fixes#1".to_string(), FlakyItemState::Closed, 0),
-            ("fixes#2".to_string(), FlakyItemState::Open, 1),
+            ("fixes#1".to_string(), ItemState::Closed, 0),
+            ("fixes#2".to_string(), ItemState::Open, 1),
         ]
     );
     assert_eq!(
         fixture
             .repo
             .master()
-            .lookup(CHECK, RETRY)
+            .lookup(&FlakeId::new(CHECK, RETRY), Platform::default())
             .and_then(|e| e.item.clone()),
         Some("fixes#2".to_string())
     );
@@ -569,7 +577,7 @@ async fn an_entry_whose_item_is_closed_or_missing_is_relinked_to_the_new_item(
     let master = registered();
     let fixture = fixture(
         Some(&master),
-        filing_queue().with_item(&signature(RETRY), FlakyItemState::Closed),
+        filing_queue().with_item(&signature(RETRY), ItemState::Closed),
     );
     let record = failed(FAILED_ID, &outcome(&[(RETRY, known()), (REFUND, known())]));
 
@@ -582,13 +590,17 @@ async fn an_entry_whose_item_is_closed_or_missing_is_relinked_to_the_new_item(
     assert_eq!(
         fixture.queue.items(),
         [
-            ("fixes#1".to_string(), FlakyItemState::Closed, 0),
-            ("fixes#2".to_string(), FlakyItemState::Open, 1),
-            ("fixes#3".to_string(), FlakyItemState::Open, 1),
+            ("fixes#1".to_string(), ItemState::Closed, 0),
+            ("fixes#2".to_string(), ItemState::Open, 1),
+            ("fixes#3".to_string(), ItemState::Open, 1),
         ]
     );
     let master = fixture.repo.master();
-    let item = |key| master.lookup(CHECK, key).and_then(|e| e.item.clone());
+    let item = |key| {
+        master
+            .lookup(&FlakeId::new(CHECK, key), Platform::default())
+            .and_then(|e| e.item.clone())
+    };
     assert_eq!(item(RETRY), Some("fixes#2".to_string()));
     assert_eq!(item(REFUND), Some("fixes#3".to_string()));
     assert_eq!(fixture.repo.landed(), 2);
@@ -606,7 +618,7 @@ async fn an_entry_whose_item_is_closed_or_missing_is_relinked_to_the_new_item(
 #[gpui::test]
 async fn a_test_over_the_rate_threshold_files_a_sighting_with_the_note(cx: &mut TestAppContext) {
     let master = registered();
-    let queue = filing_queue().with_item(&signature(RETRY), FlakyItemState::Open);
+    let queue = filing_queue().with_item(&signature(RETRY), ItemState::Open);
     let fixture = fixture(Some(&master), queue);
     let over = TestVerdict::NotAccepted {
         why: TOO_OFTEN.to_string(),
@@ -670,7 +682,7 @@ async fn regressions_unclassified_and_capped_tests_file_nothing(cx: &mut TestApp
 #[gpui::test]
 async fn a_pending_sighting_is_retried_and_deleted_once_filed(cx: &mut TestAppContext) {
     let master = registered();
-    let queue = filing_queue().with_item(&signature(RETRY), FlakyItemState::Open);
+    let queue = filing_queue().with_item(&signature(RETRY), ItemState::Open);
     let fixture = fixture(Some(&master), queue);
     fixture.queue.down(true);
     let record = failed(FAILED_ID, &outcome(&[(RETRY, known())]));
@@ -685,7 +697,7 @@ async fn a_pending_sighting_is_retried_and_deleted_once_filed(cx: &mut TestAppCo
 
     assert_eq!(
         fixture.queue.items(),
-        [("fixes#1".to_string(), FlakyItemState::Open, 1)]
+        [("fixes#1".to_string(), ItemState::Open, 1)]
     );
     assert!(fixture.pending().is_empty());
 }
@@ -707,7 +719,7 @@ async fn a_relink_passes_the_landing_guard_also_for_a_test_over_the_rate_thresho
     let master = registered();
     let fixture = fixture(
         Some(&master),
-        filing_queue().with_item(&signature(RETRY), FlakyItemState::Closed),
+        filing_queue().with_item(&signature(RETRY), ItemState::Closed),
     );
     let over = TestVerdict::NotAccepted {
         why: TOO_OFTEN.to_string(),
@@ -722,7 +734,11 @@ async fn a_relink_passes_the_landing_guard_also_for_a_test_over_the_rate_thresho
         [(signature(RETRY), Ok(())), (signature(REFUND), Ok(()))]
     );
     let master = fixture.repo.master();
-    let item = |key| master.lookup(CHECK, key).and_then(|e| e.item.clone());
+    let item = |key| {
+        master
+            .lookup(&FlakeId::new(CHECK, key), Platform::default())
+            .and_then(|e| e.item.clone())
+    };
     assert_eq!(item(RETRY), Some("fixes#2".to_string()));
     assert_eq!(item(REFUND), Some("fixes#3".to_string()));
     // The guard's own proof check passed both relinks.
@@ -772,7 +788,7 @@ async fn a_change_sent_as_a_pull_request_keeps_its_row_until_master_holds_the_en
         fixture
             .repo
             .master()
-            .lookup(CHECK, INVOICE)
+            .lookup(&FlakeId::new(CHECK, INVOICE), Platform::default())
             .and_then(|e| e.item.clone()),
         Some("fixes#1".to_string())
     );
@@ -819,7 +835,7 @@ async fn a_relink_sent_as_a_pull_request_is_sent_again_once_the_request_is_aband
     let master = registered();
     let fixture = fixture(
         Some(&master),
-        filing_queue().with_item(&signature(RETRY), FlakyItemState::Closed),
+        filing_queue().with_item(&signature(RETRY), ItemState::Closed),
     );
     fixture.repo.script(Script::Send);
     let record = failed(FAILED_ID, &outcome(&[(RETRY, known())]));
@@ -838,7 +854,7 @@ async fn a_relink_sent_as_a_pull_request_is_sent_again_once_the_request_is_aband
         fixture
             .repo
             .master()
-            .lookup(CHECK, RETRY)
+            .lookup(&FlakeId::new(CHECK, RETRY), Platform::default())
             .and_then(|e| e.item.clone()),
         Some("fixes#2".to_string())
     );
@@ -850,7 +866,7 @@ async fn a_failed_item_read_in_the_relink_decision_leaves_a_pending_row(cx: &mut
     let master = registered();
     let fixture = fixture(
         Some(&master),
-        filing_queue().with_item(&signature(RETRY), FlakyItemState::Closed),
+        filing_queue().with_item(&signature(RETRY), ItemState::Closed),
     );
     fixture.queue.item_down(true);
     let record = failed(FAILED_ID, &outcome(&[(RETRY, known())]));
@@ -873,7 +889,7 @@ async fn a_failed_item_read_in_the_relink_decision_leaves_a_pending_row(cx: &mut
         fixture
             .repo
             .master()
-            .lookup(CHECK, RETRY)
+            .lookup(&FlakeId::new(CHECK, RETRY), Platform::default())
             .and_then(|e| e.item.clone()),
         Some("fixes#2".to_string())
     );
@@ -920,7 +936,7 @@ async fn a_failed_master_read_leaves_a_pending_row_that_files_no_second_sighting
         fixture
             .repo
             .master()
-            .lookup(CHECK, INVOICE)
+            .lookup(&FlakeId::new(CHECK, INVOICE), Platform::default())
             .and_then(|e| e.item.clone()),
         Some("fixes#1".to_string())
     );
@@ -957,13 +973,13 @@ async fn a_failed_pending_row_write_keeps_the_earlier_row_and_the_retry_folds_in
     // The sighting is filed again and folds into the same item, whose entry lands.
     assert_eq!(
         fixture.queue.items(),
-        [("fixes#1".to_string(), FlakyItemState::Open, 2)]
+        [("fixes#1".to_string(), ItemState::Open, 2)]
     );
     assert_eq!(
         fixture
             .repo
             .master()
-            .lookup(CHECK, INVOICE)
+            .lookup(&FlakeId::new(CHECK, INVOICE), Platform::default())
             .and_then(|e| e.item.clone()),
         Some("fixes#1".to_string())
     );
@@ -975,7 +991,7 @@ async fn sightings_of_one_test_owed_together_fold_into_one_row_and_file_one_item
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let queue = filing_queue().with_item(&signature(RETRY), FlakyItemState::Open);
+    let queue = filing_queue().with_item(&signature(RETRY), ItemState::Open);
     let fixture = fixture(Some(&master), queue);
     fixture.queue.down(true);
     let mut acx = cx.to_async();
@@ -999,7 +1015,7 @@ async fn sightings_of_one_test_owed_together_fold_into_one_row_and_file_one_item
     // One item, one sighting for each record, oldest first; nothing stays owed.
     assert_eq!(
         fixture.queue.items(),
-        [("fixes#1".to_string(), FlakyItemState::Open, 3)]
+        [("fixes#1".to_string(), ItemState::Open, 3)]
     );
     let evidence: Vec<String> = fixture
         .queue
@@ -1014,7 +1030,7 @@ async fn sightings_of_one_test_owed_together_fold_into_one_row_and_file_one_item
 #[gpui::test]
 async fn a_fold_whose_earlier_sighting_was_filed_files_only_the_new_one(cx: &mut TestAppContext) {
     let master = registered();
-    let queue = filing_queue().with_item(&signature(RETRY), FlakyItemState::Open);
+    let queue = filing_queue().with_item(&signature(RETRY), ItemState::Open);
     let fixture = fixture(Some(&master), queue);
     let mut acx = cx.to_async();
     // A row whose sighting is filed (it names its item) and whose work stopped after it.
@@ -1091,7 +1107,7 @@ async fn a_sighting_owed_while_its_signature_is_in_flight_is_filed_and_not_lost(
     cx.run_until_parked();
     assert_eq!(
         fixture.queue.items(),
-        [("fixes#1".to_string(), FlakyItemState::Open, 1)]
+        [("fixes#1".to_string(), ItemState::Open, 1)]
     );
 
     // A second record sights the test while the first's work runs: it folds into that row and
@@ -1244,7 +1260,9 @@ async fn a_first_time_flake_in_a_subject_run_is_filed_naming_the_run_and_lands_i
     // The entry lands through the same review as a task's, naming the item.
     assert_eq!(fixture.repo.landed(), 1);
     let entry = fixture.repo.master();
-    let entry = entry.lookup(CHECK, INVOICE).expect("the entry landed");
+    let entry = entry
+        .lookup(&FlakeId::new(CHECK, INVOICE), Platform::default())
+        .expect("the entry landed");
     assert_eq!(entry.item.as_deref(), Some("fixes#1"));
     assert_eq!(entry.evidence, [FAILED_ID]);
     assert_eq!(
@@ -1290,7 +1308,7 @@ async fn folded_sightings_of_a_task_and_a_subject_run_each_keep_their_own_label(
     cx: &mut TestAppContext,
 ) {
     let master = registered();
-    let queue = filing_queue().with_item(&signature(RETRY), FlakyItemState::Open);
+    let queue = filing_queue().with_item(&signature(RETRY), ItemState::Open);
     let fixture = fixture(Some(&master), queue);
     fixture.queue.down(true);
     let mut acx = cx.to_async();
@@ -1406,7 +1424,7 @@ async fn twelve_concurrent_adoptions_of_one_new_flake_file_one_entry_and_one_ite
     assert_eq!(fixture.repo.landed(), 0);
     assert_eq!(
         fixture.queue.items(),
-        [("fixes#1".to_string(), FlakyItemState::Open, 1)]
+        [("fixes#1".to_string(), ItemState::Open, 1)]
     );
     let pending = fixture.pending();
     assert_eq!(pending.len(), 1, "{pending:?}");
@@ -1421,7 +1439,7 @@ async fn twelve_concurrent_adoptions_of_one_new_flake_file_one_entry_and_one_ite
     assert_eq!(results, [(signature(INVOICE), Ok(()))], "one worker");
     assert_eq!(
         fixture.queue.items(),
-        [("fixes#1".to_string(), FlakyItemState::Open, 12)]
+        [("fixes#1".to_string(), ItemState::Open, 12)]
     );
     let evidence: Vec<String> = fixture
         .queue
@@ -1486,13 +1504,13 @@ async fn a_failed_queue_call_for_a_slice_leaves_a_pending_row_and_the_slice_resu
 
     assert_eq!(
         fixture.queue.items(),
-        [("fixes#1".to_string(), FlakyItemState::Open, 1)]
+        [("fixes#1".to_string(), ItemState::Open, 1)]
     );
     assert_eq!(
         fixture
             .repo
             .master()
-            .lookup(CHECK, INVOICE)
+            .lookup(&FlakeId::new(CHECK, INVOICE), Platform::default())
             .and_then(|e| e.item.clone()),
         Some("fixes#1".to_string())
     );
