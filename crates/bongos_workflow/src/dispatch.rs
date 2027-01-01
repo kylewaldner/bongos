@@ -21,6 +21,7 @@ use crate::reports::Deletions;
 use crate::runner_claude::{AgentDefaults, ClaudeCli};
 use crate::runner_program::{Interpreter, ProgramSettings};
 use crate::runtime::{Finish, NodeStart, ProcessOutput, ProcessRequest, RunBinding, Runner};
+use crate::supervisor::TryRef;
 use crate::worktrees::{self, Git, GitError, RunWorktree, branch_worktree_path};
 use bongos_workflow_model::scheduler::Branch;
 
@@ -533,9 +534,13 @@ impl Runner for AppRunner {
         finishes
     }
 
-    fn stop(&mut self, tries: &[(String, NodeKey)]) {
+    fn stop(&mut self, tries: &[TryRef]) {
+        let pairs: Vec<(String, NodeKey)> = tries
+            .iter()
+            .map(|t| (t.run.clone(), t.key.clone()))
+            .collect();
         for kind in self.kinds.wired() {
-            kind.stop(tries);
+            kind.stop(&pairs);
         }
         let (mut stopped, running): (Vec<ProcessTry>, Vec<ProcessTry>) =
             std::mem::take(&mut self.processes)
@@ -543,7 +548,7 @@ impl Runner for AppRunner {
                 .partition(|process| {
                     tries
                         .iter()
-                        .any(|(run, key)| *run == process.run && *key == process.key)
+                        .any(|t| t.run == process.run && t.key == process.key)
                 });
         self.processes = running;
         if !stopped.is_empty() {

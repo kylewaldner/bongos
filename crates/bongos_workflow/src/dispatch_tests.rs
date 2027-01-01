@@ -138,7 +138,7 @@ impl Runner for Recorder {
         Vec::new()
     }
 
-    fn stop(&mut self, _tries: &[(String, NodeKey)]) {}
+    fn stop(&mut self, _tries: &[crate::supervisor::TryRef]) {}
 
     fn merge_branch(
         &mut self,
@@ -331,7 +331,10 @@ fn a_plugged_in_kind_gets_the_start_with_its_binding_and_polls_and_stops_fan_out
     assert_eq!(start(&mut runner, &definition, "script").unwrap().pid, 7);
 
     assert_eq!(runner.poll().len(), 2);
-    runner.stop(&[("run".to_string(), NodeKey::new("claude", 1))]);
+    runner.stop(&[crate::supervisor::TryRef {
+        run: "run".to_string(),
+        key: NodeKey::new("claude", 1),
+    }]);
     assert_eq!(
         log.log.lock().unwrap().clone(),
         vec![
@@ -525,9 +528,15 @@ fn app_runner_stops_a_verification_process_and_gives_no_finish_for_it() {
         .start_process("run", &key, 1, &shell("exec tail -f /dev/null"))
         .unwrap();
     assert!(runner.poll().is_empty(), "it runs");
-    runner.stop(&[("other".to_string(), key.clone())]);
+    runner.stop(&[crate::supervisor::TryRef {
+        run: "other".to_string(),
+        key: key.clone(),
+    }]);
     assert!(runner.poll().is_empty(), "another run's stop leaves it");
-    runner.stop(&[("run".to_string(), key)]);
+    runner.stop(&[crate::supervisor::TryRef {
+        run: "run".to_string(),
+        key,
+    }]);
     runner.wait_processes();
     assert!(runner.poll().is_empty(), "a stopped process has no finish");
 }

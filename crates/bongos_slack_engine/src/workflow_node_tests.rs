@@ -103,7 +103,7 @@ impl Runner for NoRunner {
         Vec::new()
     }
 
-    fn stop(&mut self, _: &[(String, NodeKey)]) {}
+    fn stop(&mut self, _: &[bongos_workflow::supervisor::TryRef]) {}
 
     fn merge_branch(&mut self, _: &str, _: &str, _: &Branch) -> Result<String, Failure> {
         Err(Failure::new(

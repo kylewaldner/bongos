@@ -54,7 +54,7 @@ impl Runner for LiveRunner {
         self.0.poll()
     }
 
-    fn stop(&mut self, tries: &[(String, NodeKey)]) {
+    fn stop(&mut self, tries: &[bongos_workflow::supervisor::TryRef]) {
         self.0.stop(tries)
     }
 

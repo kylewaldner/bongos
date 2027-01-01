@@ -496,7 +496,10 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
                 runner.poll().into_iter().find(|finish| finish.key == key)
             });
             finished.ok_or_else(|| {
-                runner.stop(&[(run_id.to_string(), key.clone())]);
+                runner.stop(&[crate::supervisor::TryRef {
+                    run: run_id.to_string(),
+                    key: key.clone(),
+                }]);
                 Failure::new(
                     FailureReason::TimeCapHit,
                     Some(key.clone()),

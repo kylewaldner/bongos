@@ -674,7 +674,7 @@ impl crate::runtime::Runner for BenchRunner {
         self.inner.poll()
     }
 
-    fn stop(&mut self, tries: &[(String, bongos_workflow_model::NodeKey)]) {
+    fn stop(&mut self, tries: &[crate::supervisor::TryRef]) {
         self.inner.stop(tries);
     }
 

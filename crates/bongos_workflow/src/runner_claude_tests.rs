@@ -863,8 +863,12 @@ impl Runner for ClaudeOnly {
         self.claude.poll()
     }
 
-    fn stop(&mut self, tries: &[(String, NodeKey)]) {
-        self.claude.stop(tries);
+    fn stop(&mut self, tries: &[crate::supervisor::TryRef]) {
+        let pairs: Vec<(String, NodeKey)> = tries
+            .iter()
+            .map(|t| (t.run.clone(), t.key.clone()))
+            .collect();
+        self.claude.stop(&pairs);
     }
 
     fn merge_branch(&mut self, _: &str, _: &str, _: &Branch) -> Result<String, Failure> {
