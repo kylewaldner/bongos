@@ -682,6 +682,7 @@ impl WorkflowEngine {
             Box::new(GitWorktrees::system()),
             WorkflowsSettings::get_global(cx).clone(),
         );
+        lifecycle.set_wiring(self.wiring.clone());
         let builtins = BuiltinNodes::global(cx);
         lifecycle.runtime_mut().set_builtins(builtins);
         lifecycle
@@ -689,7 +690,7 @@ impl WorkflowEngine {
             .set_test_mode_rules(crate::tool_policy::TestModeRules::rules(cx));
         Some(crate::workflow_tests::CaseBench {
             lifecycle,
-            checks: Box::new(AppChecks::read(&self.mcp.cache, cx)),
+            checks: Box::new(AppChecks::read(&self.mcp.cache, &self.wiring, cx)),
             tree,
             engine_runs: Some(self.runs.clone()),
         })
@@ -1805,7 +1806,7 @@ impl WorkflowEngine {
                 LiveModesRegistry::live_modes(task_id, cx).run
             }
         });
-        let checks = AppChecks::read(&self.mcp.cache, cx);
+        let checks = AppChecks::read(&self.mcp.cache, &self.wiring, cx);
         let settings = WorkflowsSettings::get_global(cx).clone();
         // The project layer is read from the verified commit, or the commit the request names,
         // and stays materialized until the run's definition has been copied into its first
@@ -4232,7 +4233,7 @@ impl AppChecks {
         }
     }
 
-    fn read(cache: &Mutex<McpCache>, cx: &App) -> Self {
+    fn read(cache: &Mutex<McpCache>, wiring: &crate::extensions::EngineWiring, cx: &App) -> Self {
         let mut agents = BTreeMap::new();
         let mut env: BTreeMap<String, String> = std::env::vars().collect();
         if let Some(health) = ChatHealth::global(cx) {
@@ -4248,19 +4249,14 @@ impl AppChecks {
         let repositories = known_repositories(cx);
         let settings = WorkflowsSettings::get_global(cx);
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-        let wiring = EngineExtensions::try_read(cx).map(|extensions| extensions.wiring.clone());
         Self {
             agents,
             python: settings.programs.python.clone(),
             env,
             repositories,
-            needs: wiring
-                .as_ref()
-                .map_or(crate::definitions::NeedsJudge::Exactly(None), |wiring| {
-                    wiring.needs_judge()
-                }),
+            needs: wiring.needs_judge(),
             ..Self::from_cache(
-                settings.validation_context_with(wiring.and_then(|wiring| wiring.spread_limit())),
+                settings.validation_context_with(wiring.spread_limit()),
                 cache,
                 &cwd,
                 Instant::now(),
