@@ -1454,7 +1454,9 @@ mod registered_in_init {
             release_channel::init(semver::Version::new(0, 0, 0), cx);
             crate::init(cx);
         });
-        let hook = crate::owed::global_hook().expect("init registers the hook");
+        let hook = cx
+            .update(|cx| crate::owed::global_hook(cx))
+            .expect("init registers the hook");
         // On by default.
         assert!(hook.is_enabled());
         cx.update(|cx| assert!(DoneHolds::has_sources(cx)));
@@ -1501,5 +1503,50 @@ mod registered_in_init {
                 .unwrap()
                 .is_none()
         );
+    }
+    fn init_context(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::new(cx, &settings::default_settings());
+            cx.set_global(store);
+            release_channel::init(semver::Version::new(0, 0, 0), cx);
+            crate::init(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn a_fresh_context_has_no_hook_until_it_registers_one(cx: &mut TestAppContext) {
+        cx.update(|cx| assert!(crate::owed::global_hook(cx).is_none()));
+        init_context(cx);
+        let hook = cx
+            .update(|cx| crate::owed::global_hook(cx))
+            .expect("init registers the hook");
+        assert!(hook.is_enabled());
+        // A second registration on the same context keeps the hook it made.
+        cx.update(|cx| crate::owed::register_hook(cx));
+        let again = cx
+            .update(|cx| crate::owed::global_hook(cx))
+            .expect("still registered");
+        assert!(Arc::ptr_eq(&hook, &again));
+    }
+
+    #[gpui::test]
+    fn two_contexts_keep_their_own_hook(first: &mut TestAppContext, second: &mut TestAppContext) {
+        init_context(first);
+        init_context(second);
+        let one = first
+            .update(|cx| crate::owed::global_hook(cx))
+            .expect("first registered");
+        let two = second
+            .update(|cx| crate::owed::global_hook(cx))
+            .expect("second registered");
+        assert!(!Arc::ptr_eq(&one, &two));
+
+        set_enabled(first, false);
+        assert!(!one.is_enabled());
+        assert!(two.is_enabled());
+        set_enabled(second, false);
+        set_enabled(first, true);
+        assert!(one.is_enabled());
+        assert!(!two.is_enabled());
     }
 }

@@ -13,7 +13,10 @@ use bongos_work_model::{Status, TodoState};
 use gpui::TestAppContext;
 use tempfile::TempDir;
 
-use crate::trigger_conditions::{ConditionDecls, PENDING_PREFIX, register_hooks_on};
+use crate::trigger_conditions::{
+    ConditionDecls, PENDING_PREFIX, TRIGGER_CONDITIONS_BEFORE_HOOK, TRIGGER_CONDITIONS_HOOK,
+    register_hooks, register_hooks_on,
+};
 use crate::trigger_settle_tests::start_writer;
 use crate::triggers::TRIGGERS_NAMESPACE;
 use crate::triggers_tests::{RunEngine, TestTriggerHost, base, entry, file, utc_zone};
@@ -108,7 +111,7 @@ struct Fixture {
 impl Fixture {
     fn new(cx: &mut TestAppContext) -> Fixture {
         let root = TempDir::new().unwrap();
-        let decls = ConditionDecls::default();
+        let decls = ConditionDecls::new();
         let hooks = StateApplyHooks::new();
         register_hooks_on(&hooks, decls.clone());
         let location = crate::broker_tests::location(root.path(), PROJECT);
@@ -384,4 +387,71 @@ fn a_handed_back_condition_fires_again_from_its_pending_row(cx: &mut TestAppCont
     cx.update(|cx| fixture.triggers.fire_pending(cx));
     cx.run_until_parked();
     assert_eq!(fixture.started(), ["check"]);
+}
+
+/// The names of the conditions `decls` keeps for the test's project, in order.
+fn declared_names(decls: &ConditionDecls) -> Vec<String> {
+    decls
+        .get(PROJECT)
+        .iter()
+        .map(|decl| decl.name.clone())
+        .collect()
+}
+
+fn declare_in(decls: &ConditionDecls) {
+    let parsed = bongos_pools_model::parse_triggers(&text()).unwrap();
+    decls.set(PROJECT, &parsed.decls);
+}
+
+#[gpui::test]
+fn a_fresh_context_registers_the_hooks_over_its_own_declarations(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        assert!(declared_names(&ConditionDecls::of(cx)).is_empty());
+        register_hooks(cx);
+        // Registering again keeps the hooks and the declarations they read.
+        register_hooks(cx);
+        let hooks = bongos_project_repo::project_hooks(cx).expect("the hooks are installed");
+        assert!(
+            hooks
+                .state_apply_hooks
+                .get(TRIGGER_CONDITIONS_BEFORE_HOOK)
+                .is_some()
+        );
+        assert!(
+            hooks
+                .state_apply_hooks
+                .get(TRIGGER_CONDITIONS_HOOK)
+                .is_some()
+        );
+        // The declarations the writers' triggers get are the ones of the context.
+        declare_in(&ConditionDecls::of(cx));
+        assert_eq!(
+            declared_names(&ConditionDecls::of(cx)),
+            ["done-a", "features"]
+        );
+        assert_eq!(
+            declared_names(&ConditionDecls::install(cx)),
+            ["done-a", "features"]
+        );
+    });
+}
+
+#[gpui::test]
+fn two_contexts_do_not_see_each_others_declarations(
+    first: &mut TestAppContext,
+    second: &mut TestAppContext,
+) {
+    first.update(register_hooks);
+    second.update(register_hooks);
+    first.update(|cx| declare_in(&ConditionDecls::of(cx)));
+    assert_eq!(
+        first.update(|cx| declared_names(&ConditionDecls::of(cx))),
+        ["done-a", "features"]
+    );
+    assert!(second.update(|cx| declared_names(&ConditionDecls::of(cx)).is_empty()));
+    second.update(|cx| ConditionDecls::of(cx).set(PROJECT, &[]));
+    assert_eq!(
+        first.update(|cx| declared_names(&ConditionDecls::of(cx))),
+        ["done-a", "features"]
+    );
 }
