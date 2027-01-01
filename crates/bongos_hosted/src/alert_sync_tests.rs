@@ -1454,6 +1454,8 @@ fn a_probe_failing_after_one_repository_passed_writes_nothing() {
 /// A fix item whose stop is a run at the job time limit.
 fn time_limit_item(name: &str, state: ItemState, run_name: &str) -> FixItem {
     FixItem {
+        retry: None,
+        parked: false,
         name: name.to_string(),
         state,
         depth: 1,
@@ -1561,4 +1563,135 @@ fn a_time_limit_issue_names_the_reason_and_the_run_and_is_scrubbed() {
     );
     assert!(body.contains("bongos queue close fixes#7"), "{body}");
     assert!(!body.contains(SECRET), "{body}");
+}
+
+const RETRY_AT_14_20: &str = "exhausted (fix); next retry at 2027-01-01 14:20 UTC, round 2 of 4, \
+                              or at the next release or definitions change";
+const RETRY_AT_15_20: &str = "exhausted (fix); next retry at 2027-01-01 15:20 UTC, round 2 of 4, \
+                              or at the next release or definitions change";
+
+/// An exhausted root at the full repair depth holding `t1`, with `retry` as its retry words.
+fn exhausted_root(state: ItemState, retry: Option<&str>) -> FixItem {
+    FixItem {
+        retry: retry.map(str::to_string),
+        state,
+        depth: SelfHealing::on_for_tests("fixes").repair_depth,
+        before_tasks: vec!["t1".to_string()],
+        reason: "attempts reached".to_string(),
+        stop_reason: String::new(),
+        run: None,
+        run_name: None,
+        ..time_limit_item("fixes#3", state, "nightly")
+    }
+}
+
+#[test]
+fn a_moved_next_retry_edits_the_repair_exhausted_issue_body() {
+    let forge = host();
+    let settings = settings();
+    let first = collect_time_limits(Ok(vec![exhausted_root(
+        ItemState::Exhausted,
+        Some(RETRY_AT_14_20),
+    )]));
+    assert_eq!(first.needs.len(), 1);
+    let record = pass(&forge, &first, None, &settings, T0).record;
+    let issues = open_issues(&forge);
+    assert_eq!(issues.len(), 1);
+    assert!(
+        issues[0]
+            .body
+            .contains("next retry at 2027-01-01 14:20 UTC"),
+        "{}",
+        issues[0].body
+    );
+    assert!(
+        issues[0].body.contains("github release <task>"),
+        "{}",
+        issues[0].body
+    );
+
+    let moved = collect_time_limits(Ok(vec![exhausted_root(
+        ItemState::Exhausted,
+        Some(RETRY_AT_15_20),
+    )]));
+    let mark = forge.calls().len();
+    pass(&forge, &moved, Some(&record), &settings, T0 + HOUR);
+    assert_eq!(calls_since(&forge, mark, "issue_edit_body"), 1);
+    assert_eq!(calls_since(&forge, mark, "issue_open"), 0);
+    let issues = open_issues(&forge);
+    assert_eq!(issues.len(), 1);
+    assert!(
+        issues[0]
+            .body
+            .contains("next retry at 2027-01-01 15:20 UTC"),
+        "{}",
+        issues[0].body
+    );
+    assert!(!issues[0].body.contains("14:20"), "{}", issues[0].body);
+}
+
+#[test]
+fn a_reopened_root_closes_the_repair_exhausted_issue() {
+    let forge = host();
+    let settings = settings();
+    let exhausted = collect_time_limits(Ok(vec![exhausted_root(
+        ItemState::Exhausted,
+        Some(RETRY_AT_14_20),
+    )]));
+    let record = pass(&forge, &exhausted, None, &settings, T0).record;
+    assert_eq!(open_issues(&forge).len(), 1);
+
+    // The round reopened the root: it is open again, so no repair-exhausted need remains.
+    let reopened = collect_time_limits(Ok(vec![exhausted_root(ItemState::Open, None)]));
+    assert!(reopened.needs.is_empty());
+    let outcome = pass(&forge, &reopened, Some(&record), &settings, T0 + HOUR);
+    assert!(open_issues(&forge).is_empty());
+    assert!(outcome.record.open.is_empty());
+}
+
+#[test]
+fn an_issue_closed_by_hand_is_opened_again_and_the_queue_items_read_back_unchanged() {
+    use std::cell::RefCell;
+    let forge = host();
+    let settings = settings();
+    // The queue record as the sync reads it: read once per pass, handed to nothing that writes.
+    let queue = RefCell::new(vec![exhausted_root(
+        ItemState::Exhausted,
+        Some(RETRY_AT_14_20),
+    )]);
+    let before = queue.borrow().clone();
+    let record = pass(
+        &forge,
+        &collect_time_limits(Ok(queue.borrow().clone())),
+        None,
+        &settings,
+        T0,
+    )
+    .record;
+    forge
+        .issue_close(&CallOptions::default(), &repo(), 1, None)
+        .expect("closed");
+    let mark = forge.calls().len();
+    let record = pass(
+        &forge,
+        &collect_time_limits(Ok(queue.borrow().clone())),
+        Some(&record),
+        &settings,
+        T0 + HOUR,
+    )
+    .record;
+    assert_eq!(*queue.borrow(), before, "the items read back as they were");
+    assert_eq!(queue.borrow()[0].state, ItemState::Exhausted);
+    assert_eq!(open_issues(&forge).len(), 1);
+    assert_eq!(record.open[0].number, 2);
+    assert!(
+        forge.calls()[mark..]
+            .iter()
+            .all(|call| call.method.starts_with("issue") || PROBE_METHODS.contains(&call.method)),
+        "the second pass only touched issues and probes: {:?}",
+        forge.calls()[mark..]
+            .iter()
+            .map(|call| call.method)
+            .collect::<Vec<_>>()
+    );
 }

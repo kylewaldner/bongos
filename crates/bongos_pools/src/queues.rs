@@ -872,6 +872,9 @@ pub struct RepairRule {
     /// The field the fix queue de-duplicates on (its `dedupe`), which a repair sets apart from its
     /// subject's; `None` for a queue that de-duplicates on nothing.
     pub dedupe: Option<String>,
+    /// `[self_healing] retry_rounds` while retries are on, else `None`: the needs-you inbox item
+    /// then names the item's retry schedule.
+    pub retry_rounds: Option<u32>,
 }
 
 impl RepairRule {
@@ -886,6 +889,7 @@ impl RepairRule {
             queue: settings.queue.clone()?,
             depth: settings.repair_depth.max(1),
             dedupe: Some(SIGNATURE_FIELD.to_string()),
+            retry_rounds: settings.retries_on().then_some(settings.retry_rounds),
         })
     }
 

@@ -3564,9 +3564,18 @@ pub(crate) fn ended_items_of(body: &str) -> Result<Vec<bongos_hosted::health::En
 /// (else why it ended), the reason of the stop it was filed for (its `reason` field), how many
 /// stops it gathered and, while it is claimed, when its claim began.
 pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs::FixItem>, String> {
+    fix_items_with(body, None).map_err(|error| error.message().to_string())
+}
+
+/// [`fix_items_of`], with each item's retry words (in UTC) and parked flag read from the queue
+/// record when `retry_rounds` (the settings' rounds, while retries are on) is given.
+pub(crate) fn fix_items_with(
+    body: &str,
+    retry_rounds: Option<u32>,
+) -> Result<Vec<bongos_hosted::alert_needs::FixItem>, toml::de::Error> {
     use bongos_hosted::alert_needs::FixItem;
     use bongos_pools_model::{ItemState, LinkKind};
-    let view = toml::from_str::<QueueView>(body).map_err(|error| error.message().to_string())?;
+    let view = toml::from_str::<QueueView>(body)?;
     Ok(view
         .items
         .into_iter()
@@ -3579,8 +3588,22 @@ pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs:
                 .filter(|_| item.state == ItemState::Claimed)
                 .and_then(|claim| chrono::DateTime::parse_from_rfc3339(&claim.since).ok())
                 .and_then(|at| u64::try_from(at.timestamp()).ok());
+            let retry = retry_rounds.and_then(|rounds| item.retry_text(&chrono::Utc, rounds));
+            let parked = retry_rounds.is_some()
+                && item.state == ItemState::Exhausted
+                && matches!(
+                    item.healing
+                        .as_ref()
+                        .and_then(|healing| healing.retry.as_ref()),
+                    Some(bongos_pools_model::retry::Retry {
+                        reason: bongos_pools_model::retry::ExhaustReason::Diagnosis { .. },
+                        ..
+                    })
+                );
             FixItem {
                 claimed_at,
+                retry,
+                parked,
                 name: bongos_pools_model::links::item_name(&item),
                 state: item.state,
                 depth: healing.depth.max(1),
@@ -5037,6 +5060,13 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 } else {
                     let alert_forge = GhForge::new().with_timeout(ALERT_CALL_TIMEOUT);
                     let env = |name: &str| std::env::var(name).ok();
+                    let healing = &alert_settings.self_healing;
+                    let retry_rounds =
+                        (healing.enabled && healing.retries).then_some(healing.retry_rounds);
+                    let fix_items_read = move |body: &str| {
+                        fix_items_with(body, retry_rounds)
+                            .map_err(|error| error.message().to_string())
+                    };
                     alerts_after_pass(AfterPass {
                         forge: &alert_forge,
                         pass_call: &alert_call,
@@ -5048,7 +5078,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                         project: &alert_project,
                         project_repository: alert_origin.as_ref(),
                         report: &report,
-                        read: &fix_items_of,
+                        read: &fix_items_read,
                         time_limits: alert_time_limits,
                     })
                 };
