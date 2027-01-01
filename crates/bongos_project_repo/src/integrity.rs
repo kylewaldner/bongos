@@ -1,9 +1,10 @@
 //! Signed person approvals: where the signer and the trusted approvers come from, and what an
 //! approval row's signature makes of it at the landing check.
 //!
-//! The engine never signs. A window registers the signer ([`ApprovalSigners`]); a headless host
-//! registers none. Verification reads only [`ApprovalVerifiers`]. A project's repository uses
-//! these process-wide sources unless something set its own (the tests do).
+//! The engine never signs. A window registers the signer in the project hooks
+//! ([`ProjectHooks::approval_signer`](crate::ProjectHooks)); a headless host registers none.
+//! Verification reads only the hooks' approval verifiers. A project's repository uses its hooks'
+//! sources unless something set its own (the tests do).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -19,7 +20,6 @@ use bongos_approvals_model::{
 use bongos_project_repo_model::AuthorKind;
 use bongos_project_repo_model::checks::{APPROVAL_CHECK, ApprovalBasis, CheckOutcome};
 use chrono::{DateTime, Utc};
-use parking_lot::Mutex;
 
 use crate::approval::HandoffProofCheck;
 use crate::changes::{ChangeRow, ChangeState};
@@ -33,42 +33,7 @@ pub(crate) const APPROVAL_INTEGRITY_SINCE_KEY: &str = "approval_integrity_since"
 /// [`APPROVAL_INTEGRITY_SINCE_KEY`].
 pub(crate) const APPROVAL_ROOT_KEY_ID_KEY: &str = "approval_root_key_id";
 
-static GLOBAL_SIGNER: Mutex<Option<Arc<dyn ApprovalSigner>>> = Mutex::new(None);
-static GLOBAL_VERIFIERS: Mutex<Option<Arc<dyn TrustedApprovers>>> = Mutex::new(None);
-
-/// The signer of person approvals in this process: registered by a window, never by a headless
-/// host.
-pub struct ApprovalSigners;
-
-impl ApprovalSigners {
-    pub fn set(signer: Arc<dyn ApprovalSigner>) {
-        *GLOBAL_SIGNER.lock() = Some(signer);
-    }
-
-    pub fn get() -> Option<Arc<dyn ApprovalSigner>> {
-        GLOBAL_SIGNER.lock().clone()
-    }
-}
-
-/// The trusted approvers the landing check verifies approval rows against.
-pub struct ApprovalVerifiers;
-
-impl ApprovalVerifiers {
-    pub fn set(trusted: Arc<dyn TrustedApprovers>) {
-        *GLOBAL_VERIFIERS.lock() = Some(trusted);
-    }
-
-    pub fn get() -> Option<Arc<dyn TrustedApprovers>> {
-        GLOBAL_VERIFIERS.lock().clone()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn clear() {
-        *GLOBAL_VERIFIERS.lock() = None;
-    }
-}
-
-/// One project's sources, each `None` while it uses the process-wide one.
+/// One project's sources, each `None` while it uses its hooks'.
 #[derive(Default)]
 pub(crate) struct IntegritySources {
     /// `Some(None)`: this project has no signer whatever the process registered.
@@ -188,14 +153,14 @@ impl ProjectRepo {
     pub(crate) fn approval_signer(&self) -> Option<Arc<dyn ApprovalSigner>> {
         match &self.engine.integrity.lock().signer {
             Some(signer) => signer.clone(),
-            None => ApprovalSigners::get(),
+            None => self.hooks().approval_signer.get(),
         }
     }
 
     /// The trusted approvers this project's approval rows are verified against.
     pub(crate) fn approval_verifiers(&self) -> Option<Arc<dyn TrustedApprovers>> {
         let local = self.engine.integrity.lock().verifiers.clone();
-        local.or_else(ApprovalVerifiers::get)
+        local.or_else(|| self.hooks().approval_verifiers.get())
     }
 
     /// The root key id of the trusted approvers this project pinned with its first landing that
@@ -243,19 +208,19 @@ impl ProjectRepo {
         .await
     }
 
-    /// Makes this project's approvals use `signer` instead of the process's (`None`: no signer).
+    /// Makes this project's approvals use `signer` instead of its hooks' (`None`: no signer).
     pub fn set_approval_signer(&self, signer: Option<Arc<dyn ApprovalSigner>>) {
         self.engine.integrity.lock().signer = Some(signer);
     }
 
-    /// Makes this project's landing check verify against `trusted` instead of the process's.
+    /// Makes this project's landing check verify against `trusted` instead of its hooks'.
     pub fn set_approval_verifiers(&self, trusted: Arc<dyn TrustedApprovers>) {
         self.engine.integrity.lock().verifiers = Some(trusted);
     }
 
-    /// Makes this project's landing check verify against the process's trusted approvers again.
+    /// Makes this project's landing check verify against its hooks' trusted approvers again.
     #[cfg(test)]
-    pub(crate) fn use_process_verifiers(&self) {
+    pub(crate) fn use_hooks_verifiers(&self) {
         self.engine.integrity.lock().verifiers = None;
     }
 

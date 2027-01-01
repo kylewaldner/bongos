@@ -195,7 +195,7 @@ fn main() -> ExitCode {
     let custom_data_dir = data_dir_override.is_some();
     bongos_confine::init();
     let project_hooks = std::sync::Arc::new(bongos_project_repo::ProjectHooks::new());
-    bongos_approvals::init();
+    bongos_approvals::init(&project_hooks);
     reentry::run_watcher_host_if_invoked();
 
     match decision.action {

@@ -139,7 +139,7 @@ pub use github_lanes_settings::{
 pub use grants::APPROVAL_GRANTS_NAMESPACE;
 pub use history::{AuthorFilter, EndedState, HistoryEntry, HistoryFilter, MAX_HISTORY_DAYS};
 pub use host_boundary::HostBoundary;
-pub use integrity::{ApprovalSigners, ApprovalVerifiers, NeedsSignature};
+pub use integrity::NeedsSignature;
 pub use landing::{
     ALREADY_LANDING, COMPATIBILITY_SAFE_LINE, COMPATIBILITY_STOP_LINE, DEFAULT_SECRET_PATTERNS,
     LANDED_ON_REMOTE, LANDING_ABANDONED, LANDING_LOCK_HELD_BY, LandMode, LandOptions, LandRequest,

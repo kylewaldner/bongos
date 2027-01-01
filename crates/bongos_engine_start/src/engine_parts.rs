@@ -445,7 +445,7 @@ impl Bodies {
                 if self.window(part).attached {
                     bongos_approvals::window::init_attached(cx);
                 } else {
-                    bongos_approvals::window::init_window(cx);
+                    bongos_approvals::window::init_window(&self.project_hooks, cx);
                 }
                 self.window(part).run_after(part, cx);
             }
