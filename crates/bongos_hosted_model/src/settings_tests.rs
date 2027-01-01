@@ -660,6 +660,7 @@ fn hosted_self_healing_keys_parse_to_their_values() {
             evidence_every_minutes: 15,
             evidence_max_kib: 512,
             stops_kept: 7,
+            ..SelfHealing::default()
         }
     );
 }
@@ -717,6 +718,124 @@ fn hosted_self_healing_validation_refuses_on_without_queue_and_zero_depth() {
         "schema = 1\n[self_healing]\nrepair_depth = 0\n",
         3,
         "at least 1",
+    );
+}
+
+fn healing_text(line: &str) -> String {
+    format!("schema = 1\n[self_healing]\n{line}\n")
+}
+
+#[test]
+fn hosted_self_healing_retry_keys_default_when_absent() {
+    let healing = HostedSettings::parse(EXAMPLE).unwrap().self_healing;
+    assert!(!healing.retries);
+    assert_eq!(healing.environment_failures, 5);
+    assert_eq!(healing.retry_first_delay_minutes, 60);
+    assert_eq!(healing.retry_factor, 2);
+    assert_eq!(healing.retry_rounds, 4);
+    assert!(healing.retry_on_release);
+    assert!(healing.retry_on_definitions);
+    assert_eq!(healing.change_rounds, 8);
+    assert_eq!(healing.engine_queue, None);
+}
+
+#[test]
+fn hosted_self_healing_retry_ranges_are_refused_and_boundaries_accepted() {
+    for (key, bad, good) in [
+        ("environment_failures", vec![0], vec![1]),
+        ("retry_first_delay_minutes", vec![4], vec![5]),
+        ("retry_factor", vec![0, 11], vec![1, 10]),
+        ("retry_rounds", vec![21], vec![0, 20]),
+        ("change_rounds", vec![51], vec![0, 50]),
+    ] {
+        for value in bad {
+            assert_error_at(&healing_text(&format!("{key} = {value}")), 3, key);
+            assert_error_at(
+                &healing_text(&format!("{key} = {value}")),
+                3,
+                "out of range",
+            );
+        }
+        for value in good {
+            let text = healing_text(&format!("{key} = {value}"));
+            assert!(HostedSettings::parse(&text).is_ok(), "{key} = {value}");
+        }
+    }
+}
+
+#[test]
+fn hosted_self_healing_retry_keys_parse_and_check_types() {
+    let parsed = HostedSettings::parse(
+        "schema = 1\n[self_healing]\nretry_on_release = false\nretry_on_definitions = false\nengine_queue = \"engine\"\nretries = false\n",
+    )
+    .unwrap();
+    assert!(!parsed.self_healing.retry_on_release);
+    assert!(!parsed.self_healing.retry_on_definitions);
+    assert_eq!(parsed.self_healing.engine_queue.as_deref(), Some("engine"));
+    assert_error_at(&healing_text("engine_queue = \"\""), 3, "must not be empty");
+    assert_error_at(&healing_text("retry_on_release = 1"), 3, "wrong type");
+}
+
+#[test]
+fn hosted_self_healing_retries_true_is_refused_with_the_exact_message() {
+    let found = errors(&healing_text("retries = true"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].line, 3);
+    assert_eq!(
+        found[0].message,
+        "self-healing retries are not yet available in this release"
+    );
+    let parsed = HostedSettings::parse(&healing_text("retries = false")).unwrap();
+    assert!(!parsed.self_healing.retries);
+}
+
+#[test]
+fn hosted_an_old_self_healing_table_parses_unchanged_with_the_new_defaults() {
+    let parsed = HostedSettings::parse(HEALING_ALL).unwrap();
+    let expected = SelfHealing {
+        queue: Some("heals".into()),
+        max_heals: 5,
+        heal_wait_minutes: 30,
+        repair_depth: 3,
+        evidence_every_minutes: 15,
+        evidence_max_kib: 512,
+        stops_kept: 7,
+        ..SelfHealing::default()
+    };
+    assert_eq!(parsed.self_healing, expected);
+    assert!(!parsed.self_healing.retries);
+}
+
+#[test]
+fn self_healing_retries_on_needs_enabled_and_retries() {
+    let off = SelfHealing::default();
+    assert!(!off.retries_on());
+    let retries_only = SelfHealing {
+        retries: true,
+        ..SelfHealing::default()
+    };
+    assert!(!retries_only.retries_on());
+    assert!(!SelfHealing::on_for_tests("heals").retries_on());
+    assert!(
+        SelfHealing::on_for_tests("heals")
+            .with_retries()
+            .retries_on()
+    );
+}
+
+#[test]
+fn definitions_at_constructs_and_compares() {
+    let at = DefinitionsAt {
+        commit: "abc".into(),
+        tree: "def".into(),
+    };
+    assert_eq!(at.clone(), at);
+    assert_ne!(
+        at,
+        DefinitionsAt {
+            commit: "abc".into(),
+            tree: "other".into(),
+        }
     );
 }
 
