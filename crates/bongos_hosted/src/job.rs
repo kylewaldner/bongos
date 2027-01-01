@@ -307,6 +307,14 @@ pub enum LaneView {
     Gone,
 }
 
+/// Whether the lane's run is halted or waits on the owner, whatever the lane's own state says.
+/// The lifecycle may carry a detail after a colon (`running: Waiting on environment...`).
+fn stuck_run(entry: &Value) -> bool {
+    let lifecycle = entry["run_lifecycle"].as_str().unwrap_or_default();
+    let head = lifecycle.split(':').next().unwrap_or_default().trim();
+    matches!(head, "halted" | "waitingonyou")
+}
+
 impl LaneView {
     /// The view of lane `lane` in a `lanes status --json` document.
     pub fn of(doc: &Value, lane: &str) -> Self {
@@ -324,6 +332,7 @@ impl LaneView {
             "paused" => LaneView::Paused,
             "stopped" => LaneView::Stopped,
             _ if ended => LaneView::Gone,
+            _ if has_job && stuck_run(entry) => LaneView::Halted,
             "running" => LaneView::Busy,
             _ if has_job => LaneView::Busy,
             "waiting"
