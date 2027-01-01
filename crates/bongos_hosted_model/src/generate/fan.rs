@@ -109,6 +109,11 @@ pub(super) fn fan_body(plan: &HostedPlan) -> String {
         .env(FAN_INDEX_ENV, "${{ matrix.index }}".into()),
     );
 
+    steps.push(upload_logs_step(
+        "fan",
+        "fan-${{ inputs.request }}-${{ matrix.index }}",
+    ));
+
     Job {
         name: FAN_JOB,
         title: Some("branch ${{ matrix.index }}".into()),
