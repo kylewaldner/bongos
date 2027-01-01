@@ -81,7 +81,7 @@ impl Runner for SharedRunner {
         self.0.lock().unwrap().poll()
     }
 
-    fn stop(&mut self, tries: &[(String, bongos_workflow_model::NodeKey)]) {
+    fn stop(&mut self, tries: &[crate::supervisor::TryRef]) {
         self.0.lock().unwrap().stop(tries)
     }
 
