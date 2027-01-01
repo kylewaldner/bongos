@@ -26,6 +26,7 @@ excluded_crates = [
     "bongos_headless",
     "bongos_unattended_model",
     "bongos_project_repo_model",
+    # bongos_test_support is an optional normal dependency here (its test-support feature), as in bongos_lanes.
     "bongos_review",
 ]
 
