@@ -421,6 +421,13 @@ pub(crate) fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Val
         let state = engine.as_ref()?.lifecycle().state(run)?;
         crate::status_doc::usage_limit_of(&state)
     });
+    // It ends its lane's work the same way when the agent is logged out (its token refused).
+    crate::status_doc::add_agent_logged_outs(&mut doc, &|run| {
+        engine
+            .as_ref()
+            .and_then(|engine| engine.lifecycle().state(run))
+            .is_some_and(|state| crate::status_doc::agent_logged_out(&state))
+    });
     // An open fix whose links keep it waiting says what it waits for.
     let fix_waits: Vec<String> = PickExtensions::extensions(cx)
         .iter()

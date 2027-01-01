@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::evidence::{Begin, EvidenceWriter, Outcome as EvidenceOutcome};
 use crate::finish::{Caller, GiveBackRequest, JobOutcome, class_word, give_back};
 use crate::job::{
-    EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, Fired, GIVE_BACK_KEY, HostReplaceError, JobClock,
+    AGENT_LOGGED_OUT_KEY, EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, Fired, GIVE_BACK_KEY, HostReplaceError, JobClock,
     JobHost, JobOptions, JobTiming, LaneView, LanesStartError, READY_WAIT, RUNNER_STARTS_TASK,
     SLOW_STATUS_BOUND, STATUS_FAILURES, USAGE_LIMIT_KEY, WEDGED_STATUS_BOUND, run_job,
 };
@@ -1677,6 +1677,61 @@ fn job_at_a_usage_limit_gives_back_its_task_and_pauses_lane_starts_until_the_res
     let note = record.note.unwrap();
     assert_eq!(note.class, EndClass::UsageLimit);
     assert_eq!(note.attempts, 0, "a usage limit is not a try");
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_whose_agent_is_logged_out_gives_back_its_task_pauses_lane_starts_and_names_the_agent_token()
+{
+    let mut logged_out = status("running", Some("run-1"));
+    logged_out["lanes"][0][AGENT_LOGGED_OUT_KEY] = json!(true);
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("running", Some("run-1"))), Ok(logged_out)]),
+        stopped_after_stop: Some(status("stopped", None)),
+        seams: Some(crate::finish_tests::Fake::holding(
+            crate::finish_tests::run("7", 1),
+            crate::finish_tests::run("7", 1),
+        )),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    // Ended at the read that showed the logged-out agent, not at the deadline.
+    assert!(clock.now() < Duration::from_secs(10), "{:?}", clock.now());
+    let after_start: Vec<&str> = host
+        .calls
+        .iter()
+        .map(String::as_str)
+        .filter(|call| *call != "lanes status")
+        .skip_while(|call| *call != "lanes start")
+        .collect();
+    assert_eq!(
+        after_start,
+        [
+            "lanes start",
+            "mark-end usage-limit",
+            "lanes stop",
+            "cancel run-1",
+            "give-back end usage-limit",
+            "host stop",
+        ]
+    );
+    // No reset time: the short default pause (`no_reset_pause_minutes`, 30 here) from the
+    // give-back's time, after which the next job probes the token again.
+    assert_eq!(host.mark_end_until, [None]);
+    let seams = host.seams.as_ref().unwrap();
+    assert_eq!(seams.pause, Some(30 * 60), "lane starts are paused for a cool-down");
+    let record = seams.record.clone().unwrap();
+    assert_eq!(record.owner, None, "the claim is released");
+    assert!(!record.halted);
+    let note = record.note.unwrap();
+    assert_eq!(note.attempts, 0, "a logged-out agent is not a try");
+    // The alert names what a person must replace.
+    assert!(
+        log.iter().any(|line| line.contains("agent token")),
+        "{log:#?}"
+    );
     assert_no_task_text(&log);
 }
 

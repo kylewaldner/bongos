@@ -31,7 +31,7 @@ use crate::launch_extras::{
 use crate::process::ProcessRecord;
 use crate::runner_claude::{
     AgentDefaults, ClaudeCli, ClaudeNode, ClaudeRunner, ENV_NAMES, Exit, NodeCaps, PASSED_ENV,
-    RESULT_FILE, Session, WorkAheadHook, classify, confined_env, launch_env,
+    RESULT_FILE, Session, WorkAheadHook, classify, confined_env, launch_env, says_logged_out,
 };
 use crate::runner_program::{SandboxProbe, os_sandbox_probe};
 use crate::runtime::{Finish, RunSpec, Runner, Runtime};
@@ -2239,4 +2239,37 @@ fn a_policy_try_with_no_record_writes_the_settings_it_always_wrote() {
     .unwrap();
     assert_eq!(text, before);
     assert!(!text.contains("Stop"));
+}
+
+// A refused or expired agent token is a logged-out agent, in each of the CLI's wordings; text
+// that only mentions a number or the word "token" is not.
+#[test]
+fn says_logged_out_knows_the_auth_error_wordings() {
+    for said in [
+        "Not logged in · Please run /login",
+        "Invalid API key · Please run /login",
+        r#"API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
+        "Failed to authenticate. API Error: 401 Unauthorized",
+        "OAuth token has expired. Please obtain a new token or refresh your existing token.",
+        "OAuth token revoked · Please run /login",
+        "Your OAuth token has been revoked",
+        "error: HTTP 401",
+        "request failed with status 401",
+        "Error 401: invalid token",
+        "AUTHENTICATION_ERROR",
+    ] {
+        assert!(says_logged_out(said), "{said}");
+    }
+    for said in [
+        "",
+        "the build finished in 401 seconds",
+        "wrote 401 lines to src/main.rs",
+        "the token budget was exceeded",
+        "renamed the OAuth token refresh helper",
+        "error: expected one of 401 items",
+        "logged in as the bot",
+        "the test checks that an expired session is reported",
+    ] {
+        assert!(!says_logged_out(said), "{said}");
+    }
 }
