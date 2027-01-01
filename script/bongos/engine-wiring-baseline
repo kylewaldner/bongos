@@ -64,7 +64,7 @@ bongos_slack globals=4 static_registries=0
 bongos_slack_engine globals=6 static_registries=0
 bongos_supervision globals=8 static_registries=0
 bongos_supervision_ui globals=1 static_registries=0
-bongos_unattended globals=15 static_registries=0
+bongos_unattended globals=9 static_registries=0
 bongos_undo_tree globals=6 static_registries=0
 bongos_wait_graph globals=2 static_registries=0
 bongos_window globals=1 static_registries=0

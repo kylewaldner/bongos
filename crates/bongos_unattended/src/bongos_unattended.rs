@@ -127,32 +127,72 @@ pub use wait_engine::{WAIT_NAMESPACE, WaitCommand};
 pub use wait_keeping::{LongRow, NoticeRow, ReleasedRow, WaitKeeper};
 pub use waiting::{DecisionFilter, open_waiting, sync_environment_waits};
 
-/// What this process set up.
+/// A registration made once per process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum OneShot {
+    /// The waits of runs are followed as they start.
+    Observing,
+    /// The decisions store, its exporter and its approval hook.
+    Decisions,
+    /// The `policy` definition folder and the `[policy]` check.
+    Policy,
+    /// The checks of a success end and its judge.
+    Checks,
+    /// The ledger's feed, exporter and writer participant.
+    Ledger,
+    /// The wait graph's source of run facts.
+    WaitGraph,
+    /// The start check of the refused projects (only once one is refused, so a process with the
+    /// setting off gates no start).
+    Refusing,
+}
+
+/// What this process registered.
 #[derive(Default)]
-struct Registration {
-    /// The writer participant, once `unattended_runs.enabled` turned on.
-    participant: Option<UnattendedParticipant>,
-    /// Whether the waits of runs are followed as they start.
-    observing: bool,
-    /// Whether the decisions store, its exporter and its approval hook are registered.
-    decisions: bool,
-    /// Whether the `policy` definition folder and the `[policy]` check are registered.
-    policy: bool,
-    /// Whether the checks of a success end and its judge are registered.
-    checks: bool,
-    /// Whether the ledger's feed, exporter and writer participant are registered.
-    ledger: bool,
-    /// Whether the wait graph's source of run facts is registered.
-    wait_graph: bool,
+pub(crate) struct RegisteredParts {
+    /// The one-shot registrations made so far.
+    done: BTreeSet<OneShot>,
     /// The projects whose runs fail at start because `approvals.unattended` meets an `ask`
     /// policy ([`ApprovalsSwitch::Refused`]).
     refused: BTreeSet<String>,
-    /// Whether the start check of those projects is registered (only once one is refused, so a
-    /// process with the setting off gates no start).
-    refusing: bool,
 }
 
-impl Global for Registration {}
+impl RegisteredParts {
+    /// Whether `part` was registered.
+    pub(crate) fn has(&self, part: OneShot) -> bool {
+        self.done.contains(&part)
+    }
+
+    /// Marks `part` registered; whether this was the first time.
+    pub(crate) fn first(&mut self, part: OneShot) -> bool {
+        self.done.insert(part)
+    }
+}
+
+/// Everything unattended runs keep in this process: the services, the writer participant and
+/// what was registered. One global, so the process has one place to look.
+#[derive(Default)]
+pub(crate) struct Unattended {
+    /// The writer participant, once `unattended_runs.enabled` turned on.
+    pub(crate) participant: Option<UnattendedParticipant>,
+    pub(crate) env: Option<EnvironmentHandler>,
+    pub(crate) prereq: Option<PrereqWaits>,
+    pub(crate) triggers: Option<TriggerWaits>,
+    pub(crate) usage: Option<UsageCoordinator>,
+    pub(crate) keeper: Option<WaitKeeper>,
+    /// The sources of samples, when a test replaced them.
+    pub(crate) samples: Option<Rc<dyn samples::SampleSources>>,
+    pub(crate) registered: RegisteredParts,
+}
+
+impl Global for Unattended {}
+
+impl Unattended {
+    /// The global, created empty on first use.
+    pub(crate) fn get_mut(cx: &mut App) -> &mut Unattended {
+        cx.default_global::<Unattended>()
+    }
+}
 
 /// Adds the folders unattended runs own to `set`: `routing`, then `policy` while
 /// `unattended_runs.enabled` is on in `settings`.
@@ -171,8 +211,8 @@ pub fn is_enabled(cx: &App) -> bool {
 
 /// The writer participant of this process, once `unattended_runs.enabled` turned on.
 pub fn participant(cx: &App) -> Option<UnattendedParticipant> {
-    cx.try_global::<Registration>()
-        .and_then(|registration| registration.participant.clone())
+    cx.try_global::<Unattended>()
+        .and_then(|unattended| unattended.participant.clone())
 }
 
 /// Registers the unattended runs settings, the choice of what a refused start becomes, the
@@ -180,6 +220,10 @@ pub fn participant(cx: &App) -> Option<UnattendedParticipant> {
 /// while the setting is off), and the environment handler and the writer participant once
 /// `unattended_runs.enabled` is on.
 pub fn init(cx: &mut App) {
+    debug_assert!(
+        bongos_workflow::WorkflowsSettings::try_get(cx).is_some(),
+        "bongos_workflow::init must run before bongos_unattended::init"
+    );
     UnattendedRunsSettings::register(cx);
     StartRefusalPolicy::set(start_refusal, cx);
     deferred_approvals::register(cx);
@@ -200,9 +244,14 @@ pub fn init(cx: &mut App) {
 }
 
 fn sync_wait_graph(cx: &mut App) {
-    let mut registered = cx.default_global::<Registration>().wait_graph;
+    let mut registered = Unattended::get_mut(cx).registered.has(OneShot::WaitGraph);
     wait_graph_runs::sync(&mut registered, cx);
-    cx.default_global::<Registration>().wait_graph = registered;
+    let parts = &mut Unattended::get_mut(cx).registered;
+    if registered {
+        parts.first(OneShot::WaitGraph);
+    } else {
+        parts.done.remove(&OneShot::WaitGraph);
+    }
 }
 
 fn sync_registration(cx: &mut App) {
@@ -210,21 +259,17 @@ fn sync_registration(cx: &mut App) {
         return;
     }
     let settings = UnattendedRunsSettings::get_global(cx).clone();
-    if !cx.default_global::<Registration>().decisions {
-        cx.default_global::<Registration>().decisions = true;
+    if Unattended::get_mut(cx).registered.first(OneShot::Decisions) {
         decisions::register(cx);
     }
-    if !cx.default_global::<Registration>().policy {
-        cx.default_global::<Registration>().policy = true;
+    if Unattended::get_mut(cx).registered.first(OneShot::Policy) {
         policy::register(cx);
     }
-    if !cx.default_global::<Registration>().checks {
-        cx.default_global::<Registration>().checks = true;
+    if Unattended::get_mut(cx).registered.first(OneShot::Checks) {
         run_checks::register(CheckSources::system(), cx);
         judge::register(cx);
     }
-    if !cx.default_global::<Registration>().ledger {
-        cx.default_global::<Registration>().ledger = true;
+    if Unattended::get_mut(cx).registered.first(OneShot::Ledger) {
         ledger::register(cx);
     }
     let schedule = settings.usage;
@@ -268,11 +313,9 @@ fn sync_registration(cx: &mut App) {
 /// at once and the first notice is sent) and resolves its prerequisite waits again, once per
 /// process.
 fn observe_run_waits(cx: &mut App) {
-    let registration = cx.default_global::<Registration>();
-    if registration.observing {
+    if !Unattended::get_mut(cx).registered.first(OneShot::Observing) {
         return;
     }
-    registration.observing = true;
     bongos_workflow::WorkflowEngine::observe(cx, |event, cx| {
         let bongos_workflow::WorkflowEvent::Changed { run, .. } = event;
         let run = run.clone();
@@ -297,7 +340,7 @@ fn observe_run_waits(cx: &mut App) {
 /// Registers `participant` as this process's writer participant of unattended runs, and starts
 /// it for every project this process already holds the writer of.
 pub fn register_participant(participant: UnattendedParticipant, cx: &mut App) {
-    cx.default_global::<Registration>().participant = Some(participant.clone());
+    Unattended::get_mut(cx).participant = Some(participant.clone());
     WriterParticipants::register(Rc::new(participant.clone()), cx);
     let writers: Vec<String> = OpenProjectRepos::listed(cx)
         .into_iter()
@@ -388,14 +431,13 @@ pub fn apply_approvals_switch(
         matches!(switch, ApprovalsSwitch::Refused).then(|| ASK_CONFLICT.to_string()),
     );
     let refused = matches!(switch, ApprovalsSwitch::Refused);
-    let registration = cx.default_global::<Registration>();
+    let parts = &mut Unattended::get_mut(cx).registered;
     if refused {
-        registration.refused.insert(project.to_string());
+        parts.refused.insert(project.to_string());
     } else {
-        registration.refused.remove(project);
+        parts.refused.remove(project);
     }
-    if refused && !registration.refusing {
-        registration.refusing = true;
+    if refused && parts.first(OneShot::Refusing) {
         StartPreflights::register(std::sync::Arc::new(AskConflictCheck), cx);
     }
 }
@@ -411,8 +453,8 @@ impl StartPreflight for AskConflictCheck {
         cx: &mut App,
     ) -> gpui::Task<Result<(), String>> {
         let refused = cx
-            .try_global::<Registration>()
-            .is_some_and(|registration| registration.refused.contains(project));
+            .try_global::<Unattended>()
+            .is_some_and(|unattended| unattended.registered.refused.contains(project));
         gpui::Task::ready(if refused {
             Err(ASK_CONFLICT.to_string())
         } else {

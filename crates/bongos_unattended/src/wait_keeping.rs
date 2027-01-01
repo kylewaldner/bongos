@@ -183,19 +183,15 @@ struct Inner {
 #[derive(Clone)]
 pub struct WaitKeeper(Rc<Inner>);
 
-struct Installed(WaitKeeper);
-
-impl Global for Installed {}
-
 /// The keeper of this process, once unattended runs turned on.
 pub fn keeper(cx: &App) -> Option<WaitKeeper> {
-    cx.try_global::<Installed>()
-        .map(|installed| installed.0.clone())
+    cx.try_global::<crate::Unattended>()
+        .and_then(|unattended| unattended.keeper.clone())
 }
 
 /// Makes `keeper` this process's.
 pub fn install(keeper: WaitKeeper, cx: &mut App) {
-    cx.set_global(Installed(keeper));
+    crate::Unattended::get_mut(cx).keeper = Some(keeper);
 }
 
 fn wait_settings(cx: &App) -> WaitSettings {
