@@ -1422,7 +1422,12 @@ mod tests {
         });
         let p = plan(&i);
         assert!(p.starts.is_empty());
-        assert_eq!(p.held, Some(Hold::Paused { until_minutes: 4320 }));
+        assert_eq!(
+            p.held,
+            Some(Hold::Paused {
+                until_minutes: 4320
+            })
+        );
     }
 
     #[test]

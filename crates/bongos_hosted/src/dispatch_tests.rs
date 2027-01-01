@@ -892,7 +892,9 @@ fn dispatch_pause_input_marks_a_stated_reset_and_not_a_default_pause() {
                 .unwrap(),
             },
         );
-        pause_input(&records, Some(&seen), NOW).unwrap().stated_reset
+        pause_input(&records, Some(&seen), NOW)
+            .unwrap()
+            .stated_reset
     };
     assert!(with_reason("usage limit reached by run 7 of task t1"));
     assert!(!with_reason(&format!(
