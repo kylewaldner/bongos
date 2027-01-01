@@ -5,6 +5,7 @@ pub mod actions;
 pub mod goto_file;
 pub mod goto_file_open;
 pub mod lines;
+pub mod nav_prompt;
 pub mod preview;
 pub mod quick;
 pub mod registry;

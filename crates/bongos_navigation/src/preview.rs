@@ -20,6 +20,7 @@
 use std::{ops::Range, rc::Rc};
 
 use anyhow::Result;
+use bongos_minibuffer::{Preview as SessionPreview, Value};
 use bongos_navigation_model::size;
 use breadcrumbs::Breadcrumbs;
 use editor::{
@@ -127,6 +128,32 @@ impl PreviewSession {
             }),
             badge: false,
             frame: None,
+        }
+    }
+
+    /// The handler a navigation prompt installs as its session's `on_preview`: a highlighted value
+    /// maps through `map` into a preview target (or no candidate), and the other events pass
+    /// through. `session` is asked for the preview session, with `create` true for a highlight
+    /// (the only event that may need to make one) and false otherwise; it returns `None` when
+    /// there is none yet, and the event is then dropped.
+    pub fn driver(
+        session: impl Fn(bool, &mut App) -> Option<Entity<PreviewSession>> + 'static,
+        map: impl Fn(&Value, &mut App) -> Option<PreviewTarget> + 'static,
+    ) -> impl Fn(SessionPreview, &mut Window, &mut App) + 'static {
+        move |event, window, cx| {
+            let create = matches!(event, SessionPreview::Highlight(_));
+            let Some(preview) = session(create, cx) else {
+                return;
+            };
+            let event = match event {
+                SessionPreview::Highlight(value) => {
+                    map(&value, cx).map_or(Preview::NoCandidate, Preview::Highlight)
+                }
+                SessionPreview::NoCandidate => Preview::NoCandidate,
+                SessionPreview::Confirmed => Preview::Confirmed,
+                SessionPreview::Cancelled => Preview::Cancelled,
+            };
+            preview.update(cx, |preview, cx| preview.update(event, window, cx));
         }
     }
 

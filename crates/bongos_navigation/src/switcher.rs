@@ -8,10 +8,8 @@
 
 use bongos_buffers_core::live::{self, BufferRow};
 use bongos_buffers_model::BufferId;
-use bongos_minibuffer::{
-    Candidate, Outcome, Preview as SessionPreview, Session, SessionHandle, Source, Value,
-};
-use gpui::{App, AppContext as _, Context, Entity, Window};
+use bongos_minibuffer::{Candidate, Outcome, SessionHandle, Source, Value};
+use gpui::{App, Context, Entity, Window};
 use project::ProjectPath;
 use settings::Settings as _;
 use std::collections::HashSet;
@@ -19,9 +17,10 @@ use workspace::Workspace;
 
 use crate::NavigationSettings;
 use crate::goto_file_open::{self, FileTarget};
-use crate::preview::{Preview, PreviewSession, PreviewTarget};
+use crate::nav_prompt::NavPrompt;
+use crate::preview::PreviewTarget;
 use crate::switcher_kill::{self, Kept};
-use crate::target::{PaneChoice, add_pane_choices, realize, resolve};
+use crate::target::{PaneChoice, realize, resolve};
 
 /// How many recently closed files the switcher lists.
 const RECENT_CLOSED_LIMIT: usize = 50;
@@ -75,53 +74,49 @@ pub(crate) fn start_with(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<SessionHandle> {
-    let preview = cx.new(|cx| PreviewSession::new(workspace, cx));
     let candidates = candidates(workspace.read(cx), cx);
     let weak_workspace = workspace.downgrade();
     let preview_workspace = weak_workspace.clone();
     let choice_workspace = weak_workspace.clone();
-    let session_preview = preview.clone();
-    let mut session = Session::completing_read(HOST, "Switch to buffer: ")
-        .key_context(KEY_CONTEXT)
-        .source(Source::Fixed(candidates))
-        .on_preview(move |event, window, cx| {
-            let event = match event {
-                SessionPreview::Highlight(value) => preview_target(&value, &preview_workspace, cx)
-                    .map_or(Preview::NoCandidate, Preview::Highlight),
-                SessionPreview::NoCandidate => Preview::NoCandidate,
-                SessionPreview::Confirmed => Preview::Confirmed,
-                SessionPreview::Cancelled => Preview::Cancelled,
-            };
-            session_preview.update(cx, |preview, cx| preview.update(event, window, cx));
-        })
-        .free_input(true)
-        .accept(|input| !input.trim().is_empty(), "Empty name")
-        .on_confirm(move |outcome, window, cx| {
-            match outcome {
-                Outcome::Candidate(value) => {
-                    weak_workspace
-                        .update(cx, |workspace, cx| {
-                            open_row(workspace, &value, &PaneChoice::Default, window, cx)
-                        })
-                        .ok();
-                }
-                Outcome::Input(name) => {
-                    weak_workspace
-                        .update(cx, |workspace, cx| {
-                            create_buffer(workspace, &name, window, cx)
-                        })
-                        .ok();
-                }
-            };
-        });
-    if let Some(kept) = kept {
-        session = session
-            .initial_input(kept.input)
-            .initial_selection(kept.selection);
-    }
-    let session = add_pane_choices(
-        session,
-        choice_workspace.clone(),
+    let opened = NavPrompt::new(
+        workspace,
+        HOST,
+        "Switch to buffer: ",
+        Source::Fixed(candidates),
+    )
+    .preview(move |value, cx| preview_target(value, &preview_workspace, cx))
+    .configure(move |session| {
+        let session = session
+            .key_context(KEY_CONTEXT)
+            .free_input(true)
+            .accept(|input| !input.trim().is_empty(), "Empty name");
+        match kept {
+            Some(kept) => session
+                .initial_input(kept.input)
+                .initial_selection(kept.selection),
+            None => session,
+        }
+    })
+    .on_confirm(move |outcome, window, cx| {
+        match outcome {
+            Outcome::Candidate(value) => {
+                weak_workspace
+                    .update(cx, |workspace, cx| {
+                        open_row(workspace, &value, &PaneChoice::Default, window, cx)
+                    })
+                    .ok();
+            }
+            Outcome::Input(name) => {
+                weak_workspace
+                    .update(cx, |workspace, cx| {
+                        create_buffer(workspace, &name, window, cx)
+                    })
+                    .ok();
+            }
+        };
+    })
+    .pane_choices(
+        |_| true,
         move |value, pane, window, cx| {
             choice_workspace
                 .update(cx, |workspace, cx| {
@@ -129,12 +124,11 @@ pub(crate) fn start_with(
                 })
                 .ok();
         },
-    );
-    let handle = workspace.update(cx, |workspace, cx| {
-        bongos_minibuffer::open(workspace, session, window, cx)
-    });
-    switcher_kill::register(cx, workspace, handle.clone(), preview);
-    Some(handle)
+    )
+    .open(window, cx);
+    let preview = opened.preview?;
+    switcher_kill::register(cx, workspace, opened.handle.clone(), preview);
+    Some(opened.handle)
 }
 
 /// Makes a buffer of the typed name, which matched no row, in the pane the default target
