@@ -907,6 +907,21 @@ fn job_lane_view_reads_the_status_document() {
     let mut ended = status("idle", None);
     ended["header"]["dispatcher"] = json!("ended");
     assert_eq!(LaneView::of(&ended, "build-1"), LaneView::Gone);
+    // A run whose lifecycle is stuck counts as halted; an environment wait stays busy.
+    for lifecycle in ["halted", "waitingonyou"] {
+        assert_eq!(
+            LaneView::of(&running_with_lifecycle(lifecycle), "build-1"),
+            LaneView::Halted,
+            "{lifecycle}"
+        );
+    }
+    assert_eq!(
+        LaneView::of(
+            &running_with_lifecycle("running: Waiting on environment..."),
+            "build-1"
+        ),
+        LaneView::Busy
+    );
 }
 
 #[test]
@@ -1500,6 +1515,44 @@ fn job_end_gives_back_a_halted_lane_as_halted() {
         host.calls
     );
     assert!(!host.calls.iter().any(|call| call.starts_with("cancel")));
+}
+
+/// A running lane with a run whose status document reports `run_lifecycle`.
+fn running_with_lifecycle(run_lifecycle: &str) -> Value {
+    let mut doc = status("running", Some("run-1"));
+    doc["lanes"][0]["run_lifecycle"] = json!(run_lifecycle);
+    doc
+}
+
+#[test]
+fn job_gives_back_a_running_lane_whose_run_lifecycle_is_halted_or_waiting_on_you() {
+    for lifecycle in ["halted", "waitingonyou"] {
+        let mut host = FakeHost {
+            statuses: VecDeque::from([Ok(running_with_lifecycle(lifecycle))]),
+            stopped_after_stop: Some(status("stopped", None)),
+            timing: Some((30, 10)),
+            ..FakeHost::default()
+        };
+        let clock = FakeClock::new();
+        let (code, log) = run(&mut host, &clock);
+        assert_eq!(code, EXIT_FAILED, "{lifecycle}: {log:#?}");
+        assert!(
+            clock.now() < Duration::from_secs(10),
+            "{lifecycle}: {:?}",
+            clock.now()
+        );
+        assert!(
+            host.calls.contains(&"lanes stop".to_string()),
+            "{lifecycle}: {:?}",
+            host.calls
+        );
+        assert!(
+            host.calls.contains(&"give-back end halted".to_string()),
+            "{lifecycle}: {:?}",
+            host.calls
+        );
+        assert!(!host.calls.iter().any(|call| call.starts_with("cancel")));
+    }
 }
 
 #[test]
