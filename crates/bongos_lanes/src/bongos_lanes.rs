@@ -292,6 +292,8 @@ mod fix_facts_tests;
 #[cfg(test)]
 mod github_host_alerts_tests;
 #[cfg(test)]
+mod github_host_pass_queues_tests;
+#[cfg(test)]
 mod github_host_pass_seams_tests;
 #[cfg(test)]
 mod github_host_pass_tests;
