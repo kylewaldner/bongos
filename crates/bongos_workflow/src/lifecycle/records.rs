@@ -500,3 +500,7 @@ pub(crate) fn hash_files(mut files: Vec<(PathBuf, Vec<u8>)>) -> String {
     }
     format!("fnv1a64:{hash:016x}")
 }
+
+#[cfg(test)]
+#[path = "records_tests.rs"]
+mod records_tests;
