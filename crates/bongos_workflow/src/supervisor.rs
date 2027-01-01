@@ -1,5 +1,17 @@
 //! What the two runners share when they supervise a child process.
 
+use bongos_workflow_model::NodeKey;
+
+/// One try of a node in a run: the run's id and the node's key. The runtime names the tries it
+/// stops with [`crate::runtime::Runner::stop`] this way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TryRef {
+    /// The id of the run the try belongs to.
+    pub run: String,
+    /// The node key the try runs.
+    pub key: NodeKey,
+}
+
 /// How the process ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
