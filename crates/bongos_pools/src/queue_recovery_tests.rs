@@ -1859,6 +1859,72 @@ async fn a_fix_whose_remote_close_fails_releases_nothing(_cx: &mut TestAppContex
     assert_eq!(stored(&bench.writer, 1).state, ItemState::Open);
 }
 
+/// Exhausts fix 1 on the remote record and in this store's copy, with three attempts.
+async fn exhaust_fix_one_everywhere(
+    desk: &crate::remote_queues::RemoteQueueStore,
+    writer: &StateWriter,
+) {
+    let exhaust = |item: &mut Item| {
+        item.state = ItemState::Exhausted;
+        item.attempts = 3;
+        item.ended = Some(Ended {
+            by: "lane build-1".to_string(),
+            at: NOW.to_string(),
+            why: "attempt 3 of 3 failed".to_string(),
+        });
+    };
+    desk.change_items("fixes", "exhausting", |items| {
+        exhaust(items.iter_mut().find(|item| item.seq == 1).unwrap());
+        Ok(Some(()))
+    })
+    .await
+    .unwrap();
+    let mut copy = stored(writer, 1);
+    exhaust(&mut copy);
+    put(writer, &copy);
+}
+
+#[gpui::test]
+async fn requeueing_an_exhausted_fix_reopens_it_on_the_remote_record(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let watch = Arc::new(ReleaseWatch::default());
+    let desk = watched_store(&watch);
+    remote_fixes(&desk, &bench.writer).await;
+    exhaust_fix_one_everywhere(&desk, &bench.writer).await;
+    let shared = queues("p", &bench.writer, &book).with_remote(Some(desk.clone()));
+
+    let requeued = shared.requeue("fixes", 1, "kim").unwrap();
+
+    assert_eq!((requeued.state, requeued.attempts), (ItemState::Open, 0));
+    let view = desk.view("fixes").await.unwrap();
+    assert_eq!(view.items[0].item, requeued, "the record is open again");
+    let copy = stored(&bench.writer, 1);
+    assert_eq!(
+        (copy.state, copy.attempts, copy.ended),
+        (ItemState::Open, 0, None),
+        "the copy agrees"
+    );
+}
+
+#[gpui::test]
+async fn a_requeue_whose_remote_swap_fails_changes_nothing(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let watch = Arc::new(ReleaseWatch::default());
+    let desk = watched_store(&watch);
+    remote_fixes(&desk, &bench.writer).await;
+    exhaust_fix_one_everywhere(&desk, &bench.writer).await;
+    let shared = queues("p", &bench.writer, &book).with_remote(Some(desk.clone()));
+    *watch.queue_swaps_fail.lock().unwrap() = true;
+
+    let error = shared.requeue("fixes", 1, "kim").unwrap_err();
+
+    assert!(format!("{error:#}").contains("did not answer"), "{error:#}");
+    assert_eq!(watch.fix_state(), Some(ItemState::Exhausted));
+    assert_eq!(stored(&bench.writer, 1).state, ItemState::Exhausted);
+}
+
 /// Self-healing's repair rule over `fixes`, two repairs deep (the setting's default).
 fn repair_rule() -> crate::queues::RepairRule {
     crate::queues::RepairRule {
