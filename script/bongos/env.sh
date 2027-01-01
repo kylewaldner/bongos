@@ -36,6 +36,19 @@ if [ -z "${BONGOS_SMOKE_SCRATCH:-}" ] && [ -f "$HOME/.config/bongos-dev/smoke-sc
   IFS= read -r BONGOS_SMOKE_SCRATCH <"$HOME/.config/bongos-dev/smoke-scratch" || true
   BONGOS_SMOKE_SCRATCH=${BONGOS_SMOKE_SCRATCH%$'\r'}
 fi
+# A confined task check (BONGOS_CHECK_TOKEN set) may write only its tree, its own scratch (the TMPDIR it
+# gets) and declared directories. There, a temp, smoke scratch or log directory that is not writable
+# (the workspace scratch is read-only) moves under that TMPDIR. Outside a check nothing changes.
+if [ -n "${BONGOS_CHECK_TOKEN:-}" ] && [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] && [ -w "$TMPDIR" ]; then
+  _bongos_writable() {
+    if [ -n "$1" ]; then [ -d "$1" ] && [ -w "$1" ]; else [ -w "$BONGOS_WORKSPACE/scratch" ] ||
+      { [ ! -e "$BONGOS_WORKSPACE/scratch" ] && [ -w "$BONGOS_WORKSPACE" ]; }; fi
+  }
+  _bongos_writable "${BONGOS_TMPDIR:-}" || BONGOS_TMPDIR=$TMPDIR
+  _bongos_writable "${BONGOS_SMOKE_SCRATCH:-}" || { BONGOS_SMOKE_SCRATCH=$TMPDIR/smoke; mkdir -p "$BONGOS_SMOKE_SCRATCH"; }
+  _bongos_writable "${BONGOS_LOG_DIR:-}" || { export BONGOS_LOG_DIR=$TMPDIR/logs; mkdir -p "$BONGOS_LOG_DIR"; }
+  unset -f _bongos_writable
+fi
 # A directory chosen by the environment or a config file must already exist (the drive may be unmounted).
 _bongos_need_dir() {
   if [ ! -d "$2" ] || [ ! -w "$2" ]; then

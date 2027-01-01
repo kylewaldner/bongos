@@ -8,7 +8,7 @@ use crate::policy::{
     MAX_NESTED_SHELLS, Match, Mode, NESTED_AGENT, NESTED_AGENT_WORD_NOTE, NO_ASK_TOOL, Operands,
     PolicyFolder, PolicySet, Rule, Rules, SECRET_PATTERN, TASK_TOOL, TASK_UNHOOKED, ToolCall,
     decide, effective, loosening, parse_layer, parse_policy_file, simple_commands, summary_line,
-    unparseable_message,
+    unparseable_command_message, unparseable_message,
 };
 use crate::secrets::{PROJECT_LIST, PatternList, SecretPatterns};
 
@@ -492,6 +492,27 @@ fn with_no_declared_rules_a_node_gets_only_the_built_in_rules() {
 }
 
 #[test]
+fn an_unparseable_command_is_refused_under_its_own_rule_not_nested_agent() {
+    let builtins = Builtins {
+        runner_command: Some("claude".to_string()),
+        unattended: true,
+        ..Builtins::default()
+    };
+    let rules = Rules::plain(&effective(&[], &[], &[], &builtins));
+    let decision = decide(
+        &rules,
+        &ToolCall::bash("git -C /x for-each-ref --format=%(refname) refs/heads"),
+    );
+    let Decision::Refuse { rule, message } = decision else {
+        panic!("expected a refusal, got {decision:?}");
+    };
+    assert_eq!(rule, "unparseable-command");
+    assert_ne!(rule, NESTED_AGENT);
+    assert!(message.contains("parse"), "{message}");
+    assert!(message.contains("quote"), "{message}");
+}
+
+#[test]
 fn the_built_in_rules_refuse_a_nested_cli_the_question_tool_and_the_task_tool() {
     let builtins = Builtins {
         runner_command: Some("claude".to_string()),
@@ -965,8 +986,8 @@ fn nested_agent_refuses_a_c_line_it_cannot_parse_or_that_nests_too_deep() {
 fn a_command_too_long_or_nested_too_deep_is_refused_rather_than_parsed() {
     let rules = agent_rules();
     let unparseable = Decision::Refuse {
-        rule: NESTED_AGENT.to_string(),
-        message: unparseable_message(NESTED_AGENT),
+        rule: "unparseable-command".to_string(),
+        message: unparseable_command_message(),
     };
     let subshells = format!("{}true{}", "(".repeat(5000), ")".repeat(5000));
     let substitutions = format!("echo {}x{}", "$(echo ".repeat(5000), ")".repeat(5000));
@@ -1052,8 +1073,8 @@ fn nested_agent_leaves_the_c_flag_of_other_programs_alone() {
 fn deeply_nested_compound_commands_are_refused_rather_than_parsed() {
     let rules = agent_rules();
     let unparseable = Decision::Refuse {
-        rule: NESTED_AGENT.to_string(),
-        message: unparseable_message(NESTED_AGENT),
+        rule: "unparseable-command".to_string(),
+        message: unparseable_command_message(),
     };
     let nested = |open: &str, inner: &str, close: &str, levels: usize| {
         format!("{}{inner}{}", open.repeat(levels), close.repeat(levels))

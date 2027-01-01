@@ -835,6 +835,45 @@ fn a_confined_check_builds_into_declared_directories() {
     );
 }
 
+/// The project's scripts (`script/bongos/env.sh`, `lib.sh`) put temp files, smoke runs and logs
+/// under `$BONGOS_WORKSPACE/scratch`; in a confined check that workspace is read-only, so they
+/// must fall back to the check's own `TMPDIR`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_confined_check_sourcing_the_project_env_writes_its_scratch_under_the_check_tmpdir() {
+    let fixture = fixture();
+    if !sandbox_available(&fixture) {
+        return;
+    }
+    let _registry = own_registry(&fixture);
+    let workspace = fixture.root.path().join("workspace");
+    for dir in ["scratch", "rustup", "cargo", "target"] {
+        std::fs::create_dir_all(workspace.join(dir)).unwrap();
+    }
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../script/bongos");
+    let body = format!(
+        "set -e\n\
+         export BONGOS_WORKSPACE={workspace} CARGO_TARGET_DIR={workspace}/target BONGOS_NO_MOLD=1\n\
+         unset BONGOS_TMPDIR BONGOS_SMOKE_SCRATCH BONGOS_LOG_DIR\n\
+         . {scripts}/env.sh\n\
+         . {scripts}/lib.sh\n\
+         mkdir -p \"$BONGOS_LOG_DIR\" \"$BONGOS_SMOKE_SCRATCH/run\"\n\
+         touch \"$BONGOS_LOG_DIR/log\" \"$BONGOS_SMOKE_SCRATCH/run/out\" \"$BONGOS_TMPDIR/t\" \"$TMPDIR/u\"\n",
+        workspace = workspace.display(),
+        scripts = scripts.display()
+    );
+    let script_file = fixture.root.path().join("env-check.bash");
+    std::fs::write(&script_file, body).unwrap();
+    let spec = confined_spec(
+        &fixture,
+        shell("env", &format!("bash {}", script_file.display())),
+        &[],
+    );
+    let output = spec.output.clone();
+    let outcome = block_on(run_part(spec));
+    assert_eq!(outcome.verdict, Verdict::Pass, "{}", output_text(&output));
+}
+
 #[test]
 fn a_confined_check_cannot_write_an_undeclared_directory_and_the_log_says_so() {
     let fixture = fixture();
