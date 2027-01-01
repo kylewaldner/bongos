@@ -941,7 +941,7 @@ fn stale_files_lists_an_unedited_older_body_and_not_an_edited_one() {
             content_hash(body)
         )
     };
-    let mut disk = files.clone();
+    let mut disk = files;
     assert!(crate::github_words::stale_files(&plan, |p| disk.get(p).cloned()).is_empty());
     disk.insert(fan.clone(), older("name: older body\n"));
     assert_eq!(
