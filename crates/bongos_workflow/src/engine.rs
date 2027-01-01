@@ -145,25 +145,15 @@ pub struct WorkflowEngine {
     merger: Merger,
     /// The project repository of each run started in a new-format project.
     projects: RunProjects,
-    /// The work-ahead hook of each run a lane works ahead of its parent, by run id.
-    work_ahead: Arc<Mutex<BTreeMap<RunId, crate::runner_claude::WorkAheadHook>>>,
+    /// The engine's memory-only maps and attempt sets, shared by its clones ([`Self::state`]).
+    state: Arc<Mutex<EngineState>>,
     /// Whether a node's gate reads the project's `[[gates]]` rules (`github_lanes.enabled`), set
     /// at every tick ([`crate::gate_policy`]).
     gate_policy_on: Arc<AtomicBool>,
     /// Project id to the master commit its unattended approvals are on at.
     unattended: crate::gate_policy::UnattendedProjects,
-    /// Project id to why every run start in it is refused, whatever started it
-    /// ([`Self::refuse_starts`]).
-    start_refusals: Arc<Mutex<BTreeMap<String, String>>>,
-    /// The runs loaded from disk whose project is not known yet ([`Self::place_runs`]).
-    unplaced: Arc<Mutex<BTreeSet<RunId>>>,
-    /// The runs whose `runs.unsandboxed` was warned about as misread.
-    misread: Arc<Mutex<BTreeSet<RunId>>>,
     /// How a loaded run's project and its `runs.unsandboxed` are read.
     lookup: ProjectLookup,
-    /// The snapshots the engine gave runs that named none, held until the run succeeds or is
-    /// cancelled (a failed run may be retried on it).
-    pinned: Arc<Mutex<BTreeMap<RunId, PinGuard>>>,
     /// The projects a restore holds new work back in.
     holds: WorkHolds,
     /// The runs a landing check started and waits for.
@@ -177,23 +167,59 @@ pub struct WorkflowEngine {
     snapshots: Arc<Mutex<SnapshotBuilder>>,
     /// The state of the engine's tick loop.
     ticker: Arc<Ticker>,
+}
+
+/// One attempt of a run: the key of the engine's attempt sets.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct AttemptId {
+    pub run: RunId,
+    pub attempt: u32,
+}
+
+impl AttemptId {
+    pub(crate) fn new(run: impl Into<RunId>, attempt: u32) -> Self {
+        Self {
+            run: run.into(),
+            attempt,
+        }
+    }
+}
+
+/// The engine's memory-only state, behind one lock shared by its clones. Taken through
+/// [`WorkflowEngine::state`] only, and never held across a call that takes it again, across
+/// [`WorkflowEngine::lifecycle`], an await or a callback: every use is a short insert, remove or
+/// copy out.
+#[derive(Default)]
+pub(crate) struct EngineState {
+    /// The work-ahead hook of each run a lane works ahead of its parent, by run id.
+    pub(crate) work_ahead: BTreeMap<RunId, crate::runner_claude::WorkAheadHook>,
+    /// Project id to why every run start in it is refused, whatever started it
+    /// ([`WorkflowEngine::refuse_starts`]).
+    pub(crate) start_refusals: BTreeMap<String, String>,
+    /// The runs loaded from disk whose project is not known yet ([`WorkflowEngine::place_runs`]).
+    pub(crate) unplaced: BTreeSet<RunId>,
+    /// The runs whose `runs.unsandboxed` was warned about as misread.
+    pub(crate) misread: BTreeSet<RunId>,
+    /// The snapshots the engine gave runs that named none, held until the run succeeds or is
+    /// cancelled (a failed run may be retried on it).
+    pub(crate) pinned: BTreeMap<RunId, PinGuard>,
     /// The attempts of runs being settled now: an attempt is settled by one task at a time, so its
     /// run-end graph edits are never landed by two, and a new attempt is never held up by the
     /// settlement of an earlier one.
-    settling: Arc<Mutex<BTreeSet<(RunId, u32)>>>,
+    pub(crate) settling: BTreeSet<AttemptId>,
     /// The attempts offered for settling again while a settlement of theirs ran (a verification
     /// process stopped by an interrupt, say): settled again once that settlement is over.
-    resettle: Arc<Mutex<BTreeSet<(RunId, u32)>>>,
+    pub(crate) resettle: BTreeSet<AttemptId>,
     /// The attempts cancelled while their run-end graph edits land: the cancel waits for the
     /// landing's end, since a change holding the landing lock cannot be abandoned. A change that
     /// lands ends the run Succeeded with [`crate::graph_edits::RUN_END_CANCEL_NOTE`]; any other end
     /// ends it Cancelled.
-    cancelling: Arc<Mutex<BTreeSet<(RunId, u32)>>>,
+    pub(crate) cancelling: BTreeSet<AttemptId>,
     /// The attempts whose run-end landing (the sink's `before_end`) is in flight here.
-    landing_ends: Arc<Mutex<BTreeSet<(RunId, u32)>>>,
-    /// Why a run was cancelled, for the cancels that name one ([`Self::cancel_ending`]). Memory
-    /// only: no record carries it.
-    cancel_reasons: Arc<Mutex<BTreeMap<RunId, FailureReason>>>,
+    pub(crate) landing_ends: BTreeSet<AttemptId>,
+    /// Why a run was cancelled, for the cancels that name one
+    /// ([`WorkflowEngine::cancel_ending`]). Memory only: no record carries it.
+    pub(crate) cancel_reasons: BTreeMap<RunId, FailureReason>,
 }
 
 /// How often the engine's loop ticks the runs.
@@ -562,14 +588,10 @@ impl WorkflowEngine {
             writes: Arc::new(StoreWrites),
             merger: git_merger(),
             projects,
-            work_ahead: Arc::default(),
+            state: Arc::default(),
             gate_policy_on,
             unattended,
-            start_refusals: Arc::default(),
-            unplaced: Arc::default(),
-            misread: Arc::default(),
             lookup: ProjectLookup::default(),
-            pinned: Arc::default(),
             holds: WorkHolds::default(),
             landing_waiters: Arc::default(),
             gate_waiters: Arc::default(),
@@ -577,11 +599,6 @@ impl WorkflowEngine {
             inputs: RunnerInputs::default(),
             snapshots: Arc::default(),
             ticker: Arc::default(),
-            settling: Arc::default(),
-            resettle: Arc::default(),
-            cancelling: Arc::default(),
-            landing_ends: Arc::default(),
-            cancel_reasons: Arc::default(),
         }
     }
 
@@ -605,10 +622,8 @@ impl WorkflowEngine {
     /// Refuses every run start in project `project_id`, whoever starts it (a hand start, a lane, a
     /// trigger, the dispatcher, a landing check), with `reason`; `None` lifts the refusal.
     pub fn refuse_starts(&self, project_id: &str, reason: Option<String>) {
-        let mut refusals = self
-            .start_refusals
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state();
+        let refusals = &mut state.start_refusals;
         match reason {
             Some(reason) => {
                 refusals.insert(project_id.to_string(), reason);
@@ -734,11 +749,7 @@ impl WorkflowEngine {
         next.routing = self.routing_of_runs(cx);
         next.policy = self.policy_inputs(cx);
         next.extra_policy = self.extra_policy(cx);
-        next.work_ahead = self
-            .work_ahead
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        next.work_ahead = self.state().work_ahead.clone();
         // The runtime records the refusals of these rules in test-mode runs, and refuses a
         // `command` wait they refuse.
         let test_rules = crate::tool_policy::TestModeRules::rules(cx);
@@ -1299,6 +1310,13 @@ impl WorkflowEngine {
         self.dirs_for(tree.as_ref().and_then(|tree| tree.task_by_id(task_id)), cx)
     }
 
+    /// The engine's memory-only state, the one place its lock is taken and a poisoned lock is
+    /// recovered. The guard is never held across another `state()`, [`Self::lifecycle`], an
+    /// await or a callback.
+    pub(crate) fn state(&self) -> MutexGuard<'_, EngineState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The live runs. Never held across a call into the live-modes registry, whose `workflows`
     /// source locks it too.
     pub fn lifecycle(&self) -> MutexGuard<'_, Lifecycle<EngineRunner>> {
@@ -1509,9 +1527,8 @@ impl WorkflowEngine {
         if self.lifecycle().status(run).is_none() {
             return;
         }
-        self.work_ahead
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.state()
+            .work_ahead
             .entry(run.clone())
             .or_insert(hook);
     }

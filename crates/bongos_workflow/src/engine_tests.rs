@@ -591,3 +591,45 @@ async fn push_queue_item_on_a_run_that_is_not_loaded_is_refused(cx: &mut TestApp
     assert_eq!(refusal.node, Some(node));
     assert!(refusal.detail.contains("run-missing is not a loaded run"));
 }
+
+#[gpui::test]
+fn a_new_engine_has_empty_state(cx: &mut TestAppContext) {
+    let world = crate::test_world::run_view::world();
+    let engine = crate::test_world::run_view::engine_of(&world, cx);
+    let state = engine.state();
+    assert!(state.work_ahead.is_empty());
+    assert!(state.start_refusals.is_empty());
+    assert!(state.unplaced.is_empty());
+    assert!(state.misread.is_empty());
+    assert!(state.pinned.is_empty());
+    assert!(state.settling.is_empty());
+    assert!(state.resettle.is_empty());
+    assert!(state.cancelling.is_empty());
+    assert!(state.landing_ends.is_empty());
+    assert!(state.cancel_reasons.is_empty());
+}
+
+#[gpui::test]
+fn a_poisoned_engine_state_lock_still_serves_reads(cx: &mut TestAppContext) {
+    let world = crate::test_world::run_view::world();
+    let engine = crate::test_world::run_view::engine_of(&world, cx);
+    engine.refuse_starts("project-a", Some("Held for a test.".to_string()));
+    let attempt = crate::engine::AttemptId::new("run-a", 2);
+    engine.state().landing_ends.insert(attempt.clone());
+    let clone = engine.clone();
+    let poisoned = std::thread::spawn(move || {
+        let _guard = clone.state();
+        panic!("poisoning the engine state");
+    })
+    .join();
+    assert!(poisoned.is_err(), "the thread panicked holding the state's guard");
+    // Reads and writes go on through the recovered lock, on this engine and its clones.
+    assert_eq!(
+        engine.state().start_refusals.get("project-a").cloned(),
+        Some("Held for a test.".to_string())
+    );
+    assert!(engine.clone().state().landing_ends.contains(&attempt));
+    engine.refuse_starts("project-a", None);
+    assert!(engine.state().start_refusals.is_empty());
+    assert_eq!(engine.cancel_reason("run-a"), None);
+}
