@@ -1073,6 +1073,8 @@ fn a_free_fix_counts_for_the_kind_that_pulls_its_queue_and_starts_a_lane() {
         fan_cap: 0,
         fair: None,
         max_failed_starts: 3,
+        hold_cool_down_minutes: bongos_hosted_model::dispatch::HOLD_COOL_DOWN_MINUTES,
+        changed_kinds: Vec::new(),
     };
     assert_eq!(
         plan(&input).starts,
