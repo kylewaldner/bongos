@@ -225,7 +225,7 @@ pub(crate) fn input_of(
 
 /// The live run [`observe`] found: its input, and the branch of its current attempt, whose tip
 /// the caller reads (a read of git is async; this is not).
-pub(crate) struct Observed {
+pub struct Observed {
     pub input: RunInput,
     pub branch: Option<String>,
     /// The run's id.
@@ -234,7 +234,7 @@ pub(crate) struct Observed {
 
 /// The input of the progress of the live run of `project`'s lane whose job runs `job_run`, or of
 /// a live heal run of it; `None` when the engine has no such live run.
-pub(crate) fn observe(project: &str, job_run: &str, cx: &App) -> Option<Observed> {
+pub fn observe(project: &str, job_run: &str, cx: &App) -> Option<Observed> {
     let engine = cx.try_global::<WorkflowEngine>()?;
     let lifecycle = engine.lifecycle();
     let active: Vec<Candidate> = lifecycle
@@ -273,7 +273,7 @@ pub(crate) fn observe(project: &str, job_run: &str, cx: &App) -> Option<Observed
 
 /// The commit at the tip of the run branch `branch`, read in the project's repository (the run
 /// worktree is the job's to write, so no git runs in it); `None` when it cannot be read.
-pub(crate) async fn branch_tip(
+pub async fn branch_tip(
     git: &bongos_project_repo::Git,
     repository: &Path,
     branch: &str,

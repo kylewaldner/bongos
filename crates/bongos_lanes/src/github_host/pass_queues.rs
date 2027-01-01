@@ -2,7 +2,7 @@ use super::*;
 
 /// The task graph of `tree` with the pull request `verdicts` laid on: `None` when they change no
 /// result (the graph loaded from the tree is the one to pick over).
-pub(crate) fn graph_with_verdicts(
+pub fn graph_with_verdicts(
     tree: &bongos_work_model::store::WorkTree,
     verdicts: &[pr_watch::Verdict],
 ) -> Option<bongos_lanes_model::PickGraph> {
@@ -14,32 +14,32 @@ pub(crate) fn graph_with_verdicts(
         return None;
     }
     let slug = tree.projects.first()?.slug.clone();
-    let live = crate::host::live_facts_on_disk(&tree);
+    let live = crate::hosted_support::live_facts_on_disk(&tree);
     bongos_lanes_model::from_work_tree(&tree, &slug, &live)
 }
 
 /// The queues a hosted pass reads for the links of their fixes, and what its plan last said.
 #[derive(Clone, Default)]
-pub(crate) struct HostedQueues {
+pub struct HostedQueues {
     /// The queue names whose records the pass reads; empty while `queues.links` is off.
-    pub(crate) names: Vec<String>,
+    pub names: Vec<String>,
     /// The queues of `names` each hosted kind's `pulls` names, by kind.
-    pub(crate) pulls: BTreeMap<String, BTreeSet<String>>,
+    pub pulls: BTreeMap<String, BTreeSet<String>>,
     /// The fix lines of the last plan, for the pass's report.
-    pub(crate) lines: Arc<std::sync::Mutex<Vec<String>>>,
+    pub lines: Arc<std::sync::Mutex<Vec<String>>>,
     /// What each waiting fix of the last plan waits on, for the pass record.
-    pub(crate) waits: Arc<std::sync::Mutex<Vec<String>>>,
+    pub waits: Arc<std::sync::Mutex<Vec<String>>>,
     /// The changed-file records the last plan found stale (task, record version), for the
     /// pass to delete after its report-only return.
-    pub(crate) stale_changed: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    pub stale_changed: Arc<std::sync::Mutex<Vec<(String, String)>>>,
     /// Whether `queues.fix_scope` is on: a free fix then says whether it is placed, and the
     /// changed-file records are read.
-    pub(crate) fix_scope: bool,
+    pub fix_scope: bool,
 }
 
 impl HostedQueues {
     /// The queues of `names` that each of `kinds` pulls, as `table` declares its `pulls`.
-    pub(crate) fn new(
+    pub fn new(
         names: Vec<String>,
         table: &bongos_lanes_model::LaneTable,
         kinds: &[String],
@@ -72,44 +72,44 @@ impl HostedQueues {
 
 /// A queue's record as the pass reads it: its items, each with the engine that took it.
 #[derive(serde::Deserialize)]
-pub(crate) struct QueueView {
+pub struct QueueView {
     #[serde(default)]
-    pub(crate) items: Vec<QueueViewItem>,
+    pub items: Vec<QueueViewItem>,
 }
 
 #[derive(serde::Deserialize)]
-pub(crate) struct QueueViewItem {
+pub struct QueueViewItem {
     #[serde(default)]
-    pub(crate) holder: Option<String>,
-    pub(crate) item: bongos_pools_model::Item,
+    pub holder: Option<String>,
+    pub item: bongos_pools_model::Item,
 }
 
 /// A fix item that is free for a kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FreeFix {
+pub struct FreeFix {
     /// The item id.
-    pub(crate) id: String,
+    pub id: String,
     /// When it was pushed, in unix seconds; `None` when its stamp is not a date.
-    pub(crate) pushed_at: Option<u64>,
+    pub pushed_at: Option<u64>,
     /// Whether the item names an area or a path (see `bongos_pools_model::scope::placed`).
-    pub(crate) placed: bool,
+    pub placed: bool,
 }
 
 /// What the links of the read queues say for one plan.
 #[derive(Default)]
-pub(crate) struct QueueFixes {
+pub struct QueueFixes {
     /// The wait reason of each task a live fix holds.
-    pub(crate) holds: BTreeMap<bongos_lanes_model::TaskId, bongos_lanes_model::WaitReason>,
+    pub holds: BTreeMap<bongos_lanes_model::TaskId, bongos_lanes_model::WaitReason>,
     /// The free fixes each hosted kind would take, in the order of the queues read.
-    pub(crate) ready: BTreeMap<String, Vec<FreeFix>>,
+    pub ready: BTreeMap<String, Vec<FreeFix>>,
     /// The report's line for each waiting or free fix and each record that could not be read.
-    pub(crate) lines: Vec<String>,
+    pub lines: Vec<String>,
     /// The text of each waiting fix's line ("<fix> waits: ..."), the lines of `lines` that say
     /// what a fix waits on.
-    pub(crate) waits: Vec<String>,
+    pub waits: Vec<String>,
     /// The changed-file records of tasks finished or gone from the graph: (task, record
     /// version). Only with `queues.fix_scope` on.
-    pub(crate) stale_changed: Vec<(String, String)>,
+    pub stale_changed: Vec<(String, String)>,
 }
 
 /// What the plan knew of the files groups changed, for the paths note of its lines.
@@ -121,7 +121,7 @@ enum PathsCheck<'a> {
     /// The records were read; these are the groups in flight.
     Read {
         groups: &'a [bongos_pools_model::links::GroupInFlight],
-        facts: &'a crate::fix_facts::GraphFacts<'a>,
+        facts: &'a crate::hosted_support::GraphFacts<'a>,
     },
 }
 
@@ -153,7 +153,7 @@ fn paths_note(item: &bongos_pools_model::Item, check: &PathsCheck) -> String {
 /// read, and then no record counts.
 fn read_changed(
     records: &Records,
-) -> Result<BTreeMap<bongos_lanes_model::TaskId, crate::fix_facts::Changed>, String> {
+) -> Result<BTreeMap<bongos_lanes_model::TaskId, crate::hosted_support::Changed>, String> {
     let mut out = BTreeMap::new();
     let mut found: Vec<(&str, &Stored)> = records
         .iter()
@@ -172,7 +172,7 @@ fn read_changed(
             })?;
         out.insert(
             bongos_lanes_model::TaskId::new(task),
-            crate::fix_facts::Changed {
+            crate::hosted_support::Changed {
                 files: record.files,
                 truncated: record.truncated,
             },
@@ -214,7 +214,7 @@ fn stale_changed(
 /// flight the files its leaves changed, and those of finished or vanished tasks are named in
 /// `stale_changed` for the pass to delete; a record that cannot be read leaves every group's
 /// files unknown, and the lines of items with paths say so. Off, none is read.
-pub(crate) fn queue_fixes(
+pub fn queue_fixes(
     queues: &HostedQueues,
     records: &Records,
     graph: &bongos_lanes_model::PickGraph,
@@ -246,7 +246,7 @@ pub(crate) fn queue_fixes(
     let items: Vec<bongos_pools_model::Item> =
         read.iter().map(|(_, entry)| entry.item.clone()).collect();
     let changed = queues.fix_scope.then(|| read_changed(records));
-    let facts = crate::fix_facts::GraphFacts::new(graph)
+    let facts = crate::hosted_support::GraphFacts::new(graph)
         .with_parked(parked)
         .with_moving(moving)
         .with_changed(changed.clone().and_then(Result::ok));
@@ -266,7 +266,7 @@ pub(crate) fn queue_fixes(
             facts: &facts,
         },
     };
-    fixes.holds = crate::fix_facts::fix_holds(&plan);
+    fixes.holds = crate::hosted_support::fix_holds(&plan);
     let known: BTreeSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
     for (queue, entry) in &read {
         let item = &entry.item;
@@ -329,7 +329,7 @@ pub(crate) fn queue_fixes(
 
 /// The work item of a free fix: a `Fix`, aged from when it was pushed. With `fix_scope` on it
 /// is `unplaced` when the item names no area and no path.
-pub(crate) fn free_fix_item(fix: &FreeFix, fix_scope: bool) -> WorkItem {
+pub fn free_fix_item(fix: &FreeFix, fix_scope: bool) -> WorkItem {
     WorkItem {
         id: fix.id.clone(),
         class: WorkClass::Fix,
@@ -342,7 +342,7 @@ pub(crate) fn free_fix_item(fix: &FreeFix, fix_scope: bool) -> WorkItem {
 /// The work item of an assignment: a `Finish` when every leaf under its task (the owner it
 /// changes, else the assigned task) is finished, otherwise a `Step`. Its `since` is left to the
 /// pass, which fills it from the first sighting of the id.
-pub(crate) fn assignment_item(
+pub fn assignment_item(
     graph: &bongos_lanes_model::PickGraph,
     assignment: &bongos_lanes_model::Assignment,
 ) -> WorkItem {
@@ -384,8 +384,8 @@ pub(crate) fn assignment_item(
 /// picker's holds, and each free fix of a queue a kind pulls is one more work item of that kind,
 /// so a lane is started for it; the lane job's own take decides which engine gets it. The fix
 /// lines of each plan are kept in `queues.lines`.
-pub(crate) fn hosted_explain(
-    lanes: crate::read_modes::Loaded,
+pub fn hosted_explain(
+    lanes: crate::hosted_support::LoadedLanes,
     tree: bongos_work_model::store::WorkTree,
     merged: Arc<std::sync::Mutex<Vec<pr_watch::Verdict>>>,
     state: bongos_lanes_model::LanesState,
@@ -410,7 +410,7 @@ pub(crate) fn hosted_explain(
         for (key, stored) in records {
             if let RecordKey::WorkAhead(child) = key
                 && let Ok(ahead) =
-                    toml::from_str::<crate::remote_claims::WorkAheadClaim>(&stored.body)
+                    toml::from_str::<crate::hosted_support::WorkAheadClaim>(&stored.body)
                 && ahead.lane.is_some()
                 && let Some(engine) = ahead.engine.clone()
             {
@@ -421,7 +421,7 @@ pub(crate) fn hosted_explain(
             let RecordKey::Task(id) = key else {
                 continue;
             };
-            let Ok(claim) = toml::from_str::<crate::remote_claims::TaskClaim>(&stored.body) else {
+            let Ok(claim) = toml::from_str::<crate::hosted_support::TaskClaim>(&stored.body) else {
                 continue;
             };
             let task = TaskId::new(id.clone());
@@ -446,10 +446,11 @@ pub(crate) fn hosted_explain(
                         .map(|leaf| leaf.id.clone()),
                 );
                 claimed.insert(task, WaitReason::Other(format!("{id} is halted")));
-            } else if claim.released_done(crate::remote_claims::leaves_now(graph, &task).as_ref()) {
+            } else if claim.released_done(crate::hosted_support::leaves_now(graph, &task).as_ref())
+            {
                 claimed.insert(
                     task,
-                    WaitReason::Other(format!("{id} is {}", crate::remote_claims::DONE_TEXT)),
+                    WaitReason::Other(format!("{id} is {}", crate::hosted_support::DONE_TEXT)),
                 );
             }
         }
@@ -487,7 +488,7 @@ pub(crate) fn hosted_explain(
                         (declared.name.clone(), count)
                     })
                     .collect();
-                let mut options = crate::dispatcher::pick_options_with(
+                let mut options = crate::hosted_support::pick_options_with(
                     None,
                     &state,
                     graph,

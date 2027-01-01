@@ -2,12 +2,12 @@ use super::*;
 
 /// `github dispatch [--report]`: one dispatcher pass. It sets the engine-only secrets from the
 /// hosted settings first (as `github prepare` does), since a dispatcher runs no prepare.
-pub(crate) fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<Value>> {
-    let remote = crate::host::remote_authority(&repo, cx);
+pub fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<Value>> {
+    let remote = crate::hosted_support::remote_authority(&repo, cx);
     let read = repo
         .state()
         .ok_or_else(|| anyhow!("the project's state is not open"))
-        .and_then(|state| state.read(crate::read_modes::read_pick_state));
+        .and_then(|state| state.read(crate::hosted_support::read_pick_state));
     cx.spawn(async move |cx| {
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
@@ -32,17 +32,17 @@ pub(crate) fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Ta
         });
         let loaded = load(&repo, true, plan_settings_async(&cx)).await?;
         let (mut lanes, mut tree) =
-            crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
+            crate::hosted_support::load_with_tree(repo.location(), usize::MAX).await?;
         // The results live in the engines' work stores, not in the definitions: the tasks' remote
         // records carry them to this pass.
         let task_keys: Vec<RecordKey> = lanes
             .graph
             .walk()
-            .filter_map(|task| crate::remote_claims::task_key(&task.id).ok())
+            .filter_map(|task| crate::hosted_support::task_key(&task.id).ok())
             .collect();
         match remote.state.read_fresh(&task_keys).await {
             Ok(fresh) => {
-                let results = crate::remote_claims::record_results(
+                let results = crate::hosted_support::record_results(
                     task_keys
                         .iter()
                         .filter_map(|key| Some((key, fresh.get(key)?.body.as_str()))),
@@ -105,7 +105,7 @@ pub(crate) fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Ta
             cx.update(|cx| (stop_triggers(&project, cx), stop_triggers(&project, cx)));
         let watch = cx
             .update(|cx| {
-                let factory = cx.try_global::<HostedHooks>()?.pass_watch.clone()?;
+                let factory = pass_watch_hook(cx)?;
                 factory(watcher_files, cx)
             })
             .map(|rules| HostWatch {
@@ -140,7 +140,7 @@ pub(crate) fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Ta
         let warm_on = warm.is_some();
         // The health step gives back the queue items of hosted jobs that died.
         let item_give_back = cx.update(|cx| {
-            let factory = cx.try_global::<HostedHooks>()?.item_give_back.clone()?;
+            let factory = item_give_back_hook(cx)?;
             factory(
                 ItemGiveBackRequest {
                     project: project.clone(),
@@ -154,7 +154,7 @@ pub(crate) fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Ta
             )
         });
         let triggers = cx.update(|cx| {
-            let factory = cx.try_global::<HostedHooks>()?.pass_triggers.clone()?;
+            let factory = pass_triggers_hook(cx)?;
             factory(request, cx)
         });
         // The health step also releases the pool holds of hosted jobs that died, only with the job
@@ -164,7 +164,7 @@ pub(crate) fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Ta
             if !budget {
                 return None;
             }
-            let factory = cx.try_global::<HostedHooks>()?.pass_holds.clone()?;
+            let factory = pass_holds_hook(cx)?;
             factory(
                 PassHoldsRequest {
                     project: project.clone(),
@@ -220,7 +220,7 @@ pub(crate) fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Ta
                 found: merged_found.clone(),
             },
         };
-        let pipelining = cx.update(|cx| crate::dispatcher::pipelining_setting(cx));
+        let pipelining = cx.update(|cx| crate::hosted_support::pipelining_setting(cx));
         let view_settings = loaded.hosted.clone();
         let view_kinds = kinds.clone();
         // The queues whose fixes' links the plan follows: none while `queues.links` is off.
@@ -228,7 +228,7 @@ pub(crate) fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Ta
         // plan follows the links of the link queues alone.
         let queue_names = cx
             .update(|cx| {
-                let factory = cx.try_global::<HostedHooks>()?.pass_queues.clone()?;
+                let factory = pass_queues_hook(cx)?;
                 Some(factory(
                     &lanes.table,
                     &kinds,
@@ -342,9 +342,9 @@ pub(crate) fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Ta
         if !merged.is_empty() {
             // On the tasks' remote records too, which the next pass reads them from.
             let waiter =
-                crate::remote_claims::ExecutorWaiter::new(cx.background_executor().clone());
+                crate::hosted_support::ExecutorWaiter::new(cx.background_executor().clone());
             for verdict in &merged {
-                let result = crate::remote_claims::ClaimResult {
+                let result = crate::hosted_support::ClaimResult {
                     kind: bongos_work_model::ResultKind::Pr,
                     url: Some(verdict.url.clone()),
                     state: Some(verdict.state),
@@ -353,7 +353,7 @@ pub(crate) fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Ta
                     }),
                 };
                 let task = bongos_lanes_model::TaskId::new(verdict.task.clone());
-                if let Err(error) = crate::remote_claims::publish_result(
+                if let Err(error) = crate::hosted_support::publish_result(
                     remote.state.as_ref(),
                     &task,
                     Some(&result),
@@ -386,7 +386,7 @@ pub(crate) fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Ta
 }
 
 /// The pass's answer `text` with a `fix` line for each of `lines`.
-pub(crate) fn with_fix_lines(mut text: String, lines: &[String]) -> String {
+pub fn with_fix_lines(mut text: String, lines: &[String]) -> String {
     for line in lines {
         text.push_str("github dispatch: fix ");
         text.push_str(line);
@@ -399,28 +399,28 @@ pub(crate) fn with_fix_lines(mut text: String, lines: &[String]) -> String {
 const ALERT_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// What the alert sync after a pass is given.
-pub(crate) struct AfterPass<'a> {
+pub struct AfterPass<'a> {
     /// The provider, as it is: never a retrying wrapper, which forwards no issue call.
-    pub(crate) forge: &'a dyn bongos_forge::Forge,
+    pub forge: &'a dyn bongos_forge::Forge,
     /// The pass's own call options: the project repository's visibility is read with them, never
     /// with the alert token, which cannot see a private project repository.
-    pub(crate) pass_call: &'a CallOptions,
-    pub(crate) store: &'a dyn PassStore,
+    pub pass_call: &'a CallOptions,
+    pub store: &'a dyn PassStore,
     /// The pass's time, unix seconds.
-    pub(crate) now: u64,
+    pub now: u64,
     /// The value of a variable: the alert token and the secrets the scrub hides.
-    pub(crate) env: &'a dyn Fn(&str) -> Option<String>,
-    pub(crate) settings: &'a HostedSettings,
-    pub(crate) plan: &'a HostedPlan,
+    pub env: &'a dyn Fn(&str) -> Option<String>,
+    pub settings: &'a HostedSettings,
+    pub plan: &'a HostedPlan,
     /// The project's id, which the issues' markers name.
-    pub(crate) project: &'a str,
+    pub project: &'a str,
     /// The project repository (the checkout's `origin`), when known.
-    pub(crate) project_repository: Option<&'a RepoRef>,
-    pub(crate) report: &'a bongos_hosted::dispatch::PassReport,
+    pub project_repository: Option<&'a RepoRef>,
+    pub report: &'a bongos_hosted::dispatch::PassReport,
     /// Reads the items of the fix queue's record body ([`fix_items_of`]).
-    pub(crate) read: &'a dyn Fn(&str) -> Result<Vec<bongos_hosted::alert_needs::FixItem>, String>,
+    pub read: &'a dyn Fn(&str) -> Result<Vec<bongos_hosted::alert_needs::FixItem>, String>,
     /// Whether a run at the job time limit is reported (`github_lanes.run_reporting`).
-    pub(crate) time_limits: bool,
+    pub time_limits: bool,
 }
 
 /// The alert sync after a pass: with alerts on, the needs of the pass's read are collected, the
@@ -432,7 +432,7 @@ pub(crate) struct AfterPass<'a> {
 /// fails the pass and changes nothing of the pass record, a start or a claim; it holds no lock.
 /// A pass that ended early (`failure` set, as a rate limit leaves it) still syncs, but its plan
 /// and watchers saw too little to close a held dispatch or a watcher's issue.
-pub(crate) fn alerts_after_pass(after: AfterPass<'_>) -> Vec<String> {
+pub fn alerts_after_pass(after: AfterPass<'_>) -> Vec<String> {
     if !after.settings.alerts.is_on() {
         return Vec::new();
     }
@@ -457,21 +457,21 @@ pub(crate) fn alerts_after_pass(after: AfterPass<'_>) -> Vec<String> {
 }
 
 /// What [`sync_alert_record`] needs besides the needs and the stored alert record.
-pub(crate) struct AlertSyncCx<'a> {
-    pub(crate) forge: &'a dyn bongos_forge::Forge,
-    pub(crate) pass_call: &'a CallOptions,
-    pub(crate) store: &'a dyn PassStore,
-    pub(crate) now: u64,
-    pub(crate) env: &'a dyn Fn(&str) -> Option<String>,
-    pub(crate) settings: &'a HostedSettings,
-    pub(crate) plan: &'a HostedPlan,
-    pub(crate) project: &'a str,
-    pub(crate) project_repository: Option<&'a RepoRef>,
+pub struct AlertSyncCx<'a> {
+    pub forge: &'a dyn bongos_forge::Forge,
+    pub pass_call: &'a CallOptions,
+    pub store: &'a dyn PassStore,
+    pub now: u64,
+    pub env: &'a dyn Fn(&str) -> Option<String>,
+    pub settings: &'a HostedSettings,
+    pub plan: &'a HostedPlan,
+    pub project: &'a str,
+    pub project_repository: Option<&'a RepoRef>,
 }
 
 /// Syncs the alert repository with `collected` and swaps `hosted/alerts` at the version of
 /// `stored` (a lost swap reads it again and syncs once more). Returns the `alerts:` lines.
-pub(crate) fn sync_alert_record(
+pub fn sync_alert_record(
     after: &AlertSyncCx<'_>,
     collected: &bongos_hosted::alert_needs::Collected,
     stored: Option<bongos_hosted::dispatch::Stored>,

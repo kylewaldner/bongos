@@ -19,14 +19,13 @@ use super::{
     HOSTED_FILE, PlanSettings, Records, TRIGGERS_DEFINITIONS_FILE, fix_items_of, project_file_path,
     push_branches, records_of, triggers_text_at, unix_now,
 };
-use crate::accept_graph::file_at;
-use crate::definitions::{LANES_FILE, LANES_FOLDER};
+use crate::hosted_support::{LANES_FILE, LANES_FOLDER, file_at};
 
 /// The profiles of `repo` at `commit` (`definitions/profiles/<slug>/profile.toml`); one that does
 /// not parse is left out, as the profile crate leaves it out ([`load_at`] reads the same files
 /// and parses them in [`plan_from_files`]).
-#[cfg(test)]
-pub(crate) async fn profiles_at(repo: &ProjectRepo, commit: &str) -> Result<Vec<Profile>> {
+#[cfg(any(test, feature = "test-support"))]
+pub async fn profiles_at(repo: &ProjectRepo, commit: &str) -> Result<Vec<Profile>> {
     Ok(profile_texts_at(repo, commit)
         .await?
         .iter()
@@ -68,10 +67,7 @@ fn parsed_profile(path: &str, text: &str) -> Option<Profile> {
 /// The definition hash of each workflow of the project layer of `repo` at `commit`, by its name:
 /// the hash a run of it records, over the files of its folder. A folder whose `workflow.toml`
 /// names no workflow is left out.
-pub(crate) async fn project_workflow_hashes(
-    repo: &ProjectRepo,
-    commit: &str,
-) -> BTreeMap<String, String> {
+pub async fn project_workflow_hashes(repo: &ProjectRepo, commit: &str) -> BTreeMap<String, String> {
     let root = format!("{DEFINITIONS_DIR}/workflows/");
     let repository = &repo.location().repository;
     let Ok(listed) = repo
@@ -360,7 +356,7 @@ pub async fn read_status_records(
 /// The records the held view reads besides the pass record: every task record of the plan,
 /// `hosted/pause`, `hosted/pause-cleared` and the fix queue's record.
 async fn held_keys(repo: &ProjectRepo, fix_queue: Option<&str>) -> Result<Vec<RecordKey>> {
-    let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX)
+    let (lanes, _tree) = crate::hosted_support::load_with_tree(repo.location(), usize::MAX)
         .await
         .context("reading the plan's tasks")?;
     let mut keys = status_task_keys(true, lanes.graph.walk().map(|task| task.id.clone()));
@@ -392,7 +388,7 @@ async fn read_fresh_records(repo: &ProjectRepo, keys: &[RecordKey]) -> Result<Re
 
 /// The items of the fix queue `queue` names in `records`; `None` with no queue named, no record
 /// of it or one that does not parse.
-pub(crate) fn fix_items_in(
+pub fn fix_items_in(
     records: &Records,
     queue: Option<&str>,
 ) -> Option<Vec<bongos_hosted::alert_needs::FixItem>> {
@@ -471,7 +467,7 @@ pub async fn held_read(repo: &ProjectRepo) -> Result<bongos_hosted::alert_needs:
 
 /// The task record keys `status` reads for the endings: those of `ids` with self-healing on, none
 /// with it off.
-pub(crate) fn status_task_keys(
+pub fn status_task_keys(
     self_healing: bool,
     ids: impl IntoIterator<Item = bongos_lanes_model::TaskId>,
 ) -> Vec<RecordKey> {
@@ -479,12 +475,12 @@ pub(crate) fn status_task_keys(
         return Vec::new();
     }
     ids.into_iter()
-        .filter_map(|id| crate::remote_claims::task_key(&id).ok())
+        .filter_map(|id| crate::hosted_support::task_key(&id).ok())
         .collect()
 }
 
 /// Reads `keys` fresh together with what [`read_status_records`] reads.
-pub(crate) async fn read_records_with_status(
+pub async fn read_records_with_status(
     repo: &ProjectRepo,
     keys: Vec<RecordKey>,
     planned: &[(String, u32)],
@@ -527,7 +523,7 @@ pub(crate) async fn read_records_with_status(
 
 /// Reads `keys`, the status keys of `planned` and, with a `fan_cap` above 0, the fan records
 /// `state` lists, all from the remote `state`.
-pub(crate) async fn remote_records_with_status(
+pub async fn remote_records_with_status(
     state: &dyn bongos_project_repo::SharedState,
     mut keys: Vec<RecordKey>,
     planned: &[(String, u32)],

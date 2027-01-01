@@ -1,14 +1,14 @@
 use super::*;
 
 /// The lane kind of a hosted engine id, `hosted-<kind>-<slot>`.
-pub(super) fn kind_of_engine(engine: &str) -> Option<String> {
+pub fn kind_of_engine(engine: &str) -> Option<String> {
     let rest = engine.strip_prefix("hosted-")?;
     let (kind, slot) = rest.rsplit_once('-')?;
     (!kind.is_empty() && slot.parse::<u32>().is_ok()).then(|| kind.to_string())
 }
 
 /// The decider of when this engine's lane progress is written, shared by the verb's calls.
-pub(crate) type SharedWriter = std::sync::Mutex<Option<ProgressWriter>>;
+pub type SharedWriter = std::sync::Mutex<Option<ProgressWriter>>;
 
 /// The writer of this engine's lane progress; one engine, one lane, one writer per process.
 pub(super) fn process_writer() -> Arc<SharedWriter> {
@@ -23,7 +23,7 @@ pub(super) fn locked(writer: &SharedWriter) -> std::sync::MutexGuard<'_, Option<
 }
 
 /// The Unix time now, in seconds.
-pub(super) fn unix_now() -> u64 {
+pub fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
@@ -32,7 +32,7 @@ pub(super) fn unix_now() -> u64 {
 /// A progress write the writer let begin. It ends with [`Self::finish`]; dropped without that (the
 /// write panicked or its task was dropped) it ends as a failed write, so the writer never stays
 /// `in flight` for good.
-pub(crate) struct InFlight {
+pub struct InFlight {
     writer: Arc<SharedWriter>,
     progress: Option<Progress>,
 }
@@ -67,7 +67,7 @@ pub(super) fn end_write(writer: &SharedWriter, now: u64, progress: Progress, res
 
 /// Asks `writer` at `now` what to do with `current` (the progress of the live run, `None` without
 /// one) under the settings' `interval`: the write to make, or why none is made.
-pub(crate) fn begin_write(
+pub fn begin_write(
     writer: &Arc<SharedWriter>,
     interval: u32,
     now: u64,
@@ -90,12 +90,12 @@ pub(crate) fn begin_write(
 
 /// What the store did with a progress write, as the writer counts it.
 pub(super) fn write_result(
-    written: Result<crate::remote_claims::ProgressWrite, impl std::fmt::Display>,
+    written: Result<crate::hosted_support::ProgressWrite, impl std::fmt::Display>,
 ) -> WriteResult {
     match written {
-        Ok(crate::remote_claims::ProgressWrite::Written) => WriteResult::Written,
-        Ok(crate::remote_claims::ProgressWrite::BudgetSpent) => WriteResult::BudgetSpent,
-        Ok(crate::remote_claims::ProgressWrite::NoClaim) => WriteResult::NoClaim,
+        Ok(crate::hosted_support::ProgressWrite::Written) => WriteResult::Written,
+        Ok(crate::hosted_support::ProgressWrite::BudgetSpent) => WriteResult::BudgetSpent,
+        Ok(crate::hosted_support::ProgressWrite::NoClaim) => WriteResult::NoClaim,
         Err(error) => {
             log::warn!("github: the progress write was dropped: {error}");
             WriteResult::Failed(error.to_string())
@@ -104,9 +104,9 @@ pub(super) fn write_result(
 }
 
 /// Runs the write `write` of the progress `flight` stands for and ends it with what it did.
-pub(crate) async fn run_write<E: std::fmt::Display>(
+pub async fn run_write<E: std::fmt::Display>(
     flight: InFlight,
-    write: impl std::future::Future<Output = Result<crate::remote_claims::ProgressWrite, E>>,
+    write: impl std::future::Future<Output = Result<crate::hosted_support::ProgressWrite, E>>,
 ) {
     let result = write_result(write.await);
     flight.finish(unix_now(), &result);
@@ -116,12 +116,12 @@ pub(crate) async fn run_write<E: std::fmt::Display>(
 /// (see [`bongos_hosted::progress`]). The write is one swap of the engine's own lane ref made in
 /// the background, and is skipped (never queued) while the write budget is spent; this answers at
 /// once with what it decided, so the driver's tick never waits for the remote.
-pub(super) fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
-    let remote = crate::host::remote_authority(&repo, cx);
+pub fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+    let remote = crate::hosted_support::remote_authority(&repo, cx);
     let project = repo.location().id.clone();
     let local_state = repo
         .state()
-        .map(|state| state.read(crate::read_modes::read_pick_state));
+        .map(|state| state.read(crate::hosted_support::read_pick_state));
     let kind = payload["kind"].as_str().map(str::to_string);
     cx.spawn(async move |cx| {
         if in_transaction(&repo).await {
@@ -150,16 +150,17 @@ pub(super) fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<
             ),
             _ => (None, None),
         };
-        let observed = job_run
-            .and_then(|run| cx.update(|cx| crate::hosted_progress::observe(&project, &run, cx)));
+        let observed = job_run.and_then(|run| {
+            cx.update(|cx| crate::hosted_support::observe_hosted_progress(&project, &run, cx))
+        });
         let current = match observed {
-            Some(crate::hosted_progress::Observed {
+            Some(crate::hosted_support::Observed {
                 mut input,
                 branch,
                 run,
             }) => {
                 if let Some(branch) = branch {
-                    input.branch_tip = crate::hosted_progress::branch_tip(
+                    input.branch_tip = crate::hosted_support::branch_tip(
                         repo.git(),
                         &repo.location().repository,
                         &branch,
@@ -168,7 +169,7 @@ pub(super) fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<
                 }
                 let mut progress = build_progress(&input);
                 // The fans the run placed in hosted jobs, as the placement last saw them.
-                progress.fans = cx.update(|cx| crate::fan_seam::fans_of(&run, cx));
+                progress.fans = cx.update(|cx| crate::hosted_support::fans_of(&run, cx));
                 progress.work_ahead = work_ahead;
                 Some(progress)
             }
@@ -189,7 +190,7 @@ pub(super) fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<
             let progress = flight.progress();
             run_write(
                 flight,
-                crate::remote_claims::write_progress(
+                crate::hosted_support::write_progress(
                     remote.state.as_ref(),
                     &remote.engine,
                     &lane,
@@ -205,7 +206,7 @@ pub(super) fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<
 
 /// The run an evidence record is written of, as the engine holds it: its facts and where its
 /// `run.toml` and the current attempt's `events.jsonl` are.
-pub(crate) struct EvidenceSource {
+pub struct EvidenceSource {
     pub task: String,
     pub last: LastRunRead,
     pub run_toml: Option<std::path::PathBuf>,
@@ -215,7 +216,7 @@ pub(crate) struct EvidenceSource {
 }
 
 /// The source of the run `run` in the engine's lifecycle; `None` when the engine does not know it.
-pub(super) fn evidence_source_of(run: &str, cx: &App) -> Option<EvidenceSource> {
+pub fn evidence_source_of(run: &str, cx: &App) -> Option<EvidenceSource> {
     let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
     let lifecycle = engine.lifecycle();
     let record = lifecycle.record(run)?;
@@ -241,7 +242,7 @@ pub(super) fn evidence_source_of(run: &str, cx: &App) -> Option<EvidenceSource> 
 /// on) and blocked stop item, the text of its `run.toml`, the lines of its events and, with
 /// `github_lanes.run_reporting` on, the failing tests of its checks nodes. A file that cannot be
 /// read is empty.
-pub(crate) fn evidence_input(source: &EvidenceSource) -> EvidenceInput {
+pub fn evidence_input(source: &EvidenceSource) -> EvidenceInput {
     let state = &source.last.state;
     let failure = match &state.ended {
         Some((bongos_workflow_model::record::EndState::Failed, failure)) => failure.as_ref(),
@@ -285,7 +286,7 @@ pub(crate) fn evidence_input(source: &EvidenceSource) -> EvidenceInput {
 /// read: a swap lost to another writer reads again and writes again (within `retry`). A record
 /// that already holds `record` is left as it is. The key is written whole or not at all, so a
 /// crash between writes leaves the version before.
-pub(crate) async fn write_evidence(
+pub async fn write_evidence(
     state: &dyn bongos_project_repo::SharedState,
     run: &str,
     record: &str,
@@ -322,10 +323,10 @@ pub(crate) async fn write_evidence(
 
 /// The decider of when this engine's evidence is written, shared by the verb's ticks and the
 /// give-back.
-pub(crate) type SharedEvidence = std::sync::Mutex<Option<EvidenceWriter>>;
+pub type SharedEvidence = std::sync::Mutex<Option<EvidenceWriter>>;
 
 /// The evidence writer of this process; one engine, one lane, one writer.
-pub(super) fn process_evidence_writer() -> Arc<SharedEvidence> {
+pub fn process_evidence_writer() -> Arc<SharedEvidence> {
     static WRITER: std::sync::OnceLock<Arc<SharedEvidence>> = std::sync::OnceLock::new();
     WRITER.get_or_init(Arc::default).clone()
 }
@@ -339,12 +340,12 @@ pub(super) fn locked_evidence(
 }
 
 /// What the evidence tick says while self-healing is off.
-pub(crate) const EVIDENCE_OFF: &str = bongos_hosted::evidence::OFF_TEXT;
+pub const EVIDENCE_OFF: &str = bongos_hosted::evidence::OFF_TEXT;
 
 /// An evidence write the writer let begin. It ends with [`Self::finish`]; dropped without that
 /// (the write panicked or its task was dropped) it ends as a failed write, so the writer never
 /// stays in flight for good.
-pub(crate) struct EvidenceFlight {
+pub struct EvidenceFlight {
     writer: Arc<SharedEvidence>,
     /// The run whose record is written.
     pub run: String,
@@ -353,11 +354,11 @@ pub(crate) struct EvidenceFlight {
 
 impl EvidenceFlight {
     /// The record being written.
-    pub(crate) fn record(&self) -> &str {
+    pub fn record(&self) -> &str {
         self.record.as_deref().unwrap_or_default()
     }
 
-    pub(crate) fn finish(mut self, result: &WriteResult) {
+    pub fn finish(mut self, result: &WriteResult) {
         if let Some(record) = self.record.take() {
             end_evidence(&self.writer, record, result);
         }
@@ -383,7 +384,7 @@ pub(super) fn end_evidence(writer: &SharedEvidence, record: String, result: &Wri
 /// of `source` (the live or just-ended run; `None` without one) under `healing`: the write to
 /// make, or what was decided instead, as one line. Off, nothing is read or decided. Unforced, the
 /// record is built only when a write is due; `force` (the give-back) skips the interval.
-pub(crate) fn begin_evidence(
+pub fn begin_evidence(
     writer: &Arc<SharedEvidence>,
     healing: &bongos_hosted_model::SelfHealing,
     now: u64,
@@ -425,14 +426,14 @@ pub(crate) fn begin_evidence(
 
 /// How many times a forced write waits (each `retry.max_delay`, through the waiter) for a tick's
 /// write still in flight to finish, before it is reported as not written.
-pub(crate) const FORCED_EVIDENCE_WAITS: u32 = 30;
+pub const FORCED_EVIDENCE_WAITS: u32 = 30;
 
 /// [`begin_evidence`] and, when a write begins, the write through `state`, waited for: what the
 /// give-back runs on its own thread. `Ok(true)` when a record was written. Forced, a tick's write
 /// still in flight is waited for (at most [`FORCED_EVIDENCE_WAITS`] waits) so the final record is
 /// never skipped for it; one that does not finish is an error, never `Ok(false)`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn evidence_now(
+pub fn evidence_now(
     writer: &Arc<SharedEvidence>,
     healing: &bongos_hosted_model::SelfHealing,
     now: u64,
@@ -481,7 +482,7 @@ pub(crate) fn evidence_now(
 
 /// What the give-back writes the final evidence with, read before it runs; `None` while
 /// self-healing is off, and then the give-back writes none.
-pub(crate) struct GiveBackEvidence {
+pub struct GiveBackEvidence {
     pub writer: Arc<SharedEvidence>,
     pub healing: bongos_hosted_model::SelfHealing,
     /// The live or just-ended run of each task, by task.
@@ -499,11 +500,7 @@ pub(crate) struct GiveBackEvidence {
 /// of `hosted/evidence-<run id>` made in the background; this answers at once with what it
 /// decided, so the driver's tick never waits for the remote. A failed write is dropped and
 /// offered again once the interval has passed.
-pub(super) fn evidence_write(
-    repo: ProjectRepo,
-    payload: Value,
-    cx: &mut App,
-) -> Task<Result<Value>> {
+pub fn evidence_write(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
     let kind = payload["kind"].as_str().map(str::to_string);
     let executor = cx.background_executor().clone();
     cx.spawn(async move |cx| {
@@ -518,12 +515,13 @@ pub(super) fn evidence_write(
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
         }
-        let Some(remote) = cx.update(|cx| crate::host::remote_authority(&repo, cx))? else {
+        let Some(remote) = cx.update(|cx| crate::hosted_support::remote_authority(&repo, cx))?
+        else {
             return Ok(json!({ "message": "no shared state: no evidence to write" }));
         };
         let local_state = repo
             .state()
-            .map(|state| state.read(crate::read_modes::read_pick_state));
+            .map(|state| state.read(crate::hosted_support::read_pick_state));
         let scrub = match process_scrub() {
             Ok(scrub) => scrub,
             Err(text) => return Ok(json!({ "message": text })),
@@ -555,7 +553,7 @@ pub(super) fn evidence_write(
             Err(text) => return Ok(json!({ "message": text })),
         };
         cx.background_spawn(async move {
-            let waiter = crate::remote_claims::ExecutorWaiter::new(executor);
+            let waiter = crate::hosted_support::ExecutorWaiter::new(executor);
             let result = write_evidence(
                 remote.state.as_ref(),
                 &flight.run,
