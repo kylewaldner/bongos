@@ -28,7 +28,13 @@ const HOST_PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// given). It exits non-zero when the claim could not be given back; the claim then stays for the
 /// dispatcher's health pass or the slot's next job.
 pub(super) fn finish(project: &ProjectRef, request: GithubRequest, env: &dyn Env) -> Outcome {
-    in_host(project, env, "bongos github finish", request)
+    in_host_with(
+        project,
+        env,
+        "bongos github finish",
+        vec![request],
+        attach_host_probing,
+    )
 }
 
 /// `github cache-key --profile <profile>`: the engine host of the checkout (a live writer or one
@@ -239,7 +245,18 @@ pub(super) fn in_host_steps(
     label: &str,
     steps: Vec<GithubRequest>,
 ) -> Outcome {
-    let started = match attach_host(project, env, label) {
+    in_host_with(project, env, label, steps, attach_host)
+}
+
+/// [`in_host_steps`] with the way the host is attached to given.
+fn in_host_with(
+    project: &ProjectRef,
+    env: &dyn Env,
+    label: &str,
+    steps: Vec<GithubRequest>,
+    attach: fn(&ProjectRef, &dyn Env, &str) -> Result<bool, Outcome>,
+) -> Outcome {
+    let started = match attach(project, env, label) {
         Ok(started) => started,
         Err(outcome) => return outcome,
     };
@@ -268,9 +285,20 @@ pub(super) fn attach_host(
     env: &dyn Env,
     label: &str,
 ) -> Result<bool, Outcome> {
+    let hand_over = match env.writer(project) {
+        Some(writer) if !writer.window => return Ok(false),
+        writer => writer.is_some(),
+    };
+    match env.start_host(project, label, hand_over) {
+        Ok(_) => Ok(true),
+        Err(failure) => Err(start_failed(&failure, env)),
+    }
+}
+
+/// [`attach_host`] that probes a live writer first: a host that accepts connections but answers
+/// nothing (wedged) is replaced, not attached to, and this call then stops the fresh one.
+fn attach_host_probing(project: &ProjectRef, env: &dyn Env, label: &str) -> Result<bool, Outcome> {
     match env.writer(project) {
-        // A host that accepts connections but answers nothing (wedged) is replaced, not attached
-        // to: this call started the fresh one, so it stops it afterwards.
         Some(writer) if !writer.window => {
             if env.writer_answers(&writer, HOST_PROBE_WAIT) {
                 return Ok(false);
@@ -280,13 +308,7 @@ pub(super) fn attach_host(
                 Err(failure) => Err(start_failed(&failure, env)),
             }
         }
-        writer => {
-            let hand_over = writer.is_some();
-            match env.start_host(project, label, hand_over) {
-                Ok(_) => Ok(true),
-                Err(failure) => Err(start_failed(&failure, env)),
-            }
-        }
+        _ => attach_host(project, env, label),
     }
 }
 

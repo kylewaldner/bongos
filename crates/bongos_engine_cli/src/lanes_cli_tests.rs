@@ -3952,6 +3952,20 @@ fn github_finish_replaces_a_wedged_live_writer_instead_of_attaching_to_it() {
 }
 
 #[test]
+fn a_github_command_other_than_finish_does_not_probe_a_live_writer() {
+    let mut fake = Fake::new().with_writer(host_writer());
+    fake.wedged = true;
+    fake.run("github evidence run-7");
+    assert!(fake.probes.borrow().is_empty(), "{:?}", fake.probes);
+    assert!(fake.kills.borrow().is_empty());
+    assert!(
+        !fake.log().iter().any(|line| line.starts_with("start_host")),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
 fn github_finish_attaches_to_a_live_writer_that_answers_its_probe() {
     let fake = Fake::new().with_writer(host_writer());
     let outcome = fake.run("github finish --kind build");
