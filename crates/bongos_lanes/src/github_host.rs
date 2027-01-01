@@ -367,6 +367,9 @@ pub struct ItemGiveBackRequest {
     /// The text of the queues file ([`QUEUES_DEFINITIONS_FILE`]) at that commit; empty when there
     /// is none.
     pub queues_text: String,
+    /// The commit the pass read and the tree id of its definitions directory; `None` when
+    /// unreadable.
+    pub definitions: Option<bongos_hosted_model::DefinitionsAt>,
 }
 
 /// Gives back a queue item whose hosted run was lost: the health step's
@@ -383,6 +386,12 @@ pub trait ItemGiveBack: Send {
         run_id: &str,
         why: &str,
     ) -> Result<bool, bongos_hosted::health::WriteError>;
+
+    /// Sweeps the retry records at time `now`; the note lines it made. By default it does
+    /// nothing.
+    fn retry_sweep(&mut self, _now: u64) -> Result<Vec<String>, bongos_hosted::health::WriteError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Builds the queue-item give-back of the dispatcher pass; `None` leaves the health step with no
@@ -3770,6 +3779,13 @@ impl HealthSeams for HostHealth {
         }
     }
 
+    fn retry_sweep(&mut self, now: u64) -> Result<Vec<String>, WriteError> {
+        match self.item_give_back.as_mut() {
+            Some(give_back) => give_back.retry_sweep(now),
+            None => Ok(Vec::new()),
+        }
+    }
+
     fn expired_locks(
         &mut self,
     ) -> Result<Vec<(String, bongos_project_repo_model::authority::LockRecord)>, String> {
@@ -4794,6 +4810,10 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             ),
             Err(_) => (String::new(), String::new(), String::new()),
         };
+        let definitions = match &shown {
+            Ok(commit) => crate::accept_graph::definitions_at(&repo, commit).await,
+            Err(_) => None,
+        };
         // The watcher declarations in force at that commit.
         let watcher_files = match &shown {
             Ok(commit) => watcher_files_at(&repo, commit).await,
@@ -4854,6 +4874,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                     retry: request.retry,
                     self_healing: request.self_healing.clone(),
                     queues_text: request.queues_text.clone(),
+                    definitions: definitions.clone(),
                 },
                 cx,
             )
