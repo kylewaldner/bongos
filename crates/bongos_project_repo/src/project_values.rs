@@ -42,12 +42,11 @@ pub trait ProjectValueOverride: Send + Sync + 'static {
     fn value(&self, project_id: &str, key: &str) -> Option<toml::Value>;
 }
 
-/// The registered overrides.
+/// The registered overrides. The app's are the
+/// [`ProjectHooks::value_overrides`](crate::ProjectHooks::value_overrides) of the engine's hooks.
 pub struct ProjectValueOverrides {
     overrides: Mutex<Vec<Arc<dyn ProjectValueOverride>>>,
 }
-
-static GLOBAL_OVERRIDES: ProjectValueOverrides = ProjectValueOverrides::new();
 
 impl Default for ProjectValueOverrides {
     fn default() -> Self {
@@ -60,10 +59,6 @@ impl ProjectValueOverrides {
         Self {
             overrides: Mutex::new(Vec::new()),
         }
-    }
-
-    pub fn global() -> &'static Self {
-        &GLOBAL_OVERRIDES
     }
 
     /// Adds `value_override`, unless one with its name is registered already.
@@ -124,11 +119,12 @@ fn lookup(table: &toml::Table, key: &str) -> Option<toml::Value> {
 }
 
 impl ProjectRepo {
-    /// The value of `key` for this project, with the overrides registered in the app.
+    /// The value of `key` for this project, with the overrides a test set or else those of the
+    /// project hooks now (none until [`Self::use_hooks`] gives the engine's).
     pub fn project_value(&self, key: &str) -> ProjectValue {
         match self.value_overrides() {
             Some(overrides) => self.project_value_with(key, &overrides),
-            None => self.project_value_with(key, ProjectValueOverrides::global()),
+            None => self.project_value_with(key, &self.hooks().value_overrides),
         }
     }
 

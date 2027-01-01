@@ -14,7 +14,7 @@ use std::sync::Arc;
 use bongos_lanes_model::{EnvEdit, LaneId};
 use bongos_pools::{PoolsProfileSource, PoolsProfiles};
 use bongos_pools_model::{GuardFigure, ProfileSchedule, schedule::parse_timer};
-use bongos_project_repo::{OVERRIDABLE_PROJECT_KEYS, ProjectValueOverride, ProjectValueOverrides};
+use bongos_project_repo::{OVERRIDABLE_PROJECT_KEYS, ProjectValueOverride};
 use gpui::App;
 
 use crate::lane_source::ProfileLaneSource;
@@ -25,7 +25,9 @@ const OVERRIDE_NAME: &str = "project profile";
 /// Registers the pool source with 51 and the setting override with 46.
 pub fn register(source: &ProfileLaneSource, cx: &mut App) {
     PoolsProfiles::register(Rc::new(ProfilePools(source.clone())), cx);
-    ProjectValueOverrides::global().register(Arc::new(ProfileSettings::new(source.clone())));
+    bongos_project_repo::project_hooks_or_install(cx)
+        .value_overrides
+        .register(Arc::new(ProfileSettings::new(source.clone())));
 }
 
 /// 51's view of the active profile.

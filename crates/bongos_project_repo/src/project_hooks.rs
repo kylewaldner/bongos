@@ -7,7 +7,7 @@ use bongos_registry::{Registry, Slot};
 use gpui::{App, Global};
 
 use crate::authority::{AfterRefresh, AuthorityDropped, AuthoritySystems};
-use crate::project_values::ProjectValueOverride;
+use crate::project_values::ProjectValueOverrides;
 use crate::registries::{ActivitySource, MachineRecordSource, StateExporter};
 use crate::state_hooks::StateApplyHook;
 use bongos_approvals_model::{ApprovalSigner, TrustedApprovers};
@@ -38,8 +38,10 @@ pub struct ProjectHooks {
     /// [`ProjectRepo::hooks`](crate::ProjectRepo::hooks) handle, so the one registered here is the
     /// one every open, backup-mode and restore read; no static holds them.
     pub authority_systems: AuthoritySystems,
-    /// Values given in place of a project's `project.toml` keys.
-    pub project_value_overrides: Registry<dyn ProjectValueOverride>,
+    /// Values given in place of a project's `project.toml` keys, in registration order. A
+    /// project reads them through its [`ProjectRepo::hooks`](crate::ProjectRepo::hooks) handle
+    /// at each use; no static holds them.
+    pub value_overrides: ProjectValueOverrides,
     /// The signer of person approvals, set by a window and never by a headless host.
     pub approval_signer: Slot<dyn ApprovalSigner>,
     /// The approvers approvals are verified against.
