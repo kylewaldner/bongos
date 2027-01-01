@@ -162,8 +162,13 @@ fn a_policy_that_does_not_parse_or_names_a_missing_file_is_an_error() {
             "action = \"refuse\"",
         );
     let definition = bongos_workflow_model::parse(&broken).unwrap();
-    let diagnostics =
-        bongos_workflow::run_hooks_on_disk(&[workflow_diagnostics], &definition, &workflow_dir);
+    let diagnostics = bongos_workflow::run_hooks_on_disk(
+        &[bongos_workflow_model::ValidationHook::new(
+            workflow_diagnostics,
+        )],
+        &definition,
+        &workflow_dir,
+    );
     let shown: Vec<(Option<&str>, &str)> = diagnostics
         .iter()
         .map(|diagnostic| (diagnostic.node.as_deref(), diagnostic.message.as_str()))
@@ -195,8 +200,14 @@ fn a_policy_that_does_not_parse_or_names_a_missing_file_is_an_error() {
 
     let fine = bongos_workflow_model::parse(WORKFLOW).unwrap();
     assert!(
-        bongos_workflow::run_hooks_on_disk(&[workflow_diagnostics], &fine, &workflow_dir)
-            .is_empty()
+        bongos_workflow::run_hooks_on_disk(
+            &[bongos_workflow_model::ValidationHook::new(
+                workflow_diagnostics
+            )],
+            &fine,
+            &workflow_dir
+        )
+        .is_empty()
     );
 }
 

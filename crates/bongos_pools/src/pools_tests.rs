@@ -284,7 +284,13 @@ fn the_validation_hook_reports_problems_in_the_workflows_own_file() {
     let definition = bongos_workflow_model::parse(text).unwrap();
 
     let hook = |definition: &bongos_workflow_model::Definition| {
-        bongos_workflow::run_hooks_on_disk(&[workflow_reference_diagnostics], definition, &dir)
+        bongos_workflow::run_hooks_on_disk(
+            &[bongos_workflow_model::ValidationHook::new(
+                workflow_reference_diagnostics,
+            )],
+            definition,
+            &dir,
+        )
     };
     let diagnostics = hook(&definition);
     let messages: Vec<(usize, &str)> = diagnostics

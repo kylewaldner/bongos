@@ -52,7 +52,9 @@ fn add_rules(
     set: &mut DefinitionRuleSet,
     lanes: impl Fn(&Path, &str) -> Vec<Problem> + Send + Sync + 'static,
 ) {
-    set.add_hook(prompt_lane_diagnostics);
+    set.add_hook(bongos_workflow_model::ValidationHook::new(
+        prompt_lane_diagnostics,
+    ));
     set.add_folder(LANES_FOLDER, lanes);
     set.add_folder(GITHUB_FOLDER, validate_github_folder);
     set.add_folder(

@@ -145,12 +145,8 @@ impl CheckRegistry {
         );
         self.folders.extend(more.folders.iter().cloned());
         for hook in &more.hooks {
-            if !self
-                .hooks
-                .iter()
-                .any(|known| std::ptr::fn_addr_eq(*known, *hook))
-            {
-                self.hooks.push(*hook);
+            if !self.hooks.iter().any(|known| known == hook) {
+                self.hooks.push(hook.clone());
             }
         }
         self.live.extend(more.live.iter().cloned());
@@ -234,23 +230,21 @@ impl DefinitionFolders {
                 .push((name.clone(), validator.clone()));
         }
         for hook in rules.hooks() {
-            Self::register_hook(*hook, cx);
+            Self::register_hook(hook.clone(), cx);
         }
     }
 
     /// Registers the workflow validation `hook`; registering it twice keeps one.
     pub fn register_hook(hook: bongos_workflow_model::ValidationHook, cx: &mut App) {
         let hooks = &mut global_mut(cx).hooks;
-        if !hooks.iter().any(|known| std::ptr::fn_addr_eq(*known, hook)) {
+        if !hooks.contains(&hook) {
             hooks.push(hook);
         }
     }
 
     /// Takes the workflow validation `hook` out again, as when its feature is turned off.
-    pub fn unregister_hook(hook: bongos_workflow_model::ValidationHook, cx: &mut App) {
-        global_mut(cx)
-            .hooks
-            .retain(|known| !std::ptr::fn_addr_eq(*known, hook));
+    pub fn unregister_hook(hook: &bongos_workflow_model::ValidationHook, cx: &mut App) {
+        global_mut(cx).hooks.retain(|known| known != hook);
     }
 }
 

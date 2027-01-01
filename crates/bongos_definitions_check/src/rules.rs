@@ -71,7 +71,7 @@ mod tests {
                     })
                     .collect(),
             ),
-            hooks: sorted(set.hooks().iter().map(|hook| *hook as usize).collect()),
+            hooks: sorted(set.hooks().iter().map(|hook| hook.id()).collect()),
             kinds: sorted(set.kind_names().map(str::to_string).collect()),
             checks: sorted(set.check_names().map(str::to_string).collect()),
             amending: sorted(set.amending_names().map(str::to_string).collect()),

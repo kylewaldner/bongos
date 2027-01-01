@@ -185,20 +185,15 @@ impl DefinitionRuleSet {
 
     /// Adds the workflow validation `hook`; adding the same hook twice keeps one.
     pub fn add_hook(&mut self, hook: ValidationHook) {
-        if !self
-            .hooks
-            .iter()
-            .any(|known| std::ptr::fn_addr_eq(*known, hook))
-        {
+        if !self.hooks.contains(&hook) {
             self.hooks.push(hook);
         }
     }
 
     /// Removes the workflow validation `hook`; whether it was in the set.
-    pub fn remove_hook(&mut self, hook: ValidationHook) -> bool {
+    pub fn remove_hook(&mut self, hook: &ValidationHook) -> bool {
         let before = self.hooks.len();
-        self.hooks
-            .retain(|known| !std::ptr::fn_addr_eq(*known, hook));
+        self.hooks.retain(|known| *known != *hook);
         self.hooks.len() != before
     }
 
@@ -278,6 +273,6 @@ pub fn run_hooks(
 ) -> Vec<Diagnostic> {
     hooks
         .iter()
-        .flat_map(|hook| hook(definition, source))
+        .flat_map(|hook| hook.run(definition, source))
         .collect()
 }

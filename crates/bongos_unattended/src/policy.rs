@@ -38,7 +38,9 @@ const ENABLED_KEY: &str = "unattended_runs.enabled";
 pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
     if settings.bool_at(ENABLED_KEY, false) {
         set.add_folder(POLICY_FOLDER, validate_folder);
-        set.add_hook(workflow_diagnostics);
+        set.add_hook(bongos_workflow_model::ValidationHook::new(
+            workflow_diagnostics,
+        ));
     }
 }
 

@@ -255,9 +255,15 @@ fn sync_registration(cx: &mut App) {
     ENABLED.store(enabled, Ordering::SeqCst);
     // The reference check of `workflow: validate` follows the setting through the registry.
     if enabled {
-        DefinitionFolders::register_hook(workflow_reference_diagnostics, cx);
+        DefinitionFolders::register_hook(
+            bongos_workflow_model::ValidationHook::new(workflow_reference_diagnostics),
+            cx,
+        );
     } else {
-        DefinitionFolders::unregister_hook(workflow_reference_diagnostics, cx);
+        DefinitionFolders::unregister_hook(
+            &bongos_workflow_model::ValidationHook::new(workflow_reference_diagnostics),
+            cx,
+        );
     }
     lanes::sync_keys(enabled, cx);
     if enabled {
@@ -617,7 +623,9 @@ pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
         return;
     }
     set.add_check_name(POOL_REFERENCES);
-    set.add_hook(workflow_reference_diagnostics);
+    set.add_hook(bongos_workflow_model::ValidationHook::new(
+        workflow_reference_diagnostics,
+    ));
     // What the app registers while pools are on, for a check that has no app.
     for key in LANE_TABLE_KEYS {
         set.add_lane_table_key(key);

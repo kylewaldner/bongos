@@ -2,51 +2,39 @@
 //! name exactly one open project, by title or id. An unknown or ambiguous name is an error on its
 //! line. With no project open there is nothing to resolve against, and nothing is reported.
 
-use std::sync::Mutex;
-
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow_model::definition::{Definition, Scope};
-use bongos_workflow_model::{DefinitionSource, Diagnostic, Severity};
+use bongos_workflow_model::{DefinitionSource, Diagnostic, Severity, ValidationHook};
 
-/// The open projects the hook resolves names against, set by `init`.
-static OPEN_PROJECTS: Mutex<Option<OpenProjectRepos>> = Mutex::new(None);
-
-/// Resolves names against `projects` from now on.
-pub fn set_open_projects(projects: OpenProjectRepos) {
-    *OPEN_PROJECTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(projects);
-}
-
-/// `(id, title)` of each open project.
-fn open_projects() -> Vec<(String, String)> {
-    let projects = OPEN_PROJECTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+/// `(id, title)` of each project open in `projects`.
+fn open_projects(projects: &OpenProjectRepos) -> Vec<(String, String)> {
     projects
-        .map(|projects| {
-            projects
-                .list()
-                .into_iter()
-                .map(|loaded| {
-                    let title = loaded
-                        .definitions()
-                        .project
-                        .as_ref()
-                        .map(|project| project.title.clone())
-                        .unwrap_or_default();
-                    (loaded.repo().location().id.clone(), title)
-                })
-                .collect()
+        .list()
+        .into_iter()
+        .map(|loaded| {
+            let title = loaded
+                .definitions()
+                .project
+                .as_ref()
+                .map(|project| project.title.clone())
+                .unwrap_or_default();
+            (loaded.repo().location().id.clone(), title)
         })
-        .unwrap_or_default()
+        .collect()
 }
 
-/// The check a rule set holds while graph edits are on. It reads no file: the open projects are
-/// this machine's.
+/// The identity of the `projects` check: a hook with no open projects to resolve against, which
+/// reports nothing. [`projects_hook`] is the same hook bound to a context.
 pub fn check_projects(definition: &Definition, _source: &dyn DefinitionSource) -> Vec<Diagnostic> {
-    check_projects_against(definition, &open_projects())
+    check_projects_against(definition, &[])
+}
+
+/// The check a rule set holds while graph edits are on, resolving names against `projects` (read
+/// at each run). It reads no file: the open projects are this machine's.
+pub fn projects_hook(projects: OpenProjectRepos) -> ValidationHook {
+    ValidationHook::bound(check_projects, move |definition, _source| {
+        check_projects_against(definition, &open_projects(&projects))
+    })
 }
 
 /// The problems of the `projects` names of `definition` against the open projects `open`, as
