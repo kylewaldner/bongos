@@ -339,6 +339,18 @@ pub fn init(inputs: EngineInputs, cx: &mut App) {
     // Before any part, so the parts that register in the hooks find them.
     bongos_project_repo::set_project_hooks(bodies.project_hooks.clone(), cx);
     run(order(role), &mut |part, cx| bodies.start(part, cx), cx);
+    log::info!("{}", started_line(role, order(role)));
+}
+
+/// The line [`init`] logs after the parts start: `engine parts (<role>): a, b, c`, the role as
+/// `window` or `host` and the parts by their names, in start order.
+pub(crate) fn started_line(role: EngineRole, parts: &[Part]) -> String {
+    let role = match role {
+        EngineRole::Window => "window",
+        EngineRole::Host => "host",
+    };
+    let names: Vec<String> = parts.iter().map(|part| format!("{part:?}")).collect();
+    format!("engine parts ({role}): {}", names.join(", "))
 }
 
 /// Records and starts each of `parts` in turn.
