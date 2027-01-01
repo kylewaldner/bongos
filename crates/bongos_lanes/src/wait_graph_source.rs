@@ -155,6 +155,7 @@ pub(crate) fn reason_edges(task: &TaskId, reason: &WaitReason, ctx: &WaitContext
         WaitReason::Fix {
             fix,
             exhausted: true,
+            ..
         } => one(
             person(format!("close or requeue fix {fix}")),
             EdgeKind::Prerequisite,

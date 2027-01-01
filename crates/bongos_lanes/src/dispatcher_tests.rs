@@ -1953,6 +1953,7 @@ pub(crate) mod hold_seam_tests {
         WaitReason::Fix {
             fix: "fixes#3".to_string(),
             exhausted: false,
+            note: None,
         }
     }
 

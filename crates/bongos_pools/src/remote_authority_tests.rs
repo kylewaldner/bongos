@@ -800,6 +800,7 @@ fn held(task: &str, fix: &str, exhausted: bool) -> Holds {
             WaitReason::Fix {
                 fix: fix.to_string(),
                 exhausted,
+                note: None,
             },
         )]
         .into(),

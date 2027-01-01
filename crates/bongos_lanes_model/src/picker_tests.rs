@@ -2712,6 +2712,7 @@ fn fix_hold(task: &str, exhausted: bool) -> PickOptions {
             WaitReason::Fix {
                 fix: "fixes#3".to_string(),
                 exhausted,
+                note: None,
             },
         )]),
         ..PickOptions::default()
@@ -2722,6 +2723,7 @@ fn fix_reason(exhausted: bool) -> WaitReason {
     WaitReason::Fix {
         fix: "fixes#3".to_string(),
         exhausted,
+        note: None,
     }
 }
 
