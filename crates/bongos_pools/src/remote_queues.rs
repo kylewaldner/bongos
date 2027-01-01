@@ -254,16 +254,14 @@ fn root_index(record: &QueueRecord, item: &Item) -> Option<usize> {
     None
 }
 
-/// Whether `item` exhausted because a diagnosis blamed something (a park): it waits for a
-/// person or a retry round, and files no repair.
-fn parked(item: &Item) -> bool {
-    matches!(
-        item.healing
-            .as_ref()
-            .and_then(|healing| healing.retry.as_ref())
-            .map(|retry| &retry.reason),
-        Some(ExhaustReason::Diagnosis { .. })
-    )
+/// The diagnosis reason `item` exhausted with when a diagnosis blamed something (a park): it
+/// waits for a person or a retry round, and files no repair. `None` for any other exhaustion.
+fn parked(item: &Item) -> Option<&ExhaustReason> {
+    item.healing
+        .as_ref()
+        .and_then(|healing| healing.retry.as_ref())
+        .map(|retry| &retry.reason)
+        .filter(|reason| matches!(reason, ExhaustReason::Diagnosis { .. }))
 }
 
 /// What follows in `record` for `item`, a self-healing item of the fix queue that became
@@ -273,7 +271,8 @@ fn parked(item: &Item) -> bool {
 ///
 /// While the rule's retries are on (`context` says what this engine runs under and when), the root of `item`'s repair
 /// chain also records, in the same swap, what it exhausted under (a root with no retry record
-/// gets one). A park ([`parked`]) at any depth files no repair and owes its needs-you item. At
+/// gets one). A park ([`parked`]) at any depth files no repair, owes its needs-you item and
+/// writes its diagnosis reason on the root as well. At
 /// the chain's end (at the depth, or a park) the root's next scheduled round is set `now` plus
 /// [`delay`] of the rounds run so far, unless every round has run; a park gets one only while
 /// neither a new release nor changed definitions start rounds (they then wake it instead). With
@@ -286,7 +285,8 @@ fn exhausted_under(
     at: &str,
     context: &RetryContext,
 ) {
-    let park = rule.retries.is_some() && parked(item);
+    let park_reason = rule.retries.as_ref().and(parked(item)).cloned();
+    let park = park_reason.is_some();
     let ends = park || !rule.files_repair(item);
     if let Some(retries) = &rule.retries
         && let Some(root) = root_index(record, item)
@@ -297,6 +297,10 @@ fn exhausted_under(
             .get_or_insert_with(Default::default);
         let state = healing.retry.get_or_insert_with(Default::default);
         state.under = Some(context.under.clone());
+        // A park is the chain's park: the root records the diagnosis too, whichever link parked.
+        if let Some(reason) = park_reason {
+            state.reason = reason;
+        }
         if ends {
             let changes = retries.on_release || retries.on_definitions;
             let scheduled = (!park || !changes) && state.rounds < retries.rounds;
