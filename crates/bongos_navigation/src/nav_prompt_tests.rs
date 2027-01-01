@@ -55,7 +55,6 @@ async fn the_driver_maps_highlight_and_passes_the_rest(cx: &mut TestAppContext) 
     let driver = PreviewSession::driver(
         {
             let log = log.clone();
-            let preview = preview.clone();
             let provide = provide.clone();
             move |create, _| {
                 push(&log, format!("session create={create}"));
