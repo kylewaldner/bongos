@@ -69,17 +69,13 @@ impl WorkflowEngine {
         let Some(attempt) = self.attempt_of(&run) else {
             return;
         };
-        if !self
+        let first = self
+            .state()
             .settling
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert((run.clone(), attempt))
-        {
+            .insert(AttemptId::new(run.clone(), attempt));
+        if !first {
             log::info!("workflows: run {run}, attempt {attempt} is being settled already");
-            self.resettle
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert((run, attempt));
+            self.state().resettle.insert(AttemptId::new(run, attempt));
             return;
         }
         // The verification of the success end (`crate::run_end_checks`), from its markers: a
@@ -119,18 +115,11 @@ impl WorkflowEngine {
     /// The settlement of attempt `attempt` of `run` is over: a request to settle it that came
     /// meanwhile is taken now, while the runtime still offers the run for settling.
     fn settled(&self, run: RunId, attempt: u32, cx: &mut AsyncApp) {
-        let key = (run, attempt);
-        self.settling
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&key);
-        let again = self
-            .resettle
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&key);
+        let key = AttemptId::new(run, attempt);
+        self.state().settling.remove(&key);
+        let again = self.state().resettle.remove(&key);
         if again {
-            let (run, _) = key;
+            let AttemptId { run, .. } = key;
             cx.update(|cx| {
                 if self.lifecycle().runtime().wants_settling(&run) {
                     self.settle_run(run, cx);
@@ -149,10 +138,9 @@ impl WorkflowEngine {
     ) -> Result<Option<gpui::Task<Result<(), String>>>, String> {
         let landing = self.run_end_landing(run, attempt, cx);
         if matches!(landing, Ok(Some(_))) {
-            self.landing_ends
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert((run.to_string(), attempt));
+            self.state()
+                .landing_ends
+                .insert(AttemptId::new(run, attempt));
         }
         landing
     }
@@ -185,17 +173,10 @@ impl WorkflowEngine {
         let landed = match landing {
             Ok(Some(task)) => {
                 // Marked in flight by `settle_run`, before this task first ran.
-                let key = (run.to_string(), attempt);
+                let key = AttemptId::new(run, attempt);
                 let landed = task.await;
-                self.landing_ends
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&key);
-                let cancelling = self
-                    .cancelling
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&key);
+                self.state().landing_ends.remove(&key);
+                let cancelling = self.state().cancelling.remove(&key);
                 if !cx.update(|_| self.still_ending(run, attempt)) {
                     // Restarted, handed over or ended while it landed: the result is the old
                     // attempt's.

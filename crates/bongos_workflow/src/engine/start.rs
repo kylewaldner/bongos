@@ -40,31 +40,21 @@ impl WorkflowEngine {
                 (run, value)
             })
             .collect::<Vec<_>>();
-        let mut misread = self.misread.lock().unwrap_or_else(PoisonError::into_inner);
+        let misread = self.state().misread.clone();
         let mut refusing = sandbox_switch::refusing_runs(values, &misread);
-        *misread = refusing.misread;
-        drop(misread);
+        self.state().misread = refusing.misread;
         for warning in refusing.warnings {
             log::warn!("workflows: {warning}");
         }
-        refusing.runs.extend(
-            self.unplaced
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .iter()
-                .cloned(),
-        );
+        let unplaced = self.state().unplaced.clone();
+        refusing.runs.extend(unplaced);
         refusing.runs
     }
 
     /// [`Self::place_runs`] of the loaded runs whose project is not known yet, when there are any
     /// and the work tree is loaded.
     pub(super) fn place_unplaced(&self, cx: &App) {
-        let unplaced = self
-            .unplaced
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let unplaced = self.state().unplaced.clone();
         if unplaced.is_empty() {
             return;
         }
@@ -123,7 +113,8 @@ impl WorkflowEngine {
                 projects.insert(run.clone(), repo.clone());
             }
         }
-        let mut waiting = self.unplaced.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state();
+        let waiting = &mut state.unplaced;
         for run in placed.iter().map(|(run, _)| run).chain(&done) {
             waiting.remove(run);
         }
@@ -519,9 +510,8 @@ impl WorkflowEngine {
         if let Some(repo) = &task_dirs.repo {
             self.refuse_held(repo)?;
             let reason = self
+                .state()
                 .start_refusals
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
                 .get(&repo.location().id)
                 .cloned();
             if let Some(reason) = reason {
@@ -608,10 +598,7 @@ impl WorkflowEngine {
         if let Ok(run) = &result {
             // The hook is registered before the run's first node starts.
             if let Some(hook) = work_ahead {
-                self.work_ahead
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(run.clone(), hook);
+                self.state().work_ahead.insert(run.clone(), hook);
             }
             // Both registrations come before any event of the run is handed on.
             if let Some(reply) = reply.take() {
@@ -643,10 +630,7 @@ impl WorkflowEngine {
         }
         drop(task_dirs);
         if let (Ok(run), Some(pin)) = (&result, snapshot) {
-            self.pinned
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(run.clone(), pin);
+            self.state().pinned.insert(run.clone(), pin);
         }
         if let Ok(run) = &result {
             if let Err(reason) = self.start_documents_view(run, cx) {
