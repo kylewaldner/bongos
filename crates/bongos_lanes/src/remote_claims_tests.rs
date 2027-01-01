@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,9 +13,8 @@ use bongos_lanes_model::{
     ProgressLifecycle, TaskId, WaitReason,
 };
 use bongos_project_repo::{
-    AuthoritySystem, EngineEnvironment, Fresh, HandoffBundle, HandoffSide, LandingRoute,
-    LedgerAppend, LocalAuthority, Missing, RecordWrite, RefreshReport, SharedLocks, SharedState,
-    SharedWrites, StateError, Swapped, Versioned,
+    AuthoritySystem, EngineEnvironment, HandoffBundle, HandoffSide, LandingRoute, LocalAuthority,
+    Missing, RecordWrite, RefreshReport, SharedLocks, SharedState, SharedWrites, StateError,
 };
 use bongos_project_repo_model::authority::{
     AuthorityRecord, EngineId, Provenance, RecordKey, RetryPolicy, UnixSeconds,
@@ -23,7 +22,7 @@ use bongos_project_repo_model::authority::{
 use bongos_workflow::lifecycle::RefusalKind;
 use bongos_workflow::{Refusal, RunStatus};
 use futures::channel::oneshot;
-use gpui::{BackgroundExecutor, Task, TestAppContext};
+use gpui::{Task, TestAppContext};
 use parking_lot::Mutex;
 
 use crate::LaneTarget;
