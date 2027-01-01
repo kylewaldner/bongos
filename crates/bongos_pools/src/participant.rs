@@ -952,7 +952,7 @@ impl QueueWatch {
         // Each needs-you item owed is delivered once, then cleared; the swaps that failed on the
         // remote are settled again first, so the remote decides them.
         if let Some(pulls) = &self.pulls {
-            pulls.resettle_unsettled(&self.project, writer);
+            pulls.resettle_unsettled(&self.project, writer, cx);
         }
         match take_owed_needs_you(writer) {
             Ok(owed) => {
