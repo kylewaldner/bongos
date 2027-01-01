@@ -1514,7 +1514,7 @@ struct GiveBack {
 
 /// What a snapshot of the work of the run whose record is in `run_dir` must not hold: its
 /// documents view and the documents it wrote. Empty for a run the engine knows no directory of.
-pub(crate) fn snapshot_guard_of(run_dir: Option<&std::path::Path>) -> branch_sync::SnapshotGuard {
+pub fn snapshot_guard_of(run_dir: Option<&std::path::Path>) -> branch_sync::SnapshotGuard {
     run_dir
         .map(bongos_workflow::documents_view::snapshot_guard)
         .unwrap_or_default()
@@ -1523,7 +1523,7 @@ pub(crate) fn snapshot_guard_of(run_dir: Option<&std::path::Path>) -> branch_syn
 /// [`snapshot_guard_of`] for the last snapshot of the run `run`'s give-back. A run the engine
 /// knows no directory of guards no documents: that is logged, so a give-back that may carry a
 /// document the run wrote is never silent.
-pub(crate) fn give_back_guard(
+pub fn give_back_guard(
     run: &str,
     run_dir: Option<&std::path::Path>,
 ) -> branch_sync::SnapshotGuard {

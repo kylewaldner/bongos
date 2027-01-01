@@ -76,9 +76,9 @@ use bongos_workflow_model::FailureReason;
 use gpui::{App, AppContext as _, Task};
 use serde_json::{Value, json};
 
-use crate::accept_graph::file_at;
-use crate::read_modes::{location, read_only_repo};
-use crate::remote_claims::{ClaimClass, ClaimNotes, RemoteAuthority};
+use crate::hosted_support::{
+    ClaimClass, ClaimNotes, RemoteAuthority, file_at, location, read_only_repo,
+};
 
 mod give_back;
 mod hosted_hooks;
@@ -92,54 +92,40 @@ mod settings;
 mod view;
 mod writers;
 
-use self::give_back::{give_back, last_runs_of};
+pub use give_back::{give_back, last_runs_of};
 #[cfg(test)]
-pub(crate) use self::give_back::{
-    give_back_over, kept_halted, record_changed_over, write_changed_record, write_pause_on,
-};
+pub use give_back::{kept_halted, write_changed_record, write_pause_on};
+#[cfg(any(test, feature = "test-support"))]
+pub use give_back::{give_back_over, record_changed_over};
 pub use hosted_hooks::{
     ChangedRecordsHook, HealBudgetFactory, HealingProbe, HostedSettingsObserver, ItemGiveBack,
     ItemGiveBackFactory, ItemGiveBackRequest, PassHolds, PassHoldsFactory, PassHoldsRequest,
     PassQueueNames, PassQueuesFactory, PassTriggers, PassTriggersFactory, PassTriggersRequest,
     PassWatchFactory, PassWatchRules, RunnerPreflight, RunnerVerify, StopSinkFactory,
-    StopTriggersFactory, changed_records_on, heal_budget, heal_in_flight, last_hosted_settings,
-    on_hosted_settings, set_changed_records, set_heal_budget, set_healing_probe,
-    set_item_give_back, set_pass_holds, set_pass_queues, set_pass_triggers, set_pass_watch,
-    set_runner_preflight, set_runner_verify, set_stop_sink, set_stop_triggers, stop_sink,
-    stop_triggers, task_facts,
+    StopTriggersFactory, changed_records_on, heal_budget, heal_in_flight, hosted_settings_read,
+    item_give_back_hook, last_hosted_settings, on_hosted_settings, pass_holds_hook,
+    pass_queues_hook, pass_triggers_hook, pass_watch_hook, preflight_hook, set_changed_records,
+    set_heal_budget, set_healing_probe, set_item_give_back, set_pass_holds, set_pass_queues,
+    set_pass_triggers, set_pass_watch, set_runner_preflight, set_runner_verify, set_stop_sink,
+    set_stop_triggers, stop_sink, stop_triggers, task_facts, verify_hook, watch_once,
 };
-pub(crate) use hosted_hooks::{HostedHooks, hosted_settings_read};
+pub use job_setup::{cache_key, preflight, prepare, verify_job, warm};
 #[cfg(test)]
-pub(crate) use job_setup::{VERIFY_SANDBOX_PROBE, runner_checks, verify_alerts};
-use job_setup::{cache_key, verify_job, warm};
-pub(crate) use job_setup::{preflight, prepare};
-pub(crate) use job_verbs::*;
-pub use job_verbs::{
-    clear_pause_from_window, evidence_from_window, release_from_window, run_is_live,
-};
-pub(crate) use pass::*;
-pub(crate) use pass_queues::*;
-pub use pass_seams::workflow_repository;
-pub(crate) use pass_seams::*;
-pub use plan::{
-    PlanBuildError, api_limits, fan_cap, held_read, held_view_of, live_counts, load, load_at,
-    max_pause_minutes, plan_from_files, planned_kinds, read_status_records,
-};
-pub(crate) use plan::{fix_items_in, read_records_with_status};
+pub use job_setup::{VERIFY_SANDBOX_PROBE, runner_checks, verify_alerts};
+pub use job_verbs::{cancel_check, claim_firing_verb, clear_pause, clear_pause_from_window, clear_pause_on, evidence_from_window, evidence_read, healing, payload_acted, pick_under_budget, planned_pick, read_evidence, release_from_window, release_halted_on, release_task, run_is_live, run_live_answer, state_is_live};
+pub use pass::{AfterPass, alerts_after_pass, AlertSyncCx, dispatch, sync_alert_record, with_fix_lines};
+pub use pass_queues::{assignment_item, free_fix_item, graph_with_verdicts, hosted_explain, HostedQueues, queue_fixes, QueueView};
+pub use pass_seams::{ambient_actions_options, CodeRefs, ended_items_of, fix_items_of, health_step, HostHealth, HostMerged, HostSeams, HostWarm, HostWatch, PassState, records_of, watchers_step, workflow_repository};
+pub use plan::{api_limits, fan_cap, fix_items_in, held_read, held_view_of, live_counts, load, load_at, max_pause_minutes, plan_from_files, PlanBuildError, planned_kinds, read_records_with_status, read_status_records};
 #[cfg(test)]
-pub(crate) use plan::{
-    profiles_at, project_workflow_hashes, remote_records_with_status, status_task_keys,
-};
-pub use settings::{PlanSettings, job_budget, plan_settings, plan_settings_async};
-pub(crate) use settings::{
-    fan_out_of, hosted_read_async, hosted_settings_readable, hosted_settings_shown,
-    job_budget_async, watch_hosted_settings,
-};
+pub use plan::{project_workflow_hashes, remote_records_with_status, status_task_keys};
+#[cfg(any(test, feature = "test-support"))]
+pub use plan::{profiles_at};
+pub use settings::{fan_out_of, hosted_read_async, hosted_settings_readable, hosted_settings_shown, job_budget, job_budget_async, plan_settings, plan_settings_async, PlanSettings, watch_hosted_settings};
 #[cfg(test)]
-pub(crate) use settings::{settings_of_file, settings_of_file_placed, spread_limit_of};
-pub(crate) use view::*;
-pub use view::{HostedView, read_hosted_view};
-pub(crate) use writers::*;
+pub use settings::{settings_of_file, settings_of_file_placed, spread_limit_of};
+pub use view::{desktop_hosted_view, hosted_view, hosted_view_of, hosted_view_with, HostedView, lane_runs_listed, plan_waits, read_hosted_view, warm_runs_listed};
+pub use writers::{begin_evidence, begin_write, evidence_input, evidence_now, EVIDENCE_OFF, evidence_source_of, evidence_write, EvidenceFlight, EvidenceSource, FORCED_EVIDENCE_WAITS, GiveBackEvidence, kind_of_engine, process_evidence_writer, progress, run_write, SharedEvidence, SharedWriter, unix_now};
 
 /// The namespace of the host command and the name of the read mode.
 pub const GITHUB_NAMESPACE: &str = "github";
@@ -148,7 +134,7 @@ pub const GITHUB_NAMESPACE: &str = "github";
 pub const GITHUB_OFF: &str = "GitHub-hosted lanes are off (github_lanes.enabled)";
 
 /// The file of the hosted settings, inside [`DEFINITIONS_DIR`].
-const HOSTED_FILE: &str = "github/github.toml";
+pub const HOSTED_FILE: &str = "github/github.toml";
 
 /// Serves the host command and the read mode `github`.
 pub fn register(cx: &mut App) {
@@ -158,11 +144,11 @@ pub fn register(cx: &mut App) {
 }
 
 /// The folder of `definitions/` that holds the hosted settings.
-pub(crate) const HOSTED_FOLDER: &str = "github";
+pub const HOSTED_FOLDER: &str = "github";
 
 /// The problems of one file of the `github` folder (`path` relative to `definitions/`): the
 /// hosted settings must parse and validate, each problem with its line. Other files are not read.
-pub(crate) fn validate_hosted_folder(path: &std::path::Path, text: &str) -> Vec<Problem> {
+pub fn validate_hosted_folder(path: &std::path::Path, text: &str) -> Vec<Problem> {
     let shown = path.to_string_lossy().replace('\\', "/");
     if shown != HOSTED_FILE {
         return Vec::new();
@@ -179,7 +165,7 @@ pub(crate) fn validate_hosted_folder(path: &std::path::Path, text: &str) -> Vec<
     }
 }
 
-fn run_reporting(cx: &App) -> bool {
+pub fn run_reporting(cx: &App) -> bool {
     GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.run_reporting)
 }
 
@@ -207,7 +193,7 @@ pub async fn in_transaction(repo: &ProjectRepo) -> bool {
 }
 
 /// The project file's path in the repository.
-fn project_file_path() -> String {
+pub fn project_file_path() -> String {
     format!("{DEFINITIONS_DIR}/{PROJECT_FILE}")
 }
 
@@ -250,7 +236,7 @@ mod tests {
 
 /// Tells the observers what a read gave, unless it failed: a failed read keeps the last good
 /// settings (an unreadable `github.toml` never empties the engine-only secrets).
-pub(crate) fn hosted_settings_read_kept(
+pub fn hosted_settings_read_kept(
     project: &str,
     read: Option<Option<HostedSettings>>,
     cx: &mut App,
@@ -270,13 +256,13 @@ pub const QUEUES_DEFINITIONS_FILE: &str = "queues/queues.toml";
 pub const POOLS_DEFINITIONS_FILE: &str = "pools/pools.toml";
 
 /// The text of the triggers file at `commit`; empty when there is none or it cannot be read.
-async fn triggers_text_at(repo: &ProjectRepo, commit: &str) -> String {
+pub async fn triggers_text_at(repo: &ProjectRepo, commit: &str) -> String {
     definitions_text_at(repo, commit, TRIGGERS_DEFINITIONS_FILE).await
 }
 
 /// The text of the definitions file `file` (relative to [`DEFINITIONS_DIR`]) at `commit`; empty
 /// when there is none or it cannot be read.
-async fn definitions_text_at(repo: &ProjectRepo, commit: &str, file: &str) -> String {
+pub async fn definitions_text_at(repo: &ProjectRepo, commit: &str, file: &str) -> String {
     let path = format!("{DEFINITIONS_DIR}/{file}");
     file_at(repo, commit, &path)
         .await
@@ -290,7 +276,7 @@ const WATCHERS_FOLDER: &str = "watchers";
 
 /// Every file under `watchers/` at `commit`, text by path relative to [`DEFINITIONS_DIR`] (as the
 /// watcher host reads them at its verified commit).
-pub(crate) async fn watcher_files_at(
+pub async fn watcher_files_at(
     repo: &ProjectRepo,
     commit: &str,
 ) -> Result<BTreeMap<String, String>, String> {
@@ -350,7 +336,7 @@ pub fn push_branches(triggers_text: &str) -> Vec<bongos_hosted_model::plan::Push
 }
 
 /// The paths of `repository`'s clone that a restored keyed cache holds; a refused path is logged.
-fn lane_clone_keep(plan: &HostedPlan, repository: &str) -> Vec<String> {
+pub fn lane_clone_keep(plan: &HostedPlan, repository: &str) -> Vec<String> {
     let (kept, refused) = clone_keep_report(plan, repository);
     for (path, reason) in refused {
         log::warn!("github: cache path {path:?} of repository {repository} is not kept: {reason}");
@@ -360,7 +346,7 @@ fn lane_clone_keep(plan: &HostedPlan, repository: &str) -> Vec<String> {
 
 /// The last run of a task as the give-back read it: what its stop facts are made of.
 #[derive(Clone)]
-pub(crate) struct LastRunRead {
+pub struct LastRunRead {
     pub run: String,
     pub workflow: String,
     pub state: bongos_workflow_model::record::RunState,
@@ -372,7 +358,7 @@ pub(crate) struct LastRunRead {
 /// limit, a stall, an overrun). With `tests` (the job's scrub, given with
 /// `github_lanes.run_reporting` on) the facts list the failing tests of the run's checks nodes,
 /// each line scrubbed; without it they list none, so a name is never filed unscrubbed.
-pub(crate) fn stop_facts_of(
+pub fn stop_facts_of(
     task: &str,
     last: &LastRunRead,
     tests: Option<&Scrub>,
@@ -444,12 +430,12 @@ pub fn run_stop_facts(run: &str, cx: &App) -> Option<bongos_hosted_model::healin
 /// The scrub the failing tests of a stop are filed through: the job's, with
 /// `github_lanes.run_reporting` on; `None` while it is off or before `github prepare` set the
 /// scrub source, and then no test is filed.
-fn tests_scrub(cx: &App) -> Option<Scrub> {
+pub fn tests_scrub(cx: &App) -> Option<Scrub> {
     tests_scrub_of(run_reporting(cx), process_scrub)
 }
 
 /// [`tests_scrub`] with the setting `reporting` and the job's `scrub`, asked for only when on.
-pub(crate) fn tests_scrub_of(
+pub fn tests_scrub_of(
     reporting: bool,
     scrub: impl FnOnce() -> Result<Scrub, String>,
 ) -> Option<Scrub> {
@@ -461,7 +447,7 @@ pub(crate) fn tests_scrub_of(
 /// `github prepare` sets it from the hosted plan it loads (the same settings it gives the
 /// engine-only secrets from), so a tick never loads the plan.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct EvidenceScrubSource {
+pub struct EvidenceScrubSource {
     /// The variables whose values are secrets, in no order.
     pub secret_names: BTreeSet<String>,
     /// The project repository's slug, from the checkout's `origin`; `None` without one.
@@ -480,7 +466,7 @@ impl EvidenceScrubSource {
     /// token), and the variables the Actions
     /// API is called with; the project repository (`project_repository`, from `origin`) and the
     /// code repositories of `plan`.
-    pub(crate) fn of(
+    pub fn of(
         hosted: &HostedSettings,
         plan: &HostedPlan,
         project_repository: Option<&RepoRef>,
@@ -524,7 +510,7 @@ impl EvidenceScrubSource {
     /// The scrub of the secret values `value` gives for the names (the job's environment). The
     /// project repository is the `origin` slug, else the URL `value` gives for the project
     /// repository variable, else it goes unscrubbed.
-    pub(crate) fn scrub(&self, value: impl Fn(&str) -> Option<String>) -> Scrub {
+    pub fn scrub(&self, value: impl Fn(&str) -> Option<String>) -> Scrub {
         let secrets: Vec<String> = self
             .secret_names
             .iter()
@@ -557,7 +543,7 @@ fn process_scrub_source() -> &'static std::sync::Mutex<Option<EvidenceScrubSourc
     SOURCE.get_or_init(Default::default)
 }
 
-fn set_process_scrub_source(source: EvidenceScrubSource) {
+pub fn set_process_scrub_source(source: EvidenceScrubSource) {
     *process_scrub_source()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(source);
@@ -565,12 +551,12 @@ fn set_process_scrub_source(source: EvidenceScrubSource) {
 
 /// Why no evidence is written before `github prepare` set the scrub source: a record is never
 /// written unscrubbed.
-pub(crate) const EVIDENCE_UNSCRUBBED: &str =
+pub const EVIDENCE_UNSCRUBBED: &str =
     "the evidence scrub is not set up (github prepare has not run): no evidence written";
 
 /// The scrub of `source` with the values `value` gives (the job's environment); refused while
 /// there is no source, so no record is ever built without the job's secrets to scrub.
-pub(crate) fn scrub_of(
+pub fn scrub_of(
     source: Option<&EvidenceScrubSource>,
     value: impl Fn(&str) -> Option<String>,
 ) -> Result<Scrub, String> {
@@ -580,7 +566,7 @@ pub(crate) fn scrub_of(
 }
 
 /// The scrub of this process's job: its source, with the values of the job's environment.
-pub(crate) fn process_scrub() -> Result<Scrub, String> {
+pub fn process_scrub() -> Result<Scrub, String> {
     scrub_of(
         process_scrub_source()
             .lock()
@@ -593,8 +579,8 @@ pub(crate) fn process_scrub() -> Result<Scrub, String> {
 /// Lays `results` (the results the tasks' remote records carry, by task id) over `tree`, each
 /// replacing the result the tree holds, and loads `lanes`' graph again when any changed. Returns
 /// how many changed.
-pub(crate) fn with_record_results(
-    lanes: &mut crate::read_modes::Loaded,
+pub fn with_record_results(
+    lanes: &mut crate::hosted_support::LoadedLanes,
     tree: &mut bongos_work_model::store::WorkTree,
     results: &BTreeMap<String, bongos_work_model::TaskResult>,
 ) -> usize {
@@ -622,7 +608,7 @@ pub(crate) fn with_record_results(
     if changed > 0
         && let Some(project) = tree.projects.first()
     {
-        let live = crate::host::live_facts_on_disk(tree);
+        let live = crate::hosted_support::live_facts_on_disk(tree);
         if let Some(graph) = bongos_lanes_model::from_work_tree(tree, &project.slug, &live) {
             lanes.graph = graph;
         }
@@ -632,7 +618,7 @@ pub(crate) fn with_record_results(
 
 /// The link of every listed branch, by its placement request and index: its job's log link, or its
 /// round's run link until the job is listed.
-pub(crate) fn branch_links(
+pub fn branch_links(
     progress: &[(bongos_lanes_model::LaneId, Progress)],
 ) -> BTreeMap<(String, u32), String> {
     progress
@@ -653,7 +639,7 @@ pub(crate) fn branch_links(
 
 /// The branches whose hosted job was lost and given another round, by request and index: the
 /// round they run in again, `None` while they wait for it.
-pub(crate) fn branch_retries(
+pub fn branch_retries(
     progress: &[(bongos_lanes_model::LaneId, Progress)],
 ) -> BTreeMap<(String, u32), Option<u32>> {
     use bongos_lanes_model::BranchState;
@@ -691,7 +677,7 @@ impl HostedViews {
 
 impl HostedView {
     /// The live jobs per cap.
-    pub fn caps(&self) -> &[crate::lanes_rows::CapUsage] {
+    pub fn caps(&self) -> &[crate::hosted_support::CapUsage] {
         &self.caps
     }
 
@@ -701,7 +687,7 @@ impl HostedView {
     }
 
     /// The held tasks, each with the claim on its ref.
-    pub fn held(&self) -> &[(String, crate::remote_claims::TaskClaim)] {
+    pub fn held(&self) -> &[(String, crate::hosted_support::TaskClaim)] {
         &self.held
     }
 
@@ -714,7 +700,7 @@ impl HostedView {
 /// Replaces `project`'s hosted view in one update. The Runs panel's globals hold the union over
 /// every project's view.
 pub fn publish_hosted_view(project: &str, view: HostedView, cx: &mut App) {
-    crate::lanes_rows::HostedHalted::set(view.halted.clone(), cx);
+    crate::hosted_support::HostedHalted::set(view.halted.clone(), cx);
     let mut views = cx.try_global::<HostedViews>().cloned().unwrap_or_default();
     views.0.insert(project.to_string(), view);
     let mut infos = BTreeMap::new();
@@ -733,7 +719,7 @@ pub fn publish_hosted_view(project: &str, view: HostedView, cx: &mut App) {
 
 /// The limit of each probe of the agent CLI in the verify job's tries: a first start right after
 /// the install can be slow, so each try waits longer than the one before.
-const AGENT_PROBE_TRIES: [std::time::Duration; 3] = [
+pub const AGENT_PROBE_TRIES: [std::time::Duration; 3] = [
     std::time::Duration::from_secs(10),
     std::time::Duration::from_secs(20),
     std::time::Duration::from_secs(40),
@@ -741,7 +727,7 @@ const AGENT_PROBE_TRIES: [std::time::Duration; 3] = [
 
 /// Reads the agent's health for the verify job: probes, and when the CLI did not answer
 /// `--version`, probes again with the next (longer) limit of `tries`.
-pub(crate) async fn agent_check(
+pub async fn agent_check(
     tries: &[std::time::Duration],
     cx: &mut gpui::AsyncApp,
 ) -> Result<String, String> {
@@ -761,7 +747,7 @@ pub(crate) async fn agent_check(
 }
 
 /// The runner checks of a verify job, each run before the job's checks are read.
-pub(crate) struct RanChecks {
+pub struct RanChecks {
     sandbox: Result<String, String>,
     agent: Result<String, String>,
     clones: BTreeMap<String, Result<String, FailureReason>>,
@@ -1026,7 +1012,7 @@ async fn run(
 
 /// The hosted settings' `timing.push_interval_minutes` of `repo` at `commit`; the default when
 /// there is no hosted settings file or it cannot be read.
-pub(crate) async fn push_interval_minutes(repo: &ProjectRepo, commit: &str) -> u32 {
+pub async fn push_interval_minutes(repo: &ProjectRepo, commit: &str) -> u32 {
     let hosted_path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
     let read = match file_at(repo, commit, &hosted_path).await {
         Ok(Some(text)) => HostedSettings::parse(&text).ok(),

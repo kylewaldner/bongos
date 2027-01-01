@@ -44,7 +44,7 @@ pub(super) fn runs_of_lane(
 /// `github healing`: whether a heal for the run of the payload's `kind`'s lane is in flight, as
 /// the healing probe ([`set_healing_probe`]) says. While self-healing is off, with no probe set or
 /// with no run on the lane, the answer is no.
-pub(super) fn healing(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+pub fn healing(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
     let kind = payload["kind"].as_str().map(str::to_string);
     cx.spawn(async move |cx| {
         let enabled = hosted_settings_shown(&repo, hosted_read_async(&cx))
@@ -60,7 +60,7 @@ pub(super) fn healing(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<R
             .with_context(|| format!("{kind} is not a lane kind"))?;
         let read = match repo
             .state()
-            .map(|state| state.read(crate::read_modes::read_pick_state))
+            .map(|state| state.read(crate::hosted_support::read_pick_state))
         {
             Some(read) => read?,
             None => return Ok(healing_answer(false)),
@@ -76,7 +76,7 @@ pub(super) fn healing(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<R
 
 /// Reads `hosted/evidence-<run>` fresh from the remote: its text, or `None` when no engine
 /// pushed one.
-pub(crate) async fn read_evidence(
+pub async fn read_evidence(
     state: &dyn bongos_project_repo::SharedState,
     run: &str,
 ) -> Result<Option<String>, String> {
@@ -91,12 +91,12 @@ pub(crate) async fn read_evidence(
 
 /// `github evidence`: the evidence record of the payload's `run`, read fresh from the remote
 /// whichever engine wrote it. The answer's message is `{"found": <bool>, "record": <text>}`.
-pub(super) fn evidence_read(
+pub fn evidence_read(
     repo: ProjectRepo,
     payload: Value,
     cx: &mut App,
 ) -> Task<Result<Value>> {
-    let remote = crate::host::remote_authority(&repo, cx);
+    let remote = crate::hosted_support::remote_authority(&repo, cx);
     let run = payload["run"].as_str().map(str::to_string);
     cx.spawn(async move |_| {
         let run = run.ok_or_else(|| anyhow!("github evidence names no run"))?;
@@ -143,7 +143,7 @@ pub fn evidence_from_window(
 /// Deletes `hosted/pause` at the version read and writes `hosted/pause-cleared` (the pause and
 /// `acted`, who cleared it) at the version read, in one swap: the answer's text, or why nothing
 /// was written. No pause is a no-op that says so.
-pub(crate) async fn clear_pause_on(
+pub async fn clear_pause_on(
     state: &dyn bongos_project_repo::SharedState,
     acted: bongos_hosted_model::acted::ActedBy,
 ) -> Result<String, String> {
@@ -192,19 +192,19 @@ pub(crate) async fn clear_pause_on(
     Ok("the recorded pause is cleared\n".to_string())
 }
 
-/// Releases `task`, kept halted, on `state` as `acted` ([`crate::remote_claims::release_halted`]):
+/// Releases `task`, kept halted, on `state` as `acted` ([`crate::hosted_support::release_halted`]):
 /// the answer's text, or why nothing was written.
-pub(crate) async fn release_halted_on(
+pub async fn release_halted_on(
     state: &dyn bongos_project_repo::SharedState,
     task: &str,
     acted: bongos_hosted_model::acted::ActedBy,
 ) -> Result<String, String> {
     let task = bongos_lanes_model::TaskId::new(task.to_string());
-    match crate::remote_claims::release_halted(state, &task, acted).await {
-        Ok(crate::remote_claims::HaltedRelease::Released) => Ok(format!(
+    match crate::hosted_support::release_halted(state, &task, acted).await {
+        Ok(crate::hosted_support::HaltedRelease::Released) => Ok(format!(
             "task {task} is released; a lane takes it as any released task\n"
         )),
-        Ok(crate::remote_claims::HaltedRelease::Refused(why)) => Err(why),
+        Ok(crate::hosted_support::HaltedRelease::Refused(why)) => Err(why),
         Err(error) => Err(format!("task {task} was not released: {error}")),
     }
 }
@@ -218,7 +218,7 @@ pub(super) fn remote_write(
     + Send
     + 'static,
 ) -> Task<Result<Value>> {
-    let remote = crate::host::remote_authority(&repo, cx);
+    let remote = crate::hosted_support::remote_authority(&repo, cx);
     cx.spawn(async move |_| {
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
@@ -247,7 +247,7 @@ pub(super) fn remote_write(
 
 /// `github release`: releases the payload's `task`, kept halted, for a lane to take, recording
 /// who released it.
-pub(super) fn release_task(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+pub fn release_task(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
     let Some(task) = payload["task"].as_str().map(str::to_string) else {
         return Task::ready(Err(anyhow!("github release names no task")));
     };
@@ -269,7 +269,7 @@ pub fn release_from_window(
 
 /// Who a `github clear-pause` or `github release` payload says acted, at `now`: its `actor` and
 /// `reason`; a payload without them (an older command line) is the command line, with no reason.
-pub(crate) fn payload_acted(payload: &Value, now: u64) -> bongos_hosted_model::acted::ActedBy {
+pub fn payload_acted(payload: &Value, now: u64) -> bongos_hosted_model::acted::ActedBy {
     let actor = serde_json::from_value(payload["actor"].clone())
         .unwrap_or(bongos_hosted_model::acted::Actor::CommandLine);
     bongos_hosted_model::acted::ActedBy {
@@ -280,7 +280,7 @@ pub(crate) fn payload_acted(payload: &Value, now: u64) -> bongos_hosted_model::a
 }
 
 /// `github clear-pause`: deletes the recorded pause of the hosted lanes, recording who cleared it.
-pub(super) fn clear_pause(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+pub fn clear_pause(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
     clear_pause_from_window(repo, payload_acted(&payload, unix_now()), cx)
 }
 
@@ -298,7 +298,7 @@ pub fn clear_pause_from_window(
 
 /// Whether a run with `state` is live: the engine holds it and it has not ended, as
 /// `run_failure` reads the state. A run the engine does not know (`None`) is not live.
-pub(crate) fn state_is_live(state: Option<&bongos_workflow_model::record::RunState>) -> bool {
+pub fn state_is_live(state: Option<&bongos_workflow_model::record::RunState>) -> bool {
     state.is_some_and(|state| state.ended.is_none())
 }
 
@@ -312,18 +312,18 @@ pub fn run_is_live(run: &str, cx: &App) -> bool {
 }
 
 /// The answer of `github run-live`: the message is `{"live": <bool>}`.
-pub(super) fn run_live_answer(run: &str, cx: &App) -> Value {
+pub fn run_live_answer(run: &str, cx: &App) -> Value {
     json!({ "message": json!({ "live": run_is_live(run, cx) }).to_string() })
 }
 
 /// `github cancel-check`: whether `hosted/cancel-<run id>` of this job's hosted run exists, read
 /// fresh from the remote. The answer's message is `{"cancel": <bool>}`. When it exists, the fans
-/// this job placed are ended too ([`crate::fan_seam::FanSeam::cancel_all_now`]); what of that
+/// this job placed are ended too ([`crate::hosted_support::FanSeam::cancel_all_now`]); what of that
 /// failed is logged and tried again by the next check.
-pub(super) fn cancel_check(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
-    let remote = crate::host::remote_authority(&repo, cx);
+pub fn cancel_check(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
+    let remote = crate::hosted_support::remote_authority(&repo, cx);
     let run = HostedRun::from_env();
-    let seam = crate::fan_seam::installed(cx);
+    let seam = crate::hosted_support::installed_fan_seam(cx);
     cx.spawn(async move |_| {
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
@@ -362,12 +362,12 @@ pub(super) fn cancel_check(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value
 /// swap for this job's engine and run. The answer's message is `{"claimed": <bool>, "trigger":
 /// <name or null>, "inputs": <the firing's stored inputs>, "why": <text or null>}`; a claim another job won (or a record already gone) is
 /// an answer, not an error. The caller fires the trigger when it holds the claim.
-pub(super) fn claim_firing_verb(
+pub fn claim_firing_verb(
     repo: ProjectRepo,
     payload: Value,
     cx: &mut App,
 ) -> Task<Result<Value>> {
-    let remote = crate::host::remote_authority(&repo, cx);
+    let remote = crate::hosted_support::remote_authority(&repo, cx);
     let run = HostedRun::from_env();
     let id = payload["firing"].as_str().map(str::to_string);
     cx.spawn(async move |_| {
@@ -418,7 +418,7 @@ pub(super) fn claim_firing_verb(
 
 /// The unit the pass planned for this job's slot, as a job under the job budget takes it. With the
 /// budget off nothing is read and the plan is ignored. A record that cannot be read gives no pick.
-pub(crate) fn pick_under_budget(
+pub fn pick_under_budget(
     budget: bool,
     store: &dyn PassStore,
     engine: &str,
@@ -430,13 +430,13 @@ pub(crate) fn pick_under_budget(
 
 /// `github planned-pick`: reads the pick of this job's start in the pass record (`hosted/pass`,
 /// read fresh from the remote) and hands it to the lane before its start, to the pick and every
-/// pick extension ([`crate::PlannedPick`]). The answer's message is `{"pick": <id or null>}`;
+/// pick extension ([`crate::hosted_support::PlannedPick`]). The answer's message is `{"pick": <id or null>}`;
 /// every failure, a missing record and the job budget being off answer no pick, which leaves the
 /// lane taking work as it did before.
-pub(super) fn planned_pick(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
+pub fn planned_pick(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
     let budget = job_budget(cx);
     let remote = if budget {
-        crate::host::remote_authority(&repo, cx).ok().flatten()
+        crate::hosted_support::remote_authority(&repo, cx).ok().flatten()
     } else {
         None
     };
@@ -456,7 +456,7 @@ pub(super) fn planned_pick(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value
             }
             None => None,
         };
-        cx.update(|cx| crate::PlannedPick::set(pick.clone(), cx));
+        cx.update(|cx| crate::hosted_support::PlannedPick::set(pick.clone(), cx));
         Ok(json!({ "message": json!({ "pick": pick }).to_string() }))
     })
 }

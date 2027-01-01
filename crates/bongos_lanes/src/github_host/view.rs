@@ -4,23 +4,23 @@ use super::*;
 /// hosted lanes take nothing, the held tasks, the hosted runs, and where it was read.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct HostedView {
-    pub(crate) caps: Vec<crate::lanes_rows::CapUsage>,
+    pub caps: Vec<crate::hosted_support::CapUsage>,
     /// The halted tasks holding no lane, from the records the view already read.
-    pub(crate) halted: bongos_hosted::alert_needs::HeldRead,
-    pub(crate) waits: Vec<crate::dry_run::HostedWait>,
-    pub(crate) held: Vec<(String, crate::remote_claims::TaskClaim)>,
-    pub(crate) runs: BTreeMap<String, (String, Option<String>)>,
+    pub halted: bongos_hosted::alert_needs::HeldRead,
+    pub waits: Vec<crate::hosted_support::HostedWait>,
+    pub held: Vec<(String, crate::hosted_support::TaskClaim)>,
+    pub runs: BTreeMap<String, (String, Option<String>)>,
     /// The progress the lane refs among the records carry, by lane.
-    pub(crate) progress: Vec<(bongos_lanes_model::LaneId, Progress)>,
+    pub progress: Vec<(bongos_lanes_model::LaneId, Progress)>,
     /// Where the records were read; `None` for a pass, which reads them live.
-    pub(crate) provenance: Option<Provenance>,
+    pub provenance: Option<Provenance>,
 }
 
 /// The view of one pass, from what the pass saw: its records and the lane runs it listed, with
 /// the warm runs `warm_runs` (empty for a plan with no warm profile).
 ///
 /// Under the job budget (`budget`) the cap waits are the plan's own ([`plan_waits`]).
-pub(crate) fn hosted_view(
+pub fn hosted_view(
     report: &bongos_hosted::dispatch::PassReport,
     warm_runs: &[bongos_forge::RunInfo],
     settings: &HostedSettings,
@@ -43,10 +43,10 @@ pub(crate) fn hosted_view(
 
 /// The cap waits a fair plan's `waits` stand for: a full kind or the lanes' room reads as a full
 /// cap, a full fan-out as the fan cap, once each, in the plan's order.
-pub(crate) fn plan_waits(
+pub fn plan_waits(
     waits: &[bongos_hosted_model::dispatch::Wait],
-) -> Vec<crate::dry_run::HostedWait> {
-    use crate::dry_run::HostedWait;
+) -> Vec<crate::hosted_support::HostedWait> {
+    use crate::hosted_support::HostedWait;
     use bongos_hosted_model::dispatch::WaitReason;
     let mut out: Vec<HostedWait> = Vec::new();
     for wait in waits {
@@ -72,7 +72,7 @@ const DESKTOP_RUNS_LIMIT: u32 = 50;
 /// The runs of the warm workflow on `slug`, each with its `workflow` set to
 /// [`bongos_hosted::warm_pass::WARM_WORKFLOW`] so the view tells them from the lane runs; a
 /// failed listing is logged and counts none.
-pub(crate) fn warm_runs_listed(
+pub fn warm_runs_listed(
     forge: &dyn bongos_forge::Forge,
     call: &CallOptions,
     slug: &RepoRef,
@@ -92,7 +92,7 @@ pub(crate) fn warm_runs_listed(
 
 /// The runs of every hosted kind's lane workflow on `slug`, and of the warm workflow when `warm`
 /// (the plan has a warm profile), or the first lane listing's error.
-pub(crate) fn lane_runs_listed(
+pub fn lane_runs_listed(
     forge: &dyn bongos_forge::Forge,
     call: &CallOptions,
     slug: &RepoRef,
@@ -116,7 +116,7 @@ pub(crate) fn lane_runs_listed(
 /// The view a desktop shows from a fresh remote read: the tasks' records, the lane workflows'
 /// runs (or why they could not be listed, which leaves the caps unknown and names no full cap),
 /// and where the records were read.
-pub(crate) fn desktop_hosted_view<'a>(
+pub fn desktop_hosted_view<'a>(
     records: impl IntoIterator<Item = (&'a RecordKey, &'a str)>,
     runs: Result<Vec<bongos_forge::RunInfo>, String>,
     settings: &HostedSettings,
@@ -131,8 +131,8 @@ pub(crate) fn desktop_hosted_view<'a>(
         view.waits.retain(|wait| {
             !matches!(
                 wait,
-                crate::dry_run::HostedWait::CapFull { .. }
-                    | crate::dry_run::HostedWait::FanCapFull { .. }
+                crate::hosted_support::HostedWait::CapFull { .. }
+                    | crate::hosted_support::HostedWait::FanCapFull { .. }
             )
         });
     }
@@ -147,11 +147,11 @@ pub(crate) fn desktop_hosted_view<'a>(
 /// calls block, so it runs on a background thread.
 pub async fn read_hosted_view(repo: &ProjectRepo, settings: PlanSettings) -> Result<HostedView> {
     let loaded = load(repo, true, settings).await?;
-    let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
+    let (lanes, _tree) = crate::hosted_support::load_with_tree(repo.location(), usize::MAX).await?;
     let keys: Vec<RecordKey> = lanes
         .graph
         .walk()
-        .filter_map(|task| crate::remote_claims::task_key(&task.id).ok())
+        .filter_map(|task| crate::hosted_support::task_key(&task.id).ok())
         .collect();
     let records =
         read_records_with_status(repo, keys, &planned_kinds(&loaded), fan_cap(&loaded), false)
@@ -194,7 +194,7 @@ pub async fn read_hosted_view(repo: &ProjectRepo, settings: PlanSettings) -> Res
 
 /// The view of `records` (each key with its body) and the runs `runs`: the lane runs, and the
 /// warm runs as [`warm_runs_listed`] gives them (their `workflow` the warm workflow's file).
-pub(crate) fn hosted_view_of<'a>(
+pub fn hosted_view_of<'a>(
     records: impl IntoIterator<Item = (&'a RecordKey, &'a str)>,
     runs: &[bongos_forge::RunInfo],
     settings: &HostedSettings,
@@ -205,15 +205,15 @@ pub(crate) fn hosted_view_of<'a>(
 
 /// [`hosted_view_of`], with the plan's waits (`plan`) taking the place of the cap waits it works
 /// out itself.
-pub(crate) fn hosted_view_with<'a>(
+pub fn hosted_view_with<'a>(
     records: impl IntoIterator<Item = (&'a RecordKey, &'a str)>,
     runs: &[bongos_forge::RunInfo],
     settings: &HostedSettings,
     kinds: &[String],
     plan: Option<&[bongos_hosted_model::dispatch::Wait]>,
 ) -> HostedView {
-    use crate::dry_run::HostedWait;
-    use crate::lanes_rows::{CapUsage, HOSTED_PLACE};
+    use crate::hosted_support::HostedWait;
+    use crate::hosted_support::{CapUsage, HOSTED_PLACE};
 
     let (warm_runs, lane_runs): (Vec<bongos_forge::RunInfo>, Vec<bongos_forge::RunInfo>) = runs
         .iter()
@@ -329,7 +329,7 @@ pub(crate) fn hosted_view_with<'a>(
         if let RecordKey::Lane { lane, .. } = key {
             if let (Some(lane), Ok(claim)) = (
                 bongos_lanes_model::LaneId::parse(lane),
-                toml::from_str::<crate::remote_claims::LaneClaim>(body),
+                toml::from_str::<crate::hosted_support::LaneClaim>(body),
             ) && let Some(lane_progress) = claim.progress
             {
                 progress.push((lane, lane_progress));
@@ -339,7 +339,7 @@ pub(crate) fn hosted_view_with<'a>(
         let RecordKey::Task(task) = key else {
             continue;
         };
-        let Ok(claim) = toml::from_str::<crate::remote_claims::TaskClaim>(body) else {
+        let Ok(claim) = toml::from_str::<crate::hosted_support::TaskClaim>(body) else {
             continue;
         };
         // The ending the note names (a held task reads as its fix queued); only while

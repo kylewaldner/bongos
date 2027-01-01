@@ -3,20 +3,20 @@ use super::*;
 /// The shared state of the remote authority as the dispatcher pass uses it, and the refs of the
 /// declared code repositories (for the fans step). Each call blocks the pass's own thread on the
 /// store's task.
-pub(crate) struct PassState {
-    pub(crate) state: std::sync::Arc<dyn bongos_project_repo::SharedState>,
+pub struct PassState {
+    pub state: std::sync::Arc<dyn bongos_project_repo::SharedState>,
     /// The code repositories whose refs the pass may delete; `None` deletes none.
-    pub(crate) code: Option<CodeRefs>,
+    pub code: Option<CodeRefs>,
 }
 
 /// The declared code repositories as the fans step reaches their refs: by `git ls-remote` and
 /// `git push` through `SafeGit`, each with its token from this process's environment.
 #[derive(Clone)]
-pub(crate) struct CodeRefs {
-    pub(crate) repositories: Vec<Repository>,
-    pub(crate) state_dir: std::path::PathBuf,
+pub struct CodeRefs {
+    pub repositories: Vec<Repository>,
+    pub state_dir: std::path::PathBuf,
     /// The headless binary, the credential helper git asks for each token.
-    pub(crate) headless: std::path::PathBuf,
+    pub headless: std::path::PathBuf,
 }
 
 impl PassState {
@@ -121,7 +121,7 @@ impl bongos_hosted::fan::FanStore for PassState {
     }
 }
 
-pub(super) fn records_of(fresh: bongos_project_repo::Fresh) -> Records {
+pub fn records_of(fresh: bongos_project_repo::Fresh) -> Records {
     fresh
         .records
         .into_iter()
@@ -146,34 +146,34 @@ fn write_error(error: bongos_project_repo::StateError) -> WriteError {
 
 /// The health step's seams over the remote authority: the shared state, its locks, and the code
 /// remote of each task (read by git alone). Each call blocks the pass's own thread.
-pub(crate) struct HostHealth {
-    pub(crate) state: std::sync::Arc<dyn bongos_project_repo::SharedState>,
-    pub(crate) locks: Option<std::sync::Arc<dyn bongos_project_repo::SharedLocks>>,
+pub struct HostHealth {
+    pub state: std::sync::Arc<dyn bongos_project_repo::SharedState>,
+    pub locks: Option<std::sync::Arc<dyn bongos_project_repo::SharedLocks>>,
     /// Where each task's branch syncs, by task id.
-    pub(crate) targets: BTreeMap<String, (bongos_work_engine::branch_sync::SyncTarget, String)>,
-    pub(crate) project: String,
+    pub targets: BTreeMap<String, (bongos_work_engine::branch_sync::SyncTarget, String)>,
+    pub project: String,
     /// The hosted setting `approvals.unattended`, which decides which stops only a person can answer.
-    pub(crate) unattended_approvals: bool,
+    pub unattended_approvals: bool,
     /// The user setting `github_lanes.run_reporting`: a run at the job time limit is one stop,
     /// whichever step sees it first.
-    pub(crate) run_reporting: bool,
+    pub run_reporting: bool,
     /// The sink the step's stops are filed through; `None` while self-healing is off or no sink
     /// can be made, and then no stop is filed.
-    pub(crate) sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
+    pub sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
     /// How a release of a held record retries a lost swap, and the executor it waits on.
-    pub(crate) retry: RetryPolicy,
-    pub(crate) executor: gpui::BackgroundExecutor,
+    pub retry: RetryPolicy,
+    pub executor: gpui::BackgroundExecutor,
     /// The project's halt and alert triggers, fired for a halt whether or not self-healing is on.
-    pub(crate) triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
+    pub triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
     /// Gives back a queue item whose hosted run was lost; `None` when no give-back is set, and
     /// then no item is given back.
-    pub(crate) item_give_back: Option<Box<dyn ItemGiveBack>>,
+    pub item_give_back: Option<Box<dyn ItemGiveBack>>,
 }
 
 /// The items of a fix queue's record `body` that ended (`Done` or `Closed`), each named
 /// `<queue>#<seq>` with the evidence records its stops name, less any that an item of the queue
 /// that has not ended also names (that evidence is still in use, so it is never deleted).
-pub(crate) fn ended_items_of(body: &str) -> Result<Vec<bongos_hosted::health::EndedItem>, String> {
+pub fn ended_items_of(body: &str) -> Result<Vec<bongos_hosted::health::EndedItem>, String> {
     use bongos_pools_model::ItemState;
     let view = toml::from_str::<QueueView>(body).map_err(|error| error.message().to_string())?;
     let evidence_of = |item: &bongos_pools_model::Item| -> Vec<String> {
@@ -206,7 +206,7 @@ pub(crate) fn ended_items_of(body: &str) -> Result<Vec<bongos_hosted::health::En
 /// repair), whether only a person may take it, the tasks it holds, its last failure's reason
 /// (else why it ended), the reason of the stop it was filed for (its `reason` field), how many
 /// stops it gathered and, while it is claimed, when its claim began.
-pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs::FixItem>, String> {
+pub fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs::FixItem>, String> {
     use bongos_hosted::alert_needs::FixItem;
     use bongos_pools_model::{ItemState, LinkKind};
     let view = toml::from_str::<QueueView>(body).map_err(|error| error.message().to_string())?;
@@ -278,13 +278,13 @@ fn create_blocking(
 
 /// The watchers step's seams over the remote authority: the shared state, and the declarations
 /// and thresholds read at the commit the pass reads.
-pub(crate) struct HostWatch {
-    pub(crate) state: Arc<dyn bongos_project_repo::SharedState>,
-    pub(crate) project: String,
-    pub(crate) rules: PassWatchRules,
+pub struct HostWatch {
+    pub state: Arc<dyn bongos_project_repo::SharedState>,
+    pub project: String,
+    pub rules: PassWatchRules,
     /// The project's halt and alert triggers, fired for a watcher's line whether or not
     /// self-healing is on.
-    pub(crate) triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
+    pub triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
 }
 
 impl WatchSeams for HostWatch {
@@ -397,8 +397,8 @@ impl HealthSeams for HostHealth {
     }
 
     fn release_held(&mut self, task: &str, item: &str) -> Result<bool, String> {
-        let waiter = crate::remote_claims::ExecutorWaiter::new(self.executor.clone());
-        smol::block_on(crate::remote_claims::release_held(
+        let waiter = crate::hosted_support::ExecutorWaiter::new(self.executor.clone());
+        smol::block_on(crate::hosted_support::release_held(
             &*self.state,
             &bongos_lanes_model::TaskId::new(task.to_string()),
             item,
@@ -468,7 +468,7 @@ impl HealthSeams for HostHealth {
 
 /// The merged pull requests step of the pass: the pull requests of the tasks' results, read from
 /// the provider. What it found is written after the pass, through the work store.
-pub(super) struct HostMerged {
+pub struct HostMerged {
     /// Whether `github_lanes.enabled` is on.
     pub(super) enabled: bool,
     pub(super) watched: Vec<pr_watch::WatchedPr>,
@@ -503,7 +503,7 @@ impl HostMerged {
 
 /// The seams of the dispatcher pass: the health step, the fans step, the watchers, the merged
 /// pull requests and the triggers.
-pub(super) struct HostSeams {
+pub struct HostSeams {
     pub(super) health: HostHealth,
     /// The fans step's records and code repository refs.
     pub(super) fans: PassState,
@@ -528,21 +528,21 @@ pub(super) struct HostSeams {
 /// default branch by `git ls-remote` ([`checkouts::remote_head`]), and its key files' blob shas
 /// through the provider's contents (a key folder through its tree), each with the repository's
 /// own token, never the Actions credential.
-pub(crate) struct HostWarm {
-    pub(crate) profiles: Vec<bongos_hosted_model::plan::PlanWarm>,
-    pub(crate) caches: Vec<bongos_hosted_model::plan::PlanCache>,
-    pub(crate) code: CodeRefs,
+pub struct HostWarm {
+    pub profiles: Vec<bongos_hosted_model::plan::PlanWarm>,
+    pub caches: Vec<bongos_hosted_model::plan::PlanCache>,
+    pub code: CodeRefs,
     /// The GitHub repository of each code repository whose URL names one, by name.
-    pub(crate) slugs: BTreeMap<String, RepoRef>,
-    pub(crate) forge: Arc<dyn bongos_forge::Forge>,
+    pub slugs: BTreeMap<String, RepoRef>,
+    pub forge: Arc<dyn bongos_forge::Forge>,
     /// The value of a token variable, `None` when it is not set.
-    pub(crate) token: Box<dyn Fn(&str) -> Option<String> + Send>,
+    pub token: Box<dyn Fn(&str) -> Option<String> + Send>,
 }
 
 impl HostWarm {
     /// The warm view of `plan`, with each token read from this process's environment; `None`
     /// when the plan has no warm profile.
-    pub(crate) fn of(
+    pub fn of(
         plan: &HostedPlan,
         code: CodeRefs,
         forge: Arc<dyn bongos_forge::Forge>,
@@ -727,7 +727,7 @@ impl PassSeams for HostSeams {
 /// over `store`; with no dead-hold step (the pools crate not installed or off), or with the job
 /// budget (`budget`, `github_lanes.job_budget`) off, `given` alone: the step reads and writes
 /// nothing then.
-pub(crate) fn health_step(
+pub fn health_step(
     mut given: SeamReport,
     holds: Option<&mut (dyn PassHolds + 'static)>,
     budget: bool,
@@ -744,7 +744,7 @@ pub(crate) fn health_step(
 
 /// The watchers step of a pass: the stall and overrun watchers over the hosted lanes' progress
 /// ([`bongos_hosted::watch::watch`]); with no rules (supervision not installed or off) nothing.
-pub(crate) fn watchers_step(watch: Option<&mut HostWatch>, input: &SeamInput) -> SeamReport {
+pub fn watchers_step(watch: Option<&mut HostWatch>, input: &SeamInput) -> SeamReport {
     match watch {
         Some(watch) => bongos_hosted::watch::watch(watch, input),
         None => SeamReport::default(),
@@ -754,7 +754,7 @@ pub(crate) fn watchers_step(watch: Option<&mut HostWatch>, input: &SeamInput) ->
 /// The token of the dispatcher's provider calls: the actions token the workflow passes, else the
 /// job's own token; with neither, `gh`'s own sign-in. The rule is [`bongos_hosted::tokens`]'s, read
 /// over the process's environment.
-pub(crate) fn ambient_actions_options() -> CallOptions {
+pub fn ambient_actions_options() -> CallOptions {
     bongos_hosted::tokens::actions_options(&|name| std::env::var(name).ok())
 }
 

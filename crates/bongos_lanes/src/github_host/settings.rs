@@ -4,18 +4,14 @@ use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use gpui::App;
 
-use super::{HOSTED_FILE, HostedHooks, hosted_settings_read_kept};
-use crate::accept_graph::file_at;
+use super::{HOSTED_FILE, hosted_settings_read_kept, watch_once};
+use crate::hosted_support::file_at;
 
 /// Re-reads the hosted settings of `repo` at the commit it shows on every event of the
 /// repository, from now on, so a change of them reaches the observers before the next job.
-pub(crate) fn watch_hosted_settings(repo: &ProjectRepo, cx: &mut App) {
+pub fn watch_hosted_settings(repo: &ProjectRepo, cx: &mut App) {
     let project = repo.location().id.clone();
-    if !cx
-        .default_global::<HostedHooks>()
-        .watched
-        .insert(project.clone())
-    {
+    if !watch_once(&project, cx) {
         return;
     }
     let mut events = repo.repo_events();
@@ -32,7 +28,7 @@ pub(crate) fn watch_hosted_settings(repo: &ProjectRepo, cx: &mut App) {
 
 /// The hosted settings of `repo` at the commit it shows; `None` when there are none or they
 /// cannot be read.
-pub(crate) async fn hosted_settings_shown(
+pub async fn hosted_settings_shown(
     repo: &ProjectRepo,
     read: HostedRead,
 ) -> Option<HostedSettings> {
@@ -42,7 +38,7 @@ pub(crate) async fn hosted_settings_shown(
 /// The hosted settings of `repo` at the commit it shows: `Some(None)` when the project has none,
 /// and `None` when they cannot be read (no commit, a failed read, a file that does not parse), so
 /// the observers keep the last good settings rather than lose the engine-only secrets.
-pub(crate) async fn hosted_settings_readable(
+pub async fn hosted_settings_readable(
     repo: &ProjectRepo,
     read: HostedRead,
 ) -> Option<Option<HostedSettings>> {
@@ -58,18 +54,18 @@ pub fn job_budget(cx: &App) -> bool {
     GithubLanesSettings::try_get(cx).is_none_or(|settings| settings.job_budget)
 }
 
-pub(crate) fn job_budget_async(cx: &gpui::AsyncApp) -> bool {
+pub fn job_budget_async(cx: &gpui::AsyncApp) -> bool {
     cx.update(|cx| job_budget(cx))
 }
 
 /// What reading the hosted settings needs from the app: whether the job budget is on, and the
 /// engine wiring that takes the spread limit the file gives.
-pub(crate) struct HostedRead {
-    pub(crate) budget: bool,
-    pub(crate) wiring: std::sync::Arc<bongos_workflow::extensions::EngineWiring>,
+pub struct HostedRead {
+    pub budget: bool,
+    pub wiring: std::sync::Arc<bongos_workflow::extensions::EngineWiring>,
 }
 
-pub(crate) fn hosted_read_async(cx: &gpui::AsyncApp) -> HostedRead {
+pub fn hosted_read_async(cx: &gpui::AsyncApp) -> HostedRead {
     cx.update(|cx| HostedRead {
         budget: job_budget(cx),
         wiring: bongos_workflow::extensions::EngineExtensions::update(cx, |extensions| {
@@ -111,7 +107,7 @@ pub fn plan_settings_async(cx: &gpui::AsyncApp) -> PlanSettings {
 
 /// The most branches one fan-out may start and the name of the setting behind it: the settings'
 /// own limit, or under the job budget the derived one (which no kind list changes).
-pub(crate) fn spread_limit_of(settings: &HostedSettings, budget: bool) -> (u32, String) {
+pub fn spread_limit_of(settings: &HostedSettings, budget: bool) -> (u32, String) {
     let (written, name) = settings.spread_limit();
     if !budget {
         return (written, name.to_string());
@@ -128,7 +124,7 @@ pub(crate) fn spread_limit_of(settings: &HostedSettings, budget: bool) -> (u32, 
 }
 
 /// The cap on fan jobs: `caps.fan_out`, or under the job budget the derived one.
-pub(crate) fn fan_out_of(settings: &HostedSettings, budget: bool) -> u32 {
+pub fn fan_out_of(settings: &HostedSettings, budget: bool) -> u32 {
     if budget {
         bongos_hosted_model::budget::derive(settings, &[])
             .fan_out
@@ -142,7 +138,7 @@ pub(crate) fn fan_out_of(settings: &HostedSettings, budget: bool) -> u32 {
 /// result: cleared when there is no file or it does not parse.
 ///
 /// With the job budget on (`budget`) the limit is the derived one ([`spread_limit_of`]).
-pub(crate) fn settings_of_file_placed(
+pub fn settings_of_file_placed(
     text: Option<&str>,
     budget: bool,
     wiring: &bongos_workflow::extensions::EngineWiring,
@@ -162,7 +158,7 @@ pub(crate) fn settings_of_file_placed(
 
 /// The settings of the hosted file's text (`None` when there is no file): `Some(None)` for no
 /// file, `None` for a file that does not parse.
-pub(crate) fn settings_of_file(text: Option<&str>) -> Option<Option<HostedSettings>> {
+pub fn settings_of_file(text: Option<&str>) -> Option<Option<HostedSettings>> {
     match text {
         None => Some(None),
         Some(text) => HostedSettings::parse(text).ok().map(Some),

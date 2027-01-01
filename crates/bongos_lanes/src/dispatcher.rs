@@ -1082,7 +1082,7 @@ fn start_verified(
 ///
 /// With no run engine in this process (a read mode) no limit is known and every lane job of a
 /// workflow counts as one of its runs.
-pub(crate) fn pick_options_with(
+pub fn pick_options_with(
     engine: Option<&dyn JobEngine>,
     state: &LanesState,
     graph: &PickGraph,
@@ -3886,7 +3886,7 @@ fn job_subject(work: &AssignedWork) -> RunSubject {
 }
 
 /// The user setting `lanes.pipelining`; off where the settings are not registered.
-pub(crate) fn pipelining_setting(cx: &App) -> bool {
+pub fn pipelining_setting(cx: &App) -> bool {
     use ::settings::Settings as _;
     crate::LanesSettings::try_get(cx).is_some_and(|settings| settings.pipelining)
 }
