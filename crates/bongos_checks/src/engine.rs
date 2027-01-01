@@ -78,6 +78,7 @@ use crate::task_source::{TREE_KEYS_FOLDER, TaskChecks, TaskSource, WorkTaskSourc
 use crate::task_tree::{RunWorktrees, TaskTree, WorkflowRunWorktrees, resolve_task_tree};
 use crate::tree_key::{key_inputs_digest, trees_key};
 use crate::trees::{EnvBase, SecondTree, SecondTreeLease, TaskTreesRegistry};
+use bongos_confine::protected::ProtectedLocations;
 
 /// What a run of checks is asked for.
 #[derive(Clone, Debug)]
@@ -279,6 +280,8 @@ struct Plan {
     stop: StopHandle,
     settings: TaskChecksSettings,
     pools: Option<Rc<dyn crate::pools::CheckPools>>,
+    /// The locations no job may write, read by the confined parts.
+    protected: ProtectedLocations,
     trees: Option<Rc<dyn crate::trees::TaskTrees>>,
     clock: Rc<dyn CheckClock>,
     now: Now,
@@ -317,6 +320,7 @@ impl Plan {
                 ..self.settings.clone()
             },
             pools: self.pools.clone(),
+            protected: self.protected.clone(),
             trees: self.trees.clone(),
             clock: self.clock.clone(),
             now: self.now.clone(),
@@ -1007,6 +1011,9 @@ impl ChecksEngine {
             stop,
             settings: TaskChecksSettings::get_global(cx).clone(),
             pools: CheckPoolsRegistry::get(cx),
+            protected: bongos_project_repo::project_hooks(cx)
+                .map(|hooks| hooks.protected_locations.clone())
+                .unwrap_or_default(),
             trees: None,
             clock: self.clock.clone(),
             now: self.now.clone(),
@@ -1317,6 +1324,9 @@ impl ChecksEngine {
             stop: StopHandle::default(),
             settings: TaskChecksSettings::get_global(cx).clone(),
             pools: CheckPoolsRegistry::get(cx),
+            protected: bongos_project_repo::project_hooks(cx)
+                .map(|hooks| hooks.protected_locations.clone())
+                .unwrap_or_default(),
             trees: TaskTreesRegistry::get(cx),
             clock: self.clock.clone(),
             now: self.now.clone(),
@@ -2203,6 +2213,7 @@ fn check_run(
         project_id: task.project.location().id.clone(),
         node: plan.request.node.clone(),
         pools: plan.pools.clone(),
+        protected: plan.protected.clone(),
         clock: plan.clock.clone(),
         on_live: Some(Rc::new(move |state: &LiveState| {
             sender.unbounded_send(Message::Live(state.clone())).ok();

@@ -1303,6 +1303,11 @@ impl WorkflowEngine {
             log::warn!("workflows: could not write the shipped definitions: {error}");
         }
         let wiring = EngineExtensions::update(cx, |extensions| extensions.wiring.clone());
+        wiring.set_protected(
+            bongos_project_repo::project_hooks_or_install(cx)
+                .protected_locations
+                .clone(),
+        );
         Self::with_wiring(
             LayerDirs {
                 shipped: Some(shipped),

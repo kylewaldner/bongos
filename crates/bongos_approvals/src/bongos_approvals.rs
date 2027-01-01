@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bongos_confine::protected::{self, ProtectedKind, ProtectedLocation};
+use bongos_confine::protected::{ProtectedKind, ProtectedLocation, ProtectedLocations};
 use bongos_project_repo::{Location, RepositoryLocations};
 use fs::Fs;
 use futures::StreamExt as _;
@@ -270,16 +270,16 @@ impl Dirs {
         }
     }
 
-    /// Reads the record and replaces the protected locations.
-    fn refresh_protected(&self) {
+    /// Reads the record and replaces the protected locations of `protected`.
+    fn refresh_protected(&self, protected: &ProtectedLocations) {
         let record = RepositoryLocations::load(&self.record);
         let list = protected_after_read(
             record.as_ref().map(|record| record.locations()),
-            &protected::current(),
+            &protected.current(),
             &self.state,
             &self.data,
         );
-        protected::set(list);
+        protected.set(list);
     }
 
     /// Replaces the hidden paths, making the hosts directory.
@@ -317,7 +317,7 @@ fn make_private_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Makes the approvals directory, registers this process's protected locations from the record
+/// Makes the approvals directory, registers the protected locations of `hooks` from the record
 /// of project locations, and registers the trusted approvers file as what approvals are
 /// verified against ([`register_verifiers`]). Runs in every process, windows and the headless
 /// engine host alike, once the data directory is known and before any project opens; nothing
@@ -330,7 +330,7 @@ pub fn init(hooks: &Arc<bongos_project_repo::ProjectHooks>) {
             approvals_dir(&dirs.data).display()
         );
     }
-    dirs.refresh_protected();
+    dirs.refresh_protected(&hooks.protected_locations);
     register_verifiers(&dirs.data, hooks);
 }
 
@@ -351,6 +351,9 @@ pub fn register_verifiers(data_dir: &Path, hooks: &bongos_project_repo::ProjectH
 /// Needs the settings store and the global [`Fs`].
 pub fn watch(cx: &mut App) {
     let dirs = Arc::new(Dirs::of_process());
+    let protected = bongos_project_repo::project_hooks_or_install(cx)
+        .protected_locations
+        .clone();
 
     dirs.apply_hidden();
     let mut warned = false;
@@ -366,14 +369,14 @@ pub fn watch(cx: &mut App) {
         }
         let (mut events, _watcher) = fs.watch(&dirs.state, Duration::from_millis(100)).await;
         // A change between `init` and the watch starting is caught by reading once now.
-        dirs.refresh_protected();
+        dirs.refresh_protected(&protected);
         let record_name = dirs.record.file_name();
         while let Some(batch) = events.next().await {
             if batch
                 .iter()
                 .any(|event| event.path.file_name() == record_name || event.path == dirs.state)
             {
-                dirs.refresh_protected();
+                dirs.refresh_protected(&protected);
             }
         }
     })

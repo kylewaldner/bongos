@@ -24,6 +24,7 @@
 //! with that tree's environment; those runs are the record's parts and combine like parts. A
 //! parameterized run given items takes them as its scope instead of asking the scope script.
 
+use bongos_confine::protected::ProtectedLocations;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -156,6 +157,8 @@ pub struct CheckRun {
     pub node: Option<(RunId, NodeKey)>,
     /// The project's pools; `None` (no implementation registered) runs every part at once.
     pub pools: Option<Rc<dyn CheckPools>>,
+    /// The locations no job may write, which a confined part's sandbox keeps out of its roots.
+    pub protected: ProtectedLocations,
     /// Pool waits, the wait limit and the pause before a rerun read this clock.
     pub clock: Rc<dyn CheckClock>,
     pub on_live: Option<OnLive>,
@@ -1009,6 +1012,7 @@ impl CheckRun {
             on_start: None,
             confinement: self.settings.confine.then(|| PartConfinement {
                 records_dir: Some(self.output_dir.clone()),
+                protected: self.protected.clone(),
                 #[cfg(test)]
                 probe: self.sandbox_probe.clone(),
                 ..PartConfinement::default()

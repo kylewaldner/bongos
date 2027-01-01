@@ -17,7 +17,7 @@ bongos_chat globals=6 static_registries=0
 bongos_chat_engine globals=6 static_registries=0
 bongos_checks globals=9 static_registries=0
 bongos_checks_ui globals=1 static_registries=0
-bongos_confine globals=0 static_registries=1
+bongos_confine globals=0 static_registries=0
 bongos_diagram globals=14 static_registries=0
 bongos_emacs globals=18 static_registries=0
 bongos_engine_host globals=12 static_registries=0

@@ -265,7 +265,10 @@ impl HookRunner for ProgramHookRunner {
                 .map_err(|error| format!("making {}: {error}", dir.display()))?;
         }
         let key = NodeKey::new(&launch.point, 1);
-        let node = program_node(&launch, &settings.unsandboxed)?;
+        let mut node = program_node(&launch, &settings.unsandboxed)?;
+        node.host_git.protected = bongos_project_repo::project_hooks_or_install(cx)
+            .protected_locations
+            .clone();
         let mut runner = ProgramRunner::new(interpreter, base_env);
         let record = runner
             .start(&launch.owner, &key, 1, node)

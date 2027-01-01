@@ -451,7 +451,9 @@ fn main() {
     }
 
     // The watcher host never opens a window either, and runs beside the app.
-    bongos_engine_start::reentry::run_watcher_host_if_invoked();
+    bongos_engine_start::reentry::run_watcher_host_if_invoked(
+        project_hooks.protected_locations.clone(),
+    );
 
     if args.system_specs {
         let system_specs = system_specs::SystemSpecs::new_stateless(

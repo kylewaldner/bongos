@@ -501,7 +501,9 @@ impl ProfileLaneSource {
             let protected = crate::protected_dirs::requirement_problems(
                 &inputs.slug,
                 &all,
-                &bongos_confine::protected::current(),
+                &bongos_project_repo::project_hooks(cx)
+                    .map(|hooks| hooks.protected_locations.current())
+                    .unwrap_or_default(),
             );
             let requirements = match scope {
                 PreflightScope::Lane(lane) => lane_subset(all, lane),

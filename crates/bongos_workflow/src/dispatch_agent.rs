@@ -172,8 +172,9 @@ impl NodeKind for AgentNodes {
         }
         let try_dir = try_dir(&binding.attempt_dir, key, node.try_number);
         let confinement = if inputs.agent_confinement.agent_steps {
-            let (host_git, tree_git) = host_git(binding, &worktree)
+            let (mut host_git, tree_git) = host_git(binding, &worktree)
                 .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
+            host_git.protected = self.wiring.protected();
             Some(AgentJob {
                 scratch: scratch_dir(binding, key, node.try_number),
                 declared_dirs: binding.setup.writable_dirs(),

@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 use std::process;
 
+use bongos_confine::protected::ProtectedLocations;
 use bongos_shell_env::StartEnv;
 
 use crate::engine_host::{self, Mode};
@@ -254,10 +255,11 @@ pub fn run_if_invoked(start_env: &StartEnv) {
 }
 
 /// Runs the watcher host when this process was started as one and never returns; returns
-/// otherwise. Call where the app has done its early exits (`--version` and the like).
-pub fn run_watcher_host_if_invoked() {
+/// otherwise. Call where the app has done its early exits (`--version` and the like). The
+/// watcher scripts are kept from `protected`, the locations `bongos_approvals::init` registered.
+pub fn run_watcher_host_if_invoked(protected: ProtectedLocations) {
     if let Some(Reentry::WatcherHost(project_id)) = classify(&argv()) {
-        watcher_host::run(project_id);
+        watcher_host::run(project_id, protected);
     }
 }
 

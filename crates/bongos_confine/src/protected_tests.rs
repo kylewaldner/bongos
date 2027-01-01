@@ -8,7 +8,7 @@ use sandbox::SandboxNetPolicy;
 use crate::{
     ConfineError, Confinement, HostGit, JobDeclaration, JobKind, JobTree, RULE, TreeAccess,
     TreeGit, annotate,
-    protected::{self, OverlapReason, ProtectedKind, ProtectedLocation},
+    protected::{self, OverlapReason, ProtectedKind, ProtectedLocation, ProtectedLocations},
 };
 
 fn base() -> (tempfile::TempDir, PathBuf) {
@@ -447,4 +447,42 @@ fn overlaps_resolves_a_missing_protected_path_ending_in_dotdot() {
     );
     let sibling = dir(&base, "sibling");
     assert!(protected::overlaps(&[sibling], &locations).is_empty());
+}
+
+fn locations_of(paths: &[&str]) -> Vec<ProtectedLocation> {
+    paths
+        .iter()
+        .zip([
+            ProtectedKind::RunState,
+            ProtectedKind::Master,
+            ProtectedKind::Approvals,
+        ])
+        .map(|(path, kind)| location(PathBuf::from(path), kind))
+        .collect()
+}
+
+#[test]
+fn a_fresh_handle_has_no_protected_locations() {
+    assert!(ProtectedLocations::default().current().is_empty());
+}
+
+#[test]
+fn protected_locations_round_trip_in_order() {
+    let handle = ProtectedLocations::default();
+    let wanted = locations_of(&["/b/run", "/a/master", "/c/keys"]);
+    let shared = handle.clone();
+    handle.set(wanted.clone());
+    assert_eq!(handle.current(), wanted);
+    assert_eq!(shared.current(), wanted, "a clone shares the list");
+    handle.set(Vec::new());
+    assert!(handle.current().is_empty());
+}
+
+#[test]
+fn two_handles_do_not_share_protected_locations() {
+    let first = ProtectedLocations::default();
+    let second = ProtectedLocations::default();
+    first.set(locations_of(&["/b/run", "/a/master"]));
+    assert_eq!(first.current().len(), 2);
+    assert!(second.current().is_empty());
 }

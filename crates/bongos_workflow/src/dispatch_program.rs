@@ -288,8 +288,9 @@ impl NodeKind for ProgramNodes {
             ),
         };
         let try_dir = try_dir(&binding.attempt_dir, key, node.try_number);
-        let (host_git, tree_git) = host_git(binding, &worktree)
+        let (mut host_git, tree_git) = host_git(binding, &worktree)
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
+        host_git.protected = self.wiring.protected();
         let mode = inputs.unsandboxed_mode(node.run);
         let program_node = ProgramNode {
             permit: program_permit(&binding.setup.facts, mode, node.grant.as_ref()),
@@ -430,6 +431,7 @@ pub(crate) fn host_git(
         let host = HostGit {
             git_dirs: Vec::new(),
             records_dir,
+            ..HostGit::default()
         };
         return Ok((host, tree_git));
     }
@@ -438,6 +440,7 @@ pub(crate) fn host_git(
         let host = HostGit {
             git_dirs: common.into_iter().collect(),
             records_dir,
+            ..HostGit::default()
         };
         return Ok((host, TreeGit::None));
     }
@@ -488,6 +491,7 @@ pub(crate) fn host_git(
     let host = HostGit {
         git_dirs: vec![common, linked],
         records_dir,
+        ..HostGit::default()
     };
     Ok((host, TreeGit::Private))
 }

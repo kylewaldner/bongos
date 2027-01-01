@@ -52,7 +52,7 @@ use bongos_approvals_model::{
 };
 use bongos_confine::{
     Confinement, HostGit, JobDeclaration, JobKind, JobTree, TreeAccess, TreeGit, annotate,
-    protected::{self, ProtectedKind},
+    protected::{ProtectedKind, ProtectedLocations},
 };
 use bongos_project_repo::{
     ApprovalBasis, ClientKind, Git, HostBoundary, Identity, Location, MAIN_BRANCH,
@@ -142,6 +142,8 @@ struct Fixture {
     state_dir: PathBuf,
     /// The per-machine data directory: the trusted approvers are below it.
     data_dir: PathBuf,
+    /// The locations no job may write, as `bongos_approvals::init` registers them.
+    protected: ProtectedLocations,
     job_tree: PathBuf,
     scratch: PathBuf,
     host_socket: PathBuf,
@@ -254,7 +256,8 @@ impl Fixture {
         let bus_listener = UnixListener::bind(&bus).unwrap();
 
         // This process's protected locations, as `bongos_approvals::init` registers them.
-        protected::set(protected_locations(
+        let protected = ProtectedLocations::default();
+        protected.set(protected_locations(
             std::slice::from_ref(&location),
             &state_dir,
             &data_dir,
@@ -271,6 +274,7 @@ impl Fixture {
             home,
             state_dir,
             data_dir,
+            protected,
             job_tree,
             scratch,
             host_socket,
@@ -329,6 +333,7 @@ impl Fixture {
         HostGit {
             git_dirs: vec![self.location().repository.join(".git")],
             records_dir: None,
+            protected: self.protected.clone(),
         }
     }
 
@@ -515,7 +520,6 @@ struct Globals;
 impl Drop for Globals {
     fn drop(&mut self) {
         sandbox::hidden::set(Vec::new());
-        protected::set(Vec::new());
     }
 }
 
@@ -700,7 +704,9 @@ fn run_job(
         .collect();
     let annotations = log
         .iter()
-        .filter_map(|line| annotate::refusal(line, roots))
+        .filter_map(|line| {
+            annotate::refusal_with_protected(line, roots, &fixture.protected.current())
+        })
         .collect();
     JobRun {
         status,

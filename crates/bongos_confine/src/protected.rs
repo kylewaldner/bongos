@@ -1,13 +1,13 @@
 //! Locations no job may write: the run-state database, the master repository, the engine host
 //! socket and the approval keys.
 //!
-//! The process registers its protected locations once it knows them ([`set`]). Every plan reads
-//! one snapshot ([`current`]) and refuses a writable root that equals, contains or lies inside one
+//! The process registers its protected locations once it knows them ([`ProtectedLocations::set`]).
+//! Every plan reads one snapshot ([`ProtectedLocations::current`]) and refuses a writable root that equals, contains or lies inside one
 //! of them, and the refusal annotations name the rule a write to one of them broke.
 
 use std::{
     path::{Component, Path, PathBuf},
-    sync::RwLock,
+    sync::{Arc, RwLock},
 };
 
 /// What a protected location holds.
@@ -48,20 +48,41 @@ pub struct ProtectedLocation {
     pub kind: ProtectedKind,
 }
 
-static LOCATIONS: RwLock<Vec<ProtectedLocation>> = RwLock::new(Vec::new());
+/// The protected locations of one context: a shared handle, so a job started off the main thread
+/// reads the list its context holds now. A clone shares the list; [`Default`] is a new, empty one.
+#[derive(Clone, Default)]
+pub struct ProtectedLocations(Arc<RwLock<Vec<ProtectedLocation>>>);
 
-/// Replaces this process's protected locations.
-pub fn set(locations: Vec<ProtectedLocation>) {
-    *LOCATIONS.write().unwrap_or_else(|error| error.into_inner()) = locations;
+impl ProtectedLocations {
+    /// Replaces the list.
+    pub fn set(&self, locations: Vec<ProtectedLocation>) {
+        *self.0.write().unwrap_or_else(|error| error.into_inner()) = locations;
+    }
+
+    /// A snapshot of the list, in the order it was set.
+    pub fn current(&self) -> Vec<ProtectedLocation> {
+        self.0
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
 }
 
-/// A snapshot of this process's protected locations.
-pub fn current() -> Vec<ProtectedLocation> {
-    LOCATIONS
-        .read()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
+impl std::fmt::Debug for ProtectedLocations {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ProtectedLocations")
+            .field(&self.current())
+            .finish()
+    }
 }
+
+impl PartialEq for ProtectedLocations {
+    fn eq(&self, other: &Self) -> bool {
+        self.current() == other.current()
+    }
+}
+
+impl Eq for ProtectedLocations {}
 
 /// The forms a path is compared in: as given and, when absolute, resolved. A path that cannot be
 /// canonicalized is resolved as far as its deepest existing ancestor, with the rest appended

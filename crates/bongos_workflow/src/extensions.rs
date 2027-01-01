@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use bongos_confine::protected::ProtectedLocations;
 use bongos_project_repo::ProjectRepo;
 use bongos_registry::{LocalRegistry, LocalSlot, Registry, Slot};
 use bongos_workflow_model::PrereqReport;
@@ -36,11 +37,29 @@ pub struct EngineWiring {
     pub(crate) consents: crate::consent::ConsentState,
     pub(crate) launch: crate::launch_state::LaunchState,
     pub(crate) group: crate::group_state::GroupState,
+    protected: std::sync::Mutex<ProtectedLocations>,
 }
 
 impl EngineWiring {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Reads the locations no job may write from `protected` (the project hooks' handle) from now
+    /// on; empty until then.
+    pub fn set_protected(&self, protected: ProtectedLocations) {
+        *self
+            .protected
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = protected;
+    }
+
+    /// The handle a started job reads the protected locations from.
+    pub fn protected(&self) -> ProtectedLocations {
+        self.protected
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 

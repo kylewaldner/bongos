@@ -47,6 +47,7 @@ use crate::run::{CheckRun, Now};
 use crate::settings::TaskChecksSettings;
 use crate::task_git::TaskGit;
 use crate::trees::EnvBase;
+use bongos_confine::protected::ProtectedLocations;
 
 /// The key of a `[[landing.checks]]` entry's `run` table that holds a check declaration.
 pub const LANDING_KIND: &str = "check";
@@ -338,6 +339,7 @@ struct LandingPlan {
     output_dir: PathBuf,
     settings: TaskChecksSettings,
     pools: Option<std::rc::Rc<dyn crate::pools::CheckPools>>,
+    protected: ProtectedLocations,
     clock: std::rc::Rc<dyn CheckClock>,
     now: Now,
     stop: StopHandle,
@@ -417,6 +419,9 @@ impl ChecksEngine {
             writer,
             settings,
             pools: CheckPoolsRegistry::get(cx),
+            protected: bongos_project_repo::project_hooks(cx)
+                .map(|hooks| hooks.protected_locations.clone())
+                .unwrap_or_default(),
             clock: self.clock.clone(),
             now: self.now.clone(),
             stop,
@@ -637,6 +642,7 @@ fn landing_run(
         project_id: plan.project_id.clone(),
         node: None,
         pools: plan.pools.clone(),
+        protected: plan.protected.clone(),
         clock: plan.clock.clone(),
         on_live: None,
         decl: plan.decl.clone(),
