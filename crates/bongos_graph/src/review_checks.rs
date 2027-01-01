@@ -17,13 +17,15 @@
 //! every app that lands into it.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use bongos_graph_model::rebalance::RebalanceSettings;
 use bongos_project_repo::{CheckInput, CheckOutcome, CheckPhase, LandingCheck, Stamp};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_project_repo_model::{AuthorKind, ChangeSummary};
 use bongos_work_model::ProjectFile;
-use bongos_workflow::landing::{ChangeRun, run_on_change, verdict};
+use bongos_workflow::EngineWiring;
+use bongos_workflow::landing::{ChangeRun, verdict};
 use bongos_workflow::shipped::REVIEW_GRAPH_EDIT;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
@@ -171,7 +173,16 @@ fn table_problems(project: &ProjectFile, name: &str, keys: &[(&str, KeyType)]) -
 }
 
 /// `graph-review`; see the module documentation.
-pub struct GraphReview;
+pub struct GraphReview {
+    wiring: Arc<EngineWiring>,
+}
+
+impl GraphReview {
+    /// The check starting its review runs through the engine of `wiring`.
+    pub fn new(wiring: Arc<EngineWiring>) -> Self {
+        Self { wiring }
+    }
+}
 
 impl LandingCheck for GraphReview {
     fn name(&self) -> &str {
@@ -220,7 +231,7 @@ impl LandingCheck for GraphReview {
             )));
         };
         change.failure_text = Some(REVIEW_TEXT_FIELD.to_string());
-        let Some(run) = run_on_change(&workflow, change) else {
+        let Some(run) = self.wiring.run_on_change(&workflow, change) else {
             return ready(CheckOutcome::no_verdict(
                 "the workflow engine is not running",
             ));

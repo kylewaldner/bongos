@@ -82,13 +82,13 @@ pub fn contribute(
     set: &mut bongos_project_repo::DefinitionRuleSet,
     _settings: &bongos_project_repo::CheckSettings,
 ) {
-    set.add_kind(LANDING_KIND, parse_landing_check);
+    set.add_kind(LANDING_KIND, Arc::new(parse_landing_check));
 }
 
 /// Registers the `check` kind and the loosening hook, and makes `engine` receive the kind's
 /// jobs. Runs before any project repository opens, like every landing registration.
 pub fn register(engine: &Entity<ChecksEngine>, cx: &mut App) {
-    CheckKinds::register(LANDING_KIND, parse_landing_check, cx);
+    CheckKinds::register(LANDING_KIND, Arc::new(parse_landing_check), cx);
     ApprovalHooks::register(Arc::new(ChecksLoosening::new(&ENABLED)), cx);
     ENABLED.store(TaskChecksSettings::get_global(cx).enabled, Ordering::SeqCst);
     cx.observe_global::<SettingsStore>(|cx| {

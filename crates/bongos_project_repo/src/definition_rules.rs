@@ -91,9 +91,9 @@ impl DefinitionRuleSet {
 
     /// The parser of `kind`: an added one, or the `script` kind this crate ships.
     pub fn kind(&self, kind: &str) -> Option<CheckKindParser> {
-        self.kinds.get(kind).copied().or_else(|| {
+        self.kinds.get(kind).cloned().or_else(|| {
             (kind == crate::script_check::SCRIPT_KIND)
-                .then_some(crate::script_check::parse_script as CheckKindParser)
+                .then(|| Arc::new(crate::script_check::parse_script) as CheckKindParser)
         })
     }
 
