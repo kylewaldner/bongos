@@ -1525,3 +1525,28 @@ fn the_setup_marker_directory_is_the_work_repositorys_whatever_git_variables_are
         &work,
     );
 }
+
+#[test]
+fn a_push_refused_for_the_workflow_permission_is_an_environment_failure() {
+    let workflow = " ! [remote rejected] feature -> feature (refusing to allow a Personal Access \
+                    Token to create or update workflow `.github/workflows/ci.yml` without \
+                    `workflow` scope)";
+    let hook = " ! [remote rejected] feature -> feature (pre-receive hook declined)";
+    let protected = " ! [remote rejected] feature -> feature (protected branch hook declined)";
+    let cases = [
+        (workflow, FailureReason::ForgeAccessRefused),
+        (hook, FailureReason::PushRejected),
+        (protected, FailureReason::PushRejected),
+    ];
+    for (said, reason) in cases {
+        assert_eq!(push_failure_reason(said), reason, "{said}");
+    }
+    assert_eq!(
+        push_failure_reason(workflow).class(),
+        FailureClass::Environment
+    );
+    assert_eq!(
+        push_failure_reason(hook).class(),
+        FailureClass::Task
+    );
+}

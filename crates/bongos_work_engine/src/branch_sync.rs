@@ -466,11 +466,7 @@ pub async fn push(target: &SyncTarget, branch: &str) -> Result<Pushed, SyncError
             ));
         }
     }
-    let reason = match classify_git_failure(&said) {
-        FailureReason::HostingRateLimit => FailureReason::HostingRateLimit,
-        _ if said.contains("[remote rejected]") => FailureReason::PushRejected,
-        other => other,
-    };
+    let reason = push_failure_reason(&said);
     Err(SyncError::new(
         reason,
         format!(
@@ -478,6 +474,15 @@ pub async fn push(target: &SyncTarget, branch: &str) -> Result<Pushed, SyncError
             target.repository
         ),
     ))
+}
+
+/// The reason for a push that failed twice, from what git said.
+fn push_failure_reason(said: &str) -> FailureReason {
+    match classify_git_failure(said) {
+        FailureReason::HostingRateLimit => FailureReason::HostingRateLimit,
+        _ if said.contains("[remote rejected]") => FailureReason::PushRejected,
+        other => other,
+    }
 }
 
 /// Fetches `branch` from `origin` now and answers its tip; `None` when `origin` has no such
