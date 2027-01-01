@@ -251,6 +251,10 @@ pub(super) fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
         prune = prune.env(&name, value);
     }
     steps.push(host_step(prune));
+    steps.push(upload_logs_step(
+        &format!("warm {profile}"),
+        &format!("warm-{profile}"),
+    ));
 
     Job {
         name: "warm",

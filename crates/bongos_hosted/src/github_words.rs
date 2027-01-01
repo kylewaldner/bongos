@@ -13,7 +13,7 @@ use bongos_forge::Forge;
 use bongos_hosted_model::alerts::{ALERTS_RECORD, AlertsRecord, OpenIssue, SyncOutcome};
 use bongos_hosted_model::budget::{Derived, Source, Value, derive};
 use bongos_hosted_model::dispatch::fair_rule;
-use bongos_hosted_model::generate::{GenerateOptions, fan_file, generate, header_hash};
+use bongos_hosted_model::generate::{GenerateOptions, fan_file, generate, header_hash, is_edited};
 use bongos_hosted_model::github_request::GithubVerb;
 use bongos_hosted_model::healing::Ending;
 use bongos_hosted_model::note::HostedNote;
@@ -199,6 +199,8 @@ pub struct BudgetStatus {
     pub released: Vec<ReleasedRecord>,
     /// The fan file on disk is not the generated one (see [`fan_file_pending`]).
     pub fan_file_pending: bool,
+    /// Paths of generated workflow files on disk older than the generator (see [`stale_files`]).
+    pub stale_workflows: Vec<String>,
     /// The side indexes of the fan requests read that wait for a hosted job.
     pub sides: Vec<WaitingSide>,
 }
@@ -248,7 +250,13 @@ pub fn waiting_sides(records: &Records) -> Vec<WaitingSide> {
 
 impl BudgetStatus {
     /// The status inputs from one read of `records`.
-    pub fn read(on: bool, now: u64, records: &Records, fan_file_pending: bool) -> Self {
+    pub fn read(
+        on: bool,
+        now: u64,
+        records: &Records,
+        fan_file_pending: bool,
+        stale_workflows: Vec<String>,
+    ) -> Self {
         Self {
             on,
             now,
@@ -257,9 +265,21 @@ impl BudgetStatus {
                 .and_then(|stored| PassRecord::parse(&stored.body)),
             released: released_records(records),
             fan_file_pending,
+            stale_workflows,
             sides: waiting_sides(records),
         }
     }
+}
+
+/// The files the plan generates. Line 1 (generator version and commit) is never compared, so the
+/// commit is a dummy.
+pub fn generated_files(plan: &HostedPlan) -> Vec<bongos_hosted_model::generate::GeneratedFile> {
+    generate(
+        plan,
+        &GenerateOptions {
+            definitions_commit: "0".repeat(40),
+        },
+    )
 }
 
 /// Whether the fan file `on_disk` still has `max-parallel` or is not the file the plan generates.
@@ -268,10 +288,35 @@ pub fn fan_file_pending(plan: &HostedPlan, on_disk: &str) -> bool {
         return true;
     }
     let path = fan_file();
-    let generated = generate(plan, &GenerateOptions::default())
+    generated_files(plan)
         .into_iter()
-        .find(|file| file.path == path);
-    generated.is_some_and(|file| header_hash(&file.content) != header_hash(on_disk))
+        .find(|file| file.path == path)
+        .is_some_and(|file| header_hash(&file.content) != header_hash(on_disk))
+}
+
+/// The paths of generated files whose unedited copy on disk (`read` gives it, `None` for a file
+/// that is missing) has another body hash than the plan generates now. A hand-edited file is not
+/// listed: bongos keeps it as it is.
+pub fn stale_files(plan: &HostedPlan, read: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    generated_files(plan)
+        .into_iter()
+        .filter(|file| {
+            read(&file.path).is_some_and(|text| {
+                !is_edited(&text) && header_hash(&file.content) != header_hash(&text)
+            })
+        })
+        .map(|file| file.path)
+        .collect()
+}
+
+/// The status line about `stale` files, `None` when there are none.
+pub fn stale_line(stale: &[String]) -> Option<String> {
+    (!stale.is_empty()).then(|| {
+        format!(
+            "workflows out of date: {} (github: regenerate workflows)",
+            stale.join(", ")
+        )
+    })
 }
 
 /// What `status` shows of the alerts: the repository the settings name and the cached record
@@ -963,6 +1008,10 @@ fn budget_text(loaded: &Loaded, derived: &Derived) -> String {
     if loaded.budget.fan_file_pending {
         out.push_str("fan file: regeneration pending (github: regenerate workflows)\n");
     }
+    if let Some(line) = stale_line(&loaded.budget.stale_workflows) {
+        out.push_str(&line);
+        out.push('\n');
+    }
     out
 }
 
@@ -1148,6 +1197,7 @@ fn budget_json(loaded: &Loaded, derived: Option<&Derived>) -> serde_json::Value 
         "released": released,
         "warnings": derived.warnings,
         "fan_file": if loaded.budget.fan_file_pending { "regeneration pending" } else { "current" },
+        "stale_workflows": loaded.budget.stale_workflows,
     })
 }
 

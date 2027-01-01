@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 use crate::evidence::{Begin, EvidenceWriter, Outcome as EvidenceOutcome};
 use crate::finish::{Caller, GiveBackRequest, JobOutcome, class_word, give_back};
 use crate::job::{
-    EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, Fired, GIVE_BACK_KEY, JobClock, JobHost, JobOptions,
-    JobTiming, LaneView, LanesStartError, READY_WAIT, RUNNER_STARTS_TASK, SLOW_STATUS_BOUND,
-    STATUS_FAILURES, USAGE_LIMIT_KEY, run_job,
+    EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, Fired, GIVE_BACK_KEY, HostReplaceError, JobClock,
+    JobHost, JobOptions, JobTiming, LaneView, LanesStartError, READY_WAIT, RUNNER_STARTS_TASK,
+    SLOW_STATUS_BOUND, STATUS_FAILURES, USAGE_LIMIT_KEY, WEDGED_STATUS_BOUND, run_job,
 };
 use crate::progress::WriteResult;
 
@@ -377,6 +377,10 @@ impl JobHost for FakeHost {
 
     fn host_serving(&mut self) -> bool {
         self.serving
+    }
+
+    fn replace_host(&mut self) -> Result<String, HostReplaceError> {
+        self.answer("replace host").map_err(HostReplaceError)
     }
 
     fn stop_host(&mut self) -> Result<String, String> {
@@ -778,9 +782,13 @@ fn job_tolerates_slow_status_reads_while_the_host_is_alive() {
 
 #[test]
 fn job_gives_up_after_the_bound_when_the_host_is_alive_but_never_answers() {
+    // The host answered once, so it is slow, not wedged: it keeps SLOW_STATUS_BOUND.
     let mut host = FakeHost {
         serving: true,
-        statuses: VecDeque::from([Err("no answer".to_string())]),
+        statuses: VecDeque::from([
+            Ok(status("running", Some("run-1"))),
+            Err("no answer".to_string()),
+        ]),
         ..FakeHost::default()
     };
     let clock = FakeClock::new();
@@ -788,6 +796,50 @@ fn job_gives_up_after_the_bound_when_the_host_is_alive_but_never_answers() {
     assert_eq!(code, EXIT_FAILED);
     assert!(clock.now() >= SLOW_STATUS_BOUND);
     assert!(host.calls.iter().any(|call| call == "lanes stop"));
+}
+
+#[test]
+fn job_replaces_a_wedged_host_that_serves_but_never_answered_and_gives_back_from_the_fresh_one() {
+    let mut host = FakeHost {
+        serving: true,
+        statuses: VecDeque::from([Err("no answer".to_string())]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_FAILED);
+    assert!(clock.now() >= WEDGED_STATUS_BOUND);
+    assert!(clock.now() < SLOW_STATUS_BOUND);
+    let replaced = host.calls.iter().position(|call| call == "replace host");
+    let given_back = host
+        .calls
+        .iter()
+        .rposition(|call| call.starts_with("give-back end"));
+    assert!(replaced.is_some(), "calls: {:?}", host.calls);
+    assert!(given_back > replaced, "calls: {:?}", host.calls);
+    assert!(host.calls.iter().any(|call| call == "lanes stop"));
+    assert!(
+        log.iter().any(|line| line.contains("wedged")),
+        "log: {log:?}"
+    );
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_keeps_the_slow_bound_for_a_host_that_answered_once_then_fails() {
+    let mut host = FakeHost {
+        serving: true,
+        statuses: VecDeque::from([
+            Ok(status("running", Some("run-1"))),
+            Err("no answer".to_string()),
+        ]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, _) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_FAILED);
+    assert!(clock.now() >= SLOW_STATUS_BOUND);
+    assert!(!host.calls.iter().any(|call| call == "replace host"));
 }
 
 #[test]

@@ -63,6 +63,7 @@ fn item(name: &str, state: ItemState, depth: u32, person: bool) -> FixItem {
         run: None,
         run_name: None,
         claimed_at: None,
+        subject: None,
     }
 }
 
@@ -237,6 +238,54 @@ fn alert_needs_exhausted_item_at_full_depth_is_repair_exhausted() {
             .contains(&"reason: attempts reached".to_string())
     );
     assert!(need.evidence.contains(&"stops: 2".to_string()));
+}
+
+/// A chain: `fixes#1` (the subject, in `subject_state`, holding t1) and its exhausted repair `fixes#2`.
+fn repair_chain(subject_state: ItemState) -> Vec<FixItem> {
+    let settings = settings(true);
+    let depth = settings.self_healing.repair_depth;
+    vec![
+        item("fixes#1", subject_state, 1, false),
+        FixItem {
+            before_tasks: Vec::new(),
+            subject: Some("fixes#1".to_string()),
+            ..item("fixes#2", ItemState::Exhausted, depth, false)
+        },
+    ]
+}
+
+#[test]
+fn alert_needs_exhausted_repair_names_its_subject_and_the_tasks_it_holds() {
+    let records = Records::new();
+    let settings = settings(true);
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Ok(repair_chain(ItemState::Exhausted)));
+    let collected = collect(&input);
+    assert_eq!(keys(&collected), ["repair-exhausted/fixes#2"]);
+    let need = &collected.needs[0];
+    assert_eq!(
+        need.clear,
+        "bongos queue close fixes#1 --reason \"<what you did>\""
+    );
+    assert!(
+        need.evidence.contains(&"holds tasks: t1".to_string()),
+        "{:?}",
+        need.evidence
+    );
+    assert!(need.reason.contains("fixes#1"), "{}", need.reason);
+    assert!(need.reason.contains("t1"), "{}", need.reason);
+}
+
+#[test]
+fn alert_needs_exhausted_repair_of_a_closed_subject_is_no_need() {
+    let records = Records::new();
+    let settings = settings(true);
+    for state in [ItemState::Closed, ItemState::Done] {
+        let mut input = inputs(&records, &settings);
+        input.fix_items = Some(Ok(repair_chain(state)));
+        let collected = collect(&input);
+        assert!(keys(&collected).is_empty(), "{state:?}");
+    }
 }
 
 #[test]

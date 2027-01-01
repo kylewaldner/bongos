@@ -790,6 +790,7 @@ fn budget_loaded(caps_text: &str, kinds: &[&str], live: u32) -> Loaded {
             at: "1".into(),
         }],
         fan_file_pending: false,
+        stale_workflows: Vec::new(),
         sides: Vec::new(),
     };
     loaded
@@ -883,6 +884,25 @@ fn status_warns_when_written_shares_and_fan_room_pass_the_total() {
             "warning: kind shares 12 and fan room 5 are above total 16; fans may wait on lanes\n"
         ),
         "{text}"
+    );
+}
+
+#[test]
+fn status_names_the_workflows_out_of_date() {
+    let mut loaded = budget_loaded("hosted_jobs = 40\n", &["implement", "review"], 10);
+    assert!(!status_text(&loaded, false).contains("workflows out of date"));
+    loaded.budget.stale_workflows = vec![
+        ".github/workflows/a.yml".into(),
+        ".github/workflows/b.yml".into(),
+    ];
+    let text = status_text(&loaded, false);
+    assert!(
+        text.contains("workflows out of date: .github/workflows/a.yml, .github/workflows/b.yml (github: regenerate workflows)\n"),
+        "{text}"
+    );
+    assert_eq!(
+        budget_doc(&loaded)["stale_workflows"][1],
+        ".github/workflows/b.yml"
     );
 }
 
@@ -1256,7 +1276,7 @@ fn status_lists_a_waiting_side_index() {
     let mut records = Records::new();
     records.insert(request_record(&id), stored(&request.to_toml_string()));
     let mut loaded = loaded();
-    loaded.budget = BudgetStatus::read(false, NOW, &records, false);
+    loaded.budget = BudgetStatus::read(false, NOW, &records, false, Vec::new());
 
     let text = status_text(&loaded, false);
     assert!(
@@ -1273,12 +1293,12 @@ fn status_lists_a_waiting_side_index() {
     let plain = fan_request(2, 1);
     let mut records = Records::new();
     records.insert(request_record(&plain.id()), stored(&plain.to_toml_string()));
-    loaded.budget = BudgetStatus::read(false, NOW, &records, false);
+    loaded.budget = BudgetStatus::read(false, NOW, &records, false, Vec::new());
     assert!(!status_text(&loaded, false).contains("waits: fan"));
     request.indexes[2] = IndexState::Dispatched(2);
     let mut records = Records::new();
     records.insert(request_record(&id), stored(&request.to_toml_string()));
-    loaded.budget = BudgetStatus::read(false, NOW, &records, false);
+    loaded.budget = BudgetStatus::read(false, NOW, &records, false, Vec::new());
     assert!(!status_text(&loaded, false).contains("waits: fan"));
 }
 
@@ -1337,6 +1357,7 @@ mod held_and_pause {
             run: None,
             run_name: None,
             claimed_at: None,
+            subject: None,
         }
     }
 
