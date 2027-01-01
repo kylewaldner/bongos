@@ -3558,6 +3558,16 @@ pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs:
     use bongos_hosted::alert_needs::FixItem;
     use bongos_pools_model::{ItemState, LinkKind};
     let view = toml::from_str::<QueueView>(body).map_err(|error| error.message().to_string())?;
+    let names: std::collections::HashMap<String, String> = view
+        .items
+        .iter()
+        .map(|entry| {
+            (
+                entry.item.id.clone(),
+                bongos_pools_model::links::item_name(&entry.item),
+            )
+        })
+        .collect();
     Ok(view
         .items
         .into_iter()
@@ -3572,6 +3582,10 @@ pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs:
                 .and_then(|at| u64::try_from(at.timestamp()).ok());
             FixItem {
                 claimed_at,
+                subject: healing
+                    .subject
+                    .as_ref()
+                    .map(|id| names.get(id).cloned().unwrap_or_else(|| id.clone())),
                 name: bongos_pools_model::links::item_name(&item),
                 state: item.state,
                 depth: healing.depth.max(1),
@@ -4731,6 +4745,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             watch_hosted_settings(&repo, cx);
         });
         let loaded = load(&repo, true, plan_settings_async(&cx)).await?;
+        let stale_workflows = loaded.budget.stale_workflows.clone();
         let (mut lanes, mut tree) =
             crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
         // The results live in the engines' work stores, not in the definitions: the tasks' remote
@@ -5081,6 +5096,11 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         let mut text = report.text();
+        if let Some(line) = bongos_hosted::github_words::stale_line(&stale_workflows) {
+            text.push_str("github dispatch: ");
+            text.push_str(&line);
+            text.push('\n');
+        }
         for line in &alert_lines {
             text.push_str("github dispatch: ");
             text.push_str(line);
@@ -6423,6 +6443,7 @@ async fn run(
             now,
             &records,
             loaded.budget.fan_file_pending,
+            std::mem::take(&mut loaded.budget.stale_workflows),
         );
         let record = records
             .get(&RecordKey::Hosted(
@@ -6726,6 +6747,14 @@ pub async fn load_at(
     } else {
         false
     };
+    let mut on_disk = std::collections::HashMap::new();
+    for generated in bongos_hosted::github_words::generated_files(&plan) {
+        if let Some(text) = file_at(repo, &commit, &generated.path).await.ok().flatten() {
+            on_disk.insert(generated.path, text);
+        }
+    }
+    let stale_workflows =
+        bongos_hosted::github_words::stale_files(&plan, |path| on_disk.get(path).cloned());
     let options = PresenceOptions {
         call: CallOptions::default(),
         project_repository: remote.as_deref().and_then(repo_ref_of_url),
@@ -6761,6 +6790,7 @@ pub async fn load_at(
         limits: Default::default(),
         budget: bongos_hosted::github_words::BudgetStatus {
             fan_file_pending,
+            stale_workflows,
             ..Default::default()
         },
         now,

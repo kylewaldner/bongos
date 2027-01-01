@@ -3484,3 +3484,37 @@ fn generate_every_curl_retries_a_transient_failure() {
         );
     }
 }
+
+/// The generator version and the hash of every generated file's body hash.
+/// A change to any generated body must bump `GENERATOR_VERSION` (so committed
+/// workflow files are seen as stale) and update this pin.
+const PINNED: (u32, &str) = (
+    2,
+    "5bc937388f990c3f583177a3badc591c552915bff2ddc40ad2092cf183361a5f",
+);
+
+#[test]
+fn generated_bodies_are_pinned_to_the_generator_version() {
+    let mut joined = String::new();
+    for (_, files) in [
+        solo(),
+        solo_fan(),
+        keyed(),
+        keyed_fan(),
+        private(),
+        private_fan(),
+    ] {
+        for file in &files {
+            joined.push_str(&file.path);
+            joined.push(' ');
+            joined.push_str(header_hash(&file.content).unwrap());
+            joined.push('\n');
+        }
+    }
+    let hash = sha256_hex(&joined);
+    assert_eq!(
+        (GENERATOR_VERSION, hash.as_str()),
+        PINNED,
+        "generated bodies changed: bump GENERATOR_VERSION and update the pin"
+    );
+}
