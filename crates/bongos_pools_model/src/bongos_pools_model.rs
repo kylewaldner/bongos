@@ -19,6 +19,7 @@ pub mod item_scrub;
 pub mod links;
 pub mod needs;
 pub mod queue;
+pub mod retry;
 pub mod schedule;
 pub mod scope;
 pub mod source;
@@ -53,6 +54,9 @@ pub use queue::{
     LinkNote, MAX_LINK_NOTES, NO_SECRET, Priority, PullsEntry, QUEUES_NAMESPACE, Stamp, StopEntry,
     Unattended, UnattendedFrom, check_fields, item_inputs, item_key, item_prefix, oldest_takeable,
     parse_pulls, parse_pulls_entry, queue_unattended, secret_field, seq_key, unattended_choice,
+};
+pub use retry::{
+    EnvironmentEnd, ExhaustReason, LOST_RUNNER, ReleaseVersion, Retried, Retry, Target, Under,
 };
 pub use schedule::{
     EffectiveSchedule, GuardFigure, ProfileSchedule, Schedule, ScheduleLayer, SlotDecision,
@@ -92,6 +96,8 @@ mod links_tests;
 mod needs_tests;
 #[cfg(test)]
 mod queue_tests;
+#[cfg(test)]
+mod retry_tests;
 #[cfg(test)]
 mod schedule_prop_tests;
 #[cfg(test)]

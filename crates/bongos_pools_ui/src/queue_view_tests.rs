@@ -98,6 +98,7 @@ fn a_row_shows_the_healing_of_an_item() {
         subject: Some("fixes#2".to_string()),
         person: None,
         heals: 1,
+        ..Healing::default()
     });
     let plain = row(&data, 2);
     let folded = row(&data, 1);

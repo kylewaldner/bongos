@@ -1079,6 +1079,7 @@ fn healing_of(
         subject: subject.map(str::to_string),
         person: person.map(str::to_string),
         heals: 1,
+        ..Healing::default()
     }
 }
 

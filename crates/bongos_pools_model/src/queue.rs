@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::decl::{FieldType, QueueDecl};
+use crate::retry::{EnvironmentEnd, Retry};
 
 /// The `kv` namespace the items are kept in.
 pub const QUEUES_NAMESPACE: &str = "queues";
@@ -160,6 +161,15 @@ pub struct Healing {
     pub person: Option<String>,
     #[serde(default)]
     pub heals: u32,
+    /// The attempts its environment ended, newest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environment: Vec<EnvironmentEnd>,
+    /// How many attempts its environment ended; never trimmed.
+    #[serde(default, skip_serializing_if = "crate::retry::is_zero")]
+    pub environment_count: u32,
+    /// The retry state once the item exhausted its attempts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<Retry>,
 }
 
 impl Healing {
@@ -295,6 +305,17 @@ impl Item {
             (Some(stop), Some(text)) => Some(format!("{stop}; {text}")),
             (stop, text) => stop.or(text),
         }
+    }
+
+    /// The text `queue list` and the queue view show for the item's retry state
+    /// ([`crate::retry::text`]), with the next round's time in `zone` and `retry_rounds` the
+    /// scheduled rounds the settings allow. `None` for an item with no record or a record that
+    /// says nothing of environment ends or retries.
+    pub fn retry_text<Tz: chrono::TimeZone>(&self, zone: &Tz, retry_rounds: u32) -> Option<String>
+    where
+        Tz::Offset: std::fmt::Display,
+    {
+        crate::retry::text(self.healing.as_ref()?, self.state, zone, retry_rounds)
     }
 
     /// Whether a pull may take it: open, with no claim and no refused start.

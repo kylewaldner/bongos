@@ -377,6 +377,7 @@ fn healing_person_item() -> Item {
         subject: Some("0190task".to_string()),
         person: Some("kim".to_string()),
         heals: 3,
+        ..Healing::default()
     });
     held
 }
