@@ -1763,3 +1763,7 @@ pub fn remove_run_dir(run_dir: &Path) -> std::io::Result<()> {
     crate::documents_view::remove_view(run_dir);
     std::fs::remove_dir(run_dir)
 }
+
+#[cfg(test)]
+#[path = "worktrees_tests.rs"]
+mod worktrees_tests;

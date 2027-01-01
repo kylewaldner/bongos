@@ -9,3 +9,7 @@ pub const NO_TASK: &str = "Select a leaf task to run its workflow";
 pub const NO_START_GATE: &str = "The run has no step waiting for approval to start";
 /// The toast when a start gate was cancelled.
 pub const GATE_CANCELLED: &str = "Cancelled the step; it fails and is not retried";
+
+#[cfg(test)]
+#[path = "commands_tests.rs"]
+mod commands_tests;
