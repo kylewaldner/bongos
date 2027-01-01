@@ -351,3 +351,7 @@ impl<R: Runner> Runtime<R> {
             .collect())
     }
 }
+
+#[cfg(test)]
+#[path = "processes_tests.rs"]
+mod tests;
