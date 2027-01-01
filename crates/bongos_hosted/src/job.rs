@@ -77,6 +77,11 @@ pub const STATUS_FAILURES: u32 = 5;
 /// starved by a compile answers slowly) before the job gives up.
 pub const SLOW_STATUS_BOUND: Duration = Duration::from_secs(20 * 60);
 
+/// How long a host that serves but has not answered a single status read in this job may stay
+/// silent before the driver takes it for wedged, replaces it with a fresh host and gives up. A
+/// host that answered at least once keeps [`SLOW_STATUS_BOUND`].
+pub const WEDGED_STATUS_BOUND: Duration = Duration::from_secs(5 * 60);
+
 /// How often the driver reads the cancel record (a fetch of the remote's refs): at the first tick
 /// and then once this much time has passed.
 pub const CANCEL_READ_EVERY: Duration = Duration::from_secs(10);
@@ -182,6 +187,16 @@ pub struct Fired {
     pub run: Option<String>,
 }
 
+/// Why a wedged engine host could not be replaced: the text of what went wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostReplaceError(pub String);
+
+impl std::fmt::Display for HostReplaceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// What the driver asks of the engine host. Every method returns the host's answer text, or the
 /// text of what went wrong; the driver writes neither to the job's log, except a scrubbed bounded
 /// tail of the text of a failed step ([`JobHost::scrub`]).
@@ -260,6 +275,11 @@ pub trait JobHost {
     /// slowness, not loss.
     fn host_serving(&mut self) -> bool {
         false
+    }
+    /// Force-stops a wedged engine host (one that serves but never answers) and starts a fresh
+    /// one, so the give-back and the host stop that follow go to a host that answers.
+    fn replace_host(&mut self) -> Result<String, HostReplaceError> {
+        Err(HostReplaceError("not supported".to_string()))
     }
     /// Stops the engine host at its job boundary.
     fn stop_host(&mut self) -> Result<String, String>;
@@ -593,6 +613,9 @@ fn watch(
     let mut last: Option<LaneView> = None;
     // When the current streak of failed status reads began.
     let mut failing_since: Option<Duration> = None;
+    // Whether any status read has succeeded in this job; a host that never answered and still
+    // serves is wedged after WEDGED_STATUS_BOUND.
+    let mut answered = false;
     let mut cancel_read_at: Option<Duration> = None;
     // What the host last said of the progress, recorded when it changes.
     let mut last_progress: Option<String> = None;
@@ -614,20 +637,41 @@ fn watch(
             Ok(doc) => {
                 failures = 0;
                 failing_since = None;
+                answered = true;
                 (LaneView::of(&doc, &lane), doc)
             }
             Err(text) => {
                 host.record("lanes status", &text);
                 failures += 1;
                 let first = *failing_since.get_or_insert(clock.now());
+                let mut wedged = false;
                 let give_up = if host.host_serving() {
+                    let streak = clock.now().saturating_sub(first);
+                    wedged = !answered && streak >= WEDGED_STATUS_BOUND;
                     // The blind streak never outlasts the job's own deadline, so the stop and
                     // the give-back still run before the job is cut.
-                    clock.now().saturating_sub(first) >= SLOW_STATUS_BOUND
+                    wedged
+                        || streak >= SLOW_STATUS_BOUND
                         || clock.now().saturating_sub(started) >= timing.deadline
                 } else {
                     failures >= STATUS_FAILURES
                 };
+                if wedged {
+                    // The host serves but never answered in this job: replace it, so the
+                    // give-back and the host stop that follow go to a fresh host.
+                    log("github job: the engine host serves but never answered; it is wedged");
+                    host.record("host wedged", "no status read answered in this job");
+                    match host.replace_host() {
+                        Ok(text) => {
+                            host.record("host replace", &text);
+                            log("github job: replaced the wedged engine host");
+                        }
+                        Err(HostReplaceError(text)) => {
+                            host.record("host replace", &text);
+                            log("github job: the wedged engine host could not be replaced");
+                        }
+                    }
+                }
                 if give_up {
                     log("github job: the lanes' status could not be read; giving up");
                     if let Err(text) = host.stop_lanes() {
