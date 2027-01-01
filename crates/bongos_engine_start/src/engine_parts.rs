@@ -468,7 +468,7 @@ impl Bodies {
                 } else {
                     // The headless engine runs the refreshes of a remote authority's cache, which
                     // deliver the remote inbox items into this maildir.
-                    bongos_inbox_engine::init_engine(dirs, &self.project_hooks);
+                    bongos_inbox_engine::init_engine(dirs, &self.project_hooks, cx);
                 }
             }
             Part::Work => {

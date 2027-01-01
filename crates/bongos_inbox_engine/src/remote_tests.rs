@@ -656,12 +656,11 @@ async fn dropping_the_authority_of_a_project_closes_its_remote_inbox(cx: &mut Te
     let state = Arc::new(FakeState::default());
     let machine = Machine::new();
     let hooks = Arc::new(ProjectHooks::new());
-    init(machine.root(), &hooks);
+    let inboxes = init(machine.root(), &hooks);
     let git = Git::locate().expect("git is installed").isolated();
     let repo = ProjectRepo::new(machine.location.clone(), git);
     repo.use_hooks(hooks);
     let id = machine.location.id.clone();
-    let inboxes = RemoteInboxes::global();
 
     // An authority is open and its inbox runs.
     repo.use_authority(Arc::new(LocalAuthority::new(
@@ -889,4 +888,64 @@ async fn with_lanes_on_a_losing_absent_lease_adds_only_a_note(cx: &mut TestAppCo
     assert_eq!(after.files.len(), 2);
     assert!(after.files.contains_key(&note_file("pc-b")) && after.files.contains_key(ITEM_FILE));
     assert!(b_inbox.marker().unwrap().items.contains(&id));
+}
+
+#[gpui::test]
+async fn two_apps_do_not_share_their_remote_inboxes(cx: &mut TestAppContext) {
+    let state = Arc::new(FakeState::default());
+    let machine = Machine::new();
+    let other = Machine::new();
+    let hooks_a = Arc::new(ProjectHooks::new());
+    let hooks_b = Arc::new(ProjectHooks::new());
+    let a = init(machine.root(), &hooks_a);
+    let b = init(other.root(), &hooks_b);
+    assert_ne!(*a.root.lock(), *b.root.lock());
+
+    let git = Git::locate().expect("git is installed").isolated();
+    let repo = ProjectRepo::new(machine.location.clone(), git);
+    repo.use_hooks(hooks_a);
+    let id = machine.location.id.clone();
+    repo.use_authority(Arc::new(LocalAuthority::new(
+        EngineId::new("pc-a").unwrap(),
+        Default::default(),
+    )));
+    a.inboxes
+        .lock()
+        .insert(id.clone(), Arc::new(machine.inbox("pc-a", 1, &state, cx)));
+    b.inboxes
+        .lock()
+        .insert(id.clone(), Arc::new(other.inbox("pc-a", 1, &state, cx)));
+    assert!(a.is_open(&id) && b.is_open(&id));
+
+    // Dropping the authority in the first app closes only its inbox.
+    repo.use_authority(Arc::new(LocalAuthority::new(
+        EngineId::new("pc-b").unwrap(),
+        Default::default(),
+    )));
+    assert!(!a.is_open(&id));
+    assert!(b.is_open(&id));
+
+    // Closing in the second leaves the first alone.
+    a.inboxes
+        .lock()
+        .insert(id.clone(), Arc::new(machine.inbox("pc-a", 1, &state, cx)));
+    b.close(&id);
+    assert!(a.is_open(&id));
+    assert!(!b.is_open(&id));
+}
+
+#[gpui::test]
+async fn installing_twice_in_one_app_registers_the_hooks_once(cx: &mut TestAppContext) {
+    let machine = Machine::new();
+    let hooks = Arc::new(ProjectHooks::new());
+    cx.update(|cx| {
+        install(machine.root(), &hooks, cx);
+        let first = RemoteInboxes::global(cx).expect("installed");
+        install(PathBuf::from("second"), &hooks, cx);
+        let second = RemoteInboxes::global(cx).expect("installed");
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(*first.root.lock(), Some(PathBuf::from("second")));
+    });
+    assert_eq!(hooks.after_refresh.len(), 1);
+    assert_eq!(hooks.authority_dropped.len(), 1);
 }
