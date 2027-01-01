@@ -539,6 +539,7 @@ fn a_record_round_trips_an_item_with_healing() {
         subject: None,
         person: Some("kim".to_string()),
         heals: 0,
+        ..bongos_pools_model::Healing::default()
     });
     let record = QueueRecord {
         sequence: 2,
