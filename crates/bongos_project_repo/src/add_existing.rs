@@ -28,7 +28,8 @@ use crate::state_hooks::StateApplyHooks;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AddExistingSource {
     /// A project folder (its repository where the layout puts it), or a repository folder
-    /// itself, whose parent becomes the project folder.
+    /// itself, whose parent becomes the project folder; that parent must hold nothing but the
+    /// repository and the layout's own folders, or adding is refused.
     Path { path: PathBuf },
     /// A remote address, cloned into `folder`, which must not exist.
     Remote { address: String, folder: PathBuf },
@@ -116,6 +117,40 @@ fn resolve(template: &str, folder: &Path) -> PathBuf {
         template,
         &folder.to_string_lossy(),
     ))
+}
+
+/// Refuses a `folder` that holds anything besides the repository `path` and the layout's own
+/// folders, before `folder` becomes a project folder and gets folders made in it.
+fn refuse_crowded_folder(folder: &Path, path: &Path, templates: &LayoutTemplates) -> Result<()> {
+    let mut own: Vec<std::ffi::OsString> = [
+        &templates.state,
+        &templates.files,
+        &templates.working_copies,
+        &templates.repository,
+    ]
+    .iter()
+    .filter_map(|template| resolve(template, folder).file_name().map(ToOwned::to_owned))
+    .collect();
+    own.extend(path.file_name().map(ToOwned::to_owned));
+    let entries =
+        std::fs::read_dir(folder).with_context(|| format!("reading {}", folder.display()))?;
+    let mut others = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name();
+        if !own.contains(&name) {
+            others.push(name);
+        }
+    }
+    others.sort();
+    if let Some(first) = others.first() {
+        bail!(
+            "{} holds other entries (such as {}), so it cannot become the project folder; pick an empty folder, or move the clone into a new folder of its own (for example {}) and add that",
+            folder.display(),
+            first.to_string_lossy(),
+            resolve(&templates.repository, &folder.join("<name>")).display()
+        );
+    }
+    Ok(())
 }
 
 fn is_repository(path: &Path) -> bool {
@@ -211,6 +246,7 @@ impl ProjectRepo {
                         .parent()
                         .with_context(|| format!("{} has no parent folder", path.display()))?
                         .to_path_buf();
+                    refuse_crowded_folder(&folder, path, templates)?;
                     (folder, path.clone())
                 } else {
                     bail!(
