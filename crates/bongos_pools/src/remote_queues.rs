@@ -30,10 +30,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
-use bongos_hosted_model::note::HostedRun;
+use bongos_hosted_model::note::{EndClass, HostedRun};
 use bongos_lanes::remote_claims::release_held;
 use bongos_lanes_model::TaskId;
-use bongos_pools_model::{Claim, ClaimBy, Ended, Item, ItemScrub, ItemState, LinkKind, Stamp};
+use bongos_pools_model::{
+    Claim, ClaimBy, Ended, Item, ItemScrub, ItemState, LinkKind, LostClass, Stamp,
+};
 use bongos_project_repo::{
     Decision, Fresh, RecordWrite, RetryWaiter, SharedState, StateError, SwapOutcome,
     swap_with_retry,
@@ -45,9 +47,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::queues::{
-    Dedupe, HealVerdict, Pushed, QueueLimits, RepairRule, count_failure, end_heal_claim,
-    heal_claimed_by, holds_heal_claim, mark_repair, needs_you_text, reopen_counted_in,
-    repair_fields, requeue_subject,
+    Dedupe, HealVerdict, Pushed, QueueLimits, RepairRule, attempt_kind_of, count_end,
+    end_heal_claim, heal_claimed_by, holds_heal_claim, mark_repair, needs_you_text,
+    reopen_counted_in, repair_fields, requeue_subject,
 };
 use crate::remote_ledgers::{LedgerWatch, ledger_key};
 use crate::triggers::stamp;
@@ -173,6 +175,24 @@ pub struct PlannedTake {
     /// `sequence` one more than the record read), else the last one it read; none when nothing
     /// was read.
     pub record: Option<QueueRecord>,
+}
+
+/// How an attempt classification reads the end class of a lost hosted job: a lost runner, a
+/// cancelled job and a job time limit by their names, any other class as `Other`.
+pub fn lost_class(class: EndClass) -> LostClass {
+    match class {
+        EndClass::RunnerLost => LostClass::RunnerLost,
+        EndClass::Cancelled => LostClass::Cancelled,
+        EndClass::JobTimeLimit => LostClass::JobTimeLimit,
+        EndClass::UsageLimit | EndClass::FanWaited | EndClass::GivenBack => LostClass::Other,
+    }
+}
+
+/// The lost class the leading word of a give-back's `why` names (the class word before the first
+/// `:`), `Other` when it names none.
+fn lost_class_of(why: &str) -> LostClass {
+    let word = why.split(':').next().unwrap_or_default().trim();
+    bongos_hosted::finish::parse_class(word).map_or(LostClass::Other, lost_class)
 }
 
 /// The record of queue `name`, or why the name cannot be one.
@@ -1033,8 +1053,14 @@ impl RemoteQueueStore {
     /// Gives item `seq` of `queue` back after the hosted run `run_id` that held it for the engine
     /// `holder` was lost: when the item is claimed by `holder` under that run, the lost run
     /// counts as one failed try (`why`), the item is open again with no holder or run, or
-    /// exhausted at `max_attempts` ([`count_failure`]'s rule), in one swap. Answers whether the
-    /// item was given back; an item with another holder or run, or not claimed, is left alone.
+    /// exhausted at `max_attempts` ([`crate::queues::count_failure`]'s rule), in one swap. Answers
+    /// whether the item was given back; an item with another holder or run, or not claimed, is
+    /// left alone.
+    ///
+    /// Under self-healing's retries a self-healing item of the fix queue counts the loss as
+    /// [`crate::queues::count_end`] does: the leading class word of `why` (as the health pass writes it, read
+    /// with [`bongos_hosted::finish::parse_class`] and [`lost_class`]) decides, so a lost runner
+    /// or a cancelled job counts no try and a job time limit counts one.
     ///
     /// Under self-healing's repair rule an item of the fix queue exhausted by the give-back is
     /// followed as [`RemoteQueueStore::settle`] follows one: its repair is filed in the same swap,
@@ -1052,6 +1078,7 @@ impl RemoteQueueStore {
         now: &str,
     ) -> Result<bool> {
         let repair = self.repair_rule();
+        let lost = lost_class_of(why);
         let given = self
             .change(queue, "giving back an item of", |record| {
                 let sequence = record.sequence;
@@ -1068,12 +1095,21 @@ impl RemoteQueueStore {
                 };
                 remote.holder = None;
                 remote.run = None;
-                count_failure(
+                let (kind, bound) = attempt_kind_of(
+                    repair.as_ref().map(|(rule, _)| rule),
+                    &remote.item,
+                    true,
+                    None,
+                    Some(lost),
+                );
+                count_end(
                     &mut remote.item,
                     run_id,
                     why.to_string(),
+                    kind,
                     limits,
                     max_attempts,
+                    bound,
                     self.engine.as_str().to_string(),
                     now.to_string(),
                 );

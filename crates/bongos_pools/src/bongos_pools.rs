@@ -738,6 +738,8 @@ pub fn workflow_reference_diagnostics_over(
 }
 
 #[cfg(test)]
+mod attempt_count_tests;
+#[cfg(test)]
 mod broker_tests;
 #[cfg(test)]
 mod checks_tests;

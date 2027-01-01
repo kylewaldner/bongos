@@ -1866,6 +1866,7 @@ fn repair_rule() -> crate::queues::RepairRule {
         depth: 2,
         dedupe: Some("signature".to_string()),
         retry_rounds: None,
+        retries: None,
     }
 }
 
@@ -2120,6 +2121,7 @@ async fn items_the_repair_rule_does_not_cover_keep_the_queue_notice(cx: &mut Tes
         depth: 2,
         dedupe: None,
         retry_rounds: None,
+        retries: None,
     };
     for (rule, healing) in [
         (Some(repair_rule()), false),

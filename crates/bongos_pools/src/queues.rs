@@ -44,8 +44,8 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context as _, Result};
 use bongos_lanes::{
     ExtensionPick, Holds, JobChange, JobEngine, LaneAfterJob, PickContext, PickExtension,
-    StopCause, fix_holds, instance_room, pick_context, queue_plan, read_state, run_failure,
-    stop_lanes_in, task_active_run, transaction_project,
+    StopCause, fix_holds, instance_room, pick_context, queue_plan, read_state, run_attempt_facts,
+    run_failure, stop_lanes_in, task_active_run, transaction_project,
 };
 use bongos_lanes_model::{
     AssignedWork, Assignment, ExtensionTree, JobRecord, LaneId, LaneState, LaneTable, LanesState,
@@ -53,11 +53,12 @@ use bongos_lanes_model::{
 };
 use bongos_pools_model::scope::{UNPLACED_GRACE_MINUTES, pull_rank};
 use bongos_pools_model::{
-    Claim, ClaimBy, Ended, ExhaustedAction, Failure, FixWait, Item, ItemParts, ItemRefusal,
-    ItemScrub, ItemStanding, ItemState, LinkKind, Priority, PullsEntry, QUEUES_NAMESPACE,
-    QueueDecl, Stamp, UnattendedFrom, check_fields, item_inputs, item_prefix, lane_fields,
-    oldest_takeable, parse_pulls, parse_pulls_entry, parse_queues, queue_unattended,
-    scrub_item_parts, secret_field, seq_key,
+    AttemptFacts, AttemptKind, Claim, ClaimBy, Ended, EnvironmentEnd, ExhaustReason,
+    ExhaustedAction, Failure, FixWait, Item, ItemParts, ItemRefusal, ItemScrub, ItemStanding,
+    ItemState, LinkKind, LostClass, Priority, PullsEntry, QUEUES_NAMESPACE, QueueDecl, Stamp,
+    UnattendedFrom, check_fields, classify, item_inputs, item_prefix, lane_fields, oldest_takeable,
+    parse_pulls, parse_pulls_entry, parse_queues, queue_unattended, scrub_item_parts, secret_field,
+    seq_key,
 };
 use bongos_project_repo::{
     KvRead, LiveSource, MOVE_CLAIMS_NAMESPACE, StateRead, StateTx, StateWriter,
@@ -478,15 +479,19 @@ fn settle_claim(
         }
         TriggerRunEnd::Cancelled {
             failure: Some(reason),
-            ..
+            facts,
         } => {
             let max = max_attempts(&item.queue);
-            count_failure(
+            let (kind, bound) =
+                attempt_kind_of(repair.rule, &item, repair.remote, facts.as_ref(), None);
+            count_end(
                 &mut item,
                 run,
                 reason.clone(),
+                kind,
                 limits,
                 max,
+                bound,
                 by,
                 now.to_string(),
             );
@@ -875,6 +880,46 @@ pub struct RepairRule {
     /// `[self_healing] retry_rounds` while retries are on, else `None`: the needs-you inbox item
     /// then names the item's retry schedule.
     pub retry_rounds: Option<u32>,
+    /// The retry settings while retries are on (`[self_healing] retries`), else `None`: only
+    /// then does an attempt its environment ended, or a diagnosis, not count ([`count_end`]).
+    pub retries: Option<RetryRule>,
+}
+
+/// The `[self_healing]` retry settings a [`RepairRule`] follows while retries are on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetryRule {
+    /// How many attempts its environment may end before the item is exhausted; at least 1.
+    pub environment_failures: u32,
+    /// The minutes before the first scheduled round.
+    pub first_delay_minutes: u32,
+    /// What each later delay is multiplied by.
+    pub factor: u32,
+    /// The scheduled rounds an item gets.
+    pub rounds: u32,
+    /// Whether a new engine release starts a round.
+    pub on_release: bool,
+    /// Whether changed definitions start a round.
+    pub on_definitions: bool,
+    /// The rounds a release or definitions change may start.
+    pub change_rounds: u32,
+    /// The queue an engine diagnosis files into, if any.
+    pub engine_queue: Option<String>,
+}
+
+impl RetryRule {
+    /// The retry settings of `settings`, `None` while retries are off.
+    pub fn from_settings(settings: &bongos_hosted_model::SelfHealing) -> Option<RetryRule> {
+        settings.retries_on().then(|| RetryRule {
+            environment_failures: settings.environment_failures.max(1),
+            first_delay_minutes: settings.retry_first_delay_minutes,
+            factor: settings.retry_factor,
+            rounds: settings.retry_rounds,
+            on_release: settings.retry_on_release,
+            on_definitions: settings.retry_on_definitions,
+            change_rounds: settings.change_rounds,
+            engine_queue: settings.engine_queue.clone(),
+        })
+    }
 }
 
 impl RepairRule {
@@ -890,7 +935,28 @@ impl RepairRule {
             depth: settings.repair_depth.max(1),
             dedupe: Some(SIGNATURE_FIELD.to_string()),
             retry_rounds: settings.retries_on().then_some(settings.retry_rounds),
+            retries: RetryRule::from_settings(settings),
         })
+    }
+
+    /// What an ended attempt at `item` counts as under this rule, and how many environment ends
+    /// exhaust it: [`classify`] of `facts` and `lost` only when the queues are `remote`, retries
+    /// are on and the rule repairs `item` (a self-healing item of the fix queue); otherwise a
+    /// verdict, so every other end counts as before.
+    pub fn attempt_kind(
+        &self,
+        item: &Item,
+        remote: bool,
+        facts: Option<&AttemptFacts>,
+        lost: Option<LostClass>,
+    ) -> (AttemptKind, Option<u32>) {
+        match &self.retries {
+            Some(retries) if remote && self.repairs(item) => (
+                classify(facts, lost),
+                Some(retries.environment_failures.max(1)),
+            ),
+            _ => (AttemptKind::Verdict, None),
+        }
     }
 
     /// This rule with the `dedupe` field the fix queue declares in `decl`, when it is declared.
@@ -1199,6 +1265,122 @@ pub(crate) fn count_failure(
     } else {
         item.state = ItemState::Open;
     }
+}
+
+/// [`RepairRule::attempt_kind`] under `rule`, a verdict with no rule.
+pub(crate) fn attempt_kind_of(
+    rule: Option<&RepairRule>,
+    item: &Item,
+    remote: bool,
+    facts: Option<&AttemptFacts>,
+    lost: Option<LostClass>,
+) -> (AttemptKind, Option<u32>) {
+    rule.map_or((AttemptKind::Verdict, None), |rule| {
+        rule.attempt_kind(item, remote, facts, lost)
+    })
+}
+
+/// Settles an ended attempt at `item` (run `run` failing with `reason`) as `kind` says
+/// ([`RepairRule::attempt_kind`]), the claim cleared in every case:
+///
+/// - A verdict is [`count_failure`].
+/// - An end its environment caused counts no attempt: it is recorded as an [`EnvironmentEnd`]
+///   (the attempt it would have been, the run, why, when; the oldest dropped past
+///   `failures_kept`), the item's environment count goes up, and the item reopens, or is
+///   exhausted with reason environment once that count reaches `environment_bound`.
+/// - A diagnosis counts no attempt either: the run's failure is recorded and the item is exhausted
+///   at once with reason diagnosis, naming what it blamed.
+///
+/// An item with no self-healing record gets one for an environment end or a diagnosis.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn count_end(
+    item: &mut Item,
+    run: &str,
+    reason: String,
+    kind: AttemptKind,
+    limits: QueueLimits,
+    max_attempts: u32,
+    environment_bound: Option<u32>,
+    by: String,
+    now: String,
+) {
+    let why = match kind {
+        AttemptKind::Verdict => {
+            count_failure(item, run, reason, limits, max_attempts, by, now);
+            return;
+        }
+        AttemptKind::Environment(why) => why,
+        AttemptKind::Diagnosis(target) => {
+            item.failures.push(Failure {
+                attempt: item.attempts + 1,
+                run: run.to_string(),
+                reason,
+                at: now.clone(),
+            });
+            trim_to(&mut item.failures, limits.failures_kept);
+            item.claim = None;
+            item.state = ItemState::Exhausted;
+            let blamed = match target {
+                bongos_pools_model::Target::Engine => "the engine",
+                bongos_pools_model::Target::Definitions => "the definitions",
+            };
+            item.ended = Some(Ended {
+                by,
+                at: now,
+                why: format!("diagnosis: attempt {} blamed {blamed}", item.attempts + 1),
+            });
+            set_exhaust_reason(
+                item,
+                ExhaustReason::Diagnosis {
+                    target,
+                    filed: None,
+                },
+            );
+            return;
+        }
+    };
+    let healing = item.healing.get_or_insert_with(Default::default);
+    healing.environment.push(EnvironmentEnd {
+        attempt: item.attempts + 1,
+        run: run.to_string(),
+        why: if reason.is_empty() {
+            why
+        } else {
+            format!("{why} ({reason})")
+        },
+        at: now.clone(),
+    });
+    trim_to(&mut healing.environment, limits.failures_kept);
+    healing.environment_count = healing.environment_count.saturating_add(1);
+    let count = healing.environment_count;
+    item.claim = None;
+    match environment_bound {
+        Some(bound) if count >= bound => {
+            item.state = ItemState::Exhausted;
+            item.ended = Some(Ended {
+                by,
+                at: now,
+                why: format!("environment: {count} environment failures"),
+            });
+            set_exhaust_reason(item, ExhaustReason::Environment);
+        }
+        _ => item.state = ItemState::Open,
+    }
+}
+
+/// Drops the oldest of `kept` past `limit`.
+fn trim_to<T>(kept: &mut Vec<T>, limit: u32) {
+    let limit = limit as usize;
+    if kept.len() > limit {
+        let excess = kept.len() - limit;
+        kept.drain(..excess);
+    }
+}
+
+/// Records on `item`'s retry state why it exhausted, keeping the rest of the state.
+fn set_exhaust_reason(item: &mut Item, reason: ExhaustReason) {
+    let healing = item.healing.get_or_insert_with(Default::default);
+    healing.retry.get_or_insert_with(Default::default).reason = reason;
 }
 
 /// Why [`Queues::reopen_counted`] refused an item: it is not done. Nothing was written.
@@ -3765,12 +3947,22 @@ impl QueuePulls {
                     Some(reason) => {
                         let project = transaction_project();
                         let max_attempts = self.max_attempts(project.as_deref(), &item.queue);
-                        count_failure(
+                        let facts = run_attempt_facts(&job.run_id);
+                        let (kind, bound) = attempt_kind_of(
+                            self.repair_rule().as_ref(),
+                            &item,
+                            self.is_remote(project.as_deref()),
+                            facts.as_ref(),
+                            None,
+                        );
+                        count_end(
                             &mut item,
                             &job.run_id,
                             reason,
+                            kind,
                             self.limits(),
                             max_attempts,
+                            bound,
                             ended_by,
                             now.clone(),
                         );
@@ -3898,9 +4090,11 @@ impl QueuePulls {
 /// What [`QueuePulls::reconcile_claims`] did, by item sequence number.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reconciled {
-    /// Reopened with no attempt: the run never started, or a person cancelled it.
+    /// Reopened with no attempt: the run never started, a person cancelled it, or (under retries)
+    /// its environment ended it.
     pub reopened: Vec<u64>,
-    /// The run failed: its attempt was counted (and the run closed first when it was not).
+    /// The run failed: its attempt was counted (and the run closed first when it was not), or the
+    /// end exhausted the item without one (an environment bound or a diagnosis, under retries).
     pub counted: Vec<u64>,
     /// The run succeeded.
     pub done: Vec<u64>,
@@ -3912,7 +4106,8 @@ pub struct Reconciled {
 enum ClaimEnd {
     Reopen,
     Done,
-    Failed(String),
+    /// The run's failure, and what the engine tells of the attempt.
+    Failed(String, Option<AttemptFacts>),
     Keep,
 }
 
@@ -4003,21 +4198,35 @@ impl QueuePulls {
                         }
                         reconciled.done.push(item.seq);
                     }
-                    ClaimEnd::Failed(reason) => {
+                    ClaimEnd::Failed(reason, facts) => {
                         let max_attempts = self.max_attempts(Some(project), &item.queue);
-                        count_failure(
+                        let (kind, bound) = attempt_kind_of(
+                            self.repair_rule().as_ref(),
+                            &item,
+                            self.is_remote(Some(project)),
+                            facts.as_ref(),
+                            None,
+                        );
+                        let counts = kind == AttemptKind::Verdict;
+                        count_end(
                             &mut item,
                             run,
                             reason.clone(),
+                            kind,
                             self.limits(),
                             max_attempts,
+                            bound,
                             "queues".to_string(),
                             now.clone(),
                         );
                         if item.state == ItemState::Exhausted {
                             self.exhausted(tx, Some(project), &item, &now)?;
                         }
-                        reconciled.counted.push(item.seq);
+                        if counts || item.state == ItemState::Exhausted {
+                            reconciled.counted.push(item.seq);
+                        } else {
+                            reconciled.reopened.push(item.seq);
+                        }
                     }
                 }
                 put_item(tx, &item)?;
@@ -4092,7 +4301,7 @@ impl QueuePulls {
         match engine.run_status(run) {
             Some(RunStatus::Succeeded) => ClaimEnd::Done,
             Some(RunStatus::Cancelled) => match engine.run_failure(run) {
-                Some(reason) => ClaimEnd::Failed(reason),
+                Some(reason) => ClaimEnd::Failed(reason, engine.run_attempt_facts(run)),
                 None => ClaimEnd::Reopen,
             },
             Some(RunStatus::Failed) => {
@@ -4108,6 +4317,7 @@ impl QueuePulls {
                         engine
                             .run_failure(run)
                             .unwrap_or_else(|| "failed".to_string()),
+                        engine.run_attempt_facts(run),
                     ),
                     Err(error) => {
                         log::error!(
