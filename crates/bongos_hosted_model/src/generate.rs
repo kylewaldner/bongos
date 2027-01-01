@@ -68,7 +68,7 @@ use self::warm::*;
 use self::yaml::*;
 
 /// The version of this generator, written in every header.
-pub const GENERATOR_VERSION: u32 = 1;
+pub const GENERATOR_VERSION: u32 = 2;
 
 pub const WORKFLOWS_DIR: &str = ".github/workflows";
 pub const DISPATCH_FILE: &str = ".github/workflows/bongos-dispatch.yml";
