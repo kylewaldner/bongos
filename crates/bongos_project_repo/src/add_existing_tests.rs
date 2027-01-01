@@ -671,3 +671,67 @@ fn a_lane_key_no_installed_rule_extends_is_refused_when_adding_a_project() {
     assert_eq!(added.verified, None);
     assert!(!added.problems.is_empty());
 }
+
+/// A clone of the pushed project at `parent/project-clone`.
+fn clone_in(root: &TempDir, remote: &Path, parent: &Path) -> PathBuf {
+    let clone = parent.join("project-clone");
+    std::fs::create_dir_all(parent).unwrap();
+    block_on(git().run(
+        parent,
+        &[
+            "clone",
+            "-q",
+            "--branch",
+            "main",
+            remote.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    ))
+    .unwrap();
+    let _ = root;
+    clone
+}
+
+#[test]
+fn a_clone_in_a_folder_with_other_folders_is_refused_and_creates_nothing() {
+    let root = TempDir::new().unwrap();
+    let (_original, remote) = pushed(&root);
+    let parent = root.path().join("parent");
+    let clone = clone_in(&root, &remote, &parent);
+    std::fs::create_dir_all(parent.join("unrelated")).unwrap();
+    let mut known = locations(&root);
+    let error = add(
+        request(AddExistingSource::Path { path: clone }, None),
+        &mut known,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("holds other folders"), "{error}");
+    let mut names: Vec<_> = std::fs::read_dir(&parent)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["project-clone", "unrelated"]);
+    assert!(known.locations().is_empty());
+}
+
+#[test]
+fn a_clone_in_an_otherwise_empty_folder_becomes_the_project_folder() {
+    let root = TempDir::new().unwrap();
+    let (_original, remote) = pushed(&root);
+    let parent = root.path().join("parent");
+    let clone = clone_in(&root, &remote, &parent);
+    let mut known = locations(&root);
+    let added = add(
+        request(
+            AddExistingSource::Path {
+                path: clone.clone(),
+            },
+            None,
+        ),
+        &mut known,
+    )
+    .unwrap();
+    assert_eq!(added.repo.location().folder, parent);
+    assert_eq!(added.repo.location().repository, clone);
+}
