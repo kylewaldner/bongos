@@ -1301,7 +1301,7 @@ async fn an_idle_lanes_pass_does_not_wait_on_a_held_queue_read(cx: &mut TestAppC
     let remote = Arc::new(FakeRemote::default());
     remote_pulls(&remote, true, cx);
     let started = bench.start(cx).await;
-    let dispatcher = started.dispatcher.clone().unwrap();
+    let dispatcher = started.dispatcher.unwrap();
     let reads = remote.reads_of(&queue_key("fixes").unwrap());
 
     let open = remote.gate_next_read_of(queue_key("fixes").unwrap(), &cx.background_executor);
