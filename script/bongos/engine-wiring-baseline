@@ -46,7 +46,7 @@ bongos_notion globals=5 static_registries=0
 bongos_pools globals=15 static_registries=0
 bongos_pools_ui globals=1 static_registries=0
 bongos_project_profile globals=4 static_registries=0
-bongos_project_repo globals=3 static_registries=4
+bongos_project_repo globals=3 static_registries=2
 bongos_project_view globals=5 static_registries=0
 bongos_prompts globals=3 static_registries=0
 bongos_query_replace globals=2 static_registries=0

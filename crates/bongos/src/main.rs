@@ -425,7 +425,7 @@ fn main() {
     // Before any project opens: the locations no job may write, the approval keys' directory, and
     // the trusted approvers approvals are verified against. This runs before the engine host
     // starts below, so a headless host, which never signs, still verifies windows' approvals.
-    bongos_approvals::init();
+    bongos_approvals::init(&project_hooks);
 
     #[cfg(target_os = "windows")]
     match util::get_zed_cli_path() {

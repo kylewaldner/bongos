@@ -7,9 +7,7 @@ use std::rc::Rc;
 
 use bongos_approvals::pairing::{PAIRING_OFFER, PairingRequest, host_name};
 use bongos_approvals_model::{ApprovalStatement, Tone};
-use bongos_project_repo::{
-    ApprovalVerifiers, AuthorFilter, ChangeRow, EndedState, LandMode, PresignedRefused,
-};
+use bongos_project_repo::{AuthorFilter, ChangeRow, EndedState, LandMode, PresignedRefused};
 use bongos_project_repo::{
     ChangeState, HistoryEntry, HistoryFilter, ProjectRepo, ProjectRepositorySettings,
     SplitResolution,
@@ -272,7 +270,7 @@ fn ask_pairing_response(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let Some(trusted) = ApprovalVerifiers::get() else {
+    let Some(trusted) = repo.hooks().approval_verifiers.get() else {
         return show_toast(
             workspace,
             "Cannot pair: this process has no trusted approvers to verify against".to_string(),
