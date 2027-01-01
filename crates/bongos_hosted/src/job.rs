@@ -14,9 +14,10 @@
 //! the lane; a run the status shows waiting on a usage limit ([`USAGE_LIMIT_KEY`]) is ended the
 //! same way with `UsageLimit`, and its reset time goes to the give-back, which pauses lane starts
 //! until then. A run the status shows waiting on a logged-out agent ([`AGENT_LOGGED_OUT_KEY`]) is
-//! ended as a usage limit with no reset time, so lane starts pause for the default cool-down,
-//! and the job's log raises an alert naming the agent token. A run the status shows giving its task back ([`GIVE_BACK_KEY`], under the hosted
-//! job budget) is ended the same way with the class it names: `FanWaited`, which does not count,
+//! ended with `AgentLoggedOut`, which pauses lane starts for the default cool-down of a usage
+//! limit with no reset time but never counts toward a halt, and the job's log raises an alert
+//! naming the agent token. A run the status shows giving its task back ([`GIVE_BACK_KEY`], under
+//! the hosted job budget) is ended the same way with the class it names: `FanWaited`, which does not count,
 //! or a lost branch's own class, which does. At each tick the driver also asks the host to
 //! publish the live run's progress ([`crate::progress`]) and its evidence record
 //! ([`crate::evidence`]) and, every [`CANCEL_READ_EVERY`], reads the cancel record
@@ -754,15 +755,16 @@ fn watch(
                 log("github job: the lane's run reached a usage limit: giving its task back");
                 Some((EndClass::UsageLimit, limit["until"].as_u64()))
             } else if logged_out {
-                // Ended as a usage limit with no reset time: the task goes back uncounted and
-                // lane starts pause for the default cool-down, after which the next job probes
-                // the agent again; a working token then resumes with nothing to clear.
+                // Paused like a usage limit with no reset time, but never counted toward a
+                // halt: the task goes back uncounted and lane starts pause for the default
+                // cool-down, after which the next job probes the agent again; a working token
+                // then resumes with nothing to clear.
                 log(
                     "github job: ALERT: the lane's agent is logged out: its agent token was \
                      refused or has expired; replace the agent token. Giving its task back and \
                      pausing lane starts",
                 );
-                Some((EndClass::UsageLimit, None))
+                Some((EndClass::AgentLoggedOut, None))
             } else if now.saturating_sub(started) >= timing.deadline {
                 log("github job: the job's time is up (job_minutes - 20): giving its task back");
                 Some((EndClass::JobTimeLimit, None))
@@ -954,6 +956,7 @@ fn end_work(
     let (step, stop_reason) = match class {
         _ if more.given_back => ("give back", "the lane's run gives its task back"),
         EndClass::UsageLimit => ("usage limit", "the lane's run reached a usage limit"),
+        EndClass::AgentLoggedOut => ("agent logged out", "the lane's agent is logged out"),
         EndClass::Cancelled => ("cancel request", "a cancel record names this run"),
         _ => ("time limit", "the job's time is up"),
     };

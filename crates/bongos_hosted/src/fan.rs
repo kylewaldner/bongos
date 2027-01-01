@@ -451,6 +451,7 @@ pub(crate) fn class_text(class: EndClass) -> &'static str {
         EndClass::UsageLimit => "usage limit",
         EndClass::FanWaited => "waited for a free hosted job",
         EndClass::GivenBack => "given back by the workflow",
+        EndClass::AgentLoggedOut => "agent logged out (replace the agent token)",
     }
 }
 

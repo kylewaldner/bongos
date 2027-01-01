@@ -1711,10 +1711,10 @@ fn job_whose_agent_is_logged_out_gives_back_its_task_pauses_lane_starts_and_name
         after_start,
         [
             "lanes start",
-            "mark-end usage-limit",
+            "mark-end agent-logged-out",
             "lanes stop",
             "cancel run-1",
-            "give-back end usage-limit",
+            "give-back end agent-logged-out",
             "host stop",
         ]
     );
@@ -1727,6 +1727,8 @@ fn job_whose_agent_is_logged_out_gives_back_its_task_pauses_lane_starts_and_name
         Some(30 * 60),
         "lane starts are paused for a cool-down"
     );
+    let reason = seams.pause_written.clone().unwrap().reason.unwrap();
+    assert!(reason.contains("agent token"), "{reason}");
     let record = seams.record.clone().unwrap();
     assert_eq!(record.owner, None, "the claim is released");
     assert!(!record.halted);
@@ -1738,6 +1740,46 @@ fn job_whose_agent_is_logged_out_gives_back_its_task_pauses_lane_starts_and_name
         "{log:#?}"
     );
     assert_no_task_text(&log);
+}
+
+#[test]
+fn jobs_whose_agent_stays_logged_out_never_halt_the_task_and_keep_pausing_lane_starts() {
+    let mut seams = crate::finish_tests::Fake::holding(
+        crate::finish_tests::run("7", 1),
+        crate::finish_tests::run("7", 1),
+    );
+    for end in 1..=4 {
+        seams.record.as_mut().unwrap().owner = Some(crate::finish_tests::run("7", 1));
+        seams.pause = None;
+        let mut logged_out = status("running", Some("run-1"));
+        logged_out["lanes"][0][AGENT_LOGGED_OUT_KEY] = json!(true);
+        let mut host = FakeHost {
+            statuses: VecDeque::from([Ok(status("running", Some("run-1"))), Ok(logged_out)]),
+            stopped_after_stop: Some(status("stopped", None)),
+            seams: Some(seams),
+            ..FakeHost::default()
+        };
+        let clock = FakeClock::new();
+        let (code, log) = run(&mut host, &clock);
+        assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+        seams = host.seams.take().unwrap();
+        assert!(
+            seams.pause.is_some(),
+            "lane starts are paused after end {end}"
+        );
+        let record = seams.record.clone().unwrap();
+        assert!(!record.halted, "after end {end}");
+        let note = record.note.unwrap();
+        assert_eq!(
+            (note.attempts, note.usage_ends),
+            (0, 0),
+            "a logged-out agent is not a try and not a usage end, after end {end}"
+        );
+        assert!(
+            !bongos_hosted_model::note::reached(&note, 3, 6, 3),
+            "a logged-out agent never halts the task, after end {end}"
+        );
+    }
 }
 
 /// Runs a job whose lane's run gives its task back with the class `word`; the calls after the

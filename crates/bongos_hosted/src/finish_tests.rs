@@ -82,7 +82,7 @@ pub(crate) struct Fake {
     pushed: Vec<String>,
     pub(crate) pause: Option<u64>,
     /// The last pause record written.
-    pause_written: Option<PauseRecord>,
+    pub(crate) pause_written: Option<PauseRecord>,
     /// The provider's class of a run's end; `None` when it cannot be read.
     run_class: Option<EndClass>,
     succeeded: bool,

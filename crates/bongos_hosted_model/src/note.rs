@@ -71,6 +71,10 @@ pub enum EndClass {
     /// The workflow reached a `give_back` end: the task goes back to the queue, and the try does
     /// not count.
     GivenBack,
+    /// The lane's agent is logged out (its agent token was refused or has expired): the task
+    /// goes back uncounted, as for a usage limit with no reset time, but the end never adds to
+    /// `usage_ends`, so it never halts the task.
+    AgentLoggedOut,
 }
 
 /// The note a given-back task keeps on its claim for the next run.
@@ -180,7 +184,9 @@ pub fn after(prev: Option<&HostedNote>, end: RunEnd, tree: &str) -> HostedNote {
     let usage_ends = match (end.class, end.reset) {
         (EndClass::UsageLimit, UsageReset::NotNamed) => carried_usage_ends.saturating_add(1),
         (EndClass::UsageLimit, UsageReset::Unknown)
-        | (EndClass::FanWaited | EndClass::GivenBack, _) => carried_usage_ends,
+        | (EndClass::FanWaited | EndClass::GivenBack | EndClass::AgentLoggedOut, _) => {
+            carried_usage_ends
+        }
         _ => 0,
     };
     let give_backs = if end.class == EndClass::GivenBack {
@@ -401,6 +407,24 @@ mod tests {
         let other = after(Some(&note), end(EndClass::RunnerLost), "tree-a");
         assert_eq!((other.attempts, other.give_backs), (2, 0));
         assert!(!reached(&other, 9, 9, 3));
+    }
+
+    #[test]
+    fn logged_out_agent_ends_are_not_tries_and_never_reach() {
+        let logged_out = RunEnd {
+            usage_limit: true,
+            ..end(EndClass::AgentLoggedOut)
+        };
+        let mut note = after(None, logged_out, "tree-a");
+        for step in 1..=5u32 {
+            note = after(Some(&note), logged_out, "tree-a");
+            assert_eq!(
+                (note.attempts, note.usage_ends, note.give_backs),
+                (0, 0, 0),
+                "after end {step}"
+            );
+            assert!(!reached(&note, 3, 6, 3), "after end {step}");
+        }
     }
 
     #[test]
