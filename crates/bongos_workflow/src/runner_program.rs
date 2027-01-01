@@ -86,6 +86,7 @@ use crate::node_env::{NodeEnv, node_env};
 use crate::process::{NodeProcess, ProcessRecord, group_alive, stop_all};
 use crate::runner_claude::{STDERR_TAIL, minutes, read_tail};
 use crate::runtime::Finish;
+use crate::supervisor::{Exit, exit_detail};
 
 /// The shim every program runs under, embedded and written into each try directory.
 pub const SHIM: &str = include_str!("shim.py");
@@ -556,16 +557,6 @@ pub fn os_sandbox_probe() -> SandboxProbe {
     })
 }
 
-/// How the process ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Exit {
-    Code(i32),
-    /// Killed by a signal (the output cap stops it this way), or its status could not be read.
-    Abnormal,
-    /// The runner's timer stopped it.
-    TimedOut,
-}
-
 /// What `$BONGOS_RESULT` held after the script exited.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResultFile {
@@ -663,15 +654,10 @@ pub fn classify(
         return fail(FailureReason::PermissionDenied, what.clone());
     }
     if exit != Exit::Code(0) {
-        let status = match exit {
-            Exit::Code(code) => format!("exit code {code}"),
-            Exit::Abnormal | Exit::TimedOut => "killed".to_string(),
-        };
-        let detail = match stderr.lines().rev().find(|line| !line.trim().is_empty()) {
-            Some(line) => format!("{status}: {}", line.trim()),
-            None => status,
-        };
-        return fail(FailureReason::ProgramExitedNonzero, detail);
+        return fail(
+            FailureReason::ProgramExitedNonzero,
+            exit_detail(exit, stderr),
+        );
     }
     if !denials.ended && cfg!(unix) {
         return fail(
