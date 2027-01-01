@@ -850,3 +850,7 @@ impl<R: Runner> Runtime<R> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "fans_tests.rs"]
+mod tests;

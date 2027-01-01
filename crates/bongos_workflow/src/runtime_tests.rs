@@ -8,14 +8,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use bongos_workflow_model::record::{CapReached, EndState, Lifecycle};
-use bongos_workflow_model::{
-    Definition, Event, FailureReason, Limits, NodeKey, StopOptions, parse, replay,
-};
+use bongos_workflow_model::{Definition, Event, FailureReason, Limits, NodeKey, parse, replay};
 use serde_json::json;
 use tempfile::TempDir;
 
 use crate::runtime::fake::FakeRunner;
-use crate::runtime::{EVENTS_FILE, RunSpec, Runtime, RuntimeError};
+use crate::runtime::{EVENTS_FILE, RunSpec, Runtime};
 
 pub(crate) const SINGLE: &str = r#"
 schema = 1
@@ -408,77 +406,6 @@ fn scripted_results_route() {
 }
 
 #[test]
-fn a_merge_conflict_fails_the_join_and_starts_nothing_after() {
-    let temp = TempDir::new().unwrap();
-    let mut runner = FakeRunner::new();
-    runner.auto_finish = true;
-    runner.merge_conflicts = true;
-    let mut runtime = runtime(runner);
-    runtime.add(spec(temp.path(), 1, FAN)).unwrap();
-    for _ in 0..5 {
-        runtime.tick();
-    }
-
-    let state = runtime.state(&run_id(1)).unwrap();
-    let (end, failure) = state.ended.clone().unwrap();
-    assert_eq!(end, EndState::Failed);
-    let failure = failure.unwrap();
-    assert_eq!(failure.reason, FailureReason::MergeConflict);
-    assert_eq!(failure.node, Some(key("gather")));
-    // The first conflict stopped the step: no other merge was tried and the join never ran.
-    let runner = runtime.runner();
-    assert_eq!(runner.merges.len(), 1);
-    let started: Vec<&str> = runner
-        .started
-        .iter()
-        .map(|(_, key)| key.node.as_str())
-        .collect();
-    assert_eq!(started, vec!["split", "a", "b", "c"]);
-    // The conflict is recorded as a failed try of the join's key, with no process.
-    let finish = state.last_finish(&key("gather")).unwrap();
-    assert_eq!(
-        finish.failure.as_ref().unwrap().reason,
-        FailureReason::MergeConflict
-    );
-    assert!(finish.had_start);
-    assert!(state.running.is_empty());
-}
-
-#[test]
-fn a_merge_conflict_keeps_the_branches_merged_before_it() {
-    let temp = TempDir::new().unwrap();
-    let mut runner = FakeRunner::new();
-    runner.auto_finish = true;
-    runner.merge_conflicts = true;
-    runner.clean_merges = 1;
-    let mut runtime = runtime(runner);
-    runtime.add(spec(temp.path(), 1, FAN)).unwrap();
-    for _ in 0..5 {
-        runtime.tick();
-    }
-
-    let state = runtime.state(&run_id(1)).unwrap();
-    let (end, failure) = state.ended.unwrap();
-    assert_eq!(end, EndState::Failed);
-    assert_eq!(failure.unwrap().reason, FailureReason::MergeConflict);
-    // The first branch was merged into the run branch before the second conflicted, and the log
-    // says so; the conflict stopped the third merge.
-    let merged: Vec<_> = runtime
-        .events(&run_id(1))
-        .unwrap()
-        .iter()
-        .filter_map(|event| match event {
-            Event::BranchMerged { join, branch, .. } => Some((join.clone(), branch.clone())),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(merged.len(), 1);
-    assert_eq!(merged[0].0, "gather");
-    assert_eq!(runtime.runner().merges.len(), 2);
-    assert_eq!(merged[0].1, runtime.runner().merges[0].2);
-}
-
-#[test]
 fn runs_waiting_at_gates_hold_no_run_slot() {
     let temp = TempDir::new().unwrap();
     let mut runtime = runtime(FakeRunner::new());
@@ -549,25 +476,14 @@ fn a_loaded_attempt_keeps_its_recorded_loop_bound() {
     assert_eq!(state.passes.get("work"), Some(&2));
 }
 
-fn capped(cap: Option<f64>) -> Limits {
+pub(crate) fn capped(cap: Option<f64>) -> Limits {
     Limits {
         run_max_cost_usd: cap,
         ..Limits::default()
     }
 }
 
-/// A fan run with `a`, `b` and `c` all in flight, under `cap`.
-fn fan_in_flight(temp: &TempDir, cap: Option<f64>, runner: FakeRunner) -> Runtime<FakeRunner> {
-    let mut runtime = Runtime::new(capped(cap), runner);
-    runtime.add(spec(temp.path(), 1, FAN)).unwrap();
-    runtime.tick();
-    runtime.runner_mut().release_all();
-    runtime.tick();
-    assert_eq!(runtime.runner().in_flight().len(), 3);
-    runtime
-}
-
-fn cap_events(runtime: &Runtime<FakeRunner>) -> Vec<Event> {
+pub(crate) fn cap_events(runtime: &Runtime<FakeRunner>) -> Vec<Event> {
     runtime
         .events(&run_id(1))
         .unwrap()
@@ -575,75 +491,6 @@ fn cap_events(runtime: &Runtime<FakeRunner>) -> Vec<Event> {
         .filter(|event| matches!(event, Event::CapReached { .. } | Event::Halted))
         .cloned()
         .collect()
-}
-
-#[test]
-fn a_run_crossing_the_cost_cap_halts_naming_the_node_and_stops_its_sibling() {
-    let temp = TempDir::new().unwrap();
-    let mut runner = FakeRunner::new();
-    runner.cost("split", 0.25).cost("a", 1.5);
-    let mut runtime = fan_in_flight(&temp, Some(1.0), runner);
-    // The branches started with what the cap leaves after the split.
-    assert_eq!(runtime.runner().budgets[1..], [Some(0.75); 3]);
-
-    runtime.runner_mut().release_node(&run_id(1), "a");
-    runtime.tick();
-    let state = runtime.state(&run_id(1)).unwrap();
-    assert_eq!(lifecycle(&runtime, 1), Lifecycle::Halted);
-    let reached = state.cap_reached.clone().unwrap();
-    assert_eq!(reached.key.node, "a");
-    assert_eq!(reached.reason(), "cost cap of $1.00 reached at node a");
-    assert_eq!(reached.cost_usd, 1.75);
-    // The siblings were stopped, and stay recorded as running for a resume.
-    assert!(runtime.runner().in_flight().is_empty());
-    assert_eq!(runtime.runner().stopped.len(), 2);
-    assert_eq!(state.running.len(), 2);
-    assert!(runtime.in_flight(&run_id(1)).is_empty());
-    assert!(!runtime.tick());
-}
-
-#[test]
-fn resume_is_refused_over_the_cap_until_it_is_raised_then_the_run_finishes() {
-    let temp = TempDir::new().unwrap();
-    let mut runner = FakeRunner::new();
-    runner.cost("a", 1.5);
-    let mut runtime = fan_in_flight(&temp, Some(1.0), runner);
-    runtime.runner_mut().release_node(&run_id(1), "a");
-    runtime.tick();
-
-    let refused = runtime.resume(&run_id(1)).unwrap_err();
-    assert_eq!(
-        refused,
-        RuntimeError::OverCap {
-            run: run_id(1),
-            cost: 1.5
-        }
-    );
-    assert_eq!(
-        refused.to_string(),
-        format!(
-            "run {} is over its cost cap: raise workflows.run_max_cost_usd above $1.50 first",
-            run_id(1)
-        )
-    );
-    assert_eq!(lifecycle(&runtime, 1), Lifecycle::Halted);
-
-    // Raising it to exactly the cost is still over it.
-    runtime.set_limits(capped(Some(1.5)));
-    assert!(runtime.resume(&run_id(1)).is_err());
-
-    runtime.set_limits(capped(Some(5.0)));
-    let keys = runtime.resume(&run_id(1)).unwrap();
-    assert_eq!(keys.len(), 2);
-    assert_eq!(runtime.state(&run_id(1)).unwrap().cap_reached, None);
-    runtime.runner_mut().auto_finish = true;
-    for _ in 0..10 {
-        runtime.tick();
-    }
-    assert_eq!(
-        lifecycle(&runtime, 1),
-        Lifecycle::Ended(EndState::Succeeded)
-    );
 }
 
 #[test]
@@ -676,24 +523,6 @@ fn a_run_with_no_finished_try_is_never_halted_by_the_cap() {
 }
 
 #[test]
-fn two_tries_finishing_in_one_tick_halt_the_run_once() {
-    let temp = TempDir::new().unwrap();
-    let mut runner = FakeRunner::new();
-    runner.cost("a", 0.75).cost("b", 0.75);
-    let mut runtime = fan_in_flight(&temp, Some(1.0), runner);
-    runtime.runner_mut().release_node(&run_id(1), "a");
-    runtime.runner_mut().release_node(&run_id(1), "b");
-    runtime.tick();
-    let events = cap_events(&runtime);
-    assert_eq!(events.len(), 2);
-    assert!(matches!(&events[0], Event::CapReached { key, cost_usd, .. }
-        if key.node == "b" && *cost_usd == 1.5));
-    assert_eq!(events[1], Event::Halted);
-    runtime.tick();
-    assert_eq!(cap_events(&runtime).len(), 2);
-}
-
-#[test]
 fn replay_treats_cap_reached_without_halted_as_halted_and_resumed_clears_it() {
     let reached = Event::CapReached {
         cap_usd: 5.0,
@@ -719,24 +548,6 @@ fn replay_treats_cap_reached_without_halted_as_halted_and_resumed_clears_it() {
     let state = replay(&events);
     assert!(!state.halted);
     assert_eq!(state.cap_reached, None);
-}
-
-#[test]
-fn rerun_is_refused_over_the_cap() {
-    let temp = TempDir::new().unwrap();
-    let mut runner = FakeRunner::new();
-    runner.cost("a", 1.5);
-    let mut runtime = fan_in_flight(&temp, Some(1.0), runner);
-    runtime.runner_mut().release_node(&run_id(1), "a");
-    runtime.tick();
-    let key = runtime.state(&run_id(1)).unwrap().finished[0].key.clone();
-    assert_eq!(
-        runtime.rerun(&run_id(1), key).unwrap_err(),
-        RuntimeError::OverCap {
-            run: run_id(1),
-            cost: 1.5
-        }
-    );
 }
 
 #[test]
@@ -788,241 +599,4 @@ fn two_runtimes_on_one_log_append_after_each_other_without_overwriting() {
             Event::Cancelled
         ]
     );
-}
-
-#[test]
-fn a_routed_try_records_its_route_just_before_it_starts() {
-    use bongos_workflow_model::record::{Route, RoutedTry};
-    let temp = TempDir::new().unwrap();
-    let routed = RoutedTry {
-        route: Route {
-            tier: "light".to_string(),
-            runner: "claude".to_string(),
-            model: Some("m-light".to_string()),
-            effort: None,
-            rule: "cheap work".to_string(),
-            escalated_from: None,
-        },
-        commit: "c1".to_string(),
-        effort_dropped: false,
-    };
-    let mut fake = FakeRunner::new();
-    fake.routes.insert("work".to_string(), routed.clone());
-    let mut runtime = runtime(fake);
-    runtime.add(spec(temp.path(), 1, SINGLE)).unwrap();
-    runtime.tick();
-
-    let events = runtime.events(&run_id(1)).unwrap();
-    let routed_at = events
-        .iter()
-        .position(|event| matches!(event, Event::NodeRouted { .. }))
-        .expect("a NodeRouted event");
-    assert!(matches!(events[routed_at + 1], Event::NodeStarted { .. }));
-    assert_eq!(
-        events[routed_at],
-        Event::NodeRouted {
-            key: key("work"),
-            route: routed.route.clone(),
-            commit: "c1".to_string(),
-            effort_dropped: false,
-        }
-    );
-    assert_eq!(runtime.runner().routed_starts[0].1, Some(routed));
-}
-
-#[test]
-fn an_unrouted_try_records_no_route() {
-    let temp = TempDir::new().unwrap();
-    let mut runtime = runtime(FakeRunner::new());
-    runtime.add(spec(temp.path(), 1, SINGLE)).unwrap();
-    runtime.tick();
-    let events = runtime.events(&run_id(1)).unwrap();
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, Event::NodeRouted { .. }))
-    );
-}
-
-const RETRIED: &str = r#"
-schema = 1
-name = "retried"
-start = "work"
-
-[nodes.work]
-kind = "agent"
-retries = 1
-output = { summary = { type = "text" } }
-routes = [{ to = "done" }]
-
-[ends.done]
-kind = "success"
-"#;
-
-#[test]
-fn a_stopped_stalled_try_fails_as_stalled_and_the_nodes_retry_follows() {
-    let temp = TempDir::new().unwrap();
-    let mut runtime = runtime(FakeRunner::new());
-    runtime.add(spec(temp.path(), 1, RETRIED)).unwrap();
-    runtime.tick();
-    assert_eq!(runtime.runner().started.len(), 1);
-
-    runtime
-        .stop_try(
-            &run_id(1),
-            &key("work"),
-            FailureReason::Stalled,
-            StopOptions::default(),
-        )
-        .unwrap();
-    let state = runtime.state(&run_id(1)).unwrap();
-    let failure = state
-        .last_finish(&key("work"))
-        .unwrap()
-        .failure
-        .clone()
-        .unwrap();
-    assert_eq!(failure.reason, FailureReason::Stalled);
-    assert_eq!(runtime.runner().stopped.len(), 1);
-    assert!(runtime.in_flight(&run_id(1)).is_empty());
-
-    // The retry starts; nothing else was halted.
-    runtime.tick();
-    assert_eq!(runtime.runner().started.len(), 2);
-    assert_eq!(lifecycle(&runtime, 1), Lifecycle::Running);
-
-    // A stall on every retry fails the run with a definition failure.
-    runtime
-        .stop_try(
-            &run_id(1),
-            &key("work"),
-            FailureReason::Stalled,
-            StopOptions::default(),
-        )
-        .unwrap();
-    runtime.tick();
-    let state = runtime.state(&run_id(1)).unwrap();
-    let (end, failure) = state.ended.unwrap();
-    assert_eq!(end, EndState::Failed);
-    let failure = failure.unwrap();
-    assert_eq!(failure.reason, FailureReason::Stalled);
-    assert_eq!(
-        failure.class,
-        bongos_workflow_model::FailureClass::Definition
-    );
-}
-
-/// A node with no retries of its own.
-const NO_RETRIES: &str = r#"
-schema = 1
-name = "once"
-start = "work"
-
-[nodes.work]
-kind = "agent"
-retries = 0
-output = { summary = { type = "text" } }
-routes = [{ to = "done" }]
-
-[ends.done]
-kind = "success"
-"#;
-
-/// Run `n`'s log as written to its file, replayed afresh.
-fn replayed(temp: &TempDir, n: u32, text: &str) -> bongos_workflow_model::RunState {
-    let path = spec(temp.path(), n, text).attempt_dir.join(EVENTS_FILE);
-    let parsed = bongos_workflow_model::record::parse_log(fs::read(path).unwrap()).unwrap();
-    replay(&parsed.events)
-}
-
-#[test]
-fn an_uncounted_overrun_stop_uses_none_of_the_nodes_retries_and_replay_agrees() {
-    let temp = TempDir::new().unwrap();
-    let mut runtime = runtime(FakeRunner::new());
-    runtime.add(spec(temp.path(), 1, NO_RETRIES)).unwrap();
-    runtime.tick();
-    assert_eq!(runtime.runner().started.len(), 1);
-
-    let uncounted = StopOptions {
-        uncounted: true,
-        hold_retry: false,
-    };
-    runtime
-        .stop_try(&run_id(1), &key("work"), FailureReason::Overrun, uncounted)
-        .unwrap();
-    let finish = runtime
-        .state(&run_id(1))
-        .unwrap()
-        .last_finish(&key("work"))
-        .cloned()
-        .unwrap();
-    assert_eq!(finish.failure.unwrap().reason, FailureReason::Overrun);
-    assert_eq!(finish.stop, uncounted);
-    // Replay of the written log reads the same option back.
-    let replayed = replayed(&temp, 1, NO_RETRIES);
-    assert_eq!(replayed.last_finish(&key("work")).unwrap().stop, uncounted);
-
-    // With no retries of its own, the node still gets a new try: the stop used none.
-    runtime.tick();
-    assert_eq!(runtime.runner().started.len(), 2);
-    assert_eq!(lifecycle(&runtime, 1), Lifecycle::Running);
-
-    // A counted stop then fails the run, as a task failure (an overrun never becomes a
-    // definition failure by itself).
-    runtime
-        .stop_try(
-            &run_id(1),
-            &key("work"),
-            FailureReason::Overrun,
-            StopOptions::default(),
-        )
-        .unwrap();
-    runtime.tick();
-    let (end, failure) = runtime.state(&run_id(1)).unwrap().ended.unwrap();
-    assert_eq!(end, EndState::Failed);
-    let failure = failure.unwrap();
-    assert_eq!(failure.reason, FailureReason::Overrun);
-    assert_eq!(failure.class, bongos_workflow_model::FailureClass::Task);
-}
-
-#[test]
-fn an_overrun_stop_that_holds_the_retry_leaves_the_run_failed_and_replay_agrees() {
-    let temp = TempDir::new().unwrap();
-    let mut runtime = runtime(FakeRunner::new());
-    runtime.add(spec(temp.path(), 1, RETRIED)).unwrap();
-    runtime.tick();
-    let held = StopOptions {
-        uncounted: true,
-        hold_retry: true,
-    };
-    runtime
-        .stop_try(&run_id(1), &key("work"), FailureReason::Overrun, held)
-        .unwrap();
-    runtime.tick();
-    // The node's own retry did not follow.
-    assert_eq!(runtime.runner().started.len(), 1);
-    let (end, failure) = runtime.state(&run_id(1)).unwrap().ended.unwrap();
-    assert_eq!(end, EndState::Failed);
-    assert_eq!(failure.unwrap().reason, FailureReason::Overrun);
-    let replayed = replayed(&temp, 1, RETRIED);
-    assert_eq!(replayed.last_finish(&key("work")).unwrap().stop, held);
-    assert!(matches!(replayed.ended, Some((EndState::Failed, _))));
-}
-
-#[test]
-fn stopping_a_try_that_does_not_run_is_refused() {
-    let temp = TempDir::new().unwrap();
-    let mut runtime = runtime(FakeRunner::new());
-    runtime.add(spec(temp.path(), 1, RETRIED)).unwrap();
-    runtime.tick();
-    let refused = runtime
-        .stop_try(
-            &run_id(1),
-            &key("other"),
-            FailureReason::Stalled,
-            StopOptions::default(),
-        )
-        .unwrap_err();
-    assert!(matches!(refused, RuntimeError::NoTryRunning(..)));
-    assert_eq!(runtime.runner().started.len(), 1);
 }
