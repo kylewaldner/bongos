@@ -15,7 +15,8 @@ use bongos_wait_graph_model::{
     Edge, EdgeKind, Facts, GraphSnapshot, ItemRef, Mode, Target, WaitArrival,
 };
 use bongos_workflow::WorkflowEngine;
-use bongos_workflow_model::CannotArrive;
+use bongos_workflow_model::hold::{WaitLists, wait_lists_by};
+use bongos_workflow_model::{CannotArrive, RunState};
 use gpui::{App, Task};
 use settings::{Settings as _, SettingsStore};
 
@@ -31,6 +32,12 @@ pub struct PrereqInput {
     pub known: bool,
     /// What the run's record holds as the wait's `CannotArrive`.
     pub cannot: Option<CannotArrive>,
+}
+
+/// The hold part of a run's waits (gates, questions, stops, halts and prerequisite targets),
+/// gathered from the run's holds.
+pub fn wait_lists(state: &RunState) -> WaitLists {
+    wait_lists_by(state)
 }
 
 /// What one run waits on, as plain data.
@@ -252,22 +259,23 @@ impl EdgeSource for RunsSource {
                 } else {
                     format!("run {} ({})", facts.run, facts.task)
                 };
+                let lists = wait_lists(state);
                 RunWaits {
                     label,
-                    gates: state.open_gates.keys().map(ToString::to_string).collect(),
-                    questions: state.questions.keys().map(ToString::to_string).collect(),
-                    stops: state.blocked.values().map(|stop| stop.id.clone()).collect(),
-                    judge_halt: state.judge_halt().is_some(),
-                    halted: state.halted,
-                    prereqs: state
-                        .prereq_waits
-                        .iter()
-                        .map(|(key, wait)| PrereqInput {
-                            target: wait.target.clone(),
+                    gates: lists.gates,
+                    questions: lists.questions,
+                    stops: lists.stops,
+                    judge_halt: lists.judge_halt,
+                    halted: lists.halted,
+                    prereqs: lists
+                        .prereqs
+                        .into_iter()
+                        .map(|wait| PrereqInput {
                             known: tree
                                 .as_ref()
                                 .is_none_or(|tree| tree.task_by_id(&wait.target).is_some()),
-                            cannot: state.prereq_cannot_arrive.get(key).cloned(),
+                            target: wait.target,
+                            cannot: wait.cannot,
                         })
                         .collect(),
                     pool_requests: jobs
