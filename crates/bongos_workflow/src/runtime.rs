@@ -4543,9 +4543,19 @@ impl<R: Runner> Runtime<R> {
             &mut || bongos_work_model::new_id(),
         );
         let id = run.id.clone();
+        // A try that failed on a refused call names it (already redacted and cut) in the line.
+        let refused = finished
+            .failure
+            .as_ref()
+            .filter(|failure| failure.reason == FailureReason::PermissionDenied)
+            .map(|failure| format!(" (refused: {})", failure.detail))
+            .unwrap_or_default();
         for event in events {
             if let Event::Blocked { stop, .. } = &event {
-                log::info!("workflows: run {id} stops at {key}: {}", stop.label());
+                log::info!(
+                    "workflows: run {id} stops at {key}: {}{refused}",
+                    stop.label()
+                );
             }
             self.runs[index].append(event);
         }
