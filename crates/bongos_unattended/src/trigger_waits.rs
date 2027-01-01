@@ -41,7 +41,7 @@ use bongos_unattended_model::waits::{
 };
 use chrono::{DateTime, Utc};
 use futures::StreamExt as _;
-use gpui::{App, Global, Task};
+use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
 use settings::Settings as _;
 
@@ -128,20 +128,17 @@ struct Inner {
 #[derive(Clone)]
 pub struct TriggerWaits(Rc<Inner>);
 
-struct Installed(TriggerWaits);
-
-impl Global for Installed {}
-
 /// The trigger waits of this process, once unattended runs turned on.
 pub fn trigger_waits(cx: &App) -> Option<TriggerWaits> {
-    cx.try_global::<Installed>()
-        .map(|installed| installed.0.clone())
+    cx.try_global::<crate::Unattended>()
+        .and_then(|unattended| unattended.triggers.clone())
 }
 
 /// Makes `waits` this process's, following the project profile's refusals from now on.
 pub fn install(waits: TriggerWaits, cx: &mut App) {
-    let first = cx.try_global::<Installed>().is_none();
-    cx.set_global(Installed(waits));
+    let slot = &mut crate::Unattended::get_mut(cx).triggers;
+    let first = slot.is_none();
+    *slot = Some(waits);
     if !first {
         return;
     }

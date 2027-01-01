@@ -126,19 +126,15 @@ struct Inner {
 #[derive(Clone)]
 pub struct PrereqWaits(Rc<Inner>);
 
-struct Installed(PrereqWaits);
-
-impl Global for Installed {}
-
 /// The prerequisite waits of this process, once unattended runs turned on.
 pub fn prereq_waits(cx: &App) -> Option<PrereqWaits> {
-    cx.try_global::<Installed>()
-        .map(|installed| installed.0.clone())
+    cx.try_global::<crate::Unattended>()
+        .and_then(|unattended| unattended.prereq.clone())
 }
 
 /// Makes `waits` this process's.
 pub fn install(waits: PrereqWaits, cx: &mut App) {
-    cx.set_global(Installed(waits));
+    crate::Unattended::get_mut(cx).prereq = Some(waits);
 }
 
 /// Names a prerequisite's target in its wait as the wait starts, from the work tree.
