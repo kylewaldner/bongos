@@ -1752,3 +1752,93 @@ fn a_hosted_run_without_a_placement_keeps_its_give_back_until_the_cancel() {
     );
     assert_eq!(runtime.given_back(&run_id(1)), None);
 }
+
+fn finished_with_refusals(node: &str, try_number: u32, refusals: &[&str]) -> Event {
+    Event::NodeFinished {
+        key: key(node),
+        try_number,
+        result: Some(json!({})),
+        failure: None,
+        cost_usd: 0.0,
+        turns: None,
+        elapsed_ms: 0,
+        session_id: None,
+        confinement_refusals: refusals.iter().map(ToString::to_string).collect(),
+        tokens: None,
+        stop: StopOptions::default(),
+    }
+}
+
+/// A try that recovered from refused calls, then blocked for another reason, names the refused
+/// calls in its stop line; a denial failure already in the stop's label is not repeated.
+#[test]
+fn stop_line_names_recovered_refusals() {
+    use crate::runtime::{recovered_refusals, refused_suffix};
+    let events = vec![
+        finished_with_refusals(
+            "work",
+            1,
+            &["permission denied, recovered: Bash: rm -rf old"],
+        ),
+        finished_with_refusals(
+            "work",
+            2,
+            &[
+                "write outside the worktree: /etc/x",
+                "permission denied, recovered: Bash: git push --force",
+            ],
+        ),
+    ];
+    let recovered = recovered_refusals(&events, Some((&key("work"), 2)));
+    assert_eq!(recovered, vec!["Bash: git push --force".to_string()]);
+    assert_eq!(
+        refused_suffix("deletions: work deleted 3 files", None, &recovered),
+        " (refused: Bash: git push --force)"
+    );
+    let denied = bongos_workflow_model::Failure::new(
+        FailureReason::PermissionDenied,
+        Some(key("work")),
+        "Bash: curl evil",
+    );
+    assert_eq!(
+        refused_suffix(
+            "permission-no-route: work: \"permission denied: Bash: curl evil\"",
+            Some(&denied),
+            &[],
+        ),
+        "",
+        "the label already holds the denial"
+    );
+    assert_eq!(refused_suffix("fix-rounds: work", None, &[]), "");
+}
+
+/// A halted run's log line lists every call its agents were refused and recovered from.
+#[test]
+fn halt_line_names_recovered_refusals() {
+    use crate::runtime::halt_line;
+    let events = vec![
+        finished_with_refusals(
+            "work",
+            1,
+            &["permission denied, recovered: Bash: rm -rf old"],
+        ),
+        finished_with_refusals(
+            "work",
+            2,
+            &["permission denied, recovered: Bash: rm -rf old"],
+        ),
+        finished_with_refusals(
+            "review",
+            1,
+            &["permission denied, recovered: Edit: /etc/hosts"],
+        ),
+    ];
+    assert_eq!(
+        halt_line("r1", &events),
+        "workflows: run r1 halted (refused: Bash: rm -rf old; Edit: /etc/hosts)"
+    );
+    assert_eq!(
+        halt_line("r1", &[finished_with_refusals("work", 1, &[])]),
+        "workflows: run r1 halted"
+    );
+}

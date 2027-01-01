@@ -635,7 +635,10 @@ fn a_denial_fails_naming_the_tool() {
     let (finish, _root) = run_one("permission-denied", |_| {});
     let denied = failure(&finish);
     assert_eq!(denied.reason, FailureReason::PermissionDenied);
-    assert_eq!(says(denied), "permission denied: Bash");
+    assert_eq!(
+        says(denied),
+        "permission denied: Bash: python3 -c \"print(41+1)\""
+    );
 }
 
 /// The recorded success stream with its result event changed by `edit`.
@@ -709,6 +712,132 @@ fn a_denial_still_fails_a_try_without_a_valid_result() {
         assert_eq!(failure.detail, "Bash");
         assert!(outcome.recovered_denials.is_empty());
     }
+}
+
+const DENIED_COMMAND: &str = "BONGOS_TEST_FILTER=x script/bongos/test some_crate";
+
+fn denied_with(denials: Value) -> impl Fn(&mut Value) {
+    move |result| result["permission_denials"] = denials.clone()
+}
+
+fn bash_denial(command: &str) -> Value {
+    json!([{ "tool_name": "Bash", "tool_use_id": "t1", "tool_input": { "command": command } }])
+}
+
+/// The refusals a finish records for `outcome`, built as the runner builds them.
+fn recorded(outcome: &crate::runner_claude::Outcome) -> Vec<String> {
+    crate::runner_claude::finish_refusals(Vec::new(), &outcome.recovered_denials)
+}
+
+#[test]
+fn a_recovered_denial_is_recorded_with_its_command() {
+    let outcome = classify_stream(&success_with(denied_with(bash_denial(DENIED_COMMAND))));
+    assert!(outcome.outcome.is_ok(), "{:?}", outcome.outcome);
+    assert_eq!(
+        recorded(&outcome),
+        vec![format!(
+            "permission denied, recovered: Bash: {DENIED_COMMAND}"
+        )]
+    );
+}
+
+#[test]
+fn a_denial_without_a_valid_result_fails_naming_the_command() {
+    let outcome = classify_stream(&success_with(|result| {
+        denied_with(bash_denial(DENIED_COMMAND))(result);
+        result["is_error"] = json!(true);
+    }));
+    let failure = outcome.outcome.unwrap_err();
+    assert_eq!(failure.reason, FailureReason::PermissionDenied);
+    assert_eq!(
+        says(&failure),
+        format!("permission denied: Bash: {DENIED_COMMAND}")
+    );
+
+    // More than one denial: the first, then how many more.
+    let mut two = bash_denial(DENIED_COMMAND);
+    two.as_array_mut()
+        .unwrap()
+        .push(json!({ "tool_name": "Write", "tool_input": { "file_path": "/etc/x" } }));
+    let outcome = classify_stream(&success_with(|result| {
+        denied_with(two.clone())(result);
+        result["is_error"] = json!(true);
+    }));
+    assert_eq!(
+        outcome.outcome.unwrap_err().detail,
+        format!("Bash: {DENIED_COMMAND} (and 1 more refused call)")
+    );
+}
+
+#[test]
+fn a_denied_file_tool_is_recorded_with_its_path_and_no_input_with_the_tool_alone() {
+    let outcome = classify_stream(&success_with(denied_with(json!([
+        { "tool_name": "Edit", "tool_use_id": "t1", "tool_input": { "file_path": "/etc/hosts", "old_string": "a", "new_string": "b" } },
+        { "tool_name": "Read", "tool_use_id": "t2", "tool_input": { "path": "/root/notes" } },
+        { "tool_name": "Bash", "tool_use_id": "t3" },
+    ]))));
+    assert_eq!(
+        recorded(&outcome),
+        vec![
+            "permission denied, recovered: Edit: /etc/hosts".to_string(),
+            "permission denied, recovered: Read: /root/notes".to_string(),
+            "permission denied, recovered: Bash".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn a_secret_in_a_denied_command_is_redacted() {
+    use bongos_unattended_model::policy::PolicyFile;
+    use bongos_unattended_model::secrets::{PROJECT_LIST, PatternList};
+    let root = TempDir::new().unwrap();
+    let mut node = node(&definition(), "triage", root.path(), 1);
+    node.policy = Some(crate::tool_policy::StepPolicy {
+        file: PolicyFile {
+            secret_patterns: vec![PatternList::new(
+                PROJECT_LIST,
+                &["tok-[a-z0-9]+".to_string()],
+            )],
+            ..Default::default()
+        },
+        hook_program: None,
+    });
+    let stream = success_with(denied_with(bash_denial("curl -H tok-91c2secret x")));
+    let outcome = classify(
+        &key("triage"),
+        &node,
+        "claude",
+        true,
+        &stream,
+        "",
+        Exit::Code(0),
+    );
+    let lines = recorded(&outcome);
+    assert_eq!(
+        lines,
+        vec![
+            "permission denied, recovered: Bash: curl -H \
+             [redacted: secret pattern 1 (project_repository.secret_patterns)] x"
+                .to_string()
+        ]
+    );
+    assert!(!lines[0].contains("tok-91c2secret"));
+}
+
+#[test]
+fn an_overlong_denied_command_is_cut_with_a_marker() {
+    let long = "x".repeat(1000);
+    let outcome = classify_stream(&success_with(denied_with(bash_denial(&long))));
+    let line = recorded(&outcome).pop().unwrap();
+    let kept = crate::runner_claude::MAX_DENIAL_CHARS;
+    assert_eq!(
+        line,
+        format!(
+            "permission denied, recovered: Bash: {}{}",
+            "x".repeat(kept),
+            crate::runner_claude::DENIAL_CUT
+        )
+    );
 }
 
 #[test]
