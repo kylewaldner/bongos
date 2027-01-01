@@ -1151,3 +1151,120 @@ async fn a_failed_refresh_is_returned_and_nothing_waits_after_it(_cx: &mut TestA
 async fn settle_without_an_authority_is_ok_at_once(_cx: &mut TestAppContext) {
     settle(None).await.unwrap();
 }
+
+/// 2027-01-01 14:20:00 UTC.
+const RETRY_NEXT_AT: u64 = 1_798_813_200;
+
+/// An exhausted item with a scheduled next retry, and an open root that runs on a release.
+fn retrying_items(bench: &crate::lanes_tests::LaneBench) -> Vec<bongos_pools_model::Item> {
+    use bongos_pools_model::retry::{ExhaustReason, Retry, Under};
+    let on = queues("p", &bench.writer, &book("p", FIXES));
+    for text in ["plain", "waiting", "root"] {
+        push_linked(&on, text, &[], &[]).unwrap();
+    }
+    let mut all = items(&bench.writer);
+    all[1].state = ItemState::Exhausted;
+    all[1].healing = Some(bongos_pools_model::Healing {
+        retry: Some(Retry {
+            reason: ExhaustReason::Environment,
+            under: Some(Under {
+                release: Some("0.42.1".to_string()),
+                commit: None,
+                tree: None,
+            }),
+            rounds: 1,
+            next_at: Some(RETRY_NEXT_AT),
+            ..Retry::default()
+        }),
+        ..Default::default()
+    });
+    all[2].healing = Some(bongos_pools_model::Healing {
+        retry: Some(Retry {
+            round_release: Some("0.43.0".to_string()),
+            ..Retry::default()
+        }),
+        ..Default::default()
+    });
+    all
+}
+
+fn doc_with_retry(all: &[bongos_pools_model::Item], rounds: Option<u32>) -> Value {
+    crate::host_commands::queue_items_doc_with("p", all, None, None, None, &chrono::Utc, rounds)
+        .unwrap()
+}
+
+#[gpui::test]
+async fn a_list_shows_the_wait_next_retry_and_exhausted_under_text(_cx: &mut TestAppContext) {
+    let bench = bench();
+    let all = retrying_items(&bench);
+    let expected = all[1].retry_text(&chrono::Utc, 4).unwrap();
+    assert!(
+        expected.contains("exhausted under release 0.42.1"),
+        "{expected}"
+    );
+    assert!(expected.contains("next retry at"), "{expected}");
+    assert!(expected.contains("round 2 of 4"), "{expected}");
+    let doc = doc_with_retry(&all, Some(4));
+    let shown = doc["items"].as_array().unwrap();
+    assert_eq!(shown[1]["text"], json!(expected));
+    assert_eq!(shown[1]["healing"]["retry_text"], json!(expected));
+    assert!(shown[0].get("text").is_none());
+}
+
+#[gpui::test]
+async fn a_list_shows_the_release_an_open_root_runs_on(_cx: &mut TestAppContext) {
+    let bench = bench();
+    let all = retrying_items(&bench);
+    let doc = doc_with_retry(&all, Some(4));
+    assert_eq!(doc["items"][2]["text"], "runs on release 0.43.0 or newer");
+}
+
+#[gpui::test]
+async fn an_old_reader_parses_a_list_with_retry_text(_cx: &mut TestAppContext) {
+    #[derive(serde::Deserialize)]
+    struct OldItem {
+        seq: u64,
+        text: Option<String>,
+        healing: Option<OldHealing>,
+    }
+    #[derive(serde::Deserialize)]
+    struct OldHealing {
+        count: u32,
+    }
+    #[derive(serde::Deserialize)]
+    struct OldDoc {
+        schema: String,
+        items: Vec<OldItem>,
+    }
+    let bench = bench();
+    let all = retrying_items(&bench);
+    let doc = doc_with_retry(&all, Some(4));
+    let old: OldDoc = serde_json::from_value(doc.clone()).unwrap();
+    assert_eq!(old.schema, QUEUE_ITEMS_SCHEMA);
+    assert_eq!(old.items.len(), 3);
+    assert_eq!(old.items[1].seq, all[1].seq);
+    assert!(old.items[1].text.is_some());
+    assert_eq!(old.items[1].healing.as_ref().unwrap().count, 0);
+    // The current reader still reads every item of it.
+    let read: Vec<bongos_pools_model::Item> = serde_json::from_value(doc["items"].clone()).unwrap();
+    assert_eq!(read, all);
+}
+
+#[gpui::test]
+async fn an_item_with_no_retry_shows_today_s_text_byte_for_byte(_cx: &mut TestAppContext) {
+    let bench = bench();
+    let mut all = retrying_items(&bench);
+    all[0].healing = Some(healing_of(3, 1, None, None));
+    // Retries off, or a record with no retry state: the document is the one without retry text.
+    let before = doc_with_retry(&all, None);
+    assert_eq!(
+        doc_with_retry(&all, Some(4))["items"][0],
+        before["items"][0]
+    );
+    assert_eq!(before["items"][0]["text"], "run run-2, tests red, 3 stops");
+    assert!(before["items"][0]["healing"].get("retry_text").is_none());
+    assert!(before["items"][1].get("text").is_none());
+    assert!(before["items"][1]["healing"].get("retry_text").is_none());
+    let plain = crate::host_commands::queue_items_doc("p", &all, None, None).unwrap();
+    assert_eq!(plain, before);
+}

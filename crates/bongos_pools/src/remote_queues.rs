@@ -334,6 +334,11 @@ impl RemoteQueueStore {
             rule.map(|rule| (rule, project.to_string()));
     }
 
+    /// The scheduled retry rounds of the repair rule while retries are on, else `None`.
+    pub(crate) fn retry_rounds(&self) -> Option<u32> {
+        self.repair_rule().and_then(|(rule, _)| rule.retry_rounds)
+    }
+
     fn repair_rule(&self) -> Option<(RepairRule, String)> {
         self.repair
             .lock()
