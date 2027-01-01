@@ -462,14 +462,65 @@ pub fn wrap_invocation(
     }
 
     let bwrap = resolve_bwrap().map_err(|status| anyhow!(status.describe()))?;
+    let bwrap_args = build_wrapped_bwrap_args(
+        bridge_program,
+        permissions,
+        writable_dirs,
+        protected_git_dirs,
+        read_only_masks,
+        hidden,
+        unset_env,
+        cwd,
+        program,
+        args,
+        proxy_socket_path,
+    )?;
+    let bwrap = bwrap
+        .to_str()
+        .with_context(|| format!("bwrap path contains invalid UTF-8: {}", bwrap.display()))?;
+    Ok((bwrap.to_string(), bwrap_args))
+}
+
+/// Builds the full `bwrap` argument list (everything after the `bwrap`
+/// executable itself) for [`wrap_invocation`].
+fn build_wrapped_bwrap_args(
+    bridge_program: &str,
+    permissions: SandboxPermissions,
+    writable_dirs: &[&Path],
+    protected_git_dirs: &[&Path],
+    read_only_masks: &[&Path],
+    hidden: &[PathBuf],
+    unset_env: &[&str],
+    cwd: Option<&Path>,
+    program: &str,
+    args: &[String],
+    proxy_socket_path: Option<&Path>,
+) -> Result<Vec<String>> {
     let proxy_socket_sandbox_path = match permissions.network {
         NetworkAccess::LocalhostPort(_) => Some(unique_proxy_socket_sandbox_path()),
         NetworkAccess::None | NetworkAccess::All => None,
     };
+    // The bridge program (the current executable) runs inside the sandbox. It
+    // may live under a path the sandbox hides (for example under `/tmp`, which
+    // gets its own tmpfs), so bind that one file read-only at its exact path.
+    // Masks are bound after the tmpfs, and nothing writable is widened.
+    let bridge_path = Path::new(bridge_program);
+    let mut masks: Vec<&Path> = read_only_masks.to_vec();
+    if matches!(permissions.network, NetworkAccess::LocalhostPort(_))
+        && !permissions.allow_fs_write
+        && bridge_path.is_absolute()
+        && bridge_path.exists()
+        && bridge_path.starts_with("/tmp")
+        && !writable_dirs
+            .iter()
+            .any(|directory| bridge_path.starts_with(directory))
+    {
+        masks.push(bridge_path);
+    }
     let mut bwrap_args = build_bwrap_args_with_proxy_socket_sandbox_path(
         writable_dirs,
         protected_git_dirs,
-        read_only_masks,
+        &masks,
         hidden,
         permissions,
         cwd,
@@ -498,11 +549,7 @@ pub fn wrap_invocation(
 
     bwrap_args.push(program.to_string());
     bwrap_args.extend(args.iter().cloned());
-
-    let bwrap = bwrap
-        .to_str()
-        .with_context(|| format!("bwrap path contains invalid UTF-8: {}", bwrap.display()))?;
-    Ok((bwrap.to_string(), bwrap_args))
+    Ok(bwrap_args)
 }
 
 /// Handle a possible re-exec of this binary as the in-sandbox proxy bridge.
@@ -1022,6 +1069,89 @@ mod tests {
                 "--"
             ]
         ));
+    }
+
+    #[test]
+    fn test_wrap_invocation_binds_bridge_program_after_tmpfs() {
+        let directory = tempfile::tempdir_in("/tmp").expect("temp dir");
+        let bridge = directory.path().join("bridge-bin");
+        std::fs::write(&bridge, b"bridge").expect("write bridge");
+        let bridge_str = bridge
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let bridge_arg = bridge.to_string_lossy().into_owned();
+        let socket = PathBuf::from("/tmp/bongos-proxy.sock");
+
+        let build = |network| {
+            build_wrapped_bwrap_args(
+                &bridge_arg,
+                SandboxPermissions {
+                    network,
+                    allow_fs_write: false,
+                },
+                &[],
+                &[],
+                &[],
+                &[],
+                &[],
+                None,
+                "/bin/sh",
+                &[],
+                Some(socket.as_path()),
+            )
+            .expect("args")
+        };
+
+        let args = build(NetworkAccess::LocalhostPort(8080));
+        let tmpfs_at = args
+            .windows(2)
+            .position(|w| w[0] == "--tmpfs" && w[1] == "/tmp")
+            .expect("tmpfs on /tmp");
+        let bind_at = args
+            .windows(3)
+            .position(|w| w[0] == "--ro-bind" && w[1] == bridge_str && w[2] == bridge_str)
+            .expect("bridge program is bound read-only at its exact path");
+        assert!(bind_at > tmpfs_at);
+
+        for network in [NetworkAccess::None, NetworkAccess::All] {
+            let args = build(network);
+            assert!(!args.contains(&bridge_str));
+        }
+    }
+
+    #[test]
+    fn test_wrap_invocation_does_not_bind_bridge_inside_writable_dir() {
+        let directory = tempfile::tempdir_in("/tmp").expect("temp dir");
+        let bridge = directory.path().join("bridge-bin");
+        std::fs::write(&bridge, b"bridge").expect("write bridge");
+        let bridge_arg = bridge.to_string_lossy().into_owned();
+        let socket = PathBuf::from("/tmp/bongos-proxy.sock");
+
+        let args = build_wrapped_bwrap_args(
+            &bridge_arg,
+            SandboxPermissions {
+                network: NetworkAccess::LocalhostPort(8080),
+                allow_fs_write: false,
+            },
+            &[directory.path()],
+            &[],
+            &[],
+            &[],
+            &[],
+            None,
+            "/bin/sh",
+            &[],
+            Some(socket.as_path()),
+        )
+        .expect("args");
+
+        assert!(
+            !args
+                .windows(3)
+                .any(|w| w[0] == "--ro-bind" && w[1] == bridge_arg && w[2] == bridge_arg)
+        );
     }
 
     fn build_wrapped_args_for_test(
