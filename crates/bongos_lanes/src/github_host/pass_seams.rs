@@ -752,13 +752,10 @@ pub(crate) fn watchers_step(watch: Option<&mut HostWatch>, input: &SeamInput) ->
 }
 
 /// The token of the dispatcher's provider calls: the actions token the workflow passes, else the
-/// job's own token; with neither, `gh`'s own sign-in.
-pub fn actions_call() -> CallOptions {
-    [ACTIONS_API_ENV, GITHUB_TOKEN_ENV]
-        .iter()
-        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
-        .map(|token| CallOptions::with_token(bongos_forge::Token::new(token)))
-        .unwrap_or_default()
+/// job's own token; with neither, `gh`'s own sign-in. The rule is [`bongos_hosted::tokens`]'s, read
+/// over the process's environment.
+pub(crate) fn ambient_actions_options() -> CallOptions {
+    bongos_hosted::tokens::actions_options(&|name| std::env::var(name).ok())
 }
 
 /// The repository the workflows run in: the provider's own variable in a workflow run, else the

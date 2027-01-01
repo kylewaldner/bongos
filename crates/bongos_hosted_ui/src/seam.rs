@@ -8,9 +8,14 @@ use std::sync::Arc;
 use bongos_forge::{CallOptions, Forge, GhForge};
 use bongos_hosted::retry::{Clock, SystemClock};
 use bongos_hosted::set_up::{Proposal, SetUpInput, Writes};
-use bongos_lanes::github_host::{PlanSettings, actions_call};
+use bongos_lanes::github_host::PlanSettings;
 use bongos_project_repo::ProjectRepo;
 use gpui::{App, Global};
+
+/// The provider call options of the hosted actions, over the process's environment.
+pub(crate) fn process_actions_options() -> CallOptions {
+    bongos_hosted::tokens::actions_options(&|name| std::env::var(name).ok())
+}
 
 use crate::cancel::{CancelRead, CancelTarget, LiveRun};
 use crate::repo_source::RepoSource;
@@ -59,7 +64,7 @@ impl Default for Seam {
     fn default() -> Self {
         Self {
             forge: Arc::new(GhForge::new()),
-            call: Arc::new(actions_call),
+            call: Arc::new(process_actions_options),
             proposal: Arc::new(crate::set_up::proposal_for),
             input: Arc::new(crate::set_up::read_input),
             writes: Arc::new(|proposal| Box::new(crate::set_up::GitWrites::for_proposal(proposal))),

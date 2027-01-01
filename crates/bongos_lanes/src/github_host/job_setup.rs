@@ -36,11 +36,8 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             .plan
             .repositories
             .iter()
-            .map(|repository| Repository {
-                name: repository.name.clone(),
-                url: repository.url.clone(),
-                token_variable: repository.token.clone(),
-                keep: lane_clone_keep(&loaded.plan, &repository.name),
+            .map(|repository| {
+                Repository::for_plan(repository, lane_clone_keep(&loaded.plan, &repository.name))
             })
             .collect();
         let clones = checkouts::prepare(paths::state_dir(), &headless, &repositories)
@@ -173,7 +170,7 @@ fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
             clock: Box::new(crate::fan_seam::SystemClock),
             forge: Arc::new(GhForge::new()),
             repo,
-            call: actions_call(),
+            call: ambient_actions_options(),
         })
     });
     let slot = cx.default_global::<crate::fan_seam::FanSeamSlot>();
@@ -335,7 +332,7 @@ pub(crate) fn verify_alerts(
     sync_alert_record(
         &AlertSyncCx {
             forge,
-            pass_call: &actions_call(),
+            pass_call: &ambient_actions_options(),
             store,
             now,
             env,
@@ -403,7 +400,7 @@ pub(super) fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
             let forge = GhForge::new();
-            let call = actions_call();
+            let call = ambient_actions_options();
             let git_ref = match std::env::var(DEFAULT_BRANCH_ENV) {
                 Ok(branch) if !branch.is_empty() => Ok(branch),
                 _ => forge

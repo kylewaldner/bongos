@@ -550,7 +550,7 @@ pub(crate) fn give_back_over(
         max_give_backs: 3,
         waiter,
         forge: GhForge::new(),
-        call: actions_call(),
+        call: ambient_actions_options(),
         repository: None,
         wants_refresh: false,
         wants_dispatch: false,
@@ -598,7 +598,7 @@ pub(crate) fn record_changed_over(
         max_give_backs: 3,
         waiter,
         forge: GhForge::new(),
-        call: actions_call(),
+        call: ambient_actions_options(),
         repository: None,
         wants_refresh: false,
         wants_dispatch: false,
@@ -847,7 +847,7 @@ pub(super) fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task
             max_give_backs: settings.timing.max_give_backs,
             waiter: crate::remote_claims::ExecutorWaiter::new(executor),
             forge: GhForge::new(),
-            call: actions_call(),
+            call: ambient_actions_options(),
             repository: repository.clone(),
             wants_refresh: false,
             wants_dispatch: false,
@@ -914,7 +914,7 @@ async fn dispatch_dispatcher(repository: Option<RepoRef>) -> Result<(), String> 
     let (tx, rx) = futures::channel::oneshot::channel();
     std::thread::spawn(move || {
         let forge = GhForge::new();
-        let call = actions_call();
+        let call = ambient_actions_options();
         let git_ref = match std::env::var(DEFAULT_BRANCH_ENV) {
             Ok(branch) if !branch.is_empty() => Ok(branch),
             _ => forge

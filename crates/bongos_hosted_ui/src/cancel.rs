@@ -252,10 +252,8 @@ pub fn read_live(
     settings: PlanSettings,
     seam: &crate::seam::Seam,
 ) -> Result<CancelRead, String> {
-    use bongos_lanes::github_host::actions_call;
-
     let proposal = (seam.proposal)(repo, settings)?;
-    let call = actions_call();
+    let call = crate::seam::process_actions_options();
     let kinds: Vec<(String, u32)> = proposal
         .plan
         .kinds
