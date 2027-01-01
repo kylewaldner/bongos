@@ -146,6 +146,11 @@ pub(super) fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
         });
     }
 
+    steps.push(upload_logs_step(
+        &format!("lane {name}"),
+        &format!("lane-{name}-${{{{ inputs.slot }}}}"),
+    ));
+
     Job {
         name: LANE_JOB,
         condition: None,

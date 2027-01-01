@@ -275,15 +275,94 @@ fn generate_permissions_hold_only_what_the_actions_token_needs() {
 fn generate_no_artifact_upload_and_no_pull_request_or_workflow_run_trigger() {
     for (_, files) in both() {
         for file in &files {
-            for banned in [
-                "upload-artifact",
-                "pull_request",
-                "pull_request_target",
-                "workflow_run",
-            ] {
+            for banned in ["pull_request", "pull_request_target", "workflow_run"] {
                 assert!(!file.content.contains(banned), "{} has {banned}", file.path);
             }
+            // The only artifact upload is the failure-only log upload.
+            assert_eq!(
+                file.content.matches("upload-artifact").count(),
+                file.content.matches("Upload logs").count(),
+                "{}",
+                file.path
+            );
+            assert_eq!(
+                file.content.matches("upload-artifact").count(),
+                file.content.matches("if: failure() || cancelled()").count(),
+                "{}",
+                file.path
+            );
         }
+    }
+}
+
+/// Asserts the last step of the job section `job` is the failure-only log upload, named `artifact`.
+fn assert_last_step_uploads_logs(job: &str, artifact: &str, what: &str) {
+    let last = job
+        .rsplit("\n      - name: ")
+        .next()
+        .unwrap_or_else(|| panic!("{what}: no steps"));
+    assert!(last.starts_with("'Upload logs"), "{what}: last step {last}");
+    assert!(
+        last.contains("        if: failure() || cancelled()\n"),
+        "{what}"
+    );
+    assert!(last.contains("        uses: actions/upload-artifact@"), "{what}");
+    assert!(last.contains("          retention-days: 3\n"), "{what}");
+    assert!(last.contains("          if-no-files-found: ignore\n"), "{what}");
+    assert!(last.contains(&format!("          name: {artifact}")), "{what}");
+    assert!(last.contains("github.run_attempt"), "{what}");
+    // Only named log folders, never the whole temp dir or a bare root.
+    assert!(
+        last.contains("            /tmp/bongos-hosted/data/logs\n"),
+        "{what}"
+    );
+    assert!(!last.contains("path: /tmp/bongos-hosted\n"), "{what}");
+    assert!(!last.contains("            /tmp/bongos-hosted\n"), "{what}");
+    assert!(!last.contains("            /tmp\n"), "{what}");
+}
+
+#[test]
+fn generate_failed_lane_verify_fan_and_warm_jobs_upload_their_logs_last() {
+    for (plan, files) in both() {
+        for kind in &plan.kinds {
+            let lane = &get(&files, &lane_file(&kind.name)).content;
+            assert_last_step_uploads_logs(
+                lane,
+                &format!(
+                    "bongos-logs-lane-{}-${{{{ inputs.slot }}}}-${{{{ github.run_attempt }}}}",
+                    kind.name
+                ),
+                &kind.name,
+            );
+        }
+        let verify = &get(&files, VERIFY_FILE).content;
+        assert_last_step_uploads_logs(
+            verify,
+            "bongos-logs-verify-${{ inputs.nonce }}-${{ github.run_attempt }}",
+            "verify",
+        );
+    }
+    for (_, files) in both_fan() {
+        let fan = &get(&files, FAN_PATH).content;
+        assert_last_step_uploads_logs(
+            fan,
+            "bongos-logs-fan-${{ inputs.request }}-${{ matrix.index }}-${{ github.run_attempt }}",
+            "fan",
+        );
+    }
+    let (plan, files) = keyed();
+    let warm = &get(&files, WARM_FILE).content;
+    let jobs: Vec<&str> = warm.split("\n  warm-").skip(1).collect();
+    assert_eq!(jobs.len(), plan.warm.len());
+    for (job, warm_plan) in jobs.iter().zip(&plan.warm) {
+        assert_last_step_uploads_logs(
+            job,
+            &format!(
+                "bongos-logs-warm-{}-${{{{ github.run_attempt }}}}",
+                warm_plan.profile
+            ),
+            &warm_plan.profile,
+        );
     }
 }
 
@@ -341,6 +420,7 @@ fn generate_lane_steps_come_in_order() {
         "id: bongos-job",
         "id: bongos-finish",
         "Save cache ci/cargo",
+        "Upload logs lane implement",
     ];
     let positions: Vec<usize> = order
         .iter()
@@ -1371,7 +1451,11 @@ fn generate_fan_cache_none_restores_nothing() {
         let fan = &get(&files, FAN_PATH).content;
         assert!(!fan.contains("Restore cache"));
         assert!(!fan.contains("actions/cache"));
-        assert!(!fan.contains("uses:"));
+        // The only action left is the failure-only log upload.
+        assert_eq!(
+            fan.matches("uses:").count(),
+            fan.matches("uses: actions/upload-artifact@").count()
+        );
         assert!(fan.contains("id: bongos-branch"));
     }
 }
@@ -1384,9 +1468,16 @@ fn generate_fan_every_uses_is_pinned_and_the_file_is_clean() {
             assert!(!is_edited(&file.content), "{}", file.path);
             assert_eq!(credential_urls(&file.content), Vec::<&str>::new());
             assert_env_keys_unique(file);
-            for banned in ["upload-artifact", "pull_request", "workflow_run"] {
+            for banned in ["pull_request", "workflow_run"] {
                 assert!(!file.content.contains(banned), "{} has {banned}", file.path);
             }
+            // The only artifact upload is the failure-only log upload.
+            assert_eq!(
+                file.content.matches("upload-artifact").count(),
+                file.content.matches("if: failure() || cancelled()").count(),
+                "{}",
+                file.path
+            );
         }
         let fan = &get(&files, FAN_PATH).content;
         for line in fan.lines() {
@@ -2218,7 +2309,14 @@ fn generate_keyed_cache_relative_paths_are_under_the_warm_clone_in_every_file() 
             let content = &file.content;
             assert_eq!(content.matches(cargo).count(), 1, "{}", file.path);
             assert!(!content.contains("ci/target"), "{}", file.path);
-            assert!(!content.contains(".local/state"), "{}", file.path);
+            // Except the log upload's globs, no path of the warm clone.
+            assert!(
+                !content
+                    .replace("~/.local/state/bongos/engine-checkouts/*/state/", "")
+                    .contains(".local/state"),
+                "{}",
+                file.path
+            );
             assert!(!content.contains("key-1"), "{}", file.path);
         }
     }

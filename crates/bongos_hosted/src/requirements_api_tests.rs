@@ -418,7 +418,7 @@ fn selected_actions_pass_when_a_pattern_or_the_owner_allows_the_pinned_action() 
         SelectedActions {
             github_owned_allowed: false,
             verified_allowed: false,
-            patterns_allowed: vec!["actions/cache@*".into()],
+            patterns_allowed: vec!["actions/cache@*".into(), "actions/upload-artifact@*".into()],
         },
         SelectedActions {
             github_owned_allowed: true,
