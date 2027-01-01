@@ -1259,7 +1259,11 @@ fn record_with_logs(folder: &Path) -> bongos_checks_model::evidence::EvidenceRec
         failing: Vec::new(),
     };
     std::fs::write(folder.join("part-1.log"), "part one is fine\n").unwrap();
-    std::fs::write(folder.join("part-2.log"), "padding\nthe real error marker\n").unwrap();
+    std::fs::write(
+        folder.join("part-2.log"),
+        "padding\nthe real error marker\n",
+    )
+    .unwrap();
     let mut record = failing_record("1", &[]);
     record.parts = vec![part(1, Verdict::Pass), part(2, Verdict::Fail)];
     record.output = Output::Path(folder.to_string_lossy().into_owned());
