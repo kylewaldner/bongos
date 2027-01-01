@@ -7,7 +7,7 @@
 # order. The stages:
 #   1. A window on a fresh home: its log has the `engine parts (window)` line; the app is quit.
 #   2. An engine host (`bongos --engine-host --checkout <clone>`, no display, its own home): its
-#      standard error has the `engine parts (host)` line; only that process is then stopped.
+#      log file (the engine host's own, under its home) has the `engine parts (host)` line; only that process is then stopped.
 #   3. Every part both roles start is in both lines in the same relative order, and each role's
 #      own parts are exactly the named ones.
 # The lists below are written out from the order tables of the source.
@@ -32,7 +32,9 @@ BARE_129="$WORK_129/remote/wiring.git"
 CHECKOUT_129="$WORK_129/checkout"
 HOME_HOST_129="$WORK_129/host-home"
 HOST_ERR_129="$WORK_129/host.err"
+HOST_LOGS_129="$HOME_HOST_129/.local/share/bongos/logs"
 HOST_OUT_129="$WORK_129/host.out"
+HOST_LOG_129="$WORK_129/host.log"
 WINDOW_LOG_129="$HOME/$BONGOS_LOG_PATH"
 GIT_ID_129=(-c user.name=bongos -c user.email=bongos@example.invalid)
 
@@ -77,7 +79,9 @@ words_of() { printf '%s\n' $1; }
 
 host_line_logged() {
   kill -0 "$HOST_PID_129" 2>/dev/null || fail "the engine host exited: $(cat "$HOST_ERR_129")"
-  file_has "$HOST_ERR_129" 'engine parts \(host\): '
+  compgen -G "$HOST_LOGS_129/engine-host-*.log" >/dev/null || return 1
+  cat "$HOST_LOGS_129"/engine-host-*.log >"$HOST_LOG_129"
+  file_has "$HOST_LOG_129" 'engine parts \(host\): '
 }
 
 # --- 1. The window ---------------------------------------------------------------------------
@@ -122,10 +126,10 @@ step "Wiring 2: an engine host logs the parts it started"
 env -u DISPLAY -u WAYLAND_DISPLAY HOME="$HOME_HOST_129" "$BONGOS_BIN" --engine-host --checkout "$CHECKOUT_129" >"$HOST_OUT_129" 2>"$HOST_ERR_129" </dev/null &
 HOST_PID_129=$!
 poll 120 "the engine host's engine parts line" host_line_logged || { kill "$HOST_PID_129" 2>/dev/null || true; fail "the engine host logged no parts line: $(cat "$HOST_ERR_129")"; }
-HOST_PARTS_129=$(line_parts "$HOST_ERR_129" host) || fail "no engine parts line of the host"
+HOST_PARTS_129=$(line_parts "$HOST_LOG_129" host) || fail "no engine parts line of the host"
 kill "$HOST_PID_129" 2>/dev/null || true
 wait "$HOST_PID_129" 2>/dev/null || true
-say "smoke: host: $(grep -h -m1 -F 'engine parts (host): ' "$HOST_ERR_129" | cut -c1-400)"
+say "smoke: host: $(grep -h -m1 -F 'engine parts (host): ' "$HOST_LOG_129" | cut -c1-400)"
 
 # --- 3. The lists ----------------------------------------------------------------------------
 
