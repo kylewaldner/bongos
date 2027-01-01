@@ -41,6 +41,12 @@ pub trait LaneProfileSource {
         Vec::new()
     }
 
+    /// Edits to the environment of a run that belongs to no lane (a heal run, a trigger run): the
+    /// profile's variables of scope `all`.
+    fn project_env(&self, _project: &str) -> Vec<EnvEdit> {
+        Vec::new()
+    }
+
     /// The least free space, in bytes, the disk of `location` must keep before a job.
     fn floor(&self, _project: &str, _lane: &LaneId, _location: &str) -> Option<u64> {
         None

@@ -1256,16 +1256,20 @@ struct QueuedHealStart {
 
 impl QueuedHealStart {
     fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), HealError> {
-        let request = self
+        let mut request = self
             .starter
             .request(project, heal)
             .map_err(HealError::StartRefused)?;
         let context = self.context.clone();
         let project = project.to_string();
         let heal_id = heal.heal_id.clone();
-        self.context
-            .queue
-            .run(move |cx| match context.start_on_main(request, cx) {
+        self.context.queue.run(move |cx| {
+            // A heal run has no lane, so it gets the profile's project variables here (the
+            // agent's login token among them).
+            request.env = bongos_lanes::LaneProfiles::source(cx)
+                .map(|source| source.project_env(&project))
+                .unwrap_or_default();
+            match context.start_on_main(request, cx) {
                 Ok(run) => {
                     context.book().heal_runs.insert(heal_id, run);
                 }
@@ -1282,7 +1286,8 @@ impl QueuedHealStart {
                     })
                     .detach();
                 }
-            });
+            }
+        });
         Ok(())
     }
 }

@@ -153,6 +153,32 @@ impl ProfileAt<'_> {
         merged.edits()
     }
 
+    /// The variables of scope `all`, for a run that belongs to no lane. Guarded as
+    /// [`Self::env_guarded`] is.
+    pub fn project_env(
+        &self,
+        project: &str,
+        machine: &MachineTokens,
+        secrets: &dyn Fn(&str) -> Option<String>,
+        engine_only: &EngineOnlySecrets,
+    ) -> Vec<EnvEdit> {
+        let plain = self.scope(project, machine, None);
+        let mut merged = Merged {
+            edits: Vec::new(),
+            secrets,
+            engine_only,
+        };
+        for variable in self
+            .profile
+            .variable
+            .iter()
+            .filter(|variable| variable.scope == "all")
+        {
+            merged.variable(variable, &plain);
+        }
+        merged.edits()
+    }
+
     /// The least free space, in bytes, the disk of `location` of `lane` must keep: the larger of
     /// the binding's `floors_gb` for the location and the `floor_gb` of the drive the location
     /// is on. Location names are 48's: `<dir>`, `<dir>-base`, `tree:<repo>`, `tree:<repo>:base`;

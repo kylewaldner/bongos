@@ -2030,6 +2030,7 @@ impl<R: Runner> Runtime<R> {
         let run = &mut self.runs[index];
         if !run.state().halted {
             run.append(Event::Halted);
+            log::info!("{}", halt_line(id, &run.events));
         }
         // A run held back at its workflow's instance limit stays held back while halted, so a
         // resume does not start it past the limit.
@@ -2722,6 +2723,7 @@ impl<R: Runner> Runtime<R> {
                 key,
             });
             run.append(Event::Halted);
+            log::info!("{}", halt_line(&run.id, &run.events));
             self.hold(index);
             changed = true;
         }
@@ -4543,9 +4545,14 @@ impl<R: Runner> Runtime<R> {
             &mut || bongos_work_model::new_id(),
         );
         let id = run.id.clone();
+        // The line names the try's refused calls: a denial that failed it, and the calls it
+        // was refused and recovered from, so a try blocked for another reason shows them too.
+        let recovered = recovered_refusals(&run.events, Some((key, finished.try_number)));
         for event in events {
             if let Event::Blocked { stop, .. } = &event {
-                log::info!("workflows: run {id} stops at {key}: {}", stop.label());
+                let label = stop.label();
+                let refused = refused_suffix(&label, finished.failure.as_ref(), &recovered);
+                log::info!("workflows: run {id} stops at {key}: {label}{refused}");
             }
             self.runs[index].append(event);
         }
@@ -5486,6 +5493,69 @@ pub fn holds_session(definition: &Definition, key: &NodeKey) -> bool {
         && !definition
             .node(&key.node)
             .is_some_and(bongos_workflow_model::definition::Node::is_checks)
+}
+
+/// The calls an agent was refused and recovered from in the finishes of `events` (of `key`'s try
+/// `try_number` when given), as the Claude runner recorded them (redacted and cut), once each.
+pub(crate) fn recovered_refusals(events: &[Event], only: Option<(&NodeKey, u32)>) -> Vec<String> {
+    let mut refused: Vec<String> = Vec::new();
+    for event in events {
+        let Event::NodeFinished {
+            key,
+            try_number,
+            confinement_refusals,
+            ..
+        } = event
+        else {
+            continue;
+        };
+        if only.is_some_and(|(only, number)| only != key || number != *try_number) {
+            continue;
+        }
+        for refusal in confinement_refusals {
+            if let Some(call) = refusal.strip_prefix(crate::runner_claude::RECOVERED_DENIAL)
+                && !refused.iter().any(|seen| seen == call)
+            {
+                refused.push(call.to_string());
+            }
+        }
+    }
+    refused
+}
+
+/// What a stop line adds after the stop's `label`: the refused calls of the try (a denial that
+/// failed it, then the recovered ones) the label does not already hold, or nothing.
+pub(crate) fn refused_suffix(
+    label: &str,
+    failure: Option<&Failure>,
+    recovered: &[String],
+) -> String {
+    let denied = failure
+        .filter(|failure| failure.reason == FailureReason::PermissionDenied)
+        .map(|failure| failure.detail.as_str());
+    let calls: Vec<&str> = denied
+        .into_iter()
+        .chain(recovered.iter().map(String::as_str))
+        .filter(|call| !label.contains(call))
+        .collect();
+    if calls.is_empty() {
+        String::new()
+    } else {
+        format!(" (refused: {})", calls.join("; "))
+    }
+}
+
+/// The log line of run `id` halting, with the calls its agents were refused and recovered from.
+pub(crate) fn halt_line(id: &str, events: &[Event]) -> String {
+    let refused = recovered_refusals(events, None);
+    if refused.is_empty() {
+        format!("workflows: run {id} halted")
+    } else {
+        format!(
+            "workflows: run {id} halted (refused: {})",
+            refused.join("; ")
+        )
+    }
 }
 
 #[path = "runtime_test_mode.rs"]

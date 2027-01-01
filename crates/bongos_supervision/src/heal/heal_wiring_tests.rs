@@ -264,6 +264,34 @@ fn the_published_settings_snapshot_holds_what_the_refresh_read(cx: &mut TestAppC
     );
 }
 
+/// A project profile that answers only the environment of a run with no lane.
+struct EnvProfile(Vec<bongos_lanes_model::EnvEdit>);
+
+impl bongos_lanes::LaneProfileSource for EnvProfile {
+    fn project_env(&self, _project: &str) -> Vec<bongos_lanes_model::EnvEdit> {
+        self.0.clone()
+    }
+}
+
+#[gpui::test]
+fn a_heal_run_starts_with_the_profiles_project_variables(cx: &mut TestAppContext) {
+    settings(true, cx);
+    let project = open_project(cx);
+    let token = bongos_lanes_model::EnvEdit::Set {
+        name: "CLAUDE_CODE_OAUTH_TOKEN".to_string(),
+        value: "token".to_string(),
+    };
+    cx.update(|cx| {
+        bongos_lanes::LaneProfiles::register(Arc::new(EnvProfile(vec![token.clone()])), cx)
+    });
+    let starts = starts();
+    alert_failed_run(&project, starts.clone(), cx);
+
+    let requests = starts.take_started();
+    assert_eq!(requests.len(), 1, "the heal run was asked of the engine");
+    assert_eq!(requests[0].env, [token]);
+}
+
 #[gpui::test]
 fn with_healing_off_a_failed_runs_alert_starts_nothing(cx: &mut TestAppContext) {
     settings(false, cx);
