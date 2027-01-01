@@ -601,9 +601,7 @@ fn claude_md_states_the_engine_wiring_section() {
     let heading = text
         .find("## Engine wiring")
         .expect("CLAUDE.md lost its Engine wiring heading");
-    let gpui = text
-        .find("\n# GPUI")
-        .expect("the GPUI heading is missing");
+    let gpui = text.find("\n# GPUI").expect("the GPUI heading is missing");
     assert!(
         buffer < heading && heading < gpui,
         "the Engine wiring section must sit after the every-surface rule and before GPUI"
@@ -619,6 +617,9 @@ fn claude_md_states_the_engine_wiring_section() {
         "engine-wiring-check",
         "engine-wiring-baseline",
     ] {
-        assert!(section.contains(needle), "the Engine wiring section lost {needle}");
+        assert!(
+            section.contains(needle),
+            "the Engine wiring section lost {needle}"
+        );
     }
 }
