@@ -300,6 +300,8 @@ mod github_host_pass_tests;
 #[cfg(test)]
 mod github_host_tests;
 #[cfg(test)]
+mod github_host_view_tests;
+#[cfg(test)]
 mod host_tests;
 #[cfg(test)]
 mod hosted_progress_tests;
