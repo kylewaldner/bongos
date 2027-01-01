@@ -209,17 +209,15 @@ pub struct DetachedBuiltinJob {
 
 impl DetachedBuiltinJob {
     /// The complete environment of a process the built-in starts, from `base` (the app's own):
-    /// only its [`crate::runner_claude::PASSED_ENV`] variables, with [`Self::env`] applied, so no
+    /// only its [`crate::node_env::PASSED_ENV`] variables, with [`Self::env`] applied, so no
     /// other variable of the job's own environment (its tokens, its credentials) reaches it.
     pub fn process_env(
         &self,
         base: impl IntoIterator<Item = (String, String)>,
     ) -> Vec<(String, String)> {
-        let mut env: BTreeMap<String, String> = base
-            .into_iter()
-            .filter(|(name, _)| crate::runner_claude::PASSED_ENV.contains(&name.as_str()))
-            .collect();
-        crate::runner_claude::apply_env_edits(&mut env, &self.env);
+        let base: BTreeMap<String, String> = base.into_iter().collect();
+        let mut env = crate::node_env::passed(&base);
+        crate::node_env::apply_env_edits(&mut env, &self.env);
         env.into_iter().collect()
     }
 }

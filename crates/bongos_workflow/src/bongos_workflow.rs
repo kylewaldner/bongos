@@ -45,6 +45,7 @@ pub mod mcp;
 pub mod memory_source;
 pub mod merge_repos;
 pub mod model_routing;
+pub mod node_env;
 pub mod node_status;
 pub mod outcomes;
 pub mod prereq_waits;
