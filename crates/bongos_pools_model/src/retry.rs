@@ -30,12 +30,13 @@ pub struct EnvironmentEnd {
 }
 
 impl EnvironmentEnd {
-    /// Whether its `why` says the job lost its runner (see [`LOST_RUNNER`]).
+    /// Whether its `why` says the job lost its runner (see [`LOST_RUNNER`]), in those words or in
+    /// the words [`crate::attempt::classify`] gives a lost runner.
     pub fn lost_runner(&self) -> bool {
-        self.why
-            .to_lowercase()
-            .replace(['_', '-'], " ")
-            .contains(LOST_RUNNER)
+        let why = self.why.to_lowercase().replace(['_', '-'], " ");
+        [LOST_RUNNER, "lost its runner", "runner was lost"]
+            .iter()
+            .any(|words| why.contains(words))
     }
 }
 

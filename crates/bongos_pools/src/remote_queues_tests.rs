@@ -1051,6 +1051,7 @@ fn repair_rule() -> crate::queues::RepairRule {
         depth: 2,
         dedupe: Some("signature".to_string()),
         retry_rounds: None,
+        retries: None,
     }
 }
 
